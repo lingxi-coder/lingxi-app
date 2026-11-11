@@ -39,7 +39,15 @@ fn main() {
         .spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
-                .thread_stack_size(harness_runtime::RUNTIME_THREAD_STACK_SIZE)
+                // A signed debug CLI reached headless initialization but then
+                // overflowed the 8 MiB worker stack before its first request.
+                // Debug async frames need the same room as the startup thread;
+                // packaged release workers retain the shared runtime limit.
+                .thread_stack_size(if cfg!(debug_assertions) {
+                    64 * 1024 * 1024
+                } else {
+                    harness_runtime::RUNTIME_THREAD_STACK_SIZE
+                })
                 .build()
                 .expect("build CLI runtime");
             runtime.block_on(run_cli(args))

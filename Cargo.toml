@@ -42,7 +42,7 @@ media-runtime = { git = "https://github.com/lingxi-coder/harness-runtime.git", r
 lingxi-webrtc-media = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "4a98e8c27670b12e386e1ff495d82759ec0f8e2e" }
 tool-ui = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "4a98e8c27670b12e386e1ff495d82759ec0f8e2e" }
 lingxi-webrtc-core = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "4a98e8c27670b12e386e1ff495d82759ec0f8e2e" }
-lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "b14c43a37d00d66565255f04eec182858959a927" }
+lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "c5d46c5118e3a8fc2950c6b114cb9af0c9db8f85" }
 http-client = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "4a98e8c27670b12e386e1ff495d82759ec0f8e2e" }
 # Mobile Linux and desktop PTY use the same immutable SDK source.
 mobile-linux-api = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "5dd627e1049ba85e0563b7f351f79b00267c58c3" }

@@ -19,6 +19,11 @@ pub struct DecisionBridge {
     pending: Pending,
     configured: Arc<AtomicBool>,
 }
+impl DecisionBridge {
+    fn is_configured(&self) -> bool {
+        self.configured.load(Ordering::Acquire)
+    }
+}
 /// Completion half owned by exactly one authenticated bridge connection.
 #[derive(Clone)]
 pub struct DecisionResponder {
@@ -122,9 +127,6 @@ impl Drop for PendingCall {
 
 #[async_trait]
 impl DecisionService for DecisionBridge {
-    fn is_configured(&self) -> bool {
-        self.configured.load(Ordering::Acquire)
-    }
     async fn evaluate(&self, input: Input, context: InvocationContext) -> Result<Response, Error> {
         input.validate()?;
         if !self.is_configured() {

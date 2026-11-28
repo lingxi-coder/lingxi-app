@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { createReportGateway } from './lingxi-data-reports.mjs';
 
-export const LINGXI_DATA_BASELINE = '4905f6ac3bbc997932d5024d7df52c0b5883f481';
+export const LINGXI_DATA_BASELINE = 'dec1aa6fe0145d32a3b928b5ab3e042c82bcbc40';
 
 // Only what Data sources and reports (until D1) still use. Plain v1 datasets are frozen: nothing here reads or writes them.
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);

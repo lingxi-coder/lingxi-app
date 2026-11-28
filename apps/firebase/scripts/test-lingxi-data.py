@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-REVISION = "4905f6ac3bbc997932d5024d7df52c0b5883f481"
+REVISION = "dec1aa6fe0145d32a3b928b5ab3e042c82bcbc40"
 
 
 def main():

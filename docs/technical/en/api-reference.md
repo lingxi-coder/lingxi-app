@@ -52,8 +52,8 @@ The dynamic declaration catalog is available in the [generated API JSON](../../.
 - [llm-client/src/lib.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/lib.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
 - [mobile-linux-runtime/crates/mobile-linux-api/src/lib.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-api/src/lib.rs) — Committed source (5dd627e1049ba85e0563b7f351f79b00267c58c3)
 
-- lingxi-app: HEAD adbee3c9b72211c6b1cceffacbf2e3877ad69c40; Referenced input fingerprint sha256:77b65d9e889feb3e9439280c86bec63f9920ebae3dd6395b2b21f7eb132ecc24
-- harness-runtime: HEAD 16cded0d03f9cd83b2e69436ee2367200268e088; Referenced input fingerprint sha256:7b01bb46bc99ff7073ca8154d1f89da683705b6ea84f93a667bc6fcaa87529e9; Product pin ba4a58925698aea7da6274f273e3cdd4f6650b46
+- lingxi-app: HEAD 4bc8d642fcc2deaa66c762b4163d063b0896b09c; Referenced input fingerprint sha256:8712b07fbe3f49f3c345222696c9652f0839a9af34f5f4b48fc36619138b8fcf
+- harness-runtime: HEAD 16cded0d03f9cd83b2e69436ee2367200268e088; Referenced input fingerprint sha256:7b01bb46bc99ff7073ca8154d1f89da683705b6ea84f93a667bc6fcaa87529e9; Product pin 701adce626a4398453848af3eb03d154f0293c2d
 - llm-client: HEAD 63c8f7663b7cba7466538213f86c6df4a30442a9; Referenced input fingerprint sha256:2d8d308d351d3f94a029886f11db1bf931d3b28dd76d93e0f64e50665160e636; Product pin ad1d8375640129acb7f4e03207170e5159732af0
 - mobile-linux-runtime: HEAD 5dd627e1049ba85e0563b7f351f79b00267c58c3; Referenced input fingerprint sha256:5dd456cd771483f341bb99d25aff43140c96f893f6de5541c381c2083f162064; Product pin 224cc6b272e1e8ee4385a03efd34bd79b18fd8ce
 

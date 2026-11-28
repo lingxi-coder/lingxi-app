@@ -4,17 +4,17 @@
   "repositories": [
     {
       "repo": "lingxi-app",
-      "revision": "adbee3c9b72211c6b1cceffacbf2e3877ad69c40",
+      "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c",
       "sourceUrl": "https://github.com/lingxi-coder/lingxi-app",
       "published": false,
       "dirty": false,
-      "treeFingerprint": "sha256:77b65d9e889feb3e9439280c86bec63f9920ebae3dd6395b2b21f7eb132ecc24"
+      "treeFingerprint": "sha256:8712b07fbe3f49f3c345222696c9652f0839a9af34f5f4b48fc36619138b8fcf"
     },
     {
       "repo": "harness-runtime",
       "revision": "16cded0d03f9cd83b2e69436ee2367200268e088",
       "sourceUrl": "https://github.com/lingxi-coder/harness-runtime",
-      "productPinnedRevision": "ba4a58925698aea7da6274f273e3cdd4f6650b46",
+      "productPinnedRevision": "701adce626a4398453848af3eb03d154f0293c2d",
       "published": true,
       "dirty": true,
       "treeFingerprint": "sha256:7b01bb46bc99ff7073ca8154d1f89da683705b6ea84f93a667bc6fcaa87529e9"
@@ -43,9 +43,8 @@
       {
         "repo": "lingxi-app",
         "path": "Cargo.toml",
-        "sourceState": "committed",
-        "revision": "2825a75d4db53b413151291cc0387cab9874dd2a",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/2825a75d4db53b413151291cc0387cab9874dd2a/Cargo.toml"
+        "sourceState": "unpublished",
+        "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c"
       },
       {
         "repo": "harness-runtime",
@@ -566,8 +565,8 @@
         "repo": "lingxi-app",
         "path": "packages/teams/TeamSidebar.tsx",
         "sourceState": "committed",
-        "revision": "b4b4937fa1ac303204177a8a1e9974a823bedbca",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/b4b4937fa1ac303204177a8a1e9974a823bedbca/packages/teams/TeamSidebar.tsx"
+        "revision": "b2cb38ad377e0583056ad06ae2a9ab832f0c1860",
+        "url": "https://github.com/lingxi-coder/lingxi-app/blob/b2cb38ad377e0583056ad06ae2a9ab832f0c1860/packages/teams/TeamSidebar.tsx"
       },
       {
         "repo": "lingxi-app",
@@ -580,7 +579,7 @@
         "repo": "lingxi-app",
         "path": "packages/teams/Composer.tsx",
         "sourceState": "unpublished",
-        "revision": "adbee3c9b72211c6b1cceffacbf2e3877ad69c40"
+        "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c"
       },
       {
         "repo": "lingxi-app",
@@ -600,7 +599,7 @@
         "repo": "lingxi-app",
         "path": "apps/firebase/src/shared-bots.mjs",
         "sourceState": "unpublished",
-        "revision": "adbee3c9b72211c6b1cceffacbf2e3877ad69c40"
+        "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c"
       },
       {
         "repo": "lingxi-app",
@@ -682,25 +681,25 @@
         "repo": "lingxi-app",
         "path": "packages/teams/DatasetsWorkspace.tsx",
         "sourceState": "unpublished",
-        "revision": "adbee3c9b72211c6b1cceffacbf2e3877ad69c40"
+        "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/dataset-workspace-model.ts",
         "sourceState": "unpublished",
-        "revision": "adbee3c9b72211c6b1cceffacbf2e3877ad69c40"
+        "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/DatasetActivity.tsx",
         "sourceState": "unpublished",
-        "revision": "adbee3c9b72211c6b1cceffacbf2e3877ad69c40"
+        "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c"
       },
       {
         "repo": "lingxi-app",
         "path": "packages/teams/DatasetConversation.tsx",
         "sourceState": "unpublished",
-        "revision": "adbee3c9b72211c6b1cceffacbf2e3877ad69c40"
+        "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c"
       },
       {
         "repo": "lingxi-app",
@@ -720,7 +719,7 @@
         "repo": "lingxi-app",
         "path": "apps/electron/src/renderer/components/LocalAppDatasets.tsx",
         "sourceState": "unpublished",
-        "revision": "adbee3c9b72211c6b1cceffacbf2e3877ad69c40"
+        "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c"
       },
       {
         "repo": "lingxi-app",
@@ -1714,9 +1713,8 @@
       {
         "repo": "lingxi-app",
         "path": "Cargo.toml",
-        "sourceState": "committed",
-        "revision": "2825a75d4db53b413151291cc0387cab9874dd2a",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/2825a75d4db53b413151291cc0387cab9874dd2a/Cargo.toml"
+        "sourceState": "unpublished",
+        "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c"
       },
       {
         "repo": "llm-client",
@@ -4165,9 +4163,8 @@
       {
         "repo": "lingxi-app",
         "path": "Cargo.toml",
-        "sourceState": "committed",
-        "revision": "2825a75d4db53b413151291cc0387cab9874dd2a",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/2825a75d4db53b413151291cc0387cab9874dd2a/Cargo.toml"
+        "sourceState": "unpublished",
+        "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c"
       },
       {
         "repo": "harness-runtime",
@@ -4202,9 +4199,8 @@
       {
         "repo": "lingxi-app",
         "path": "Cargo.toml",
-        "sourceState": "committed",
-        "revision": "2825a75d4db53b413151291cc0387cab9874dd2a",
-        "url": "https://github.com/lingxi-coder/lingxi-app/blob/2825a75d4db53b413151291cc0387cab9874dd2a/Cargo.toml"
+        "sourceState": "unpublished",
+        "revision": "4bc8d642fcc2deaa66c762b4163d063b0896b09c"
       },
       {
         "repo": "lingxi-app",

@@ -178,10 +178,13 @@ test('a source message names the files it carries; a recalled one names none, an
     assert.throws(() => chatSourceMessage('message_0001', { ...value, attachments: wrong }), /INVALID_DATA/u);
 });
 
-test('shared Bot Chat source keeps only the exact Data reference and removes it at recall', () => {
+test('shared Bot Chat source keeps only the exact resource reference and removes it at recall', () => {
   const row = { seq: 1, changeSeq: 1, changeId: 'change_0001', text: '', author: { kind: 'user', uid: 'human1' }, createdAt: { toMillis: () => 1000 } };
-  const dataRef = { dataset: 'orders', record: 'order-1', revision: 2, schemaVersion: 1 };
-  assert.deepEqual(chatSourceMessage('message_0001', { ...row, dataRef }).dataRef, dataRef);
-  assert.equal(chatSourceMessage('message_0001', { ...row, recalled: true, dataRef }).dataRef, undefined);
-  assert.throws(() => chatSourceMessage('message_0001', { ...row, dataRef: { ...dataRef, value: { private: true } } }), /INVALID_DATA/u);
+  const resourceRef = { kind: 'record', dataset: 'orders', record: 'order-1', revision: 2, schemaVersion: 1 };
+  assert.deepEqual(chatSourceMessage('message_0001', { ...row, resourceRef }).resourceRef, resourceRef);
+  assert.equal(chatSourceMessage('message_0001', { ...row, recalled: true, resourceRef }).resourceRef, undefined);
+  assert.throws(() => chatSourceMessage('message_0001', { ...row, resourceRef: { ...resourceRef, value: { private: true } } }), /INVALID_DATA/u);
+  // The retired v1 `dataRef` is not part of the source any more.
+  const legacy = { dataset: 'orders', record: 'order-1', revision: 2, schemaVersion: 1 };
+  assert.equal('dataRef' in chatSourceMessage('message_0001', { ...row, dataRef: legacy }), false);
 });

@@ -1,14 +1,15 @@
-import { memo, useCallback, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { DATA_PROTOCOL_VERSION, type ResourceRef } from './dataset-resource.js';
 import { messageErrorText } from './errors.js';
 import type { TeamsApi } from './index.js';
 import { useTeamsText } from './i18n.js';
+import { DatasetActivity } from './DatasetActivity.js';
 
 type Mode = 'pinned' | 'live' | 'edit';
-type Destination = { team: string; conversation: string };
+export type Destination = { team: string; conversation: string };
 type DataRef = Exclude<ResourceRef, { kind: 'pageVersion' }>;
 type DatasetRef = Extract<DataRef, { kind: 'dataset' }>;
-type Resource = { reference: DataRef; via?: string | null; access: Mode; canShare: boolean };
+export type Resource = { reference: DataRef; via?: string | null; access: Mode; canShare: boolean };
 type Discovery = { resources: Resource[]; cursor: string | null };
 type Description = { schemaVersion: number; access: Mode; schema: { title?: string; properties?: Record<string, unknown> } };
 type Row = { reference: Extract<ResourceRef, { kind: 'record' }>; value: Record<string, unknown>; partition: string; archived: boolean };
@@ -82,6 +83,86 @@ export function PersonalDatasetPicker({ api, locale, disabled, onPick }: {
   </>;
 }
 
+/** The sharing form of one dataset (or fixed record) into a conversation: audience, access, fields and partitions. */
+export function DatasetShareForm({ api, resource, destination, generation, locale, participantName, sharedBot, onBusy, onPublished }: {
+  api: TeamsApi; resource: Resource; destination: Destination; generation: number; locale: string; participantName(uid: string): string;
+  sharedBot?: string; onBusy?(busy: boolean): void; onPublished(): void;
+}) {
+  const t = useTeamsText(locale);
+  const [choice, setChoice] = useState<{ fields: string[]; text: string; audience: string[]; digest: string }>();
+  const [fields, setFields] = useState<string[]>([]);
+  const [partitions, setPartitions] = useState('');
+  const [mode, setMode] = useState<Mode>('pinned');
+  const [busy, setBusyState] = useState(false);
+  const [error, setError] = useState('');
+  const [intent, setIntent] = useState<ShareIntent>();
+  const sequence = useRef(0);
+  const { reference, via } = resource;
+  const { team, conversation } = destination;
+  const setBusy = useCallback((value: boolean) => { setBusyState(value); onBusy?.(value); }, [onBusy]);
+
+  useEffect(() => {
+    const current = ++sequence.current;
+    setChoice(undefined); setIntent(undefined); setError(''); setBusy(true);
+    const to = { team, conversation };
+    void Promise.all([
+      api.datasets!<Description>(request(reference.dataset, 'describe', {}, via)),
+      api.datasets!<{ audience: Record<string, number>; audienceDigest: string }>(request(reference.dataset, 'audience', { destination: to }, via)),
+    ]).then(([desc, audience]) => {
+      if (current !== sequence.current) return;
+      const choices = Object.keys(desc.schema.properties ?? {});
+      setChoice({ fields: choices, text: desc.schema.title || reference.dataset, audience: Object.keys(audience.audience), digest: audience.audienceDigest });
+      setFields(choices); setPartitions(''); setMode('pinned');
+    }, failure => { if (current === sequence.current) setError(codeOf(failure)); })
+      .finally(() => { if (current === sequence.current) setBusy(false); });
+    return () => { ++sequence.current; setBusy(false); };
+  }, [api, reference, via, team, conversation, setBusy]);
+
+  async function publish(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!choice || !fields.length || busy) return;
+    const pickedPartitions = [...new Set(partitions.split(',').map(partition => partition.trim()).filter(Boolean))];
+    const next = intent ?? {
+      action: 'share', dataset: reference.dataset, ...(via ? { via } : {}), operation: crypto.randomUUID(), destination: { team, conversation }, generation,
+      mode, ...(sharedBot ? { sharedBot } : {}), projection: { fields, ...(pickedPartitions.length ? { partitions: pickedPartitions } : {}) },
+      ...(reference.kind !== 'dataset' ? { reference } : {}), text: choice.text, audienceDigest: choice.digest,
+    };
+    const current = ++sequence.current;
+    setIntent(next); setError(''); setBusy(true);
+    try {
+      const result = await api.datasets!<{ status: 'published' | 'building' }>({ ...next });
+      if (current !== sequence.current) return;
+      if (result.status === 'published') { setIntent(undefined); onPublished(); }
+    } catch (failure) { if (current === sequence.current) setError(codeOf(failure)); }
+    finally { if (current === sequence.current) setBusy(false); }
+  }
+
+  return <>
+    {error && <p role="alert">{messageErrorText(error, locale)}</p>}
+    {choice && <form onSubmit={event => void publish(event)}>
+      <h3>{choice.text}</h3>
+      <p>{t('tw_dataset_audience_fmt', choice.audience.map(participantName).join(' · '))}</p>
+      <label>{t('tw_dataset_access')} <select value={mode} disabled={busy || !!intent} onChange={event => setMode(event.currentTarget.value as Mode)}>
+        <option value="pinned">{t('tw_dataset_fixed')}</option>
+        {reference.kind === 'dataset' && resource.access !== 'pinned' && <option value="live">{t('tw_dataset_live')}</option>}
+        {reference.kind === 'dataset' && resource.access === 'edit' && <option value="edit">{t('tw_dataset_edit')}</option>}
+      </select></label>
+      <fieldset disabled={busy || !!intent}>
+        <legend>{t('tw_dataset_fields')}</legend>
+        {choice.fields.map(field => <label key={field}>
+          <input type="checkbox" checked={fields.includes(field)}
+            onChange={event => setFields(current => event.target.checked ? [...current, field] : current.filter(id => id !== field))} /> {field}
+        </label>)}
+      </fieldset>
+      <label>{t('tw_dataset_partitions')} <input disabled={busy || !!intent} value={partitions}
+        onChange={event => setPartitions(event.currentTarget.value)} placeholder={t('tw_dataset_partition_hint')} /></label>
+      <button type="submit" className="tw-primary" disabled={busy || !fields.length}>
+        {intent ? t('tw_dataset_continue') : t('tw_dataset_share')}
+      </button>
+    </form>}
+  </>;
+}
+
 export function DatasetConversationPicker({ api, destination, generation, locale, participantName, sharedBot }: {
   api: TeamsApi; destination: Destination; generation: number; locale: string; participantName(uid: string): string; sharedBot?: string;
 }) {
@@ -89,13 +170,10 @@ export function DatasetConversationPicker({ api, destination, generation, locale
   const dialog = useRef<HTMLDialogElement>(null), heading = useId();
   const [items, setItems] = useState<Resource[]>([]);
   const [discovery, setDiscovery] = useState<{ scope: string; cursor: string | null }>({ scope: 'personal', cursor: null });
-  const [choice, setChoice] = useState<{ resource: Resource; fields: string[]; text: string; audience: string[]; digest: string }>();
-  const [fields, setFields] = useState<string[]>([]);
-  const [partitions, setPartitions] = useState('');
-  const [mode, setMode] = useState<Mode>('pinned');
+  const [choice, setChoice] = useState<Resource>();
   const [busy, setBusy] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [error, setError] = useState('');
-  const [intent, setIntent] = useState<ShareIntent>();
   const sequence = useRef(0);
   if (!api.datasets) return null;
 
@@ -103,7 +181,7 @@ export function DatasetConversationPicker({ api, destination, generation, locale
     const current = ++sequence.current;
     setError('');
     setBusy(true);
-    if (!cursor) { setItems([]); setChoice(undefined); setIntent(undefined); }
+    if (!cursor) { setItems([]); setChoice(undefined); }
     try {
       const source = scope === 'chat' ? { kind: 'conversation', destination } : { kind: 'mine', ...(scope === 'team' ? { team: destination.team } : {}) };
       const next = await api.datasets!<Discovery>(request('', 'discover', { scope: source, ...(cursor ? { after: cursor } : {}) }));
@@ -118,90 +196,37 @@ export function DatasetConversationPicker({ api, destination, generation, locale
     } finally { if (current === sequence.current) setBusy(false); }
   }
 
-  async function select(resource: Resource): Promise<void> {
-    const current = ++sequence.current;
-    const { reference, via } = resource;
-    setChoice(undefined); setIntent(undefined); setError(''); setBusy(true);
-    try {
-      const [desc, audience] = await Promise.all([
-        api.datasets!<Description>(request(reference.dataset, 'describe', {}, via)),
-        api.datasets!<{ audience: Record<string, number>; audienceDigest: string }>(request(reference.dataset, 'audience', { destination }, via)),
-      ]);
-      if (current !== sequence.current) return;
-      const choices = Object.keys(desc.schema.properties ?? {});
-      setChoice({ resource, fields: choices, text: desc.schema.title || reference.dataset, audience: Object.keys(audience.audience), digest: audience.audienceDigest });
-      setFields(choices); setPartitions(''); setMode('pinned');
-    } catch (failure) { if (current === sequence.current) setError(codeOf(failure)); }
-    finally { if (current === sequence.current) setBusy(false); }
-  }
-
-  async function publish(event: FormEvent): Promise<void> {
-    event.preventDefault();
-    if (!choice || !fields.length || busy) return;
-    const { reference, via } = choice.resource;
-    const pickedPartitions = [...new Set(partitions.split(',').map(partition => partition.trim()).filter(Boolean))];
-    const next = intent ?? {
-      action: 'share', dataset: reference.dataset, ...(via ? { via } : {}), operation: crypto.randomUUID(), destination, generation,
-      mode, ...(sharedBot ? { sharedBot } : {}), projection: { fields, ...(pickedPartitions.length ? { partitions: pickedPartitions } : {}) },
-      ...(reference.kind !== 'dataset' ? { reference } : {}), text: choice.text, audienceDigest: choice.digest,
-    };
-    const current = ++sequence.current;
-    setIntent(next); setError(''); setBusy(true);
-    try {
-      const result = await api.datasets!<{ status: 'published' | 'building' }>({ ...next });
-      if (current !== sequence.current) return;
-      if (result.status === 'published') { setIntent(undefined); dialog.current?.close(); }
-    } catch (failure) { if (current === sequence.current) setError(codeOf(failure)); }
-    finally { if (current === sequence.current) setBusy(false); }
-  }
-
+  const locked = busy || sharing;
   return <>
     <button type="button" className="tw-link" onClick={() => {
       dialog.current?.showModal();
       void discover('personal');
     }}>{t('tw_dataset_add')}</button>
     <dialog ref={dialog} className="tw-dialog tw-data-record" aria-labelledby={heading}
-      onCancel={event => { if (busy) event.preventDefault(); }}
-      onClose={() => { ++sequence.current; setBusy(false); }}>
+      onCancel={event => { if (locked) event.preventDefault(); }}
+      onClose={() => { ++sequence.current; setBusy(false); setChoice(undefined); }}>
       <div className="tw-dialog-panel">
         <h2 id={heading} className="tw-dialog-title">{t('tw_dataset_add')}</h2>
-        <label>{t('tw_dataset_location')} <select value={discovery.scope} disabled={busy || !!intent}
+        <label>{t('tw_dataset_location')} <select value={discovery.scope} disabled={locked}
           onChange={event => void discover(event.currentTarget.value)}>
           <option value="personal">{t('tw_dataset_mine')}</option>
           <option value="team">{t('tw_dataset_team')}</option>
           <option value="chat">{t('tw_dataset_shared')}</option>
         </select></label>
         <ul>{items.map(resource => <li key={JSON.stringify([resource.reference, resource.via ?? null])}>
-          <button type="button" className="tw-link" disabled={busy || !resource.canShare || !!intent} onClick={() => void select(resource)}>
+          <button type="button" className="tw-link" disabled={locked || !resource.canShare} aria-pressed={choice === resource}
+            onClick={() => setChoice(resource)}>
             {resource.reference.dataset}
           </button>
         </li>)}</ul>
-        {discovery.cursor && <button type="button" className="tw-link" disabled={busy || !!intent}
+        {discovery.cursor && <button type="button" className="tw-link" disabled={locked}
           onClick={() => void discover(discovery.scope, discovery.cursor!)}>{t('tw_dataset_more')}</button>}
         {!busy && !error && !items.length && <p>{t('tw_dataset_empty')}</p>}
         {error && <p role="alert">{messageErrorText(error, locale)}</p>}
-        {choice && <form onSubmit={event => void publish(event)}>
-          <h3>{choice.text}</h3>
-          <p>{t('tw_dataset_audience_fmt', choice.audience.map(participantName).join(' · '))}</p>
-          <label>{t('tw_dataset_access')} <select value={mode} disabled={busy || !!intent} onChange={event => setMode(event.currentTarget.value as Mode)}>
-            <option value="pinned">{t('tw_dataset_fixed')}</option>
-            {choice.resource.reference.kind === 'dataset' && choice.resource.access !== 'pinned' && <option value="live">{t('tw_dataset_live')}</option>}
-            {choice.resource.reference.kind === 'dataset' && choice.resource.access === 'edit' && <option value="edit">{t('tw_dataset_edit')}</option>}
-          </select></label>
-          <fieldset disabled={busy || !!intent}>
-            <legend>{t('tw_dataset_fields')}</legend>
-            {choice.fields.map(field => <label key={field}>
-              <input type="checkbox" checked={fields.includes(field)}
-                onChange={event => setFields(current => event.target.checked ? [...current, field] : current.filter(id => id !== field))} /> {field}
-            </label>)}
-          </fieldset>
-          <label>{t('tw_dataset_partitions')} <input disabled={busy || !!intent} value={partitions}
-            onChange={event => setPartitions(event.currentTarget.value)} placeholder={t('tw_dataset_partition_hint')} /></label>
-          <button type="submit" className="tw-primary" disabled={busy || !fields.length}>
-            {intent ? t('tw_dataset_continue') : t('tw_dataset_share')}
-          </button>
-        </form>}
-        <form method="dialog"><button type="submit" className="tw-btn" disabled={busy}>{t('common_close')}</button></form>
+        {choice && <DatasetShareForm key={JSON.stringify([choice.reference, choice.via ?? null])} api={api} resource={choice}
+          destination={destination} generation={generation} locale={locale} participantName={participantName} sharedBot={sharedBot}
+          onBusy={setSharing} onPublished={() => dialog.current?.close()} />}
+        <form method="dialog"><button type="submit" className="tw-btn" disabled={locked}>{t('common_close')}</button></form>
       </div>
     </dialog>
   </>;
@@ -222,8 +247,17 @@ export function SharedDatasetCard({ api, reference, via, locale }: {
   }, []);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Pages only move forward by cursor: `back` are the cursors of the pages before this one, `at` is the cursor of this page.
+  const [back, setBack] = useState<(string | number | undefined)[]>([]);
+  const at = useRef<string | number>();
   const t = useTeamsText(locale);
   if (!api.datasets) return null;
+
+  function go(next: string | number | undefined, before: (string | number | undefined)[]): void {
+    at.current = next;
+    setBack(before);
+    void load(next);
+  }
 
   async function load(next?: string | number): Promise<void> {
     const current = ++sequence.current;
@@ -267,14 +301,14 @@ export function SharedDatasetCard({ api, reference, via, locale }: {
         record: row.reference.record, expectedRevision: row.reference.revision,
         schemaVersion: desc.schemaVersion, partition: row.partition, value,
       }, via), operation: editing.operation });
-      if (current === sequence.current) await load();
+      if (current === sequence.current) await load(at.current);
     } catch (failure) {
       if (current === sequence.current) { setError(codeOf(failure)); setBusy(false); }
     }
   }
 
   return <>
-    <button type="button" className="tw-link" onClick={() => { dialog.current?.showModal(); void load(); }}>
+    <button type="button" className="tw-link" onClick={() => { dialog.current?.showModal(); go(undefined, []); }}>
       {reference.kind === 'dataset' ? t('tw_dataset_open_live') : t('tw_dataset_open_fixed')}
     </button>
     <dialog className="tw-dialog tw-data-record" ref={dialog} aria-labelledby={heading}
@@ -302,11 +336,14 @@ export function SharedDatasetCard({ api, reference, via, locale }: {
           <button type="submit" className="tw-primary" disabled={busy}>{t('tw_dataset_save_record')}</button>
           <button type="button" className="tw-link" disabled={busy} onClick={() => setEditing(undefined)}>{t('tw_dataset_cancel_edit')}</button>
         </form>}
-        {page && (page.cursor ?? page.nextBlock) != null && <button type="button" className="tw-link" disabled={busy}
-          onClick={() => void load((page.cursor ?? page.nextBlock)!)}>{t('tw_dataset_next')}</button>}
-        {report?.cursor != null && <button type="button" className="tw-link" disabled={busy}
-          onClick={() => void load(report.cursor!)}>{t('tw_dataset_next')}</button>}
-        {!busy && !editing && reference.kind === 'dataset' && <button type="button" className="tw-link" onClick={() => void load()}>{t('tw_dataset_refresh')}</button>}
+        {(page || report) && <div className="tw-dsw-bar">
+          {back.length > 0 && <button type="button" className="tw-link" disabled={busy}
+            onClick={() => go(back.at(-1), back.slice(0, -1))}>{t('tw_dsw_previous')}</button>}
+          {(page ? (page.cursor ?? page.nextBlock) != null : report?.cursor != null) && <button type="button" className="tw-link" disabled={busy}
+            onClick={() => go((page ? (page.cursor ?? page.nextBlock) : report?.cursor)!, [...back, at.current])}>{t('tw_dataset_next')}</button>}
+        </div>}
+        {!busy && !editing && reference.kind === 'dataset' && <button type="button" className="tw-link" onClick={() => go(undefined, [])}>{t('tw_dataset_refresh')}</button>}
+        {reference.kind === 'dataset' && desc && <DatasetActivity api={api} dataset={reference.dataset} via={via} locale={locale} lazy />}
         <form method="dialog"><button type="submit" className="tw-btn">{t('common_close')}</button></form>
       </div>
     </dialog>

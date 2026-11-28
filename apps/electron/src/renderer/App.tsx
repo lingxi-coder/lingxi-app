@@ -5,6 +5,7 @@ import { tr } from './i18n/locale';
 import { useI18n } from './i18n/useI18n';
 import { LocalApps, LocalAppsTopBar } from './components/LocalApps';
 import { LocalAppDatasets } from './components/LocalAppDatasets';
+import { schemaFromReply } from '../../../../packages/teams/dataset-workspace-model.js';
 import './components/LocalApps.css';
 import { Bots } from './components/Bots';
 import { BotProposalAction } from './components/BotProposalCard';
@@ -21,7 +22,6 @@ import { FriendsPanel } from './components/FriendsPanel';
 // The Teams workspace's stylesheet (sidebar, page, panel and dialogs), imported once, here, as the package asks. Its rules are scoped to its own classes.
 import '../../../../packages/teams/styles';
 import { ChatTopbarTarget } from '../../../../packages/teams/ChatTopbar';
-import { PersonalChatData } from '../../../../packages/teams/PersonalChatData.js';
 import { DesktopDataSources } from './components/DesktopDataSources.js';
 import { useTeams } from './bridge/useTeams';
 import { useFriends } from './bridge/useFriends';
@@ -475,13 +475,16 @@ export function App() {
     setActivityView(false);
   }, [cancelLocalAppNavigation]);
   const showAppLibrary = useCallback(() => { setSidebarMode('apps'); openPage('apps'); }, [openPage, setSidebarMode]);
-  const showAppDatasets = useCallback(() => {
+  const [datasetSchemaDraft, setDatasetSchemaDraft] = useState<string>();
+  const openAppDatasets = useCallback((schemaDraft?: string) => {
     if (sessionNavigationBlocked()) return;
     leaveBots(() => {
+      setDatasetSchemaDraft(schemaDraft);
       setSidebarMode('apps');
       openPage('datasets');
     });
   }, [leaveBots, openPage, sessionNavigationBlocked, setSidebarMode]);
+  const showAppDatasets = useCallback(() => openAppDatasets(), [openAppDatasets]);
   const openAppDevelopmentChat = useCallback(async (chat: AppDevelopmentChat) => {
     if (sessionNavigationBlocked()) return;
     cancelLocalAppNavigation();
@@ -903,8 +906,7 @@ export function App() {
                   bridge={bridge}
                   dataActions={page === 'chat' && !botChat && !appChat && teams.workspace && teams.snapshot &&
                     <div className="no-drag" style={teamsTheme} key={teams.snapshot.uid}>
-                      <PersonalChatData uid={teams.snapshot.uid} api={teams.workspace.api} teams={teams.snapshot.teams}
-                        locale={locale} chatReply={lastChatReply} />
+                      <button type="button" className="tw-head-action no-drag" onClick={() => openAppDatasets(lastChatReply === undefined ? undefined : schemaFromReply(lastChatReply))}>{tr('apps_datasets')}</button>
                       <DesktopDataSources uid={teams.snapshot.uid} api={teams.workspace.api} teams={teams.snapshot.teams} locale={locale} />
                     </div>}
                   app={appChat ? { name: appWorkspace.activeGroup?.name ?? bridge.activeSession!.projectPath.split(/[\\/]+/).at(-1) ?? '', onOpen: showAppLibrary } : undefined}
@@ -940,7 +942,7 @@ export function App() {
             }} />
           {page === 'friends' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>}><FriendsPage friends={friends} locale={locale} notificationTarget={conversationNoticeTarget} /></Suspense>}
           <div style={{ display: page === 'apps' ? 'contents' : 'none' }}><LocalApps sidebarTarget={pageSidebar} visible={page === 'apps'} onCreate={() => openLocalAppChat()} onDevelopmentBlocked={() => setLocalAppNavigationError(tr('local_app_development_requires_code'))} canDevelop={bridge.bootstrap?.conversationSpaces.activeMode === 'code' && !bridge.sessionLoading} /></div>
-          {page === 'datasets' && <LocalAppDatasets locale={locale} teamsTheme={teamsTheme} sidebarTarget={sidebarCollapsed ? null : pageSidebar}
+          {page === 'datasets' && <LocalAppDatasets locale={locale} teamsTheme={teamsTheme} schemaDraft={datasetSchemaDraft} sidebarTarget={sidebarCollapsed ? null : pageSidebar}
             workspace={teams.workspace && teams.snapshot ? { uid: teams.snapshot.uid, api: teams.workspace.api, teams: teams.snapshot.teams } : undefined} />}
           {bots.available && botsApi && <div style={{ display: page === 'bots' ? 'contents' : 'none' }}>
             <Bots visible={page === 'bots'} bots={bots} api={botsApi} bridge={bridge}

@@ -263,13 +263,27 @@ test('the desktop sources are the Local App host and the data service of the sig
     teams: {
       localDataSource: async (uid: string, request: unknown) => { calls.push(['sources', uid, request]); return [{ source: 'orders-db', scope: { kind: 'personal' }, name: 'Orders', kind: 'postgres' }]; },
       data: async (uid: string, request: unknown) => { calls.push(['data', uid, request]); return { datasets: [{ dataset: 'orders', access: 'edit' }] }; },
+      datasets: async (uid: string, request: { command: { after?: string } }) => {
+        calls.push(['datasets', uid, request]);
+        const dataset = (id: string, access: string) => ({ reference: { kind: 'dataset', dataset: id }, via: null, access, canShare: true });
+        return request.command.after === undefined
+          ? { resources: [dataset('ds_1', 'edit'), { reference: { kind: 'record', dataset: 'ds_1' }, access: 'pinned' }], cursor: 'next' }
+          : { resources: [dataset('ds_2', 'live'), dataset('ds_1', 'live')], cursor: null };
+      },
     },
   };
   const sources = desktopScopeSources(host as never, 'u1');
   assert.deepEqual(await sources.localApps(), [{ id: 'sales', name: 'Sales Board' }], 'an id and a name; nothing else leaves the page');
   assert.equal((await sources.data!.sources()).length, 1);
-  assert.deepEqual(await sources.data!.datasets({ kind: 'personal' }), [{ dataset: 'orders', access: 'edit' }]);
-  assert.deepEqual(calls, [['sources', 'u1', { action: 'list' }], ['data', 'u1', { scope: { kind: 'personal' }, command: { action: 'datasets' } }]]);
+  assert.deepEqual(await sources.data!.datasets({ kind: 'team', teamId: 't1', conversationId: 'c1' } as never), [{ dataset: 'orders', access: 'edit' }]);
+  assert.deepEqual(await sources.data!.datasets({ kind: 'personal' }), [{ dataset: 'ds_1', access: 'edit' }, { dataset: 'ds_2', access: 'read' }],
+    'a person\'s own datasets are Dataset v2\'s, paged to the end');
+  assert.deepEqual(calls, [
+    ['sources', 'u1', { action: 'list' }],
+    ['data', 'u1', { scope: { kind: 'team', teamId: 't1', conversationId: 'c1' }, command: { action: 'datasets' } }],
+    ['datasets', 'u1', { protocol: 2, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25 } }],
+    ['datasets', 'u1', { protocol: 2, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25, after: 'next' } }],
+  ]);
 
   assert.equal(desktopScopeSources(host as never, undefined).data, undefined, 'no account, no data');
   assert.equal(desktopScopeSources({ localApps: host.localApps } as never, 'u1').data, undefined, 'no data service on this host');

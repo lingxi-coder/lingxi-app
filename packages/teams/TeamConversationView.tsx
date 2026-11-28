@@ -18,9 +18,7 @@ import { snippet } from './compose.js';
 import { Composer, composerLock } from './Composer';
 import { heldReplyErrorText, messageErrorText } from './errors.js';
 import { ApprovalCard } from './ApprovalCard';
-import { ConversationData } from './ConversationData.js';
 import { PrivatePreviewRequest } from './PrivatePreviewRequest.js';
-import { DataRecordButton } from './DataRecordButton.js';
 import { DatasetConversationPicker, SharedDatasetCard } from './DatasetConversation.js';
 import { DatasetPageCard, DatasetPagePublisher } from './DatasetPage.js';
 import { ReportCard } from './ReportViews.js';
@@ -233,7 +231,6 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         ...(postId ? { postId } : 'channelMode' in payload && payload.channelMode === 'posts' && !replyTo ? { channelPost: true as const } : {}),
         mentionEntities: 'mentionEntities' in payload ? payload.mentionEntities : undefined,
         formats: payload.formats,
-        dataRef: 'dataRef' in payload ? payload.dataRef : undefined,
       };
       outgoing.set(message.id, { message, intent, fileCount: 'attachments' in payload ? payload.attachments?.length ?? 0 : 0 });
     }
@@ -591,16 +588,10 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         {participant && !snapshot.offline && maintainedBot && <BotDatasetTaskSettings
           key={conversation.id + ':' + maintainedBot.revision} api={workspace.api} locale={locale} name={maintainedBot.name}
           scope={{ team: team.id, conversation: conversation.id, bot: maintainedBot.sharedBotId }} />}
-        {!channel && !friend && <ConversationData api={workspace.api} scope={{ kind: 'team', ...scope, conversationId: conversation.id }} locale={locale}
-          shareReport={participant && !lock && !snapshot.offline && conversation.kind !== 'bot_dm'
-            ? link => workspace.run(() => model.queue('create', link)) : undefined}
-          share={participant && !lock && !snapshot.offline && conversation.kind !== 'bot_dm'
-            ? (reference, text) => workspace.run(() => model.queue('create', text, undefined, undefined, [], [], reference))
-            : undefined}/>}
         {!channel && !friend && participant && !lock && !snapshot.offline && <PrivatePreviewRequest key={conversation.id}
           api={workspace.api} scope={{ kind: 'team', ...scope, conversationId: conversation.id }} locale={locale}
           request={offer => workspace.run(() => model.queue('create', 'Private data preview requested.', undefined,
-            undefined, [offer.sharedBotId], [], undefined, offer.source))} />}
+            undefined, [offer.sharedBotId], [], offer.source))} />}
         {auto.bots.length ? <button type="button" className="tw-icon-btn" aria-pressed={auto.on.length > 0} aria-label={t('teams_auto_reply_title')} title={t('teams_auto_reply_title')} onClick={() => setAutoReplyOpen(true)}><Icon name="bot" /></button> : null}
         {limitable.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_bot_scope_title')} title={t('teams_bot_scope_title')} onClick={() => setBotScopeOpen(true)}><Icon name="sliders" /></button> : null}
         {logBots.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_triage_title')} title={t('teams_triage_title')} onClick={() => setTriageOpen(true)}><Icon name="clock" /></button> : null}
@@ -688,9 +679,6 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
                 message.resourceGrant && !message.recalled &&
                 <DatasetPagePublisher api={workspace.api} destination={{ team: team.id, conversation: conversation.id }}
                   generation={team.generation} dataset={message.resourceRef.dataset} via={message.resourceGrant} locale={locale} />}
-              {message.dataRef && !message.recalled ? <DataRecordButton
-                api={workspace.api} scope={{ kind: 'team', teamId: team.id, conversationId: conversation.id, generation: team.generation }}
-                reference={message.dataRef} locale={locale} allowEdit /> : null}
               {!message.recalled && parseReportLink(message.text) && <ReportCard key={message.text} api={workspace.api}
                 scope={{ kind: 'team', ...scope, conversationId: conversation.id }} reference={parseReportLink(message.text)!} locale={locale} />}
               {message.attachments?.length && !message.recalled ? <MessageFiles api={workspace.api} scope={scope} files={message.attachments}

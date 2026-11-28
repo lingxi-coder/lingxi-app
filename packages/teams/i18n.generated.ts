@@ -838,6 +838,116 @@ export type TeamsKey =
   | 'tw_doc_open_revision_fmt'
   | 'tw_doc_revision'
   | 'tw_doc_revision_old_fmt'
+  | 'tw_dsw_actions'
+  | 'tw_dsw_activity_empty'
+  | 'tw_dsw_activity_more'
+  | 'tw_dsw_activity_retention'
+  | 'tw_dsw_activity_show'
+  | 'tw_dsw_cell_boolean'
+  | 'tw_dsw_cell_datetime'
+  | 'tw_dsw_cell_integer'
+  | 'tw_dsw_cell_json'
+  | 'tw_dsw_cell_number'
+  | 'tw_dsw_cell_required'
+  | 'tw_dsw_choose_conversation'
+  | 'tw_dsw_choose_team'
+  | 'tw_dsw_conversation'
+  | 'tw_dsw_create'
+  | 'tw_dsw_create_csv'
+  | 'tw_dsw_create_fields'
+  | 'tw_dsw_create_from'
+  | 'tw_dsw_csv_empty'
+  | 'tw_dsw_csv_file'
+  | 'tw_dsw_csv_hint'
+  | 'tw_dsw_csv_no_header'
+  | 'tw_dsw_csv_preview'
+  | 'tw_dsw_csv_row_fmt'
+  | 'tw_dsw_csv_row_size_fmt'
+  | 'tw_dsw_csv_rows_fmt'
+  | 'tw_dsw_csv_too_large'
+  | 'tw_dsw_csv_too_many_columns'
+  | 'tw_dsw_csv_too_many_rows'
+  | 'tw_dsw_delete'
+  | 'tw_dsw_delete_body'
+  | 'tw_dsw_delete_title_fmt'
+  | 'tw_dsw_empty'
+  | 'tw_dsw_empty_hint'
+  | 'tw_dsw_error_access'
+  | 'tw_dsw_error_backfill'
+  | 'tw_dsw_error_conflict'
+  | 'tw_dsw_error_invalid'
+  | 'tw_dsw_error_missing'
+  | 'tw_dsw_error_quota'
+  | 'tw_dsw_error_unavailable'
+  | 'tw_dsw_event_archived_fmt'
+  | 'tw_dsw_event_changed_fmt'
+  | 'tw_dsw_field_add'
+  | 'tw_dsw_field_name'
+  | 'tw_dsw_field_remove_fmt'
+  | 'tw_dsw_field_required'
+  | 'tw_dsw_field_type'
+  | 'tw_dsw_fields'
+  | 'tw_dsw_import_progress_fmt'
+  | 'tw_dsw_import_retry'
+  | 'tw_dsw_importing'
+  | 'tw_dsw_kind_boolean'
+  | 'tw_dsw_kind_datetime'
+  | 'tw_dsw_kind_integer'
+  | 'tw_dsw_kind_number'
+  | 'tw_dsw_kind_other'
+  | 'tw_dsw_kind_string'
+  | 'tw_dsw_list_label'
+  | 'tw_dsw_load_failed'
+  | 'tw_dsw_loading'
+  | 'tw_dsw_migration_cancelled'
+  | 'tw_dsw_migration_continue'
+  | 'tw_dsw_migration_done_fmt'
+  | 'tw_dsw_migration_failed_fmt'
+  | 'tw_dsw_migration_forget'
+  | 'tw_dsw_migration_resume'
+  | 'tw_dsw_migration_running_fmt'
+  | 'tw_dsw_name'
+  | 'tw_dsw_new'
+  | 'tw_dsw_no'
+  | 'tw_dsw_no_teams'
+  | 'tw_dsw_none'
+  | 'tw_dsw_opening'
+  | 'tw_dsw_pages_hint'
+  | 'tw_dsw_pages_share_first'
+  | 'tw_dsw_preview_invalid_fmt'
+  | 'tw_dsw_preview_ok_fmt'
+  | 'tw_dsw_previous'
+  | 'tw_dsw_problem_blank'
+  | 'tw_dsw_problem_empty'
+  | 'tw_dsw_problem_long'
+  | 'tw_dsw_problem_many'
+  | 'tw_dsw_problem_name'
+  | 'tw_dsw_provider_cloud'
+  | 'tw_dsw_record_add'
+  | 'tw_dsw_record_archive'
+  | 'tw_dsw_record_archive_body'
+  | 'tw_dsw_record_archive_fmt'
+  | 'tw_dsw_record_edit_fmt'
+  | 'tw_dsw_records_empty'
+  | 'tw_dsw_share_denied'
+  | 'tw_dsw_share_done'
+  | 'tw_dsw_share_hint'
+  | 'tw_dsw_structure_apply'
+  | 'tw_dsw_structure_breaking'
+  | 'tw_dsw_structure_check'
+  | 'tw_dsw_structure_defaults'
+  | 'tw_dsw_structure_drop_fmt'
+  | 'tw_dsw_structure_migrate'
+  | 'tw_dsw_tab_activity'
+  | 'tw_dsw_tab_pages'
+  | 'tw_dsw_tab_records'
+  | 'tw_dsw_tab_share'
+  | 'tw_dsw_tab_structure'
+  | 'tw_dsw_team'
+  | 'tw_dsw_title'
+  | 'tw_dsw_use_reply_schema'
+  | 'tw_dsw_version_fmt'
+  | 'tw_dsw_yes'
   | 'tw_edited_tag'
   | 'tw_error_access_changed'
   | 'tw_error_already_offered'
@@ -1927,6 +2037,116 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_doc_open_revision_fmt: { en: 'Open revision %1$s', 'zh-Hans': '打开版本 %1$s', 'zh-Hant': '開啟版本 %1$s', ja: 'リビジョン %1$s を開く', ko: '리비전 %1$s 열기' },
   tw_doc_revision: { en: 'Revision', 'zh-Hans': '版本', 'zh-Hant': '版本', ja: 'リビジョン', ko: '리비전' },
   tw_doc_revision_old_fmt: { en: 'Revision %1$s of %2$s · an earlier version', 'zh-Hans': '版本 %1$s / %2$s · 较早的版本', 'zh-Hant': '版本 %1$s / %2$s · 較早的版本', ja: 'リビジョン %1$s / %2$s · 以前のバージョン', ko: '리비전 %1$s / %2$s · 이전 버전' },
+  tw_dsw_actions: { en: 'Actions', 'zh-Hans': '操作', 'zh-Hant': '操作', ja: '操作', ko: '작업' },
+  tw_dsw_activity_empty: { en: 'No changes in the last 30 days.', 'zh-Hans': '最近 30 天没有变更。', 'zh-Hant': '最近 30 天沒有變更。', ja: '過去 30 日間の変更はありません。', ko: '최근 30일간 변경이 없습니다.' },
+  tw_dsw_activity_more: { en: 'Load more', 'zh-Hans': '加载更多', 'zh-Hant': '載入更多', ja: 'さらに読み込む', ko: '더 불러오기' },
+  tw_dsw_activity_retention: { en: 'Older changes are about to expire. Events are kept for 30 days.', 'zh-Hans': '较早的变更即将过期，动态只保留 30 天。', 'zh-Hant': '較早的變更即將過期，動態只保留 30 天。', ja: '古い変更はまもなく失効します。履歴は 30 日間保持されます。', ko: '오래된 변경 내용이 곧 만료됩니다. 활동은 30일간 보관됩니다.' },
+  tw_dsw_activity_show: { en: 'Show activity', 'zh-Hans': '查看动态', 'zh-Hant': '檢視動態', ja: 'アクティビティを表示', ko: '활동 보기' },
+  tw_dsw_cell_boolean: { en: 'Enter true or false', 'zh-Hans': '请输入 true 或 false', 'zh-Hant': '請輸入 true 或 false', ja: 'true か false を入力してください', ko: 'true 또는 false를 입력하세요' },
+  tw_dsw_cell_datetime: { en: 'Enter a date and time such as 2026-01-31T09:00:00Z', 'zh-Hans': '请输入日期时间，如 2026-01-31T09:00:00Z', 'zh-Hant': '請輸入日期時間，如 2026-01-31T09:00:00Z', ja: '2026-01-31T09:00:00Z のような日時を入力してください', ko: '2026-01-31T09:00:00Z 형식의 날짜와 시간을 입력하세요' },
+  tw_dsw_cell_integer: { en: 'Enter a whole number', 'zh-Hans': '请输入整数', 'zh-Hant': '請輸入整數', ja: '整数を入力してください', ko: '정수를 입력하세요' },
+  tw_dsw_cell_json: { en: 'Enter valid JSON', 'zh-Hans': '请输入有效的 JSON', 'zh-Hant': '請輸入有效的 JSON', ja: '有効な JSON を入力してください', ko: '올바른 JSON을 입력하세요' },
+  tw_dsw_cell_number: { en: 'Enter a number', 'zh-Hans': '请输入数字', 'zh-Hant': '請輸入數字', ja: '数値を入力してください', ko: '숫자를 입력하세요' },
+  tw_dsw_cell_required: { en: 'Required', 'zh-Hans': '不能为空', 'zh-Hant': '不可為空', ja: '必須', ko: '필수 항목입니다' },
+  tw_dsw_choose_conversation: { en: 'Choose a conversation', 'zh-Hans': '选择会话', 'zh-Hant': '選擇對話', ja: '会話を選択', ko: '대화 선택' },
+  tw_dsw_choose_team: { en: 'Choose a Team', 'zh-Hans': '选择团队', 'zh-Hant': '選擇團隊', ja: 'チームを選択', ko: '팀 선택' },
+  tw_dsw_conversation: { en: 'Conversation', 'zh-Hans': '会话', 'zh-Hant': '對話', ja: '会話', ko: '대화' },
+  tw_dsw_create: { en: 'Create dataset', 'zh-Hans': '创建数据集', 'zh-Hant': '建立資料集', ja: 'データセットを作成', ko: '데이터세트 만들기' },
+  tw_dsw_create_csv: { en: 'CSV file', 'zh-Hans': 'CSV 文件', 'zh-Hant': 'CSV 檔案', ja: 'CSV ファイル', ko: 'CSV 파일' },
+  tw_dsw_create_fields: { en: 'Fields', 'zh-Hans': '字段', 'zh-Hant': '欄位', ja: 'フィールド', ko: '필드' },
+  tw_dsw_create_from: { en: 'Create from', 'zh-Hans': '创建方式', 'zh-Hant': '建立方式', ja: '作成方法', ko: '만드는 방법' },
+  tw_dsw_csv_empty: { en: 'The file has no data rows.', 'zh-Hans': '文件里没有数据行。', 'zh-Hant': '檔案中沒有資料列。', ja: 'データ行がありません。', ko: '데이터 행이 없습니다.' },
+  tw_dsw_csv_file: { en: 'CSV file', 'zh-Hans': 'CSV 文件', 'zh-Hant': 'CSV 檔案', ja: 'CSV ファイル', ko: 'CSV 파일' },
+  tw_dsw_csv_hint: { en: 'The first line holds the field names. Types are guessed from the rows; check them before creating.', 'zh-Hans': '第一行是字段名，类型按各行内容推断，创建前请核对。', 'zh-Hant': '第一行是欄位名稱，類型依各列內容推斷，建立前請確認。', ja: '1 行目はフィールド名です。型は各行から推定されるので、作成前に確認してください。', ko: '첫 줄은 필드 이름입니다. 유형은 각 행에서 추정하므로 만들기 전에 확인하세요.' },
+  tw_dsw_csv_no_header: { en: 'The first line must name the fields.', 'zh-Hans': '第一行需要写明字段名。', 'zh-Hant': '第一行需要寫明欄位名稱。', ja: '1 行目にフィールド名が必要です。', ko: '첫 줄에 필드 이름이 있어야 합니다.' },
+  tw_dsw_csv_preview: { en: 'First rows', 'zh-Hans': '前几行', 'zh-Hant': '前幾列', ja: '先頭の行', ko: '처음 몇 행' },
+  tw_dsw_csv_row_fmt: { en: 'Line %1$d, %2$s: %3$s', 'zh-Hans': '第 %1$d 行，%2$s：%3$s', 'zh-Hant': '第 %1$d 列，%2$s：%3$s', ja: '%1$d 行目、%2$s：%3$s', ko: '%1$d행, %2$s: %3$s' },
+  tw_dsw_csv_row_size_fmt: { en: 'Line %1$d is too large to store (96 KiB limit).', 'zh-Hans': '第 %1$d 行太大，无法保存（上限 96 KiB）。', 'zh-Hant': '第 %1$d 列太大，無法儲存（上限 96 KiB）。', ja: '%1$d 行目が大きすぎて保存できません（上限 96 KiB）。', ko: '%1$d행이 너무 커서 저장할 수 없습니다(최대 96KiB).' },
+  tw_dsw_csv_rows_fmt: { en: '%1$d rows will be imported.', 'zh-Hans': '将导入 %1$d 行。', 'zh-Hant': '將匯入 %1$d 列。', ja: '%1$d 行を取り込みます。', ko: '%1$d행을 가져옵니다.' },
+  tw_dsw_csv_too_large: { en: 'The file is larger than 4 MB.', 'zh-Hans': '文件超过 4 MB。', 'zh-Hant': '檔案超過 4 MB。', ja: 'ファイルが 4 MB を超えています。', ko: '파일이 4MB를 넘습니다.' },
+  tw_dsw_csv_too_many_columns: { en: 'A dataset can have up to 64 fields.', 'zh-Hans': '一个数据集最多 64 个字段。', 'zh-Hant': '一個資料集最多 64 個欄位。', ja: 'データセットのフィールドは最大 64 個です。', ko: '데이터세트의 필드는 최대 64개입니다.' },
+  tw_dsw_csv_too_many_rows: { en: 'Import up to 5,000 rows at a time.', 'zh-Hans': '一次最多导入 5,000 行。', 'zh-Hant': '一次最多匯入 5,000 列。', ja: '一度に取り込めるのは 5,000 行までです。', ko: '한 번에 5,000행까지 가져올 수 있습니다.' },
+  tw_dsw_delete: { en: 'Delete', 'zh-Hans': '删除', 'zh-Hant': '刪除', ja: '削除', ko: '삭제' },
+  tw_dsw_delete_body: { en: 'The dataset and its records are removed from your account and from every conversation it was shared in.', 'zh-Hans': '数据集及其记录会从你的账号和所有分享过的会话中移除。', 'zh-Hant': '資料集及其記錄會從你的帳號和所有分享過的對話中移除。', ja: 'データセットとそのレコードは、アカウントと共有先のすべての会話から削除されます。', ko: '데이터세트와 레코드가 내 계정과 공유한 모든 대화에서 삭제됩니다.' },
+  tw_dsw_delete_title_fmt: { en: 'Delete “%1$s”?', 'zh-Hans': '删除“%1$s”？', 'zh-Hant': '刪除「%1$s」？', ja: '「%1$s」を削除しますか？', ko: '“%1$s”을(를) 삭제할까요?' },
+  tw_dsw_empty: { en: 'No datasets yet', 'zh-Hans': '还没有数据集', 'zh-Hant': '尚無資料集', ja: 'データセットがありません', ko: '아직 데이터세트가 없습니다' },
+  tw_dsw_empty_hint: { en: 'Create one from fields or import a CSV file.', 'zh-Hans': '用字段新建，或导入 CSV 文件。', 'zh-Hant': '用欄位新增，或匯入 CSV 檔案。', ja: 'フィールドから作成するか、CSV ファイルを取り込みます。', ko: '필드로 만들거나 CSV 파일을 가져오세요.' },
+  tw_dsw_error_access: { en: 'You do not have access to do this.', 'zh-Hans': '你没有权限执行此操作。', 'zh-Hant': '你沒有權限執行此操作。', ja: 'この操作を行う権限がありません。', ko: '이 작업을 할 권한이 없습니다.' },
+  tw_dsw_error_backfill: { en: 'Older activity has expired. Refresh to start again.', 'zh-Hans': '较早的动态已过期，请刷新后重新开始。', 'zh-Hant': '較早的動態已過期，請重新整理後重新開始。', ja: '古いアクティビティは失効しました。更新して最初からやり直してください。', ko: '오래된 활동이 만료되었습니다. 새로 고쳐 다시 시작하세요.' },
+  tw_dsw_error_conflict: { en: 'It changed somewhere else. Refresh and try again.', 'zh-Hans': '内容已在别处变更，请刷新后重试。', 'zh-Hant': '內容已在別處變更，請重新整理後再試。', ja: '別の場所で変更されました。更新してからやり直してください。', ko: '다른 곳에서 변경되었습니다. 새로 고친 후 다시 시도하세요.' },
+  tw_dsw_error_invalid: { en: 'The input is not valid for this dataset.', 'zh-Hans': '输入内容不符合这个数据集的要求。', 'zh-Hant': '輸入內容不符合這個資料集的要求。', ja: '入力がこのデータセットの条件に合っていません。', ko: '입력이 이 데이터세트에 맞지 않습니다.' },
+  tw_dsw_error_missing: { en: 'This dataset no longer exists.', 'zh-Hans': '这个数据集已不存在。', 'zh-Hant': '這個資料集已不存在。', ja: 'このデータセットは存在しません。', ko: '이 데이터세트가 더 이상 없습니다.' },
+  tw_dsw_error_quota: { en: 'Too many requests. Try again in a moment.', 'zh-Hans': '请求过多，请稍后再试。', 'zh-Hant': '請求過多，請稍後再試。', ja: 'リクエストが多すぎます。しばらくしてからやり直してください。', ko: '요청이 너무 많습니다. 잠시 후 다시 시도하세요.' },
+  tw_dsw_error_unavailable: { en: 'Datasets are unavailable right now. Try again.', 'zh-Hans': '数据集暂时不可用，请重试。', 'zh-Hant': '資料集暫時無法使用，請重試。', ja: 'データセットは現在利用できません。もう一度お試しください。', ko: '지금은 데이터세트를 사용할 수 없습니다. 다시 시도하세요.' },
+  tw_dsw_event_archived_fmt: { en: 'Record %1$s archived', 'zh-Hans': '记录 %1$s 已归档', 'zh-Hant': '記錄 %1$s 已封存', ja: 'レコード %1$s をアーカイブしました', ko: '레코드 %1$s 보관됨' },
+  tw_dsw_event_changed_fmt: { en: 'Record %1$s changed (revision %2$d)', 'zh-Hans': '记录 %1$s 已变更（第 %2$d 版）', 'zh-Hant': '記錄 %1$s 已變更（第 %2$d 版）', ja: 'レコード %1$s が変更されました（リビジョン %2$d）', ko: '레코드 %1$s 변경됨(리비전 %2$d)' },
+  tw_dsw_field_add: { en: 'Add field', 'zh-Hans': '添加字段', 'zh-Hant': '新增欄位', ja: 'フィールドを追加', ko: '필드 추가' },
+  tw_dsw_field_name: { en: 'Field name', 'zh-Hans': '字段名', 'zh-Hant': '欄位名稱', ja: 'フィールド名', ko: '필드 이름' },
+  tw_dsw_field_remove_fmt: { en: 'Remove field %1$s', 'zh-Hans': '移除字段 %1$s', 'zh-Hant': '移除欄位 %1$s', ja: 'フィールド %1$s を削除', ko: '필드 %1$s 제거' },
+  tw_dsw_field_required: { en: 'Required', 'zh-Hans': '必填', 'zh-Hant': '必填', ja: '必須', ko: '필수' },
+  tw_dsw_field_type: { en: 'Type', 'zh-Hans': '类型', 'zh-Hant': '類型', ja: '型', ko: '유형' },
+  tw_dsw_fields: { en: 'Fields', 'zh-Hans': '字段', 'zh-Hant': '欄位', ja: 'フィールド', ko: '필드' },
+  tw_dsw_import_progress_fmt: { en: '%1$d of %2$d rows', 'zh-Hans': '%1$d / %2$d 行', 'zh-Hant': '%1$d / %2$d 列', ja: '%1$d / %2$d 行', ko: '%1$d / %2$d행' },
+  tw_dsw_import_retry: { en: 'The dataset was created. Retry to finish the import.', 'zh-Hans': '数据集已创建。重试即可继续导入。', 'zh-Hant': '資料集已建立。重試即可繼續匯入。', ja: 'データセットは作成済みです。再試行して取り込みを続けます。', ko: '데이터세트는 만들어졌습니다. 다시 시도하면 가져오기를 이어 갑니다.' },
+  tw_dsw_importing: { en: 'Import progress', 'zh-Hans': '导入进度', 'zh-Hant': '匯入進度', ja: '取り込みの進捗', ko: '가져오기 진행률' },
+  tw_dsw_kind_boolean: { en: 'Yes or no', 'zh-Hans': '是/否', 'zh-Hant': '是／否', ja: 'はい／いいえ', ko: '예/아니요' },
+  tw_dsw_kind_datetime: { en: 'Date and time', 'zh-Hans': '日期和时间', 'zh-Hant': '日期與時間', ja: '日時', ko: '날짜 및 시간' },
+  tw_dsw_kind_integer: { en: 'Whole number', 'zh-Hans': '整数', 'zh-Hant': '整數', ja: '整数', ko: '정수' },
+  tw_dsw_kind_number: { en: 'Number', 'zh-Hans': '数字', 'zh-Hant': '數字', ja: '数値', ko: '숫자' },
+  tw_dsw_kind_other: { en: 'Custom', 'zh-Hans': '自定义', 'zh-Hant': '自訂', ja: 'カスタム', ko: '사용자 지정' },
+  tw_dsw_kind_string: { en: 'Text', 'zh-Hans': '文本', 'zh-Hant': '文字', ja: 'テキスト', ko: '텍스트' },
+  tw_dsw_list_label: { en: 'Datasets', 'zh-Hans': '数据集', 'zh-Hant': '資料集', ja: 'データセット', ko: '데이터세트' },
+  tw_dsw_load_failed: { en: 'Could not load datasets.', 'zh-Hans': '无法载入数据集。', 'zh-Hant': '無法載入資料集。', ja: 'データセットを読み込めませんでした。', ko: '데이터세트를 불러오지 못했습니다.' },
+  tw_dsw_loading: { en: 'Loading…', 'zh-Hans': '正在载入…', 'zh-Hant': '正在載入…', ja: '読み込み中…', ko: '불러오는 중…' },
+  tw_dsw_migration_cancelled: { en: 'Update cancelled. Nothing was changed.', 'zh-Hans': '已取消更新，没有做任何改动。', 'zh-Hant': '已取消更新，未做任何變更。', ja: '更新を取り消しました。変更は行われていません。', ko: '업데이트를 취소했습니다. 변경된 내용은 없습니다.' },
+  tw_dsw_migration_continue: { en: 'Continue', 'zh-Hans': '继续', 'zh-Hant': '繼續', ja: '続行', ko: '계속' },
+  tw_dsw_migration_done_fmt: { en: 'Structure updated. %1$d records rewritten.', 'zh-Hans': '结构已更新，重写了 %1$d 条记录。', 'zh-Hant': '結構已更新，重寫了 %1$d 筆記錄。', ja: '構造を更新しました。%1$d 件のレコードを書き換えました。', ko: '구조를 업데이트했습니다. 레코드 %1$d개를 다시 썼습니다.' },
+  tw_dsw_migration_failed_fmt: { en: 'Some records do not fit: %1$s. Nothing was changed.', 'zh-Hans': '部分记录不符合新结构：%1$s。没有做任何改动。', 'zh-Hant': '部分記錄不符合新結構：%1$s。未做任何變更。', ja: '合わないレコードがあります：%1$s。変更は行われていません。', ko: '맞지 않는 레코드가 있습니다: %1$s. 변경된 내용은 없습니다.' },
+  tw_dsw_migration_forget: { en: 'Dismiss', 'zh-Hans': '忽略', 'zh-Hant': '忽略', ja: '閉じる', ko: '닫기' },
+  tw_dsw_migration_resume: { en: 'A structure update was started and not finished.', 'zh-Hans': '有一次结构更新已开始但尚未完成。', 'zh-Hant': '有一次結構更新已開始但尚未完成。', ja: '構造の更新が開始されたまま完了していません。', ko: '시작했지만 끝나지 않은 구조 업데이트가 있습니다.' },
+  tw_dsw_migration_running_fmt: { en: 'Updating… %1$d records done.', 'zh-Hans': '正在更新…已处理 %1$d 条记录。', 'zh-Hant': '正在更新…已處理 %1$d 筆記錄。', ja: '更新中… %1$d 件完了。', ko: '업데이트 중… 레코드 %1$d개 완료.' },
+  tw_dsw_name: { en: 'Name', 'zh-Hans': '名称', 'zh-Hant': '名稱', ja: '名前', ko: '이름' },
+  tw_dsw_new: { en: 'New dataset', 'zh-Hans': '新建数据集', 'zh-Hant': '新增資料集', ja: '新規データセット', ko: '새 데이터세트' },
+  tw_dsw_no: { en: 'No', 'zh-Hans': '否', 'zh-Hant': '否', ja: 'いいえ', ko: '아니요' },
+  tw_dsw_no_teams: { en: 'Join or create a Team to share datasets.', 'zh-Hans': '加入或创建团队后才能分享数据集。', 'zh-Hant': '加入或建立團隊後才能分享資料集。', ja: 'データセットを共有するには、チームに参加または作成してください。', ko: '데이터세트를 공유하려면 팀에 참여하거나 팀을 만드세요.' },
+  tw_dsw_none: { en: 'No datasets yet.', 'zh-Hans': '还没有数据集。', 'zh-Hant': '尚無資料集。', ja: 'データセットはまだありません。', ko: '아직 데이터세트가 없습니다.' },
+  tw_dsw_opening: { en: 'Opening dataset…', 'zh-Hans': '正在打开数据集…', 'zh-Hant': '正在開啟資料集…', ja: 'データセットを開いています…', ko: '데이터세트를 여는 중…' },
+  tw_dsw_pages_hint: { en: 'Publish an interactive page that shows this dataset to a conversation.', 'zh-Hans': '向会话发布一个展示此数据集的交互页面。', 'zh-Hant': '向對話發布一個顯示此資料集的互動頁面。', ja: 'このデータセットを表示するインタラクティブなページを会話に公開します。', ko: '이 데이터세트를 보여 주는 대화형 페이지를 대화에 게시합니다.' },
+  tw_dsw_pages_share_first: { en: 'Share this dataset to the conversation first.', 'zh-Hans': '请先把这个数据集分享到该会话。', 'zh-Hant': '請先把這個資料集分享到該對話。', ja: '先にこのデータセットをその会話に共有してください。', ko: '먼저 이 데이터세트를 해당 대화에 공유하세요.' },
+  tw_dsw_preview_invalid_fmt: { en: '%1$d records do not fit the new structure: %2$s', 'zh-Hans': '%1$d 条记录不符合新结构：%2$s', 'zh-Hant': '%1$d 筆記錄不符合新結構：%2$s', ja: '%1$d 件のレコードが新しい構造に合いません：%2$s', ko: '레코드 %1$d개가 새 구조에 맞지 않습니다: %2$s' },
+  tw_dsw_preview_ok_fmt: { en: '%1$d records can be updated.', 'zh-Hans': '%1$d 条记录可以更新。', 'zh-Hant': '%1$d 筆記錄可以更新。', ja: '%1$d 件のレコードを更新できます。', ko: '레코드 %1$d개를 업데이트할 수 있습니다.' },
+  tw_dsw_previous: { en: 'Previous page', 'zh-Hans': '上一页', 'zh-Hant': '上一頁', ja: '前のページ', ko: '이전 페이지' },
+  tw_dsw_problem_blank: { en: 'Every field needs a name.', 'zh-Hans': '每个字段都需要名称。', 'zh-Hant': '每個欄位都需要名稱。', ja: 'すべてのフィールドに名前が必要です。', ko: '모든 필드에 이름이 필요합니다.' },
+  tw_dsw_problem_empty: { en: 'Add at least one field.', 'zh-Hans': '至少添加一个字段。', 'zh-Hant': '至少新增一個欄位。', ja: 'フィールドを 1 つ以上追加してください。', ko: '필드를 하나 이상 추가하세요.' },
+  tw_dsw_problem_long: { en: 'Field names are limited to 80 characters.', 'zh-Hans': '字段名最多 80 个字符。', 'zh-Hant': '欄位名稱最多 80 個字元。', ja: 'フィールド名は 80 文字までです。', ko: '필드 이름은 80자까지입니다.' },
+  tw_dsw_problem_many: { en: 'A dataset can have up to 64 fields.', 'zh-Hans': '一个数据集最多 64 个字段。', 'zh-Hant': '一個資料集最多 64 個欄位。', ja: 'データセットのフィールドは最大 64 個です。', ko: '데이터세트의 필드는 최대 64개입니다.' },
+  tw_dsw_problem_name: { en: 'Enter a name for the dataset.', 'zh-Hans': '请输入数据集名称。', 'zh-Hant': '請輸入資料集名稱。', ja: 'データセット名を入力してください。', ko: '데이터세트 이름을 입력하세요.' },
+  tw_dsw_provider_cloud: { en: 'LingXi Cloud', 'zh-Hans': 'LingXi 云', 'zh-Hant': 'LingXi 雲端', ja: 'LingXi クラウド', ko: 'LingXi 클라우드' },
+  tw_dsw_record_add: { en: 'Add record', 'zh-Hans': '添加记录', 'zh-Hant': '新增記錄', ja: 'レコードを追加', ko: '레코드 추가' },
+  tw_dsw_record_archive: { en: 'Archive', 'zh-Hans': '归档', 'zh-Hant': '封存', ja: 'アーカイブ', ko: '보관' },
+  tw_dsw_record_archive_body: { en: 'An archived record no longer appears in the list. Its history is kept.', 'zh-Hans': '归档后的记录不再出现在列表中，历史会保留。', 'zh-Hant': '封存後的記錄不再出現在列表中，歷史會保留。', ja: 'アーカイブしたレコードは一覧に表示されなくなります。履歴は残ります。', ko: '보관한 레코드는 목록에 표시되지 않습니다. 기록은 유지됩니다.' },
+  tw_dsw_record_archive_fmt: { en: 'Archive record %1$s', 'zh-Hans': '归档记录 %1$s', 'zh-Hant': '封存記錄 %1$s', ja: 'レコード %1$s をアーカイブ', ko: '레코드 %1$s 보관' },
+  tw_dsw_record_edit_fmt: { en: 'Edit record %1$s', 'zh-Hans': '编辑记录 %1$s', 'zh-Hant': '編輯記錄 %1$s', ja: 'レコード %1$s を編集', ko: '레코드 %1$s 편집' },
+  tw_dsw_records_empty: { en: 'No records yet.', 'zh-Hans': '还没有记录。', 'zh-Hant': '尚無記錄。', ja: 'レコードはまだありません。', ko: '아직 레코드가 없습니다.' },
+  tw_dsw_share_denied: { en: 'You cannot share this dataset.', 'zh-Hans': '你无权分享这个数据集。', 'zh-Hant': '你無權分享這個資料集。', ja: 'このデータセットは共有できません。', ko: '이 데이터세트를 공유할 수 없습니다.' },
+  tw_dsw_share_done: { en: 'Shared to the conversation.', 'zh-Hans': '已分享到会话。', 'zh-Hant': '已分享到對話。', ja: '会話に共有しました。', ko: '대화에 공유했습니다.' },
+  tw_dsw_share_hint: { en: 'Share this dataset with the people in a Team conversation.', 'zh-Hans': '把这个数据集分享给团队会话中的成员。', 'zh-Hant': '把這個資料集分享給團隊對話中的成員。', ja: 'このデータセットをチームの会話のメンバーと共有します。', ko: '이 데이터세트를 팀 대화의 구성원과 공유합니다.' },
+  tw_dsw_structure_apply: { en: 'Apply', 'zh-Hans': '应用', 'zh-Hant': '套用', ja: '適用', ko: '적용' },
+  tw_dsw_structure_breaking: { en: 'This change rewrites the stored records. Check them first.', 'zh-Hans': '这个改动会重写已有记录，请先检查。', 'zh-Hant': '這個變更會重寫既有記錄，請先檢查。', ja: 'この変更は保存済みのレコードを書き換えます。先に確認してください。', ko: '이 변경은 저장된 레코드를 다시 씁니다. 먼저 확인하세요.' },
+  tw_dsw_structure_check: { en: 'Check records', 'zh-Hans': '检查记录', 'zh-Hant': '檢查記錄', ja: 'レコードを確認', ko: '레코드 확인' },
+  tw_dsw_structure_defaults: { en: 'Value for existing records', 'zh-Hans': '已有记录的取值', 'zh-Hant': '既有記錄的值', ja: '既存レコードの値', ko: '기존 레코드의 값' },
+  tw_dsw_structure_drop_fmt: { en: 'Removing %1$s deletes its values from every record.', 'zh-Hans': '移除 %1$s 会删除所有记录中的对应值。', 'zh-Hant': '移除 %1$s 會刪除所有記錄中的對應值。', ja: '%1$s を削除すると、すべてのレコードからその値が削除されます。', ko: '%1$s을(를) 제거하면 모든 레코드에서 해당 값이 삭제됩니다.' },
+  tw_dsw_structure_migrate: { en: 'Update structure', 'zh-Hans': '更新结构', 'zh-Hant': '更新結構', ja: '構造を更新', ko: '구조 업데이트' },
+  tw_dsw_tab_activity: { en: 'Activity', 'zh-Hans': '动态', 'zh-Hant': '動態', ja: 'アクティビティ', ko: '활동' },
+  tw_dsw_tab_pages: { en: 'Pages', 'zh-Hans': '页面', 'zh-Hant': '頁面', ja: 'ページ', ko: '페이지' },
+  tw_dsw_tab_records: { en: 'Records', 'zh-Hans': '记录', 'zh-Hant': '記錄', ja: 'レコード', ko: '레코드' },
+  tw_dsw_tab_share: { en: 'Share', 'zh-Hans': '分享', 'zh-Hant': '分享', ja: '共有', ko: '공유' },
+  tw_dsw_tab_structure: { en: 'Structure', 'zh-Hans': '结构', 'zh-Hant': '結構', ja: '構造', ko: '구조' },
+  tw_dsw_team: { en: 'Team', 'zh-Hans': '团队', 'zh-Hant': '團隊', ja: 'チーム', ko: '팀' },
+  tw_dsw_title: { en: 'Datasets', 'zh-Hans': '数据集', 'zh-Hant': '資料集', ja: 'データセット', ko: '데이터세트' },
+  tw_dsw_use_reply_schema: { en: 'Use the schema from the latest reply', 'zh-Hans': '使用最近回复中的 Schema', 'zh-Hant': '使用最近回覆中的 Schema', ja: '最新の返信のスキーマを使う', ko: '최근 답변의 스키마 사용' },
+  tw_dsw_version_fmt: { en: 'Structure version %1$d', 'zh-Hans': '结构版本 %1$d', 'zh-Hant': '結構版本 %1$d', ja: '構造バージョン %1$d', ko: '구조 버전 %1$d' },
+  tw_dsw_yes: { en: 'Yes', 'zh-Hans': '是', 'zh-Hant': '是', ja: 'はい', ko: '예' },
   tw_edited_tag: { en: 'edited', 'zh-Hans': '已编辑', 'zh-Hant': '已編輯', ja: '編集済み', ko: '수정됨' },
   tw_error_access_changed: { en: 'Access changed. Return to members and refresh before continuing.', 'zh-Hans': '访问权限已变化，请返回成员页并刷新。', 'zh-Hant': '存取權限已變更，請返回成員頁並重新整理。', ja: 'アクセス権が変更されました。メンバー画面に戻り、更新してから続けてください。', ko: '접근 권한이 변경되었습니다. 멤버 화면으로 돌아가 새로 고친 뒤 계속하세요.' },
   tw_error_already_offered: { en: 'This Bot is already offered to someone. Take that offer back first.', 'zh-Hans': '此 Bot 已邀请他人接手，请先收回该邀请。', 'zh-Hant': '此 Bot 已邀請他人接手，請先收回該邀請。', ja: 'この Bot はすでに別の人に引き継ぎを申し出ています。先にその申し出を取り下げてください。', ko: '이 Bot은 이미 다른 사람에게 인계를 제안했습니다. 먼저 그 제안을 철회하세요.' },

@@ -6,6 +6,7 @@
  * page cannot tell (no account, no connection) it says so and shows what the Bot has as it is.
  */
 
+import { discoverRequest } from '../../../../../packages/teams/dataset-workspace-model';
 import type { DataScope, ManagedDataSource, VisibleDataSet } from '../../../../../packages/teams/lingxi-data';
 import type { BotDatasetScopeUi, BotScopeUi } from '../../shared/bots';
 import type { LingxiApi } from './lingxi';
@@ -38,11 +39,32 @@ export function desktopScopeSources(host: Pick<LingxiApi, 'localApps' | 'teams'>
           if (!Array.isArray(rows)) throw new Error('The data sources could not be read.');
           return rows;
         },
-        datasets: async (scope: DataScope) => (await teams.data<{ datasets: VisibleDataSet[] }>(uid, { scope, command: { action: 'datasets' } })).datasets,
+        // Dataset v2 lists the person's own datasets; the data service answers `datasets` for a Team scope only.
+        datasets: async (scope: DataScope) => scope.kind === 'personal'
+          ? ownDatasets(teams.datasets.bind(teams), uid)
+          : (await teams.data<{ datasets: VisibleDataSet[] }>(uid, { scope, command: { action: 'datasets' } })).datasets,
       },
     } : {}),
   };
 }
+
+/** The datasets the signed-in person owns, read page by page from Dataset v2; `edit` where they can write, `read` otherwise. */
+async function ownDatasets(send: (uid: string, request: Record<string, unknown>) => Promise<unknown>, uid: string): Promise<VisibleDataSet[]> {
+  const found = new Map<string, VisibleDataSet>();
+  let after: string | null = null;
+  for (let page = 0; page < OWN_DATASET_PAGES; page += 1) {
+    const answer = await send(uid, discoverRequest(after)) as { resources?: Array<{ reference?: { kind?: string; dataset?: string }; access?: string }>; cursor?: string | null };
+    for (const { reference, access } of answer.resources ?? []) {
+      if (reference?.kind !== 'dataset' || typeof reference.dataset !== 'string' || found.get(reference.dataset)?.access === 'edit') continue;
+      found.set(reference.dataset, { dataset: reference.dataset, access: access === 'edit' ? 'edit' : 'read' });
+    }
+    after = answer.cursor ?? null;
+    if (after === null) break;
+  }
+  return [...found.values()];
+}
+
+const OWN_DATASET_PAGES = 40;
 
 export interface ScopeSource {
   source: string;

@@ -1,7 +1,6 @@
 import type { ChannelCommand, ChannelPosting } from './channel-settings.js';
 import type { MentionEntity } from './mentions.js';
 import type { ResourceRef } from './dataset-resource.js';
-import { parseDataRef, type DataRef } from './lingxi-data.js';
 import type { TeamVisualization } from './visualization.js';
 import { validMessageFormats, type MessageFormat } from './message-format.js';
 import { isMemberExecutionCommand } from './execution-validation.js';
@@ -58,7 +57,6 @@ export interface TeamMessage {
   formats?: MessageFormat[];
   /** Files the message carries, in the order they were added. */
   attachments?: MessageAttachment[];
-  dataRef?: DataRef;
   resourceRef?: ResourceRef;
   resourceGrant?: string;
   visualization?: TeamVisualization;
@@ -67,7 +65,7 @@ export interface TeamMessage {
 }
 export interface MessageScope { teamId: string; generation: number }
 export type MessageMutation = MessageScope & { action: 'mutate'; conversationId: string; messageId: string; changeId: string;
-  operation: 'create' | 'edit' | 'recall'; channelMode?: ChannelPosting['mode']; text: string; replyTo?: string; dataRef?: DataRef; mentionEntities?: MentionEntity[]; formats?: MessageFormat[] };
+  operation: 'create' | 'edit' | 'recall'; channelMode?: ChannelPosting['mode']; text: string; replyTo?: string; mentionEntities?: MentionEntity[]; formats?: MessageFormat[] };
 export type MessageCommand = MessageMutation | MemberExecutionCommand | ChannelCommand
   | MessageScope & { action: 'create'; conversationId: string; kind: TeamConversation['kind']; title: string; participantUids: string[];  }
   | MessageScope & { action:'history';conversationId:string;before?:number }
@@ -448,7 +446,7 @@ export class TeamMessaging {
     return conversationId;
   }
   /** `attachments`: checked uploads of this sender for the open conversation. A new message may be files alone. */
-  async queue(operation: MessageMutation['operation'], text: string, messageId: string = crypto.randomUUID(), replyTo?: string, targets: string[] = [], attachments: string[] = [], dataRef?: DataRef, privateDataSource?: string, mentionEntities?: MentionEntity[], formats?: MessageFormat[]) {
+  async queue(operation: MessageMutation['operation'], text: string, messageId: string = crypto.randomUUID(), replyTo?: string, targets: string[] = [], attachments: string[] = [], privateDataSource?: string, mentionEntities?: MentionEntity[], formats?: MessageFormat[]) {
     if (this.closed || !this.selected || (operation !== 'recall' && ((!text.trim() && !attachments.length) || new TextEncoder().encode(text).length > 8192))) throw new Error('INVALID_INPUT');
     if (operation !== 'create' && (targets.length || attachments.length)) throw new Error('INVALID_BOT_TARGET');
     if (attachments.length > ATTACHMENT_MESSAGE_FILES || new Set(attachments).size !== attachments.length) throw new Error('ATTACHMENT_LIMIT');
@@ -456,9 +454,8 @@ export class TeamMessaging {
     const conversation = this.state.conversations.find(value => value.id === this.selected);
     const selectedTargets = targets.length ? targets : operation === 'create' && conversation?.kind === 'bot_dm'
       ? conversation.participants.filter(value => value.startsWith('shared_bot:')).map(value => value.slice(11)) : [];
-    if (dataRef && (!parseDataRef(dataRef) || operation !== 'create' || selectedTargets.length || attachments.length)) throw new Error('INVALID_INPUT');
     if (privateDataSource && (!/^[A-Za-z0-9_-]{1,64}$/u.test(privateDataSource)
-      || operation !== 'create' || replyTo || selectedTargets.length !== 1 || attachments.length || dataRef)) throw new Error('INVALID_INPUT');
+      || operation !== 'create' || replyTo || selectedTargets.length !== 1 || attachments.length)) throw new Error('INVALID_INPUT');
     if (formats !== undefined && !validMessageFormats(text, formats)) throw new Error('INVALID_INPUT');
     const changeId = crypto.randomUUID();
     const channelMode = conversation?.kind === 'channel' && operation === 'create' ? conversation.posting?.mode ?? 'chat' : undefined;
@@ -468,7 +465,7 @@ export class TeamMessaging {
       ? executionCommand(this.scope, 'submit', { conversationId: this.selected, messageId, changeId, text: text.trim() ? text : '', targets: [...selectedTargets], ...channel,
         ...(replyTo ? { replyTo } : {}), ...(attachments.length ? { attachments: [...attachments] } : {}),
         ...(privateDataSource ? { privateDataSource } : {}), ...(mentionEntities?.length ? { mentionEntities } : {}), ...(text.trim() && formats?.length ? { formats } : {}) })
-      : { action: 'mutate', ...this.scope, conversationId: this.selected, messageId, changeId, operation, text, ...channel, ...(replyTo ? { replyTo } : {}), ...(dataRef ? { dataRef } : {}), ...(mentionEntities !== undefined ? { mentionEntities } : {}), ...(formats !== undefined ? { formats } : {}) };
+      : { action: 'mutate', ...this.scope, conversationId: this.selected, messageId, changeId, operation, text, ...channel, ...(replyTo ? { replyTo } : {}), ...(mentionEntities !== undefined ? { mentionEntities } : {}), ...(formats !== undefined ? { formats } : {}) };
     const intent = { command, enqueuedAt: operation === 'create' ? new Date().toISOString() : undefined };
     await this.commit(old => ({ ...old, outbox: [...old.outbox, intent] }));
     void this.refresh();

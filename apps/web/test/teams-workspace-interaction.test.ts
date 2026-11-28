@@ -146,7 +146,7 @@ for (const first of ['acknowledgement', 'message stream'] as const) {
     context.after(() => page.unmount());
     const text = '@Bob hello';
     const mentionEntities = [{ userId: 'bob', offset: 0, length: 4 }];
-    await page.during(() => snapshot().messaging!.queue('create', text, 'outgoing-id', undefined, [], [], undefined, undefined, mentionEntities));
+    await page.during(() => snapshot().messaging!.queue('create', text, 'outgoing-id', undefined, [], [], undefined, mentionEntities));
     await until(() => !!acknowledge);
 
     const row = () => {

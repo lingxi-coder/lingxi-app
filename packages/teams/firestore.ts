@@ -1,7 +1,6 @@
 import { validMessageFormats } from './message-format.js';
 import { parseMentionEntities } from './mentions.js';
 import { isResourceRef } from './dataset-resource.js';
-import { parseDataRef } from './lingxi-data.js';
 import { parseVisualization } from './visualization.js';
 import type { DocumentData, Firestore, FirestoreError } from 'firebase/firestore';
 import { ATTACHMENT_TYPES, type MessageAttachment } from './attachments.js';
@@ -85,7 +84,6 @@ export function firestoreFriendName(value: DocumentData | undefined): { displayN
 export function firestoreMessage(id: string, value: DocumentData): TeamMessage {
   const formats = !value.recalled && validMessageFormats(value.text, value.formats) ? value.formats : [];
   const mentionEntities = value.recalled ? [] : parseMentionEntities(value.text, value.mentionEntities);
-  const dataRef = value.recalled ? undefined : parseDataRef(value.dataRef);
   const resourceRef = !value.recalled && isResourceRef(value.resourceRef) ? value.resourceRef : undefined;
   const visualization = value.kind === 'visualization' && !value.recalled ? parseVisualization(value.visualization, id) : undefined;
   const postStats = value.channelPost === true ? decodePostStats(value.postStats) : undefined;
@@ -100,7 +98,6 @@ export function firestoreMessage(id: string, value: DocumentData): TeamMessage {
     ...(approvalOf(value.approval) ? { approval: approvalOf(value.approval)! } : {}),
     ...(value.decision === 'approve' || value.decision === 'deny' ? { decision: value.decision } : {}),
     ...(attachmentsOf(value.attachments).length ? { attachments: attachmentsOf(value.attachments) } : {}),
-    ...(dataRef ? { dataRef } : {}),
     ...(resourceRef ? { resourceRef, resourceGrant: nonEmpty(value.resourceGrant) } : {}),
     ...(visualization ? { visualization } : {}),
     ...(readFilesOf(value.readFiles).length ? { readFiles: readFilesOf(value.readFiles) } : {}) };

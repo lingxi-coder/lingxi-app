@@ -157,28 +157,41 @@ export const collaborationPages: DocPage[] = [
     title: t('Datasets', '数据集'),
     description: t('Create a Dataset, share it into a conversation with fixed, latest or editable access, connect a data source and bind data to apps, pages, Bots and tasks.', '创建数据集，以固定版本、最新数据或共同编辑的方式分享到会话，连接数据源，并把数据绑定到应用、页面、Bot 和任务。'),
     sources: [
-      { repo: 'lingxi-app', path: 'packages/teams/PersonalChatData.tsx' },
+      { repo: 'lingxi-app', path: 'packages/teams/DatasetsWorkspace.tsx' },
+      { repo: 'lingxi-app', path: 'packages/teams/dataset-workspace-model.ts' },
+      { repo: 'lingxi-app', path: 'packages/teams/DatasetActivity.tsx' },
       { repo: 'lingxi-app', path: 'packages/teams/DatasetConversation.tsx' },
-      { repo: 'lingxi-app', path: 'packages/teams/ConversationData.tsx' },
       { repo: 'lingxi-app', path: 'packages/teams/DatasetPage.tsx' },
       { repo: 'lingxi-app', path: 'packages/teams/BotDatasetTaskSettings.tsx' },
+      { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/LocalAppDatasets.tsx' },
       { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/DesktopDataSources.tsx' },
       { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/LocalAppDataSettings.tsx' },
     ],
     sections: [
-      { id: 'personal-data', title: t('Create a Dataset and add records', '创建数据集并添加记录'), paragraphs: [
-        t('In Desktop Chat open Personal data in the top bar and choose Create a dataset from JSON Schema; Use schema from the latest reply takes a schema the assistant just drafted. Select the Dataset to Add record or Select and edit. In Web Chat turn on Dataset beside the composer, or attach one of My datasets; the assistant’s create, write and read requests wait for your approval.', '在桌面端 Chat 顶栏打开「个人数据」，选择「用 JSON Schema 新建数据集」；「使用最近回复中的 Schema」可以直接采用助手刚起草的 Schema。选中数据集后可以「添加记录」或「选择与编辑」。在 Web Chat 中，打开输入框旁的「数据集」开关，或附加「我的数据集」中的一项；助手创建、写入和读取数据的请求都要等你批准。'),
+      { id: 'personal-data', title: t('Create a Dataset and add records', '创建数据集并添加记录'), steps: [
+        t('On Desktop open Datasets in the Apps rail, or choose Datasets in the Chat top bar. Your datasets are listed under LingXi Cloud. Choose New dataset and enter a Name.', '在桌面端从「应用」侧栏打开「数据集」，或点 Chat 顶栏的「数据集」。你的数据集列在「LingXi Cloud」下。选择「新建数据集」并填写名称。'),
+        t('Create from Fields: add up to 64 fields, each with a name, a Type and Required. Or create from a CSV file: the first line holds the field names, the types are guessed from the rows and can be changed before you choose Create dataset, which then imports up to 5,000 rows at a time. If the import stops, retry to finish it.', '选择「字段」创建：最多添加 64 个字段，每个字段有名称、类型和「必填」。也可以选择「CSV 文件」：第一行是字段名，类型会根据各行推断，创建前可以修改；点「创建数据集」后一次最多导入 5,000 行。导入中断时重试即可继续。'),
+        t('Use the schema from the latest reply: when the latest assistant reply in Chat contains one JSON Schema block, opening Datasets from the Chat top bar offers this choice in New dataset and fills in the fields. Properties that are not simple text, number, yes-or-no or date fields are kept as Custom fields.', '使用最近回复中的 Schema：当 Chat 中最近一条助手回复含有一个 JSON Schema 代码块时，从 Chat 顶栏打开「数据集」，「新建数据集」会提供这个选项并自动填好字段。不是简单文本、数字、是否或日期的属性会保留为「自定义」字段。'),
+        t('Open the Records tab to Add record or to edit a row; saving sends only the fields you changed. In Web Chat turn on Dataset beside the composer, or attach one of My datasets; the assistant’s create, write and read requests wait for your approval.', '在「记录」标签中可以「添加记录」，也可以编辑某一行；保存时只提交你改过的字段。在 Web Chat 中，打开输入框旁的「数据集」开关，或附加「我的数据集」中的一项；助手创建、写入和读取数据的请求都要等你批准。'),
+      ] },
+      { id: 'dataset-workspace', title: t('Work with a Dataset', '使用数据集'), bullets: [
+        t('Records: browse records page by page, add, edit or Archive them. An archived record leaves the list and keeps its history.', '记录：分页浏览记录，添加、编辑或「归档」。归档的记录不再出现在列表中，历史会保留。'),
+        t('Structure: rename fields, add fields and change which are Required, then Apply. A change that only widens the structure is applied as a new structure version. A change that rewrites stored records, such as removing a field, first needs Check records, then Update structure; if any record does not fit, nothing is changed, and an unfinished update can be continued or dismissed.', '结构：修改字段、新增字段、调整「必填」后点「应用」。只放宽结构的修改会作为新的结构版本直接生效。会改写已存记录的修改（例如删除字段）要先「检查记录」，再「更新结构」；只要有记录不符合，就不会改动任何内容，未完成的更新可以继续或忽略。'),
+        t('Activity: Show activity lists record changes from the last 30 days, newest first. Older changes expire.', '动态：「显示动态」列出最近 30 天的记录变更，最新的在前。更早的变更会过期。'),
+        t('Share: pick a Team and a conversation, then Share data as below.', '分享：选择团队和会话，按下文的方式分享数据。'),
+        t('Pages: publish an interactive page that shows this Dataset to a conversation the Dataset was shared to.', '页面：把展示这份数据集的交互页面发布到已分享过该数据集的会话。'),
+        t('Delete removes the Dataset and its records from your account and from every conversation it was shared in.', '「删除」会把数据集及其记录从你的账号和所有分享过的会话中移除。'),
       ] },
       { id: 'share-data', title: t('Share data into a conversation', '把数据分享到会话'), steps: [
-        t('In the team conversation choose Add data and pick a Data location: My datasets, Team datasets or Shared in this conversation.', '在团队会话中点「添加数据」，选择数据位置：我的数据集、团队数据集或本会话中已共享的数据。'),
+        t('In the team conversation choose Add data and pick a Data location: My datasets, Team datasets or Shared in this conversation. Or open the Dataset’s Share tab and choose the Team and conversation.', '在团队会话中点「添加数据」，选择数据位置：我的数据集、团队数据集或本会话中已共享的数据；也可以在数据集的「分享」标签里选择团队和会话。'),
         t('Choose Access: Use fixed version shares one immutable snapshot, See latest shares read-only current records, and Edit together lets the audience read and write. Narrow Visible fields and optional Partitions.', '选择访问方式：「使用固定版本」分享一份不可变快照，「查看最新」分享只读的当前记录，「共同编辑」允许对方读写。可以限制可见字段和分区。'),
-        t('Check Share with … and choose Share data. To publish personal records instead, use Personal data → Publish to Team, pick the conversation, Preview publication audience and Confirm publication.', '确认「分享给 …」的受众后点「分享数据」。要发布个人记录，可在「个人数据」里选择「发布到团队」，选好会话，预览发布受众后确认发布。'),
-      ], note: t('Revoking access or leaving the team affects later reads only. What people already saw or exported stays with them.', '撤销权限或退出团队只影响之后的读取。对方已经看到或导出的内容由对方持有。') },
-      { id: 'conversation-data', title: t('Browse a conversation’s data', '查看会话数据'), paragraphs: [
-        t('Open Conversation data in the conversation header, pick a Dataset, switch between Table and its views, read its history and send a record into the chat. If a save reports that the record changed, load the latest revision and save again.', '在会话顶部打开「会话数据」，选择数据集，在表格和视图之间切换，查看历史，并把记录发到对话里。保存时提示记录已变化，请先加载最新版本再保存。'),
+        t('Check Share with … and choose Share data.', '确认「分享给 …」的受众后点「分享数据」。'),
+      ], note: t('Revoking access or leaving the team affects later reads only. What people already saw or exported stays with them. A record card shared before Datasets moved to the new service is now a pinned share of that one record: it opens exactly that record, not the whole Dataset.', '撤销权限或退出团队只影响之后的读取。对方已经看到或导出的内容由对方持有。数据集升级之前分享的记录卡片现在是固定的单条记录分享：打开后看到的正是那一条记录，而不是整个数据集。') },
+      { id: 'conversation-data', title: t('Open shared data in a conversation', '在会话中打开共享的数据'), paragraphs: [
+        t('A shared Dataset appears in the conversation as a card. Choose Open latest data or Open fixed data, move between Next page and Previous page, Refresh, and Show activity to read its recent changes. With Edit together, Edit record changes the editable fields and Save record stores them; if a save reports that the record changed, load the latest revision and save again.', '共享的数据集会以卡片形式出现在会话里。选择「打开最新数据」或「打开固定数据」，用「下一页」「上一页」翻页，「刷新」重新读取，「显示动态」查看最近变更。在「共同编辑」下，「编辑记录」可修改可编辑字段，「保存记录」提交；保存时提示记录已变化，请先加载最新版本再保存。'),
       ] },
       { id: 'data-sources', title: t('Connect a database or file', '连接数据库或文件'), paragraphs: [
-        t('On Desktop open Data sources, choose the host configuration and Test and preview. Set Private preview permissions for who may request a preview and which fields, then Prepare report to publish a reviewed, versioned report into a conversation. MySQL, PostgreSQL, SQLite, MongoDB, Redis, CSV and JSON are read on the owner’s Mac with read-only credentials from Keychain; raw rows and connection details stay there. Disable and revoke ends later reads.', '在桌面端打开「数据源」，选择宿主配置并「测试并预览」。在「私有预览许可」中设置谁可以请求预览以及哪些字段，再用「准备报表」把复核后的版本化报表发布到会话。MySQL、PostgreSQL、SQLite、MongoDB、Redis、CSV 和 JSON 在所有者的 Mac 上以钥匙串中的只读凭据读取，原始行和连接信息都留在本机。「停用并撤权」会停止之后的读取。'),
+        t('On Desktop open Datasets → Data sources (or New dataset → Databases or Files → Set up data source), choose the host configuration and Test and preview. Set Private preview permissions for who may request a preview and which fields, then Prepare report to publish a reviewed, versioned report into a conversation. MySQL, PostgreSQL, SQLite, MongoDB, Redis, CSV and JSON are read on the owner’s Mac with read-only credentials from Keychain; raw rows and connection details stay there. Disable and revoke ends later reads.', '在桌面端打开「数据集」→「数据源」（或「新建数据集」→「数据库」/「文件」→「设置数据源」），选择宿主配置并「测试并预览」。在「私有预览许可」中设置谁可以请求预览以及哪些字段，再用「准备报表」把复核后的版本化报表发布到会话。MySQL、PostgreSQL、SQLite、MongoDB、Redis、CSV 和 JSON 在所有者的 Mac 上以钥匙串中的只读凭据读取，原始行和连接信息都留在本机。「停用并撤权」会停止之后的读取。'),
       ] },
       { id: 'bindings', title: t('Use a Dataset in apps, pages, Bots and tasks', '在应用、页面、Bot 和任务中使用数据集'), bullets: [
         t('Local App: the app declares a data binding. On Desktop open Apps → the app’s details panel → Data bindings and enter the Dataset ID, the share grant and, for read access, an optional fixed snapshot.', 'Local App：应用声明数据绑定。在桌面端打开「应用」→ 该应用的详情面板 →「数据绑定」，填写数据集 ID、共享授权；只读绑定还可以指定固定快照。'),

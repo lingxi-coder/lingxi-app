@@ -31,4 +31,8 @@
 
 签名 Desktop 联验使用 Flare 的 development 通道。构建时将 `LINGXI_SIGNED_REPORT_STAGING` 指向 staging 输出的端点日志。运行验收时设置 `LINGXI_DATA_SIGNED_REPORT_QA=1`、`LINGXI_DATA_STAGING_ENDPOINTS`、已发到 Chat 的 `LINGXI_TEST_REPORT_LINK` 和数据源启动参数。验收包只在独立诊断账号槽位中连接本机 demo 项目。测试先以读者和所有者各打开一次 Chat 报表，再用系统钥匙串里的临时签名密钥生成一个新版本，并独立检查持久复核单。
 
-USB iPhone 使用独立的 `com.lingxi.data.reportqa` 开发包和 `LINGXI_DEVICE_DATA_STAGING` 编译条件。将实机 `.xctestrun`、设备 UDID、staging 日志传给 `apps/ios/native/scripts/test-data-staging-usb.py`。提供一次性 Local App 启动器日志后，也可验证默认浏览器。测试进程在手机回环地址监听，通过配对 USB 转发到预先选定的本机服务。
+移动端原有的 v1 实机验收工具已在 Dataset v2 收敛（D0）中删除，因为它们依赖已移除的 v1 数据集命令。删除的内容包括：
+- USB iPhone 的 `com.lingxi.data.reportqa` 开发包和 `test-data-staging-usb.py`；
+- Android 的 `LingxiData*StagingTest`。
+
+报表改用 v2 采集和发布时（D1），再补上新的实机验收工具。

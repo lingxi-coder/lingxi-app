@@ -264,18 +264,15 @@ apps/firebase/scripts/serve-lingxi-data.mjs:LINGXI_DATA_PRODUCT_TLS_KEY  # LingX
 apps/firebase/scripts/serve-lingxi-data.mjs:LINGXI_DATA_INTERNAL_ORIGIN  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
 apps/firebase/scripts/serve-lingxi-data.mjs:LINGXI_DATA_FIREBASE_API_KEY  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
 apps/firebase/scripts/serve-lingxi-data.mjs:LINGXI_DATA_PRODUCT_TLS_CERT  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_RULES  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_TEST_CHROME  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
 apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_FIXTURE  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
 apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_ACTOR_FILE  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
 apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_PREVIEW_KEY  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
 apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_PRODUCT_PORT  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_STAGING_PORT  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
 apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_PRODUCT_TLS_KEY  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
 apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_INTERNAL_ORIGIN  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
 apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_FIREBASE_API_KEY  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
 apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_PRODUCT_TLS_CERT  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_TEST_PLAYWRIGHT_MODULE  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
+apps/firebase/test/lingxi-data-report.staging.test.mjs:LINGXI_REPORT_DATASET  # Staging input naming the Team room's existing report target, alongside LINGXI_REPORT_STAGING and LINGXI_DATA_FIXTURE; plain v1 datasets can no longer be created there.
 apps/ios/ffi/src/lib/tests/tests.rs:/home/lingxi/.lingxi-workspaces  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/ffi/src/mobile_linux_sdk.rs:/home/lingxi/.lingxi-workspaces  # Test asserts the actual guest workspace mount of the Linux runtime profile (runtime WORKSPACE_ROOT).
 apps/ios/native/Sources/App/AppNotificationDelegate.swift:LINGXI_ISOLATED_SIM_TEST  # UI-test launch-environment switch set by UITests and read here; not a persisted namespace.
@@ -293,26 +290,12 @@ apps/ios/native/Sources/Conversation/TranscriptScroll.swift:LINGXI_TRANSCRIPT_DI
 apps/ios/native/Sources/Settings/ProviderAccountPages.swift:LINGXI_PROVIDER_ACCOUNT_COMPONENT_TEST  # UI-test launch-environment switch set by UITests and read here; not a persisted namespace.
 apps/ios/native/Sources/Settings/ProviderAccountPages.swift:LINGXI_PROVIDER_ACCOUNT_IDENTITY_CHANGE  # UI-test launch-environment switch set by UITests and read here; not a persisted namespace.
 apps/ios/native/Sources/Tabs/TabShell.swift:LINGXI_UI_TESTING  # UI-test launch-environment switch set by UITests and read here; not a persisted namespace.
-apps/ios/native/Sources/Teams/LingxiDataStagingView.swift:LINGXI_DATA_STAGING_API  # Staging port inputs set by scripts/test-data-staging-usb.py and the staging UITest launch environment.
-apps/ios/native/Sources/Teams/LingxiDataStagingView.swift:LINGXI_DATA_STAGING_AUTH  # Staging port inputs set by scripts/test-data-staging-usb.py and the staging UITest launch environment.
-apps/ios/native/Sources/Teams/LingxiDataStagingView.swift:LINGXI_REPORT_LAUNCH_PORT  # Staging port inputs set by scripts/test-data-staging-usb.py and the staging UITest launch environment.
-apps/ios/native/Sources/Teams/LingxiDataStagingView.swift:LINGXI_DATA_STAGING_ACCOUNT  # Staging port inputs set by scripts/test-data-staging-usb.py and the staging UITest launch environment.
-apps/ios/native/Sources/Teams/LingxiDataStagingView.swift:LINGXI_DATA_STAGING_FIRESTORE  # Staging port inputs set by scripts/test-data-staging-usb.py and the staging UITest launch environment.
 apps/ios/native/Tests/CronRepositoryTests.swift:/home/lingxi/.lingxi  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/Tests/Fixtures/native-authoring-handler-candidate-r2.json:/user/.lingxi  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/Tests/NativeEngineFactoryTests.swift:/home/lingxi/.lingxi  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/Tests/ProjectStoreOwnershipTests.swift:/home/lingxi/.lingxi  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/UITests/ImagePreviewUITests.swift:LINGXI_UI_TESTING  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/UITests/ImagePreviewUITests.swift:LINGXI_UI_TEST_IMAGE_PREVIEW  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/UITests/LingxiDataStagingUITests.swift:LINGXI_DATA_STAGING_API  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/UITests/LingxiDataStagingUITests.swift:LINGXI_DATA_STAGING_AUTH  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/UITests/LingxiDataStagingUITests.swift:LINGXI_ISOLATED_SIM_TEST  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/UITests/LingxiDataStagingUITests.swift:LINGXI_REPORT_USB_SECRET  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/UITests/LingxiDataStagingUITests.swift:LINGXI_REPORT_LAUNCH_PORT  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/UITests/LingxiDataStagingUITests.swift:LINGXI_REPORT_GATEWAY_PORT  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/UITests/LingxiDataStagingUITests.swift:LINGXI_DATA_STAGING_ACCOUNT  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/UITests/LingxiDataStagingUITests.swift:LINGXI_DATA_STAGING_FIRESTORE  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/UITests/LingxiDataStagingUITests.swift:LINGXI_DATA_STAGING_BROWSER_MARKER  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/UITests/LocalAppBrowserAgentUITests.swift:LINGXI_AGENT_BROWSER_APP_ID  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/UITests/LocalAppBrowserAgentUITests.swift:LINGXI_AGENT_BROWSER_REVISION  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/UITests/LocalAppBrowserAgentUITests.swift:LINGXI_SYSTEM_BROWSER_BUNDLE_ID  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
@@ -340,10 +323,6 @@ apps/ios/native/UITests/TranscriptInteractionUITests.swift:LINGXI_UI_TEST_TRANSC
 apps/ios/native/UITests/UnifiedInboxUITests.swift:LINGXI_UI_TESTING  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/UITests/UnifiedInboxUITests.swift:LINGXI_UI_TEST_INBOX  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/UITests/UnifiedInboxUITests.swift:LINGXI_ISOLATED_SIM_TEST  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/scripts/test-data-staging-usb.py:LINGXI_DATA_STAGING_  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/scripts/test-data-staging-usb.py:LINGXI_REPORT_USB_SECRET  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/scripts/test-data-staging-usb.py:LINGXI_REPORT_LAUNCH_PORT  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/ios/native/scripts/test-data-staging-usb.py:LINGXI_REPORT_GATEWAY_PORT  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/scripts/test-native-support-output.py:LINGXI_IOS_NATIVE_SUPPORT_OUTPUT  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/scripts/test-xcframework-native-support.py:LINGXI_FFI_  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/native/scripts/test-xcframework-native-support.py:LINGXI_SIM_  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.

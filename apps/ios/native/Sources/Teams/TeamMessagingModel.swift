@@ -27,7 +27,7 @@ final class TeamMessagingModel {
     @ObservationIgnored private var visualizationLeases: [String: (until: ContinuousClock.Instant, results: [VisualizationCard: Bool])] = [:]
 
     static let conversationFields: Set<String> = ["kind", "title", "participants", "lastSeq", "lastChangeSeq", "lastMessage", "sharedBotId", "autoReply", "botScopes"]
-    private static let messageFields: Set<String> = ["seq", "author", "kind", "text", "replyTo", "createdAt", "editedAt", "recalled", "changeSeq", "changeId", "mentions", "mentionEntities", "formats", "targets", "taskId", "taskIds", "artifactId", "waitId", "approval", "decision", "dataRef", "resourceRef", "resourceGrant", "visualization"]
+    private static let messageFields: Set<String> = ["seq", "author", "kind", "text", "replyTo", "createdAt", "editedAt", "recalled", "changeSeq", "changeId", "mentions", "mentionEntities", "formats", "targets", "taskId", "taskIds", "artifactId", "waitId", "approval", "decision", "resourceRef", "resourceGrant", "visualization"]
     private(set) var cache: TeamMessageProjection?
     private(set) var offline = true
     private(set) var error = ""
@@ -822,56 +822,6 @@ final class TeamMessagingModel {
     }
     private func call<T: Decodable>(_ body: [String: Any], life: Int, timeout: TimeInterval = 20) async throws -> T {
         try JSONDecoder().decode(T.self, from: await response(body, life: life, timeout: timeout))
-    }
-
-    func dataRecord(conversationId: String, reference: TeamDataRef) async throws -> (value: String, fields: [String: String], editable: Bool, views: [TeamDataTemplateView]) {
-        let data = try await dataCommand(conversationId: conversationId, command: ["action": "get", "reference": reference.body])
-        guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let confirmation = result["reference"] as? [String: Any],
-              try JSONDecoder().decode(TeamDataRef.self, from: JSONSerialization.data(withJSONObject: confirmation)) == reference,
-              let record = result["record"] as? [String: Any], let value = record["value"] as? [String: Any] else {
-            throw TeamMessageFailure(code: "INVALID_DATA")
-        }
-        let datasets = try await dataCommand(conversationId: conversationId, command: ["action": "datasets"])
-        let access = (try JSONSerialization.jsonObject(with: datasets) as? [String: Any])?["datasets"] as? [[String: Any]]
-        let editable = record["archived"] as? Bool != true && access?.contains {
-            $0["dataset"] as? String == reference.dataset && ["manage", "edit"].contains($0["access"] as? String ?? "")
-        } == true
-        let views: [TeamDataTemplateView]
-        do {
-            let layouts = try await dataCommand(conversationId: conversationId, command: ["action": "templateViews", "dataset": reference.dataset])
-            views = try JSONDecoder().decode(TeamDataTemplateList.self, from: layouts).views
-                .filter { $0.schemaVersion == reference.schemaVersion && $0.definition.version == 1 }
-        } catch let failure as TeamMessageFailure where failure.code == "INVALID_DATA_REQUEST" {
-            views = []
-        }
-        let fields = try value.mapValues { field in
-            if let text = field as? String { return text }
-            let json = try JSONSerialization.data(withJSONObject: field, options: [.fragmentsAllowed, .sortedKeys])
-            return String(decoding: json, as: UTF8.self)
-        }
-        return (String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]), as: UTF8.self),
-                fields, editable, views)
-    }
-
-    func writeDataRecord(conversationId: String, reference: TeamDataRef, value: [String: Any], operation: String) async throws -> TeamDataRef {
-        let data = try await dataCommand(conversationId: conversationId, command: ["action": "put", "dataset": reference.dataset,
-            "record": reference.record, "schemaVersion": reference.schemaVersion, "expectedRevision": reference.revision,
-            "value": value], operation: operation)
-        let written = try JSONDecoder().decode(TeamDataRef.self, from: data)
-        guard written.valid, written.dataset == reference.dataset, written.record == reference.record else {
-            throw TeamMessageFailure(code: "INVALID_DATA")
-        }
-        return written
-    }
-
-    func latestDataRecord(conversationId: String, reference: TeamDataRef) async throws -> TeamDataRef {
-        let data = try await dataCommand(conversationId: conversationId, command: ["action": "latest", "dataset": reference.dataset, "record": reference.record])
-        let latest = try JSONDecoder().decode(TeamDataRef.self, from: data)
-        guard latest.valid, latest.dataset == reference.dataset, latest.record == reference.record else {
-            throw TeamMessageFailure(code: "INVALID_DATA")
-        }
-        return latest
     }
 
     func readReport(conversation: String, link: TeamReportLink, latest: Bool) async throws -> TeamPublishedReport {

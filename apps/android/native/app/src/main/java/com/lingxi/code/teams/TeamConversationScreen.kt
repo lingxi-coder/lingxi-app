@@ -759,9 +759,6 @@ private fun MessageCell(
                         val grant = message.resourceGrant
                         if (reference != null && grant != null) TeamDatasetButton(reference, grant, conversation.id, workspace.messagingModel)
                     }
-                    if (!message.recalled) message.dataRef?.let { reference ->
-                        TeamDataRecordButton(reference, conversation.id, workspace.messagingModel)
-                    }
                     if (!message.recalled) reportLink.matchEntire(message.text)?.let { link ->
                         TeamReportButton(link, conversation.id, workspace.messagingModel)
                     }

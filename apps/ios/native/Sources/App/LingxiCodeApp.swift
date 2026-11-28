@@ -54,10 +54,10 @@ struct LingxiCodeApp: App {
                 if ProcessInfo.processInfo.environment["LINGXI_PROVIDER_ACCOUNT_COMPONENT_TEST"] == "1" {
                     ProviderAccountComponentTestFixture()
                 } else {
-                    normalRoot
+                    conversationRoot
                 }
                 #else
-                normalRoot
+                conversationRoot
                 #endif
             }
                 .onOpenURL { _ = GIDSignIn.sharedInstance.handle($0) }
@@ -72,18 +72,6 @@ struct LingxiCodeApp: App {
                 .preferredColorScheme(app.colorScheme)
                 .tint(app.palette.accent)
         }
-    }
-
-    @ViewBuilder private var normalRoot: some View {
-        #if DEBUG && (targetEnvironment(simulator) || LINGXI_DEVICE_DATA_STAGING)
-        if let staging = LingxiDataStagingConfiguration.current {
-            LingxiDataStagingView(configuration: staging)
-        } else {
-            conversationRoot
-        }
-        #else
-        conversationRoot
-        #endif
     }
 
     @ViewBuilder private var conversationRoot: some View {

@@ -96,7 +96,7 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
     val attachments: List<TeamMessageAttachment> = emptyList(),
     /** On a Bot's reply: the files of this conversation its model was given. */
     val readFiles: List<TeamReadFile> = emptyList(),
-    val dataRef: TeamDataRef? = null, val resourceRef: DatasetResourceRef? = null, val resourceGrant: String? = null,
+    val resourceRef: DatasetResourceRef? = null, val resourceGrant: String? = null,
     val mentionEntities: List<TeamMentionEntity> = emptyList(),
     val formats: List<TeamMessageFormat> = emptyList(),
     val visualization: TeamVisualizationReference? = null) {
@@ -115,7 +115,7 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
             v.stringOrNull("taskId"), v.stringOrNull("artifactId"), v.optJSONArray("targets")?.strings() ?: emptyList(), v.stringOrNull("createdAt"), v.optJSONArray("taskIds")?.strings() ?: emptyList(), author.stringOrNull("displayName"), v.stringOrNull("waitId"),
             TeamListApproval.parse(v.opt("approval")), when (v.opt("decision")) { "approve" -> true; "deny" -> false; else -> null },
             if (v.has("attachments") && !v.isNull("attachments")) TeamMessageAttachment.list(v.optJSONArray("attachments") ?: throw TeamMessageFailure("INVALID_DATA")) else emptyList(),
-            TeamReadFile.list(v.optJSONArray("readFiles")), TeamDataRef.parse(v.optJSONObject("dataRef")),
+            TeamReadFile.list(v.optJSONArray("readFiles")),
             if (v.isNull("resourceRef")) null else DatasetResourceRef.parse(v.getJSONObject("resourceRef")) ?: throw TeamMessageFailure("INVALID_DATA"),
             v.stringOrNull("resourceGrant"), TeamMentionEntity.parse(v.optJSONArray("mentionEntities"), v.getString("text")),
             TeamMessageFormat.parse(v.optJSONArray("formats"), v.getString("text")),

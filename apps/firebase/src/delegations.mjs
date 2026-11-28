@@ -15,8 +15,8 @@ import { sharedBotPermits } from './team-execution-contract.mjs';
  * service reads that document: no rule matches the path, so the target's reply, which is kept in it while the delegating run waits, is never visible to a
  * member before the delegating Bot has used it.
  *
- * Limits: a chain is at most `delegationDepth` hops from the person's message (a data handoff is one hop), a Bot that is already on the chain is not asked
- * again, and a root task has at most `delegationsPerRoot` delegations and handoffs in all. Quota is charged to the delegating Bot, as a handoff's is.
+ * Limits: a chain is at most `delegationDepth` hops from the person's message, a Bot that is already on the chain is not asked
+ * again, and a root task has at most `delegationsPerRoot` delegations in all. Quota is charged to the delegating Bot.
  */
 
 /** Whether, and from whom, a Bot accepts delegations. Leaving it out of a publication accepts none. */
@@ -25,7 +25,7 @@ export const delegationAccept = ['none', 'team_bots', 'listed'];
 export const delegationBots = 20;
 /** human -> A -> B -> C: the task of the third Bot is two hops from the person's message, and cannot delegate. */
 export const delegationDepth = 2;
-/** Delegations and data handoffs that one person's message may start. */
+/** Delegations that one person's message may start. */
 export const delegationsPerRoot = 3;
 /** How long a run waits for the reply of the Bot it delegated to; after that it goes on without it, and the reply is posted in the Chat when it comes. */
 export const delegationWaitMs = 10 * 60 * 1000;
@@ -40,12 +40,11 @@ const deny = (status, code) => { throw new SharedBotError(status, code); };
 const refused = code => ({ ok: false, code });
 
 export const delegationId = (parentTaskId, logicalStepId) => hash(['delegation', parentTaskId, logicalStepId]);
-/** Hops from the person's message: a delegated task is one more than its delegating task's, and a task a data handoff made is one. */
-export const taskDepth = task => task.delegation?.depth ?? (task.dataCause?.kind === 'handoff' ? 1 : 0);
+/** Hops from the person's message: a delegated task is one more than its delegating task's. */
+export const taskDepth = task => task.delegation?.depth ?? 0;
 /** The Bots whose work this task is part of, first the one the person asked. */
-export const taskChain = task => task.delegation ? task.delegation.chain.map(link => link.sharedBotId)
-  : task.dataCause?.kind === 'handoff' ? [task.dataCause.quotaOwner, task.sharedBotId] : [task.sharedBotId];
-const handed = task => Boolean(task.delegation) || task.dataCause?.kind === 'handoff';
+export const taskChain = task => task.delegation ? task.delegation.chain.map(link => link.sharedBotId) : [task.sharedBotId];
+const handed = task => Boolean(task.delegation);
 /** Nobody asked a Bot that only judges a message it was not spoken to: it does not ask other Bots to answer it. */
 const unasked = task => task.optional === true && task.addressed !== true;
 export const acceptsFrom = (bot, fromId) => bot.acceptDelegation === 'team_bots' || (bot.acceptDelegation === 'listed' && (bot.acceptFrom ?? []).includes(fromId));
@@ -57,7 +56,7 @@ const cut = (text, bytes) => {
   return buffer.subarray(0, end).toString('utf8');
 };
 
-/** How many delegations and handoffs the root task has made so far, finished or not. */
+/** How many delegations the root task has made so far, finished or not. */
 export async function usedByRoot(tx, team, rootTaskId) {
   const family = await tx.get(team.collection('tasks').where('rootTaskId', '==', rootTaskId));
   return family.docs.filter(doc => handed(doc.data())).length;

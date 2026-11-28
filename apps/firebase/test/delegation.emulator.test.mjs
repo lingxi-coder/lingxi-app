@@ -224,20 +224,12 @@ test('delegateTask: a chain is two hops from the person, and a Bot already on it
   assert.deepEqual(await delegate(c, botC, botD), { sent: false, code: 'DELEGATION_DEPTH' });
 });
 
-test('delegateTask: a root task makes three delegations, and a data handoff of the same root counts as one of them', options, async () => {
+test('delegateTask: a root task makes three delegations', options, async () => {
   assert.equal(delegationsPerRoot, 3);
   const { started } = await runA(1);
   for (const step of [1, 2, 3]) assert.equal((await delegate(started, botA, botB, { step })).sent, true);
   assert.deepEqual(await delegate(started, botA, botB, { step: 4 }), { sent: false, code: 'DELEGATION_LIMIT' });
   assert.equal(await count('delegations'), 3);
-  // Another root task: a task a data handoff made under it, and two delegations are all there is room for.
-  await complete(started, botA, 'Done.');
-  const next = await runA(2);
-  await db.doc(`teams/${teamId}/tasks/task_handoff_0001`).set({ taskId: 'task_handoff_0001', sharedBotId: botD, rootTaskId: next.taskId, state: 'completed',
-    dataCause: { kind: 'handoff', quotaOwner: botA } });
-  assert.equal((await delegate(next.started, botA, botB, { step: 1 })).sent, true);
-  assert.equal((await delegate(next.started, botA, botB, { step: 2 })).sent, true);
-  assert.deepEqual(await delegate(next.started, botA, botB, { step: 3 }), { sent: false, code: 'DELEGATION_LIMIT' });
 });
 
 test('delegateTask: the delegating Bot is charged its own daily limit, and runs out of it', options, async () => {

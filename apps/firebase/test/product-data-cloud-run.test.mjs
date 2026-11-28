@@ -39,19 +39,19 @@ test('Cloud Run shares refreshes and atomically replaces a short-lived private C
   assert.equal(await readFile(path, 'utf8'), 'token-3');
 });
 
-test('Teams sends the caller and workload tokens to the private personal dataset catalog', async () => {
+test('Teams sends the caller and workload tokens to the private report dataset catalog', async () => {
   const origin = 'https://product-data-test.run.app';
-  const body = { scope: { kind: 'personal' }, command: { action: 'datasets' } };
+  const body = { scope: { kind: 'team', teamId: 'team_cloud01', conversationId: 'chat_cloud01', generation: 1 }, command: { action: 'datasets' } };
   const adapter = createProductDataListener({
     verifyToken: async token => {
       assert.equal(token, 'firebase-fixture');
-      return { uid: 'dataset-owner' };
+      return { uid: 'report-owner' };
     },
     gateway: async (uid, token, input) => {
-      assert.equal(uid, 'dataset-owner');
+      assert.equal(uid, 'report-owner');
       assert.equal(token, 'firebase-fixture');
       assert.deepEqual(input, body);
-      return { datasets: [{ dataset: 'personal-orders', access: 'manage' }] };
+      return { datasets: [{ dataset: 'orders-report', access: 'manage' }] };
     },
   });
   const workload = {
@@ -77,12 +77,12 @@ test('Teams sends the caller and workload tokens to the private personal dataset
   });
   const teams = createTeamsHandler({
     store: { db: {} },
-    verifyToken: async () => ({ uid: 'dataset-owner' }),
+    verifyToken: async () => ({ uid: 'report-owner' }),
     data: createProductDataTransport(origin, forward),
   });
   const result = await teams(new Request('https://teams.test/v1/teams/data', {
     method: 'POST', headers: { Authorization: 'Bearer firebase-fixture' }, body: JSON.stringify(body),
   }));
   assert.equal(result.status, 200);
-  assert.deepEqual(await result.json(), { datasets: [{ dataset: 'personal-orders', access: 'manage' }] });
+  assert.deepEqual(await result.json(), { datasets: [{ dataset: 'orders-report', access: 'manage' }] });
 });

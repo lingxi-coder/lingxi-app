@@ -34,7 +34,41 @@ export function createProductDataTransport(endpoint, fetchRequest = fetch) {
   };
 }
 
-export function createProductDataListener({ verifyToken, gateway, preview, botRecords, rules, sources, templates }) {
+// What Core serves for Dataset v2 on its private listener. The adapter is the only public entry of the Cloud Run service, so it passes
+// these through untouched: Core verifies the caller's token itself.
+const corePath = /^\/v2\/(?:auth-v1\/)?[a-z][a-z0-9-]{0,63}$/u;
+const coreRequestHeaders = ['authorization', 'content-type', 'x-lingxi-task-token'];
+const coreResponseHeaders = ['content-type', 'cache-control', 'x-lingxi-auth-version'];
+
+export function createProductDataListener({ verifyToken, gateway, preview, botRecords, sources, core }) {
+  async function passThrough(req, res) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      if (size > maxReportBody) {
+        res.setHeader('Connection', 'close');
+        res.writeHead(413, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        return res.end(JSON.stringify({ error: { code: 'INVALID_DATA_REQUEST' } }));
+      }
+      chunks.push(chunk);
+    }
+    let response;
+    try {
+      response = await core(new URL(req.url, 'https://core.internal').pathname, {
+        method: req.method, redirect: 'error', signal: AbortSignal.timeout(45_000),
+        headers: Object.fromEntries(coreRequestHeaders.filter(name => req.headers[name] !== undefined).map(name => [name, req.headers[name]])),
+        ...(req.method === 'POST' ? { body: Buffer.concat(chunks) } : {}),
+      });
+    } catch {
+      res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ error: { code: 'DATA_UNAVAILABLE' } }));
+    }
+    const headers = Object.fromEntries(coreResponseHeaders.flatMap(name => response.headers.has(name) ? [[name, response.headers.get(name)]] : []));
+    res.writeHead(response.status, { 'Cache-Control': 'no-store', ...headers });
+    res.end(Buffer.from(await response.arrayBuffer()));
+  }
+
   return async function handleProductData(req, res) {
     function reply(status, value) {
       res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -42,6 +76,8 @@ export function createProductDataListener({ verifyToken, gateway, preview, botRe
     }
 
     try {
+      const pathname = new URL(req.url, 'https://adapter.internal').pathname;
+      if (core && ['GET', 'POST'].includes(req.method) && corePath.test(pathname)) return await passThrough(req, res);
       const signaling = req.url === '/v1/data/signaling';
       if (req.method !== 'POST' || (req.url !== path && !(signaling && preview))) return reply(404, { error: { code: 'DATA_NOT_FOUND' } });
       const header = /^Bearer (\S{1,8000})$/u.exec(req.headers.authorization ?? '');
@@ -77,24 +113,9 @@ export function createProductDataListener({ verifyToken, gateway, preview, botRe
         if (!preview) throw new LingxiDataError(503, 'DATA_UNAVAILABLE');
         return reply(200, await preview.permit(user.uid, body));
       }
-      if (['setBotDataAccess', 'botDataOffers', 'botDataOperation', 'botDataHandoff'].includes(body?.action)) {
+      if (['botDataOffers', 'botDataOperation'].includes(body?.action)) {
         if (!botRecords) throw new LingxiDataError(503, 'DATA_UNAVAILABLE');
-        if (body.action === 'setBotDataAccess') return reply(200, await botRecords.setAccess(user.uid, header[1], body));
-        if (body.action === 'botDataOffers') return reply(200, await botRecords.offers(user.uid, body));
-        if (body.action === 'botDataHandoff') return reply(200, await botRecords.handoff(user.uid, body));
-        return reply(200, await botRecords.operate(user.uid, body));
-      }
-      if (body?.action === 'setDataRule') {
-        if (!rules) throw new LingxiDataError(503, 'DATA_UNAVAILABLE');
-        return reply(200, await rules.setRule(user.uid, body));
-      }
-      if (body?.command?.action === 'dataAutomation') {
-        if (!botRecords) throw new LingxiDataError(503, 'DATA_UNAVAILABLE');
-        return reply(200, await botRecords.settings(user.uid, body));
-      }
-      if (body?.command?.action === 'templateViews' || body?.command?.action === 'setTemplateView') {
-        if (!templates) throw new LingxiDataError(503, 'DATA_UNAVAILABLE');
-        return reply(200, await templates(user.uid, header[1], body));
+        return reply(200, body.action === 'botDataOffers' ? await botRecords.offers(user.uid, body) : await botRecords.operate(user.uid, body));
       }
       if (body?.action === 'dataSources' || body?.action === 'configureDataSource' || body?.command?.action === 'privateSourceOffers') {
         if (!sources) throw new LingxiDataError(503, 'DATA_UNAVAILABLE');

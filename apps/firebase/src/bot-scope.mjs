@@ -4,7 +4,8 @@ import { z } from 'zod';
  * What a shared Bot may reach of its owner's Desktop in a Team, as ids, names and flags only: never a path, token or secret.
  * Three layers meet at run time and each only narrows: the Bot's own upper bound (`bot.json`, checked by the owner's Desktop when it
  * publishes and again when it runs), the scope the owner published (`published`), and what a Chat narrowed it to (`narrowing`).
- * Datasets then also need a live grant (`lingxi-data-bot-records.mjs`).
+ * A dataset is then used only to read a report and open a review case, and that also needs a live grant (`lingxi-data-bot-records.mjs`):
+ * the plain v1 datasets are frozen, and Dataset v2 reaches a Bot through task approvals, not through this scope.
  */
 const entries = 64;
 const appId = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/u);

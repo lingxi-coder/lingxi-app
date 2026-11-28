@@ -597,3 +597,21 @@ test('post likes are reversible and views unique across retries, members and old
   await execute(post({ messageId: postId, changeId: 'recall-post', operation: 'recall', text: '' }));
   await assert.rejects(interact(alice, true), { code: 'CHANNEL_POST_REQUIRED' });
 });
+
+test('a v1 dataRef is not a message field any more: it is refused on create, edit and recall, and nothing is written', options, async () => {
+  const reference = { dataset: 'orders', record: 'order-1', revision: 1, schemaVersion: 1 };
+  await assert.rejects(execute(command({ dataRef: reference })), { name: 'ZodError' });
+  assert.equal(await stored('message01'), undefined);
+  await execute(command());
+  for (const change of [{ operation: 'edit', changeId: 'change002', text: 'Edited' }, { operation: 'recall', changeId: 'change003', text: '' }]) {
+    await assert.rejects(execute(command({ ...change, dataRef: reference })), { name: 'ZodError' });
+  }
+  assert.equal((await stored('message01')).text, 'Synthetic message');
+  assert.equal((await conversationRef().get()).data().lastChangeSeq, 1);
+  // The message handler refuses it the same way over HTTP.
+  const handler = createTeamsHandler({ store: teams, verifyToken: async () => ({ uid: owner.uid }) });
+  const answer = await handler(new Request('https://teams.test/v1/teams/messages', { method: 'POST', headers: { Authorization: 'Bearer fixture' },
+    body: JSON.stringify(command({ messageId: 'message02', changeId: 'change004', dataRef: reference })) }));
+  assert.equal(answer.status, 400);
+  assert.deepEqual(await answer.json(), { error: { code: 'INVALID_INPUT' } });
+});

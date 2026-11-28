@@ -367,7 +367,7 @@ export function createTeamsHandler({ store, friends, inbox, data, datasets, data
         if (size > 131072 && body?.command?.action !== 'publishReport') fail(413, 'REQUEST_TOO_LARGE');
         return reply(await data(user.uid, bearer[1], body));
       }
-      if (path === '/v1/teams/messages') return reply(await new TeamMessagesStore(store.db, store.clock, data && (request => data(user.uid, bearer[1], request))).execute(user, body));
+      if (path === '/v1/teams/messages') return reply(await new TeamMessagesStore(store.db, store.clock).execute(user, body));
       // Hosted Bot services: the commands about a service itself. Its sessions use /v1/teams/messages with `serviceId`.
       if (path === '/v1/services') return reply(await new HostedBotServices(store.db, store.clock).execute(user, body));
       if (path === '/v1/friends') return reply(await friends.execute(user, body));

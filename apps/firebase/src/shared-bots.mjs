@@ -4,7 +4,6 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { admissionId, sharedBotPermits } from './team-execution-contract.mjs';
 import { serviceBotCommand, sharedBotCommand } from './shared-bot-commands.mjs';
 import { serviceScope } from './hosted-bot-service.mjs';
-import { authorizeDataBinding } from './lingxi-data.mjs';
 import { confirmShareDelivery } from './dataset-message-grant.mjs';
 import { confirmVisualizationDelivery, fail as visualizationError, visualizationChannelEnabled } from './team-visualization-contract.mjs';
 import { allowedPrivateSource } from './lingxi-data-sources.mjs';
@@ -564,19 +563,19 @@ export class SharedBotsStore {
       lastMessage: { id: messageId, seq, at, author, preview: messagePreview(p.text) } });
     return { messageId, changeId, changeSeq };
   }
-  async submit({ tx, team, identity, self, command: { payload: p }, now, service, dataCause, delegation, datasetShare, fromPage }) {
+  async submit({ tx, team, identity, self, command: { payload: p }, now, service, delegation, datasetShare, fromPage }) {
     const { ref, value: c } = await this.conversation(tx, team, p.conversationId, identity, true);
-    if (!dataCause && !delegation && (p.messageId.startsWith('bot_') || p.changeId.startsWith('bot_'))) deny(400, 'INVALID_INPUT');
+    if (!delegation && (p.messageId.startsWith('bot_') || p.changeId.startsWith('bot_'))) deny(400, 'INVALID_INPUT');
     if (p.targets.some(id => !c.participants.includes(`shared_bot:${id}`))) deny(403, 'BOT_PARTICIPANT_REQUIRED');
     if (c.kind === 'bot_dm' && (p.targets.length !== 1 || p.targets[0] !== c.sharedBotId)) deny(400, 'INVALID_BOT_TARGET');
     if (c.executionPolicy && p.targets.some(id => !c.executionPolicy.targets.includes(id))) deny(403, 'CONVERSATION_POLICY_REQUIRED');
     const [message, change] = await tx.getAll(ref.collection('messages').doc(p.messageId), ref.collection('changes').doc(p.changeId));
     if (datasetShare) {
-      if (c.kind !== 'bot_dm' || p.privateDataSource || dataCause || delegation) deny(400, 'INVALID_INPUT');
+      if (c.kind !== 'bot_dm' || p.privateDataSource || delegation) deny(400, 'INVALID_INPUT');
       await confirmShareDelivery(tx, team, c, { teamId: team.id, conversationId: p.conversationId,
         messageId: p.messageId, text: p.text }, identity.uid, datasetShare);
     }
-    const digest = hash({ requester: identity, ...p, targets: [...p.targets].sort(), ...(dataCause ? { dataCause } : {}), ...(delegation ? { delegation } : {}),
+    const digest = hash({ requester: identity, ...p, targets: [...p.targets].sort(), ...(delegation ? { delegation } : {}),
       ...(datasetShare ? { datasetShare } : {}) });
     if (message.exists || change.exists) {
       if (change.data()?.submissionDigest !== digest) deny(409, 'MESSAGE_ID_CONFLICT');
@@ -601,7 +600,7 @@ export class SharedBotsStore {
     const botStart = replyRefs.length + memberRefs.length;
     if (reads.slice(replyRefs.length, botStart).some(member => !member.exists)) deny(409, 'MENTION_TARGET_REQUIRED');
     const bots = reads.slice(botStart), replied = replyRefs.length ? reads[0].data() : undefined;
-    const author = dataCause?.author ?? delegation?.author ?? { kind: 'user', uid: identity.uid, displayName: self.displayName || 'Member' };
+    const author = delegation?.author ?? { kind: 'user', uid: identity.uid, displayName: self.displayName || 'Member' };
     const actor = author.kind === 'shared_bot' ? `shared_bot:${author.sharedBotId}` : author.kind === 'user' ? `user:${author.uid}` : '';
     const channelContent = channelMessageFields(c, actor, replied, p.replyTo, p.channelMode, deny);
     const owners = await all(bots.map(doc => team.collection('members').doc(doc.data()?.identity.maintainer.uid ?? '_missing')));
@@ -615,25 +614,25 @@ export class SharedBotsStore {
       // already reads. A Bot DM was created for one member and one maintainer, so after a handover a new one is opened.
       const maintainer = bot.identity.maintainer.uid;
       if (!c.memberUids.includes(maintainer) || (c.kind === 'bot_dm' && c.memberUids.some(uid => uid !== maintainer && uid !== identity.uid))) deny(409, 'BOT_MAINTAINER_CHANGED');
-      offlineHost[index] = !dataCause && (!d?.ready || d.onlineUntil <= now);
+      offlineHost[index] = !d?.ready || d.onlineUntil <= now;
       if (!d?.enabled || (offlineHost[index] && (service || c.kind === 'bot_dm'))) deny(409, 'HOST_UNAVAILABLE');
       if (bot.grants.some(grant => !this.grantPermits(grant, identity))) deny(403, 'INPUT_GRANT_REQUIRED');
     }
     // A message that asks no Bot uses no request quota.
     const day = nowDay(now), quotaKeys = p.targets.length ? [hash([day, 'team']),
-      dataCause ? hash([day, dataCause.kind, dataCause.quotaOwner]) : delegation ? hash([day, 'delegation', delegation.quotaOwner]) : hash([day, 'member', identity.uid, identity.generation]),
+      delegation ? hash([day, 'delegation', delegation.quotaOwner]) : hash([day, 'member', identity.uid, identity.generation]),
       ...p.targets.map(id => hash([day, 'bot', id]))] : [];
     const quotaRefs = quotaKeys.map(id => team.collection('requestQuotas').doc(id));
     const quotas = await all(quotaRefs);
-    const limits = [Math.min(...bots.map(doc => doc.data().quotas.team)), dataCause?.dailyLimit ?? delegation?.dailyLimit ?? Math.min(...bots.map(doc => doc.data().quotas.member)),
+    const limits = [Math.min(...bots.map(doc => doc.data().quotas.team)), delegation?.dailyLimit ?? Math.min(...bots.map(doc => doc.data().quotas.member)),
       ...bots.map(doc => doc.data().quotas.bot)];
     const increments = [p.targets.length, p.targets.length, ...p.targets.map(() => 1)];
     // A request queued behind a live lock (running or waiting) must outlive it.
     const locks = await all(p.targets.map(id => team.collection('chatExecutionLocks').doc(hash([id, p.conversationId]))));
     for (const [i, snapshot] of quotas.entries()) if ((snapshot.data()?.used ?? 0) + increments[i] > limits[i]) deny(429, 'REQUEST_QUOTA_EXCEEDED');
     // In a Bot DM every message asks the Bot; with auto-reply on there, the Bot may still decide that one needs no answer.
-    const dmOptional = !p.privateDataSource && !dataCause && !delegation && !datasetShare && c.kind === 'bot_dm' && !!c.autoReply?.targets.includes(c.sharedBotId) && !!bots[0]?.data().autoReply;
-    const unaskedTasks = p.privateDataSource || dataCause || delegation || fromPage ? null : await this.optionalTasks(tx, team, c, p, identity, p.targets, now, replied);
+    const dmOptional = !p.privateDataSource && !delegation && !datasetShare && c.kind === 'bot_dm' && !!c.autoReply?.targets.includes(c.sharedBotId) && !!bots[0]?.data().autoReply;
+    const unaskedTasks = p.privateDataSource || delegation || fromPage ? null : await this.optionalTasks(tx, team, c, p, identity, p.targets, now, replied);
     const seq = c.lastSeq + 1, changeSeq = c.lastChangeSeq + 1;
     if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
     const tasks = p.targets.map(sharedBotId => ({ sharedBotId, taskId: admissionId(p.messageId, sharedBotId) }));
@@ -645,7 +644,6 @@ export class SharedBotsStore {
       createdAt: at, ...(p.formats?.length ? { formats: p.formats } : {}), ...(tasks.length ? { taskIds: tasks.map(task => task.taskId) } : {}),
       ...(p.mentionEntities?.length ? mentionFields(p.mentionEntities, p.targets.map(id => `shared_bot:${id}`))
         : tasks.length ? { mentions: p.targets.map(id => `shared_bot:${id}`) } : {}),
-      ...(dataCause ? { dataRef: dataCause.reference } : {}),
       ...(datasetShare ? { resourceRef: datasetShare.reference, resourceGrant: datasetShare.grant } : {}),
       ...(p.replyTo ? { replyTo: p.replyTo } : {}), ...(files.attachments.length ? { attachments: files.attachments } : {}) });
     files.attach(p.messageId);
@@ -661,10 +659,9 @@ export class SharedBotsStore {
         // In a Bot DM a reply to the Bot's message, or its name, is a person speaking to it: the host does not judge that itself.
         addressed: dmOptional && addressedBots([{ sharedBotId: target.sharedBotId, name: bots[i].data().name }], { text: p.text, replied }).length > 0,
         offline: offlineHost[i], coMentioned: bots.filter((_, j) => j !== i).map(other => other.data().name) });
-      tx.create(team.collection('tasks').doc(target.taskId), { ...task, ...privateData, ...(dataCause ? {
-        rootTaskId: dataCause.rootTaskId ?? task.taskId, dataCause,
+      tx.create(team.collection('tasks').doc(target.taskId), { ...task, ...privateData,
         // Asked for by another Bot (B8): part of the same root task, and shown in the maintainer's log as addressed to it, which it was.
-      } : delegation ? { rootTaskId: delegation.task.rootTaskId, delegation: delegation.task, triage: { action: 'run', source: 'rule', reason: 'addressed', at: now } } : {}) });
+        ...(delegation ? { rootTaskId: delegation.task.rootTaskId, delegation: delegation.task, triage: { action: 'run', source: 'rule', reason: 'addressed', at: now } } : {}) });
     }
     unaskedTasks?.write(seq);
     for (const [i, quotaRef] of quotaRefs.entries()) tx.set(quotaRef, { day, used: (quotas[i].data()?.used ?? 0) + increments[i], limit: limits[i] });
@@ -834,31 +831,8 @@ export class SharedBotsStore {
       // An unasked task stands only while the Chat still lets its Bot answer unasked. A Bot DM task was asked for, and charged: it stands.
       || (unasked(task, conversation.data()) && !conversation.data().autoReply?.targets.includes(task.sharedBotId))
       || message.data()?.recalled || message.data()?.changeId !== task.changeId) deny(403, 'TASK_REVOKED');
-    if (task.dataCause) {
-      const { reference, targetGrantVersion } = task.dataCause;
-      const botRef = team.collection('sharedBots').doc(task.sharedBotId);
-      const [grantDoc, botDoc] = await tx.getAll(botRef.collection('dataGrants').doc(reference.dataset), botRef), grant = grantDoc.data();
-      if (!grant?.access || grant.version !== targetGrantVersion || grant.conversationId !== task.conversationId
-        || grant.botRevision !== task.botRevision) deny(403, 'TASK_REVOKED');
-      // The record this run is about must be one the Bot may still use here: published, and not narrowed away by the Chat.
-      if (!effectiveScope(botDoc.data()?.scope, conversation.data().botScopes?.[task.sharedBotId]).datasets.some(row => row.dataset === reference.dataset)) deny(403, 'TASK_REVOKED');
-      const issuer = (await tx.get(team.collection('members').doc(grant.issuedBy.uid))).data();
-      if (!['owner', 'admin'].includes(issuer?.role)) deny(403, 'TASK_REVOKED');
-      const scope = { kind: 'team', teamId: team.id, conversationId: task.conversationId };
-      await authorizeDataBinding(tx, this.db, grant.issuedBy.uid, { ...scope, generation: grant.issuedBy.generation }, reference.dataset, true, true);
-      await authorizeDataBinding(tx, this.db, task.requester.uid, { ...scope, generation: task.requester.generation }, reference.dataset, false);
-      if (task.dataCause.ruleId) {
-        const [spec, head] = (await tx.getAll(this.db.collection('lingxiDataRules').doc(task.dataCause.ruleId),
-          team.collection('dataRuleHeads').doc(hash([reference.dataset, reference.record])))).map(row => row.data());
-        const causedByParent = task.dataCause.parentTaskId && head?.actorTask === task.dataCause.parentTaskId;
-        if (!spec?.enabled || spec.version !== task.dataCause.ruleVersion || spec.admin !== task.requester.uid
-          || !['owner', 'admin'].includes(member.data()?.role) || spec.scope.generation !== task.requester.generation
-          || spec.scope.teamId !== team.id || spec.scope.conversationId !== task.conversationId || spec.dataset !== reference.dataset
-          || (head?.revision !== reference.revision && head?.actorTask !== task.taskId && !causedByParent)) {
-          deny(403, 'TASK_REVOKED');
-        }
-      }
-    }
+    // A task a v1 data event or handoff started (`dataCause`) stands on a dataset grant that no longer exists.
+    if (task.dataCause) deny(403, 'TASK_REVOKED');
     return conversation;
   }
   requesterAuthorized(bot, task) {

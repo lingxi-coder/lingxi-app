@@ -8,7 +8,6 @@ import { mirrorHttpRead } from './inbox-store.mjs';
 import { channelCommand, channelFields, channelMessageFields, countPostReply, executeChannelCommand, interactWithPost } from './channel-settings.mjs';
 import { createTeamConversation } from './team-conversations.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
-import { authorizeDataBinding, dataReference } from './lingxi-data.mjs';
 import { messagePreview } from './team-message-preview.mjs';
 import { recallAttachments } from './team-attachments.mjs';
 import { mentionEntitiesSchema, mentionFields, mentionMemberRefs, preserveMentionEntities, validMentionEntities } from './team-mentions.mjs';
@@ -30,10 +29,10 @@ export const messageCommand = z.discriminatedUnion('action', [
   z.object({ action: z.literal('postHistory'), ...thread, postId: id, before: cursor.optional() }).strict(),
   z.object({ action: z.literal('postInteraction'), ...thread, postId: id, liked: z.boolean().optional() }).strict(),
   z.object({ action: z.literal('mutate'), ...thread, messageId: id, changeId: id,
-    operation: z.enum(['create', 'edit', 'recall']), channelMode: z.enum(['chat', 'posts']).optional(), text: z.string(), replyTo: id.optional(), dataRef: dataReference.optional(), mentionEntities: mentionEntitiesSchema.optional(), formats: messageFormatsSchema.optional() }).strict()
+    operation: z.enum(['create', 'edit', 'recall']), channelMode: z.enum(['chat', 'posts']).optional(), text: z.string(), replyTo: id.optional(), mentionEntities: mentionEntitiesSchema.optional(), formats: messageFormatsSchema.optional() }).strict()
     .refine(value => value.operation === 'recall' ? value.text === '' : text.safeParse(value.text).success)
     .refine(value => validMentionEntities(value.text, value.mentionEntities) && validMessageFormats(value.text, value.formats))
-    .refine(value => value.operation === 'create' || (value.replyTo === undefined && value.dataRef === undefined)),
+    .refine(value => value.operation === 'create' || value.replyTo === undefined),
   z.object({ action: z.literal('read'), ...thread, lastReadSeq: cursor }).strict(),
 ]);
 export class TeamMessageError extends Error {
@@ -60,7 +59,7 @@ function conversation(snapshot, read, generation) {
 /** One canonical transaction protocol for all four clients. SDK writes remain
  * rules-checked; HTTP also binds queued mutations to the membership generation. */
 export class TeamMessagesStore {
-  constructor(db, clock = Date.now, readData) { this.db = db; this.clock = clock; this.readData = readData; }
+  constructor(db, clock = Date.now) { this.db = db; this.clock = clock; }
   async execute(user, raw, share, visualization) {
     if (raw?.action === 'channelSettings') return executeChannelCommand(this.db, user, channelCommand.parse(raw));
     if (raw?.schemaVersion !== undefined) return new SharedBotsStore(this.db, this.clock).execute(user, raw);
@@ -71,11 +70,6 @@ export class TeamMessagesStore {
     const { serviceId, ...rest } = service ? raw : {};
     const input = service ? { ...messageCommand.parse({ ...rest, teamId: id.parse(serviceId) }), teamId: undefined } : messageCommand.parse(raw);
     if (input.action === 'mutate' && (input.messageId.startsWith('bot_') || input.changeId.startsWith('bot_'))) fail(400, 'INVALID_INPUT');
-    const dataScope = { kind: 'team', teamId: input.teamId, conversationId: input.conversationId, generation: input.generation };
-    if (input.dataRef) {
-      if (!this.readData || service) fail(400, 'DATA_REFERENCE_UNAVAILABLE');
-      await this.readData({ scope: dataScope, command: { action: 'get', reference: input.dataRef } });
-    }
     if (input.action === 'create') {
       if (!input.participantUids.includes(user.uid)) fail(403, 'CONVERSATION_REQUIRED');
       const value = await createTeamConversation(this.db, { teamId: input.teamId, conversationId: input.conversationId,
@@ -140,7 +134,6 @@ export class TeamMessagesStore {
           changes: page.docs.map(doc => ({ id: doc.id, ...doc.data(), at: time(doc.data().at) })),
           messages: snapshots.map(message), hasMore: (page.docs.at(-1)?.data().seq ?? input.after) < c.lastChangeSeq };
       }
-      if (input.dataRef) await authorizeDataBinding(tx, this.db, user.uid, dataScope, input.dataRef.dataset, false);
       if (!c.participants.includes(`user:${user.uid}`)) fail(403, 'CONVERSATION_REQUIRED');
       if (c.kind === 'bot_dm' && input.operation === 'create') fail(400, 'SUBMIT_REQUIRED');
       if (share) await confirmShareDelivery(tx, teamRef, c, input, user.uid, share);
@@ -150,7 +143,6 @@ export class TeamMessagesStore {
       let content = input.text;
       if (share) content = JSON.stringify([input.text, share.reference, share.grant]);
       else if (visualization) content = JSON.stringify([input.text, visualization]);
-      else if (input.dataRef) content = JSON.stringify([input.text, input.dataRef]);
       const textDigest = digest(content);
       const mentionDigest = input.mentionEntities === undefined ? undefined : digest(JSON.stringify(input.mentionEntities));
       const formatDigest = input.formats === undefined ? undefined : digest(JSON.stringify(input.formats));
@@ -204,7 +196,7 @@ export class TeamMessagesStore {
           ...(input.formats?.length ? { formats: input.formats } : {}),
           ...(share ? { resourceRef: share.reference, resourceGrant: share.grant } : {}),
           ...(visualization ? { visualization } : {}),
-          ...(input.replyTo ? { replyTo: input.replyTo } : {}), ...(input.dataRef ? { dataRef: input.dataRef } : {}), createdAt: now, changeSeq, changeId: input.changeId });
+          ...(input.replyTo ? { replyTo: input.replyTo } : {}), createdAt: now, changeSeq, changeId: input.changeId });
         activateVisualization?.();
         countPostReply(tx, ref, channelContent.postId);
         unasked.write(seq);
@@ -219,7 +211,7 @@ export class TeamMessagesStore {
         tx.update(msgRef, { ...(m.mentionEntities?.length || entities?.length ? { mentionEntities: entities ?? [] } : {}),
           ...(m.formats?.length || formats?.length ? { formats: formats ?? [] } : {}),
           text: input.text, editedAt: now, changeSeq, changeId: input.changeId,
-          ...(input.operation === 'recall' ? { recalled: true, ...(m.dataRef ? { dataRef: null } : {}),
+          ...(input.operation === 'recall' ? { recalled: true,
             ...(m.resourceRef ? { resourceRef: null, resourceGrant: null } : {}),
             ...(m.visualization ? { visualization: null } : {}) } : {}) });
         // Only the newest message is mirrored. An older edit/recall leaves the pointer alone; a recall never leaves its text behind.

@@ -103,9 +103,10 @@ test('every database kind registers, and PostgreSQL previews and publishes a sig
     assert.equal(response.status, 200, command.action + ': ' + await response.clone().text());
     return response.json();
   };
-  const audience = await data({ action: 'previewAudience', editors: [] });
-  const { dataset } = await data({ action: 'createTeam', audienceRevision: audience.audienceRevision, editors: [],
-    schema: { type: 'object', additionalProperties: false, properties: { title: { type: 'string' } } } }, 'postgres-report-dataset');
+  // The report target is a Team dataset binding; plain v1 datasets can no longer be created, so the binding is written directly.
+  const dataset = 'postgres-report-dataset';
+  await db.doc(`lingxiDataBindings/${dataset}`).set({ kind: 'team', teamId: fixture.team, conversationId: room,
+    audience: [{ uid: owner, generation: 1, access: 'manage' }, { uid: reader, generation: 1, access: 'read' }] });
   const ctx = await data({ action: 'reportContext', dataset });
   const plan = { origin: { kind: 'source', source, version: 1 }, parent: ctx.head, audienceRevision: ctx.audienceRevision,
     readers: [{ uid: owner, partitions: '*' }, { uid: reader, partitions: ['a'] }], bots: [],

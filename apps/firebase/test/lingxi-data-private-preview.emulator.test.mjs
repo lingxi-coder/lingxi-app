@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import test from 'node:test';
@@ -17,7 +17,7 @@ import { SharedBotsStore } from '../src/shared-bots.mjs';
 
 const exec = promisify(execFile);
 
-test('product Bot permits gate MySQL WebRTC and durable shared record operations', {
+test('product Bot permits gate MySQL WebRTC private previews and personal source signaling', {
   skip: !process.env.LINGXI_DATA_PREVIEW_KEY, timeout: 310_000,
 }, async t => {
   const fixture = JSON.parse(await readFile(process.env.LINGXI_DATA_FIXTURE, 'utf8'));
@@ -208,186 +208,4 @@ test('product Bot permits gate MySQL WebRTC and durable shared record operations
   const messages = (await room.collection('messages').get()).docs.map(row => row.data());
   assert.equal(messages.length, 1);
   assert.ok(!JSON.stringify(messages).includes('Original title'));
-
-  const orders = 'bot-orders';
-  const receiver = 'sharedbot_02';
-  const receiverHost = { ...host, deploymentId: 'receiver-deployment' };
-  await publishBot(receiver, receiverHost, 'Receiving Bot');
-  await run(owner, 'createConversation', { conversationId: orders, kind: 'group', title: 'Bot orders',
-    participantUids: [owner, reader], sharedBotIds: [bot, receiver] });
-  const scope = { kind: 'team', teamId: team.id, conversationId: orders, generation: 1 };
-  const product = (body, token = ownerToken) => post('/v1/product-data', token, body);
-  const audience = await (await product({ scope, command: { action: 'previewAudience', editors: [] } })).json();
-  const created = await product({ scope, operation: 'bot-orders-create', command: { action: 'createTeam',
-    audienceRevision: audience.audienceRevision, editors: [],
-    schema: { type: 'object', additionalProperties: false, properties: { title: { type: 'string' } } },
-  } });
-  assert.equal(created.status, 200, await created.clone().text());
-  const { dataset } = await created.json();
-  // A grant is not enough for a Bot to use a dataset: it also publishes it. The dataset exists only now, so both Bots publish again, and the grants below are made against that publication.
-  await publishBot(bot, host, 'Source Bot', 2, { localApps: [], datasets: [{ source: 'orders', dataset, write: true, reportReview: true }] });
-  await publishBot(receiver, receiverHost, 'Receiving Bot', 2, { localApps: [], datasets: [{ source: 'orders', dataset, write: false, reportReview: false }] });
-  const grant = { action: 'setBotDataAccess', scope, dataset, sharedBotId: bot, access: 'edit', expectedVersion: 0,
-    reportReview: true, handoff: { targets: [receiver], dailyLimit: 4 } };
-  assert.equal((await product(grant, readerToken)).status, 403);
-  const granted = await product(grant);
-  assert.equal(granted.status, 200, await granted.clone().text());
-  assert.deepEqual(await granted.json(), { version: 1, access: 'edit' });
-  await run(owner, 'heartbeatDeployment', { ...host, ready: true });
-  const shared = await run(owner, 'submit', { conversationId: orders, messageId: 'bot-order-message',
-    changeId: 'bot-order-change', text: 'Record the order', targets: [bot] });
-  const grantedTask = { ...host, taskId: shared.tasks[0].taskId, expectedLastChangeSeq: 1 };
-  const permit = await run(owner, 'startTask', grantedTask);
-  const write = { ...grantedTask, permitId: permit.permitId, teamId: team.id, generation: 1,
-    action: 'botDataOperation', accessVersion: 1, stepId: 'write-order',
-    operation: { action: 'put', dataset, record: 'new-order', expectedRevision: 0, schemaVersion: 1,
-      value: { title: 'Written by Bot' } } };
-  const offers = { ...grantedTask, permitId: permit.permitId, teamId: team.id, generation: 1, action: 'botDataOffers' };
-  const offer = { dataset, version: 1, write: true, reportReview: true, handoffTargets: [receiver] };
-  assert.deepEqual(await (await product(offers)).json(), { datasets: [offer] });
-  assert.equal((await product(write, readerToken)).status, 403);
-  assert.equal((await product({ ...write, permitId: 'invalid-permit' })).status, 403);
-  const saved = await product(write);
-  assert.equal(saved.status, 200, await saved.clone().text());
-  const reference = await saved.json();
-  assert.deepEqual(await (await product(write)).json(), reference);
-  assert.equal((await product({ ...write, operation: { ...write.operation, value: { title: 'Conflicting retry' } } })).status, 409);
-  const opened = await product({ scope, command: { action: 'get', reference } }, readerToken);
-  assert.equal(opened.status, 200, await opened.clone().text());
-  const { record } = await opened.json();
-  assert.equal(record.origin, 'agent');
-  assert.equal(record.actor.task, grantedTask.taskId);
-  assert.deepEqual(record.value, { title: 'Written by Bot' });
-  const report = async command => {
-    const response = await product({ scope, command });
-    assert.equal(response.status, 200, await response.clone().text());
-    return response.json();
-  };
-  const ctx = await report({ action: 'reportContext', dataset });
-  const { epoch } = await report({ action: 'describe', dataset });
-  const plan = { origin: { kind: 'team', dataset, epoch }, parent: null, audienceRevision: ctx.audienceRevision,
-    readers: [owner, reader].map(uid => ({ uid, partitions: '*' })), bots: [bot], spec: {
-      title: 'Order count', partition: 'title', group: 'title', metric: { kind: 'count' } } };
-  const { confirmation } = await report({ action: 'prepareReport', dataset, plan });
-  const { release } = await report({ action: 'publishReport', dataset, plan, confirmation });
-  const readTotals = { ...write, stepId: undefined, operation: { action: 'getReport', dataset, release } };
-  const totals = await product(readTotals);
-  assert.equal(totals.status, 200, await totals.clone().text());
-  assert.deepEqual((await totals.json()).points, [{ group: 'Written by Bot', value: '1' }]);
-  const cell = { action: 'openReportReview', dataset, release, partition: 'Written by Bot', group: 'Written by Bot' };
-  const reviewCase = await product({ ...write, stepId: 'open-case', operation: cell });
-  assert.equal(reviewCase.status, 200, await reviewCase.clone().text());
-  assert.deepEqual(await reviewCase.json(), await report(cell));
-  await report({ action: 'limitReportReader', dataset, uid: reader, generation: 1, partitions: [], expectedVersion: 0 });
-  assert.deepEqual((await (await product(readTotals)).json()).points, []);
-  assert.equal((await product({ ...write, stepId: 'open-case', operation: cell })).status, 403);
-  async function runModel(proof, desired) {
-    await run(owner, 'heartbeatDeployment', { ...host, ready: true });
-    const modelFixture = join(folder, 'product-model-input.json');
-    await writeFile(modelFixture, JSON.stringify({ endpoint: fixture.endpoint, ownerFile, folder,
-      offer, proof, desired,
-      scope: { teamId: team.id, sharedBotId: bot, conversationId: orders, sessionEpoch: 1 },
-    }), { mode: 0o600 });
-    const integration = await exec(process.execPath, ['--import', '../../packages/bridge-client/node_modules/tsx/dist/loader.mjs',
-      'test/lingxi-data-model.integration.ts', modelFixture], { cwd: resolve('../electron'), timeout: 110_000 });
-    t.diagnostic(integration.stdout.trim());
-    return JSON.parse(integration.stdout.trim());
-  }
-  if (process.env.LINGXI_TEST_MODEL_ENDPOINT) {
-    const { action: _action, ...modelProof } = offers;
-    await runModel(modelProof, { ...write.operation, record: 'model-order', value: { title: 'Order written by real model' } });
-    const modelRecord = await product({ scope, command: { action: 'get', reference: {
-      dataset, record: 'model-order', revision: 1, schemaVersion: 1,
-    } } }, readerToken);
-    assert.equal(modelRecord.status, 200, await modelRecord.clone().text());
-    assert.deepEqual((await modelRecord.json()).record.value, { title: 'Order written by real model' });
-  }
-  const receiverGrant = { ...grant, sharedBotId: receiver, access: 'read', handoff: undefined, reportReview: undefined };
-  assert.deepEqual(await (await product(receiverGrant)).json(), { version: 1, access: 'read' });
-  await run(owner, 'heartbeatDeployment', { ...host, ready: true });
-  await run(owner, 'completeTask', { ...host, taskId: grantedTask.taskId, permitId: permit.permitId, outcome: 'completed',
-    finishedAt: Date.now(), text: 'Order saved.', inputGrantIds: permit.inputs.map(input => input.grantId),
-    outputAudience: { mode: 'published_inputs' }, usage: { status: 'missing' } });
-
-  if (process.env.LINGXI_TEST_MODEL_ENDPOINT) {
-    await report({ action: 'limitReportReader', dataset, uid: reader, generation: 1, partitions: '*', expectedVersion: 1 });
-    await run(owner, 'heartbeatDeployment', { ...host, ready: true });
-    const reportTask = await run(owner, 'submit', { conversationId: orders, messageId: 'review-report-message',
-      changeId: 'review-report-change', text: 'Open the published report review.', targets: [bot] });
-    const conversation = await team.collection('conversations').doc(orders).get();
-    const fields = { ...host, taskId: reportTask.tasks[0].taskId, expectedLastChangeSeq: conversation.data().lastChangeSeq };
-    const approval = await run(owner, 'startTask', fields);
-    const proof = { ...fields, teamId: team.id, generation: 1, permitId: approval.permitId };
-    const actual = await runModel(proof, cell);
-    assert.deepEqual(actual.result, await report(cell));
-    const cases = await db.collection('lingxiReportSeries').doc(dataset).collection('reviews').get();
-    assert.deepEqual(cases.docs.map(entry => entry.id), [actual.result.review]);
-    await run(owner, 'completeTask', { ...host, taskId: fields.taskId, permitId: approval.permitId, outcome: 'completed',
-      finishedAt: Date.now(), text: 'Review case open.', inputGrantIds: approval.inputs.map(input => input.grantId),
-      outputAudience: { mode: 'published_inputs' }, usage: { status: 'missing' } });
-  }
-
-  const rule = { action: 'setDataRule', scope, dataset, rule: 'review-order', expectedVersion: 0,
-    config: { sharedBotId: bot, dailyLimit: 4, definition: { kind: 'transition', field: 'title', equals: 'Pending review' } } };
-  const configured = await product(rule);
-  assert.equal(configured.status, 200, await configured.clone().text());
-  assert.deepEqual(await configured.json(), { version: 1, enabled: true });
-  const automation = { scope, command: { action: 'dataAutomation', dataset } };
-  assert.equal((await product(automation, readerToken)).status, 403);
-  assert.deepEqual((await (await product(automation)).json()).rules, [{ rule: rule.rule, version: 1, config: rule.config }]);
-  await stop(adapter);
-  adapter = await startAdapter();
-  const trigger = { scope, operation: 'trigger-review', command: { ...write.operation, expectedRevision: 1, value: { title: 'Pending review' } } };
-  const changed = await product(trigger);
-  assert.equal(changed.status, 200, await changed.clone().text());
-  const review = await changed.json();
-  assert.deepEqual(await (await product(trigger)).json(), review);
-  const teamTasks = team.collection('tasks');
-  let triggered = [];
-  for (let spin = 0; spin < 80 && !triggered.length; spin++) {
-    triggered = (await teamTasks.get()).docs.map(doc => doc.data()).filter(task => task.dataCause?.kind === 'rule');
-    if (!triggered.length) await wait(150);
-  }
-  assert.equal(triggered.length, 1);
-  assert.deepEqual(triggered[0].dataCause.reference, review);
-  const ruleFields = { ...host, taskId: triggered[0].taskId,
-    expectedLastChangeSeq: (await team.collection('conversations').doc(orders).get()).data().lastChangeSeq };
-  const rulePermit = await run(owner, 'startTask', ruleFields);
-  assert.ok(rulePermit.execute);
-  const handoffProof = { ...ruleFields, teamId: team.id, generation: 1, permitId: rulePermit.permitId };
-  const desiredHandoff = { action: 'handoff', sharedBotId: receiver, reference: review };
-  const handoff = { ...handoffProof, ...desiredHandoff, action: 'botDataHandoff', accessVersion: 1, stepId: 'handoff-order' };
-  assert.equal((await product({ ...handoff, reference: { ...review, record: 'model-order' } })).status, 403);
-  let forwarded;
-  if (process.env.LINGXI_TEST_MODEL_ENDPOINT) {
-    const actual = await runModel(handoffProof, desiredHandoff);
-    forwarded = actual.result;
-    handoff.stepId = actual.stepId;
-  } else {
-    const delivered = await product(handoff);
-    assert.equal(delivered.status, 200, await delivered.clone().text());
-    forwarded = await delivered.json();
-  }
-  assert.deepEqual(await (await product(handoff)).json(), forwarded);
-  assert.equal((await product({ ...handoff, stepId: 'a-second-handoff' })).status, 409);
-  const handoffMessage = (await team.collection('conversations').doc(orders).collection('messages').doc(forwarded.messageId).get()).data();
-  assert.equal(handoffMessage.author.sharedBotId, bot);
-  assert.deepEqual(handoffMessage.dataRef, review);
-  await run(owner, 'heartbeatDeployment', { ...receiverHost, ready: true });
-  const receiverTask = { ...receiverHost, taskId: forwarded.taskId, expectedLastChangeSeq: handoffMessage.changeSeq };
-  const receiverPermit = await run(owner, 'startTask', receiverTask);
-  assert.notEqual(receiverPermit.permitId, permit.permitId);
-  const receiverProof = { ...receiverTask, teamId: team.id, generation: 1, permitId: receiverPermit.permitId };
-  assert.equal((await product({ ...handoff, ...receiverProof, sharedBotId: bot })).status, 403);
-  const childRead = await product({ action: 'botDataOperation', ...receiverProof, accessVersion: 1,
-    operation: { action: 'get', reference: review } });
-  assert.equal(childRead.status, 200, await childRead.clone().text());
-  assert.equal((await childRead.json()).record.value.title, 'Pending review');
-  assert.deepEqual(await (await product({ ...receiverGrant, access: null, expectedVersion: 1 })).json(), { version: 2, access: null });
-  assert.equal((await product({ action: 'botDataOffers', ...receiverProof })).status, 403);
-  assert.deepEqual(await (await product({ ...rule, expectedVersion: 1, config: null })).json(), { version: 2, enabled: false });
-  assert.equal((await product({ action: 'botDataOffers', ...handoffProof })).status, 403);
-  assert.deepEqual(await (await product({ ...grant, handoff: undefined, reportReview: undefined, access: null, expectedVersion: 1 })).json(), { version: 2, access: null });
-  assert.equal((await teamTasks.get()).docs.filter(doc => doc.data().dataCause?.kind === 'rule').length, 1);
-  assert.equal((await product(write)).status, 403);
 });

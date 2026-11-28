@@ -7,9 +7,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 
 import { createDataActorProjection } from '../src/lingxi-data-actors.mjs';
 import { createBotDataRecords } from '../src/lingxi-data-bot-records.mjs';
-import { createDataRules } from '../src/lingxi-data-rules.mjs';
 import { createDataSourceManagement } from '../src/lingxi-data-source-management.mjs';
-import { createDataTemplates } from '../src/lingxi-data-templates.mjs';
 import { createPrivatePreview } from '../src/lingxi-data-private-preview.mjs';
 import { createFirebaseBotTokens } from '../src/lingxi-data-bot-tokens.mjs';
 import { createProductDataListener } from '../src/lingxi-data-product.mjs';
@@ -34,16 +32,17 @@ const app = initializeApp({ projectId });
 const actorFile = env('LINGXI_DATA_ACTOR_FILE');
 const projectActor = await createDataActorProjection(actorFile);
 const db = getFirestore(app), auth = getAuth(app);
-const gateway = createLingxiDataGateway({ db, endpoint: pinned.href, projectActor });
+const gateway = createLingxiDataGateway({ db });
 const secret = process.env.LINGXI_DATA_PREVIEW_KEY;
 const botData = secret ? { db, endpoint: pinned.href, secret, projectActor,
   botToken: createFirebaseBotTokens({ auth, projectId, apiKey: env('LINGXI_DATA_FIREBASE_API_KEY'),
     emulator: process.env.FIREBASE_AUTH_EMULATOR_HOST }),
 } : undefined;
-const rules = botData && process.env.LINGXI_DATA_RULES === '1' ? createDataRules(botData) : undefined;
 const listener = createProductDataListener({ verifyToken: token => auth.verifyIdToken(token, true), gateway,
-  preview: botData ? createPrivatePreview(botData) : undefined, botRecords: botData ? createBotDataRecords(botData) : undefined, rules,
-  sources: botData ? createDataSourceManagement(botData) : undefined, templates: createDataTemplates({ db, gateway }) });
+  preview: botData ? createPrivatePreview(botData) : undefined, botRecords: botData ? createBotDataRecords({ db }) : undefined,
+  sources: botData ? createDataSourceManagement(botData) : undefined,
+  // Dataset v2 is served by the same Core process, on its private listener.
+  core: (pathname, init) => fetch(new URL(pathname, pinned), init) });
 const serverOptions = { requestTimeout: 30_000, headersTimeout: 10_000 };
 if (cloud) {
   const { child, refreshToken } = await startCloudDataCore({
@@ -73,12 +72,4 @@ if (cloud) {
     readFile(env('LINGXI_DATA_PRODUCT_TLS_KEY')),
   ]);
   createHttpsServer({ ...serverOptions, cert, key }, listener).listen(port, '127.0.0.1');
-}
-if (rules) {
-  async function poll() {
-    try { await rules.poll(); }
-    catch { console.error('Lingxi Data rule poll failed'); }
-    finally { setTimeout(poll, 1_000).unref(); }
-  }
-  void poll();
 }

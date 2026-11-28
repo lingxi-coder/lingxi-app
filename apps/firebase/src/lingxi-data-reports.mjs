@@ -16,11 +16,8 @@ const unique = values => new Set(values).size === values.length;
 const partitions = z.union([z.literal('*'), z.array(label).max(256).refine(unique)]);
 const readers = z.array(z.object({ uid: id, partitions }).strict()).min(1).max(500)
   .refine(values => unique(values.map(entry => entry.uid)));
-const origin = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('source'), source: id, version }).strict(),
-  z.object({ kind: z.literal('personal'), dataset: id, epoch: version }).strict(),
-  z.object({ kind: z.literal('team'), dataset: id, epoch: version }).strict(),
-]);
+// A new report comes from a Data source. Reports from a plain v1 dataset (`personal`, `team`) ended with the dataset freeze; released ones still read.
+const origin = z.object({ kind: z.literal('source'), source: id, version }).strict();
 const plan = z.object({ parent: hash.nullable(), audienceRevision: hash, readers, spec, origin,
   bots: z.array(id).max(16).refine(unique) }).strict();
 const fact = z.object({ partition: label, group: label, units: z.string().regex(/^(?:0|-?[1-9][0-9]{0,38})$/u) }).strict();
@@ -144,7 +141,7 @@ export async function deliverReport(tx, db, uid, scope, operation, actor = { uid
     cells: cells.map(cell => ({ partition: cell.partition, group: cell.group, value: decimal(BigInt(cell.units), scale) })) };
 }
 
-export function createReportGateway({ db, forward, projectActor, readTeamAudience }) {
+export function createReportGateway({ db, readTeamAudience }) {
   return async function report(uid, token, raw) {
     const parsed = request.safeParse(raw);
     if (!parsed.success) invalid();
@@ -173,7 +170,6 @@ export function createReportGateway({ db, forward, projectActor, readTeamAudienc
     });
     const definition = command.plan;
     const input = definition.origin;
-    const inputScope = input.kind === 'personal' ? { kind: 'personal' } : scope;
     async function authority(tx) {
       const ctx = await context(tx);
       if (ctx.audienceRevision !== definition.audienceRevision) conflict();
@@ -182,47 +178,18 @@ export function createReportGateway({ db, forward, projectActor, readTeamAudienc
         if (!member) denied();
         return { ...entry, generation: member.generation };
       });
-      let key;
-      if (input.kind === 'source') {
-        const source = (await tx.get(db.collection('lingxiManagedDataSources').doc(input.source))).data();
-        if (!source || source.uid !== uid || source.pending || !source.summary.enabled || source.summary.version !== input.version) denied();
-        if (source.scope.kind === 'team' && (source.scope.teamId !== scope.teamId || source.scope.conversationId !== scope.conversationId
-          || source.scope.generation !== scope.generation)) denied();
-        key = source.key;
-      } else {
-        if (input.kind === 'team' && input.dataset !== dataset) denied();
-        await authorizeDataBinding(tx, db, uid, inputScope, input.dataset, true, true);
-      }
-      const binding = fingerprint(['lingxi.report/1', uid, scope, dataset, definition, audience, key ?? null]);
-      return { ctx, binding, audience, key };
+      const source = (await tx.get(db.collection('lingxiManagedDataSources').doc(input.source))).data();
+      if (!source || source.uid !== uid || source.pending || !source.summary.enabled || source.summary.version !== input.version) denied();
+      if (source.scope.kind === 'team' && (source.scope.teamId !== scope.teamId || source.scope.conversationId !== scope.conversationId
+        || source.scope.generation !== scope.generation)) denied();
+      const binding = fingerprint(['lingxi.report/1', uid, scope, dataset, definition, audience, source.key]);
+      return { ctx, binding, audience, key: source.key };
     }
     const initial = await db.runTransaction(authority);
     const prepare = command.action === 'prepareReport';
-    if (!prepare && input.kind !== 'source') {
-      if (command.capture) invalid();
-      const release = fingerprint([initial.binding, command.confirmation]);
-      if ((await root.collection('releases').doc(release).get()).exists) return { dataset, release };
-    }
     if (prepare && initial.ctx.head !== definition.parent) conflict();
-    if (prepare && input.kind === 'source') return { binding: initial.binding };
-    let result;
-    if (input.kind === 'source') {
-      result = attest(command.capture, initial.key, uid, initial.binding, definition.spec, input.source);
-    } else {
-      if (command.capture) invalid();
-      const authorize = () => db.runTransaction(authority);
-      const read = () => forward(token, null, { action: 'summarize', dataset: input.dataset,
-        expectedEpoch: input.epoch, spec: definition.spec });
-      const value = projectActor ? await projectActor(uid, inputScope, authorize, read) : await read();
-      const checked = facts.safeParse(value.facts);
-      if (!checked.success || value.epoch !== input.epoch) conflict();
-      const inputDigest = fingerprint([input, value.schemaVersion, checked.data]);
-      result = { facts: checked.data, inputDigest, schemaVersion: value.schemaVersion, confirmation: fingerprint([initial.binding, inputDigest]) };
-    }
-    if (prepare) {
-      await db.runTransaction(authority);
-      return { binding: initial.binding, confirmation: result.confirmation, facts: result.facts };
-    }
+    if (prepare) return { binding: initial.binding };
+    const result = attest(command.capture, initial.key, uid, initial.binding, definition.spec, input.source);
     if (result.confirmation !== command.confirmation) conflict();
     const release = fingerprint([initial.binding, result.confirmation]);
     const ref = root.collection('releases').doc(release);

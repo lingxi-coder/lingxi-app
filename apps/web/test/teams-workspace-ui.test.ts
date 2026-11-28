@@ -17,9 +17,10 @@ import { loadTeamsModule } from './support/loadTeamsModule';
 // The components import React, which shared packages cannot resolve on their own; see the loader.
 const { composerLock } = loadTeamsModule<typeof import('../../../packages/teams/Composer')>('Composer');
 const { TeamConversationView, conversationSubtitle } = loadTeamsModule<typeof import('../../../packages/teams/TeamConversationView')>('TeamConversationView');
-const { DRAWER_DEFAULT, DRAWER_MAX, DRAWER_MIN, TeamDetailsDrawer, canManageMember, clampDrawerWidth, drawerTabs, drawerWidthForDrag, drawerWidthForKey } = loadTeamsModule<typeof import('../../../packages/teams/TeamDetailsDrawer')>('TeamDetailsDrawer');
+const { DRAWER_DEFAULT, DRAWER_MAX, DRAWER_MIN, TeamDetailsDrawer, clampDrawerWidth, drawerWidthForDrag, drawerWidthForKey } = loadTeamsModule<typeof import('../../../packages/teams/TeamDetailsDrawer')>('TeamDetailsDrawer');
+const { TeamSettingsPage, canManageMember } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsPage')>('TeamSettingsPage');
 const { TeamSidebar, connectionStatus } = loadTeamsModule<typeof import('../../../packages/teams/TeamSidebar')>('TeamSidebar');
-const { AVATAR_COLORS, AVATAR_SIZES, Avatar, PopupMenu, avatarColor, initials, nextEnabled, rovingIndex, stackedSize } = loadTeamsModule<typeof import('../../../packages/teams/ui')>('ui');
+const { AVATAR_COLORS, AVATAR_SIZES, Avatar, ConversationLead, PopupMenu, avatarColor, initials, nextEnabled, rovingIndex } = loadTeamsModule<typeof import('../../../packages/teams/ui')>('ui');
 const roving = loadTeamsModule<typeof import('../../../packages/teams/roving')>('roving');
 
 // ── Pure helpers ──
@@ -67,6 +68,19 @@ test('Avatar draws initials, or the host\'s avatar when it supplies one', () => 
   assert.match(declined, />FB</, 'returning nothing keeps the initials');
 });
 
+test('DM leads use the peer avatar for a private chat and one conversation avatar for a group', () => {
+  const snapshot = { uid: 'alice', directory: members('alice', 'bob', 'carol', 'dan'), bots: [] };
+  const lead = (kind: 'dm' | 'group', participants: string[], label: string) => renderToStaticMarkup(createElement(ConversationLead, {
+    conversation: conversation('fixture', { kind, participants }), label, snapshot, locale: 'en',
+    render: identity => identity.id === 'bob' ? createElement('img', { src: 'bob.png', alt: '' }) : undefined,
+  }));
+  assert.match(lead('dm', ['user:alice', 'user:bob'], 'Bob'), /<img src="bob.png"/);
+  const group = lead('group', ['user:alice', 'user:bob', 'user:carol', 'user:dan'], 'Design review');
+  assert.equal(count(group, /class="tw-avatar"/g), 1);
+  assert.match(group, /aria-hidden="true" style="width:40px;height:40px;[^"]*">DR<\/span>$/);
+  assert.doesNotMatch(group, /<img|\+1/);
+});
+
 test('menu and roving-focus helpers skip disabled items and wrap or stop as asked', () => {
   const items = [{ disabled: false }, { disabled: true }, { disabled: false }, { disabled: true }];
   assert.equal(nextEnabled(items, 0, 1), 2); assert.equal(nextEnabled(items, 2, 1), 0, 'wraps'); assert.equal(nextEnabled(items, 0, -1), 2);
@@ -88,13 +102,12 @@ test('the roving rule is one function for the Teams sidebars, the Desktop\'s Bot
   assert.equal(roving.rovingIndex(0, -1, 'ArrowDown'), undefined, 'nothing to move between');
 });
 
-test('avatars: five sizes, and a stack of them takes the largest size that is at most 70% of its lead; every size the views ask for is on the scale', () => {
+test('avatars: every size the views ask for is on the five-size scale', () => {
   assert.deepEqual([...AVATAR_SIZES], [20, 24, 32, 40, 56]);
-  assert.deepEqual([56, 40, 32, 24].map(stackedSize), [32, 24, 20, 20]);
   const folder = new URL('../../../packages/teams/', import.meta.url);
   const asked: { file: string; size: number }[] = [];
   for (const file of readdirSync(folder).filter(name => name.endsWith('.tsx'))) {
-    for (const line of readFileSync(new URL(file, folder), 'utf8').split('\n')) for (const match of line.matchAll(/<(?:Avatar|TeamMark|AvatarStack|ConversationLead)\b[^\n]*?\bsize=\{(\d+)\}/g)) asked.push({ file, size: Number(match[1]) });
+    for (const line of readFileSync(new URL(file, folder), 'utf8').split('\n')) for (const match of line.matchAll(/<(?:Avatar|TeamMark|ConversationLead)\b[^\n]*?\bsize=\{(\d+)\}/g)) asked.push({ file, size: Number(match[1]) });
   }
   assert.ok(asked.length >= 10, `the views draw avatars (${asked.length} found)`);
   assert.deepEqual(asked.filter(({ size }) => !(AVATAR_SIZES as readonly number[]).includes(size)), [], 'no avatar off the scale');
@@ -196,7 +209,6 @@ test('drawer width and rights', () => {
   assert.equal(drawerWidthForKey(360, 'ArrowLeft'), 376); assert.equal(drawerWidthForKey(360, 'ArrowRight'), 344);
   assert.equal(drawerWidthForKey(360, 'ArrowLeft', true), 408); assert.equal(drawerWidthForKey(470, 'ArrowLeft', true), 480);
   assert.equal(drawerWidthForKey(360, 'Home'), 280); assert.equal(drawerWidthForKey(360, 'End'), 480); assert.equal(drawerWidthForKey(360, 'a'), undefined);
-  assert.deepEqual(drawerTabs('owner'), ['members', 'invites', 'bots']); assert.deepEqual(drawerTabs('admin'), ['members', 'invites', 'bots']); assert.deepEqual(drawerTabs('member'), ['members', 'bots']);
   const person = (id: string, role: TeamMember['role']) => ({ uid: id, role });
   assert.ok(canManageMember('owner', 'alice', person('bob', 'member'))); assert.ok(canManageMember('owner', 'alice', person('bob', 'admin')));
   assert.ok(!canManageMember('owner', 'alice', person('alice', 'owner')), 'not yourself'); assert.ok(!canManageMember('owner', 'alice', person('cy', 'owner')), 'not another owner');
@@ -329,7 +341,9 @@ const html = (element: ReactElement) => renderToStaticMarkup(element);
 const count = (text: string, pattern: RegExp) => (text.match(pattern) ?? []).length;
 const sidebar = (workspace: TeamsWorkspace, snapshot: TeamsSnapshot, more: Record<string, unknown> = {}) => createElement(TeamSidebar, { workspace, snapshot, locale: 'en', now: NOW, ...more } as never);
 const view = (workspace: TeamsWorkspace, snapshot: TeamsSnapshot, more: Record<string, unknown> = {}) => createElement(TeamConversationView, { workspace, snapshot, locale: 'en', now: NOW, ...more } as never);
-const drawer = (workspace: TeamsWorkspace, snapshot: TeamsSnapshot, more: Record<string, unknown> = {}) => createElement(TeamDetailsDrawer, { workspace, snapshot, locale: 'en', onClose() {}, ...more } as never);
+const drawer = (snapshot: TeamsSnapshot, more: Record<string, unknown> = {}) => createElement(TeamDetailsDrawer, { snapshot, locale: 'en', onClose() {}, ...more } as never);
+const teamSettings = (workspace: TeamsWorkspace, snapshot: TeamsSnapshot, more: Record<string, unknown> = {}) =>
+  createElement(TeamSettingsPage, { workspace, snapshot, locale: 'en', onClose() {}, onOpenChat() {}, ...more } as never);
 const rowTags = (markup: string) => [...markup.matchAll(/<button[^>]*data-row="([^"]+)"[^>]*>/g)].map(match => ({ id: match[1]!, tag: match[0] }));
 
 test('sidebar: team switcher, three sections with their add buttons, rows with previews and unread badges', async context => {
@@ -639,7 +653,7 @@ test('conversation subtitle names who is in a conversation or whether its Bot is
   assert.equal(conversationSubtitle(conversation('c', { participants: [] }), snap([]), 'en'), '');
 });
 
-test('drawer: tabs by role above the team management footer, with a resizable separator and a close button', async context => {
+test('team settings: General, members, invitations, channel administration and Bots for a team owner', async context => {
   const list = members('alice', 'bob', 'owner'); list[1]!.role = 'admin';
   const { fake, workspace, snapshot } = await open(fake => {
     fake.details.set('team-aaaa', { team: team('team-aaaa', { name: 'Acme', role: 'owner' }), members: list, invites: [
@@ -649,41 +663,56 @@ test('drawer: tabs by role above the team management footer, with a resizable se
   });
   context.after(() => workspace.close());
   await until(() => !!snapshot().detail, 'detail');
-  const markup = html(drawer(workspace, snapshot()));
-  assert.match(markup, /<aside class="tw-scope tw-drawer" role="complementary" aria-label="Team details" style="width:360px">/);
-  assert.match(markup, /role="separator" aria-orientation="vertical"[^>]*aria-valuemin="280" aria-valuemax="480" aria-valuenow="360" tabindex="0"/);
-  assert.match(markup, /role="tabpanel"[^]*<footer class="tw-drawer-footer"[^]*>Delete team<\/button>/, 'the destructive action sits below the tab content');
-  assert.doesNotMatch(markup, /Leave team/); assert.match(markup, /<h2 tabindex="-1">Acme<\/h2>/); assert.match(markup, /aria-label="Close details"/);
-  assert.equal(count(markup, /role="tab"/g), 3); assert.match(markup, /role="tab"[^>]*aria-selected="true"[^>]*tabindex="0"[^>]*>Members</); assert.equal(count(markup, /tabindex="-1" class="tw-tab">(Invites|Bots)</g), 2);
-  assert.match(markup, /role="tabpanel"[^>]*aria-labelledby="[^"]*-tab-members"/);
-  assert.equal(count(markup, />Remove</g), 2, 'the owner can remove the other two'); assert.match(markup, />Make member</); assert.match(markup, />Make admin</); assert.equal(count(markup, />Make owner</g), 2, 'and can give the team to either of them');
-  assert.match(markup, /Alice<\/b><small>You · Owner/); assert.match(markup, /readable by the platform/);
-  const invites = html(drawer(workspace, snapshot(), { tab: 'invites' }));
+  const markup = html(teamSettings(workspace, snapshot()));
+  assert.match(markup, /<section[^>]*aria-label="Team settings"/);
+  assert.match(markup, /aria-current="page"[^>]*>.*?General<\/button>/);
+  assert.match(markup, /Channel administrators/);
+  assert.match(markup, /<h2 tabindex="-1">General<\/h2>/);
+  assert.match(markup, /aria-label="Back from team settings"/);
+  assert.match(markup, /<label>Team name<input[^>]*value="Acme"/);
+  assert.match(markup, /<label>Description<textarea/);
+  assert.match(markup, />Choose image<\/button>/);
+  assert.match(markup, /<footer[^]*>Save<\/button><\/footer>[^]*>Delete team<\/button>/);
+  assert.doesNotMatch(markup, /Leave team/);
+  const roster = html(teamSettings(workspace, snapshot(), { initialSection: 'members' }));
+  assert.equal(count(roster, />Remove</g), 2, 'the owner can remove the other two'); assert.match(roster, />Make member</); assert.match(roster, />Make admin</); assert.equal(count(roster, />Make owner</g), 2);
+  assert.match(roster, /Members &amp; roles/);
+  assert.match(roster, /Alice<\/b>.*class="tw-settings-role"[^>]*>Owner<\/span><small>You/);
+  assert.match(roster, /Bob<\/b>.*class="tw-settings-role"[^>]*>Admin<\/span>/); assert.match(markup, /readable by the platform/);
+  const invites = html(teamSettings(workspace, snapshot(), { initialSection: 'invites' }));
   assert.match(invites, /Create invite link/); assert.match(invites, /<option value="admin">Admin<\/option>/, 'an owner can invite admins');
   assert.match(invites, /Member · 1\/5/); assert.match(invites, />Revoke</); assert.match(invites, /Revoked/); assert.equal(count(invites, />Revoke</g), 1);
   fake.execute = async () => ({ code: 'A'.repeat(32) });
   await workspace.execute({ action: 'invite', teamId: 'team-aaaa', requestId: 'r', role: 'member', maxUses: 1, ttlSeconds: 3600 }); await until(() => !!snapshot().inviteLink, 'link');
-  const shared = html(drawer(workspace, snapshot(), { tab: 'invites' }));
+  const shared = html(teamSettings(workspace, snapshot(), { initialSection: 'invites' }));
   assert.match(shared, new RegExp(`value="https://lingxios.net/open/team/join\\?code=${'A'.repeat(32)}"`)); assert.match(shared, /Copy<\/button>/);
-  const bots = html(drawer(workspace, snapshot(), { tab: 'bots' }));
+  const bots = html(teamSettings(workspace, snapshot(), { initialSection: 'bots' }));
   assert.match(bots, /Fixture Bot/); assert.match(bots, /Message Bot/); assert.match(bots, /class="tw-embed"/);
-  assert.match(html(drawer(workspace, snapshot(), { width: 9999 })), /style="width:480px"/); assert.match(html(drawer(workspace, snapshot(), { defaultWidth: 300 })), /style="width:300px"/);
-  assert.match(html(drawer(workspace, snapshot(), { locale: 'zh-Hans' })), /删除团队/);
+  assert.match(html(teamSettings(workspace, snapshot(), { locale: 'zh-Hans' })), /删除团队/);
+  workspace.selectConversation('chan-general');
+  await until(() => !!snapshot().conversation, 'the selected conversation');
+  const details = html(drawer(snapshot(), { defaultWidth: 300 }));
+  assert.match(details, /style="width:300px"/);
+  assert.match(details, /role="separator" aria-orientation="vertical"[^>]*aria-valuemin="280" aria-valuemax="480" aria-valuenow="300" tabindex="0"/);
+  assert.doesNotMatch(details, /Delete team|Channel administrators/);
 });
 
-test('drawer: a plain member can leave and sees no Invites tab, even when asked for it', async context => {
+test('team settings: a member can view the profile and leave, with no manager sections', async context => {
   const { workspace, snapshot } = await open(); context.after(() => workspace.close());
   workspace.selectTeam('team-bbbb'); await until(() => snapshot().detail?.team.id === 'team-bbbb' && snapshot().botsLoaded, 'team B');
-  const markup = html(drawer(workspace, snapshot(), { tab: 'invites' }));
-  assert.match(markup, />Leave team</); assert.doesNotMatch(markup, /Delete team/); assert.equal(count(markup, /role="tab"/g), 2); assert.doesNotMatch(markup, />Invites</);
-  assert.match(markup, /aria-selected="true"[^>]*>Members</, 'falls back to Members'); assert.doesNotMatch(markup, /Create invite link/); assert.equal(count(markup, />Remove</g), 0);
+  const markup = html(teamSettings(workspace, snapshot(), { initialSection: 'invites' }));
+  assert.match(markup, />Leave team</); assert.doesNotMatch(markup, /Delete team|Invites|Channel administrators/);
+  assert.match(markup, /<h2 tabindex="-1">General<\/h2>/);
+  assert.match(markup, /<input[^>]*readonly=""/);
+  assert.doesNotMatch(markup, /Create invite link|Choose image|>Save<\/button>/);
+  assert.equal(count(html(teamSettings(workspace, snapshot(), { initialSection: 'members' })), />Remove</g), 0);
 });
 
-test('drawer: hidden detail after an invalidation shows loading, a failed load can be retried, no team renders nothing', async context => {
+test('team settings: an invalidated detail shows loading and an absent team renders nothing', async context => {
   const { fake, workspace, snapshot } = await open(); context.after(() => workspace.close());
   fake.detail = () => new Promise(() => {});
   fake.invalidate(); assert.equal(snapshot().detail, null);
-  assert.match(html(drawer(workspace, snapshot())), /Loading…/);
+  assert.match(html(teamSettings(workspace, snapshot())), /Loading…/);
   const none = await bare(); context.after(() => none.workspace.close());
-  assert.equal(html(drawer(none.workspace, none.snapshot())), '', 'no team, nothing to show');
+  assert.equal(html(teamSettings(none.workspace, none.snapshot())), '', 'no team, nothing to show');
 });

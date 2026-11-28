@@ -42,9 +42,6 @@ export type RenderMarkdown = (text: string) => ReactNode;
  */
 export const AVATAR_SIZES = [20, 24, 32, 40, 56] as const;
 
-/** The avatar of one person inside a stack of avatars in a lead of `lead` pixels: the largest size of the scale that is at most 70% of it. */
-export const stackedSize = (lead: number): number => [...AVATAR_SIZES].reverse().find(size => size <= lead * 0.7) ?? AVATAR_SIZES[0];
-
 /** Every entry has at least 4.5:1 contrast against the white initials. */
 export const AVATAR_COLORS = ['#4a5fc1', '#2e7d6b', '#b04a6e', '#8a5a1f', '#6b4fa3', '#2a7aa3', '#9a4b2d', '#4f7a28', '#a1427d', '#5a6b78', '#3f6fb5', '#a8571a'] as const;
 
@@ -75,34 +72,23 @@ export function Avatar({ identity, size, render }: { identity: Identity; size: n
 }
 
 /** A team's rounded-square mark: its initials on a color that stays the same for the team. 24 pixels unless `size` says otherwise. */
-export function TeamMark({ id, name, size }: { id: string; name: string; size?: number }): ReactElement {
-  return <span className="tw-team-mark" aria-hidden="true" style={{ background: avatarColor(id), ...(size ? { width: size, height: size, fontSize: Math.max(11, Math.round(size * 0.42)) } : {}) }}>{initials(name)}</span>;
-}
-
-/** Up to `max` avatars, then "+N". */
-export function AvatarStack({ identities, size, render, max = 3, more }: { identities: Identity[]; size: number; render?: RenderAvatar; max?: number; more: (count: number) => string }): ReactElement {
-  const shown = identities.slice(0, max), rest = identities.length - shown.length;
-  return <span className="tw-stack">
-    {shown.map(identity => <Avatar key={`${identity.kind}:${identity.id}`} identity={identity} size={size} render={render} />)}
-    {rest > 0 ? <span className="tw-stack-more" title={more(rest)}>+{rest}</span> : null}
+export function TeamMark({ id, name, size, avatar }: { id: string; name: string; size?: number; avatar?: string | null }): ReactElement {
+  const [failed, setFailed] = useState<string>();
+  return <span className="tw-team-mark" aria-hidden="true" style={{ background: avatarColor(id), ...(size ? { width: size, height: size, fontSize: Math.max(11, Math.round(size * 0.42)) } : {}) }}>
+    {avatar && failed !== avatar ? <img alt="" src={`data:image/png;base64,${avatar}`} onError={() => setFailed(avatar)} /> : initials(name)}
   </span>;
 }
 
-/**
- * The picture for a conversation: `#` for a channel, the other person for a dm, the Bot for a Bot dm,
- * and a short stack of members for a group. `label` is the name used when no participant is known.
- */
+/** Channels use a # tile, groups use the conversation name, and DMs use the peer's avatar. */
 export function ConversationLead({ conversation, label, snapshot, locale, size = 40, render }: {
   conversation: TeamConversation; label: string; snapshot: Pick<TeamsSnapshot, 'directory' | 'bots' | 'uid'>; locale: string; size?: number; render?: RenderAvatar;
 }): ReactElement {
-  const t = useTeamsText(locale);
   if (conversation.kind === 'channel') return <span className="tw-chan" aria-hidden="true" style={{ width: size, height: size, fontSize: Math.round(size * 0.55) }}>#</span>;
+  const fallback: Identity = { kind: conversation.kind === 'bot_dm' ? 'bot' : 'user', id: conversation.id, name: label };
+  if (conversation.kind === 'group') return <Avatar identity={fallback} size={size} />;
+
   const people = conversationParticipants(conversation, snapshot.directory, snapshot.bots, snapshot.uid, locale);
   const others = people.filter(person => !person.self);
-  const fallback: Identity = { kind: conversation.kind === 'bot_dm' ? 'bot' : 'user', id: conversation.id, name: label };
-  if (conversation.kind === 'group') {
-    return <AvatarStack identities={others.length ? others : people.length ? people : [fallback]} size={stackedSize(size)} max={2} render={render} more={count => t('tw_more_fmt', count)} />;
-  }
   const lead = conversation.kind === 'bot_dm' ? people.find(person => person.kind === 'bot') : others[0] ?? people[0];
   return <Avatar identity={lead ?? fallback} size={size} render={render} />;
 }
@@ -293,8 +279,6 @@ export function rovingKeys(event: KeyboardEvent<HTMLElement>, selector = '[data-
 // ─── Shared wording ─────────────────────────────────────────────────────────
 
 /** Which tab of the details drawer to show. */
-export type DrawerTab = 'members' | 'invites' | 'bots' | 'settings';
-export type DrawerTarget = 'team' | 'conversation';
 
 /** Who can read Team data. Shown wherever a person creates, joins or opens a team, and on the conversation header and the details panel. */
 export const platformNotice = (locale: string): string => teamsText(locale)('teams_disclosure');

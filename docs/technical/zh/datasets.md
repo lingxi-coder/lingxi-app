@@ -6,29 +6,43 @@
 
 ## 创建数据集并添加记录
 
-在桌面端 Chat 顶栏打开「个人数据」，选择「用 JSON Schema 新建数据集」；「使用最近回复中的 Schema」可以直接采用助手刚起草的 Schema。选中数据集后可以「添加记录」或「选择与编辑」。在 Web Chat 中，打开输入框旁的「数据集」开关，或附加「我的数据集」中的一项；助手创建、写入和读取数据的请求都要等你批准。
+1. 在桌面端从「应用」侧栏打开「数据集」，或点 Chat 顶栏的「数据集」。你的数据集列在「LingXi Cloud」下。选择「新建数据集」并填写名称。
+2. 选择「字段」创建：最多添加 64 个字段，每个字段有名称、类型和「必填」。也可以选择「CSV 文件」：第一行是字段名，类型会根据各行推断，创建前可以修改；点「创建数据集」后一次最多导入 5,000 行。导入中断时重试即可继续。
+3. 使用最近回复中的 Schema：当 Chat 中最近一条助手回复含有一个 JSON Schema 代码块时，从 Chat 顶栏打开「数据集」，「新建数据集」会提供这个选项并自动填好字段。不是简单文本、数字、是否或日期的属性会保留为「自定义」字段。
+4. 在「记录」标签中可以「添加记录」，也可以编辑某一行；保存时只提交你改过的字段。在 Web Chat 中，打开输入框旁的「数据集」开关，或附加「我的数据集」中的一项；助手创建、写入和读取数据的请求都要等你批准。
+
+<a id="dataset-workspace"></a>
+
+## 使用数据集
+
+- 记录：分页浏览记录，添加、编辑或「归档」。归档的记录不再出现在列表中，历史会保留。
+- 结构：修改字段、新增字段、调整「必填」后点「应用」。只放宽结构的修改会作为新的结构版本直接生效。会改写已存记录的修改（例如删除字段）要先「检查记录」，再「更新结构」；只要有记录不符合，就不会改动任何内容，未完成的更新可以继续或忽略。
+- 动态：「显示动态」列出最近 30 天的记录变更，最新的在前。更早的变更会过期。
+- 分享：选择团队和会话，按下文的方式分享数据。
+- 页面：把展示这份数据集的交互页面发布到已分享过该数据集的会话。
+- 「删除」会把数据集及其记录从你的账号和所有分享过的会话中移除。
 
 <a id="share-data"></a>
 
 ## 把数据分享到会话
 
-1. 在团队会话中点「添加数据」，选择数据位置：我的数据集、团队数据集或本会话中已共享的数据。
+1. 在团队会话中点「添加数据」，选择数据位置：我的数据集、团队数据集或本会话中已共享的数据；也可以在数据集的「分享」标签里选择团队和会话。
 2. 选择访问方式：「使用固定版本」分享一份不可变快照，「查看最新」分享只读的当前记录，「共同编辑」允许对方读写。可以限制可见字段和分区。
-3. 确认「分享给 …」的受众后点「分享数据」。要发布个人记录，可在「个人数据」里选择「发布到团队」，选好会话，预览发布受众后确认发布。
+3. 确认「分享给 …」的受众后点「分享数据」。
 
-撤销权限或退出团队只影响之后的读取。对方已经看到或导出的内容由对方持有。
+撤销权限或退出团队只影响之后的读取。对方已经看到或导出的内容由对方持有。数据集升级之前分享的记录卡片现在是固定的单条记录分享：打开后看到的正是那一条记录，而不是整个数据集。
 
 <a id="conversation-data"></a>
 
-## 查看会话数据
+## 在会话中打开共享的数据
 
-在会话顶部打开「会话数据」，选择数据集，在表格和视图之间切换，查看历史，并把记录发到对话里。保存时提示记录已变化，请先加载最新版本再保存。
+共享的数据集会以卡片形式出现在会话里。选择「打开最新数据」或「打开固定数据」，用「下一页」「上一页」翻页，「刷新」重新读取，「显示动态」查看最近变更。在「共同编辑」下，「编辑记录」可修改可编辑字段，「保存记录」提交；保存时提示记录已变化，请先加载最新版本再保存。
 
 <a id="data-sources"></a>
 
 ## 连接数据库或文件
 
-在桌面端打开「数据源」，选择宿主配置并「测试并预览」。在「私有预览许可」中设置谁可以请求预览以及哪些字段，再用「准备报表」把复核后的版本化报表发布到会话。MySQL、PostgreSQL、SQLite、MongoDB、Redis、CSV 和 JSON 在所有者的 Mac 上以钥匙串中的只读凭据读取，原始行和连接信息都留在本机。「停用并撤权」会停止之后的读取。
+在桌面端打开「数据集」→「数据源」（或「新建数据集」→「数据库」/「文件」→「设置数据源」），选择宿主配置并「测试并预览」。在「私有预览许可」中设置谁可以请求预览以及哪些字段，再用「准备报表」把复核后的版本化报表发布到会话。MySQL、PostgreSQL、SQLite、MongoDB、Redis、CSV 和 JSON 在所有者的 Mac 上以钥匙串中的只读凭据读取，原始行和连接信息都留在本机。「停用并撤权」会停止之后的读取。
 
 <a id="bindings"></a>
 
@@ -43,14 +57,16 @@
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/packages/teams/PersonalChatData.tsx](https://github.com/lingxi-coder/lingxi-app/blob/1874d9bc1fba41107a616a4c4b8fbdfc7c1554dc/packages/teams/PersonalChatData.tsx) — 已提交源码 (1874d9bc1fba41107a616a4c4b8fbdfc7c1554dc)
-- [lingxi-app/packages/teams/DatasetConversation.tsx](https://github.com/lingxi-coder/lingxi-app/blob/f782f22fab0f137e1206ef8314a2b25e3a225a34/packages/teams/DatasetConversation.tsx) — 已提交源码 (f782f22fab0f137e1206ef8314a2b25e3a225a34)
-- [lingxi-app/packages/teams/ConversationData.tsx](https://github.com/lingxi-coder/lingxi-app/blob/1874d9bc1fba41107a616a4c4b8fbdfc7c1554dc/packages/teams/ConversationData.tsx) — 已提交源码 (1874d9bc1fba41107a616a4c4b8fbdfc7c1554dc)
+- lingxi-app/packages/teams/DatasetsWorkspace.tsx — 未发布源码 (adbee3c9b72211c6b1cceffacbf2e3877ad69c40)
+- lingxi-app/packages/teams/dataset-workspace-model.ts — 未发布源码 (adbee3c9b72211c6b1cceffacbf2e3877ad69c40)
+- lingxi-app/packages/teams/DatasetActivity.tsx — 未发布源码 (adbee3c9b72211c6b1cceffacbf2e3877ad69c40)
+- lingxi-app/packages/teams/DatasetConversation.tsx — 未发布源码 (adbee3c9b72211c6b1cceffacbf2e3877ad69c40)
 - [lingxi-app/packages/teams/DatasetPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/f782f22fab0f137e1206ef8314a2b25e3a225a34/packages/teams/DatasetPage.tsx) — 已提交源码 (f782f22fab0f137e1206ef8314a2b25e3a225a34)
 - [lingxi-app/packages/teams/BotDatasetTaskSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/7fecdf10d044c94cbebbcbb4511ebede0c3c97ed/packages/teams/BotDatasetTaskSettings.tsx) — 已提交源码 (7fecdf10d044c94cbebbcbb4511ebede0c3c97ed)
-- [lingxi-app/apps/electron/src/renderer/components/DesktopDataSources.tsx](https://github.com/lingxi-coder/lingxi-app/blob/ee82bc7e88681e7446fcf04354ca4c9c39808e45/apps/electron/src/renderer/components/DesktopDataSources.tsx) — 已提交源码 (ee82bc7e88681e7446fcf04354ca4c9c39808e45)
+- lingxi-app/apps/electron/src/renderer/components/LocalAppDatasets.tsx — 未发布源码 (adbee3c9b72211c6b1cceffacbf2e3877ad69c40)
+- [lingxi-app/apps/electron/src/renderer/components/DesktopDataSources.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0cc2502e48437c626d912745c5d913976fd42eea/apps/electron/src/renderer/components/DesktopDataSources.tsx) — 已提交源码 (0cc2502e48437c626d912745c5d913976fd42eea)
 - [lingxi-app/apps/electron/src/renderer/components/LocalAppDataSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/7fecdf10d044c94cbebbcbb4511ebede0c3c97ed/apps/electron/src/renderer/components/LocalAppDataSettings.tsx) — 已提交源码 (7fecdf10d044c94cbebbcbb4511ebede0c3c97ed)
 
-- lingxi-app: HEAD e74379a16bb1946787a7edf327cd8367128c4357; 所据文件指纹 sha256:b2d7aabb4ca87d35400a12fe665e0a43040123560edaadd23961a53bf191fc66
+- lingxi-app: HEAD adbee3c9b72211c6b1cceffacbf2e3877ad69c40; 所据文件指纹 sha256:77b65d9e889feb3e9439280c86bec63f9920ebae3dd6395b2b21f7eb132ecc24
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

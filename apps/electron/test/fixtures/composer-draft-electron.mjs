@@ -53,6 +53,8 @@ async function main() {
     const { webContents } = window;
     await waitFor(webContents, `Boolean(window.__composerDraftTest && document.querySelector('[aria-label="Prompt"]'))`);
 
+    webContents.debugger.attach('1.3');
+    await webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
     const emptyState = await webContents.executeJavaScript(`(() => {
       const prompt = document.querySelector('[aria-label="Prompt"]');
       prompt.focus();
@@ -66,6 +68,30 @@ async function main() {
       };
     })()`);
     assert.deepEqual(emptyState, { placeholderPosition: 'absolute', sendVisibility: 'hidden', disabled: true, tabIndex: -1, offset: 0 });
+
+    const focusStyle = await webContents.executeJavaScript(`(() => {
+      const prompt = document.querySelector('[aria-label="Prompt"]');
+      const composer = prompt.closest('.beta-composer');
+      const reference = document.createElement('span');
+      reference.style.color = 'var(--composer-border)';
+      composer.append(reference);
+      const style = getComputedStyle(prompt);
+      const result = {
+        focused: prompt.matches(':focus-visible'),
+        outline: style.outlineStyle,
+        background: getComputedStyle(prompt.parentElement).backgroundColor,
+        border: getComputedStyle(composer).borderTopColor,
+        restingBorder: getComputedStyle(reference).color,
+      };
+      reference.remove();
+      return result;
+    })()`);
+    assert.equal(focusStyle.focused, true);
+    assert.equal(focusStyle.outline, 'none');
+    assert.equal(focusStyle.border, focusStyle.restingBorder);
+    assert.notEqual(focusStyle.background, 'rgba(0, 0, 0, 0)');
+    await webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false });
+    webContents.debugger.detach();
 
     if (new URL(url).searchParams.has('loading-caret')) {
       // Loading adopts the current draft without replacing its editing nodes.
@@ -450,22 +476,23 @@ async function main() {
       prompt.innerHTML = '<span data-file-mention="src/app.ts" contenteditable="false">app.ts</span> inspect this';
       prompt.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ' inspect this' }));
       const input = document.querySelector('input[type="file"]');
-      const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jM1sAAAAASUVORK5CYII='), char => char.charCodeAt(0));
       const file = new File([bytes], 'tiny.png', { type: 'image/png' });
       const transfer = new DataTransfer();
       transfer.items.add(file);
       input.files = transfer.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
-    await waitFor(webContents, `Boolean(document.querySelector('img[alt="tiny.png"]'))`);
+    const tinyImage = 'li.composer-image-attachment[title="tiny.png"]';
+    await waitFor(webContents, `document.querySelector('${tinyImage} img')?.naturalWidth === 1`);
     await switchSession(webContents, sessionD);
     await waitFor(webContents, `document.querySelector('[aria-label="Prompt"]')?.textContent === ''`);
     await switchSession(webContents, sessionC);
-    await waitFor(webContents, `Boolean(document.querySelector('[data-file-mention="src/app.ts"]') && document.querySelector('img[alt="tiny.png"]'))`);
+    await waitFor(webContents, `Boolean(document.querySelector('[data-file-mention="src/app.ts"]')) && document.querySelector('${tinyImage} img')?.naturalWidth === 1`);
     const richDraft = await webContents.executeJavaScript(`({
       text: document.querySelector('[aria-label="Prompt"]')?.textContent,
       mention: document.querySelector('[data-file-mention="src/app.ts"]')?.getAttribute('data-file-mention'),
-      image: document.querySelector('img[alt="tiny.png"]')?.getAttribute('alt'),
+      image: document.querySelector('${tinyImage}')?.title,
     })`);
 
     const sessionE = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';

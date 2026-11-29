@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
@@ -15,13 +15,22 @@ const electronBinary = resolve(electronRoot, 'node_modules/electron/cli.js');
 const composerDraftDriver = join(fixtureRoot, 'composer-draft-electron.mjs');
 
 async function checkComposerDraft(loadingCaret = false) {
+  const rendererHtml = readFileSync(join(electronRoot, 'src/renderer/index.html'), 'utf8');
+  const imagePolicy = rendererHtml.match(/\bimg-src [^;]+/)?.[0];
+  assert.ok(imagePolicy, 'Desktop renderer must define its image policy');
   const vite = await createServer({
     root: fixtureRoot,
     configFile: false,
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
+    server: {
+      host: '127.0.0.1', port: 0, strictPort: false, hmr: false,
+      headers: { 'Content-Security-Policy': imagePolicy },
+    },
     plugins: [react()],
-    resolve: { alias: { '@renderer': resolve(electronRoot, 'src/renderer') } },
+    resolve: {
+      alias: { '@renderer': resolve(electronRoot, 'src/renderer') },
+      dedupe: ['react', 'react-dom', 'qrcode-generator'],
+    },
   });
   const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-composer-draft-electron-'));
   const childOutput = [];

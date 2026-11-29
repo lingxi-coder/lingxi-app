@@ -1024,12 +1024,21 @@ body {
 .composer-input-view > :is(textarea, [contenteditable='true']):focus {
   background: transparent;
 }
+.beta-composer .composer-input-view:has(> .composer-editor-control:focus-visible) {
+  background-color: color-mix(in srgb, var(--composer-border) 45%, transparent);
+}
 .tw-compose-box:focus-within { box-shadow: none; }
-:is(.beta-composer, .tw-compose-box):has(.composer-input-view > :focus-visible) {
+.tw-compose-box:has(.composer-input-view > :focus-visible) {
   border-color: var(--desktop-accent, #0072df);
 }
+@media (prefers-contrast: more), (forced-colors: active) {
+  .beta-composer .composer-input-view:has(> .composer-editor-control:focus-visible) {
+    background-color: color-mix(in srgb, CanvasText 18%, Canvas);
+    forced-color-adjust: none;
+  }
+}
 @media (forced-colors: active) {
-  :is(.beta-composer, .tw-compose-box):has(.composer-input-view > :focus-visible) {
+  .tw-compose-box:has(.composer-input-view > :focus-visible) {
     border-color: Highlight;
   }
 }

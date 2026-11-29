@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { firestoreBlock, firestoreFriendCard, firestoreFriendName, firestoreTeamOffer } from '../../../../../packages/teams/firestore';
-import { FriendApiError, friendsTransport, type BlockEntry, type FriendCard, type FriendProfile, type FriendsCommand, type FriendsResult, type TeamOffer } from '../../../../../packages/teams/friends';
+import { FriendApiError, friendsTransport, type BlockEntry, type FriendCard, type FriendIdentity, type FriendProfile, type FriendsCommand, type FriendsResult, type TeamOffer } from '../../../../../packages/teams/friends';
 import type { Account, TeamsService } from './service.js';
 
 const ACTIONS = new Set(['profile', 'lookup', 'searchHandles', 'request', 'redeem', 'accept', 'decline', 'cancel', 'remove', 'block', 'unblock', 'rotateCode', 'revokeCode',
@@ -54,7 +54,7 @@ export class FriendsService {
   }
 
   /** D10: a friend's `profiles/{uid}`, read once; `null` when it cannot be read. */
-  async readProfile(expectedUid: string, friendUid: string): Promise<{ displayName?: string; handle?: string } | null> {
+  async readProfile(expectedUid: string, friendUid: string): Promise<FriendIdentity | null> {
     if (!/^[A-Za-z0-9_-]{1,128}$/u.test(friendUid)) return null;
     const epoch = this.begin(expectedUid);
     const { db, sdk } = await this.teams.firestore(expectedUid);

@@ -85,6 +85,26 @@ async function consistent(a, b) {
   return f ? 'ended' : 'none';
 }
 
+test('profile avatar can be uploaded, read by friends, and removed without changing other settings', options, async () => {
+  const avatar = 'data:image/jpeg;base64,/9j/2Q==';
+  const original = await friends.profile(alice);
+  const bobProfile = () => getDoc(doc(environment.authenticatedContext(bob.uid).firestore(), 'profiles', alice.uid));
+  const upload = await act(alice, { action: 'profile', avatar });
+  assert.deepEqual(upload, { ...original, avatar });
+  assert.deepEqual(await friends.profile(alice), upload);
+  await assertFails(bobProfile());
+  await linked(alice, bob);
+  assert.equal((await assertSucceeds(bobProfile())).data().avatar, avatar);
+  for (const malformed of ['https://example.com/photo.jpg', 'data:image/png;base64,AAAA', avatar + 'A'.repeat(12_000)]) {
+    await assert.rejects(act(alice, { action: 'profile', avatar: malformed }), z.ZodError);
+  }
+  await act(alice, { action: 'profile', displayName: 'Ally' });
+  assert.equal((await friends.profile(alice)).avatar, avatar);
+  await act(alice, { action: 'profile', avatar: null });
+  assert.deepEqual(await friends.profile(alice), { ...original, displayName: 'Ally' });
+  assert.equal((await assertSucceeds(bobProfile())).data().avatar, null);
+});
+
 test('profile: first use creates the profile and one friend code; reading again changes nothing', options, async () => {
   const first = await friends.profile(alice);
   assert.deepEqual(Object.keys(first).sort(), ['displayName', 'findByEmail', 'findByHandle', 'findByHandlePart', 'friendCode', 'uid']);

@@ -62,13 +62,16 @@ export function initials(name: string): string {
   return (first + second).toUpperCase();
 }
 
-export function Avatar({ identity, size, render }: { identity: Identity; size: number; render?: RenderAvatar }): ReactElement {
-  const custom = render?.(identity, size);
+export function Avatar({ identity, size, render, photo }: { identity: Identity; size: number; render?: RenderAvatar; photo?: string | null }): ReactElement {
+  const custom = photo ? undefined : render?.(identity, size);
   if (custom !== undefined && custom !== null && custom !== false) {
     return <span className="tw-avatar tw-avatar-custom" data-kind={identity.kind} style={{ width: size, height: size }} aria-hidden="true">{custom}</span>;
   }
   return <span className="tw-avatar" data-kind={identity.kind} aria-hidden="true"
-    style={{ width: size, height: size, fontSize: Math.max(10, Math.round(size * 0.42)), background: avatarColor(identity.id) }}>{initials(identity.name)}</span>;
+    style={{ width: size, height: size, fontSize: Math.max(10, Math.round(size * 0.42)), background: avatarColor(identity.id) }}>
+    {initials(identity.name)}
+    {photo ? <img key={photo} className="tw-avatar-photo" src={photo} alt="" onError={event => { event.currentTarget.hidden = true; }} /> : null}
+  </span>;
 }
 
 /** A team's rounded-square mark: its initials on a color that stays the same for the team. 24 pixels unless `size` says otherwise. */

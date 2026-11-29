@@ -773,6 +773,11 @@
       "indexes": []
     },
     {
+      "collectionGroup": "profiles",
+      "fieldPath": "avatar",
+      "indexes": []
+    },
+    {
       "collectionGroup": "friendCodes",
       "fieldPath": "code",
       "indexes": []

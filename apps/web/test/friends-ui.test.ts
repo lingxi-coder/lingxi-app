@@ -541,6 +541,22 @@ scenario('profile settings send only what changed, keep an unset username as it 
   assert.equal(page.find(node => node.props.role === 'alert').length, 0);
 });
 
+scenario('removing the profile photo previews initials and saves with a legacy username', async context => {
+  const avatar = 'data:image/jpeg;base64,/9j/2Q==';
+  const { fake, workspace, snapshot } = friendsFixture(f => { f.profile = profile({ handle: 'legacy name', avatar }); });
+  context.after(() => workspace.close());
+  await ready(snapshot);
+  const page = await mount(workspace, view(workspace, FriendProfileSettings)); context.after(() => page.unmount());
+  assert.equal(page.byClass('tw-avatar-photo')[0].props.src, avatar);
+  await page.click(page.button('Remove photo'));
+  assert.equal(page.byClass('tw-avatar-photo').length, 0);
+  fake.replies.set('profile', profile({ handle: 'legacy name' }));
+  await page.submit();
+  assert.deepEqual(fake.executed('profile'), [{ action: 'profile', avatar: null }]);
+  assert.equal(snapshot().profile?.handle, 'legacy name');
+  assert.ok(page.find(node => node.props.role === 'status' && textOf(node) === 'Profile saved').length);
+});
+
 scenario('saving a name after a profile refresh preserves untouched discovery switches', async context => {
   const { fake, workspace, snapshot } = friendsFixture(f => {
     f.profile = profile({ displayName: 'Alice', findByEmail: true, findByHandlePart: true });

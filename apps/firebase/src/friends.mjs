@@ -11,11 +11,13 @@ const code = z.string().regex(/^[A-Za-z0-9_-]{32}$/u);
 const handle = z.string().regex(/^[A-Za-z0-9_]{3,24}$/u);
 const email = z.string().trim().toLowerCase().max(254).pipe(z.email());
 const name = z.string().trim().min(1).max(80);
+// A bounded JPEG data URL fits the existing 16 KiB Friends request limit.
+const avatar = z.string().max(12_000).regex(/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/u).nullable();
 const note = z.string().trim().min(1).max(200);
 const other = { otherUid: uid };
 const expected = { expectedVersion: id.optional() };
 const command = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('profile'), displayName: name.optional(), handle: handle.optional(),
+  z.object({ action: z.literal('profile'), displayName: name.optional(), handle: handle.optional(), avatar: avatar.optional(),
     findByHandle: z.boolean().optional(), findByEmail: z.boolean().optional(), findByHandlePart: z.boolean().optional() }).strict(),
   z.object({ action: z.literal('lookup'), handle: handle.optional(), email: email.optional(), code: code.optional(),
     teamId: id.optional(), uid: uid.optional() }).strict()
@@ -99,7 +101,7 @@ function discoveryCard(owner, via, [profile, mine, theirs, relation], { handleLo
         ...(card?.state === 'incoming' ? { version: card.version ?? LEGACY_VERSION } : {}) } : null;
 }
 const view = (owner, p, value) => ({ uid: owner, displayName: p.displayName, ...(p.handle ? { handle: p.handle } : {}),
-  findByHandle: p.findByHandle, findByEmail: p.findByEmail, findByHandlePart: p.findByHandlePart === true, friendCode: value ? { code: value, link: friendLink(value) } : null });
+  ...(p.avatar ? { avatar: p.avatar } : {}), findByHandle: p.findByHandle, findByEmail: p.findByEmail, findByHandlePart: p.findByHandlePart === true, friendCode: value ? { code: value, link: friendLink(value) } : null });
 
 /** Profiles, discovery, requests and friendships (docs/FRIENDS.md). A friendship is a hidden two-person pair team,
  * so every transition that changes it commits the team, both `users/{uid}/friends` cards and `friendships/{pairKey}`
@@ -184,6 +186,7 @@ export class FriendsStore {
       const stored = current?.friendCodeId ? await tx.get(this.db.doc(`friendCodes/${current.friendCodeId}`)) : null;
       if (claim?.exists && claim.data().uid !== user.uid) fail(409, 'HANDLE_TAKEN');
       const next = { ...(current ?? { displayName: displayName(user), findByHandle: true, findByEmail: true, friendCodeId: hash(fresh) }) };
+      if (patch.avatar !== undefined) next.avatar = patch.avatar;
       if (patch.displayName !== undefined) next.displayName = patch.displayName;
       if (patch.findByHandle !== undefined) next.findByHandle = patch.findByHandle;
       if (patch.findByEmail !== undefined) next.findByEmail = patch.findByEmail;

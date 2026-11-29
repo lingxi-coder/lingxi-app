@@ -105,7 +105,6 @@ export type TeamsKey =
   | 'friends_offer_joined_fmt'
   | 'friends_open_chat'
   | 'friends_profile_find_email'
-  | 'friends_profile_find_footer'
   | 'friends_profile_find_handle'
   | 'friends_profile_find_handle_part'
   | 'friends_profile_handle'
@@ -1106,6 +1105,16 @@ export type TeamsKey =
   | 'tw_post_unlike'
   | 'tw_post_views'
   | 'tw_preview_fmt'
+  | 'tw_profile_discovery'
+  | 'tw_profile_discovery_hint'
+  | 'tw_profile_identity'
+  | 'tw_profile_photo'
+  | 'tw_profile_photo_change'
+  | 'tw_profile_photo_choose'
+  | 'tw_profile_photo_error'
+  | 'tw_profile_photo_remove'
+  | 'tw_profile_saved'
+  | 'tw_profile_saving'
   | 'tw_report_cost_fmt'
   | 'tw_report_cursor_loop'
   | 'tw_report_download_csv'
@@ -1333,7 +1342,6 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   friends_offer_joined_fmt: { en: 'You joined “%1$s”', 'zh-Hans': '你已加入“%1$s”', 'zh-Hant': '你已加入「%1$s」', ja: '「%1$s」に参加しました', ko: '“%1$s” 팀에 참가했습니다' },
   friends_open_chat: { en: 'Open chat', 'zh-Hans': '打开聊天', 'zh-Hant': '開啟聊天', ja: 'チャットを開く', ko: '채팅 열기' },
   friends_profile_find_email: { en: 'Let people find me by email', 'zh-Hans': '允许通过邮箱找到我', 'zh-Hant': '允許透過電子郵件找到我', ja: 'メールアドレスで見つけられるようにする', ko: '이메일로 나를 찾을 수 있게 하기' },
-  friends_profile_find_footer: { en: 'Only people who type your exact username or verified email can find you. Your email address is never shown.', 'zh-Hans': '只有输入你完整用户名或已验证邮箱的人才能找到你，你的邮箱地址不会被显示。', 'zh-Hant': '只有輸入你完整使用者名稱或已驗證電子郵件的人才能找到你，你的電子郵件地址不會被顯示。', ja: '正確なユーザー名または確認済みのメールアドレスを入力した人だけがあなたを見つけられます。メールアドレスは表示されません。', ko: '정확한 사용자 이름이나 인증된 이메일을 입력한 사람만 나를 찾을 수 있습니다. 이메일 주소는 표시되지 않습니다.' },
   friends_profile_find_handle: { en: 'Let people find me by username', 'zh-Hans': '允许通过用户名找到我', 'zh-Hant': '允許透過使用者名稱找到我', ja: 'ユーザー名で見つけられるようにする', ko: '사용자 이름으로 나를 찾을 수 있게 하기' },
   friends_profile_find_handle_part: { en: 'Let people find me by part of my username', 'zh-Hans': '允许通过部分用户名找到我', 'zh-Hant': '允許透過部分使用者名稱找到我', ja: 'ユーザー名の一部で見つけられるようにする', ko: '사용자 이름의 일부로 나를 찾을 수 있게 하기' },
   friends_profile_handle: { en: 'Username', 'zh-Hans': '用户名', 'zh-Hant': '使用者名稱', ja: 'ユーザー名', ko: '사용자 이름' },
@@ -2334,6 +2342,16 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_post_unlike: { en: 'Unlike', 'zh-Hans': '取消点赞', 'zh-Hant': '收回讚', ja: 'いいねを取り消す', ko: '좋아요 취소' },
   tw_post_views: { en: 'Views', 'zh-Hans': '浏览人数', 'zh-Hant': '瀏覽人數', ja: '閲覧者数', ko: '조회한 멤버 수' },
   tw_preview_fmt: { en: '%1$s: %2$s', 'zh-Hans': '%1$s：%2$s', 'zh-Hant': '%1$s：%2$s', ja: '%1$s: %2$s', ko: '%1$s: %2$s' },
+  tw_profile_discovery: { en: 'Discoverability', 'zh-Hans': '查找方式', 'zh-Hant': '搜尋方式', ja: '見つけやすさ', ko: '검색 허용' },
+  tw_profile_discovery_hint: { en: 'These settings control who can find you. Your email address is never shown.', 'zh-Hans': '你可以设置谁能找到你。你的电子邮箱地址不会显示。', 'zh-Hant': '你可以設定誰能找到你。你的電子郵件地址不會顯示。', ja: 'あなたを検索できる条件を設定します。メールアドレスは表示されません。', ko: '다른 사람이 나를 검색할 수 있는 방법을 설정합니다. 이메일 주소는 표시되지 않습니다.' },
+  tw_profile_identity: { en: 'Identity', 'zh-Hans': '个人资料', 'zh-Hant': '個人資料', ja: '基本情報', ko: '기본 정보' },
+  tw_profile_photo: { en: 'Profile photo', 'zh-Hans': '个人头像', 'zh-Hant': '個人頭像', ja: 'プロフィール写真', ko: '프로필 사진' },
+  tw_profile_photo_change: { en: 'Change photo…', 'zh-Hans': '更换照片…', 'zh-Hant': '更換照片…', ja: '写真を変更…', ko: '사진 변경…' },
+  tw_profile_photo_choose: { en: 'Choose photo…', 'zh-Hans': '选择照片…', 'zh-Hant': '選擇照片…', ja: '写真を選択…', ko: '사진 선택…' },
+  tw_profile_photo_error: { en: 'Choose a JPEG, PNG, or WebP image under 20 MB.', 'zh-Hans': '请选择不超过 20 MB 的 JPEG、PNG 或 WebP 图片。', 'zh-Hant': '請選擇不超過 20 MB 的 JPEG、PNG 或 WebP 圖片。', ja: '20 MB 以下の JPEG、PNG、または WebP 画像を選択してください。', ko: '20 MB 이하의 JPEG, PNG 또는 WebP 이미지를 선택해 주세요.' },
+  tw_profile_photo_remove: { en: 'Remove photo', 'zh-Hans': '移除照片', 'zh-Hant': '移除照片', ja: '写真を削除', ko: '사진 제거' },
+  tw_profile_saved: { en: 'Profile saved', 'zh-Hans': '个人资料已保存', 'zh-Hant': '個人資料已儲存', ja: 'プロフィールを保存しました', ko: '프로필이 저장되었습니다' },
+  tw_profile_saving: { en: 'Saving…', 'zh-Hans': '正在保存…', 'zh-Hant': '正在儲存…', ja: '保存中…', ko: '저장 중…' },
   tw_report_cost_fmt: { en: 'Complete priced cost: %1$s %2$s', 'zh-Hans': '完整已定价费用：%1$s %2$s', 'zh-Hant': '完整已定價費用：%1$s %2$s', ja: '使用量が完全で価格が確定した費用: %1$s %2$s', ko: '사용량이 완전하고 가격이 책정된 비용: %1$s %2$s' },
   tw_report_cursor_loop: { en: 'The page cursor repeated. No incomplete report was exported. Retry.', 'zh-Hans': '分页游标重复，未导出不完整报告，请重试。', 'zh-Hant': '分頁游標重複，未匯出不完整的報告，請重試。', ja: 'ページカーソルが繰り返されました。不完全なレポートは書き出していません。もう一度お試しください。', ko: '페이지 커서가 반복되었습니다. 불완전한 보고서는 내보내지 않았습니다. 다시 시도하세요.' },
   tw_report_download_csv: { en: 'Download CSV', 'zh-Hans': '下载 CSV', 'zh-Hant': '下載 CSV', ja: 'CSV をダウンロード', ko: 'CSV 다운로드' },

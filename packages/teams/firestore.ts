@@ -6,7 +6,7 @@ import type { DocumentData, Firestore, FirestoreError } from 'firebase/firestore
 import { ATTACHMENT_TYPES, type MessageAttachment } from './attachments.js';
 import { decodeBotScopes } from './bot-scope.js';
 import { HUMAN_MENTION_MODES, MAX_REPLIES_LIMIT } from './execution-validation.js';
-import { FRIEND_CHAT, type BlockEntry, type FriendCard, type TeamOffer } from './friends.js';
+import { FRIEND_CHAT, type BlockEntry, type FriendCard, type FriendIdentity, type TeamOffer } from './friends.js';
 import type { ListApproval, ListApprovalChange, MessageScope, MessageSnapshot, PostStats, TeamConversation, TeamMessage } from './messages.js';
 
 function timestamp(value: unknown): string | null {
@@ -76,9 +76,10 @@ export function firestoreTeamOffer(id: string, value: DocumentData): TeamOffer |
   return defined<TeamOffer>({ teamId: id, teamName, fromUid, fromName, role: 'member', expiresAt: Date.parse(expires), version: nonEmpty(value.version) });
 }
 
-/** `profiles/{uid}` -> the two fields a friend can change (D10), or `null` when the profile cannot be read. */
-export function firestoreFriendName(value: DocumentData | undefined): { displayName?: string; handle?: string } | null {
-  return value ? defined({ displayName: typeof value.displayName === 'string' ? value.displayName : undefined, handle: nonEmpty(value.handle) }) : null;
+/** `profiles/{uid}` -> the identity fields a friend can change (D10), or `null` when the profile cannot be read. */
+export function firestoreFriendName(value: DocumentData | undefined): FriendIdentity | null {
+  return value ? defined({ displayName: typeof value.displayName === 'string' ? value.displayName : undefined,
+    handle: nonEmpty(value.handle), avatar: value.avatar === null ? null : nonEmpty(value.avatar) }) : null;
 }
 
 export function firestoreMessage(id: string, value: DocumentData): TeamMessage {

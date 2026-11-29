@@ -222,11 +222,12 @@ test('a watch whose account changed while the session was opening starts nothing
   assert.deepEqual(listeners, []);
 });
 
-test('a friend\'s profile is read once and only its name and username leave the main process', async context => {
+test('a friend\'s profile is read once and only its identity fields leave the main process', async context => {
   const { service, profiles, reads } = fixture(context);
-  profiles.set('profiles/bob', { displayName: 'Bob B', handle: 'bobby', email: 'bob@example.com', findByEmail: true });
+  const avatar = 'data:image/jpeg;base64,/9j/2Q==';
+  profiles.set('profiles/bob', { displayName: 'Bob B', handle: 'bobby', avatar, email: 'bob@example.com', findByEmail: true });
   profiles.set('profiles/nameless', { findByEmail: true });
-  assert.deepEqual(await service.readProfile('alice', 'bob'), { displayName: 'Bob B', handle: 'bobby' });
+  assert.deepEqual(await service.readProfile('alice', 'bob'), { displayName: 'Bob B', handle: 'bobby', avatar });
   assert.deepEqual(await service.readProfile('alice', 'nameless'), {});
   assert.equal(await service.readProfile('alice', 'missing'), null);
   for (const friend of ['', 'a/b', 'a b', '../x', 'x'.repeat(129)]) assert.equal(await service.readProfile('alice', friend), null, friend);

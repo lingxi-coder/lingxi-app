@@ -84,7 +84,7 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now 
 
     {!searching && <div className="tw-friend-me" data-selected={snapshot.page === 'me'}>
       <button type="button" className="tw-me-main" aria-current={snapshot.page === 'me' ? 'page' : undefined} onClick={() => workspace.show('me')}>
-        <Avatar identity={{ kind: 'user', id: snapshot.uid, name: snapshot.profile?.displayName ?? t('friends_me') }} size={40} render={renderAvatar} />
+        <Avatar identity={{ kind: 'user', id: snapshot.uid, name: snapshot.profile?.displayName ?? t('friends_me') }} size={40} render={renderAvatar} photo={snapshot.profile?.avatar} />
         <span className="tw-person-text"><b>{t('friends_me')}</b>
           <small>{snapshot.profile?.handle ? `@${snapshot.profile.handle}` : t('friends_my_card')}</small>
         </span>
@@ -132,7 +132,7 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now 
       </div>}
 
     {dialog?.kind === 'profile' && dialogCard ? <FriendProfileDialog workspace={workspace} uid={dialogCard.uid} name={dialogCard.displayName} handle={dialogCard.handle}
-      since={dialogCard.since} locale={tag} renderAvatar={renderAvatar} onClose={() => setDialog(undefined)} /> : null}
+      since={dialogCard.since} photo={dialogCard.avatar} locale={tag} renderAvatar={renderAvatar} onClose={() => setDialog(undefined)} /> : null}
     {dialog?.kind === 'remove' && dialogCard ? <FriendLeaveDialog workspace={workspace} locale={locale} uid={dialogCard.uid} teamId={dialogCard.teamId} name={dialogCard.displayName} action="remove"
       onClose={() => setDialog(undefined)} /> : null}
   </nav>;
@@ -156,7 +156,7 @@ function FriendRow({ card, uid, locale, tag, now, renderAvatar, selected, tabSto
     {/* The browser raises `contextmenu` for the Menu key and Shift+F10 on the focused row too. */}
     <button ref={mainRef} type="button" className="tw-row-main" data-row={card.uid} aria-current={selected ? 'page' : undefined} tabIndex={tabStop ? 0 : -1}
       onClick={onOpen} onFocus={() => onFocusRow(card.uid)} onContextMenu={event => { event.preventDefault(); open('main'); }}>
-      <span className="tw-row-lead"><Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={40} render={renderAvatar} /></span>
+      <span className="tw-row-lead"><Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={40} render={renderAvatar} photo={card.avatar} /></span>
       <span className="tw-row-text">
         <span className="tw-row-top"><span className="tw-row-title">{card.displayName}</span>{time ? <time className="tw-row-time" dateTime={card.lastMessage?.at ?? undefined}>{time}</time> : null}</span>
         <span className="tw-row-bottom">

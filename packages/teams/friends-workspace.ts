@@ -1,7 +1,7 @@
 import type { TeamMember, TeamsApi } from './index.js';
 import {
   FriendApiError, badgeCount, compareBlocks, compareOffers, confirmBody, DEFAULT_MEMBER_NAME, definitive, FRIEND_CHAT, lookupBody, newRequestId, nextOfferExpiry,
-  type BlockEntry, type FriendCard, type FriendProfile, type FriendsApi, type FriendsCommand, type FriendsResult, type LookupResult, type Proof, type TeamOffer,
+  type BlockEntry, type FriendCard, type FriendIdentity, type FriendProfile, type FriendsApi, type FriendsCommand, type FriendsResult, type LookupResult, type Proof, type TeamOffer,
 } from './friends.js';
 import { TeamsWorkspace, type TeamsWorkspaceOptions } from './workspace.js';
 
@@ -112,7 +112,7 @@ export class FriendsWorkspace {
   private requestsFocus = 0;
   private chat: Chat | undefined;
   // D10: the profile's values for a friend, for the rest of the session. Cards are never written.
-  private readonly names = new Map<string, { displayName?: string; handle?: string }>();
+  private readonly names = new Map<string, FriendIdentity>();
   // D18: the id of the confirmation in flight, kept only to retry the same one after an unknown outcome.
   private attempt: { key: string; id: string } | undefined;
   // D18, D30: the same for an offer action. Several can be in flight side by side, so these are kept by the request they belong to.
@@ -302,7 +302,8 @@ export class FriendsWorkspace {
   readonly saveProfile = async (changes: ProfileChanges): Promise<string> => {
     const outcome = await this.call({ action: 'profile', ...changes });
     if ('error' in outcome) return outcome.error;
-    this.profile = outcome.value; this.profileError = '';
+    this.profileRun++;
+    this.profile = outcome.value; this.profileLoading = false; this.profileError = '';
     this.syncChat(); this.publish();
     return '';
   };
@@ -311,8 +312,12 @@ export class FriendsWorkspace {
   readonly refreshFriend = async (uid: string): Promise<void> => {
     const read = await this.api.readProfile(uid).catch(() => null);
     const card = this.raw.find(value => value.uid === uid);
-    if (this.closed || !read || !card) return;
-    const next = { ...(read.displayName && read.displayName !== card.displayName ? { displayName: read.displayName } : {}), ...(read.handle && read.handle !== card.handle ? { handle: read.handle } : {}) };
+    if (this.closed || !read || card?.state !== 'friends') return;
+    const next = {
+      ...(read.displayName && read.displayName !== card.displayName ? { displayName: read.displayName } : {}),
+      ...(read.handle && read.handle !== card.handle ? { handle: read.handle } : {}),
+      ...(read.avatar !== this.names.get(uid)?.avatar ? { avatar: read.avatar } : {}),
+    };
     if (!Object.keys(next).length) return;
     this.names.set(uid, { ...this.names.get(uid), ...next });
     this.settle();
@@ -375,7 +380,7 @@ export class FriendsWorkspace {
   private settle(): void {
     this.cards = this.raw.map(card => {
       const named = this.names.get(card.uid);
-      return named ? { ...card, ...named } : card;
+      return named && card.state === 'friends' ? { ...card, ...named } : card;
     });
     this.syncChat();
     this.publish();

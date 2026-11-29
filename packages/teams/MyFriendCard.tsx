@@ -13,7 +13,7 @@ export function MyFriendCard({ workspace, snapshot, locale, renderAvatar }: Frie
   return <section className="tw-scope tw-friends-page" aria-labelledby="tw-friends-me">
     <ChatPageHeading id="tw-friends-me" title={t('friends_my_card')} />
     {profile ? <div className="tw-friends-card tw-friend-identity">
-      <Avatar identity={{ kind: 'user', id: profile.uid, name: profile.displayName }} size={56} render={renderAvatar} />
+      <Avatar identity={{ kind: 'user', id: profile.uid, name: profile.displayName }} size={56} render={renderAvatar} photo={profile.avatar} />
       <div className="tw-person-text"><b>{profile.displayName}</b>{profile.handle ? <small>@{profile.handle}</small> : null}</div>
     </div> : null}
     <MyLink workspace={workspace} snapshot={snapshot} locale={locale} />

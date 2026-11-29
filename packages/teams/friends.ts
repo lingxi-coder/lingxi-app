@@ -12,6 +12,7 @@ export type Pointer = NonNullable<TeamConversation['lastMessage']>;
 export const LEGACY_FRIEND_VERSION = 'legacy-v1';
 export interface FriendCard {
   version?: string;
+  avatar?: string | null;
   uid: string; state: CardState; displayName: string; handle?: string; note?: string; since: number;
   /** Both only when `friends`; the generation is read from the card, never assumed. */
   teamId?: string; generation?: number;
@@ -22,7 +23,12 @@ export interface FriendCard {
 export interface BlockEntry { uid: string; at: number; displayName: string; handle?: string }
 /** `users/{uid}/teamOffers/{teamId}` as plain values: `expiresAt` in epoch milliseconds, `teamId` the document id. The names are snapshots from offer time. */
 export interface TeamOffer { teamId: string; teamName: string; fromUid: string; fromName: string; role: 'member'; expiresAt: number; version?: string }
-export interface FriendProfile { uid: string; displayName: string; handle?: string; findByHandle: boolean; findByEmail: boolean; findByHandlePart?: boolean; friendCode: { code: string; link: string } | null }
+export interface FriendProfile { uid: string; displayName: string; handle?: string; avatar?: string; findByHandle: boolean; findByEmail: boolean; findByHandlePart?: boolean; friendCode: { code: string; link: string } | null }
+export type FriendIdentity = Partial<Pick<FriendProfile, 'displayName' | 'handle'>> & { avatar?: string | null };
+
+// Keep the JPEG data URL plus the other profile fields within the Friends API’s 16 KiB body limit.
+export const PROFILE_AVATAR_MAX_LENGTH = 12_000;
+
 /**
  * The name the backend gives an account that has none (`displayName()` in apps/firebase/src/teams.mjs), whatever the language. The server has
  * no "unnamed" flag, so this one value is the whole contract: the workspace turns it into `FriendsSnapshot.profileNameUnset` and the views
@@ -35,7 +41,7 @@ export class FriendApiError extends TeamsApiError {
 }
 
 export type FriendsCommand =
-  | { action: 'profile'; displayName?: string; handle?: string; findByHandle?: boolean; findByEmail?: boolean; findByHandlePart?: boolean }
+  | { action: 'profile'; displayName?: string; handle?: string; avatar?: string | null; findByHandle?: boolean; findByEmail?: boolean; findByHandlePart?: boolean }
   | { action: 'lookup'; handle: string } | { action: 'lookup'; email: string } | { action: 'lookup'; code: string } | { action: 'lookup'; teamId: string; uid: string }
   | { action: 'searchHandles'; query: string }
   | { action: 'request'; via: 'handle'; handle: string; expectedUid?: string; requestId: string; note?: string }
@@ -77,7 +83,7 @@ export interface FriendsApi {
   /** The whole `users/{uid}/teamOffers` collection on every change (D27); a document that is not a readable offer is skipped. */
   watchOffers(next: (offers: TeamOffer[]) => void, failed: (code: string) => void): () => void;
   /** One-shot read of a friend's `profiles/{uid}` (D10). Resolves `null` when it cannot be read. */
-  readProfile(uid: string): Promise<{ displayName?: string; handle?: string } | null>;
+  readProfile(uid: string): Promise<FriendIdentity | null>;
 }
 /** The same API as `FriendsApi` for a renderer whose account is bound by the caller (Desktop IPC). */
 export interface DesktopFriendsApi {
@@ -88,7 +94,7 @@ export interface DesktopFriendsApi {
   watchCards(uid: string, next: (cards: FriendCard[]) => void, failed: (code: string) => void): () => void;
   watchBlocks(uid: string, next: (blocks: BlockEntry[]) => void, failed: (code: string) => void): () => void;
   watchOffers(uid: string, next: (offers: TeamOffer[]) => void, failed: (code: string) => void): () => void;
-  readProfile(uid: string, friendUid: string): Promise<{ displayName?: string; handle?: string } | null>;
+  readProfile(uid: string, friendUid: string): Promise<FriendIdentity | null>;
 }
 
 /** `teamsTransport` for `/v1/friends`: the profile is `friends('/profile')`, every action is `friends('', command)`. */

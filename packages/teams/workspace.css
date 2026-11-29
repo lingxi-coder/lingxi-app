@@ -101,9 +101,10 @@
 .tw-empty-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* ── Avatars and badges ── */
-.tw-avatar { display: inline-flex; align-items: center; justify-content: center; flex: none; color: #fff; font-weight: 600; line-height: 1; overflow: hidden; user-select: none; }
+.tw-avatar { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; color: #fff; font-weight: 600; line-height: 1; overflow: hidden; user-select: none; }
 .tw-avatar[data-kind='user'] { border-radius: 50%; }
 .tw-avatar[data-kind='bot'] { border-radius: 24%; }
+.tw-avatar-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .tw-avatar-custom { background: var(--tw-hover); }
 .tw-avatar-custom > * { max-width: 100%; max-height: 100%; }
 .tw-chan { display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 24%; background: var(--tw-hover); color: var(--tw-muted); font-weight: 600; }
@@ -828,6 +829,61 @@
 .tw-friends-page { height: 100%; padding: 20px 24px; overflow: auto; display: flex; flex-direction: column; gap: 16px; background: var(--tw-bg); }
 .tw-friends-page > * { width: 100%; max-width: 640px; }
 .tw-friends-page h2 { font-size: 16px; letter-spacing: -0.01em; }
+.tw-profile-page { padding: clamp(16px, 3vw, 32px); }
+.tw-profile-page > * { max-width: 33rem; margin-inline: auto; }
+.tw-profile-page h2 { font-size: 20px; line-height: 1.25; letter-spacing: -0.02em; }
+.tw-profile-form { gap: 22px; }
+.tw-profile-section { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.tw-profile-section > legend { margin-block-end: 8px; padding: 0; font-size: 14px; font-weight: 650; }
+.tw-profile-group { border: 1px solid var(--tw-line); border-radius: 12px; background: var(--tw-surface); }
+.tw-profile-group > * + * { border-block-start: 1px solid var(--tw-line); }
+.tw-profile-photo-row { display: flex; align-items: center; gap: 14px; padding: 14px 16px; }
+.tw-profile-photo-content { min-inline-size: 0; }
+.tw-profile-photo-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 5px; }
+.tw-profile-photo-content :is(.tw-hint, .tw-error) { margin-block-start: 5px; }
+.tw-profile-form .tw-profile-photo-button { border-color: transparent; background: var(--tw-hover); color: var(--tw-accent-text); }
+.tw-profile-form .tw-profile-photo-remove { border-color: transparent; color: var(--tw-muted); }
+.tw-profile-form .tw-profile-photo-button:hover:enabled,
+.tw-profile-form .tw-profile-photo-button:active:enabled { background: var(--tw-selected); }
+.tw-profile-label { font-weight: 600; }
+.tw-profile-form .tw-profile-field { display: flex; flex-direction: column; padding: 11px 16px 12px; gap: 4px; }
+.tw-profile-form .tw-profile-field input[type="text"] { min-height: 32px; padding: 5px 8px; background: var(--tw-hover); border: 1px solid transparent; }
+.tw-profile-form .tw-profile-field input[aria-invalid='true'] { border-color: var(--tw-danger); }
+.tw-profile-form .tw-profile-field input:focus-visible { outline: none; background: var(--tw-selected); border-color: var(--tw-focus); }
+.tw-profile-form .tw-profile-switch { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 16px; }
+.tw-profile-form .tw-profile-switch-child { padding-inline-start: 26px; }
+.tw-profile-switch:has(input:enabled) { cursor: pointer; }
+.tw-profile-switch:has(input:disabled) { color: var(--tw-muted); }
+.tw-profile-switch:has(input:enabled):is(:hover, :focus-within) { background: var(--tw-hover); }
+.tw-profile-switch:has(input:enabled):active { background: var(--tw-selected); }
+.tw-profile-switch:first-child { border-radius: 11px 11px 0 0; }
+.tw-profile-switch:last-child { border-radius: 0 0 11px 11px; }
+.tw-profile-switch input { flex: none; margin: 0; accent-color: var(--tw-accent); cursor: inherit; }
+@media (forced-colors: none) {
+  .tw-profile-switch input {
+    appearance: none; display: inline-flex; align-items: center; inline-size: 30px; block-size: 18px;
+    padding: 2px; border: 1px solid var(--tw-border); border-radius: 99px; background: var(--tw-muted);
+  }
+  .tw-profile-switch input::before { content: ''; inline-size: 12px; block-size: 12px; border-radius: 50%; background: var(--tw-surface); }
+  .tw-profile-switch input:checked { justify-content: flex-end; border-color: var(--tw-accent); background: var(--tw-accent); }
+  .tw-profile-switch input:checked::before { background: var(--tw-accent-fg); }
+  .tw-profile-switch input:disabled { opacity: 0.45; }
+  .tw-profile-switch input:focus-visible { outline: none; }
+  .tw-profile-switch:has(input:focus-visible) { background: var(--tw-selected); }
+}
+.tw-profile-section .tw-profile-discovery-hint { margin-block-start: 7px; padding-inline: 2px; }
+.tw-profile-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.tw-profile-footer button { min-inline-size: 76px; min-height: 32px; }
+@media (pointer: coarse) {
+  .tw-profile-form .tw-profile-field input[type="text"] { min-height: 48px; font-size: max(1rem, 1em); }
+  .tw-profile-form button, .tw-profile-form .tw-profile-switch { min-height: 48px; }
+}
+@media (forced-colors: active) {
+  .tw-profile-form .tw-profile-field input:focus-visible { outline: 2px solid Highlight; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tw-profile-form button { transition: none; }
+}
 .tw-friends-card, .tw-lookup { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--tw-line); border-radius: 10px; }
 .tw-friends-card { padding: 14px; }
 .tw-friends-card h3 { font-size: 13px; }

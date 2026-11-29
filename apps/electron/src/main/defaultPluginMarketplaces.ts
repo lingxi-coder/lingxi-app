@@ -25,21 +25,25 @@ function pluginMarketplaceCatalog(events: readonly ClientEvent[]): PluginMarketp
 
 interface DefaultMarketplaceSeedOptions {
   brandHome: string;
+  signal?: AbortSignal;
   pluginAdmin: (command: PluginAdminCommandDto) => Promise<ClientEvent[]>;
   onAdded: () => void;
   onError: (source: string, error: unknown) => void;
 }
 
 /** Register defaults outside a chat session, after reading the current user revision. */
-export async function seedDefaultPluginMarketplaces({ brandHome, pluginAdmin, onAdded, onError }: DefaultMarketplaceSeedOptions) {
+export async function seedDefaultPluginMarketplaces({ brandHome, signal, pluginAdmin, onAdded, onError }: DefaultMarketplaceSeedOptions) {
+  if (signal?.aborted) return;
   const markerDirectory = join(brandHome, 'plugin-marketplace-defaults');
   await mkdir(markerDirectory, { recursive: true, mode: 0o700 });
   const previouslyRegistered = new Set(await readdir(markerDirectory));
   let catalog: PluginMarketplaceCatalog | undefined;
   for (const marketplace of defaultMarketplaces) {
+    if (signal?.aborted) return;
     const { name, source } = marketplace;
     if (previouslyRegistered.has(name)) continue;
     catalog ??= pluginMarketplaceCatalog(await pluginAdmin({ action: 'get_catalog' }));
+    if (signal?.aborted) return;
     if (!catalog) throw new Error('Plugin marketplace catalog has no user revision');
 
     const needsRegistration = decidePublicMarketplaceSourceAction(marketplace, catalog.marketplaces).kind === 'add';
@@ -56,6 +60,7 @@ export async function seedDefaultPluginMarketplaces({ brandHome, pluginAdmin, on
         }
         catalog = pluginMarketplaceCatalog(result);
       } catch (error) {
+        if (signal?.aborted) return;
         onError(source, error);
         continue;
       }
@@ -64,6 +69,6 @@ export async function seedDefaultPluginMarketplaces({ brandHome, pluginAdmin, on
     // Leave a marker for successful registrations, existing sources and name
     // conflicts so user removals and different sources survive later launches.
     await writeFile(join(markerDirectory, name), '', { mode: 0o600 });
-    if (needsRegistration) onAdded();
+    if (needsRegistration && !signal?.aborted) onAdded();
   }
 }

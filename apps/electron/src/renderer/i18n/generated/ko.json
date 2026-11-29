@@ -831,6 +831,8 @@
   "desktop_apps_stopping": "중지 중",
   "desktop_apps_attention": "확인 필요",
   "desktop_apps_update": "업데이트 준비 완료 — v%1$s 사용을 위해 재시작하세요",
+  "desktop_apps_migration_pending": "v%1$s에는 데이터 이전이 필요합니다. 앱은 v%2$s로 열립니다.",
+  "desktop_apps_migration_required": "데이터 이전 필요",
   "desktop_logs": "로그",
   "desktop_modify": "수정",
   "desktop_manage_app": "%1$s 관리",

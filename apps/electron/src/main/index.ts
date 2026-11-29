@@ -156,6 +156,8 @@ let quitting = false;
 let shutdownDiagnostics: DiagnosticBuffer | undefined;
 let disposeProviderAccounts: (() => Promise<void>) | undefined;
 let flushConversationSpaces: (() => Promise<void>) | undefined;
+const marketplaceSeed = new AbortController();
+let marketplaceSeedStopped: Promise<void> | undefined;
 let localApps: LocalAppHost | null = null;
 let remoteControl: RemoteControlService | null = null;
 let remotePolicy: RemotePolicy | null = null;
@@ -1334,9 +1336,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   });
   // Read once, here: the system says "opened at login" only for the start that it did.
   if (!loginItem.openedInBackground()) createWindow();
-  void seedDefaultPluginMarketplaces({
+  marketplaceSeedStopped = seedDefaultPluginMarketplaces({
     brandHome: productPaths.brandHome,
-    pluginAdmin: command => sessionCatalog.projectSettings(app.getPath('home'), { type: 'plugin_admin', command }),
+    signal: marketplaceSeed.signal,
+    pluginAdmin: command => sessionCatalog.projectSettings(app.getPath('home'), { type: 'plugin_admin', command }, marketplaceSeed.signal),
     onAdded: () => {
       const active = settings.getPublic().activeSession;
       const runtime = active && bridge?.get(active.sessionId);
@@ -1345,7 +1348,9 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       }
     },
     onError: (source, error) => diagnostics.add('warn', 'host', `Could not register the default marketplace ${source}: ${sanitizeDiagnostic(error)}`),
-  }).catch(error => diagnostics.add('warn', 'host', `Default plugin marketplaces could not be loaded: ${sanitizeDiagnostic(error)}`));
+  }).catch(error => {
+    if (!marketplaceSeed.signal.aborted) diagnostics.add('warn', 'host', `Default plugin marketplaces could not be loaded: ${sanitizeDiagnostic(error)}`);
+  });
   if (app.isPackaged) {
     desktopUpdates.start();
     powerMonitor.on('resume', () => { void desktopUpdates?.check(); });
@@ -1391,6 +1396,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
+  marketplaceSeed.abort();
   // Quitting ends the service, unlike closing the window: the published Bots are said to be offline first, then Teams stops.
   const currentStopTeams = stopTeams, currentTeamConnector = teamConnector;
   stopTeams = undefined; teamConnector = undefined;
@@ -1399,7 +1405,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   // Close admission now, but retain the catalog until in-flight credential
   // publications finish. Host teardown must not poison their durable state.
   const providerAccountsStopped = disposeProviderAccounts?.() ?? Promise.resolve();
-  host?.dispose(providerAccountsStopped);
+  const catalogStopped = host?.dispose(providerAccountsStopped) ?? Promise.resolve();
   host = null;
   notifier?.dispose();
   notifier = null;
@@ -1431,6 +1437,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const shutdownPhases: Array<[string, () => Promise<void>]> = [
     ['teams', async () => { try { await currentTeamConnector?.rest(); } finally { currentStopTeams?.(); } }],
     ['provider_accounts', () => providerAccountsStopped],
+    ['default_marketplaces', () => marketplaceSeedStopped ?? Promise.resolve()],
+    ['session_catalog', () => catalogStopped],
     ['bot_router', () => currentBotRouter?.dispose() ?? Promise.resolve()],
     ['browser', () => currentBrowser?.close() ?? Promise.resolve()],
     ['local_apps', () => currentLocalApps?.dispose() ?? Promise.resolve()],

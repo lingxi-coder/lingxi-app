@@ -52,6 +52,12 @@ export interface LocalAppTarget {
   architecture?: string; runtimeVersion?: string; runtimeAbi?: string; channels?: string[]; capabilities?: LocalAppCapability[];
 }
 export type LocalAppPhase = 'stopped' | 'installing' | 'building' | 'starting' | 'running' | 'stopping' | 'failed';
+export interface LocalAppDataMigration { from: number; to: number }
+
+export function localAppDataSchemaVersion(manifest: DesktopAppManifest): number {
+  return manifest.dataSchema?.version ?? 1;
+}
+
 export interface DesktopLocalApp {
   id: string;
   name: string;
@@ -72,6 +78,8 @@ export interface DesktopLocalApp {
   releaseDigest?: string;
   marketOrigin?: { appId: string; releaseId: string; digest: string; remixedFrom?: string };
   currentRevision?: number;
+  dataSchemaVersion?: number;
+  dataMigrationRequired?: LocalAppDataMigration;
   runId?: string;
   error?: string;
   mcp?: LocalAppMcpStatus[];

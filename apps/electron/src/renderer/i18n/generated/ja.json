@@ -831,6 +831,8 @@
   "desktop_apps_stopping": "停止中",
   "desktop_apps_attention": "対応が必要",
   "desktop_apps_update": "更新があります。再起動して v%1$s を使用",
+  "desktop_apps_migration_pending": "v%1$s にはデータ移行が必要です。アプリは v%2$s で開きます。",
+  "desktop_apps_migration_required": "データ移行が必要",
   "desktop_logs": "ログ",
   "desktop_modify": "変更",
   "desktop_manage_app": "%1$s を管理",

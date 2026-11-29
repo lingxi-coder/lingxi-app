@@ -44,7 +44,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
   const [error, setError] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
   const page = useRef<HTMLElement>(null);
-  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
+  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [section]);
   useEffect(() => { setConfirmation(undefined); setRemoving(undefined); setError(''); }, [snapshot.authority, snapshot.team?.role]);
 
   const { team, detail, uid } = snapshot;
@@ -61,6 +61,12 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
     { id: 'bots', text: t('remote_bots'), icon: 'bot' },
   ];
   const active = sections.find(item => item.id === section) ?? sections[0]!;
+  const selectSection = (next: TeamSettingsSection) => {
+    setSection(next);
+    setNotice('');
+    setError('');
+    if (page.current) page.current.scrollTop = 0;
+  };
   const selectedMember = removing && detail?.members.find(member => member.uid === removing.uid && member.generation === removing.generation
     && canManageMember(team.role, uid, member));
   const role = (value: TeamRole) => ({ owner: t('teams_owner'), admin: t('teams_admin'), member: t('teams_member') })[value];
@@ -105,12 +111,12 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
       <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} />
     </header></ChatTopbarHeader>
     {status}
-    <SettingsLayout label={label} sections={sections} active={active} heading={heading} onSelect={next => {
-      setSection(next);
-      setNotice('');
-      setError('');
-      if (page.current) page.current.scrollTop = 0;
-    }}>
+    <SettingsLayout label={label} sections={sections} active={active} heading={heading} onSelect={selectSection}
+      headingAction={active.id === 'members' && canManage ? <button type="button" className="tw-primary tw-team-invite-member"
+        aria-haspopup={onInviteFriends ? 'dialog' : undefined} disabled={!detail || busy}
+        onClick={() => onInviteFriends ? onInviteFriends() : selectSection('invites')}>
+        <Icon name="plus" />{t('tw_team_invite_member')}
+      </button> : null}>
       {error && !confirmation ? <p role="alert" className="tw-error">{teamsErrorText(error, locale)}</p> : null}
       <div hidden={active.id !== 'general'}>
         {active.id === 'general' && !detail ? loading : null}
@@ -126,13 +132,14 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
       </div>
       {active.id === 'members' ? detail ? <div className="tw-settings-group">
         <p className="tw-hint">{t('tw_team_roles_hint')}</p>
-        <ul className="tw-people tw-settings-fields" aria-label={t('teams_members')}>
+        <ul className="tw-people tw-settings-fields tw-team-roster" aria-label={t('teams_members')}>
           {detail.members.map(member => {
             const identity = <>
-              <Avatar identity={{ kind: 'user', id: member.uid, name: member.displayName }} size={40} render={renderAvatar} />
-              <div className="tw-person-text"><b>{member.displayName}</b>
-                <div className="tw-role-line"><SettingsRole elevated={member.role !== 'member'}>{role(member.role)}</SettingsRole>
+              <Avatar identity={{ kind: 'user', id: member.uid, name: member.displayName }} size={32} render={renderAvatar} />
+              <div className="tw-person-text">
+                <div className="tw-team-member-name"><b>{member.displayName}</b>
                   {member.uid === uid ? <small>{t('teams_you')}</small> : null}</div>
+                <div className="tw-role-line"><SettingsRole elevated={member.role !== 'member'}>{role(member.role)}</SettingsRole></div>
               </div>
             </>;
             const friend = onAddFriend && member.uid !== uid;

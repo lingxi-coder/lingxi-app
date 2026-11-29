@@ -677,8 +677,12 @@ test('team settings: General, members, invitations, channel administration and B
   const roster = html(teamSettings(workspace, snapshot(), { initialSection: 'members' }));
   assert.equal(count(roster, />Remove</g), 2, 'the owner can remove the other two'); assert.match(roster, />Make member</); assert.match(roster, />Make admin</); assert.equal(count(roster, />Make owner</g), 2);
   assert.match(roster, /Members &amp; roles/);
-  assert.match(roster, /Alice<\/b>.*class="tw-settings-role"[^>]*>Owner<\/span><small>You/);
+  assert.match(roster, /Alice<\/b><small>You<\/small>.*class="tw-settings-role"[^>]*>Owner<\/span>/);
   assert.match(roster, /Bob<\/b>.*class="tw-settings-role"[^>]*>Admin<\/span>/); assert.match(markup, /readable by the platform/);
+  assert.match(roster, /class="tw-primary tw-team-invite-member"[^>]*>.*Invite member<\/button>/);
+  const admin = { ...snapshot(), team: { ...snapshot().team!, role: 'admin' as const } };
+  assert.match(html(teamSettings(workspace, admin, { initialSection: 'members', onInviteFriends() {} })), /aria-haspopup="dialog"[^>]*>.*Invite member<\/button>/);
+  assert.match(html(teamSettings(workspace, { ...admin, offline: true }, { initialSection: 'members' })), /tw-team-invite-member" disabled=""[^>]*>.*Invite member<\/button>/);
   const invites = html(teamSettings(workspace, snapshot(), { initialSection: 'invites' }));
   assert.match(invites, /Create invite link/); assert.match(invites, /<option value="admin">Admin<\/option>/, 'an owner can invite admins');
   assert.match(invites, /Member · 1\/5/); assert.match(invites, />Revoke</); assert.match(invites, /Revoked/); assert.equal(count(invites, />Revoke</g), 1);
@@ -705,7 +709,9 @@ test('team settings: a member can view the profile and leave, with no manager se
   assert.match(markup, /<h2 tabindex="-1">General<\/h2>/);
   assert.match(markup, /<input[^>]*readonly=""/);
   assert.doesNotMatch(markup, /Create invite link|Choose image|>Save<\/button>/);
-  assert.equal(count(html(teamSettings(workspace, snapshot(), { initialSection: 'members' })), />Remove</g), 0);
+  const roster = html(teamSettings(workspace, snapshot(), { initialSection: 'members', onInviteFriends() {} }));
+  assert.equal(count(roster, />Remove</g), 0);
+  assert.doesNotMatch(roster, /Invite member/);
 });
 
 test('team settings: an invalidated detail shows loading and an absent team renders nothing', async context => {

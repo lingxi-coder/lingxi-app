@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { FakeTeams, botCard, conversation, message, team } from '../../../web/test/support/fakeTeams';
+import { card, FakeFriends } from '../../../web/test/support/fakeFriends';
 import '../../src/renderer/global.css';
 
 // A real renderer with a signed-in account, a Teams fixture, three personal Bots
@@ -63,6 +64,8 @@ fake.threads.set('chan-general', [
 ]);
 
 const calls: unknown[][] = [];
+const friends = new FakeFriends();
+friends.cards = [card('bob'), card('dana')];
 (window as any).fixtureCalls = calls;
 (window as any).fixtureWatchedTeams = () => [...new Set(fake.watches.filter(watch => watch.open).map(watch => watch.scope.teamId))];
 (window as any).cacheOnlyTeams = () => {
@@ -211,6 +214,17 @@ let links = 0;
   },
   account: { request: async () => structuredClone(accountState), onChanged: () => () => {} },
   teams: desktopTeams,
+  ...(params.get('friends') === '1' ? { friends: {
+    profile: friends.api.profile,
+    execute: (_uid: string, command: Parameters<typeof friends.api.execute>[0]) => {
+      calls.push(['friends', command]);
+      return friends.api.execute(command);
+    },
+    watchCards: (_uid: string, ...args: Parameters<typeof friends.api.watchCards>) => friends.api.watchCards(...args),
+    watchBlocks: (_uid: string, ...args: Parameters<typeof friends.api.watchBlocks>) => friends.api.watchBlocks(...args),
+    watchOffers: (_uid: string, ...args: Parameters<typeof friends.api.watchOffers>) => friends.api.watchOffers(...args),
+    readProfile: (_uid: string, other: string) => friends.api.readProfile(other),
+  } } : {}),
   scheduled: { scopes: async () => [], context: async () => ({ models: [], currentModel: '', sessions: [] }), manage: async () => [] },
   bots: {
     availability: async () => ({ available: true }),

@@ -88,9 +88,11 @@ try {
     await load('?saved=teams&theme=light&groupDm=1');
     await configureFixtureWindow(win);
     await setViewport(1280, 850);
+    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     const homeGear = '.desktop-window-toolbar button[data-team-settings-home]';
     const nav = `${teamSettings} nav`;
     const layout = `${teamSettings} .tw-settings-layout`;
+    const inviteMember = `${teamSettings} .tw-team-invite-member`;
     const field = `${teamSettings} input[maxlength="80"]`;
     const editor = '.teams-conversation .tw-message-editor';
     await wait(`document.querySelector('${homeGear}') && document.querySelector('${row('chan-general')}')`);
@@ -114,6 +116,14 @@ try {
     })()`);
     await pickSettingsSection(teamSettings, 'Members & roles');
     assert.equal(await run(`document.querySelector('${teamSettings} .tw-people .tw-settings-role').textContent`), 'Owner');
+    if (screenshots) {
+      mkdirSync(screenshots, { recursive: true });
+      await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))');
+      writeFileSync(join(screenshots, 'team-members-light.png'), (await win.webContents.capturePage()).toPNG());
+    }
+    await click(inviteMember);
+    await wait(`document.activeElement?.textContent === 'Invites'`);
+    assert.equal(await run(`document.querySelector('${teamSettings} .tw-invites button[type="submit"]:enabled').textContent`), 'Create invite link');
     await pickSettingsSection(teamSettings, 'General');
     assert.equal(await run(`document.querySelector(${JSON.stringify(field)}).value`), 'Fieldwork Studio');
     await click(`${teamSettings} button[type="submit"]`);
@@ -178,6 +188,31 @@ try {
     assert.equal(await run(`document.querySelectorAll('${roster} button').length`), 0);
     await pickSettingsSection(channelSettings, 'Posting');
     assert.equal(await run(`document.querySelector('${channelSettings} fieldset').disabled`), false);
+
+    await load('?saved=teams&theme=dark&friends=1');
+    await wait(`document.querySelector('${row('chan-general')}')`);
+    await openTeamSettings();
+    await pickSettingsSection(teamSettings, 'Members & roles');
+    await wait(`document.querySelector('${inviteMember}:enabled')`);
+    await setViewport(720, 700);
+    assert.equal(await columns(), 1, 'the settings pane adapts in a narrow window');
+    assert.equal(await run(`document.querySelector('${layout}').scrollWidth <= document.querySelector('${layout}').clientWidth`), true);
+    if (screenshots) {
+      await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))');
+      writeFileSync(join(screenshots, 'team-members-dark-narrow.png'), (await win.webContents.capturePage()).toPNG());
+    }
+    await run(`document.querySelector('${inviteMember}').focus()`);
+    await click(inviteMember);
+    const inviteDialog = 'dialog.tw-dialog[open]';
+    await wait(`document.querySelector('${inviteDialog} .tw-invite-picker li button')`);
+    assert.equal(await run(`document.activeElement.matches('${inviteDialog} input[type=search]')`), true);
+    assert.deepEqual(await run(`Array.from(document.querySelectorAll('${inviteDialog} .tw-invite-picker li b'), name => name.textContent)`), ['Dana']);
+    await click(`${inviteDialog} .tw-invite-picker li button`);
+    await wait(`document.querySelector('${inviteDialog} .tw-invite-picker li button')?.textContent === 'Invited'`);
+    assert.deepEqual((await calls()).filter(([type]) => type === 'friends').map(([, { action, teamId, friendUid }]) => [action, teamId, friendUid]),
+      [['offerTeam', 'team-aaaa', 'dana']]);
+    await click(`${inviteDialog} .tw-dialog-actions button`);
+    await wait(`document.activeElement?.matches('${inviteMember}')`);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ teamSettings: true }));
     win.destroy(); app.exit(0);

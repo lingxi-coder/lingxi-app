@@ -1003,8 +1003,16 @@ button.tw-lookup-who { text-align: start; }
 .tw-settings-nav button[aria-current] .tw-icon { color: var(--tw-accent-text); }
 .tw-settings-nav button:focus-visible { outline-offset: -2px; }
 .tw-settings-section, .tw-settings-group { display: grid; align-content: start; gap: 1rem; min-width: 0; }
-.tw-scope .tw-settings-section > h2 { font-size: 1.75rem; line-height: 1.15; letter-spacing: -.025em; overflow-wrap: anywhere; }
-.tw-settings-section > h2:focus { outline: none; }
+.tw-settings-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .625rem 1rem; }
+.tw-scope .tw-settings-heading > h2 { min-inline-size: 0; font-size: 1.75rem; line-height: 1.15; letter-spacing: -.025em; overflow-wrap: anywhere; }
+.tw-settings-heading > h2:focus { outline: none; }
+.tw-scope button.tw-team-invite-member { min-block-size: 2.25rem; max-inline-size: 100%; padding-inline: .75rem; }
+.tw-scope button.tw-team-invite-member:focus-visible:enabled {
+  outline: none;
+  background: var(--tw-fg);
+  border-color: var(--tw-fg);
+  color: var(--tw-bg);
+}
 .tw-settings-fields {
   display: grid; gap: 1rem; margin: 0; padding: clamp(.75rem, 2.5cqw, 1.25rem); min-width: 0;
   border: 1px solid var(--tw-line); border-radius: .875rem; background: color-mix(in srgb, var(--tw-fg) 4%, var(--tw-bg));
@@ -1032,6 +1040,22 @@ button.tw-lookup-who { text-align: start; }
 .tw-team-settings-membership { display: flex; flex-wrap: wrap; align-items: center; gap: .625rem 1rem; margin-block-start: 2rem; padding-block: 1rem; border-block-start: 1px solid var(--tw-line); color: var(--tw-muted); }
 .tw-team-settings-membership .tw-danger-btn { color: var(--tw-danger); margin-inline-start: auto; }
 .tw-team-settings-page > .tw-banner { margin: .75rem 1rem 0; }
+.tw-team-roster {
+  container: team-roster / inline-size;
+  background: color-mix(in srgb, var(--tw-fg) 2%, var(--tw-bg));
+}
+.tw-team-roster .tw-person-row { grid-template-columns: auto minmax(0, 1fr) 1.75rem; gap: .75rem; padding: .375rem .5rem; }
+.tw-team-roster .tw-person-text { display: grid; gap: .125rem .75rem; }
+.tw-team-member-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .5rem; min-inline-size: 0; }
+.tw-team-roster .tw-person-text b { font-weight: 600; }
+.tw-team-roster .tw-role-line { margin-block-start: 0; }
+.tw-team-roster .tw-person-more { min-inline-size: 0; }
+.tw-team-roster summary:focus-visible { outline: none; background: var(--tw-hover); }
+.tw-team-roster summary:focus-visible .tw-person-more { color: var(--tw-accent-text); }
+@container team-roster (min-width: 25rem) {
+  .tw-team-roster .tw-person-text { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .tw-team-roster .tw-role-line { justify-content: end; }
+}
 .tw-channel-picks { display: grid; gap: .375rem; padding: 0; margin: 0; border: 0; }
 .tw-channel-picks legend { margin-bottom: .5rem; }
 .tw-channel-picks label { display: flex; flex-direction: row; align-items: center; }
@@ -1140,6 +1164,9 @@ button.tw-lookup-who { text-align: start; }
   .tw-settings-nav { grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr)); padding-block-end: .75rem; border-block-end: 1px solid var(--tw-line); }
   .tw-settings-nav p { grid-column: 1 / -1; }
 }
+@media (pointer: coarse) {
+  .tw-scope button.tw-team-invite-member { min-block-size: 44px; }
+}
 @media (hover: none) and (pointer: coarse) {
   .tw-scope .tw-settings-nav button { min-height: 44px; }
 }
@@ -1149,6 +1176,10 @@ button.tw-lookup-who { text-align: start; }
 @media (forced-colors: active) {
   .tw-settings-role, .tw-scope .tw-settings-nav button[aria-current] { outline: 1px solid; outline-offset: -1px; }
   .tw-settings-nav button:focus-visible, .tw-settings-fields :is(input, textarea, select):focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  .tw-scope button.tw-team-invite-member:focus-visible:enabled, .tw-team-roster summary:focus-visible {
+    forced-color-adjust: none; background: Highlight; color: HighlightText;
+  }
+  .tw-team-roster summary:focus-visible .tw-person-more { color: inherit; }
 }
 .tw-send[data-post] { inline-size: auto; padding-inline: .75rem; white-space: nowrap; }
 .tw-post-context { list-style: none; padding: .5rem 1rem; }

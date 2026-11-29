@@ -3,12 +3,13 @@ import { Icon, type IconName } from './ui';
 
 export interface SettingsSection<Id extends string> { id: Id; text: string; icon: IconName }
 
-export function SettingsLayout<Id extends string>({ label, sections, active, onSelect, heading, children }: {
+export function SettingsLayout<Id extends string>({ label, sections, active, onSelect, heading, headingAction, children }: {
   label: string;
   sections: readonly SettingsSection<Id>[];
   active: SettingsSection<Id>;
   onSelect(id: Id): void;
   heading?: Ref<HTMLHeadingElement>;
+  headingAction?: ReactNode;
   children: ReactNode;
 }) {
   return <div className="tw-settings-layout">
@@ -18,7 +19,10 @@ export function SettingsLayout<Id extends string>({ label, sections, active, onS
         onClick={() => onSelect(item.id)}><Icon name={item.icon} />{item.text}</button>)}
     </nav>
     <div className="tw-settings-section">
-      <h2 ref={heading} tabIndex={-1}>{active.text}</h2>
+      <div className="tw-settings-heading">
+        <h2 ref={heading} tabIndex={-1}>{active.text}</h2>
+        {headingAction}
+      </div>
       {children}
     </div>
   </div>;

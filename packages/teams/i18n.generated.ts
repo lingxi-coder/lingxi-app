@@ -1198,6 +1198,7 @@ export type TeamsKey =
   | 'tw_team_close_details'
   | 'tw_team_copy_hint'
   | 'tw_team_invitations'
+  | 'tw_team_invite_member'
   | 'tw_team_join_role'
   | 'tw_team_members_roles'
   | 'tw_team_owner_body'
@@ -2419,6 +2420,7 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_team_close_details: { en: 'Close details', 'zh-Hans': '关闭详情', 'zh-Hant': '關閉詳細資訊', ja: '詳細を閉じる', ko: '세부 정보 닫기' },
   tw_team_copy_hint: { en: 'Select and copy the link above.', 'zh-Hans': '请选中上方链接并复制。', 'zh-Hant': '請選取上方連結並複製。', ja: '上のリンクを選択してコピーしてください。', ko: '위 링크를 선택해 복사하세요.' },
   tw_team_invitations: { en: 'Invitations', 'zh-Hans': '邀请', 'zh-Hant': '邀請', ja: '招待', ko: '초대' },
+  tw_team_invite_member: { en: 'Invite member', 'zh-Hans': '邀请成员', 'zh-Hant': '邀請成員', ja: 'メンバーを招待', ko: '멤버 초대' },
   tw_team_join_role: { en: 'Role', 'zh-Hans': '加入角色', 'zh-Hant': '加入角色', ja: '参加時のロール', ko: '참가 시 역할' },
   tw_team_members_roles: { en: 'Members & roles', 'zh-Hans': '成员与角色', 'zh-Hant': '成員與角色', ja: 'メンバーとロール', ko: '멤버 및 역할' },
   tw_team_owner_body: { en: 'You stay in the team as an admin, and only the new owner can make you the owner again. Each Bot stays with the member who maintains it, and every chat stays with the people in it.', 'zh-Hans': '你将以管理员身份留在团队中，只有新的所有者才能再把你设为所有者。每个 Bot 仍由其维护者维护，每个对话仍只属于其中的成员。', 'zh-Hant': '你將以管理員身分留在團隊中，只有新的擁有者才能再把你設為擁有者。每個 Bot 仍由其維護者維護，每個對話仍只屬於其中的成員。', ja: 'あなたは管理者としてチームに残り、再びオーナーになるには新しいオーナーの操作が必要です。各 Bot はそのメンテナーのもとに残り、各チャットは参加者だけのものであり続けます。', ko: '회원님은 관리자로 팀에 남으며, 새 소유자만 회원님을 다시 소유자로 지정할 수 있습니다. 각 Bot은 메인테이너에게 그대로 남고, 각 채팅은 참여자에게만 그대로 남습니다.' },

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { messageFormatsSchema, validMessageFormats } from './team-message-format.mjs';
 import { mentionEntitiesSchema, validMentionEntities } from './team-mentions.mjs';
-import { deploymentRecord, memberRef, usePolicy } from './team-execution-contract.mjs';
+import { botComputer, deploymentRecord, memberRef, usePolicy } from './team-execution-contract.mjs';
 import { attachmentLimits, attachmentTypes } from './team-attachments.mjs';
 import { narrowing, publishedScope } from './bot-scope.mjs';
 import { delegationAccept, delegationBots, delegationRequestBytes } from './delegations.mjs';
@@ -146,7 +146,8 @@ const payloads = {
   getTransfer: z.object({ transferId: executionId }).strict(),
   listSharedBots: z.object({}).strict(),
   pauseSharedBot: z.object({ sharedBotId: executionId, expectedRevision: positive }).strict(),
-  heartbeatDeployment: z.object({ ...host, ready: z.boolean(), healthReason: z.enum(['bot', 'runtime', 'model']).optional() }).strict()
+  deleteSharedBot: z.object({ sharedBotId: executionId, expectedRevision: positive }).strict(),
+  heartbeatDeployment: z.object({ ...host, ready: z.boolean(), healthReason: z.enum(['bot', 'runtime', 'model']).optional(), computer: botComputer.optional() }).strict()
     .refine(value => !value.ready || value.healthReason === undefined, 'Only an unhealthy deployment has a health reason'),
   activateDeployment: z.object({ deploymentId: executionId, hostId: executionId,
     expectedAccountEpoch: positive, newAccountEpoch: positive }).strict()

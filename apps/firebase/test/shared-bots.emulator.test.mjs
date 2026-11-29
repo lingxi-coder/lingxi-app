@@ -252,6 +252,42 @@ test('directory: pausing retains the current policy audience but blocks use, and
   await db.doc(`teams/${teamId}/sharedBots/sharedbot_01`).update({ 'identity.state': 'retired' });
   assert.deepEqual((await execute('listSharedBots', {}, member)).bots, []);
 });
+test('directory: the active deployment reports its computer and the name survives an offline heartbeat', options, async () => {
+  const card = async () => (await execute('listSharedBots', {}, member)).bots[0];
+  assert.equal((await card()).computer, undefined);
+  const computer = { name: 'Studio Mac', platform: 'darwin' };
+  await assert.rejects(execute('heartbeatDeployment', { ...host, ready: true, computer }, member), { code: 'DEPLOYMENT_REQUIRED' });
+  await execute('heartbeatDeployment', { ...host, ready: true, computer });
+  assert.deepEqual((await card()).computer, computer);
+  await execute('heartbeatDeployment', { ...host, ready: false });
+  assert.equal((await card()).availability, 'offline');
+  assert.deepEqual((await card()).computer, computer);
+  const publication = publish(), deploymentId = 'new_deployment';
+  await execute('publishSharedBot', { ...publication, expectedRevision: 1, deployment: { ...publication.deployment,
+    deploymentId, revision: 2 } });
+  assert.equal((await card()).computer, undefined);
+  await execute('heartbeatDeployment', { ...host, deploymentId, ready: true, computer: { ...computer, name: 'New Mac' } });
+  assert.deepEqual((await card()).computer, { ...computer, name: 'New Mac' });
+});
+test('delete a Team Bot: only its maintainer can delete the current revision, and chats survive', options, async () => {
+  const { task } = await start();
+  const payload = { sharedBotId: 'sharedbot_01', expectedRevision: 1 };
+  await assert.rejects(execute('deleteSharedBot', payload, member), { code: 'MAINTAINER_REQUIRED' });
+  await execute('pauseSharedBot', payload);
+  await assert.rejects(execute('deleteSharedBot', payload), { code: 'BOT_REVISION_CONFLICT' });
+
+  const deletion = command('deleteSharedBot', { ...payload, expectedRevision: 2 });
+  const deleted = await store.execute(owner, deletion);
+  assert.deepEqual(deleted, { sharedBotId: payload.sharedBotId, revision: 3 });
+  assert.deepEqual(await store.execute(owner, deletion), deleted);
+  for (const actor of [owner, member]) assert.deepEqual((await execute('listSharedBots', {}, actor)).bots, []);
+  assert.equal((await chatRef().get()).exists, true);
+  assert.equal((await chatRef().collection('messages').get()).size, 1);
+  assert.equal((await execute('getTask', { taskId: task.taskId }, member)).taskId, task.taskId);
+  await assert.rejects(execute('heartbeatDeployment', { ...host, ready: true }), { code: 'DEPLOYMENT_REQUIRED' });
+  await assert.rejects(execute('submit', submit(), member), { code: 'BOT_USE_REQUIRED' });
+  await assert.rejects(execute('publishSharedBot', publish()), { code: 'BOT_REVISION_CONFLICT' });
+});
 test('directory: a multi-Bot request spends shared team and member slots per target and a separate slot for each Bot', options, async () => {
   const p = publish(), second = 'sharedbot_02', secondHost = { ...host, deploymentId: 'deployment_02' }, group = 'chat_multi_bots';
   await execute('publishSharedBot', { ...p, sharedBotId: second, deployment: { ...p.deployment, ...secondHost, sharedBotId: second },

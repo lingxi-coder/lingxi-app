@@ -631,6 +631,12 @@ export type TeamsKey =
   | 'tw_back_conversations'
   | 'tw_back_friends'
   | 'tw_back_team'
+  | 'tw_bot_computer_fmt'
+  | 'tw_bot_computer_unknown'
+  | 'tw_bot_delete'
+  | 'tw_bot_delete_detail'
+  | 'tw_bot_delete_title_fmt'
+  | 'tw_bot_deleted_fmt'
   | 'tw_botdir_accept_from'
   | 'tw_botdir_accept_listed'
   | 'tw_botdir_accept_none'
@@ -1853,6 +1859,12 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_back_conversations: { en: '‹ Conversations', 'zh-Hans': '‹ 会话列表', 'zh-Hant': '‹ 會話列表', ja: '‹ 会話一覧', ko: '‹ 대화 목록' },
   tw_back_friends: { en: '‹ Friends', 'zh-Hans': '‹ 好友', 'zh-Hant': '‹ 好友', ja: '‹ 友だち', ko: '‹ 친구' },
   tw_back_team: { en: '‹ Back to the Team', 'zh-Hans': '‹ 返回团队', 'zh-Hant': '‹ 返回團隊', ja: '‹ チームに戻る', ko: '‹ 팀으로 돌아가기' },
+  tw_bot_computer_fmt: { en: '%1$s · %2$s', 'zh-Hans': '%1$s · %2$s', 'zh-Hant': '%1$s · %2$s', ja: '%1$s · %2$s', ko: '%1$s · %2$s' },
+  tw_bot_computer_unknown: { en: 'Computer info unavailable', 'zh-Hans': '暂无电脑信息', 'zh-Hant': '暫無電腦資訊', ja: 'コンピュータ情報を取得できません', ko: '컴퓨터 정보 없음' },
+  tw_bot_delete: { en: 'Delete Bot', 'zh-Hans': '删除 Bot', 'zh-Hant': '刪除 Bot', ja: 'Botを削除', ko: 'Bot 삭제' },
+  tw_bot_delete_detail: { en: 'Team members will lose access to this Bot and its shared list. Existing chat messages and the original Bot on its computer will stay.', 'zh-Hans': '团队成员将无法再使用此 Bot 或访问其共享清单。现有聊天消息和电脑上的原始 Bot 会保留。', 'zh-Hant': '團隊成員將無法再使用此 Bot 或存取其共享清單。現有聊天訊息和電腦上的原始 Bot 會保留。', ja: 'チームメンバーはこのBotと共有リストを利用できなくなります。既存のチャットメッセージとコンピュータ上の元のBotは残ります。', ko: '팀원은 이 Bot과 공유 목록에 더 이상 접근할 수 없습니다. 기존 채팅 메시지와 컴퓨터의 원본 Bot은 유지됩니다.' },
+  tw_bot_delete_title_fmt: { en: 'Delete “%1$s” from this team?', 'zh-Hans': '从此团队删除「%1$s」？', 'zh-Hant': '從此團隊刪除「%1$s」？', ja: '「%1$s」をこのチームから削除しますか？', ko: '이 팀에서 ‘%1$s’을(를) 삭제할까요?' },
+  tw_bot_deleted_fmt: { en: 'Deleted “%1$s” from this team.', 'zh-Hans': '已从此团队删除「%1$s」。', 'zh-Hant': '已從此團隊刪除「%1$s」。', ja: '「%1$s」をこのチームから削除しました。', ko: '이 팀에서 ‘%1$s’을(를) 삭제했습니다.' },
   tw_botdir_accept_from: { en: 'Takes requests from', 'zh-Hans': '接受这些 Bot 的请求', 'zh-Hant': '接受這些 Bot 的請求', ja: '依頼を受ける Bot', ko: '요청을 받을 Bot' },
   tw_botdir_accept_listed: { en: 'Only from the Bots I choose', 'zh-Hans': '只接受我选择的 Bot', 'zh-Hant': '只接受我選擇的 Bot', ja: '選んだ Bot からだけ受ける', ko: '내가 고른 Bot에게서만 받기' },
   tw_botdir_accept_none: { en: 'None', 'zh-Hans': '不接受', 'zh-Hant': '不接受', ja: '受けない', ko: '받지 않음' },

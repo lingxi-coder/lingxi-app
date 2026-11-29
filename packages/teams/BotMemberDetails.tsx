@@ -5,7 +5,7 @@ import { delegatesTo, delegationAccepts } from './delegation.js';
 import { sharedBotUsable, type SharedBotCard } from './execution.js';
 import { teamsText, tk, useTeamsText, type TeamsKey } from './i18n.js';
 import type { TeamConversation } from './messages.js';
-import { Avatar, type RenderAvatar } from './ui';
+import { Avatar, Icon, type RenderAvatar } from './ui';
 
 /** What a member is told about a Bot's availability. `paused` is how the card of a Bot whose sharing was stopped reads (U1: "Sharing stopped"). */
 const AVAILABILITY: Record<NonNullable<SharedBotCard['availability']>, TeamsKey> = {
@@ -23,15 +23,22 @@ export function botAvailabilityText(bot: SharedBotCard, locale: string): string 
   return teamsText(locale)(Object.prototype.hasOwnProperty.call(AVAILABILITY, state) ? AVAILABILITY[state] : AVAILABILITY.unverified);
 }
 
-export function SharedBotCardSummary({ bot, maintainer, locale, renderAvatar, compact }: {
-  bot: SharedBotCard; maintainer: string; locale: string; renderAvatar?: RenderAvatar; compact?: boolean;
+export function SharedBotCardSummary({ bot, maintainer, locale, renderAvatar, compact, showComputer }: {
+  bot: SharedBotCard; maintainer: string; locale: string; renderAvatar?: RenderAvatar; compact?: boolean; showComputer?: boolean;
 }) {
   const t = useTeamsText(locale);
   const online = bot.state === 'published' && bot.availability === 'ready';
-  return <BotCardSummary heading={compact ? 'h4' : 'h3'} compact={compact} name={bot.name} description={bot.description}
+  const computer = showComputer ? bot.computer : undefined;
+  const platform = computer ? ({ darwin: 'macOS', win32: 'Windows', linux: 'Linux' })[computer.platform] : undefined;
+  return <BotCardSummary heading={compact && !showComputer ? 'h4' : 'h3'} compact={compact} name={bot.name} description={bot.description}
     avatar={<Avatar identity={{ kind: 'bot', id: bot.sharedBotId, name: bot.name }} size={compact ? 32 : 40} render={renderAvatar} />}
     status={<span className="bot-card-status tw-bot-card-status" data-online={online}>{botAvailabilityText(bot, locale)}</span>}
-    metadata={`${t('tw_maintainer')}: ${maintainer}`} />;
+    metadata={<>
+      {showComputer ? <span className="tw-bot-computer"><Icon name="computer" size={14} />
+        {computer ? t('tw_bot_computer_fmt', computer.name, platform ?? t('chat_status_unknown')) : t('tw_bot_computer_unknown')}
+      </span> : null}
+      <span>{t('tw_maintainer')}: {maintainer}</span>
+    </>} />;
 }
 
 /**

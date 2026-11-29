@@ -19,6 +19,42 @@ async function open(context: Parameters<Parameters<typeof scenario>[1]>[0], over
 }
 const directory = (workspace: TeamsWorkspace) => (s: ReturnType<TeamsWorkspace['getSnapshot']>) => createElement(BotDirectory, { api: workspace.api, uid: s.uid, team: s.team!, members: s.directory, bots: s.bots, locale: 'en', busy: s.messageBusy, status: '', attempt: workspace.attempt, onOpen: bot => workspace.startBotDm(bot), onChanged: workspace.refreshBots });
 const friendDirectory = (workspace: TeamsWorkspace) => (s: ReturnType<TeamsWorkspace['getSnapshot']>) => createElement(BotDirectory, { api: workspace.api, uid: s.uid, team: s.team!, members: s.directory, bots: s.bots, locale: 'en', busy: s.messageBusy, status: '', attempt: workspace.attempt, onOpen: bot => workspace.startBotDm(bot), onChanged: workspace.refreshBots, friend: 'Bob' });
+scenario('Team Bot settings show host information and let the maintainer confirm deletion and retry a failed request', async context => {
+  const { fake, workspace } = await open(context);
+  fake.bots = [
+    botCard({ name: 'Paused Bot', revision: 3, state: 'paused', maintainer: { uid: 'alice', generation: 1 },
+      computer: { name: 'Studio Mac', platform: 'darwin' } }),
+    botCard({ sharedBotId: 'another-bot', name: 'Another Bot', maintainer: { uid: 'bob', generation: 1 } }),
+  ];
+  const calls: Extract<MessageCommand, { action: 'deleteSharedBot' }>[] = [], messages = fake.messages;
+  fake.messages = async <T>(command: MessageCommand) => {
+    if (command.action !== 'deleteSharedBot') return messages<T>(command);
+    calls.push(command);
+    if (calls.length === 1) throw new Error('SERVICE_UNAVAILABLE');
+    fake.bots = fake.bots.filter(bot => bot.sharedBotId !== command.payload.sharedBotId);
+    return { sharedBotId: command.payload.sharedBotId, revision: 4 } as T;
+  };
+  await workspace.refreshBots();
+  const page = await mount(workspace, directory(workspace)); context.after(() => page.unmount());
+  assert.match(page.text(), /Studio Mac · macOS/);
+  assert.match(page.text(), /Computer info unavailable/);
+  await page.click(page.button('Delete Bot'));
+  assert.equal(page.button('Cancel').props['data-autofocus'], true);
+  await page.click(page.button('Cancel'));
+  assert.equal(calls.length, 0);
+
+  await page.click(page.button('Delete Bot'));
+  const confirm = () => page.oneByClass('tw-danger-btn');
+  await page.click(confirm());
+  assert.equal(page.find(node => node.props.role === 'alert').length, 1);
+  await page.click(confirm());
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(calls[0]!.payload, { sharedBotId: 'assistant-fixture', expectedRevision: 3 });
+  assert.equal(page.byClass('team-directory-card').length, 1);
+  assert.match(page.text(), /Deleted “Paused Bot” from this team\./);
+  assert.equal(page.has('Delete Bot'), false);
+});
 scenario('Member home requires no model setup and opens the document; a finished task without usage says so', async context => {
   const { fake, workspace } = await open(context); const calls: MessageCommand[] = []; fake.conversations.set('team-test', [conversation('test-chat')]);
   fake.messages = async <T>(command: MessageCommand) => { calls.push(command); if (command.action === 'listTasks') return { tasks: [{ taskId: 'task-test', conversationId: 'test-chat', sharedBotId: 'assistant-fixture', requester: { uid: 'alice', generation: 1 }, state: 'completed', createdAt: 1, deadline: 2, artifactId: 'artifact-test' }] } as T; if (command.action === 'readArtifact') return { artifactId: 'artifact-test', revision: 1, digest: 'a'.repeat(64), document: { title: 'Trip preparation', body: 'Pack passports' }, currentRevision: 1 } as T; return { bots: fake.bots } as T; };

@@ -67,6 +67,7 @@ const payloads: Record<string, Check> = {
   readAttachmentPart: shape({ attachmentId: id, index: partIndex }),
   revokeAttachment: shape({ attachmentId: id, changeId: id }),
   pauseSharedBot: shape({ sharedBotId: id, expectedRevision: positive }),
+  deleteSharedBot: shape({ sharedBotId: id, expectedRevision: positive }),
   answerWait: withFormats({ conversationId: id, waitId: id, messageId: id, changeId: id, text: v => typeof v === 'string' && v.length >= 1 && new TextEncoder().encode(v).length <= 8192 }),
   decideWait: shape({ conversationId: id, waitId: id, messageId: id, changeId: id, decision: v => v === 'approve' || v === 'deny' }),
   cancelTask: shape({ taskId: id }),

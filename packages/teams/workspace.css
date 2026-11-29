@@ -131,7 +131,7 @@
   background: var(--tw-surface); color: var(--tw-fg); font: 13px/1.45 var(--tw-font); box-shadow: var(--tw-shadow); overflow: auto;
   max-height: calc(100dvh - 48px); overscroll-behavior: contain;
 }
-.tw-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+.tw-dialog::backdrop { background: rgba(0, 0, 0, 0.45); overflow: hidden; overscroll-behavior: contain; }
 .tw-dialog-panel { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
 .tw-dialog-title { font-size: 16px; line-height: 1.4; }
 /* U8: the sentence under the title says what follows; the dialog's aria-describedby points at it. */
@@ -648,8 +648,69 @@
 .tw-bot-card-content .tw-bot-member-details { display: grid; gap: 4px; }
 .tw-bot-card-content .tw-bot-member-details ul { padding: 0; }
 .tw-bot-card-content .tw-bot-member-details button { justify-content: flex-start; }
+.tw-embed .tw-team-bot-settings {
+  display: grid; gap: 10px; min-inline-size: 0;
+}
+.tw-team-bot-settings > .tw-team-add-bot {
+  border: 1px solid var(--tw-line); border-radius: 10px; padding: 0 10px;
+}
+.tw-team-add-bot > summary {
+  display: flex; align-items: center; gap: 7px; min-block-size: 36px;
+  color: var(--tw-accent-text); font-weight: 600; cursor: pointer; list-style: none;
+}
+.tw-team-add-bot > summary:is(:hover, :focus-visible) { color: var(--tw-fg); }
+.tw-team-add-bot[open] > summary .tw-icon { rotate: 45deg; }
+.tw-team-add-bot > button { margin-block: 4px 8px; }
+.tw-embed .tw-team-bot-settings > .team-bot-grid {
+  gap: 0; margin: 2px 0 0; border: 1px solid var(--tw-line); border-radius: 16px;
+  background: var(--tw-surface);
+}
+.tw-embed .tw-team-bot-settings .team-directory-card {
+  gap: 6px; padding: 12px 14px; border: 0; border-radius: 0; background: transparent;
+}
+.tw-embed .tw-team-bot-settings .team-directory-card + .team-directory-card {
+  border-block-start: 1px solid var(--tw-line);
+}
+.tw-team-bot-settings .bot-card-summary[data-compact] {
+  grid-template-rows: auto auto auto; gap: 3px 10px;
+}
+.tw-team-bot-settings .bot-card-summary[data-compact] .bot-card-avatar {
+  grid-row: 1 / 3; align-self: start;
+}
+.tw-team-bot-settings .bot-card-summary[data-compact] .bot-card-description {
+  grid-column: 2; line-height: 1.4;
+}
+.tw-team-bot-settings .bot-card-summary[data-compact] .bot-card-meta {
+  grid-column: 2; display: block; margin-block-start: 2px;
+}
+.tw-team-bot-settings .bot-card-meta > span:last-child {
+  display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px;
+}
+.tw-team-bot-settings .bot-card-status { margin-inline-end: 14px; }
+.tw-bot-computer {
+  display: inline-flex; align-items: center; gap: 5px; min-inline-size: 0;
+}
+.tw-team-bot-settings :is(.tw-bot-card-actions, .tw-bot-card-details) { margin-inline-start: 46px; }
+.tw-team-bot-settings .tw-bot-card-details { border: 0; padding: 0; }
+.tw-team-bot-settings .tw-bot-card-details > summary {
+  display: flex; align-items: center; gap: 5px; inline-size: fit-content; list-style: none;
+}
+.tw-team-bot-settings .tw-bot-card-details > summary:dir(rtl) .tw-icon { rotate: 180deg; }
+.tw-team-bot-settings .tw-bot-card-details[open] > summary .tw-icon { rotate: 90deg; }
+.tw-team-bot-settings .tw-bot-card-content {
+  border-block-start: 1px solid var(--tw-line); margin-block-start: 4px; padding-block-start: 10px;
+}
+.tw-team-bot-settings .tw-bot-management { padding-block-start: 4px; }
+.tw-team-bot-settings button.tw-bot-delete { color: var(--tw-danger); border-color: transparent; }
+.tw-team-bot-settings :is(.tw-bot-deleted, .tw-team-bot-empty) {
+  padding: 10px 12px; border-radius: 10px; background: var(--tw-sidebar-bg); color: var(--tw-fg);
+}
+.tw-team-bot-settings .tw-bot-desktop-hint { margin-block-end: 2px; }
+.tw-team-bot-settings > button { justify-self: start; }
+.tw-team-bot-settings .tw-bot-card-details > summary::-webkit-details-marker,
+.tw-team-add-bot > summary::-webkit-details-marker { display: none; }
 @media (pointer: coarse) {
-  .tw-bot-card-details > summary, .tw-bot-card-actions button { min-block-size: 44px; }
+  .tw-bot-card-details > summary, .tw-bot-card-actions button, .tw-team-add-bot > summary { min-block-size: 44px; }
 }
 /* A Bot task's card (U4): the glyph and the state, one line under it, at most one action. Only Completed is green and only Failed red; the state is words as well. */
 .tw-scope .team-bot-run { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 480px; padding: 8px 12px; border: 1px solid var(--tw-line); border-radius: 10px; background: var(--tw-surface); font-size: 12px; }

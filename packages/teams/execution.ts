@@ -7,11 +7,14 @@ export type { BotScopeEntry, BotScopeNarrowing, PublishedBotScope } from './bot-
 export interface MemberRef { uid: string; generation: number }
 export type UsePolicy = { mode: 'all' } | { mode: 'listed'; members: MemberRef[] };
 export interface RequestQuotas { team: number; member: number; bot: number }
+export interface BotComputer { name: string; platform: 'darwin' | 'win32' | 'linux' }
 export interface SharedBotCard {
   sharedBotId: string; name: string; description: string; maintainer: MemberRef;
   revision: number; state: 'draft' | 'published' | 'paused' | 'retired';
   permitted: boolean; ready: boolean; onlineUntil: number; usePolicy: UsePolicy;
   quotas: RequestQuotas; instanceId?: string;
+  /** Last reported display name and OS of the current deployment. */
+  computer?: BotComputer;
   /** Up to three prompts pinned to this publication; selecting one only fills the member's draft. */
   examples?: string[];
   /** Reported by the active deployment; absence means not yet verified. `delegation`: its Desktop runs `TeamDelegate`, so other Bots may ask it for part of a request. */
@@ -199,6 +202,7 @@ export interface MemberExecutionPayloads {
   /** The sender takes a file back out of a sent message. */
   revokeAttachment: { attachmentId: string; changeId: string };
   pauseSharedBot: { sharedBotId: string; expectedRevision: number };
+  deleteSharedBot: { sharedBotId: string; expectedRevision: number };
   answerWait: { conversationId: string; waitId: string; messageId: string; changeId: string; text: string; formats?: MessageFormat[] };
   decideWait: { conversationId: string; waitId: string; messageId: string; changeId: string; decision: 'approve' | 'deny' };
   cancelTask: { taskId: string };

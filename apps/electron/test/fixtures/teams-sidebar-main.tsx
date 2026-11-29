@@ -24,10 +24,20 @@ const ago = (minutes: number) => new Date(now - minutes * MINUTE).toISOString();
 
 // ---- Teams ----
 const fake = new FakeTeams();
-const ownerBot = botCard({ autoReply: { daily: 7 } });
+const teamBotUi = params.get('teamBotUi') === '1';
+const ownerBot = botCard({ autoReply: { daily: 7 }, ...(teamBotUi ? {
+  maintainer: { uid: 'alice', generation: 1 }, availability: 'ready', computer: { name: 'Studio Mac', platform: 'darwin' },
+} : {}) });
 const sharedBotIdentity = `shared_bot:${ownerBot.sharedBotId}`;
 fake.teams = [team('team-aaaa', { name: 'Acme', role: 'owner', memberCount: 3 }), team('team-bbbb', { name: 'Beta', generation: 2, memberCount: 2 })];
 fake.bots = [ownerBot];
+if (teamBotUi) fake.bots.push(
+  botCard({ sharedBotId: 'review-bot', name: 'Design review', description: 'Collects feedback and tracks outstanding reviews.',
+    maintainer: { uid: 'bob', generation: 1 }, ready: false, permitted: false, availability: 'offline',
+    computer: { name: 'Design Mac mini', platform: 'darwin' } }),
+  botCard({ sharedBotId: 'research-bot', name: 'Research weekly', description: 'Summarizes recent research and open questions.',
+    maintainer: { uid: 'bob', generation: 1 }, state: 'paused', ready: false, permitted: false, availability: 'paused' }),
+);
 const lastMessage = (id: string, seq: number, minutes: number, preview: string, uid: string) => ({ id, seq, at: ago(minutes), preview, author: { kind: 'user' as const, uid } });
 fake.conversations.set('team-aaaa', [
   conversation('chan-general', { title: 'general', participants: ['user:alice', 'user:bob', sharedBotIdentity], lastSeq: 7, lastReadSeq: 3, lastMessage: lastMessage('message-7', 7, 20, 'Ship it', 'bob') }),
@@ -74,6 +84,11 @@ friends.cards = [card('bob'), card('dana')];
 // Like the service: a message that is sent joins its thread, and every open watch of the conversation is told.
 const baseMessages = fake.messages;
 fake.messages = async <T,>(command: any): Promise<T> => {
+  if (command.action === 'deleteSharedBot') {
+    calls.push(['messages', command]);
+    fake.bots = fake.bots.filter(bot => bot.sharedBotId !== command.payload.sharedBotId);
+    return { sharedBotId: command.payload.sharedBotId, revision: command.payload.expectedRevision + 1 } as T;
+  }
   if (command.action === 'channelSettings') {
     calls.push(['messages', command]);
     const request = command.request;

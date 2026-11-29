@@ -172,7 +172,8 @@ export class SharedBotsStore {
       if (privateTaskBlocked.has(action) && (await tx.get(team.collection('tasks').doc(p.taskId))).data()?.privateDataSource) {
         deny(403, 'DATA_PRIVATE_TASK');
       }
-      const context = { tx, team, self, identity, user, command, now, service, datasetShare, fromPage: Boolean(pageAuthority), visualizationOutput };
+      const teamDirectory = !service && teamDoc.data().kind !== 'pair';
+      const context = { tx, team, self, identity, user, command, now, service, teamDirectory, datasetShare, fromPage: Boolean(pageAuthority), visualizationOutput };
       // A service takes only the commands its scope lists and applies its own gates; what it returns runs after the command.
       const leave = service ? await serviceScope.enter({ tx, root: team, service: teamDoc.data(), self, identity, action, payload: p, now,
         liveState: task => taskView(task, now).state }) : undefined;
@@ -185,6 +186,7 @@ export class SharedBotsStore {
       }
       else if (action === 'publishSharedBot') response = await this.publish(context);
       else if (action === 'listSharedBots') response = await this.directory(context);
+      else if (action === 'deleteSharedBot' && teamDirectory) response = await this.deleteBot(context);
       else if (action === 'pauseSharedBot') response = await this.pause(context);
       else if (action === 'putTransferPart') response = await this.putTransferPart(context);
       else if (action === 'offerTransfer') response = await this.offerTransfer(context);
@@ -250,7 +252,7 @@ export class SharedBotsStore {
       return response;
     }, { maxAttempts: 20 });
   }
-  async publish({ tx, team, identity, command: { payload: p }, now, service }) {
+  async publish({ tx, team, identity, command: { payload: p }, now, service, teamDirectory }) {
     // A service's callers do not share Chats with each other: there is nothing to answer unasked.
     if (service && p.autoReply) deny(400, 'AUTO_REPLY_UNSUPPORTED');
     // Nor does a service's Bot reach its publisher's Local Apps or datasets: whoever enters it is not a member of anything of the publisher's.
@@ -260,6 +262,7 @@ export class SharedBotsStore {
     const ref = team.collection('sharedBots').doc(p.sharedBotId), existing = (await tx.get(ref)).data();
     if (existing && !ownerOf(existing, identity)) deny(403, 'MAINTAINER_REQUIRED');
     if ((existing?.identity.revision ?? 0) !== p.expectedRevision) deny(409, 'BOT_REVISION_CONFLICT');
+    if (teamDirectory && !existing && (await tx.get(team.collection('deletedSharedBots').doc(p.sharedBotId))).exists) deny(409, 'BOT_REVISION_CONFLICT');
     // A resource keeps its identity while it stays published: the same revision is the same bytes, changed bytes are the
     // next revision, and a resource that was not in the previous publication starts at 1. Leaving one out revokes it.
     const published = new Map((existing?.grants ?? []).map(grant => [grant.resourceId, grant]));
@@ -305,7 +308,7 @@ export class SharedBotsStore {
     tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: new Date(now) });
     return { sharedBotId: p.sharedBotId, revision: identityRecord.revision, grantIds: grants.map(g => g.grantId) };
   }
-  async directory({ tx, team, identity, now }) {
+  async directory({ tx, team, identity, now, teamDirectory }) {
     const bots = await tx.get(team.collection('sharedBots').orderBy('__name__').limit(200));
     const deployments = bots.empty ? [] : await tx.getAll(...bots.docs.map(doc => team.collection('deployments').doc(doc.data().identity.activeDeploymentId)));
     const maintainers = bots.empty ? [] : await tx.getAll(...bots.docs.map(doc => team.collection('members').doc(doc.data().identity.maintainer.uid)));
@@ -344,6 +347,7 @@ export class SharedBotsStore {
         ...(statusExpiresAt === undefined ? {} : { statusExpiresAt }),
         ...(activeDeployment && typeof d.capabilities?.durableWait === 'boolean' && typeof d.capabilities?.writeOperations === 'boolean'
           ? { capabilities: { durableWait: d.capabilities.durableWait, writeOperations: d.capabilities.writeOperations, delegation: d.capabilities.delegation === true } } : {}),
+        ...(teamDirectory && activeOwner && activeDeployment && d.computer ? { computer: d.computer } : {}),
         maintainer: b.identity.maintainer, usePolicy: b.identity.usePolicy, state: b.identity.state,
         onlineUntil: d?.onlineUntil ?? 0, quotas: b.quotas, ...(b.sharedList ? { sharedList: { title: b.sharedList.title, ...(b.sharedList.approval === 'requester' ? { approval: 'requester' } : {}) } } : {}),
         ...(b.autoReply ? { autoReply: { daily: b.autoReply.daily } } : {}),
@@ -367,6 +371,23 @@ export class SharedBotsStore {
     handover.end('cancelled', now, 'paused');
     tx.set(team.collection('signals').doc(ref.id), { updatedAt: new Date(now) });
     return { sharedBotId: ref.id, revision };
+  }
+  async deleteBot({ tx, team, identity, command: { payload: p }, now }) {
+    const ref = team.collection('sharedBots').doc(p.sharedBotId), bot = (await tx.get(ref)).data();
+    if (!ownerOf(bot, identity)) deny(403, 'MAINTAINER_REQUIRED');
+    if (bot.identity.revision !== p.expectedRevision) deny(409, 'BOT_REVISION_CONFLICT');
+    const deploymentRef = team.collection('deployments').doc(bot.identity.activeDeploymentId);
+    const [deployment, handover] = await Promise.all([tx.get(deploymentRef), this.handover(tx, team, ref, bot)]);
+    const revision = p.expectedRevision + 1;
+    // Keep the ID reserved for existing conversations and prevent a stale publisher from recreating the Bot.
+    tx.create(team.collection('deletedSharedBots').doc(p.sharedBotId), { revision, deletedAt: now });
+    tx.delete(ref);
+    if (deployment.data()?.sharedBotId === p.sharedBotId) {
+      tx.update(deploymentRef, { enabled: false, ready: false, onlineUntil: 0, computer: FieldValue.delete() });
+    }
+    handover.end('cancelled', now, 'deleted');
+    tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: new Date(now) });
+    return { sharedBotId: p.sharedBotId, revision };
   }
   /** The open handover of a Bot, read before any write: its record and the parts of its package. `end` only writes. */
   async handover(tx, team, botRef, bot) {
@@ -528,10 +549,10 @@ export class SharedBotsStore {
       || bot.identity.state !== 'published') deny(403, 'DEPLOYMENT_REQUIRED');
     return { ref, deployment, bot };
   }
-  async heartbeat({ tx, team, identity, command: { payload: p }, now }) {
+  async heartbeat({ tx, team, identity, command: { payload: p }, now, teamDirectory }) {
     const { ref, deployment } = await this.checkHost(tx, team, identity, p);
     tx.update(ref, { ready: p.ready, onlineUntil: p.ready ? now + 90000 : 0, checkedAt: now, healthUntil: now + 90000,
-      healthReason: p.healthReason ?? FieldValue.delete() });
+      healthReason: p.healthReason ?? FieldValue.delete(), ...(teamDirectory && p.computer ? { computer: p.computer } : {}) });
     tx.set(team.collection('signals').doc(deployment.sharedBotId), { updatedAt: new Date(now) });
     return { onlineUntil: p.ready ? now + 90000 : 0 };
   }

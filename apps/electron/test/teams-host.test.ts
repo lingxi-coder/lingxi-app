@@ -1403,6 +1403,27 @@ test('unready heartbeats report only the repair category and a ready heartbeat c
  runtime=true;await check();assert.equal(last().ready,true);assert.equal('healthReason' in last(),false);
  f.store.trash(f.bot.bot_id);await check();assert.deepEqual([last().ready,last().healthReason],[false,'bot']);
 });
+test('a Team Bot remains ready when an older server rejects computer metadata', async t => {
+ const f = fixture(t);
+ const hostMessages = f.mock.service.hostMessages;
+ const attempts: Array<Record<string, unknown>> = [];
+ f.mock.service.hostMessages = async (context, command) => {
+  if (command.action === 'heartbeatDeployment') {
+   const payload = command.payload as Record<string, unknown>;
+   attempts.push(payload);
+   if (payload.computer) throw new TeamsApiError('INVALID_INPUT', 400);
+  }
+  return hostMessages(context, command);
+ };
+ await f.connector.publishLocalBot('owner', f.input);
+ await f.connector.idle();
+ assert.equal(attempts.length, 2);
+ const { computer, ...heartbeat } = attempts[0]!;
+ assert.deepEqual(computer, { name: (computer as { name: string }).name, platform: 'darwin' });
+ assert.ok((computer as { name: string }).name.length > 0);
+ assert.deepEqual(attempts[1], heartbeat);
+ assert.equal((await f.connector.status('owner')).bots[0]?.state, 'ready');
+});
 /** What the service keeps of a handover, between the computer that offers a Bot (`from`, signed in as `owner`) and the one that takes it over (`to`, as `other`). */
 function handoverService(from:ReturnType<typeof fixture>,to:ReturnType<typeof fixture>,card:Record<string,unknown>={}){
  const parts=new Map<number,string>(),receipts=new Map<string,any>();let transfer:any;

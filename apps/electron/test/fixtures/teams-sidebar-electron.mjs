@@ -220,7 +220,7 @@ try {
   }
 
   if (process.env.LINGXI_TEST_TEAM_BOT_UI === '1') {
-    await load('?saved=teams&theme=light');
+    await load('?saved=teams&theme=light&teamBotUi=1');
     await configureFixtureWindow(win);
     await setViewport(1280, 850);
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
@@ -254,9 +254,11 @@ try {
     const botCardHeight = () => run(`document.querySelector('${botCard}').getBoundingClientRect().height`);
     const collapsedBotHeight = await botCardHeight();
     assert.equal(await run(`document.querySelector('${botDetails}').open`), false);
-    assert.equal(await run(`document.querySelector('${botCard} h4').textContent`), 'Fixture Bot');
+    assert.equal(await run(`document.querySelector('${botCard} .bot-card-name').textContent`), 'Fixture Bot');
     assert.equal(await cardAvatar(botCard), sharedAvatar, 'settings uses the same Bot avatar as Team home');
-    assert.equal(await cardRadius(botCard), sharedRadius, 'the compact card shares the same surface styling');
+    assert.equal(await cardRadius(`${teamSettings} .team-bot-grid`), sharedRadius, 'the grouped list uses the shared surface radius');
+    assert.match(await run(`document.querySelector('${botCard}').innerText`), /Studio Mac · macOS/);
+    assert.match(await run(`document.querySelector('${teamSettings}').innerText`), /Design Mac mini · macOS/);
     assert.equal(await shown(`${botCard} .tw-bot-card-actions button`), true);
     await click(`${botDetails} summary`);
     assert.equal(await run(`document.querySelector('${botDetails}').open`), true);
@@ -268,11 +270,21 @@ try {
       mkdirSync(screenshots, { recursive: true });
       await run(`document.querySelector('${composerFocusInput}').focus()`);
       await run(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))`);
-      writeFileSync(join(screenshots, 'teams-bots-focused-composer.png'), (await win.webContents.capturePage()).toPNG());
+      writeFileSync(join(screenshots, 'team-bot-settings.png'), (await win.webContents.capturePage()).toPNG());
     }
     await setViewport(900, 700);
     await wait(`getComputedStyle(document.querySelector('${teamSettings} .tw-settings-layout')).gridTemplateColumns.split(' ').length === 1`);
     assert.equal(await run(`document.querySelector('${botCard}').scrollWidth <= document.querySelector('${botCard}').clientWidth`), true, 'Bot actions fit the narrow settings page');
+    await click(`${botDetails} summary`);
+    await click(`${botDetails} .tw-bot-delete`);
+    await wait(`document.activeElement?.textContent === 'Cancel'`);
+    await click('dialog[open] [data-autofocus]');
+    assert.equal((await calls()).some(call => call[1]?.action === 'deleteSharedBot'), false);
+    await click(`${botDetails} .tw-bot-delete`);
+    await click('dialog[open] .tw-danger-btn');
+    await wait(`document.querySelector('${botCard} .bot-card-name')?.textContent === 'Design review' && !document.querySelector('dialog[open]')`);
+    assert.deepEqual((await calls()).find(call => call[1]?.action === 'deleteSharedBot')[1].payload,
+      { sharedBotId: 'assistant-fixture', expectedRevision: 1 });
     await setViewport(1280, 850);
     await click(rail('Bots'));
     const personalCard = '.bots-page .bots-card';

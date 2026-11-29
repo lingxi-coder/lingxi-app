@@ -3,9 +3,10 @@ import type { DatasetBotScope } from '../../../../../packages/teams/dataset-run.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, lstat } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { basename, dirname, extname, join, parse, resolve } from 'node:path';
 import { providerAccountEnvelope, type ProviderAccountLaunch } from '../provider-accounts.js';
-import type { AcceptSharedBotInput, LocalPublishableBot, OfferSharedBotInput, PublishLocalBotInput, PublishedBotScope, PublishedKnowledge, SelectedSharedFile, SharedBotCard, SharedHostBot, SharedHostStatus, SharedListItem, TaskUsage, TeamTaskView, TriageLogPage, TriageLogRequest, TriageTarget, TriageVerdict, BidTier } from '../../../../../packages/teams/execution.js';
+import type { AcceptSharedBotInput, BotComputer, LocalPublishableBot, OfferSharedBotInput, PublishLocalBotInput, PublishedBotScope, PublishedKnowledge, SelectedSharedFile, SharedBotCard, SharedHostBot, SharedHostStatus, SharedListItem, TaskUsage, TeamTaskView, TriageLogPage, TriageLogRequest, TriageTarget, TriageVerdict, BidTier } from '../../../../../packages/teams/execution.js';
 import { isAutomaticReplyCopy } from '../../../../../packages/teams/execution.js';
 import { isPublishedBotScope, isSharedListWrite } from '../../../../../packages/teams/execution-validation.js';
 import { TeamsApiError, type TeamSummary } from '../../../../../packages/teams/index.js';
@@ -16,6 +17,7 @@ import { defaultAutoReply, type BotAutoReply, type BotScope, type BotStore } fro
 import { sandboxAvailability } from '../bots/sandboxAvailability.js';
 import type { BotSandboxAvailability } from '../../shared/bots.js';
 import { validateBotManifest } from '../bots/package.js';
+import { hostDisplayName } from '../remoteControl/config.js';
 import { TeamPrivateStore, digest, validateTeamModelRoute, type AppCallOutcome, type TeamModelSelection, type TeamPersonaSnapshot, type SharedBotBinding, type PublishedDocument, type SavedExecution, type SavedDelivery, type TeamDataRef, type SavedGrantIntent } from './privateStore.js';
 import { runTeamHost, runResult, LOCAL_APPS_OFFERED, DELEGATES_OFFERED, DELEGATION_REQUEST_BYTES, OPERATION_BYTES, TeamHostFailure, type TeamHostProcessOptions, type TeamHostResult, type TeamRunResult, type TeamTaskCheckpoint, type TeamTaskWait, type TeamContinuation, type BotChatScope, type TeamOperation, type TeamOperationOutcome } from './process.js';
 import type { TeamDataProof, TeamDatasetOffer } from './process.js';
@@ -327,6 +329,8 @@ function totalUsage(earlier: TaskUsage | undefined, last: TaskUsage | undefined,
 }
 /** The id space of a friendship's team (FRIENDS.md): no ordinary team has such an id, and `TeamsService.list` never returns one. */
 const PAIR_PREFIX = 'f_';
+const teamComputer = (teamId: string): BotComputer | undefined =>
+  teamId.startsWith(PAIR_PREFIX) || isServiceId(teamId) ? undefined : { name: hostDisplayName(hostname()), platform: 'darwin' };
 /** Source reads, selected account credentials and backend permits stay in trusted main. */
 export class TeamConnector implements LocalTeamHost {
   private closed = false; private pending = false; private refresh?: Promise<void>; private timer?: ReturnType<typeof setTimeout>;
@@ -783,7 +787,16 @@ export class TeamConnector implements LocalTeamHost {
         const ready = !reason;
         if (this.resting) throw new Error('TEAM_HOST_RESTING');
         if ((this.heartbeats.get(scopeKey(b)) ?? 0) + 20000 < this.now() || !ready || this.served.get(scopeKey(b))?.state === 'not_ready') {
-          await this.command(c,b,'heartbeatDeployment',{...this.hostFields(b),ready,...(reason ? { healthReason: reason } : {})}); assert(); this.heartbeats.set(scopeKey(b),this.now());
+          const heartbeat = { ...this.hostFields(b), ready, ...(reason ? { healthReason: reason } : {}) };
+          const computer = teamComputer(b.teamId);
+          try {
+            await this.command(c, b, 'heartbeatDeployment', computer ? { ...heartbeat, computer } : heartbeat);
+          } catch (error) {
+            // Older servers reject the optional field before processing the heartbeat.
+            if (!computer || !(error instanceof TeamsApiError) || error.status !== 400 || error.code !== 'INVALID_INPUT') throw error;
+            await this.command(c, b, 'heartbeatDeployment', heartbeat);
+          }
+          assert(); this.heartbeats.set(scopeKey(b), this.now());
         }
         this.served.set(scopeKey(b), reason ? { state: 'not_ready', reason } : { state: 'ready' });
         if (!ready) { this.stopBinding(b.teamId,b.sharedBotId); continue; }

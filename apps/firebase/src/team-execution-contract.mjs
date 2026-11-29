@@ -18,6 +18,10 @@ export const sharedBotRecord = z.object({
   revision: positive, state: z.enum(['draft', 'published', 'paused', 'retired']),
   usePolicy, activeDeploymentId: id,
 }).strict();
+export const botComputer = z.object({
+  name: z.string().trim().min(1).max(128).refine(value => !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(value)),
+  platform: z.enum(['darwin', 'win32', 'linux']),
+}).strict();
 export const deploymentRecord = z.object({
   deploymentId: id, sharedBotId: id, revision: positive, hostId: id, owner: memberRef,
   instanceId: id, definitionDigest: z.string().regex(/^[a-f0-9]{64}$/u),

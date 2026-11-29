@@ -811,6 +811,16 @@
 .tw-friends-more { flex: none; }
 .tw-friends-filter { margin: 6px 8px 4px; }
 .tw-sections > .tw-friends-filter { max-width: calc(100% - 16px); }
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  .tw-dialog input.tw-friends-filter[type='search'] {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--tw-fg) 7%, var(--tw-surface));
+  }
+  .tw-dialog input.tw-friends-filter[type='search']:focus-visible {
+    background: color-mix(in srgb, var(--tw-focus) 16%, var(--tw-surface));
+    outline: 0;
+  }
+}
 .tw-friends-group { margin: 0; padding: 6px 8px 0; font-size: 11px; font-weight: 600; color: var(--tw-muted); }
 .tw-friends-requests .tw-people { padding: 0 8px; }
 .tw-request { align-items: flex-start; }

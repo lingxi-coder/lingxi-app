@@ -1,12 +1,12 @@
-import type { InboxCommand, InboxRequest } from './contracts.js';
+import type { InboxCommand } from './contracts.js';
 
 /** The token provider must check that the original account is still signed in. */
-export function createInboxRequest(
+export function createInboxRequest<Command extends object = InboxCommand>(
   endpoint: string,
   getToken: () => Promise<string>,
   fetcher = fetch,
-): InboxRequest {
-  return async <T>(command: InboxCommand): Promise<T> => {
+) {
+  return async <T>(command: Command): Promise<T> => {
     const response = await fetcher(endpoint, {
       method: 'POST',
       credentials: 'omit',

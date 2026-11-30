@@ -35,7 +35,9 @@ const assistant = item({ kind: 'assistant', sourceId, conversationId: assistantI
     sourceLabel: 'Inbox Project', state: 'waiting_for_approval', pendingActionCount: 1, pendingActionRevision: 2,
   });
 const friend = item({ kind: 'team', sourceId: pairId, conversationId: dmId, generation: 1 },
-  'Bob', 'The design is ready for your review.', { category: 'friend', peerUid: 'bob', lastActivityAt: now - 60_000 });
+  'Bob', 'The design is ready for your review.', {
+    category: 'friend', peerUid: 'bob', sourceCursor: 4, unreadCount: 4, lastActivityAt: now - 60_000,
+  });
 const channel = item({ kind: 'team', sourceId: teamId, conversationId: channelId, generation: 3 },
   'general', 'Build 42 passed the smoke checks.', { sourceLabel: 'Studio', lastActivityAt: now - 120_000, readThrough: 1, unreadCount: 0 });
 const items = [assistant, friend, channel];
@@ -47,11 +49,11 @@ const noticeRows: InboxNotice[] = [assistant, friend].map((item, i) => ({
 
 const teams = new FakeTeams();
 teams.teams = [team(teamId, { name: 'Studio', generation: 3 })];
-const dm = conversation(dmId, { kind: 'dm', lastSeq: 1 });
+const dm = conversation(dmId, { kind: 'dm', lastSeq: friend.sourceCursor });
 const chat = conversation(channelId, { title: 'general', lastSeq: 1, lastReadSeq: 1 });
 teams.conversations.set(pairId, [dm]);
 teams.conversations.set(teamId, [chat]);
-teams.threads.set(dmId, [message(1, { text: friend.preview })]);
+teams.threads.set(dmId, [message(1), message(2), message(3), message(4, { text: friend.preview })]);
 teams.threads.set(channelId, [message(1, { text: channel.preview })]);
 
 const friends = new FakeFriends();
@@ -80,7 +82,8 @@ const snapshot = () => ({
   projectCatalogs: { [projectPath]: { sessions: [catalog] } },
   providerAccountSnapshot: fixtureAccountSnapshot(['openai']), diagnostics: [],
 });
-const watch = new Set<{ uid: string | null; dirty: () => void; badge: (count: number) => void }>();
+const watch = new Set<{ uid: string | null; dirty: () => void; badge: (count: number) => void;
+  messageBadge?: (count: number) => void }>();
 const watchNotices = new Set<() => void>();
 const notifications = new Set<(notice: InboxNotification) => void>();
 const eventListeners = new Set<(envelope: unknown) => void>();
@@ -96,6 +99,8 @@ let conversationSummarySync = true;
 function refresh() {
   for (const listener of watch) {
     listener.badge(listener.uid ? items.filter(row => !row.archived && (isUnread(row) || needsAttention(row))).length : 0);
+    listener.messageBadge?.(listener.uid ? items.filter(row => !row.archived && matchesInboxCategory(row.category, 'messages'))
+      .reduce((total, row) => total + row.unreadCount, 0) : 0);
     listener.dirty();
   }
 }
@@ -163,8 +168,8 @@ function serve(uid: string | null, command: InboxCommand): unknown {
 }
 const inbox: DesktopInboxApi = {
   request: async <T,>(uid: string | null, command: InboxCommand) => structuredClone(serve(uid, command)) as T,
-  watch: (uid, dirty, badge) => {
-    const listener = { uid, dirty, badge };
+  watch: (uid, dirty, badge, _error, messageBadge) => {
+    const listener = { uid, dirty, badge, messageBadge };
     watch.add(listener);
     refresh();
     return () => { watch.delete(listener); };
@@ -221,7 +226,7 @@ Object.assign(window, {
       for (const callback of notifications) callback({ id: noticeRows[0]!.id, key: assistant.key, generation: 1, title: 'LingXi', body: 'Conversation update', kind: 'completion', through: 1, activate });
     },
     notifyFriend: () => {
-      for (const callback of notifications) callback({ id: noticeRows[1]!.id, key: friend.key, generation: 1, title: 'LingXi', body: 'Conversation update', kind: 'dm', through: 1 });
+      for (const callback of notifications) callback({ id: noticeRows[1]!.id, key: friend.key, generation: 1, title: 'LingXi', body: 'Conversation update', kind: 'dm', through: friend.sourceCursor });
     },
   },
   lingxi: {

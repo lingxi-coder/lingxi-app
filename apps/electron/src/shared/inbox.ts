@@ -4,7 +4,7 @@ import type { SessionRef } from './settings.js';
 export const CH_INBOX = 'lingxi:inbox';
 export const CH_INBOX_CHANGED = 'lingxi:inbox:changed';
 export const CH_INBOX_NOTIFICATION = 'lingxi:inbox:notification';
-export type InboxSignal = { uid: string | null; type: 'dirty' | 'badge' | 'error' | 'notifications'; count?: number; error?: string };
+export type InboxSignal = { uid: string | null; type: 'dirty' | 'badge' | 'messageBadge' | 'error' | 'notifications'; count?: number; error?: string };
 export interface InboxNotification {
   title: string;
   body: string;
@@ -37,6 +37,7 @@ export interface DesktopInboxApi {
     dirty: () => void,
     badge: (count: number) => void,
     error: (error: Error) => void,
+    messageBadge?: (count: number | undefined) => void,
   ): () => void;
   setVisible(sessionId: string | null, key?: string | null, generation?: number): Promise<void>;
   onNotification(fn: (notice: InboxNotification) => void): () => void;

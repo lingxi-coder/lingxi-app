@@ -32,6 +32,10 @@ export class InboxJobs {
     }
   }
   async run(p) {
+    if (p.type === 'messageUnreadBackfill') {
+      if (await this.store.backfillMessageUnread(p.uid)) await this.enqueue(p);
+      return;
+    }
     if (p.type === 'readBatch') return runReadBatch(this.store, p.uid, p.id, this.enqueue);
     if (p.type === 'reconcile') return this.store.reconcileOwner(p.uid, p.kind, p.sourceId, p.after);
     if (p.type === 'scanMembers' || p.type === 'scanConversations') {

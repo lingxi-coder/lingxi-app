@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { messageMentionRecipients } from './team-mentions.mjs';
 export const DAY = 86400000;
+export const messageUnreadJobID = 'messageUnread';
 export const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const cursor = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const generation = cursor.positive();
@@ -61,6 +62,7 @@ const listScope = {
   category: z.enum(['team', 'friend', 'service', 'assistant', 'messages']).optional()
 };
 export const command = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('bootstrapMessageUnread') }).strict(),
   z.object({ action: z.literal('list'), ...page, ...listScope }).strict(),
   z.object({ action: z.literal('teamUnread') }).strict(),
   z

@@ -111,6 +111,7 @@ export class InboxService {
   private localWakeAt = Infinity;
   private closed = false;
   private cloudBadge = 0;
+  private cloudMessageBadge?: number;
   private watchRevision = 0;
   private readonly deviceId: string;
   private presenceActive = false;
@@ -220,6 +221,7 @@ export class InboxService {
     this.presenceActive = false;
     this.projection = undefined;
     this.cloudBadge = 0;
+    this.cloudMessageBadge = undefined;
     this.notices.reset();
     if (this.started && !this.closed) {
       this.connect();
@@ -236,11 +238,15 @@ export class InboxService {
       epoch = this.epoch;
     if (!uid) return;
     const revision = ++this.watchRevision;
+    let bootstrappingMessageBadge = false;
     const error = (err: Error) => {
       if (this.closed || uid !== this.uid || epoch !== this.epoch || revision !== this.watchRevision) return;
+      this.watchRevision++;
       this.stopWatch?.();
       this.stopWatch = undefined;
       const code = (err as Error & { code?: string }).code;
+      if (['permission-denied', 'unauthenticated', 'INVALID_SESSION', 'SOURCE_ACCESS_REQUIRED'].includes(code ?? err.message))
+        this.cloudMessageBadge = undefined;
       this.signal(
         'error',
         code === 'permission-denied'
@@ -271,13 +277,28 @@ export class InboxService {
             this.emitBadge();
           },
           error,
+          count => {
+            if (this.closed || epoch !== this.epoch || revision !== this.watchRevision) return;
+            if (count !== this.cloudMessageBadge) {
+              this.cloudMessageBadge = count;
+              this.signal('messageBadge', undefined, count);
+            }
+            if (count === undefined && !bootstrappingMessageBadge) {
+              bootstrappingMessageBadge = true;
+              void this.post(uid, epoch, { action: 'bootstrapMessageUnread' }).catch(err => {
+                if (transient(err)) error(err);
+              });
+            }
+          },
         );
         const stopNotices = !this.opts.watch ? watchNotifications(sdk, db, uid, () => {
           if (this.closed || epoch !== this.epoch || revision !== this.watchRevision) return;
           this.signal('notifications');
           if (this.opts.notify) this.notices.changed(uid, epoch);
         }, error) : undefined;
-        this.stopWatch = () => { stopInbox(); stopNotices?.(); };
+        const stop = () => { stopInbox(); stopNotices?.(); };
+        if (revision === this.watchRevision) this.stopWatch = stop;
+        else stop();
       })
       .catch(error);
   }
@@ -646,6 +667,10 @@ export class InboxService {
     const local = await this.localProjection();
     this.check(uid, epoch);
     return this.cloudBadge + local.badge;
+  }
+  messageBadge(uid: string | null) {
+    this.check(uid);
+    return this.cloudMessageBadge;
   }
   private async snapshotBatch(
     uid: string | null,

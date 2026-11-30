@@ -8,6 +8,7 @@ export function watchInbox(
   dirty: () => void,
   badge: (count: number) => void,
   error: (e: Error) => void,
+  messageBadge?: (count: number | undefined) => void,
 ): () => void {
   const source = (name: string) => sdk.query(sdk.collection(db, 'users', uid, name), sdk.limit(16));
   const fail = (value: { code: string }) => error(new Error(value.code));
@@ -20,8 +21,15 @@ export function watchInbox(
   );
   const stopBadges = sdk.onSnapshot(
     source('inboxBadges'),
+    { includeMetadataChanges: !!messageBadge },
     (snap) => {
       badge(snap.docs.reduce((sum, doc) => sum + Math.max(0, Number(doc.data().count) || 0), 0));
+      if (messageBadge && !snap.metadata.fromCache) {
+        const ready = snap.docs.some(doc => doc.id === '0' && doc.data().messageUnreadReady === true);
+        messageBadge(ready
+          ? snap.docs.reduce((sum, doc) => sum + (Number(doc.data().messageUnreadCount) || 0), 0)
+          : undefined);
+      }
     },
     fail,
   );

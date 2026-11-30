@@ -16,6 +16,7 @@ import { info } from 'firebase-functions/logger';
 import { InboxStore } from './inbox-store.mjs';
 import { InboxDelivery } from './inbox-delivery.mjs';
 import { InboxJobs, inboxBootstrapID } from './inbox-jobs.mjs';
+import { messageUnreadJobID } from './inbox-model.mjs';
 import { expirePendingNotifications, invitationId, markNotificationSeen, notificationExpiry, notifications } from './notifications.mjs';
 import { HeldReplyJobs, becameHeld } from './held-reply-jobs.mjs';
 import { ReplyRoundJobs, becameCandidate, becameWinner } from './reply-round-jobs.mjs';
@@ -324,6 +325,7 @@ export const onInboxBootstrap = onDocumentCreated(
   { ...triggerOpts, document: 'users/{uid}/inboxJobs/{jobId}' },
   e => {
     const { uid, jobId } = e.params;
+    if (jobId === messageUnreadJobID) return enqueue({ type: 'messageUnreadBackfill', uid });
     if (['bootstrap', inboxBootstrapID].includes(jobId)) return enqueue({ type: 'bootstrap', uid, jobId });
   }
 );

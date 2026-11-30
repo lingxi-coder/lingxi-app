@@ -4,11 +4,14 @@ import { readFileSync } from 'node:fs';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
+import * as sdk from 'firebase/firestore';
 import { doc, getDoc, getDocs, collection, setDoc } from 'firebase/firestore';
+import { watchInbox } from '../../../packages/inbox/firestore.ts';
 import { InboxStore } from '../src/inbox-store.mjs';
 import { InboxDelivery } from '../src/inbox-delivery.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { InboxJobs, inboxBootstrapID } from '../src/inbox-jobs.mjs';
+import { shard } from '../src/inbox-model.mjs';
 import { notificationExpiry } from '../src/notifications.mjs';
 import { purgeLegacyNotifications } from '../scripts/purge-legacy-notifications.mjs';
 
@@ -104,6 +107,104 @@ const get = async () => (await store.execute('me', { action: 'get', key })).item
 const notices = async () => (await store.execute('me', { action: 'notices' })).items;
 const unseen = async () => (await store.execute('me', { action: 'notificationCount' })).count;
 const observed = (...messageIds) => ({ action: 'notificationObserved', key, generation: 1, messageIds });
+
+function watchMessageBadge(t, client) {
+  const events = [], failures = [];
+  t.after(watchInbox(sdk, client, 'me', () => {}, () => {}, e => failures.push(e), count => events.push(count)));
+  return {
+    events,
+    async waitFor(count, since = 0) {
+      const deadline = performance.now() + 8_000;
+      while (!events.slice(since).includes(count)) {
+        if (failures.length) throw failures[0];
+        assert.ok(performance.now() < deadline, 'Messages badge did not reach ' + count);
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }
+  };
+}
+
+test('Messages backfill resumes across pages and counts a concurrent write exactly once', options, async t => {
+  await seed(4);
+  const primary = db.doc('users/me/inbox/' + key);
+  const { messageUnreadContribution, ...legacyRow } = (await primary.get()).data();
+  assert.equal(messageUnreadContribution, 4);
+  const batch = db.batch();
+  batch.set(primary, legacyRow);
+  batch.update(db.doc('users/me/inboxBadges/' + shard(key)), { messageUnreadCount: 0 });
+  for (let i = 0; i < 53; i++) {
+    const conversationId = 'extra_' + String(i).padStart(4, '0');
+    const rowKey = 'team:' + tid + ':' + conversationId;
+    batch.set(db.doc(team + '/conversations/' + conversationId), { memberUids: i === 52 ? ['peer'] : ['me'] });
+    batch.set(db.doc('users/me/inbox/' + rowKey), {
+      ...legacyRow, key: rowKey, ref: { ...legacyRow.ref, conversationId },
+      category: i === 50 ? 'friend' : 'team', archived: i === 51, unreadCount: i === 49 ? 0 : 2,
+      manualUnread: i === 49
+    });
+  }
+  batch.set(db.doc('users/me/inbox/assistant:host:session'), { ...legacyRow, category: 'assistant' });
+  await batch.commit();
+  const listener = watchMessageBadge(t, env.authenticatedContext('me').firestore());
+  await listener.waitFor(undefined);
+
+  const start = { action: 'bootstrapMessageUnread' };
+  await Promise.all([store.execute('me', start), store.execute('me', start)]);
+  const queue = [];
+  const jobs = new InboxJobs(store, null, async job => queue.push(job));
+  const task = { type: 'messageUnreadBackfill', uid: 'me' };
+  await Promise.all([jobs.run(task), store.execute('me', read(3))]);
+  assert.equal(queue.length, 1);
+  assert.equal(listener.events.some(count => count !== undefined), false);
+  const resumed = new InboxJobs(new InboxStore(db, () => now), null, async job => queue.push(job));
+  await Promise.all([jobs.run(queue.shift()), resumed.run(task)]);
+  await listener.waitFor(101);
+  await resumed.run(task);
+  const badges = await db.collection('users/me/inboxBadges').get();
+  assert.ok(badges.size <= 16);
+  assert.equal(badges.docs.reduce((sum, d) => sum + (d.data().messageUnreadCount ?? 0), 0), 101);
+  assert.equal((await get()).messageUnreadContribution, undefined);
+});
+
+test('Messages badge follows cross-device reads and reconnect, independently of Notifications', options, async t => {
+  await seed(4);
+  await store.execute('me', { action: 'bootstrapMessageUnread' });
+  const jobs = new InboxJobs(store, null, async () => {});
+  await jobs.run({ type: 'messageUnreadBackfill', uid: 'me' });
+  const deviceA = env.authenticatedContext('me').firestore(), deviceB = env.authenticatedContext('me').firestore();
+  const a = watchMessageBadge(t, deviceA), b = watchMessageBadge(t, deviceB);
+  await Promise.all([a.waitFor(4), b.waitFor(4)]);
+  await assertFails(getDocs(collection(env.authenticatedContext('peer').firestore(), 'users/me/inboxBadges')));
+  await assertFails(setDoc(doc(deviceA, 'users/me/inboxBadges/0'), { messageUnreadCount: 999 }));
+  assert.equal(await unseen(), 4);
+  await store.execute('me', { action: 'notificationSeen', ids: [(await notices())[0].id] });
+  assert.equal(await unseen(), 3);
+  assert.equal((await get()).unreadCount, 4);
+
+  await sdk.disableNetwork(deviceB);
+  await store.execute('me', read(2));
+  await a.waitFor(2);
+  assert.equal(await unseen(), 3);
+  assert.equal(b.events.at(-1), 4);
+  const beforeReconnect = b.events.length;
+  await sdk.enableNetwork(deviceB);
+  await b.waitFor(2, beforeReconnect);
+
+  await db.doc(thread + '/reads/me').set({ generation: 1, lastReadSeq: 3 });
+  await store.fold('me', ref);
+  await Promise.all([a.waitFor(1), b.waitFor(1)]);
+  for (const archived of [true, false]) {
+    const beforeChange = [a.events.length, b.events.length];
+    await store.execute('me', { action: 'preferences', key, generation: 1,
+      expectedPreferencesRevision: (await get()).preferencesRevision, patch: { archived } });
+    const expected = archived ? 0 : 1;
+    await Promise.all([a.waitFor(expected, beforeChange[0]), b.waitFor(expected, beforeChange[1])]);
+  }
+  const beforeRevoke = [a.events.length, b.events.length];
+  await db.doc(team + '/members/me').delete();
+  await jobs.run({ type: 'reconcile', uid: 'me', kind: 'team', sourceId: tid });
+  await Promise.all([a.waitFor(0, beforeRevoke[0]), b.waitFor(0, beforeRevoke[1])]);
+  assert.equal((await db.doc('users/me/inbox/' + key).get()).exists, false);
+});
 
 test('new channels notify on mentions and direct replies once, and mute only suppresses delivery', options, async () => {
   await db.doc(thread).update({ kind: 'channel' });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
-test('notification list, exact open and seen use the real Electron IPC channel', async () => {
+test('notification receipts and the independent Messages badge use real Electron IPC', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'lingxi-notification-ipc-'));
   try {
     const bundle = (contents, name) => build({
@@ -18,6 +18,7 @@ test('notification list, exact open and seen use the real Electron IPC channel',
       external: ['electron', 'firebase/firestore'], outfile: join(dir, name),
     });
     await mkdir(join(dir, 'profile'));
+    await symlink(join(root, 'node_modules'), join(dir, 'node_modules'), 'dir');
     await writeFile(join(dir, 'index.html'), '<!doctype html><title>Notification IPC</title>');
     await Promise.all([
       bundle(`
@@ -32,17 +33,24 @@ test('notification list, exact open and seen use the real Electron IPC channel',
         import { app, BrowserWindow, ipcMain } from 'electron';
         import { bindInboxIpc } from './src/main/inbox/bindIpc.ts';
         import { InboxService } from './src/main/inbox/service.ts';
+        import { waitForFixture } from './test/fixtures/electron-test-environment.mjs';
         const userData = join(__dirname, 'profile');
         app.setPath('userData', userData);
         app.whenReady().then(async () => {
           const id = 'a'.repeat(64);
           const item = { id, key: 'team:team01:channel01', generation: 1, through: 2, kind: 'mention',
             title: 'Channel', sourceLabel: 'Team', messageId: 'message02', lastActivityAt: 100, seenAt: null };
+          let publishMessagesBadge;
           const service = new InboxService({
             userData, localSessions: async () => [],
             account: { snapshot: () => ({ user: { uid: 'owner' } }), getIdToken: async () => 'test', onChanged: () => () => {} },
             teams: { firestore: async () => ({ db: {} }) },
-            sourceCredentials: { persistent: false }, watch: () => () => {},
+            sourceCredentials: { persistent: false },
+            watch: (_sdk, _db, _uid, _dirty, _badge, _error, messageBadge) => {
+              publishMessagesBadge = messageBadge;
+              messageBadge(4);
+              return () => {};
+            },
             fetcher: async (_url, init) => {
               const command = JSON.parse(init.body);
               if (command.action === 'notices') return Response.json({ items: [item], next: null });
@@ -65,6 +73,12 @@ test('notification list, exact open and seen use the real Electron IPC channel',
             const outcome = await win.webContents.executeJavaScript(\`
               (async () => {
                 const request = command => window.notificationTestInbox.request('owner', command);
+                await new Promise((resolve, reject) => {
+                  window.stopBadge = window.notificationTestInbox.watch('owner', () => {}, () => {}, reject, count => {
+                    window.latestMessagesBadge = count;
+                    if (count !== undefined) resolve(count);
+                  });
+                });
                 const page = await request({ action: 'notices' });
                 const id = page.items[0].id;
                 const { item } = await request({ action: 'notice', id });
@@ -75,10 +89,13 @@ test('notification list, exact open and seen use the real Electron IPC channel',
                 let rejected = false;
                 try { await window.notificationTestInbox.request('different', { action: 'notice', id }); }
                 catch (error) { rejected = error.message === 'INVALID_SESSION'; }
-                return [item.messageId, before.count, after.count, rejected];
+                return [item.messageId, before.count, after.count, rejected, window.latestMessagesBadge];
               })()
             \`);
-            assert.deepEqual(outcome, ['message02', 1, 0, true]);
+            assert.deepEqual(outcome, ['message02', 1, 0, true, 4]);
+            publishMessagesBadge(11);
+            await waitForFixture(win.webContents, 'window.latestMessagesBadge === 11');
+            await win.webContents.executeJavaScript('window.stopBadge()');
           } finally {
             stop();
             win.destroy();

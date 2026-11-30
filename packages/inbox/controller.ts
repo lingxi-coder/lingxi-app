@@ -21,6 +21,7 @@ export interface InboxSnapshot {
   searchPrefix?: string;
   archived: boolean;
   badge: number;
+  messageBadge: number;
   hasMore: boolean;
   busy: boolean;
   offline: boolean;
@@ -33,7 +34,8 @@ interface Options {
   request: InboxRequest;
   storage?: InboxStorage;
   scope?: 'messages' | 'assistant';
-  watch?: (dirty: () => void, badge: (n: number) => void, error: (e: Error) => void) => () => void;
+  watch?: (dirty: () => void, badge: (n: number) => void, error: (e: Error) => void,
+    messageBadge?: (n: number | undefined) => void) => () => void;
 }
 const LEASE_MS = 5 * 60_000;
 const message = (error: unknown) => (error instanceof Error ? error.message : 'INBOX_REQUEST_FAILED');
@@ -53,6 +55,7 @@ export class InboxController {
     filter: 'all',
     archived: false,
     badge: 0,
+    messageBadge: 0,
     hasMore: false,
     busy: true,
     offline: false,
@@ -171,8 +174,12 @@ export class InboxController {
         this.set({
           offline: true,
           error: message(error),
-          ...(forbidden(error.message) ? { items: [], badge: 0, hasMore: false } : {}),
+          ...(forbidden(error.message) ? { items: [], badge: 0, messageBadge: 0, hasMore: false } : {}),
         });
+      },
+      (count) => {
+        const messageBadge = count ?? 0;
+        if (this.state.messageBadge !== messageBadge) this.set({ messageBadge });
       },
     );
     globalThis.addEventListener?.('online', this.dirty);
@@ -302,6 +309,7 @@ export class InboxController {
         busy: false,
         offline: true,
         error: reason,
+        ...(forbidden(reason) ? { messageBadge: 0 } : {}),
         ...(forbidden(reason) || this.verifiedUntil <= Date.now()
           ? { items: [], hasMore: false, badge: 0 }
           : {}),
@@ -554,7 +562,7 @@ export class InboxController {
           await this.storage.update(this.options.uid, (record) => {
             if (record.queue[0]?.lease?.owner === this.owner) delete record.queue[0].lease;
           });
-          this.set({ items: [], hasMore: false, badge: 0, error: reason });
+          this.set({ items: [], hasMore: false, badge: 0, messageBadge: 0, error: reason });
           break;
         }
         if (reason === 'PREFERENCE_REVISION_CONFLICT' && head.command.action === 'preferences') {

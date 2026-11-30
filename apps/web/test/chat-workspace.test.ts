@@ -56,6 +56,7 @@ test('the sidebar lists each section, marks the open chat and unread, and opens 
   let tree: any;
   renderer.act(() => { tree = renderer.create(createElement(ChatSidebar, {
     locale: 'en', theme: 'light', target: { kind: 'team', teamId: 'T1', conversationId: 'C1' }, rows, account: 'me@example.invalid',
+    messageBadge: 137,
     agentChats: [{ id: 'a1', title: 'Trip plan', updatedAt: Date.now() }],
     onNewChat() {}, onOpenAgent: (id: string) => opened.push(id), onOpenRow: (d: unknown) => opened.push(d), onMoreRows: () => opened.push('more'), onOpen() {}, onLocaleChange() {}, onThemeToggle() {}, onSignOut() {},
   })); });
@@ -68,6 +69,9 @@ test('the sidebar lists each section, marks the open chat and unread, and opens 
   assert.equal(current[0].findByType('time').props.dateTime, at.toISOString());
   assert.equal(tree.root.findAll((n: any) => n.props['aria-label'] === '3 unread').length, 1);
   assert.equal(tree.root.findAll((n: any) => n.props['aria-label'] === '99+ unread').length, 1);
+  const messages = tree.root.findByProps({ 'aria-label': 'Messages, 137 unread' });
+  assert.equal(textOf(messages), 'Messages137');
+  assert.equal(messages.findByProps({ 'aria-hidden': 'true' }).children[0], '137');
   const bob = tree.root.findAll((n: any) => n.type === 'button' && textOf(n).includes('Bob'))[0];
   assert.ok(textOf(bob).includes('Message recalled'));
   assert.equal(textOf(bob.findByProps({ 'aria-label': 'Unread' })), '');

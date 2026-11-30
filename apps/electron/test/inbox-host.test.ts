@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { InboxItem, InboxPage } from '../../../packages/inbox/contracts.js';
+import { InboxController } from '../../../packages/inbox/controller.js';
+import { emptyRecord } from '../../../packages/inbox/storage.js';
 import { InboxService, type DesktopInboxSession, type InboxOptions } from '../src/main/inbox/service.js';
 import { bindInboxIpc } from '../src/main/inbox/bindIpc.js';
 import { DELIVERY_RETENTION_MS, NotificationDeliveryLedger } from '../src/main/inbox/deliveryLedger.js';
@@ -96,6 +98,73 @@ function fixture(
     },
   };
 }
+
+test('Desktop Messages receives the exact count while its list is blocked and clears it at account changes', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-message-badge-'));
+  let publishBadge: ((count: number | undefined) => void) | undefined;
+  let releaseList!: () => void, confirmBootstrap!: () => void;
+  let listCalls = 0, bootstrapCalls = 0;
+  const blockedList = new Promise<void>(resolve => { releaseList = resolve; });
+  const bootstrapRequested = new Promise<void>(resolve => { confirmBootstrap = resolve; });
+  const { service, setUid } = fixture('owner', [row()], dir, {
+    watch: (_sdk, _db, _uid, _dirty, badge, _error, messageBadge) => {
+      badge(10);
+      publishBadge = messageBadge;
+      return () => {};
+    },
+    fetcher: async (_url, init) => {
+      const { action } = JSON.parse(String(init?.body));
+      if (action === 'list') {
+        listCalls++;
+        await blockedList;
+      }
+      if (action === 'bootstrapMessageUnread') {
+        bootstrapCalls++;
+        confirmBootstrap();
+      }
+      return Response.json({ items: [], next: null });
+    },
+  });
+  const record = emptyRecord();
+  const inbox = new InboxController({ uid: 'owner', scope: 'messages', request: command => service.request('owner', command),
+    storage: { update: async (_uid, fn) => fn(record) },
+    watch: (dirty, badge, error, messageBadge) => service.onSignal(signal => {
+      if (signal.uid !== 'owner') return;
+      if (signal.type === 'messageBadge') messageBadge?.(signal.count);
+      if (signal.type === 'badge') badge(signal.count ?? 0);
+      if (signal.type === 'dirty') dirty();
+      if (signal.type === 'error') error(new Error(signal.error));
+    }),
+  });
+  t.after(() => { releaseList(); inbox.close(); service.close(); rmSync(dir, { recursive: true, force: true }); });
+  service.start();
+  const started = inbox.start();
+  for (let i = 0; !publishBadge || !listCalls; i++) {
+    assert.ok(i < 100);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(service.messageBadge('owner'), undefined);
+  publishBadge(undefined);
+  publishBadge(undefined);
+  await bootstrapRequested;
+  publishBadge(32);
+  assert.equal(inbox.getSnapshot().messageBadge, 32);
+  assert.equal(inbox.getSnapshot().busy, true);
+  publishBadge(0);
+  assert.equal(inbox.getSnapshot().messageBadge, 0);
+  assert.equal(listCalls, 1);
+  assert.equal(bootstrapCalls, 1);
+  releaseList();
+  await started;
+  publishBadge(7);
+  await inbox.setFilter('unread', 'friend', false, 'missing');
+  assert.equal(inbox.getSnapshot().messageBadge, 7);
+  const oldPublishBadge = publishBadge;
+  setUid('other');
+  oldPublishBadge(32);
+  assert.equal(service.messageBadge('other'), undefined);
+  assert.equal(inbox.getSnapshot().messageBadge, 0);
+});
 
 test('signed-out local reads survive restart, keep manual revision, count only semantic ordinals, preserve pending actions and exact open ref', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-local-'));

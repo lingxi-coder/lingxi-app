@@ -70,6 +70,7 @@ export function bindInboxIpc(
         if (uid !== null && (typeof uid !== 'string' || !uid || uid.length > 128)) throw new Error('INVALID_INPUT');
         if (c.type === 'request') value = await service.request(uid, c.command as InboxCommand);
         else if (c.type === 'badge') value = await service.badge(uid);
+        else if (c.type === 'messageBadge') value = service.messageBadge(uid);
         else if (c.type === 'conversationSummarySync' && uid && typeof c.key === 'string') {
           value =
             'enabled' in c

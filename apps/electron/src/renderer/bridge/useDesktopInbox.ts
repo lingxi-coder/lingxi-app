@@ -6,7 +6,7 @@ import { useAccountState } from './useAccountState';
 import { registerDesktopInboxReads } from './useTeams';
 import { AssistantInboxReader, assistantInboxActivity, type AssistantReadingEntry, type AssistantReadingPosition } from './inboxAssistantReading';
 
-const emptySnapshot: InboxSnapshot = { items: [], filter: 'all', archived: false, badge: 0, hasMore: false, busy: false, offline: false, error: '', pending: 0 };
+const emptySnapshot: InboxSnapshot = { items: [], filter: 'all', archived: false, badge: 0, messageBadge: 0, hasMore: false, busy: false, offline: false, error: '', pending: 0 };
 const noSubscribe = () => () => {};
 const noSnapshot = () => emptySnapshot;
 
@@ -18,7 +18,7 @@ export function useDesktopInbox() {
   useEffect(() => {
     if (!api) return;
     const controller = new InboxController({ uid: uid ?? 'local', scope: 'messages', request: command => api.request(uid, command),
-      watch: (dirty, badge, error) => api.watch(uid, dirty, badge, error) });
+      watch: (dirty, badge, error, messageBadge) => api.watch(uid, dirty, badge, error, messageBadge) });
     const notifications = new NotificationsController(JSON.stringify(uid), command => api.request(uid, command),
       change => api.watchNotifications(uid, change));
     setOpened({ uid, controller, notifications });

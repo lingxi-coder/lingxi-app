@@ -16,6 +16,7 @@ import {
   unread,
   badge,
   messageCategories,
+  messageUnreadJobID,
   shard,
   deny,
   digest,
@@ -108,10 +109,15 @@ function publicRow(row) {
     completionAt,
     completionId,
     countProjectionVersion,
+    messageUnreadContribution,
     ...result
   } = row;
   return result;
 }
+const messageUnread = row =>
+  row && !row.archived && messageCategories.includes(row.category) ? row.unreadCount ?? 0 : 0;
+const unreadBackfill = account => account.collection('inboxJobs').doc(messageUnreadJobID);
+
 export function writeRow(tx, account, doc, before, next, now) {
   if (next)
     next = {
@@ -121,11 +127,18 @@ export function writeRow(tx, account, doc, before, next, now) {
       isUnread: unread(next),
       needsAttention: attention(next)
     };
+  const contribution = messageUnread(next);
+  if (contribution) next.messageUnreadContribution = contribution;
+  else if (next) delete next.messageUnreadContribution;
   if (isDeepStrictEqual(before, next)) return null;
   const index = shard(doc.id),
-    change = Number(badge(next)) - Number(badge(before));
-  if (change)
-    tx.set(account.collection('inboxBadges').doc(index), { count: FieldValue.increment(change) }, { merge: true });
+    change = Number(badge(next)) - Number(badge(before)),
+    messageChange = contribution - (before?.messageUnreadContribution ?? 0);
+  if (change || messageChange)
+    tx.set(account.collection('inboxBadges').doc(index), {
+      ...(change ? { count: FieldValue.increment(change) } : {}),
+      ...(messageChange ? { messageUnreadCount: FieldValue.increment(messageChange) } : {})
+    }, { merge: true });
   tx.set(account.collection('inboxSignals').doc(index), { revision: FieldValue.increment(1) }, { merge: true });
   if (next) tx.set(doc, next);
   else if (before) {
@@ -142,7 +155,7 @@ export function writeRow(tx, account, doc, before, next, now) {
       expiresAt: new Date(now + 30 * DAY)
     });
   }
-  return { rowWrites: 1, signalWrites: 1, badgeWrites: Number(change !== 0) };
+  return { rowWrites: 1, signalWrites: 1, badgeWrites: Number(Boolean(change || messageChange)) };
 }
 // This index is shared by every reader of the source. Only the cold/read/recall
 // path needs queries; the ordinary create path uses the ordered page itself.
@@ -335,6 +348,14 @@ export class InboxStore {
     const p = command.parse(raw),
       account = owner(this.db, uid),
       now = this.clock();
+    if (p.action === 'bootstrapMessageUnread') {
+      try {
+        await unreadBackfill(account).create({ state: 'queued' });
+      } catch (error) {
+        if (error.code !== 6 && error.code !== 'already-exists') throw error;
+      }
+      return { ok: true };
+    }
     if (p.action === 'notice')
       return this.db.runTransaction(
         async tx => {
@@ -492,6 +513,49 @@ export class InboxStore {
       deliverable: await inspectNotice(tx, this.db, uid, v, this.clock())
     };
   }
+  async backfillMessageUnread(uid) {
+    const account = owner(this.db, uid), job = unreadBackfill(account);
+    const limit = 50, badges = account.collection('inboxBadges');
+    return this.db.runTransaction(async tx => {
+      const progress = (await tx.get(job)).data();
+      if (!progress || progress.state === 'done') return false;
+      // Live writes can add a contribution ahead of, or behind, this cursor.
+      // The marker, shard increment and cursor are committed together.
+      let query = account.collection('inbox').orderBy('__name__').limit(limit);
+      if (progress.after) query = query.startAfter(progress.after);
+      const { docs } = await tx.get(query);
+      const entries = docs.flatMap(doc => {
+        const row = doc.data(), count = messageUnread(row), ref = row.ref;
+        if (!count || row.messageUnreadContribution !== undefined || !ref || ref.kind === 'assistant') return [];
+        const root = source(this.db, uid, ref);
+        return [{ doc, count, ref, root, member: root.collection('members').doc(uid),
+          thread: root.collection('conversations').doc(ref.conversationId) }];
+      });
+      const targets = new Map();
+      for (const { root, member, thread } of entries)
+        for (const target of [root, member, thread]) targets.set(target.path, target);
+      const snapshots = targets.size ? await tx.getAll(...targets.values()) : [];
+      const byPath = new Map(snapshots.map(doc => [doc.ref.path, doc]));
+      const deltas = new Map();
+      for (const { doc, count, ref, root, member, thread } of entries) {
+        const acl = chatAccess(root, thread, uid, ref.kind, byPath.get(root.path), byPath.get(member.path), byPath.get(thread.path));
+        if (acl?.generation !== ref.generation) continue;
+        const index = shard(doc.id);
+        deltas.set(index, (deltas.get(index) ?? 0) + count);
+        tx.update(doc.ref, { messageUnreadContribution: count });
+      }
+      const more = docs.length === limit;
+      for (const [index, delta] of deltas)
+        tx.set(badges.doc(index), {
+          messageUnreadCount: FieldValue.increment(delta),
+          ...(!more && index === '0' ? { messageUnreadReady: true } : {})
+        }, { merge: true });
+      if (!more && !deltas.has('0')) tx.set(badges.doc('0'), { messageUnreadReady: true }, { merge: true });
+      tx.set(job, more ? { state: 'queued', after: docs.at(-1).id } : { state: 'done' });
+      return more;
+    });
+  }
+
   async teamUnread(uid, account) {
     return this.db.runTransaction(async tx => {
       const query = account.collection('inbox').where('category', '==', 'team')

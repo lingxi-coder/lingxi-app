@@ -17,15 +17,29 @@ export const inboxApi: DesktopInboxApi = {
   activityPreview: (key, through) => call({ type: 'activityPreview', key, through }),
   activityPage: (key, after) => call({ type: 'activityPage', key, after }),
   request: (uid, command) => call({ type: 'request', uid, command }),
-  watch(uid, dirty, badge, error) {
+  watch(uid, dirty, badge, error, messageBadge) {
+    let receivedMessageBadge = false;
     const signal = (_: IpcRendererEvent, event: InboxSignal) => {
       if (event.uid !== uid) return;
       if (event.type === 'badge') badge(event.count ?? 0);
       if (event.type === 'dirty') dirty();
-      if (event.type === 'error') error(new Error(event.error));
+      if (event.type === 'messageBadge') {
+        receivedMessageBadge = true;
+        messageBadge?.(event.count);
+      }
+      if (event.type === 'error') {
+        receivedMessageBadge = true;
+        error(new Error(event.error));
+      }
     };
     let live = true;
     ipcRenderer.on(CH_INBOX_CHANGED, signal);
+    if (messageBadge) {
+      void call<number | undefined>({ type: 'messageBadge', uid }).then(
+        count => { if (live && !receivedMessageBadge) messageBadge(count); },
+        e => { if (live && !receivedMessageBadge) error(e); },
+      );
+    }
     void call<number>({ type: 'badge', uid }).then(
       (n) => {
         if (live) badge(n);

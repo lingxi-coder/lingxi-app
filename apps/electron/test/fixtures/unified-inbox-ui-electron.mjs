@@ -43,6 +43,7 @@ async function main() {
     const hasMainText = text => `document.querySelector('.desktop-main')?.innerText.includes(${JSON.stringify(text)})`;
     const rowCount = count => `document.querySelectorAll('.lx-inbox-row').length === ${count}`;
     const rail = view => `document.querySelector('.desktop-rail-${view}')`;
+    const messagesBadge = `${rail('chats')}?.querySelector('.desktop-rail-count')`;
     const noticeNav = "document.querySelector('.desktop-nav-rail button[title=\"Notifications\"]')";
     const clickRail = view => run(`${rail(view)}.click()`);
     const selectedView = view => `${rail(view)}?.getAttribute('aria-current') === 'page'`;
@@ -62,6 +63,7 @@ async function main() {
     await clickRail('chats');
     await waitChats();
     await wait(rowCount(2));
+    await wait(`${messagesBadge}?.textContent === '4'`);
     assert.equal(await run("Boolean(document.querySelector('.desktop-stage')?.offsetHeight)"), false);
     if (process.argv.includes('--inbox-toast')) {
       const toast = "document.querySelector('.desktop-inbox-toast')";
@@ -112,6 +114,7 @@ async function main() {
       await wait("window.inboxFixture.selected() === 'assistant-result' && document.querySelector('.desktop-assistant-notice-preview')?.textContent.includes('The compatibility report is ready.')");
       await wait(`${noticeNav}?.getAttribute('aria-label') === 'Notifications (1)'`);
       assert.deepEqual(await run("window.inboxFixture.noticeRows.map(item => item.seenAt !== null)"), [true, false]);
+      assert.equal(await run(`${messagesBadge}?.textContent`), '4');
       await delay(450);
       assert.equal(Boolean(await run(request('markRead', 'assistant'))), false, 'notification preview must preserve unread');
       return;
@@ -130,7 +133,7 @@ async function main() {
     await wait(`!${search} && document.activeElement === ${searchToggle} && ${rowCount(2)}`);
     assert.deepEqual(await run("[...document.querySelectorAll('.lx-inbox-row strong')].map(node => node.textContent)"),
       ['Bob', 'general']);
-    assert.equal(await run("document.querySelector('.desktop-rail-chats .desktop-rail-count')?.textContent"), '2');
+    assert.equal(await run(`${messagesBadge}?.textContent`), '4');
     assert.equal(await run(`(() => {
       const home = document.querySelector('.desktop-rail-chats');
       const button = home.getBoundingClientRect();
@@ -165,6 +168,7 @@ async function main() {
     console.error('Checking independent Messages and Projects subviews');
     await selectFilter('Unread');
     await wait(rowCount(1));
+    assert.equal(await run(`${messagesBadge}?.textContent`), '4');
     assert.equal(await run("Boolean(document.querySelector('.desktop-nav-rail [title=Home], .desktop-home-tabs'))"), false, 'Messages and Projects replace Home in the main rail');
     assert.deepEqual(await run("[...document.querySelectorAll('.desktop-nav-rail button')].slice(0, 3).map(button => button.title)"), ['Messages', 'Notifications', 'Projects']);
     await clickRail('projects');
@@ -213,8 +217,8 @@ async function main() {
     await waitChats();
     await wait(`${visible('friend', 1)} && ${current('friend')}`);
     assert.equal(await run(`document.activeElement === ${row('friend')}`), true);
-    await wait(request('markRead', 'friend', 'command.through === 1 && command.generation === 1'));
-    await wait(`!${row('friend')}.querySelector('b[aria-label]')`);
+    await wait(request('markRead', 'friend', 'command.through === 4 && command.generation === 1'));
+    await wait(`!${row('friend')}.querySelector('b[aria-label]') && !${messagesBadge}`);
 
     await clickRow('channel');
     await wait(`${hasMainText('Build 42 passed the smoke checks.')} && document.querySelector('.desktop-inbox-panel')`);

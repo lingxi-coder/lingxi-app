@@ -883,7 +883,7 @@ export function App() {
             botsAvailable={bots.available}
             teamsUnread={teams.snapshot?.totalUnread ?? 0}
             friendsUnread={friends.snapshot?.badge ?? 0}
-            inboxBadge={inbox.snapshot.badge}
+            inboxBadge={inbox.snapshot.messageBadge}
             notifications={inbox.api ? {
               active: page === 'notifications', count: notificationSnapshot.count,
               label: locale.startsWith('zh') ? '通知' : 'Notifications',

@@ -16,6 +16,7 @@ export interface ChatSidebarProps {
   target: ChatTarget;
   rows: readonly InboxItem[];
   agentChats: readonly AgentChatSummary[];
+  messageBadge: number;
   /** The inbox could not be listed: its error code. */
   rowsError?: string;
   loadingRows?: boolean;
@@ -52,7 +53,7 @@ const initial = (text: string) => (text.trim()[0] ?? '·').toUpperCase();
 
 export function ChatSidebar(props: ChatSidebarProps) {
   const { count: notificationCount } = useNotificationSnapshot();
-  const { locale, target, rows, agentChats } = props;
+  const { locale, target, rows, agentChats, messageBadge } = props;
   const zh = locale === 'zh';
   const t = (en: string, cn: string) => zh ? cn : en;
   const teamText = teamsText(locale);
@@ -129,8 +130,11 @@ export function ChatSidebar(props: ChatSidebarProps) {
     </div>
     <button type="button" className="chat-side-new" onClick={props.onNewChat}><IconChat width={18} height={18} />{t('New chat', '开启新对话')}</button>
     <div className="chat-side-destinations">
-      <button type="button" className="chat-side-row" aria-current={target.kind === 'messages' ? 'page' : undefined} onClick={() => props.onOpen('/inbox')}>
+      <button type="button" className="chat-side-row" aria-current={target.kind === 'messages' ? 'page' : undefined}
+        aria-label={messageBadge > 0 ? t(`Messages, ${messageBadge} unread`, `消息，${messageBadge} 条未读`) : undefined}
+        onClick={() => props.onOpen('/inbox')}>
         {t('Messages', '消息')}
+        {messageBadge > 0 ? <span className="chat-side-unread" aria-hidden="true">{messageBadge}</span> : null}
       </button>
       <button type="button" className="chat-side-row" aria-current={target.kind === 'notifications' ? 'page' : undefined} onClick={() => props.onOpen('/notifications')}>
         {t('Notifications', '通知')}

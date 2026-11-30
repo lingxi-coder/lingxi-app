@@ -1,6 +1,7 @@
 import { SharedBotsStore } from './shared-bots.mjs';
 import { capped, digest, emptyRow, makeKey, millis } from './inbox-model.mjs';
-import { access, addNotice, captureTiming, owner, writeRow } from './inbox-store.mjs';
+import { access, conversationNotice, captureTiming, owner, writeRow } from './inbox-store.mjs';
+import { markNotificationSeen, notificationId, notifications, prepareNotifications, retireNotification } from './notifications.mjs';
 
 export async function taskAllowed(tx, db, acl, task, uid) {
   if (!task?.maintainer?.uid || task.requester?.uid !== uid || task.requester.generation !== acl.generation)
@@ -79,13 +80,23 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
     const mid = wait?.messageId ?? task?.replyId;
     const m = mid ? (await tx.get(acl.thread.collection('messages').doc(mid))).data() : null;
     const cursor = m?.seq ?? task?.messageSeq ?? row.sourceCursor;
-    if (kind && (wait || cursor > row.readThrough)) {
+    let writeNotice, handled, result;
+    const revoked = !live && previous
+      ? await tx.get(notifications(account).doc(notificationId(account, row.key, acl.generation, 0,
+        'task:' + taskId + ':' + previous.revision)))
+      : null;
+    if (live && ['approval', 'input'].includes(previous?.kind)) {
+      const closedWait = (await tx.get(acl.root.collection('waits').doc(previous.revision))).data();
+      if (closedWait && (closedWait.state !== 'pending' || millis(previous.pendingUntil) <= now)) {
+        result = { approve: 'approved', deny: 'declined' }[closedWait.decision] ??
+          (closedWait.state === 'resolved' ? 'processed' : 'unavailable');
+        if (result) handled = await tx.get(notifications(account).doc(notificationId(account, row.key,
+          acl.generation, 0, 'task:' + taskId + ':' + previous.revision)));
+      }
+    }
+    if (kind) {
       const at = wait?.createdAt ?? task.deliveredAt ?? task.finishedAt ?? task.createdAt;
-      addNotice(
-        tx,
-        account,
-        row,
-        {
+      const notice = conversationNotice(account, { ...row, title: row.title || acl.chat.title, sourceLabel: row.sourceLabel || acl.scope.name }, {
           kind,
           timing: await captureTiming(tx, account, now),
           cursor,
@@ -94,10 +105,16 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
           waitId: task.currentWaitId ?? null,
           id: 'task:' + taskId + ':' + revision,
           at: millis(at)
-        },
-        now
-      );
+        });
+      if (notice.kind === 'completion') {
+        row.completionId = notice.id;
+        row.completionAt = notice.lastActivityAt;
+      }
+      writeNotice = await prepareNotifications(tx, account, [notice], now, store.notificationsStartAt);
     }
+    if (handled?.data()?.result === 'pending') markNotificationSeen(tx, account, handled, now, result);
+    if (revoked) retireNotification(tx, account, revoked);
+    writeNotice?.();
     if (kind) tx.set(marker, { revision, kind, pendingUntil: wait ? task.deadline : 0 });
     else tx.delete(marker);
     writeRow(tx, account, doc, before, row, now);

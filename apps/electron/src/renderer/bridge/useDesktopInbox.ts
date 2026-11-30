@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { InboxController, type InboxSnapshot } from '../../../../../packages/inbox/controller';
 import type { InboxItem } from '../../../../../packages/inbox/contracts';
+import { NotificationsController } from '../../../../../packages/inbox/notifications';
 import { useAccountState } from './useAccountState';
 import { registerDesktopInboxReads } from './useTeams';
 import { AssistantInboxReader, assistantInboxActivity, type AssistantReadingEntry, type AssistantReadingPosition } from './inboxAssistantReading';
@@ -13,20 +14,23 @@ export function useDesktopInbox() {
   const { state } = useAccountState();
   const uid = state?.user?.uid ?? null;
   const api = window.lingxi?.inbox;
-  const [opened, setOpened] = useState<{ uid: string | null; controller: InboxController }>();
+  const [opened, setOpened] = useState<{ uid: string | null; controller: InboxController; notifications: NotificationsController }>();
   useEffect(() => {
     if (!api) return;
     const controller = new InboxController({ uid: uid ?? 'local', scope: 'messages', request: command => api.request(uid, command),
       watch: (dirty, badge, error) => api.watch(uid, dirty, badge, error) });
-    setOpened({ uid, controller });
+    const notifications = new NotificationsController(JSON.stringify(uid), command => api.request(uid, command),
+      change => api.watchNotifications(uid, change));
+    setOpened({ uid, controller, notifications });
     const releaseReads = registerDesktopInboxReads(uid, controller);
     void controller.start();
-    return () => { releaseReads(); controller.close(); setOpened(current => current?.controller === controller ? undefined : current); };
+    void notifications.start();
+    return () => { releaseReads(); controller.close(); notifications.close(); setOpened(current => current?.controller === controller ? undefined : current); };
   }, [api, uid]);
   // Account changes may render before effect cleanup. Never expose the previous account for that frame.
   const controller = opened?.uid === uid ? opened.controller : undefined;
   const snapshot = useSyncExternalStore(controller?.subscribe ?? noSubscribe, controller?.getSnapshot ?? noSnapshot, noSnapshot);
-  return { uid, api, controller, snapshot };
+  return { uid, api, controller, snapshot, notifications: opened?.uid === uid ? opened.notifications : undefined };
 }
 
 export function useAssistantInboxReading(inbox: ReturnType<typeof useDesktopInbox>,

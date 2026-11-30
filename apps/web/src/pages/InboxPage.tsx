@@ -9,12 +9,11 @@ import { watchInbox } from '../../../../packages/inbox/firestore';
 import { auth } from '../app/firebase';
 import { teamsDatabase } from '../teams/firestore';
 import { SignInCard } from '../teams/SignInCard';
-import {type InboxNotice} from '../../../../packages/inbox/contracts';
-import { noticeTargetFromSearch,sourceRoute } from '../inbox/route';
+import { sourceRoute } from '../inbox/route';
 import type { Locale } from '../utils/locale';
 import '../teams/teams-web.css';
 
-function SignedIn({ user, locale, focusKey, projects, title }: { user: User; locale: Locale; focusKey?: string; projects: boolean; title: string }) {
+export function SignedInInbox({ user, locale, focusKey, projects, title }: { user: User; locale: Locale; focusKey?: string; projects: boolean; title: string }) {
   const [controller, setController] = useState<InboxController>();
   const [receipts, setReceipts] = useState<boolean>(),
     [preferenceError, setError] = useState('');
@@ -32,12 +31,9 @@ function SignedIn({ user, locale, focusKey, projects, title }: { user: User; loc
     void model.start();
     if(focusKey){
       const resolve=async()=>{
-        const id=new URLSearchParams(location.search).get('notificationId');
-        const target=id?(await request<{item:InboxNotice}>({action:'notice',id})).item:noticeTargetFromSearch(location.search);
-        if(target?.key && target.key!==focusKey)throw new Error('SOURCE_ACCESS_REQUIRED');
-        const row=await model.get(focusKey,target?.generation);
+        const row=await model.get(focusKey);
         if(!live)return;
-        const path=sourceRoute(row,target??{through:-1,key:row.key,generation:row.ref.generation});if(path)location.replace(path);else setError('SOURCE_UNAVAILABLE');
+        const path=sourceRoute(row);if(path)location.replace(path);else setError('SOURCE_UNAVAILABLE');
       };
       void resolve().catch(e=>{if(live)setError(e.message);});
     }
@@ -112,7 +108,7 @@ export default function InboxPage({ locale, focusKey, projects = false }: { loca
       </header>
       <div style={{ height: 'min(75dvh, 860px)', padding: '1rem' }}>
         {user ? (
-          <SignedIn projects={projects} focusKey={focusKey} key={user.uid} user={user} locale={locale} title={title} />
+          <SignedInInbox projects={projects} focusKey={focusKey} key={user.uid} user={user} locale={locale} title={title} />
         ) : user === null ? (
           <SignInCard
             auth={auth}

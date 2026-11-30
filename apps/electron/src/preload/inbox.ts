@@ -40,6 +40,13 @@ export const inboxApi: DesktopInboxApi = {
     };
   },
   setVisible: (sessionId, key = null, generation) => call({ type: 'visible', sessionId, key, generation }),
+  watchNotifications(uid, change) {
+    const listener = (_: IpcRendererEvent, event: InboxSignal) => {
+      if (event.uid === uid && event.type === 'notifications') change();
+    };
+    ipcRenderer.on(CH_INBOX_CHANGED, listener);
+    return () => { ipcRenderer.off(CH_INBOX_CHANGED, listener); };
+  },
   onNotification(fn) {
     const listener = (_: IpcRendererEvent, notice: InboxNotification) => fn(notice);
     ipcRenderer.on(CH_INBOX_NOTIFICATION, listener);

@@ -42,18 +42,19 @@ test('count incoming user-visible items and distinguish balanced DM, mention, re
   assert.equal(delaySeconds('completion'), 5);
   assert.equal(delaySeconds('approval'), 6);
 });
-test('an actual read cancels delivery; manual unread, a different notice or an old read do not', () => {
+test('an exact seen receipt cancels delivery independently of the conversation cursor', () => {
   const row = { ...emptyRow(ref), readThrough: 3, manualUnread: true, actualReadRevision: 4 };
   const event = {
     generation: 1,
     kind: 'dm',
     through: 3,
-    createdReadRevision: 4,
     deliverUntil: 5000,
-    expiresAt: 5000
+    retainUntil: 5000,
+    seenAt: null
   };
   assert.equal(eligible(event, row, 1000), true);
-  assert.equal(eligible(event, { ...row, actualReadRevision: 5 }, 1000), false);
+  assert.equal(eligible(event, { ...row, actualReadRevision: 5, readThrough: 10 }, 1000), true);
+  assert.equal(eligible({ ...event, seenAt: 999 }, row, 1000), false);
   assert.equal(eligible({ ...event, through: 4 }, { ...row, actualReadRevision: 5 }, 1000), true);
   assert.equal(eligible(event, row, 5000), false);
   assert.equal(eligible(event, { ...row, ref: { ...ref, generation: 2 } }, 1000), false);
@@ -109,18 +110,4 @@ test('inboxApi authenticates revoked-token verifier, enforces origin, uid and pa
   assert.equal((await handler(req('bad', 'https://allowed'))).status, 401);
   assert.deepEqual(await (await handler(req('valid', 'https://allowed'))).json(), { uid: 'self', action: 'list' });
   assert.equal(invoked, 1);
-});
-
-test('operator delivery rollout uses a stable hashed cohort while preserving the unaffiliated default', async () => {
-  const { inboxNotificationEnabled } = await import('../src/inbox-rollout.mjs');
-  const { createHash } = await import('node:crypto');
-  const allowed = createHash('sha256').update('alice').digest('hex');
-  assert.equal(inboxNotificationEnabled('alice', {}), true);
-  assert.equal(inboxNotificationEnabled('bob', { INBOX_NOTIFY_ROLLOUT_PERCENT: 'bad' }), false);
-  assert.equal(inboxNotificationEnabled('alice', { INBOX_NOTIFY_ALLOW_SHA256: allowed }), true);
-  assert.equal(inboxNotificationEnabled('bob', { INBOX_NOTIFY_ALLOW_SHA256: allowed }), false);
-  assert.equal(
-    inboxNotificationEnabled('bob', { INBOX_NOTIFY_ROLLOUT_PERCENT: '20' }),
-    inboxNotificationEnabled('bob', { INBOX_NOTIFY_ROLLOUT_PERCENT: '20' })
-  );
 });

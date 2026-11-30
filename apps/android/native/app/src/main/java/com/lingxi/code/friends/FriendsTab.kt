@@ -89,6 +89,7 @@ internal fun FriendsTab(
 
     // The pushed screens, newest last: "add", "profile", "blocked" or "chat:<uid>". Saved as text so it survives the tab leaving composition.
     val uid = state.uid
+    var focusedOffer by remember(uid) { mutableStateOf<String?>(null) }
     var routeOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var stackText by rememberSaveable { mutableStateOf("") }
     var inboxConversation by rememberSaveable { mutableStateOf<String?>(null) }
@@ -132,7 +133,8 @@ internal fun FriendsTab(
         if (uid == null) return@LaunchedEffect
         when (val target = pending.link) {
             is FriendLink.Add -> { setStack(emptyList()); workspace.link.lookup(FriendProof.Code(target.code)) }
-            FriendLink.Requests -> { setStack(emptyList()); scrollToRequests++ }
+            FriendLink.Requests -> { focusedOffer = null; setStack(emptyList()); scrollToRequests++ }
+            is FriendLink.Offer -> { focusedOffer = target.teamId; setStack(emptyList()); scrollToRequests++ }
             is FriendLink.Chat -> {
                 if (state.cardsFailed && !state.cardsLoaded) {
                     onRequestHandled(pending.id)
@@ -186,6 +188,7 @@ internal fun FriendsTab(
             val list: @Composable (Modifier) -> Unit = { m ->
                 FriendsListScreen(
                     state = state, uid = uid, projectedUnread = projectedUnread, openChatUid = if (wide) chatUid else "", listState = listState, scrollToRequests = scrollToRequests,
+                    focusedOffer = focusedOffer,
                     onOpenChat = ::openChat, onAdd = { openPage("add") }, onMe = { openPage("me") }, onProfile = { openPage("profile") }, onBlocked = { openPage("blocked") },
                     onRetry = workspace::retry, onRetryProfile = workspace::loadProfile,
                     onAccept = { workspace.accept(it, state.card(it)?.version ?: FriendsLogic.LEGACY_VERSION) },

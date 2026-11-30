@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import java.io.File
 import java.util.UUID
 
 class InboxContractTest {
@@ -277,16 +278,31 @@ class InboxContractTest {
         assertTrue(InboxOperation.read(row).apply(row).attention)
     }
 
-    @Test fun notificationPreviewRequiresFreshExactTargetAndExpiry() {
-        val target = InboxNoticeTarget(team, "a".repeat(64), "mention", 12, 1_000, messageId = "message_123")
-        val verified = JSONObject().put("key", team.key).put("generation", team.generation).put("id", target.id)
-            .put("through", target.through).put("kind", target.kind).put("messageId", target.messageId)
-        assertEquals(target, target.verifiedBy(verified, 999))
-        assertNull(target.verifiedBy(verified, 1_000))
-        assertNull(target.verifiedBy(JSONObject(verified.toString()).put("through", 13), 999))
-        assertNull(target.verifiedBy(JSONObject(verified.toString()).apply { remove("messageId") }, 999))
-        val local = target.copy(ref = assistant, id = "${assistant.key}:2:reply", messageId = null)
-        assertFalse(local.ledgerKey() == local.copy(through = 13).ledgerKey())
+    @Test fun notificationEntryKeepsAnExactSourceAcrossCacheRestarts() {
+        val id = "a".repeat(64)
+        val value = JSONObject().put("key", team.key).put("generation", team.generation)
+            .put("id", id).put("through", 12).put("lastActivityAt", 1_000)
+            .put("kind", "mention").put("messageId", "message_123").put("seenAt", JSONObject.NULL)
+        val row = requireNotNull(NotificationEntry.parse(value))
+        assertEquals(team, row.ref)
+        assertEquals("message_123", row.messageId)
+        assertFalse(row.seen)
+        assertTrue(requireNotNull(NotificationEntry.parse(row.copy(seen = true).json())).seen)
+        assertNull(NotificationEntry.parse(value.put("id", "wrong")))
+    }
+
+    @Test fun ordinaryNotificationsFollowTheSharedGroupingFixture() {
+        val fixture = generateSequence(File(checkNotNull(System.getProperty("user.dir")))) { it.parentFile }
+            .map { it.resolve("packages/inbox/fixtures/notification-vectors.json") }.first { it.isFile }
+        val vectors = JSONObject(fixture.readText())
+        val kinds = vectors.getJSONArray("kindsNewestFirst")
+        val rows = (0 until kinds.length()).map { index ->
+            NotificationEntry(index.toString(16).padStart(64, '0'), team.key, team.generation, index.toLong(),
+                kinds.getString(index), "Channel", "Team", 100L - index, false, null, null, null, null)
+        }
+        val sizes = vectors.getJSONArray("groups")
+        assertEquals((0 until sizes.length()).map(sizes::getInt), groupNotifications(rows).map { it.size })
+        assertEquals(vectors.getInt("initialCount"), rows.count { !it.seen })
     }
 
     @Test fun assistantNoticePreviewDecodesUtf16TextAndOmitsToolBlocks() {

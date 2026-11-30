@@ -71,12 +71,23 @@ export interface InboxNotice extends InboxNoticeTarget {
   key: string;
   generation: number;
   kind: string;
+  title: string;
+  sourceLabel: string;
+  seenAt: number | null;
+  offerId?: string;
+  result?: 'pending' | 'accepted' | 'approved' | 'declined' | 'processed' | 'unavailable';
   lastActivityAt: number;
   deliverAfter: number;
   deliverable: boolean;
 }
+export interface NotificationPage {
+  items: InboxNotice[];
+  next?: InboxCursor | null;
+}
+export type NotificationMutation =
+  | { action: 'notificationSeen'; ids: string[] }
+  | { action: 'notificationObserved'; key: string; generation: number; messageIds: string[] };
 export interface InboxPage {
-  cloudUnavailable?: boolean;
   partialOffline?: boolean;
   items: InboxItem[];
   next?: InboxCursor | null;
@@ -116,6 +127,8 @@ export type InboxMutation =
 export type InboxFilter = 'all' | 'unread' | 'attention';
 export type InboxCommand =
   | InboxMutation
+  | NotificationMutation
+  | { action: 'notificationCount' }
   | {
       action: 'markAllReadSnapshot';
       operationId: string;

@@ -121,22 +121,30 @@ final class InboxContractTests: XCTestCase {
         XCTAssertEqual(ready.sourceRevision, 20)
     }
 
-    func testPushAccountRouteExpiryAndPersistentDedupe() throws {
-        let payload: [String: String] = [
-            "kind": "inbox", "key": ref.key, "generation": "3", "through": "18", "eventKind": "dm",
-            "recipientUid": "account", "expiresAt": "3000", "route": "inbox/team%3Apair%3Afriend_chat",
-            "notificationId": "event"
+    func testNotificationIDRequiresTheCorrectAccountRouteAndExpiry() {
+        let id = String(repeating: "a", count: 64)
+        let payload: [AnyHashable: Any] = [
+            "kind": "notification", "recipientUid": "account", "expiresAt": "3000",
+            "route": "notifications/" + id, "notificationId": id
         ]
-        XCTAssertNil(InboxPush.parse(payload, currentUID: "different", enabled: true, now: 2000))
-        XCTAssertNil(InboxPush.parse(payload, currentUID: "account", enabled: true, now: 3000))
-        XCTAssertNil(InboxPush.parse(payload.merging(["route": "inbox/team:wrong:friend_chat"]) { _, new in new },
-                                     currentUID: "account", enabled: true, now: 2000))
-        let push = try XCTUnwrap(InboxPush.parse(payload, currentUID: "account", enabled: true, now: 2000))
-        var state = InboxAccountState()
-        XCTAssertTrue(state.admitDelivery(push.eventID, now: 2000, expiresAt: push.expiresAt))
-        state = try JSONDecoder().decode(InboxAccountState.self, from: JSONEncoder().encode(state))
-        XCTAssertFalse(state.admitDelivery(push.eventID, now: 2001, expiresAt: push.expiresAt))
-        XCTAssertEqual(state.delivered[push.eventID], 2000 + InboxAccountState.deliveryLifetime)
+        XCTAssertEqual(InboxPush.notificationID(payload, currentUID: "account", now: 2000), id)
+        XCTAssertNil(InboxPush.notificationID(payload, currentUID: "different", now: 2000))
+        XCTAssertNil(InboxPush.notificationID(payload, currentUID: "account", now: 3000))
+        var invalid = payload
+        invalid["route"] = "inbox/" + id
+        XCTAssertNil(InboxPush.notificationID(invalid, currentUID: "account", now: 2000))
+    }
+
+    func testOrdinaryNotificationsFollowTheSharedGroupingFixture() throws {
+        struct Vectors: Decodable { let kindsNewestFirst: [String]; let groups: [Int]; let initialCount: Int }
+        let file = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "notification-vectors", withExtension: "json"))
+        let scenario = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: file))
+        let rows = scenario.kindsNewestFirst.enumerated().map { index, kind in
+            NotificationRow(id: String(format: "%064x", index), key: ref.key, generation: ref.generation,
+                            through: index, kind: kind, title: "Channel", sourceLabel: "Team", lastActivityAt: 100 - Int64(index))
+        }
+        XCTAssertEqual(notificationGroups(rows).map(\.count), scenario.groups)
+        XCTAssertEqual(rows.filter { $0.seenAt == nil }.count, scenario.initialCount)
     }
 
     func testAssistantTwoCommittedResultsSeenOutOfOrderAdvanceOnlyContiguously() {
@@ -310,19 +318,12 @@ final class InboxContractTests: XCTestCase {
     }
 
     func testNoticePreviewRetainsBoundedAnchorAndRejectsWrongIdentity() throws {
-        let payload: [String: String] = [
-            "kind": "inbox", "key": ref.key, "generation": "3", "through": "18", "eventKind": "reply",
-            "recipientUid": "account", "expiresAt": "3000", "route": "inbox/team%3Apair%3Afriend_chat",
-            "notificationId": "event", "messageId": "result", "taskId": "task"
-        ]
-        let push = try XCTUnwrap(InboxPush.parse(payload, currentUID: "account", enabled: true, now: 2000))
-        XCTAssertEqual(push.target.exclusiveBefore, 19)
-        XCTAssertTrue(push.target.matches(seq: 18, messageID: "result", taskIDs: ["task"]))
-        XCTAssertFalse(push.target.matches(seq: 19, messageID: "result", taskIDs: ["task"]))
-        XCTAssertFalse(push.target.matches(seq: 18, messageID: "other", taskIDs: ["task"]))
-        XCTAssertFalse(push.target.matches(seq: 18, messageID: "result", taskIDs: []))
-        XCTAssertNil(InboxPush.parse(payload.merging(["messageId": "../wrong"]) { _, new in new },
-                                     currentUID: "account", enabled: true, now: 2000))
+        let target = InboxNoticeTarget(through: 18, messageId: "result", taskId: "task")
+        XCTAssertEqual(target.exclusiveBefore, 19)
+        XCTAssertTrue(target.matches(seq: 18, messageID: "result", taskIDs: ["task"]))
+        XCTAssertFalse(target.matches(seq: 19, messageID: "result", taskIDs: ["task"]))
+        XCTAssertFalse(target.matches(seq: 18, messageID: "other", taskIDs: ["task"]))
+        XCTAssertFalse(target.matches(seq: 18, messageID: "result", taskIDs: []))
         let response = #"{"available":true,"messages":[{"role":"assistant","transcript_uuid":"result","blocks":[{"type":"text","text":"Committed answer"},{"type":"tool_use","input_json":"private"}]}]}"#
         XCTAssertEqual(InboxAssistantPreviewBody.text(from: response, verifying: "result"), ["Committed answer"])
         XCTAssertEqual(InboxAssistantPreviewBody.text(from: response, verifying: "other"), [])

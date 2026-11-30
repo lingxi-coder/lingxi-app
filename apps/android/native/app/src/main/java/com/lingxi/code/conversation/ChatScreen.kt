@@ -244,6 +244,7 @@ fun ChatScreen(
     linkedMessageUuid: String? = null,
     onMessageLinkHandled: (Boolean) -> Unit = {},
     onOpenInbox: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     onInboxVisibleMessages: (suspend (Set<String>) -> Unit)? = null,
     onInboxJumpLatest: () -> Unit = {},
     inboxActivityCursor: Long = 0,
@@ -444,6 +445,7 @@ fun ChatScreen(
                     subtitleColor = t.modeColor(sessionMode),
                     onOpenDrawer = onOpenDrawer,
                     onOpenInbox = onOpenInbox,
+                    onOpenSettings = onOpenSettings,
                     onTitleClick = onOpenSessionPanel?.takeIf { !isNewChat && state.session.id != "new" },
                     onNewChat = onNewChat,
                     onOpenSideChats = onOpenSideChats,
@@ -707,6 +709,7 @@ private fun TopBar(
     onOpenDrawer: () -> Unit, onTitleClick: (() -> Unit)?, onNewChat: () -> Unit,
     onOpenSideChats: (() -> Unit)?,
     onOpenInbox: (() -> Unit)?,
+    onOpenSettings: (() -> Unit)?,
     onOpenFiles: (() -> Unit)?,
     state: ChatState,
     onResumeWorkflow: (String) -> Unit,
@@ -741,6 +744,10 @@ private fun TopBar(
             }
             IconButton(LXIconName.Edit, t.text, 22.dp, onNewChat, stringResource(R.string.chat_new_chat))
             ConversationSummaryMenu(state, onResumeWorkflow, onToggleToolCall, onOpenFiles)
+            onOpenSettings?.let { open ->
+                IconButton(LXIconName.Cog, t.text, 22.dp, open,
+                    stringResource(R.string.settings_title_main), Modifier.testTag("settings.gear"))
+            }
         },
         colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
             containerColor = t.windowBg, scrolledContainerColor = t.windowBg,

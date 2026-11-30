@@ -8,6 +8,7 @@ enum FriendLink: Equatable, Sendable {
     case add(code: String)
     /// `friend/requests`: the Friends root, Requests section.
     case requests
+    case offer(teamID: String)
     /// `friend/chat?uid=<1-128 URL-safe characters>`: the chat with one friend.
     case chat(uid: String)
     /// A shared friend chat (`team/chat?team=f_…`): the friendship's pair team, whose friend is known once the cards are in.

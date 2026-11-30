@@ -111,7 +111,14 @@ class TabShellUiTest {
                         MainTabShell(
                             state = shell,
                             overlayOpen = overlayOpen,
-                            chats = { StandInChats(shell, log) },
+                            chats = {
+                                Column {
+                                    com.lingxi.code.inbox.NotificationsSettingsButton {
+                                        shell.openSettings(SettingsRoutes.MAIN, AppTab.Chats)
+                                    }
+                                    StandInChats(shell, log)
+                                }
+                            },
                             settings = { StandInTab(AppTab.Settings, it, log) },
                             bots = { StandInTab(AppTab.Bots, it, log) },
                             teams = { StandInTab(AppTab.Teams, it, log) },
@@ -124,6 +131,11 @@ class TabShellUiTest {
                 }
             }
         }
+        rule.waitForIdle()
+    }
+
+    private fun openSettings() {
+        rule.onNodeWithTag("settings.gear").performClick()
         rule.waitForIdle()
     }
 
@@ -175,8 +187,8 @@ class TabShellUiTest {
         launch()
 
         assertBarShown()
-        assertEquals(listOf("chats", "bots", "teams", "friends", "settings"), AppTab.entries.map { it.key })
-        AppTab.entries.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
+        assertEquals(listOf("chats", "notifications", "bots", "teams", "friends"), AppTab.destinations.map { it.key })
+        AppTab.destinations.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
         rule.onNodeWithTag(UiTags.tab("friends")).assertTextContains(rule.activity.getString(R.string.friends_title))
         assertSelected(AppTab.Chats)
 
@@ -257,7 +269,7 @@ class TabShellUiTest {
         rule.onNodeWithTag(UiTags.tab("friends")).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, friends))
         // Chats and Settings never badge.
         rule.onNodeWithTag(UiTags.tab("chats")).assert(!SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription))
-        rule.onNodeWithTag(UiTags.tab("settings")).assert(!SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription))
+        rule.onNodeWithTag(UiTags.tab("settings")).assertDoesNotExist()
 
         // The full count is announced, so a count past the cap is not cut to "99+" for the screen reader.
         rule.runOnUiThread { friendsBadge.value = 105 }
@@ -350,7 +362,7 @@ class TabShellUiTest {
         rule.onNodeWithTag("chats.draft").performClick()
         rule.onNodeWithTag("chats.drafts").assertTextEquals("drafts=2")
 
-        tap(AppTab.Settings)
+        openSettings()
         // Out of sight and out of the accessibility tree ...
         rule.onNodeWithTag("chats.drafts").assertDoesNotExist()
         rule.onNodeWithTag("body.settings").assertIsDisplayed()
@@ -363,18 +375,18 @@ class TabShellUiTest {
     @Test
     fun everyTabKeepsItsOwnStack() {
         launch()
-        tap(AppTab.Settings)
-        rule.onNodeWithTag("settings.push").performClick()
-        rule.onNodeWithTag("settings.push").performClick()
-        rule.onNodeWithTag("settings.depth").assertTextEquals("depth=2")
+        tap(AppTab.Bots)
+        rule.onNodeWithTag("bots.push").performClick()
+        rule.onNodeWithTag("bots.push").performClick()
+        rule.onNodeWithTag("bots.depth").assertTextEquals("depth=2")
 
         // A link elsewhere (the bar is hidden on a pushed screen) and back through the bar.
         rule.runOnUiThread { state.select(AppTab.Teams) }
         rule.waitForIdle()
         assertBarShown()
-        tap(AppTab.Settings)
+        tap(AppTab.Bots)
 
-        rule.onNodeWithTag("settings.depth").assertTextEquals("depth=2")
+        rule.onNodeWithTag("bots.depth").assertTextEquals("depth=2")
         assertNoBar()
     }
 
@@ -403,7 +415,7 @@ class TabShellUiTest {
     @Test
     fun back_onAnotherTabRootReturnsToChats() {
         launch()
-        tap(AppTab.Settings)
+        openSettings()
 
         pressBack()
 
@@ -475,7 +487,7 @@ class TabShellUiTest {
         rule.runOnUiThread { state.openSettings(SettingsRoutes.ACCOUNT, AppTab.Chats) }
         rule.waitForIdle()
 
-        assertSelected(AppTab.Settings)
+        assertEquals(AppTab.Settings, rule.runOnUiThread { state.selected })
         val jump = rule.runOnUiThread { state.settingsJump }
         assertNotNull(jump)
         assertEquals(SettingsRoutes.ACCOUNT, jump!!.route)
@@ -560,7 +572,7 @@ class TabShellUiTest {
 
         rule.onNodeWithTag(UiTags.TABS_RAIL).assertIsDisplayed()
         rule.onNodeWithTag(UiTags.TABS_BAR).assertDoesNotExist()
-        AppTab.entries.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
+        AppTab.destinations.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
         tap(AppTab.Bots)
         assertSelected(AppTab.Bots)
         rule.onNodeWithTag("bots.wide").assertTextEquals("wide=true")
@@ -628,17 +640,17 @@ class TabShellUiTest {
     fun crossingTheBreakpointKeepsChatsAndTheSelectedTab() {
         launch()
         rule.onNodeWithTag("chats.draft").performClick()
-        tap(AppTab.Settings)
+        tap(AppTab.Notifications)
 
         rule.runOnUiThread { widthDp = WIDE_WIDTH }
         rule.waitForIdle()
         rule.onNodeWithTag(UiTags.TABS_RAIL).assertIsDisplayed()
-        assertSelected(AppTab.Settings)
+        assertSelected(AppTab.Notifications)
 
         rule.runOnUiThread { widthDp = PHONE_WIDTH }
         rule.waitForIdle()
         assertBarShown()
-        assertSelected(AppTab.Settings)
+        assertSelected(AppTab.Notifications)
 
         tap(AppTab.Chats)
         rule.onNodeWithTag("chats.drafts").assertTextEquals("drafts=1")

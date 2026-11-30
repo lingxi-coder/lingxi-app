@@ -54,7 +54,7 @@ export class InboxJobs {
     if (p.type === 'heldReply') return this.held.expire(p);
     // A reply round's bids or its winners' time to start are up (`reply-round-jobs.mjs`).
     if (p.type === 'replyRound') return this.rounds.settle(p);
-    if (p.type === 'deliver') return this.delivery.deliver(p);
+    if (p.type === 'notificationDeliver') return this.delivery.deliver(p);
     if (p.type === 'fold') {
       if (await this.store.fanout(p.ref)) await this.enqueue(p);
       return;

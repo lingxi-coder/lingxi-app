@@ -141,7 +141,7 @@ final class AppNavigationModel {
         switch tab {
         case .chats: path.count
         case .settings: settingsPath.count
-        case .bots, .teams, .friends: tabs.depth[tab] ?? 0
+        case .notifications, .bots, .teams, .friends: tabs.depth[tab] ?? 0
         }
     }
 
@@ -266,7 +266,7 @@ final class AppNavigationModel {
             if !path.isEmpty { path.removeAll() }
         case .settings:
             if settingsPath.isEmpty { tabs.requestScrollToTop(.settings) } else { resetSettings() }
-        case .bots, .teams, .friends:
+        case .notifications, .bots, .teams, .friends:
             tabs.reselect(tab)
         }
     }

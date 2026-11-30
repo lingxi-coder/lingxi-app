@@ -7,7 +7,7 @@ import type { InboxItem, InboxPage } from '../../../packages/inbox/contracts.js'
 import { InboxService, type DesktopInboxSession, type InboxOptions } from '../src/main/inbox/service.js';
 import { bindInboxIpc } from '../src/main/inbox/bindIpc.js';
 import { DELIVERY_RETENTION_MS, NotificationDeliveryLedger } from '../src/main/inbox/deliveryLedger.js';
-import { NoticeDelivery } from '../src/main/inbox/notices.js';
+import { NoticeDelivery } from '../src/main/inbox/notificationDelivery.js';
 import type { AccountSessionStore } from '../src/main/account.js';
 
 const key = 'assistant:source:session';
@@ -439,7 +439,7 @@ test('a signed-in account can open its private Assistant catalog offline, while 
   await assert.rejects(f.service.request('owner', { action: 'list' }), /SOURCE_ACCESS_REQUIRED/);
 });
 
-test('local result notifications require a new committed unread ordinal, honor mute and cancel on actual read', async (t) => {
+test('local result notifications fence cutover history, preserve muted records and cancel popups after reading', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-result-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row('session', Date.now() - 5100),
@@ -448,17 +448,17 @@ test('local result notifications require a new committed unread ordinal, honor m
   t.after(() => f.service.close());
   f.service.start();
   await new Promise((resolve) => setTimeout(resolve, 220));
-  assert.deepEqual(received, [key]);
+  assert.deepEqual(received, []);
   const update = (cursor: number, at: number) => {
     const a = JSON.parse(r.row.activity_json!);
     r.row.activity_json = JSON.stringify({ ...a, cursor, lastMeaningfulAt: at, sourceRevision: cursor });
     f.service.invalidateLocal();
   };
-  update(13, Date.now() - 4380);
+  update(13, Date.now());
   await new Promise((resolve) => setTimeout(resolve, 390));
   await f.service.request(null, { action: 'markRead', key, generation: 1, through: 13, manualUnreadRevision: 0 });
   await new Promise((resolve) => setTimeout(resolve, 360));
-  assert.deepEqual(received, [key]);
+  assert.deepEqual(received, []);
   await f.service.request(null, {
     action: 'preferences',
     expectedPreferencesRevision: 0,
@@ -466,9 +466,13 @@ test('local result notifications require a new committed unread ordinal, honor m
     generation: 1,
     patch: { notificationMode: 'none' },
   });
-  update(14, Date.now() - 5100);
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  assert.deepEqual(received, [key]);
+  update(14, Date.now());
+  await new Promise((resolve) => setTimeout(resolve, 5300));
+  assert.deepEqual(received, []);
+  const { items } = await f.service.request<import('../../../packages/inbox/contracts.js').NotificationPage>(null, { action: 'notices' });
+  assert.deepEqual(items.map(item => item.through), [14, 13]);
+  await f.service.request(null, { action: 'notificationSeen', ids: [items[0]!.id] });
+  assert.deepEqual(await f.service.request(null, { action: 'notificationCount' }), { count: 1 });
   assert.equal(f.service.allowsNotifications('session'), false);
 });
 
@@ -510,6 +514,8 @@ test('first-turn failures with zero results alert immediately, keep zero unread 
   r.row.activity_json = JSON.stringify(activity);
   const create = () => fixture(null, [r], dir, { notify: (notice) => notices.push(notice) });
   const a = create();
+  activity.failureAt = Date.now();
+  r.row.activity_json = JSON.stringify(activity);
   a.service.start();
   await new Promise((r) => setTimeout(r, 230));
   assert.equal(notices.length, 1);
@@ -853,20 +859,15 @@ test('Unread and Needs attention include muted archived chats, while All, badges
   assert.equal(item.pendingActionCount, 1);
 });
 
-test('missing cloud Inbox deployment preserves signed-in local conversations', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'inbox-missing-cloud-'));
+test('transient Inbox outage preserves signed-in local conversations', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-outage-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const html of [false, true]) {
-    const f = fixture('owner', [row()], dir, { fetcher: async () => html
-      ? new Response('<html>Not found</html>', { status: 404 })
-      : Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }) });
-    const page = await f.service.request<InboxPage>('owner', { action: 'list' });
-    assert.equal(page.partialOffline, true);
-    assert.equal(page.cloudUnavailable, true);
-    assert.equal(page.items[0].key, key);
-    await assert.rejects(f.service.request('other', { action: 'list' }), /INVALID_SESSION/);
-    f.service.close();
-  }
+  const f = fixture('owner', [row()], dir, { fetcher: async () => new Response(null, { status: 503 }) });
+  t.after(() => f.service.close());
+  const page = await f.service.request<InboxPage>('owner', { action: 'list' });
+  assert.equal(page.partialOffline, true);
+  assert.equal(page.items[0].key, key);
+  await assert.rejects(f.service.request('other', { action: 'list' }), /INVALID_SESSION/);
 });
 
 test('Inbox refreshes a rejected token once while preserving permission denial', async (t) => {
@@ -894,48 +895,20 @@ test('Inbox refreshes a rejected token once while preserving permission denial',
   assert.deepEqual(refreshes, [false]);
 });
 
-test('missing cloud service suspends auth-error subscriptions and reconnects after recovery', async (t) => {
+test('an HTTP outage leaves the account subscription enabled', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-cloud-watch-recovery-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   let available = false, watches = 0;
   const f = fixture('owner', [row()], dir, {
-    fetcher: async () => available ? Response.json({ items: [], next: null })
-      : Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }),
-    watch: () => { watches++; return () => {}; },
-  });
-  t.after(() => f.service.close());
-  await f.service.request('owner', { action: 'list' });
-  f.service.start();
-  await new Promise(resolve => setTimeout(resolve, 50));
-  assert.equal(watches, 0, 'unavailable deployment cannot replace local rows with SDK auth errors');
-  available = true;
-  const page = await f.service.request<InboxPage>('owner', { action: 'list' });
-  for (let i = 0; i < 100 && !watches; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(watches, 1, 'a successful cloud request restores subscriptions');
-  assert.equal(page.items[0].key, key);
-  assert.equal(page.cloudUnavailable, undefined);
-});
-
-test('late cloud connection cannot add a duplicate watcher after unavailable-service recovery', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'inbox-late-cloud-watch-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  let resolveFirst!: (value: never) => void;
-  const first = new Promise<never>(resolve => { resolveFirst = resolve; });
-  let connections = 0, watches = 0, available = false;
-  const f = fixture('owner', [row()], dir, {
-    teams: { firestore: async () => ++connections === 1 ? first : ({ db: {} } as never) },
-    fetcher: async () => available ? Response.json({ items: [], next: null })
-      : Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }),
+    fetcher: async () => available ? Response.json({ items: [], next: null }) : new Response(null, { status: 503 }),
     watch: () => { watches++; return () => {}; },
   });
   t.after(() => f.service.close());
   f.service.start();
-  await f.service.request('owner', { action: 'list' });
-  available = true;
-  await f.service.request('owner', { action: 'list' });
+  assert.equal((await f.service.request<InboxPage>('owner', { action: 'list' })).partialOffline, true);
   for (let i = 0; i < 100 && !watches; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(watches, 1);
-  resolveFirst({ db: {} } as never);
-  await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(watches, 1, 'a stale Firestore handshake must not install another listener');
+  available = true;
+  assert.equal((await f.service.request<InboxPage>('owner', { action: 'list' })).items[0].key, key);
+  assert.equal(watches, 1);
 });

@@ -31,6 +31,7 @@ final class AppNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNoti
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         if !IsolatedSimulatorTesting.enabled {
+            LegacyNotificationCleanup.remove()
             PushRegistration.shared.start()
             Self.cronBackgroundBridge.registerAtLaunch(
                 taskIdentifier: cronBackgroundTaskIdentifier,
@@ -51,15 +52,18 @@ final class AppNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNoti
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let payload = notification.request.content.userInfo
-        if payload["kind"] as? String == "inbox" {
-            await MainActor.run {
+        if payload["kind"] as? String == "notification" {
+            return await MainActor.run {
                 guard !IsolatedSimulatorTesting.enabled,
-                      let push = InboxPush.parse(payload, currentUID: Auth.auth().currentUser?.uid,
-                                                enabled: NotificationPreferencesStore.load().enabled) else { return }
-                Task { await InboxStore.shared.receive(push) }
+                      let uid = Auth.auth().currentUser?.uid,
+                      NotificationPreferencesStore.load().enabled,
+                      let id = InboxPush.notificationID(payload, currentUID: uid) else { return [] }
+                if payload["eventKind"] as? String == "invite" { return [.banner, .sound, .list] }
+                Task { await InboxStore.shared.receiveNotification(id, recipient: uid) }
+                return []
             }
-            return []
         }
+        if LegacyNotificationCleanup.isLegacy(payload) { return [] }
         if PushMessagePolicy.isRemote(payload) {
             return await MainActor.run {
                 PushMessagePolicy.accepts(notification.request.content.userInfo,
@@ -77,15 +81,18 @@ final class AppNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNoti
         didReceive response: UNNotificationResponse
     ) async {
         let userInfo = response.notification.request.content.userInfo
-        if userInfo["kind"] as? String == "inbox" {
+        if userInfo["kind"] as? String == "notification" {
             await MainActor.run {
+                let currentUID = Auth.auth().currentUser?.uid
                 guard !IsolatedSimulatorTesting.enabled,
-                      let push = InboxPush.parse(userInfo, currentUID: Auth.auth().currentUser?.uid,
-                                                enabled: NotificationPreferencesStore.load().enabled) else { return }
-                Task { await InboxStore.shared.open(push) }
+                      let uid = userInfo["recipientUid"] as? String,
+                      currentUID == nil || currentUID == uid,
+                      let id = InboxPush.notificationID(userInfo, currentUID: uid) else { return }
+                Task { await InboxStore.shared.openNotification(id, recipient: uid) }
             }
             return
         }
+        if LegacyNotificationCleanup.isLegacy(userInfo) { return }
         if PushMessagePolicy.isRemote(userInfo) {
             let action = await MainActor.run {
                 PushMessagePolicy.remoteControlAction(userInfo, uid: Auth.auth().currentUser?.uid,
@@ -113,5 +120,41 @@ final class AppNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNoti
 
     private func conversationAction(from userInfo: [AnyHashable: Any]) -> LingxiAppAction? {
         ConversationNotificationRoute.appAction(from: userInfo)
+    }
+}
+
+
+private enum LegacyNotificationCleanup {
+    static func isLegacy(_ payload: [AnyHashable: Any]) -> Bool {
+        guard let kind = payload["kind"] as? String else { return false }
+        return ["inbox", "team_message", "friend_message", "friend_offer", "reply_approval"].contains(kind)
+    }
+
+    static func remove() {
+        let defaults = UserDefaults.standard, completed = "notificationCenter.legacyRemoved"
+        guard !defaults.bool(forKey: completed) else { return }
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("notifications.") {
+            defaults.removeObject(forKey: key)
+        }
+        let root = URL.applicationSupportDirectory.appending(path: "UnifiedInbox")
+        let accounts = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        var finished = true
+        for account in accounts {
+            let file = account.appending(path: "state.json")
+            guard let data = try? Data(contentsOf: file),
+                  var state = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  state.removeValue(forKey: "delivered") != nil else { continue }
+            do { try InboxFiles.write(JSONSerialization.data(withJSONObject: state), to: file) }
+            catch { finished = false }
+        }
+        let removedFiles = finished
+        Task { @MainActor in
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            let pending = await center.pendingNotificationRequests()
+            center.removeDeliveredNotifications(withIdentifiers: delivered.filter { isLegacy($0.request.content.userInfo) }.map { $0.request.identifier })
+            center.removePendingNotificationRequests(withIdentifiers: pending.filter { isLegacy($0.content.userInfo) }.map(\.identifier))
+            if removedFiles { defaults.set(true, forKey: completed) }
+        }
     }
 }

@@ -2,6 +2,7 @@ import { formatTags, messageFormatParts, type MessageFormat } from './message-fo
 import { mentionTextParts } from './mentions.js';
 import {SourceNoticePreview} from '../inbox/SourceNoticePreview';
 import type {InboxNoticeTarget} from '../inbox/contracts';
+import { NotificationsContext } from '../inbox/NotificationCenter';
 import { durableReadFrontier,observeTranscript,type VisibleReadFrontier } from '../inbox/visibility.js';
 import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { canChannelSend } from './channel-settings';
@@ -154,6 +155,7 @@ export function CreationBanner({ workspace, snapshot, locale }: { workspace: Tea
 type Pane = TeamConversationViewProps & { conversation: TeamConversation; model: NonNullable<TeamsSnapshot['messaging']>; team: NonNullable<TeamsSnapshot['team']> };
 
 function ConversationPane({ workspace, snapshot, conversation, model, team, detailsOpen, onToggleDetails, panelId, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
+  const notifications = useContext(NotificationsContext);
   const t = useTeamsText(locale);
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
   const uid = snapshot.uid, messages = snapshot.messages, tag = intlTag(locale);
@@ -508,9 +510,11 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     readFrontier.current=frontier;
     return observeTranscript(node,frontier, {
       isForeground: () => foreground.current,
+      ...(notifications ? { onViewedMessages: (ids: string[]) =>
+        notifications.observe('team:' + team.id + ':' + conversation.id, team.generation, ids) } : {}),
       onRecheck: recheck => { recheckRead.current = recheck; return () => { recheckRead.current = undefined; }; },
     });
-  },[model,conversation.id]);
+  },[model,conversation.id,notifications]);
   useEffect(()=>readFrontier.current?.advance(conversation.lastReadSeq),[conversation.lastReadSeq]);
   useEffect(() => {
     const node = content.current, box = scroller.current;

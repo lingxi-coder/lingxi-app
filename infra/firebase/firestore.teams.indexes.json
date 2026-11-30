@@ -325,6 +325,10 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
+          "fieldPath": "notificationVersion",
+          "order": "ASCENDING"
+        },
+        {
           "fieldPath": "lastActivityAt",
           "order": "DESCENDING"
         },
@@ -332,6 +336,23 @@
           "fieldPath": "__name__",
           "order": "ASCENDING"
         }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "retainUntil", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "result", "order": "ASCENDING" },
+        { "fieldPath": "actionUntil", "order": "ASCENDING" }
       ]
     },
     {
@@ -851,6 +872,12 @@
     },
     {
       "collectionGroup": "inboxDeliveryKeys",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "notificationReceipts",
       "fieldPath": "expiresAt",
       "ttl": true,
       "indexes": []

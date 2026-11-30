@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { watchInbox } from '../../../../../packages/inbox/firestore.js';
+import { watchInbox, watchNotifications } from '../../../../../packages/inbox/firestore.js';
 import {
   INBOX_PAGE_SIZE,
   isUnread,
@@ -7,7 +7,9 @@ import {
   needsAttention,
   type InboxCommand,
   type InboxItem,
+  type InboxNotice,
   type InboxPage,
+  type NotificationPage,
 } from '../../../../../packages/inbox/contracts.js';
 import type { Account, TeamsService } from '../teams/service.js';
 import type { NotificationKind } from '../../shared/notificationPreferences.js';
@@ -29,8 +31,9 @@ import {
   type LocalEntry,
 } from './local.js';
 import { SummaryPublisher } from './publisher.js';
-import { NoticeDelivery } from './notices.js';
+import { NoticeDelivery } from './notificationDelivery.js';
 import { NotificationDeliveryLedger } from './deliveryLedger.js';
+import { LocalNotifications, localNotificationID } from './localNotifications.js';
 export type { DesktopInboxSession } from './local.js';
 
 export interface InboxOptions {
@@ -43,7 +46,7 @@ export interface InboxOptions {
   activityPage?: (ref: SessionRef, after: number) => Promise<AssistantActivityPage>;
   isFocused?: () => boolean;
   notify?: (notice: InboxNotification & { key: string; generation: number }) => void;
-  notificationsEnabled?: () => boolean;
+  notificationsEnabled?: (kind?: string) => boolean;
   endpoint?: string;
   fetcher?: typeof fetch;
   watch?: typeof watchInbox;
@@ -52,7 +55,7 @@ function transient(error: unknown) {
   return (
     error instanceof TypeError ||
     (error instanceof Error &&
-      ['INBOX_OFFLINE', 'INBOX_SERVICE_UNAVAILABLE', 'TimeoutError', 'AbortError'].includes(
+      ['INBOX_OFFLINE', 'TimeoutError', 'AbortError'].includes(
         error.message.startsWith('INBOX_') ? error.message : error.name,
       ))
   );
@@ -61,6 +64,10 @@ const allowed = new Set([
   'list',
   'get',
   'notices',
+  'notice',
+  'notificationCount',
+  'notificationSeen',
+  'notificationObserved',
   'markAllRead',
   'markAllReadSnapshot',
   'readBatchStatus',
@@ -80,6 +87,8 @@ const byPosition = (a: Position, b: Position) =>
   (a.pinOrder ?? Number.MAX_SAFE_INTEGER) - (b.pinOrder ?? Number.MAX_SAFE_INTEGER) ||
   b.lastActivityAt - a.lastActivityAt ||
   (a.key < b.key ? -1 : Number(a.key > b.key));
+const noticePosition = (row: InboxNotice) => ({ key: row.id, lastActivityAt: row.lastActivityAt });
+const validNoticeId = (id: string) => typeof id === 'string' && /^[a-f0-9]{64}$/u.test(id);
 function matchesArchiveView(archived: boolean, view: { archived?: boolean; filter?: string }) {
   if (view.archived === true) return archived;
   return !archived || view.filter === 'unread' || view.filter === 'attention';
@@ -91,6 +100,7 @@ export class InboxService {
   private readonly notices: NoticeDelivery;
   private readonly stopAccount: () => void;
   private readonly ledger: NotificationDeliveryLedger;
+  private readonly localNotices: LocalNotifications;
   private uid: string | null;
   private epoch = 0;
   private authenticationEpoch: number;
@@ -101,7 +111,6 @@ export class InboxService {
   private localWakeAt = Infinity;
   private closed = false;
   private cloudBadge = 0;
-  private cloudUnavailable = false;
   private watchRevision = 0;
   private readonly deviceId: string;
   private presenceActive = false;
@@ -124,6 +133,7 @@ export class InboxService {
     this.store = new LocalInboxStore(opts.userData);
     this.deviceId = this.store.deviceId();
     this.ledger = new NotificationDeliveryLedger(opts.userData, () => this.uid);
+    this.localNotices = new LocalNotifications(opts.userData);
     this.publisher = new SummaryPublisher(
       this.store,
       opts.sourceCredentials,
@@ -138,7 +148,7 @@ export class InboxService {
       this.ledger,
       (uid, epoch) => !this.closed && this.uid === uid && this.epoch === epoch,
       (key) => this.isKeyVisible(key),
-      () => opts.notificationsEnabled?.() !== false,
+      (kind) => opts.notificationsEnabled?.(kind) !== false,
       (n) => {
         if (opts.isFocused?.()) this.notifyInApp(n);
         else opts.notify?.(n);
@@ -210,7 +220,6 @@ export class InboxService {
     this.presenceActive = false;
     this.projection = undefined;
     this.cloudBadge = 0;
-    this.cloudUnavailable = false;
     this.notices.reset();
     if (this.started && !this.closed) {
       this.connect();
@@ -225,10 +234,10 @@ export class InboxService {
   private connect() {
     const uid = this.uid,
       epoch = this.epoch;
-    if (!uid || this.cloudUnavailable) return;
+    if (!uid) return;
     const revision = ++this.watchRevision;
     const error = (err: Error) => {
-      if (this.closed || uid !== this.uid || epoch !== this.epoch || this.cloudUnavailable || revision !== this.watchRevision) return;
+      if (this.closed || uid !== this.uid || epoch !== this.epoch || revision !== this.watchRevision) return;
       this.stopWatch?.();
       this.stopWatch = undefined;
       const code = (err as Error & { code?: string }).code;
@@ -247,15 +256,14 @@ export class InboxService {
     void Promise.all([this.opts.teams.firestore(uid), import('firebase/firestore')])
       .then(([{ db }, sdk]) => {
         this.check(uid, epoch);
-        if (this.cloudUnavailable || revision !== this.watchRevision) return;
-        this.stopWatch = (this.opts.watch ?? watchInbox)(
+        if (revision !== this.watchRevision) return;
+        const stopInbox = (this.opts.watch ?? watchInbox)(
           sdk,
           db,
           uid,
           () => {
             if (this.closed || epoch !== this.epoch || revision !== this.watchRevision) return;
             this.signal('dirty');
-            if (this.opts.notify) this.notices.changed(uid, epoch);
           },
           (count) => {
             if (this.closed || epoch !== this.epoch || revision !== this.watchRevision) return;
@@ -264,6 +272,12 @@ export class InboxService {
           },
           error,
         );
+        const stopNotices = !this.opts.watch ? watchNotifications(sdk, db, uid, () => {
+          if (this.closed || epoch !== this.epoch || revision !== this.watchRevision) return;
+          this.signal('notifications');
+          if (this.opts.notify) this.notices.changed(uid, epoch);
+        }, error) : undefined;
+        this.stopWatch = () => { stopInbox(); stopNotices?.(); };
       })
       .catch(error);
   }
@@ -291,21 +305,10 @@ export class InboxService {
   allowsNotifications(sessionId: string, kind?: NotificationKind) {
     if (this.closed || !this.store.allowsNotifications(JSON.stringify(this.uid), sessionId)) return false;
     const key = this.known.get(sessionId);
-    if (
-      key &&
-      this.uid &&
-      (kind === 'agent_needs_input' || kind === 'permission_prompt') &&
-      this.store.enabled(this.uid) &&
-      !this.store.privateChatKeys(this.uid).has(key)
-    ) {
-      const source = key.split(':')[1];
-      const generation = this.store.sources(this.uid).find((b) => b.source === source && b.enabled)?.generation;
-      if (generation && this.store.publication(this.uid, key)?.generation === generation) return false;
-    }
-    return true;
+    return !key || (kind !== 'agent_needs_input' && kind !== 'permission_prompt');
   }
   private queueLocalAlerts(delay = 150) {
-    if (this.closed || !this.started || !this.opts.notify) return;
+    if (this.closed || !this.started) return;
     const next = Date.now() + delay;
     if (this.localAlertTimer && this.localWakeAt <= next) return;
     clearTimeout(this.localAlertTimer);
@@ -326,51 +329,66 @@ export class InboxService {
       this.closed ||
       version !== this.alertVersion ||
       this.epoch !== epoch ||
-      this.uid !== uid ||
-      this.opts.notificationsEnabled?.() === false
+      this.uid !== uid
     )
       return;
     const now = Date.now();
-    let due = Infinity;
+    const scope = JSON.stringify(uid);
+    let due = Infinity, changed = false;
+    const pending = new Set<string>();
     for (const [key, row] of projection.local) {
       const entry = entries.get(key);
-      if (!entry || row.archived || row.notificationMode === 'none') continue;
+      if (!entry) continue;
+      const action = entry.summary.pendingActionCount > 0 && entry.summary.pendingActionRevision
+        ? entry.summary.pendingActionRevision : 0;
+      const actionID = localNotificationID(scope, key, 'pending:' + action);
+      if (action) pending.add(actionID);
       const failure =
         entry.item.attentionKind === 'failure' &&
         ordinal(entry.summary.failureAt) &&
         entry.summary.failureAt > 0 &&
         ordinal(entry.summary.failureRevision) &&
         entry.summary.failureRevision > 0;
-      if (failure && this.store.failureObserved(JSON.stringify(uid), key, entry.summary.failureRevision)) continue;
-      if (!failure && (!row.unreadCount || !entry.summary.previewKind)) continue;
-      const eventAt = failure ? entry.summary.failureAt : entry.summary.lastActivityAt;
-      if (!eventAt || eventAt < now - 3600000 || eventAt > now + 60000) continue;
-      const id = failure
-        ? 'failure:' + key + ':' + entry.summary.failureRevision
-        : 'source:' + key + ':' + row.sourceCursor;
-      if (this.ledger.has(id, now)) continue;
-      const at = eventAt + (failure || entry.summary.previewKind === 'failure' ? 0 : 5000);
-      if (at > now) {
-        due = Math.min(due, at);
-        continue;
+      const events: Array<Pick<InboxNotice, 'id' | 'kind' | 'lastActivityAt' | 'result'>> = [];
+      if (action && entry.summary.pendingActionAt) events.push({
+        id: actionID, kind: row.state === 'waiting_for_approval' ? 'approval' : 'input',
+        result: 'pending', lastActivityAt: entry.summary.pendingActionAt,
+      });
+      if (failure) events.push({
+        id: localNotificationID(scope, key, 'failure:' + entry.summary.failureRevision),
+        kind: 'failure', lastActivityAt: entry.summary.failureAt,
+      });
+      else if (entry.summary.previewKind && row.sourceCursor) events.push({
+        id: localNotificationID(scope, key, 'result:' + row.sourceCursor),
+        kind: entry.summary.previewKind === 'taskResult' ? 'completion' : 'reply',
+        lastActivityAt: entry.summary.lastActivityAt,
+      });
+      for (const event of events) {
+        const deliverAfter = event.lastActivityAt + (event.result === 'pending' ? 6000 : event.kind === 'failure' ? 0 : 5000);
+        const item: InboxNotice = {
+          ...event, key, title: row.title, sourceLabel: row.sourceLabel ?? '', generation: row.ref.generation,
+          through: row.sourceCursor, seenAt: null, deliverAfter, deliverable: false,
+        };
+        changed = this.localNotices.record(scope, item, now) || changed;
+        if (row.archived || row.notificationMode === 'none' || !this.opts.notify ||
+            this.opts.notificationsEnabled?.(event.kind) === false || event.lastActivityAt < now - 3600000 ||
+            (event.result !== 'pending' && event.kind !== 'failure' && row.readThrough >= item.through) ||
+            (event.kind === 'failure' && this.store.failureObserved(scope, key, entry.summary.failureRevision ?? 0)) ||
+            this.localNotices.item(scope, event.id)?.seenAt !== null || this.ledger.has(event.id, now)) continue;
+        if (deliverAfter > now) {
+          due = Math.min(due, deliverAfter);
+          continue;
+        }
+        if (this.isKeyVisible(key) || this.isVisible(entry.ref.sessionId)) continue;
+        const notice = { id: event.id, key, generation: row.ref.generation, ref: entry.ref, kind: event.kind,
+          through: row.sourceCursor || undefined, title: 'LingXi', body: 'Task update' };
+        if (this.opts.isFocused?.()) this.notifyInApp(notice);
+        else this.opts.notify(notice);
+        this.ledger.remember([event.id], now);
       }
-      if (this.isKeyVisible(key) || this.isVisible(entry.ref.sessionId)) continue;
-      const notice = {
-        key,
-        generation: row.ref.generation,
-        ref: entry.ref,
-        kind: failure || entry.summary.previewKind === 'failure' ? 'failure'
-          : entry.summary.previewKind === 'taskResult' ? 'completion' : 'reply',
-        ...(!failure || entry.summary.previewKind === 'failure' ? { through: row.sourceCursor } : {}),
-        title: 'LingXi',
-        body: 'Conversation update',
-      };
-      if (this.opts.isFocused?.()) this.notifyInApp(notice);
-      else this.opts.notify?.(notice);
-      const delivered =
-        failure && entry.summary.previewKind === 'failure' ? [id, 'source:' + key + ':' + row.sourceCursor] : [id];
-      this.ledger.remember(delivered, now);
     }
+    if (this.localNotices.reconcile(scope, new Set(projection.local.keys()), pending, now) || changed)
+      this.signal('notifications');
     if (Number.isFinite(due)) this.queueLocalAlerts(Math.max(1, due - Date.now()));
   }
   private emitBadge() {
@@ -578,26 +596,12 @@ export class InboxService {
     if (response.status === 401 && !refreshed) return this.post<T>(uid, epoch, command, true);
     const value = await response.json().catch(() => ({}));
     this.check(uid, epoch);
-    // An older deployment has no Inbox route. Preserve the authorized local
-    // projection while cloud service is unavailable; this is not a login failure.
-    if (response.status === 404 && (!value.error || value.error === 'NOT_FOUND' || value.error?.code === 'NOT_FOUND')) {
-      this.cloudUnavailable = true;
-      this.watchRevision++;
-      this.stopWatch?.();
-      this.stopWatch = undefined;
-      clearTimeout(this.reconnect);
-      throw new Error('INBOX_SERVICE_UNAVAILABLE');
-    }
     if (!response.ok)
       throw new Error(
         typeof value.error === 'string'
           ? value.error
           : (value.error?.code ?? (response.status === 401 ? 'INVALID_SESSION' : 'INBOX_REQUEST_FAILED')),
       );
-    if (this.cloudUnavailable) {
-      this.cloudUnavailable = false;
-      if (this.started) this.connect();
-    }
     return value;
   }
   private localProjection() {
@@ -719,6 +723,39 @@ export class InboxService {
     this.check(uid);
     if (!c || !allowed.has(c.action) || JSON.stringify(c).length > 64000) throw new Error('INVALID_INPUT');
     const epoch = this.epoch;
+    const scope = JSON.stringify(uid), now = Date.now();
+    if (c.action === 'notice') {
+      if (!validNoticeId(c.id)) throw new Error('INVALID_INPUT');
+      const item = this.localNotices.item(scope, c.id);
+      if (item && (await this.localProjection()).local.has(item.key)) {
+        this.check(uid, epoch);
+        return { item } as T;
+      }
+    }
+    if (c.action === 'notificationSeen') {
+      if (!Array.isArray(c.ids) || !c.ids.length || c.ids.length > INBOX_PAGE_SIZE || !c.ids.every(validNoticeId))
+        throw new Error('INVALID_INPUT');
+      const remote = c.ids.filter(id => !this.localNotices.item(scope, id));
+      if (this.localNotices.seen(scope, c.ids, now)) this.signal('notifications');
+      if (uid && remote.length) return this.post<T>(uid, epoch, { ...c, ids: remote });
+      return { ok: true } as T;
+    }
+    if (c.action === 'notificationCount') {
+      const cloud = uid ? await this.post<{ count: number }>(uid, epoch, c) : { count: 0 };
+      this.check(uid, epoch);
+      return { count: cloud.count + this.localNotices.count(scope, now) } as T;
+    }
+    if (c.action === 'notices') {
+      if (c.after && (!validNoticeId(c.after.key) || !ordinal(c.after.lastActivityAt))) throw new Error('INVALID_INPUT');
+      const cloud = uid ? await this.post<NotificationPage>(uid, epoch, c) : { items: [], next: null };
+      const projection = await this.localProjection();
+      this.check(uid, epoch);
+      const local = this.localNotices.page(scope, c.after, INBOX_PAGE_SIZE + 1, now)
+        .filter(row => projection.local.has(row.key) && (!cloud.next || byPosition(noticePosition(row), cloud.next) <= 0));
+      const merged = [...local, ...cloud.items].sort((a, b) => byPosition(noticePosition(a), noticePosition(b)));
+      const items = merged.slice(0, INBOX_PAGE_SIZE);
+      return { items, next: merged.length > INBOX_PAGE_SIZE ? noticePosition(items.at(-1)!) : cloud.next } as T;
+    }
     if (c.action === 'markAllReadSnapshot' || c.action === 'readBatchStatus')
       return (await this.snapshotBatch(uid, epoch, c)) as T;
     if (c.action === 'list') return (await this.list(uid, epoch, c)) as T;
@@ -780,7 +817,6 @@ export class InboxService {
       }
     }
     if (!uid) {
-      if (c.action === 'notices') return { items: [], next: null } as T;
       if (c.action === 'accountPreferences' && c.dmReceipts === undefined) return { dmReceipts: false } as T;
       throw new Error('SIGN_IN_REQUIRED');
     }
@@ -826,12 +862,11 @@ export class InboxService {
       throw new Error('INVALID_INPUT');
     const prefix = normalizeTitle(c.searchPrefix ?? ''),
       compare = prefix ? byTitle : byPosition;
-    let partialOffline = false, cloudUnavailable = false;
+    let partialOffline = false;
     const cloudPage = uid
       ? this.post<InboxPage>(uid, epoch, c).catch((error) => {
           if (!transient(error)) throw error;
           partialOffline = true;
-          cloudUnavailable = error instanceof Error && error.message === 'INBOX_SERVICE_UNAVAILABLE';
           return { items: [], next: null };
         })
       : { items: [], next: null };
@@ -882,7 +917,7 @@ export class InboxService {
             ...(prefix ? { titleSort: titleOf(last) } : { pinOrder: last.pinOrder }),
           }
         : (cloud.next ?? null);
-    return { items, next, ...(partialOffline ? { partialOffline: true } : {}), ...(cloudUnavailable ? { cloudUnavailable: true } : {}) };
+    return { items, next, ...(partialOffline ? { partialOffline: true } : {}) };
   }
   close() {
     this.closed = true;
@@ -899,6 +934,7 @@ export class InboxService {
     this.publisher.close();
     this.notices.reset();
     this.ledger.close();
+    this.localNotices.close();
     this.store.close();
     this.events.removeAllListeners();
     this.focusedKeys.clear();

@@ -260,3 +260,18 @@
   .chat-main:has(.tw-settings-surface[data-panel-mode='overlay']) > .chat-drawer-toggle { visibility: hidden; }
   .chat-main .tw-drawer-head.tw-conv-head { padding-inline-start: 14px; }
 }
+.chat-side-destinations {
+  padding: .25rem .75rem;
+}
+.chat-side-destinations .chat-side-row {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding-inline: .75rem;
+}
+.chat-main > .lx-notification-center { min-height: 0; flex: 1; }
+.chat-main > .lx-inbox { min-height: 0; flex: 1; }
+@media (max-width: 760px) {
+  .chat-main > .lx-notification-center h1,
+  .chat-main > .lx-inbox .lx-inbox-title { padding-inline-start: 2.75rem; }
+}

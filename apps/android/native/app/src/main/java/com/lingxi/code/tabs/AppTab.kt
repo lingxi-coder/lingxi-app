@@ -18,12 +18,14 @@ import kotlinx.coroutines.flow.emptyFlow
 /** The five top-level destinations of the app shell. [key] is stable: it names the saved state and the test tags. */
 enum class AppTab(val key: String) {
     Chats("chats"),
+    Notifications("notifications"),
     Bots("bots"),
     Teams("teams"),
     Friends("friends"),
     Settings("settings");
 
     companion object {
+        val destinations = entries.filterNot { it == Settings }
         fun fromKey(key: String?): AppTab? = entries.firstOrNull { it.key == key }
     }
 }

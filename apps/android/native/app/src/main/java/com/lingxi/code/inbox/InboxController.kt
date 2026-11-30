@@ -55,6 +55,7 @@ internal class InboxController private constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val store = InboxStorage(context)
+    internal val notifications = NotificationsModel(context, scope, ::request)
     private val mutable = MutableStateFlow(InboxState())
     val state = mutable.asStateFlow()
     private val projection = MutableStateFlow<Map<String, InboxItem>>(emptyMap())
@@ -125,6 +126,7 @@ internal class InboxController private constructor(
         scope.launch {
             com.lingxi.code.connectivity.ConnectivityObserver(context).isOnline.collect { connected ->
                 networkOnline = connected
+                notifications.networkChanged(connected)
                 mutable.update { it.copy(online = connected) }
                 if (!connected) clearSignalAuthority()
                 else if (owner != null && (state.value.failed || signals.value == null)) refreshSoon()
@@ -163,6 +165,7 @@ internal class InboxController private constructor(
         if (owner == uid && localOwner.isNotEmpty()) return
         owner = uid
         localOwner = uid ?: "local:$deviceIdSeed"
+        notifications.accountChanged(uid, localOwner)
         registrations.forEach(ListenerRegistration::remove)
         registrations.clear()
         loadJob?.cancel()
@@ -225,6 +228,9 @@ internal class InboxController private constructor(
             }
         }
         val root = db.collection("users").document(uid)
+        registrations += root.collection("notificationBadges").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, _ ->
+            if (valid(uid) && snapshot?.metadata?.isFromCache == false) notifications.changed()
+        }
         registrations += root.collection("inboxSignals").limit(16).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
             if (!valid(uid)) return@addSnapshotListener
             if (error != null) {
@@ -789,6 +795,7 @@ internal class InboxController private constructor(
             if (!entry.publishable || cloudEnabled || item.sourceRevision <= (previous?.sourceRevision ?: -1)) continue
             val actionChanged = item.pendingActionRevision != previous?.pendingActionRevision || item.state != previous?.state
             if (actionChanged) AssistantInboxAlerts.cancelPending(item.ref)
+            if (previous != null && previous.pendingActionCount > item.pendingActionCount) notifications.resolveLocal(item.key)
             val newFailure = item.state == "failed" && (item.failureRevision ?: 0) > (previous?.failureRevision ?: 0)
             val kind = when {
                 item.pendingActionCount > 0 && actionChanged -> if (item.state == "waiting_for_approval") "approval" else "input"
@@ -799,11 +806,15 @@ internal class InboxController private constructor(
             }
             val action = kind in setOf("input", "approval")
             val eventTime = if (action) item.pendingActionAt ?: 0 else if (newFailure) item.failureAt ?: 0 else item.lastActivityAt
-            if (eventTime <= 0) continue
+            if (eventTime < notifications.startedAt) continue
             val personal = localAssistant.value.firstOrNull { it.key == item.key }
-            if (personal?.archived == true || personal?.notificationMode == "none") continue
             val revision = if (action) item.pendingActionRevision ?: item.sourceRevision else if (newFailure) item.failureRevision ?: item.sourceRevision else item.sourceRevision
-            AssistantInboxAlerts.local(context, localOwner, InboxAlert(item.ref, "${item.key}:$revision:$kind",
+            val id = java.security.MessageDigest.getInstance("SHA-256").digest("${item.key}:$revision:$kind".toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            notifications.addLocal(NotificationEntry(id, item.key, item.ref.generation, item.sourceCursor, kind, item.title,
+                "Assistant", eventTime, false, null, null, null, "pending".takeIf { action }))
+            if (personal?.archived == true || personal?.notificationMode == "none") continue
+            AssistantInboxAlerts.local(context, localOwner, InboxAlert(item.ref, id,
                 kind, item.sourceCursor, item.title, "", eventTime + 3_600_000, if (action) item.pendingActionRevision else null,
                 deliverAfter = eventTime + if (action) 6_000 else if (kind == "completion") 5_000 else 0,
                 failureRevision = item.failureRevision.takeIf { newFailure }))
@@ -906,6 +917,7 @@ internal class InboxController private constructor(
     fun setForeground(foreground: Boolean) {
         _foreground.value = foreground
         if (!foreground) _banner.value = null else {
+            notifications.changed()
             pruneExpired()
             publishRows()
             scheduleLeaseExpiry()
@@ -978,38 +990,51 @@ internal class InboxController private constructor(
             .optJSONObject("item")?.let(InboxItem::parse)?.takeIf { it.ref.generation == generation }
     }
 
-    suspend fun openNotice(target: InboxNoticeTarget, assistantPreview: suspend (InboxItem, InboxNoticeTarget) -> List<String>?): InboxNoticePreview? {
+    suspend fun openNotice(entry: NotificationEntry, assistantPreview: suspend (InboxItem, InboxNoticeTarget) -> List<String>?): InboxNoticePreview? {
         val now = System.currentTimeMillis()
+        val ref = entry.ref ?: return null
+        val target = InboxNoticeTarget(ref, entry.id, entry.kind, entry.through, entry.lastActivityAt + 30 * 86_400_000L,
+            entry.messageId, entry.taskId)
         if (!target.isValid(now)) return null
         val uid = owner
         if (target.ref.generation == 0L) {
             val deviceOwner = localOwner
-            if (!withContext(Dispatchers.IO) { store.wasAdmitted(deviceOwner, target.ledgerKey(), now) } || localOwner != deviceOwner) return null
             val row = findCloud(target.ref.key, 0) ?: return null
             val bodies = assistantPreview(row, target) ?: return null
             if (localOwner != deviceOwner || !target.isValid(System.currentTimeMillis())) return null
             return InboxNoticePreview(target, row, bodies)
         }
         if (uid == null || !valid(uid)) return null
-        val doc = request(uid, JSONObject().put("action", "notice").put("id", target.id).put("deviceId", deviceIdSeed))
-            .optJSONObject("item") ?: return null
-        val verified = target.verifiedBy(doc, now) ?: return null
-        val row = findCloud(target.ref.key, target.ref.generation) ?: return null
-        if (row.sourceCursor < verified.through || !valid(uid)) return null
-        val bodies = if (row.ref.kind == "assistant") assistantPreview(row, verified) ?: return null
-        else threadPreview(uid, verified) ?: return null
-        if (!valid(uid) || !verified.isValid(System.currentTimeMillis())) return null
-        return InboxNoticePreview(verified, row, bodies)
+        val row = if (networkOnline) findCloud(ref.key, ref.generation) else snapshot(ref)
+        if (row == null || row.sourceCursor < target.through || !valid(uid)) return null
+        val bodies = if (row.ref.kind == "assistant") assistantPreview(row, target).orEmpty()
+        else if (networkOnline) threadPreview(uid, target).orEmpty() else emptyList()
+        if (!valid(uid)) return null
+        return InboxNoticePreview(target, row, bodies)
     }
 
     private suspend fun threadPreview(uid: String, target: InboxNoticeTarget): List<String>? {
-        // A live task without a message ID is validated by notice lookup.
-        if (target.through == 0L || target.messageId == null && target.taskId != null) return emptyList()
         val ref = target.ref
         val field = if (ref.kind == "service") "serviceId" else "teamId"
         val user = auth.currentUser?.takeIf { it.uid == uid } ?: return null
         val token = user.getIdToken(false).await().token ?: return null
         if (!valid(uid)) return null
+        if (target.taskId != null && (target.through == 0L || target.messageId == null)) {
+            suspend fun execute(action: String, payload: JSONObject): JSONObject =
+                TeamHttp.request("$TEAMS_API_ROOT/v1/teams/messages", token, JSONObject()
+                    .put("schemaVersion", 1).put("commandId", java.util.UUID.randomUUID().toString())
+                    .put(field, ref.sourceId).put("generation", ref.generation).put("action", action).put("payload", payload))
+            val task = execute("getTask", JSONObject().put("taskId", target.taskId))
+            if (task.optString("taskId") != target.taskId || task.optString("conversationId") != ref.conversationId) return null
+            if (ref.kind == "team" && task.optString("state") == "awaiting_approval") {
+                val held = execute("listHeldReplies", JSONObject().put("sharedBotId", task.getString("sharedBotId"))
+                    .put("conversationId", ref.conversationId))
+                return com.lingxi.code.teams.TeamHeldAnswer.parse(held).firstOrNull { it.taskId == target.taskId }
+                    ?.let { listOf(it.text) }.orEmpty()
+            }
+            return emptyList()
+        }
+        if (target.through == 0L) return emptyList()
         val response = TeamHttp.request("$TEAMS_API_ROOT/v1/teams/messages", token,
             JSONObject().put("action", "history").put(field, ref.sourceId).put("generation", ref.generation)
                 .put("conversationId", ref.conversationId).put("before", target.through + 1))

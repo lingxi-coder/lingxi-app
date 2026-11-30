@@ -17,7 +17,7 @@ export class NoticeDelivery {
     private readonly ledger: DeliveryLedger,
     private readonly live: (uid: string, epoch: number) => boolean,
     private readonly visible: (key: string) => boolean,
-    private readonly enabled: () => boolean,
+    private readonly enabled: (kind?: string) => boolean,
     private readonly deliver: (notice: Alert) => void,
     private readonly deviceId: string,
   ) {}
@@ -56,12 +56,12 @@ export class NoticeDelivery {
         const now = Date.now();
         for (const notice of page.items) {
           if (
-            !notice.deliverable ||
+            !notice.deliverable || !this.enabled(notice.kind) ||
             !Number.isSafeInteger(notice.deliverAfter) ||
             notice.lastActivityAt < now - 3600000
           )
             continue;
-          const event = 'inbox:' + notice.id;
+          const event = 'notification:' + notice.id;
           if (this.ledger.has(event, now)) continue;
           if (notice.deliverAfter > now) {
             due = Math.min(due, notice.deliverAfter);
@@ -69,6 +69,7 @@ export class NoticeDelivery {
           }
           if (this.visible(notice.key)) continue;
           this.deliver({
+            id: notice.id,
             key: notice.key,
             generation: notice.generation,
             kind: notice.kind,
@@ -82,7 +83,7 @@ export class NoticeDelivery {
               ? { taskId: notice.taskId }
               : {}),
             title: 'LingXi',
-            body: 'Conversation update',
+            body: notice.kind === 'invite' ? 'Team invitation' : 'Conversation update',
           });
           this.ledger.remember([event], now);
         }

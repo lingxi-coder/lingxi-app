@@ -815,7 +815,7 @@ struct RootView: View {
 
     }
 
-    /// The app shell: five tabs (Chats / Bots / Teams / Friends / Settings) with the onboarding wizard and the
+    /// The five primary tabs with Settings, the onboarding wizard, and the
     /// engine's permission-prompt presenter above them.
     private var rootStack: some View {
         ZStack {
@@ -873,6 +873,17 @@ struct RootView: View {
         .onChange(of: inbox.notificationPreview) { _, preview in
             if preview == nil { inboxNoticeSheet = nil }
         }
+        .onChange(of: inbox.notificationOffer) { _, offer in
+            guard let offer, let teamID = offer.offerId else { return }
+            if offer.result == "accepted" {
+                teamsWorkspace.selectTeam(teamID)
+                navigation.tabs.select(.teams)
+            } else {
+                navigation.tabs.friendsRequest = .offer(teamID: teamID)
+                navigation.tabs.select(.friends)
+            }
+            inbox.clearNotificationOffer()
+        }
         .sheet(item: $inboxNoticeSheet, onDismiss: { inbox.dismissNotificationPreview() }) { preview in
             InboxNoticePreviewView(preview: preview, loadAssistant: { await localAssistantPreviewText(preview) }) {
                 inboxNoticeSheet = nil
@@ -913,7 +924,7 @@ struct RootView: View {
                     UnifiedInboxView(open: openInboxRow, openProjects: {
                         showsInbox = false
                         navigation.showSidebar()
-                    })
+                    }, openSettings: { navigation.showSettings(.main, origin: .chats) })
                 }
             } else {
                 assistantChatsTab(wide: wide)
@@ -1126,6 +1137,13 @@ struct RootView: View {
                     }
                         .toolbar {
                             if navigation.path.isEmpty {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button("settings_title_main", systemImage: "gearshape") {
+                                        navigation.showSettings(.main, origin: .chats)
+                                    }
+                                    .labelStyle(.iconOnly)
+                                    .accessibilityIdentifier("settings.gear")
+                                }
                                 ToolbarItem(placement: .topBarLeading) {
                                     Button("session_details_messages", systemImage: "bubble.left.and.bubble.right") {
                                         navigation.closeSidebar()
@@ -1562,7 +1580,7 @@ struct RootView: View {
             }
     }
 
-    /// Settings is a tab root; pushed pages return through its app-owned stack and jump origin.
+    /// Settings closes to its origin after navigating within its own stack.
     private var settingsTab: some View {
         SettingsHost(
             store: settingsStore,

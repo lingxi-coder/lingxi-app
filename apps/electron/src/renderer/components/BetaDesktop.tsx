@@ -455,7 +455,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   );
 }
 
-export function BetaSidebar({ activityView = false, onToggleActivityView, bridge, onOpenSettings, scheduled = false, onOpenScheduled, apps = false, onOpenApps, datasets = false, onOpenDatasets, changes = false, botsAvailable = false, teamsUnread = 0, friendsUnread = 0, sidebarMode = 'home', localAppProjects = [], onSelectSidebarMode, modePanel, homePanel, homeView = 'chats', onHomeViewChange, inboxBadge = 0, sidebarCollapsed: collapsedByParent, onSidebarCollapsedChange, onOpenChat, children, topbar, pageSidebarRef }: {
+export function BetaSidebar({ activityView = false, onToggleActivityView, bridge, onOpenSettings, scheduled = false, onOpenScheduled, apps = false, onOpenApps, datasets = false, onOpenDatasets, changes = false, botsAvailable = false, teamsUnread = 0, friendsUnread = 0, sidebarMode = 'home', localAppProjects = [], onSelectSidebarMode, modePanel, homePanel, homeView = 'chats', onHomeViewChange, inboxBadge = 0, notifications, sidebarCollapsed: collapsedByParent, onSidebarCollapsedChange, onOpenChat, children, topbar, pageSidebarRef }: {
   bridge: UseBridge;
   activityView?: boolean;
   onToggleActivityView?(): void;
@@ -483,6 +483,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
   homeView?: 'chats' | 'projects';
   onHomeViewChange?(view: 'chats' | 'projects'): void;
   inboxBadge?: number;
+  notifications?: { active: boolean; label: string; count: number; open(): void };
   /** Whether the sidebar is hidden, when the parent keeps that (the View menu toggles it); absent, the sidebar keeps it itself. */
   sidebarCollapsed?: boolean;
   onSidebarCollapsedChange?(collapsed: boolean): void;
@@ -563,7 +564,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
     else if (mode === 'home') onOpenChat?.();
   };
   // What the rail marks as the page the window is on: data-active draws it (global.css), aria-current tells assistive technology.
-  const railMarked = !scheduled && !changes;
+  const railMarked = !scheduled && !changes && !notifications?.active;
   const modeMarked = (mode: SidebarMode) => railMarked && sidebarMode === mode;
   const messagesLabel = tr('tw_messages');
   const chatsMarked = modeMarked('home') && homeView === 'chats';
@@ -976,6 +977,13 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
       <div className="desktop-body">
       <nav ref={railRef} className="desktop-nav-rail no-drag" aria-label={tr('desktop_main_navigation')} aria-disabled={bridge.projectCreationOpen || undefined} onClickCapture={blockNavigation}>
         <button type="button" id={`${homeViewId}-chats`} className="desktop-rail-button desktop-rail-workspace desktop-rail-chats" aria-current={chatsMarked ? 'page' : undefined} aria-label={inboxBadge > 0 ? `${messagesLabel} (${inboxBadge})` : messagesLabel} title={messagesLabel} onClick={() => selectHomeView('chats')}><DesktopIcon name="chat" size={20} />{inboxBadge > 0 ? <span className="desktop-rail-count" aria-hidden="true">{unreadBadgeText(inboxBadge)}</span> : null}</button>
+        {notifications ? <button type="button" className="desktop-rail-button" data-active={notifications.active || undefined}
+          aria-current={notifications.active ? 'page' : undefined}
+          aria-label={notifications.count ? `${notifications.label} (${notifications.count})` : notifications.label}
+          title={notifications.label} onClick={notifications.open}>
+          <DesktopIcon name="bell" size={20} />
+          {notifications.count ? <span className="desktop-rail-count" aria-hidden="true">{unreadBadgeText(notifications.count)}</span> : null}
+        </button> : null}
         <button type="button" id={`${homeViewId}-projects`} className="desktop-rail-button desktop-rail-workspace desktop-rail-projects" aria-current={projectsMarked ? 'page' : undefined} aria-label={tr('drawer_entry_projects')} title={tr('drawer_entry_projects')} onClick={() => selectHomeView('projects')}><DesktopIcon name="folder" size={20} /></button>
         {botsAvailable && <button type="button" className="desktop-rail-button" data-active={modeMarked('bots') || undefined} aria-current={modeMarked('bots') ? 'page' : undefined} aria-label={tr('bots_title')} title={tr('bots_title')} onClick={() => selectMode('bots')}><Icon name="bot" size={21} stroke={1.7} /></button>}
         <button type="button" className="desktop-rail-button desktop-rail-teams" data-active={modeMarked('teams') || undefined} aria-current={modeMarked('teams') ? 'page' : undefined} aria-label={teamsRailLabel} title={teamsRailLabel} onClick={() => selectMode('teams')}>

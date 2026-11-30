@@ -475,7 +475,6 @@ struct InboxAccountState: Codable, Equatable, Sendable {
     var queue: [InboxOperation] = []
     var personal: [String: Personal] = [:]
     var drafts: [String: Data] = [:]
-    var delivered: [String: Int64] = [:]
     var assistantSync = false
     var assistantGenerations: [String: Int] = [:]
     var assistantConsentRevision: Int?
@@ -563,12 +562,7 @@ struct InboxAccountState: Codable, Equatable, Sendable {
         }
     }
 
-    mutating func admitDelivery(_ event: String, now: Int64, expiresAt: Int64) -> Bool {
-        delivered = delivered.filter { $0.value > now }
-        guard now < expiresAt, delivered[event] == nil else { return false }
-        delivered[event] = now + Self.deliveryLifetime
-        return true
-    }
+
 }
 
 /// A visible message may advance the cumulative cursor only when every

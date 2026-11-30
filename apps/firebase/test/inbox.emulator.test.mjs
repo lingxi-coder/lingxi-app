@@ -9,8 +9,11 @@ import { InboxStore } from '../src/inbox-store.mjs';
 import { InboxDelivery } from '../src/inbox-delivery.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { InboxJobs } from '../src/inbox-jobs.mjs';
+import { notificationExpiry } from '../src/notifications.mjs';
+import { purgeLegacyNotifications } from '../scripts/purge-legacy-notifications.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 90000 };
+const notificationScenario = JSON.parse(readFileSync(new URL('../../../packages/inbox/fixtures/notification-vectors.json', import.meta.url), 'utf8'));
 const projectId = 'demo-lingxi-teams-t0',
   tid = 'team_0001',
   cid = 'chat_0001',
@@ -97,6 +100,96 @@ async function seed(n, foldInitial = true, fields = () => ({}), target = ref) {
   if (foldInitial) while (await store.fold('me', target)) {}
 }
 const get = async () => (await store.execute('me', { action: 'get', key })).item;
+const notices = async () => (await store.execute('me', { action: 'notices' })).items;
+const unseen = async () => (await store.execute('me', { action: 'notificationCount' })).count;
+const observed = (...messageIds) => ({ action: 'notificationObserved', key, generation: 1, messageIds });
+
+test('new channels notify on mentions and direct replies once, and mute only suppresses delivery', options, async () => {
+  await db.doc(thread).update({ kind: 'channel' });
+  await seed(5, false, i => i === 1 ? { author: { uid: 'me', kind: 'user' } } :
+    i === 3 ? { mentionRecipientUids: ['me'] } :
+    i === 4 ? { replyTo: 'message_0001' } :
+    i === 5 ? { replyTo: 'message_0001', mentionRecipientUids: ['me'] } : {});
+  await store.fold('me', ref);
+  const initial = await notices();
+  assert.deepEqual(initial.map(n => [n.messageId, n.kind]).sort(),
+    [['message_0003', 'mention'], ['message_0004', 'reply'], ['message_0005', 'mention']]);
+  assert.equal(await unseen(), 3);
+  await store.execute('me', { action: 'preferences', key, generation: 1,
+    expectedPreferencesRevision: (await get()).preferencesRevision, patch: { notificationMode: 'none' } });
+  const messages = new TeamMessagesStore(db, () => now);
+  await messages.execute({ uid: 'peer' }, { action: 'mutate', teamId: tid, conversationId: cid,
+    generation: 1, operation: 'create', messageId: 'message_six', changeId: 'change_six',
+    text: 'A reply', replyTo: 'message_0001' });
+  await store.fold('me', ref);
+  assert.equal(await unseen(), 4);
+  assert.equal((await notices()).every(n => !n.deliverable), true);
+});
+
+test('two devices merge exact notification receipts and a source read can arrive before projection', options, async () => {
+  await db.doc(thread).update({ kind: 'channel' });
+  await store.fold('me', ref);
+  await store.execute('me', { action: 'preferences', key, generation: 1,
+    expectedPreferencesRevision: (await get()).preferencesRevision, patch: { notificationMode: 'all' } });
+  const scenario = notificationScenario;
+  await seed(scenario.initialCount, false, i => i === scenario.initialCount ? { mentionRecipientUids: ['me'] } : {});
+  await store.fold('me', ref);
+  const list = await notices();
+  assert.equal(await unseen(), scenario.initialCount);
+  assert.equal(list.filter(n => n.kind === 'message').length, scenario.groups[1]);
+  const mention = list.find(n => n.kind === 'mention');
+  const seen = { action: 'notificationSeen', ids: [mention.id] };
+  await store.execute('me', seen);
+  await store.execute('me', seen);
+  assert.equal(await unseen(), scenario.seenSameItemCount);
+  await store.execute('me', read(9));
+  assert.equal(await unseen(), 8);
+  await store.execute('me', observed('message_0001'));
+  await store.execute('me', observed('message_0001'));
+  assert.equal(await unseen(), scenario.seenDistinctItemsCount);
+  assert.equal((await notices()).filter(n => n.seenAt !== null).length, 2);
+  await store.execute('peer', seen);
+  assert.equal(await unseen(), 7);
+  const messages = new TeamMessagesStore(db, () => now);
+  await messages.execute({ uid: 'peer' }, { action: 'mutate', teamId: tid, conversationId: cid,
+    generation: 1, operation: 'create', messageId: 'message_ten', changeId: 'change_ten', text: 'New' });
+  await store.execute('me', observed('message_ten'));
+  await store.fold('me', ref);
+  assert.equal((await notices()).find(n => n.messageId === 'message_ten').seenAt, now);
+  assert.equal(await unseen(), 7);
+  const user = env.authenticatedContext('me').firestore();
+  const other = env.authenticatedContext('peer').firestore();
+  assert.ok((await assertSucceeds(getDocs(collection(user, 'users/me/notificationBadges')))).size > 0);
+  await assertFails(getDocs(collection(other, 'users/me/notificationBadges')));
+  await assertFails(setDoc(doc(user, 'users/me/notificationBadges/manual'), { count: 0 }));
+});
+
+test('cutover drops old notification projections and keeps other accounts, receipts and original source data scoped', options, async () => {
+  const older = now - 100;
+  const batch = db.batch();
+  for (const uid of ['me', 'peer']) {
+    batch.set(db.doc('users/' + uid + '/inboxNotices/' + 'a'.repeat(64)), { lastActivityAt: older });
+    batch.set(db.doc('users/' + uid + '/inboxDeliveryKeys/key'), { state: 'sent' });
+    batch.set(db.doc('users/' + uid + '/inboxRetention/head'), { next: 1 });
+    batch.set(db.doc('users/' + uid + '/teamOffers/source'), { version: 1 });
+  }
+  batch.set(db.doc(thread + '/pushAttempts/old'), { state: 'finished' });
+  batch.set(db.doc(thread + '/tasks/source'), { state: 'waiting' });
+  await batch.commit();
+  store = new InboxStore(db, () => now, null, null, now);
+  await seed(2, true, i => i === 1 ? { createdAt: new Date(older) } : {});
+  assert.equal(await unseen(), 1);
+  assert.deepEqual((await notices()).map(n => n.messageId), ['message_0002']);
+  const expected = { inboxNotices: 2, inboxDeliveryKeys: 2, inboxRetention: 2, pushAttempts: 1 };
+  assert.deepEqual(await purgeLegacyNotifications(db), expected);
+  assert.deepEqual(await purgeLegacyNotifications(db, true), expected);
+  assert.deepEqual(await purgeLegacyNotifications(db, true),
+    { inboxNotices: 0, inboxDeliveryKeys: 0, inboxRetention: 0, pushAttempts: 0 });
+  assert.equal(await unseen(), 1);
+  assert.equal((await db.doc('users/peer/teamOffers/source').get()).exists, true);
+  assert.equal((await db.doc(thread + '/tasks/source').get()).exists, true);
+  assert.equal((await db.doc(thread + '/messages/message_0001').get()).exists, true);
+});
 test('the latest recalled preview stays at its original position until another message arrives', options, async () => {
   const messages = new TeamMessagesStore(db, () => now);
   const send = (operation, messageId, changeId, text) => messages.execute({ uid: 'peer' }, {
@@ -305,12 +398,14 @@ test(
     await delivery.deliver(queued);
     await delivery.deliver(queued);
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].data.route, 'inbox/' + encodeURIComponent(key));
+    assert.equal(sent[0].data.route, 'notifications/' + notice);
+    assert.equal(sent[0].data.kind, 'notification');
     assert.equal(sent[0].data.body, 'Conversation update');
     assert.equal(sent[0].data.recipientUid, uid);
     const first = scheduled[0].payload;
     await store.execute(uid, { action: 'presence', deviceId: 'first', key: null, foreground: false });
     await store.execute(uid, read(1, 1));
+    await store.execute(uid, observed('message_0001'));
     await delivery.deliver(first);
     assert.equal(sent.length, 1);
     assert.equal((await store.execute(uid, { action: 'notices' })).items[0].deliverable, false);
@@ -766,6 +861,8 @@ test('other-device notice polling and Cloud Tasks keep the same delay until actu
   });
   now += 5000;
   await store.execute('me', { ...read(1), operationId: 'desktop-actually-read' });
+  assert.equal((await list('phone')).deliverable, true);
+  await store.execute('me', observed('message_0001'));
   now += 10000;
   assert.equal((await list('phone')).deliverable, false);
   await delivery.deliver({ uid: 'me', id: original.id, deviceId: 'phone', revision: 1 });
@@ -1038,7 +1135,7 @@ test(
     const teamEvent = (await store.execute('me', { action: 'notices' })).items[0];
     assert.equal((await store.execute('me', { action: 'notice', id: teamEvent.id })).item.messageId, 'message_0001');
     await db.doc(thread + '/messages/message_0001').update({ recalled: true, text: '' });
-    assert.equal((await store.execute('me', { action: 'notice', id: teamEvent.id })).item.messageId, undefined);
+    await assert.rejects(store.execute('me', { action: 'notice', id: teamEvent.id }), { code: 'NOTICE_MISSING' });
     const src = { sourceId: 'history', sourceSecret: 'x'.repeat(40) };
     await store.execute('me', { action: 'assistantSource', ...src, enabled: true });
     const p = {
@@ -1084,9 +1181,9 @@ test(
     const old = 'f'.repeat(64),
       batch = db.batch(),
       ring = account.collection('inboxRetention');
-    batch.set(ring.doc('head'), { next: 1000 });
-    batch.set(ring.doc('0'), { id: old });
-    batch.set(rows.doc(old), { ...fresh.data(), id: old });
+    batch.set(ring.doc('notifications'), { next: 1000 });
+    batch.set(ring.doc('notification-0'), { id: old });
+    batch.set(rows.doc(old), { ...fresh.data(), id: old, seenAt: now });
     await batch.commit();
     const delivery = new InboxDelivery({
       db,
@@ -1097,11 +1194,13 @@ test(
     });
     await delivery.onNotice('me', fresh.id);
     await delivery.onNotice('me', fresh.id);
-    assert.equal((await ring.doc('head').get()).data().next, 1001);
+    assert.equal((await ring.doc('notifications').get()).data().next, 1001);
     assert.equal((await rows.doc(old).get()).exists, false);
     now += 31 * 86400000;
     assert.equal((await store.execute('me', { action: 'notices' })).items.length, 0);
     await assert.rejects(store.execute('me', { action: 'notice', id: fresh.id }), { code: 'NOTICE_MISSING' });
+    await notificationExpiry(db, now);
+    assert.equal(await unseen(), 0);
   }
 );
 

@@ -3230,6 +3230,7 @@ internal fun RootScreen(
                 val messageRequest = linkedMessageRequest
                 ChatScreen(
                     onOpenInbox = onOpenInbox,
+                    onOpenSettings = onOpenSettings,
                     onInboxVisibleMessages = if (inboxForeground && inboxRow != null && !state.streaming) { visible ->
                         val current = maxOf(inboxRow.readThrough, inboxRow.baselineCursor)
                         val verified = if (activityHead != null && inboxRow.sourceCursor == current + 1 &&

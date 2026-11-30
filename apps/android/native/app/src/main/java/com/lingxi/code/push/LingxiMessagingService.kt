@@ -14,6 +14,8 @@ import com.google.firebase.messaging.RemoteMessage
 import com.lingxi.code.MainActivity
 import com.lingxi.code.BuildConfig
 import com.lingxi.code.settings.NotificationPrefsStore
+import com.lingxi.code.inbox.NotificationEntry
+import com.lingxi.code.inbox.NotificationLaunch
 
 internal object PushMessagePolicy {
     fun accepts(data: Map<String, String>, currentUid: String?, enabled: Boolean, now: Long): Boolean =
@@ -25,15 +27,7 @@ internal object PushMessagePolicy {
 class LingxiMessagingService : FirebaseMessagingService() {
     override fun onRegistered(installationId: String) { PushRegistration.registered(this, installationId) }
     override fun onMessageReceived(message: RemoteMessage) {
-        if (message.data["kind"] == "inbox") {
-            val uid = FirebaseAuth.getInstance().currentUser?.uid
-            if (uid != null && message.data["recipientUid"] == uid) {
-                com.lingxi.code.inbox.InboxAlert.fromPush(message.data)?.let {
-                    com.lingxi.code.inbox.AssistantInboxAlerts.receive(this, uid, it)
-                }
-            }
-            return
-        }
+        NotificationLaunch.cleanLegacyData(this)
         val enabled = NotificationPrefsStore(this).load().enabled && NotificationManagerCompat.from(this).areNotificationsEnabled()
         val accepted = PushMessagePolicy.accepts(message.data, FirebaseAuth.getInstance().currentUser?.uid, enabled, System.currentTimeMillis())
         // Correlate opt-in device checks without logging users, content or FIDs.
@@ -43,6 +37,21 @@ class LingxiMessagingService : FirebaseMessagingService() {
             }
         }
         if (!accepted) return
+        val kind = message.data["kind"]
+        if (kind == "notification") {
+            val id = message.data["notificationId"] ?: return
+            if (!NotificationEntry.idPattern.matches(id) || message.data["route"] != "notifications/$id") return
+            PushNotifications.show(this, message, id)
+            return
+        }
+        val route = message.data["route"]
+        val allowed = when (kind) {
+            "friend_request", "friend_linked" -> route == "friend/requests"
+            "permission", "question", "idle", "task" -> route?.startsWith("remote/") == true && PushRoute.link(route) != null
+            null -> route == null
+            else -> false
+        }
+        if (!allowed) return
         PushNotifications.show(this, message)
     }
 }
@@ -53,13 +62,14 @@ internal object PushNotifications {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.activeNotifications.filter { it.tag == CHANNEL }.forEach { manager.cancel(it.tag, it.id) }
     }
-    fun show(context: Context, message: RemoteMessage) {
+    fun show(context: Context, message: RemoteMessage, noticeId: String? = null) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "LingXi", NotificationManager.IMPORTANCE_DEFAULT))
-        val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        // A Remote Control notification opens its session; MainActivity vets the link like any other.
-        PushRoute.link(message.data["route"])?.let { open.data = android.net.Uri.parse(it) }
-        val intent = PendingIntent.getActivity(context, 0, open,
+        val open = if (noticeId != null) NotificationLaunch.intent(context, noticeId) else
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP).apply {
+                PushRoute.link(message.data["route"])?.let { data = android.net.Uri.parse(it) }
+            }
+        val intent = PendingIntent.getActivity(context, noticeId?.hashCode() ?: 0, open,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_dialog_info)

@@ -46,22 +46,6 @@ struct InboxTransport {
         let jobId: String
         let state: State
     }
-    struct Notices: Decodable {
-        struct Notice: Decodable {
-            let id: String
-            let key: String
-            let generation: Int
-            let through: Int
-            let kind: String
-            let lastActivityAt: Int64
-            let deliverAfter: Int64
-            let deliverable: Bool
-            let messageId: String?
-            let taskId: String?
-        }
-        let items: [Notice]
-    }
-
     func noticeMessage(_ preview: InboxNotificationPreview) async throws -> TeamMessage? {
         let ref = preview.row.ref
         guard ref.kind != .assistant, let before = preview.target.exclusiveBefore else { return nil }
@@ -74,6 +58,25 @@ struct InboxTransport {
             message.recalled != true && preview.target.matches(seq: message.seq, messageID: message.id,
                 taskIDs: (message.taskIds ?? []) + (message.taskId.map { [$0] } ?? []))
         }
+    }
+
+    func noticeTask(_ preview: InboxNotificationPreview) async throws -> (TeamTask, String?)? {
+        let ref = preview.row.ref
+        guard ref.kind != .assistant, let taskId = preview.target.taskId else { return nil }
+        func execute<T: Decodable>(_ action: String, _ payload: [String: Any]) async throws -> T {
+            try await request([
+                "schemaVersion": 1, "commandId": UUID().uuidString.lowercased(),
+                ref.kind == .service ? "serviceId" : "teamId": ref.sourceId,
+                "generation": ref.generation, "action": action, "payload": payload
+            ], endpoint: "/v1/teams/messages")
+        }
+        let task: TeamTask = try await execute("getTask", ["taskId": taskId])
+        guard task.taskId == taskId, task.conversationId == ref.conversationId else { return nil }
+        guard ref.kind == .team, task.state == "awaiting_approval" else { return (task, nil) }
+        let held: TeamHeldAnswer = try await execute("listHeldReplies", [
+            "sharedBotId": task.sharedBotId, "conversationId": ref.conversationId
+        ])
+        return (task, held.replies.first(where: { $0.taskId == taskId })?.text)
     }
 
     private static let session = URLSession(configuration: .ephemeral, delegate: TeamMessageRedirectPolicy(), delegateQueue: nil)
@@ -237,7 +240,7 @@ struct InboxFiles: Sendable {
         }
     }
 
-    private static func write(_ data: Data, to url: URL) throws {
+    static func write(_ data: Data, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }

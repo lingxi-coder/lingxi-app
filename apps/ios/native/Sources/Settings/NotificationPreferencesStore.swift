@@ -12,12 +12,12 @@ import Foundation
 /// fields; see ``NotificationPolicy`` for why the vocabulary is borrowed.
 enum NotificationPreferencesStore {
     private enum Keys {
-        static let enabled = "notifications.enabled"
-        static let idlePrompt = "notifications.idlePromptNotifEnabled"
-        static let inputNeeded = "notifications.inputNeededNotifEnabled"
-        static let taskComplete = "notifications.taskCompleteNotifEnabled"
-        static let scheduledRun = "notifications.scheduledRunNotifEnabled"
-        static let idleThresholdMs = "notifications.messageIdleNotifThresholdMs"
+        static let enabled = "notificationCenter.preferences.enabled"
+        static let idlePrompt = "notificationCenter.preferences.idlePromptNotifEnabled"
+        static let inputNeeded = "notificationCenter.preferences.inputNeededNotifEnabled"
+        static let taskComplete = "notificationCenter.preferences.taskCompleteNotifEnabled"
+        static let scheduledRun = "notificationCenter.preferences.scheduledRunNotifEnabled"
+        static let idleThresholdMs = "notificationCenter.preferences.messageIdleNotifThresholdMs"
     }
 
     /// An absent key reads as its DEFAULT, never as `false`: a wiped or

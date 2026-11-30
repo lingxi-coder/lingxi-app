@@ -56,7 +56,8 @@ class MobileAcceptanceUiTest {
 
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private data class Case(val locale: String, val fontScale: Float, val width: Int, val dark: Boolean)
-    private val labels = listOf(R.string.tabs_chats, R.string.remote_bots, R.string.teams_title, R.string.settings_title_main)
+    private val labels = listOf(R.string.session_details_messages, R.string.notifications_title, R.string.remote_bots,
+        R.string.teams_title, R.string.friends_title)
 
     @Test fun fiveLocalesKeepAllTabLabelsReadableAtDefaultAndLargestText() {
         var current by mutableStateOf(Case("en", 1f, 320, false))

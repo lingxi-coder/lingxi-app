@@ -3639,4 +3639,23 @@
     <string name="teams_visualization_more">데이터세트 더 보기</string>
     <string name="teams_visualization_audience">공유 대상</string>
     <string name="teams_visualization_audience_fmt">공유 대상: %1$s</string>
+    <string name="notifications_title">알림</string>
+    <string name="notifications_empty">알림이 없습니다</string>
+    <string name="notifications_unseen_count">확인하지 않은 알림 %1$d개</string>
+    <string name="notifications_message_count">메시지 %1$d개</string>
+    <string name="notifications_invite">팀 초대</string>
+    <string name="notifications_mention">나를 멘션함</string>
+    <string name="notifications_reply">내 메시지에 답장함</string>
+    <string name="notifications_dm">다이렉트 메시지</string>
+    <string name="notifications_approval">승인 대기</string>
+    <string name="notifications_input">입력 대기</string>
+    <string name="notifications_completion">작업 완료</string>
+    <string name="notifications_failure">작업 실패</string>
+    <string name="notifications_message">채널 메시지</string>
+    <string name="notifications_accepted">수락됨</string>
+    <string name="notifications_approved">승인됨</string>
+    <string name="notifications_declined">거절됨</string>
+    <string name="notifications_processed">처리됨</string>
+    <string name="notifications_unavailable">만료됨</string>
+    <string name="notifications_more">더 보기</string>
 </resources>

@@ -3,11 +3,11 @@ import { remoteSessionRoute } from '../app/router';
 const safe = /^[A-Za-z0-9_-]{1,128}$/u;
 export function noticeTargetFromSearch(search: string): InboxNoticeTarget | undefined {
   const params = new URLSearchParams(search);
-  if (!params.has('through') && !params.has('preview')) return;
+  if (params.get('preview') !== '1') return;
   const raw = params.get('through'),
     through = raw && /^\d+$/u.test(raw) ? Number(raw) : -1;
-  const messageId = params.get('messageId') ?? params.get('message'),
-    taskId = params.get('taskId') ?? params.get('task');
+  const messageId = params.get('messageId'),
+    taskId = params.get('taskId');
   const gen = params.get('generation'),
     key = params.get('inbox');
   return {
@@ -51,8 +51,8 @@ export function sourceRoute(row: InboxItem, target?: InboxNoticeTarget): string 
     params.set('through', String(target.through));
     params.set('inbox', row.key);
     params.set('generation', String(ref.generation));
-    if (target.messageId) params.set('message', target.messageId);
-    if (target.taskId) params.set('task', target.taskId);
+    if (target.messageId) params.set('messageId', target.messageId);
+    if (target.taskId) params.set('taskId', target.taskId);
   }
   return path + '?' + params;
 }

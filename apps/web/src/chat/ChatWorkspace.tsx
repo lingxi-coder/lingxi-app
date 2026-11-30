@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { signOut, type User } from 'firebase/auth';
 import * as sdk from 'firebase/firestore';
 import { InboxController, type InboxSnapshot } from '../../../../packages/inbox/controller';
 import { watchInbox } from '../../../../packages/inbox/firestore';
+import { NotificationCenter, NotificationsContext } from '../../../../packages/inbox/NotificationCenter';
+import type { InboxNotice } from '../../../../packages/inbox/contracts';
 import '../../../../packages/teams/styles';
 import { useFriendsWorkspace } from '../../../../packages/teams/useFriendsWorkspace';
 import { useTeamsWorkspace } from '../../../../packages/teams/useTeamsWorkspace';
@@ -10,6 +12,8 @@ import { auth } from '../app/firebase';
 import { chatRoute, navigateTo, resolveRoute, type ChatTarget } from '../app/router';
 import { webFriendsApi } from '../friends/api';
 import { webInboxRequest } from '../inbox/session';
+import { sourceRoute } from '../inbox/route';
+import { SignedInInbox } from '../pages/InboxPage';
 import { webTeamsApi } from '../teams/api';
 import { teamsDatabase } from '../teams/firestore';
 import { cameViaLink, sharedPrompt, withoutViaLink } from '../pages/openLinkTarget';
@@ -84,6 +88,31 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
     return () => { inbox.close(); current.teams.close(); current.friends.close(); };
   }, [user]);
   const inbox = useSyncExternalStore(apis ? apis.inbox.subscribe : noInbox, apis ? apis.inbox.getSnapshot : noSnapshot);
+  const notifications = useContext(NotificationsContext);
+  const [openError, setOpenError] = useState(false);
+  const openNotice = useCallback(async (notice: InboxNotice, replace = false) => {
+    const navigate = (path: string) => replace ? window.location.replace(path) : window.location.assign(path);
+    if (notice.offerId) {
+      if (notice.result === 'pending') navigate('/friends?offer=' + encodeURIComponent(notice.offerId));
+      else if (notice.result === 'accepted') navigate('/teams?team=' + encodeURIComponent(notice.offerId));
+      return;
+    }
+    if (!apis) throw new Error('SOURCE_UNAVAILABLE');
+    const path = sourceRoute(await apis.inbox.get(notice.key, notice.generation), notice);
+    if (!path) throw new Error('SOURCE_UNAVAILABLE');
+    navigate(path);
+  }, [apis]);
+  const noticeId = target.kind === 'notifications' ? target.id : undefined;
+  useEffect(() => {
+    if (!noticeId || !notifications || !apis) return;
+    let active = true;
+    void notifications.open(noticeId).then(async notice => {
+      if (active) await openNotice(notice, true);
+    }).catch(() => {
+      if (active) setOpenError(true);
+    });
+    return () => { active = false; };
+  }, [noticeId, notifications, apis, openNotice]);
 
   // The Teams and Friends workspaces open the first time a pane needs them, and stay open while the page lives.
   // A friendship's pair team (`f_…`) opens in Friends, whether the link names its chat or a Bot (as on every client).
@@ -99,7 +128,12 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
   const follow = useCallback((next: ChatTarget) => openChat(next, true), []);
 
   let pane: ReactNode;
-  if (pair) pane = <FriendPane friends={friends} pairTeamId={target.teamId} locale={locale} covered={drawer} />;
+  if (target.kind === 'messages') pane = <SignedInInbox user={user} locale={locale} title={zh ? '消息' : 'Messages'} projects={false} />;
+  else if (target.kind === 'notifications') pane = notifications ? <>
+    {openError ? <p role="alert">{zh ? '无法打开这条通知' : 'Could not open this notification'}</p> : null}
+    <NotificationCenter controller={notifications} locale={locale} onOpen={openNotice} />
+  </> : null;
+  else if (pair) pane = <FriendPane friends={friends} pairTeamId={target.teamId} locale={locale} covered={drawer} />;
   else if (target.kind === 'team') pane = <TeamPane teams={teams} teamId={target.teamId} conversationId={target.conversationId} postId={target.postId} locale={locale} friends={apis?.friends} covered={drawer} onFollow={follow} />;
   else if (target.kind === 'friend') pane = <FriendPane friends={friends} uid={target.uid} locale={locale} covered={drawer} />;
   else if (target.kind === 'bot') pane = <BotPane teams={teams} teamId={target.teamId} botId={target.botId} locale={locale} onFollow={open} />;
@@ -111,7 +145,8 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
       account={user.displayName || user.email || (zh ? '我的账号' : 'My account')}
       onNewChat={() => open({ kind: 'home' })} onOpenAgent={id => open({ kind: 'agent', id })}
       onOpenRow={destination => destination.kind === 'chat' ? open(destination.target) : window.location.assign(destination.href)}
-      onOpen={href => href.startsWith('/chat') ? navigateTo(resolveRoute(href)) : window.location.assign(href)}
+      onOpen={href => ['/notifications', '/inbox'].includes(href) || href.startsWith('/chat')
+        ? (setDrawer(false), navigateTo(resolveRoute(href))) : window.location.assign(href)}
       onLocaleChange={onLocaleChange} onThemeToggle={onThemeToggle} onSignOut={() => void signOut(auth).catch(() => undefined)} />
     <button type="button" className="chat-drawer-scrim" aria-label={zh ? '关闭对话列表' : 'Close the conversation list'} onClick={() => setDrawer(false)} />
     <main className="chat-main">

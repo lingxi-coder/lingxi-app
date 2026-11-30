@@ -30,3 +30,17 @@ export function watchInbox(
     stopBadges();
   };
 }
+
+export function watchNotifications(
+  sdk: typeof import('firebase/firestore'),
+  db: Firestore,
+  uid: string,
+  change: () => void,
+  error: (error: Error) => void = () => {},
+): () => void {
+  return sdk.onSnapshot(sdk.collection(db, 'users', uid, 'notificationBadges'),
+    { includeMetadataChanges: true },
+    snapshot => { if (!snapshot.metadata.fromCache) change(); },
+    value => error(new Error(value.code)),
+  );
+}

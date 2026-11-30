@@ -1,9 +1,9 @@
-import { inboxNotificationEnabled } from './inbox-rollout.mjs';
-import { FieldValue } from 'firebase-admin/firestore';
-import { DAY, deliveryTime, shard, alertEnabled, digest, millis, splitKey } from './inbox-model.mjs';
+import { DAY, deliveryTime, alertEnabled, digest, emptyRow, millis, splitKey } from './inbox-model.mjs';
 import { taskAllowed } from './inbox-tasks.mjs';
 import { buildPushMessage } from './push.mjs';
 import { access, captureTiming, owner, pooled } from './inbox-store.mjs';
+import { isNotification, notificationChanged, notificationCount, notifications, notificationVersion, retireNotification } from './notifications.mjs';
+import { heldReplyAllowed } from './held-reply-jobs.mjs';
 
 export function eligible(event, row, now) {
   if (
@@ -12,10 +12,12 @@ export function eligible(event, row, now) {
     row.archived ||
     !alertEnabled(row.notificationMode, event.kind) ||
     millis(event.deliverUntil) <= now ||
-    millis(event.expiresAt) <= now
+    millis(event.retainUntil) <= now ||
+    event.seenAt !== null
   )
     return false;
   if (event.kind === 'input' || event.kind === 'approval') {
+    if (event.heldReply) return millis(event.actionUntil) > now;
     const observed =
       event.pendingActionRevision > 0 &&
       (row.pendingReadRevision ?? 0) >= event.pendingActionRevision &&
@@ -35,9 +37,6 @@ export function eligible(event, row, now) {
   )
     return false;
   if (event.failureRevision !== undefined && row.failureReadRevision === event.failureRevision) return false;
-  const actualRead =
-    row.readThrough >= event.through && (row.actualReadRevision ?? 0) > (event.createdReadRevision ?? 0);
-  if (actualRead) return false;
   if (
     event.kind === 'completion' &&
     row.completionId &&
@@ -54,10 +53,11 @@ export async function authorizedTargets(tx, db, uid, acl, event) {
   if (!acl.thread) return target;
   if (safeTarget(event.taskId)) {
     const task = (await tx.get(acl.root.collection('tasks').doc(event.taskId))).data();
-    if (
+    if (event.heldReply) {
+      if (!(await heldReplyAllowed(tx, acl, task, uid))) return target;
+    } else if (
       !(await taskAllowed(tx, db, acl, task, uid)) ||
-      (['input', 'approval'].includes(event.kind) &&
-        (task.state !== 'waiting' || task.currentWaitId !== event.waitId))
+      (event.result === 'pending' && (task.state !== 'waiting' || task.currentWaitId !== event.waitId))
     )
       return target;
     target.taskId = event.taskId;
@@ -69,9 +69,14 @@ export async function authorizedTargets(tx, db, uid, acl, event) {
   return target;
 }
 export async function inspectNotice(tx, db, uid, event, now) {
-  if (!event || !inboxNotificationEnabled(uid)) return false;
-  const ref = splitKey(event.key),
-    account = owner(db, uid);
+  if (!isNotification(event) || event.seenAt !== null || millis(event.deliverUntil) <= now || millis(event.retainUntil) <= now)
+    return false;
+  const account = owner(db, uid);
+  if (event.kind === 'invite') {
+    const offer = (await tx.get(account.collection('teamOffers').doc(event.offerId))).data();
+    return event.result === 'pending' && offer?.version === event.offerVersion && millis(offer.expiresAt) > now;
+  }
+  const ref = splitKey(event.key);
   const [acl, doc] = await Promise.all([
     access(tx, db, uid, ref),
     tx.get(account.collection('inbox').doc(event.key))
@@ -80,12 +85,10 @@ export async function inspectNotice(tx, db, uid, event, now) {
     acl?.generation !== event.generation ||
     (ref.kind === 'assistant' &&
       (acl.conversationConsentRevision ?? 0) !== (event.conversationConsentRevision ?? 0)) ||
-    !eligible(event, doc.data(), now)
+    !eligible(event, doc.data() ?? (event.heldReply ? emptyRow({ ...ref, generation: event.generation }) : null), now)
   )
     return false;
   if (!acl.thread) return true;
-  const read = (await tx.get(acl.thread.collection('reads').doc(uid))).data();
-  if (!event.taskId && read?.generation === event.generation && read.lastReadSeq >= event.through) return false;
   if (event.messageId) {
     const message = (await tx.get(acl.thread.collection('messages').doc(event.messageId))).data();
     if (!message || message.recalled || message.author?.uid === uid) return false;
@@ -107,6 +110,8 @@ export async function inspectNotice(tx, db, uid, event, now) {
   }
   if (event.taskId) {
     const task = (await tx.get(acl.root.collection('tasks').doc(event.taskId))).data();
+    if (event.heldReply)
+      return task?.state === 'awaiting_approval' && task.deadline > now && await heldReplyAllowed(tx, acl, task, uid);
     if (
       !(await taskAllowed(tx, db, acl, task, uid)) ||
       (['input', 'approval'].includes(event.kind) &&
@@ -122,21 +127,18 @@ export class InboxDelivery {
   }
   async onNotice(uid, id) {
     const account = owner(this.db, uid),
-      history = account.collection('inboxNotices');
+      history = notifications(account);
     const now = this.clock(),
       notice = history.doc(id);
     // Freeze the fallback for this event. A device going idle or receiving a
     // push before the deadline does not shorten another device's waiting time.
     const event = await this.db.runTransaction(async tx => {
       const initial = (await tx.get(notice)).data();
-      if (!initial || initial.timing) return initial;
+      if (!isNotification(initial)) return null;
+      if (initial.timing) return initial;
       const timing = await captureTiming(tx, account, now);
       tx.update(notice, { timing });
-      tx.set(
-        account.collection('inboxSignals').doc(shard(initial.key)),
-        { revision: FieldValue.increment(1) },
-        { merge: true }
-      );
+      notificationChanged(tx, account, initial.key);
       return { ...initial, timing };
     });
     if (!event) return;
@@ -148,7 +150,7 @@ export class InboxDelivery {
       await pooled(devices, async device => {
         const due = deliveryTime(event, device.id);
         await this.enqueue(
-          { type: 'deliver', uid, id, deviceId: device.id, revision: device.revision },
+          { type: 'notificationDeliver', uid, id, deviceId: device.id, revision: device.revision },
           digest(id, device.id),
           Math.max(0, Math.ceil((due - now) / 1000))
         );
@@ -158,13 +160,13 @@ export class InboxDelivery {
     // admitted notice. Transactional admission tolerates duplicate trigger delivery.
     await this.db.runTransaction(async tx => {
       const ring = account.collection('inboxRetention'),
-        head = ring.doc('head');
+        head = ring.doc('notifications');
       const [notice, counter] = await tx.getAll(history.doc(id), head);
-      if (!notice.exists || notice.data().retained) return;
+      if (!isNotification(notice.data()) || notice.data().retained) return;
       const next = counter.data()?.next ?? 0,
-        slot = ring.doc(String(next % 1000));
+        slot = ring.doc('notification-' + (next % 1000));
       const old = (await tx.get(slot)).data();
-      if (old?.id && old.id !== id) tx.delete(history.doc(old.id));
+      if (old?.id && old.id !== id) retireNotification(tx, account, await tx.get(history.doc(old.id)));
       tx.set(slot, { id });
       tx.set(head, { next: next + 1 });
       tx.update(notice.ref, { retained: true });
@@ -172,7 +174,7 @@ export class InboxDelivery {
   }
   async deliver({ uid, id, deviceId, revision }) {
     const account = owner(this.db, uid),
-      notice = account.collection('inboxNotices').doc(id);
+      notice = notifications(account).doc(id);
     const attempt = account.collection('inboxDeliveryKeys').doc(digest(id, deviceId));
     const now = this.clock();
     const event = await this.db.runTransaction(async tx => {
@@ -190,13 +192,13 @@ export class InboxDelivery {
         v = e.data();
       if (deliveryTime(v, deviceId) > now) return { deferredUntil: deliveryTime(v, deviceId) };
       if (p?.foreground && p.key === v.key && p.generation === v.generation && millis(p.expiresAt) > now) return null;
-      tx.set(attempt, { state: 'claimed', at: now, expiresAt: new Date(now + 7 * DAY) });
+      tx.set(attempt, { notificationVersion, state: 'claimed', at: now, expiresAt: new Date(now + 7 * DAY) });
       return v;
     });
     if (!event) return;
     if (event.deferredUntil) {
       await this.enqueue(
-        { type: 'deliver', uid, id, deviceId, revision },
+        { type: 'notificationDeliver', uid, id, deviceId, revision },
         digest('deferred', id, deviceId, event.deferredUntil),
         Math.max(1, Math.ceil((event.deferredUntil - now) / 1000))
       );
@@ -220,12 +222,8 @@ export class InboxDelivery {
           millis(live.expiresAt) > this.clock()
         )
           return null;
-        if (!(await inspectNotice(tx, this.db, uid, event, this.clock()))) return null;
-        const shards = await tx.get(account.collection('inboxBadges').limit(16));
-        return Math.min(
-          100,
-          shards.docs.reduce((sum, d) => sum + Math.max(0, d.data().count ?? 0), 0)
-        );
+        if (!(await inspectNotice(tx, this.db, uid, (await tx.get(notice)).data(), this.clock()))) return null;
+        return await notificationCount(tx, account);
       },
       { readOnly: true }
     );
@@ -236,22 +234,13 @@ export class InboxDelivery {
         device,
         {
           title: 'LingXi',
-          body: 'Conversation update',
-          route: 'inbox/' + encodeURIComponent(key),
+          body: event.kind === 'invite' ? 'Team invitation' : 'Conversation update',
+          route: 'notifications/' + id,
           ttlSeconds: Math.max(1, Math.min(3600, Math.floor((millis(event.deliverUntil) - this.clock()) / 1000))),
-          collapseKey: 'inbox:' + digest(key).slice(0, 32),
+          collapseKey: 'notification:' + digest(key).slice(0, 32),
           data: {
-            kind: 'inbox',
-            key,
-            through: String(event.through),
-            generation: String(event.generation),
+            kind: 'notification',
             eventKind: event.kind,
-            ...(safeTarget(event.messageId) ? { messageId: event.messageId } : {}),
-            ...(safeTarget(event.taskId) ? { taskId: event.taskId } : {}),
-            ...(event.failureRevision !== undefined ? { failureRevision: String(event.failureRevision) } : {}),
-            ...(event.pendingActionRevision !== undefined
-              ? { pendingActionRevision: String(event.pendingActionRevision) }
-              : {}),
             notificationId: id
           }
         },

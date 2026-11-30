@@ -164,6 +164,7 @@ service cloud.firestore {
     match /users/{uid}/inbox/{key} { allow get: if isSelf(uid) && activeInboxSource(uid,resource.data.ref); }
     match /users/{uid}/inboxBadges/{shard} { allow read: if isSelf(uid); }
     match /users/{uid}/inboxSignals/{shard} { allow read: if isSelf(uid); }
+    match /users/{uid}/notificationBadges/{shard} { allow read: if isSelf(uid); }
 
     // Model-provider keys, sealed. Only llmApi reads or writes them; no client, not even the owner, reads a record.
     match /llmVault/{document=**} { allow read, write: if false; }

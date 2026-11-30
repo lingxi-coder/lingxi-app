@@ -27,6 +27,7 @@ struct TeamConversationView: View {
     /// even though reading moves the mark. `Int.max` = no divider (the mark never arrived).
     @State private var anchorSeq: Int?
     @State private var visibleMessageIDs: Set<String> = []
+    @State private var viewedNotificationMessages: Set<String> = []
     @State private var seenMessages = InboxReadVisibility()
     @State private var seenRef: InboxRef?
     @State private var peerRead: Int?
@@ -378,6 +379,7 @@ struct TeamConversationView: View {
         if seenRef != ref {
             seenRef = ref
             seenMessages = InboxReadVisibility()
+            viewedNotificationMessages.removeAll()
         }
         let row = context.model.inboxRow(for: context.conversation)
         let baseline = max(row?.readThrough ?? 0, context.conversation.lastReadSeq)
@@ -478,6 +480,10 @@ struct TeamConversationView: View {
                                 guard !Task.isCancelled, reading == activeInboxRef, visibleMessageIDs.contains(row.key),
                                       !context.model.offline, inbox.notificationPreview == nil else { return }
                                 observeVisible([message.seq], context: context)
+                                if message.recalled != true, !context.isMine(message),
+                                   viewedNotificationMessages.insert(message.id).inserted, let reading {
+                                    inbox.notifications.observe(reading, messageID: message.id)
+                                }
                             }
                             .id(row.key)
                         }

@@ -7,6 +7,7 @@ const cursor = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const generation = cursor.positive();
 const key = z.string().regex(/^(team|service|assistant):[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$/u);
 const target = { key, generation };
+const noticeId = z.string().regex(/^[a-f0-9]{64}$/u);
 const page = {
   after: z
     .object({
@@ -61,9 +62,14 @@ const listScope = {
 export const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('list'), ...page, ...listScope }).strict(),
   z
-    .object({ action: z.literal('notice'), id: z.string().regex(/^[a-f0-9]{64}$/u), deviceId: id.optional() })
+    .object({ action: z.literal('notice'), id: noticeId, deviceId: id.optional() })
     .strict(),
   z.object({ action: z.literal('notices'), deviceId: id.optional(), ...page }).strict(),
+  z.object({ action: z.literal('notificationCount') }).strict(),
+  z.object({ action: z.literal('notificationSeen'), ids: z.array(noticeId).min(1).max(50) }).strict(),
+  z.object({
+    action: z.literal('notificationObserved'), ...target, messageIds: z.array(id).min(1).max(50)
+  }).strict(),
   z.object({ action: z.literal('get'), key, generation: generation.optional() }).strict(),
   z.object({ action: z.literal('markRead'), ...read.shape }).strict(),
   z.object({ action: z.literal('markAllReadSnapshot'), operationId: id, requestedAt: cursor.optional(), ...listScope }).strict(),

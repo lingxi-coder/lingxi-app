@@ -1,3 +1,4 @@
+import CryptoKit
 import FirebaseAuth
 import FirebaseFirestore
 import Foundation
@@ -8,6 +9,8 @@ import UserNotifications
 @Observable
 final class InboxStore {
     static let shared = InboxStore()
+    let notifications = NotificationInboxStore()
+    private(set) var notificationOffer: NotificationRow?
     static let pageSize = 50
 
     private(set) var uid: String?
@@ -76,9 +79,10 @@ final class InboxStore {
     @ObservationIgnored private var readTask: Task<Void, Never>?
     @ObservationIgnored private var presence: Task<Void, Never>?
     @ObservationIgnored private var activeRefresh: Task<Void, Never>?
-    @ObservationIgnored private var noticeRefresh: Task<Void, Never>?
+    @ObservationIgnored private var notificationBadges: ListenerRegistration?
+    @ObservationIgnored private var recentNotifications: [String: Int64] = [:]
     @ObservationIgnored private var verifiedActive: InboxRow?
-    @ObservationIgnored private var pendingPush: InboxPush?
+    @ObservationIgnored private var pendingNotification: (id: String, uid: String)?
     @ObservationIgnored private var stagedRead: (row: InboxRow, read: InboxRead)?
     @ObservationIgnored private var routeRequest = 0
 
@@ -105,7 +109,9 @@ final class InboxStore {
         assistantSync = false; dmReceipts = false; markingAllRead = false; stagedRead = nil; issue = nil
         lastCloudRenewal = nil; loadedCloudPages = 0
         badgeFromServer = 0; unreadBadge = 0; offline = true; visible = []
-        setApplicationBadge(0)
+        notifications.configure(account)
+        notificationOffer = nil
+        recentNotifications.removeAll()
         let storage = files
         let work = Task.detached(priority: .userInitiated) {
             (Result { try storage.load() }, storage.cached(now: InboxPush.now))
@@ -148,9 +154,9 @@ final class InboxStore {
             updatePresence()
             resumeReadBatch()
             Task { [weak self] in await self?.getAccountPreferences(account, life: life) }
-            if let push = pendingPush, push.recipient == account {
-                pendingPush = nil
-                Task { [weak self] in await self?.open(push) }
+            if let pending = pendingNotification, pending.uid == account {
+                pendingNotification = nil
+                Task { [weak self] in await self?.openNotification(pending.id) }
             }
         }
     }
@@ -164,7 +170,7 @@ final class InboxStore {
         presence?.cancel(); presence = nil
         cacheWrite?.cancel(); cacheWrite = nil
         activeRefresh?.cancel(); activeRefresh = nil
-        noticeRefresh?.cancel(); noticeRefresh = nil
+        notificationBadges?.remove(); notificationBadges = nil
         cloudExpiration?.cancel(); cloudExpiration = nil
         cloudRenewal?.cancel(); cloudRenewal = nil
         pauseReadBatch()
@@ -183,7 +189,14 @@ final class InboxStore {
                 if self.subscriptionUnauthorized(error) { self.purgeCloud(); return }
                 guard let revisions, revisions != self.signalRevisions else { return }
                 self.signalRevisions = revisions
-                self.requestRefresh(); self.refreshActive(); self.refreshNotices()
+                self.requestRefresh(); self.refreshActive()
+            }
+        }
+        notificationBadges = account.collection("notificationBadges").addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, _ in
+            let verified = snapshot?.metadata.isFromCache == false
+            Task { @MainActor in
+                guard let self, verified, self.epoch == life, Auth.auth().currentUser?.uid == uid else { return }
+                self.notifications.changed()
             }
         }
         badges = account.collection("inboxBadges").limit(to: 16).addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
@@ -214,7 +227,7 @@ final class InboxStore {
             if !value { leaveReadContext() }
         }
         updatePresence()
-        if value { rebuild(); requestRefresh(); refreshActive(); flushSoon(); refreshNotices(); resumeReadBatch() }
+        if value { rebuild(); requestRefresh(); refreshActive(); flushSoon(); notifications.changed(); resumeReadBatch() }
         else { noticeRefresh?.cancel(); noticeRefresh = nil; pauseReadBatch() }
         scheduleCloudExpiration()
     }
@@ -617,6 +630,33 @@ final class InboxStore {
     }
 
     func updateLocal(rows: [InboxRow], activity: [String: InboxAssistantActivity]) {
+        for row in rows where row.valid && !allowsAssistantSync(row.key) {
+            guard let incoming = activity[row.key] else { continue }
+            let previous = localActivity[row.key]
+            if let previous, previous.pendingActionCount > incoming.pendingActionCount { notifications.resolveLocal(row.key) }
+            let action = incoming.pendingActionCount > 0 && incoming.pendingActionRevision != previous?.pendingActionRevision
+            let newFailure = row.state == "failed" && incoming.failureRevision != previous?.failureRevision
+            let kind: String
+            let at: Int64
+            let revision: Int
+            if action {
+                kind = row.state == "waiting_for_approval" ? "approval" : "input"
+                at = incoming.pendingActionAt ?? 0
+                revision = incoming.pendingActionRevision ?? incoming.sourceRevision
+            } else if newFailure {
+                kind = "failure"
+                at = incoming.failureAt ?? 0
+                revision = incoming.failureRevision ?? incoming.sourceRevision
+            } else if let previous, incoming.cursor > previous.cursor, incoming.previewKind != nil {
+                kind = incoming.previewKind == "failure" ? "failure" : "completion"
+                at = incoming.lastMeaningfulAt
+                revision = incoming.sourceRevision
+            } else { continue }
+            let id = InboxFiles.accountKey("\(row.key):\(kind):\(revision)")
+            notifications.insertLocal(NotificationRow(id: id, key: row.key, generation: row.ref.generation,
+                through: row.sourceCursor, kind: kind, title: row.title, sourceLabel: "Assistant",
+                lastActivityAt: at, result: action ? "pending" : nil))
+        }
         local = Dictionary(rows.filter(\.valid).map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.sourceRevision >= b.sourceRevision ? a : b })
         localActivity = activity
         rebuild()
@@ -1050,78 +1090,54 @@ final class InboxStore {
         let total = min(100, badgeFromServer + localCount)
         guard unreadBadge != total else { return }
         unreadBadge = total
-        setApplicationBadge(total)
     }
 
-    private func setApplicationBadge(_ value: Int) {
-        guard !IsolatedSimulatorTesting.enabled else { return }
-        Task { try? await UNUserNotificationCenter.current().setBadgeCount(value) }
-    }
-
-    private func refreshNotices(delay: Duration = .milliseconds(250)) {
-        noticeRefresh?.cancel()
-        guard foreground, let uid, let device = PushRegistration.shared.remoteInstallationId else { return }
+    func receiveNotification(_ id: String, recipient: String) async {
+        guard foreground, uid == recipient, NotificationPreferencesStore.load().enabled,
+              recentNotifications[id] == nil else { return }
         let life = epoch
-        noticeRefresh = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
-            guard let self, NotificationPreferencesStore.load().enabled,
-                  let page: InboxTransport.Notices = try? await InboxTransport(uid: uid).request(["action": "notices", "deviceId": device]),
-                  self.epoch == life, self.foreground, !Task.isCancelled else { return }
-            let now = InboxPush.now
-            var next: Int64?
-            for item in page.items.reversed() where item.deliverable && self.state.delivered[item.id] == nil {
-                guard let ref = InboxRef(key: item.key, generation: item.generation) else { continue }
-                if item.deliverAfter > now {
-                    next = min(next ?? item.deliverAfter, item.deliverAfter)
-                    continue
-                }
-                await self.receive(InboxPush(ref: ref, recipient: uid, through: item.through, eventKind: item.kind,
-                                            eventID: item.id, expiresAt: item.lastActivityAt + 3_600_000,
-                                            messageId: item.messageId, taskId: item.taskId), confirmedByServer: true)
-            }
-            if let next, self.epoch == life, self.foreground, !Task.isCancelled {
-                self.refreshNotices(delay: .milliseconds(max(1, next - InboxPush.now)))
-            }
+        struct Result: Decodable { let item: NotificationRow }
+        guard let response: Result = try? await InboxTransport(uid: recipient).request(["action": "notice", "id": id]),
+              life == epoch, foreground, response.item.deliverable == true else { return }
+        let item = response.item
+        recentNotifications = recentNotifications.filter { $0.value > InboxPush.now }
+        recentNotifications[id] = InboxPush.now + 3_600_000
+        if let ref = item.ref {
+            let push = InboxPush(ref: ref, recipient: recipient, through: item.through, eventKind: item.kind,
+                                 eventID: id, expiresAt: InboxPush.now + 3_600_000, messageId: item.messageId, taskId: item.taskId)
+            if current == ref { inlineNotice = push } else { notice = push }
         }
-    }
-
-    func receive(_ push: InboxPush, confirmedByServer: Bool = false) async {
-        guard foreground, let uid, uid == push.recipient, state.delivered[push.eventID] == nil else { return }
-        let life = epoch
-        if !confirmedByServer {
-            guard let device = PushRegistration.shared.remoteInstallationId,
-                  let page: InboxTransport.Notices = try? await InboxTransport(uid: uid).request(["action": "notices", "deviceId": device]),
-                  page.items.contains(where: { $0.id == push.eventID && $0.deliverable && $0.deliverAfter <= InboxPush.now })
-            else { return }
-        }
-        guard let row = await authorized(push.ref), life == epoch, foreground,
-              row.notificationMode != .none, !row.archived else { return }
-        if push.isAction && row.pendingActionCount == 0 { return }
-        if push.eventKind == "failure", row.ref.kind == .assistant, row.state != "failed" { return }
-        if push.eventKind != "failure", !push.isAction && row.readThrough >= push.through { return }
-        var candidate = state
-        guard candidate.admitDelivery(push.eventID, now: InboxPush.now, expiresAt: push.expiresAt),
-              commit(candidate) else { return }
-        if current == push.ref { inlineNotice = push }
-        else { notice = push }
     }
 
     func open(_ push: InboxPush) async {
         guard push.expiresAt > InboxPush.now else { return }
-        guard initialized && uid == push.recipient else {
-            pendingPush = push
+        await openNotification(push.eventID, recipient: push.recipient)
+    }
+
+    func openNotification(_ id: String, recipient: String? = nil) async {
+        if let recipient, !initialized || uid != recipient {
+            pendingNotification = (id, recipient)
             return
         }
         routeRequest &+= 1
         let request = routeRequest
         let life = epoch
         notice = nil
-        guard let row = await authorized(push.ref), life == epoch, routeRequest == request,
-              push.through <= row.sourceCursor else { return }
+        guard let item = await notifications.open(id), life == epoch, routeRequest == request else { return }
+        if item.offerId != nil {
+            if item.result == "pending" || item.result == "accepted" { notificationOffer = item }
+            return
+        }
+        guard let ref = item.ref else { return }
+        let source = row(ref)
+        let loaded = source != nil ? source : await authorized(ref)
+        guard let loaded, life == epoch, routeRequest == request, item.through <= loaded.sourceCursor else { return }
         leaveReadContext()
-        notificationPreview = InboxNotificationPreview(row: row, target: push.target, id: push.eventID)
-        route = row
+        notificationPreview = InboxNotificationPreview(row: loaded, target: item.target, id: item.id)
+        route = loaded
     }
+
+    func clearNotificationOffer() { notificationOffer = nil }
 
     private func refreshActive() {
         activeRefresh?.cancel()

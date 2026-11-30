@@ -29,7 +29,8 @@ import { useDesktopInbox, useAssistantInboxReading } from './bridge/useDesktopIn
 import { DesktopInboxPanel } from './components/DesktopInboxPanel';
 import { DesktopInboxToast } from './components/DesktopInboxToast';
 import { AssistantNoticePreview } from './components/AssistantNoticePreview';
-import type { InboxItem, InboxNoticeTarget } from '../../../../packages/inbox/contracts';
+import type { InboxItem, InboxNotice, InboxNoticeTarget } from '../../../../packages/inbox/contracts';
+import { NotificationCenter, NotificationsContext, useNotificationSnapshot } from '../../../../packages/inbox/NotificationCenter';
 import type { InboxNotification } from '../shared/inbox';
 import { friendLink, type FriendLink } from '../../../../packages/teams/friends';
 import { useTeamsDrawer } from './bridge/useTeamsDrawer';
@@ -148,6 +149,7 @@ export function App() {
   const palette = useMemo(() => tokens(theme === 'dark'), [theme, locale]);
   const bridge = useBridge();
   const inbox = useDesktopInbox();
+  const notificationSnapshot = useNotificationSnapshot(inbox.notifications);
   const botsApi = window.lingxi?.bots;
   const bots = useBots(botsApi);
   const { setMode: setSidebarMode, mode: sidebarMode } = useSidebarMode({
@@ -368,8 +370,8 @@ export function App() {
         if (target) {
           url.searchParams.set('preview', '1'); url.searchParams.set('through', String(target.through));
           url.searchParams.set('generation', String(item.ref.generation));
-          if (target.messageId) url.searchParams.set('message', target.messageId);
-          if (target.taskId) url.searchParams.set('task', target.taskId);
+          if (target.messageId) url.searchParams.set('messageId', target.messageId);
+          if (target.taskId) url.searchParams.set('taskId', target.taskId);
         }
         window.open(url.toString(), '_blank', 'noopener,noreferrer');
       } else throw new Error(locale.startsWith('zh') ? '请在原设备开启此会话的远程访问，并确认设备在线。' : 'Enable remote access for this conversation on its source device and make sure it is online.');
@@ -388,8 +390,27 @@ export function App() {
       setBotServices(false); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
     } else throw new Error(locale.startsWith('zh') ? '请先登录后再打开此会话。' : 'Sign in before opening this conversation.');
   }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, locale, setSidebarMode, cancelLocalAppNavigation, sessionNavigationBlocked, dismissTeamSettings]);
+  const openNoticeItem = useCallback(async (notice: InboxNotice) => {
+    if (notice.offerId) {
+      if (notice.result === 'pending') {
+        friends.workspace?.showRequests(notice.offerId);
+        setSidebarMode('friends');
+        openPage('friends');
+      } else if (notice.result === 'accepted') {
+        teams.workspace?.selectTeam(notice.offerId);
+        setSidebarMode('teams');
+        openPage('teams');
+      }
+      return;
+    }
+    if (!inbox.api) throw new Error('SOURCE_UNAVAILABLE');
+    const { item } = await inbox.api.request<{ item: InboxItem }>(inbox.uid, { action: 'get', key: notice.key, generation: notice.generation });
+    await openInboxItem(item, notice);
+  }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, openInboxItem, openPage, setSidebarMode]);
   const openInboxNotification = useCallback(async (notice: InboxNotification) => {
-    if (notice.key && inbox.api) {
+    if (notice.id && inbox.notifications) {
+      await openNoticeItem(await inbox.notifications.open(notice.id));
+    } else if (notice.key && inbox.api) {
       const { item } = await inbox.api.request<{ item: InboxItem }>(inbox.uid, { action: 'get', key: notice.key, generation: notice.generation });
       await openInboxItem(item, { through: notice.through ?? 0, messageId: notice.messageId, taskId: notice.taskId,
         key: notice.key, generation: notice.generation });
@@ -397,7 +418,7 @@ export function App() {
       setInboxSourceTarget(undefined); setNotificationPreview(true); setProjectBrowser(true); setPage('chat'); setSidebarMode('home');
       await localAppBridge.current.openSession(notice.ref.projectPath, notice.ref.sessionId, undefined, notice.ref.mode);
     }
-  }, [inbox.api, inbox.uid, openInboxItem, setSidebarMode]);
+  }, [inbox.api, inbox.uid, inbox.notifications, openInboxItem, openNoticeItem, setSidebarMode]);
   const dismissInboxNotice = useCallback((notice: InboxNotification) => {
     setInboxNotice(current => current?.notice === notice ? undefined : current);
   }, []);
@@ -839,6 +860,7 @@ export function App() {
 
   return (
     <Theme.Provider value={palette}>
+      <NotificationsContext.Provider value={inbox.notifications}>
       <AccountGate>
       <ModUiSurfaceClientIdProvider clientId={bridge.uiSurfaceClientId}>
       <GitWorkspaceProvider scope={gitScope} onOpen={() => openPage('changes')} onTerminal={() => { openPage('chat'); if (!terminal.open) terminal.toggle(); }}>
@@ -863,6 +885,11 @@ export function App() {
             teamsUnread={teams.snapshot?.totalUnread ?? 0}
             friendsUnread={friends.snapshot?.badge ?? 0}
             inboxBadge={inbox.snapshot.badge}
+            notifications={inbox.api ? {
+              active: page === 'notifications', count: notificationSnapshot.count,
+              label: locale.startsWith('zh') ? '通知' : 'Notifications',
+              open: () => leaveBots(() => openPage('notifications')),
+            } : undefined}
             homePanel={inbox.api ? <DesktopInboxPanel inbox={inbox} locale={locale} activeKey={activeInboxKey ?? inboxReading.item?.key} onOpen={openInboxItem} /> : undefined}
             homeView={projectBrowser ? 'projects' : 'chats'}
             onHomeViewChange={view => {
@@ -949,6 +976,7 @@ export function App() {
           {page === 'messages' && <p style={{ margin: 'auto', color: palette.text3 }}>
             {locale.startsWith('zh') ? '选择一条会话以查看消息' : 'Select a conversation to view messages'}
           </p>}
+          {page === 'notifications' && inbox.notifications ? <NotificationCenter controller={inbox.notifications} locale={locale} onOpen={openNoticeItem} /> : null}
           {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}><TeamsMain teams={teams} friends={friends} locale={locale} drawer={teamsDrawer} panel={teamsPanel} services={botServices} inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)} channelInvite={channelInvite} onChannelInviteHandled={() => setChannelInvite(undefined)} onCloseServices={closeBotServices} /></Suspense>}
           <DesktopInboxToast notice={inboxNotice?.uid === inbox.uid ? inboxNotice.notice : undefined}
             api={inbox.api} uid={inbox.uid} locale={locale} onDismiss={dismissInboxNotice} onOpen={notice => {
@@ -1129,6 +1157,7 @@ export function App() {
       </GitWorkspaceProvider>
       </ModUiSurfaceClientIdProvider>
       </AccountGate>
+      </NotificationsContext.Provider>
     </Theme.Provider>
   );
 }

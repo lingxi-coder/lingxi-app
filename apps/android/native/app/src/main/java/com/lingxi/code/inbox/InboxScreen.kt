@@ -70,9 +70,10 @@ internal fun InboxScreen(
     onOpen: (InboxItem) -> Unit,
     onOpenProjects: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    InboxScreenContent(state, controller, onOpen, onOpenProjects, modifier)
+    InboxScreenContent(state, controller, onOpen, onOpenProjects, modifier, onOpenSettings)
 }
 
 @Composable
@@ -82,6 +83,7 @@ internal fun InboxScreenContent(
     onOpen: (InboxItem) -> Unit,
     onOpenProjects: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     var filter by rememberSaveable(state.uid) { mutableStateOf(InboxFilter.All) }
     var search by rememberSaveable(state.uid) { mutableStateOf("") }
@@ -117,6 +119,7 @@ internal fun InboxScreenContent(
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.session_details_messages), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                if (onOpenSettings != null) NotificationsSettingsButton(onOpenSettings)
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.inbox_options)) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -330,7 +333,6 @@ internal fun InboxNoticeDialog(
     loading: Boolean,
     onDismiss: () -> Unit,
     onOpen: (InboxNoticePreview) -> Unit,
-    onMarkRead: (InboxNoticePreview) -> Unit,
 ) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
@@ -352,8 +354,6 @@ internal fun InboxNoticeDialog(
             if (preview != null) TextButton(onClick = { onOpen(preview) }) { Text(stringResource(R.string.inbox_open_conversation)) }
             else TextButton(onClick = onDismiss) { Text(stringResource(R.string.inbox_dismiss)) }
         },
-        dismissButton = {
-            if (preview != null) TextButton(onClick = { onMarkRead(preview) }) { Text(stringResource(R.string.inbox_mark_read)) }
-        },
+        dismissButton = { if (preview != null) TextButton(onClick = onDismiss) { Text(stringResource(R.string.inbox_dismiss)) } },
     )
 }

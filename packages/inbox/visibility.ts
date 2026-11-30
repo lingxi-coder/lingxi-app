@@ -135,14 +135,41 @@ export function observeTranscript(
     cursors?: (node: HTMLElement) => readonly number[];
     onRecheck?: (recheck: () => void) => () => void;
     isForeground?: () => boolean;
+    onViewedMessages?: (ids: string[]) => void;
   },
 ) {
   if (typeof IntersectionObserver === 'undefined') return () => frontier.close();
   const intersecting = new Set<HTMLElement>(),
     tracked = new Set<HTMLElement>();
   let previous = new Set<number>();
+  const shown = new Map<string, number>(), reported = new Set<string>();
+  let messageTimer: ReturnType<typeof setTimeout> | undefined;
   const selector = options?.selector ?? '[data-message-seq]';
   const foreground = () => document.visibilityState === 'visible' && document.hasFocus() && (options?.isForeground?.() ?? true);
+  function recheckMessages() {
+    if (!options?.onViewedMessages) return;
+    clearTimeout(messageTimer);
+    const now = Date.now();
+    const visible = new Set<string>();
+    if (foreground()) for (const node of intersecting) {
+      const id = node.dataset.messageId;
+      if (id && node.dataset.messageSeq && node.dataset.recalled !== 'true' && !reported.has(id)) visible.add(id);
+    }
+    for (const id of shown.keys()) if (!visible.has(id)) shown.delete(id);
+    for (const id of visible) if (!shown.has(id)) shown.set(id, now);
+    const qualified: string[] = [];
+    let next = Infinity;
+    for (const [id, since] of shown) {
+      const due = since + 300;
+      if (due <= now) {
+        qualified.push(id);
+        shown.delete(id);
+        reported.add(id);
+      } else next = Math.min(next, due);
+    }
+    if (qualified.length) options.onViewedMessages(qualified);
+    if (Number.isFinite(next)) messageTimer = setTimeout(recheckMessages, Math.max(1, next - now));
+  }
   function recheck() {
     const next = new Set<number>();
     if (foreground())
@@ -154,6 +181,7 @@ export function observeTranscript(
     for (const seq of next) if (!previous.has(seq)) frontier.observe(seq, true);
     previous = next;
     if (!foreground()) frontier.leave();
+    recheckMessages();
   }
   const observer = new IntersectionObserver(
     (entries) => {
@@ -192,13 +220,14 @@ export function observeTranscript(
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['data-inbox-uuids', 'data-message-seq'],
+    attributeFilter: ['data-inbox-uuids', 'data-message-id', 'data-message-seq', 'data-recalled'],
   });
   const stopRecheck = options?.onRecheck?.(recheck);
   window.addEventListener('focus', recheck);
   window.addEventListener('blur', recheck);
   document.addEventListener('visibilitychange', recheck);
   return () => {
+    clearTimeout(messageTimer);
     observer.disconnect();
     mutation.disconnect();
     stopRecheck?.();

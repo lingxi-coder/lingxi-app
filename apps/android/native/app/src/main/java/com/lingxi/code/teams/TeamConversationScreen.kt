@@ -420,6 +420,19 @@ private fun ConversationBody(
     val visibleSeq = remember(byId, visibleKeys) {
         visibleKeys.mapNotNullTo(mutableSetOf()) { key -> if (key.startsWith("message:")) byId[key.removePrefix("message:")]?.seq else null }
     }
+    val notificationMessages = remember(byId, visibleKeys, uid) {
+        visibleKeys.mapNotNull { key ->
+            if (!key.startsWith("message:")) null
+            else byId[key.removePrefix("message:")]?.takeIf { !it.recalled && it.authorKind == "user" && it.authorUid != uid }?.id
+        }.toSet()
+    }
+    val reportedNotifications = remember(uid, inboxRef) { mutableSetOf<String>() }
+    LaunchedEffect(uid, inboxRef, foreground, initial, notificationMessages) {
+        if (!foreground || !initial) return@LaunchedEffect
+        delay(300)
+        val seen = notificationMessages.filter { reportedNotifications.add(it) }
+        workspace.inbox.notifications.observe(inboxRef, seen)
+    }
     val readVisibility = remember(uid, inboxRef) { TeamReadVisibility() }
     LaunchedEffect(uid, inboxRef, initial, visibleSeq, readThrough, foreground, readReady, online) {
         if (!initial || !foreground || !readReady || !online) {

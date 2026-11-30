@@ -4,8 +4,6 @@ import {
   orderItems,
   type InboxCategory,
   type InboxQueryCategory,
-  type InboxCursor,
-  type InboxNotice,
   type InboxFilter,
   type InboxItem,
   type InboxMutation,
@@ -17,7 +15,6 @@ import {
 import { browserInboxStorage, enqueue, type InboxStorage } from './storage.js';
 
 export interface InboxSnapshot {
-  cloudUnavailable?: boolean;
   items: InboxItem[];
   filter: InboxFilter;
   category?: InboxCategory;
@@ -208,20 +205,6 @@ export class InboxController {
       return '';
     }
   }
-  notice = async (id: string) => {
-    const { item } = await this.options.request<{ item: InboxNotice }>({ action: 'notice', id });
-    if (this.closed || item.id !== id || item.lastActivityAt <= Date.now() - 30 * 86400000)
-      throw new Error('NOTICE_MISSING');
-    return item;
-  };
-  notices = async (after?: InboxCursor) => {
-    const page = await this.options.request<{ items: InboxNotice[]; next?: InboxCursor | null }>({
-      action: 'notices',
-      ...(after ? { after } : {}),
-    });
-    if (this.closed) throw new Error('INVALID_SESSION');
-    return page;
-  };
   get = async (key: string, generation?: number) => {
     const { item } = await this.options.request<{ item: InboxItem }>({
       action: 'get',
@@ -289,7 +272,6 @@ export class InboxController {
         hasMore: !!cursor,
         busy: false,
         offline: !!first?.partialOffline,
-        cloudUnavailable: !!first?.cloudUnavailable,
         error: '',
       });
       if (first?.partialOffline) return;

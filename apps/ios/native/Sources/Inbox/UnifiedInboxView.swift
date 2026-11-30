@@ -5,6 +5,7 @@ struct UnifiedInboxView: View {
     @Environment(TeamsWorkspace.self) private var teams
     let open: (InboxRow) -> Void
     let openProjects: () -> Void
+    var openSettings: (() -> Void)? = nil
 
     @State private var selection: Set<String> = []
     @State private var selecting = false
@@ -99,6 +100,10 @@ struct UnifiedInboxView: View {
                     if inbox.uid != nil { Button("inbox_settings", systemImage: "gearshape") { options = true } }
                 }
                 .accessibilityIdentifier("inbox.options")
+                if let openSettings {
+                    Button("settings_title_main", systemImage: "gearshape", action: openSettings)
+                        .labelStyle(.iconOnly).accessibilityIdentifier("settings.gear")
+                }
                 Button {
                     if searchOpen { closeSearch() }
                     else { searchOpen = true }

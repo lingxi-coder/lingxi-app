@@ -7,6 +7,10 @@ import { authorizedTargets, inspectNotice } from './inbox-delivery.mjs';
 import { PAIR_CONVERSATION_ID } from './teams.mjs';
 import { messagePreview } from './team-message-preview.mjs';
 import {
+  isNotification, markNotificationSeen, notificationCount, notificationId, notifications,
+  notificationVersion, prepareNotifications, prepareObservedMessages, retireNotification
+} from './notifications.mjs';
+import {
   DAY,
   attention,
   unread,
@@ -287,42 +291,43 @@ export async function captureTiming(tx, account, now) {
   );
   return { primary: present.docs[0]?.id ?? null, multiple: present.size > 1 };
 }
-export function addNotice(tx, account, row, event, now) {
-  if (event.kind === 'message' && row.notificationMode !== 'all') return;
-  if (event.at < now - 30 * DAY || event.at > now + 60000) return;
-  const id = digest(account.id, row.key, row.ref.generation, row.conversationConsentRevision ?? 0, event.id);
+export function conversationNotice(account, row, event) {
+  const id = notificationId(account, row.key, row.ref.generation, row.conversationConsentRevision ?? 0, event.id);
   if (event.kind === 'completion' && event.at >= (row.completionAt ?? 0)) {
     row.completionAt = event.at;
     row.completionId = id;
   }
-  tx.set(account.collection('inboxNotices').doc(id), {
+  return {
     id,
     key: row.key,
+    title: row.title || 'Conversation',
+    sourceLabel: row.sourceLabel || '',
     generation: row.ref.generation,
     through: event.cursor,
     sourceRevision: row.sourceRevision,
     kind: event.kind,
     sourceEventId: event.id,
     conversationConsentRevision: row.conversationConsentRevision ?? 0,
-    timing: event.timing,
+    ...(event.timing ? { timing: event.timing } : {}),
     ...(event.failureRevision !== undefined ? { failureRevision: event.failureRevision } : {}),
     lastActivityAt: event.at,
-    createdReadRevision: row.actualReadRevision ?? 0,
+    ...(['input', 'approval'].includes(event.kind) ? { result: 'pending' } : {}),
     ...(['input', 'approval'].includes(event.kind) ? { pendingActionRevision: row.pendingActionRevision } : {}),
-    expiresAt: new Date(event.at + 30 * DAY),
+    retainUntil: new Date(event.at + 30 * DAY),
     deliverUntil: new Date(event.at + 3600000),
     ...(event.messageId
       ? { messageId: event.messageId, ...(event.createChangeId ? { createChangeId: event.createChangeId } : {}) }
       : {}),
     ...(event.taskId ? { taskId: event.taskId, waitId: event.waitId ?? null } : {})
-  });
+  };
 }
 export class InboxStore {
-  constructor(db, clock = Date.now, enqueue = null, observe = null) {
+  constructor(db, clock = Date.now, enqueue = null, observe = null, notificationsStartAt = 0) {
     this.observe = observe;
     this.enqueue = enqueue;
     this.db = db;
     this.clock = clock;
+    this.notificationsStartAt = notificationsStartAt;
   }
   async execute(uid, raw) {
     const p = command.parse(raw),
@@ -331,13 +336,25 @@ export class InboxStore {
     if (p.action === 'notice')
       return this.db.runTransaction(
         async tx => {
-          const d = await tx.get(account.collection('inboxNotices').doc(p.id));
+          const d = await tx.get(notifications(account).doc(p.id));
           const item = await this.noticeItem(tx, uid, d, p.deviceId);
           if (!item) deny(404, 'NOTICE_MISSING');
           return { item };
         },
         { readOnly: true }
       );
+    if (p.action === 'notificationCount')
+      return this.db.runTransaction(async tx => ({ count: await notificationCount(tx, account) }), { readOnly: true });
+    if (p.action === 'notificationSeen')
+      return this.db.runTransaction(async tx => {
+        const docs = await tx.getAll(...[...new Set(p.ids)].map(id => notifications(account).doc(id)));
+        const accessible = await Promise.all(docs.map(doc => this.notificationAccess(tx, uid, doc)));
+        docs.forEach((doc, i) => {
+          if (accessible[i]) markNotificationSeen(tx, account, doc, now);
+        });
+        return { ok: true };
+      });
+    if (p.action === 'notificationObserved') return this.observeMessages(uid, p, now);
     if (p.action === 'markAllReadSnapshot') return startReadBatch(this, uid, p);
     if (p.action === 'readBatchStatus') return readBatchStatus(this, uid, p.jobId);
     if (p.action === 'list' || p.action === 'notices') return this.list(uid, p);
@@ -378,9 +395,39 @@ export class InboxStore {
     }
     return this.mutate(uid, p);
   }
-  async noticeItem(tx, uid, d, deviceId) {
+  async observeMessages(uid, p, now) {
+    const ref = splitKey(p.key), account = owner(this.db, uid);
+    if (ref.kind === 'assistant') deny(400, 'INVALID_INPUT');
+    return this.db.runTransaction(async tx => {
+      const acl = await access(tx, this.db, uid, ref);
+      match(acl, p.generation);
+      const [row, ...docs] = await tx.getAll(account.collection('inbox').doc(p.key),
+        ...[...new Set(p.messageIds)].map(id => acl.thread.collection('messages').doc(id)));
+      const messages = docs.filter(doc => {
+        const m = doc.data(), at = millis(m?.createdAt);
+        return isHumanInboxMessage(m) && m.author.uid !== uid &&
+          at >= Math.max(this.notificationsStartAt, now - 30 * DAY, millis(acl.member.joinedAt));
+      });
+      const replies = [...new Set(messages.map(doc => doc.data().replyTo).filter(Boolean))];
+      const authors = new Map(replies.length ? (await tx.getAll(...replies.map(id =>
+        acl.thread.collection('messages').doc(id)))).map(doc => [doc.id, doc.data()]) : []);
+      const eligible = messages.filter(doc => {
+        const m = doc.data(), event = messageEvent(m, uid, acl.chat, authors.get(m.replyTo));
+        return event && (event.kind !== 'message' || row.data()?.notificationMode === 'all');
+      }).map(doc => ({ id: doc.id, at: millis(doc.data().createdAt) }));
+      const write = await prepareObservedMessages(tx, account, p.key, p.generation, eligible, now);
+      write();
+      return { ok: true };
+    });
+  }
+  async notificationAccess(tx, uid, d) {
     const v = d.data();
-    if (!v || millis(v.expiresAt) <= this.clock()) return null;
+    if (!isNotification(v) || millis(v.retainUntil) <= this.clock()) return null;
+    if (v.kind === 'invite') {
+      if (v.result !== 'pending') return {};
+      const offer = (await tx.get(owner(this.db, uid).collection('teamOffers').doc(v.offerId))).data();
+      return offer?.version === v.offerVersion && millis(offer.expiresAt) > this.clock() ? {} : null;
+    }
     const ref = splitKey(v.key),
       acl = await access(tx, this.db, uid, ref);
     if (
@@ -388,15 +435,31 @@ export class InboxStore {
       (ref.kind === 'assistant' && (acl.conversationConsentRevision ?? 0) !== (v.conversationConsentRevision ?? 0))
     )
       return null;
+    if (v.taskId || v.messageId) {
+      const targets = await authorizedTargets(tx, this.db, uid, acl, v);
+      if (v.taskId ? !targets.taskId : !targets.messageId) return null;
+      return targets;
+    }
+    return {};
+  }
+  async noticeItem(tx, uid, d, deviceId) {
+    const targets = await this.notificationAccess(tx, uid, d);
+    if (!targets) return null;
+    const v = d.data();
     return {
       id: d.id,
       key: v.key,
       generation: v.generation,
       through: v.through,
       kind: v.kind,
+      title: v.title,
+      sourceLabel: v.sourceLabel,
+      seenAt: v.seenAt,
+      ...(v.result ? { result: v.result } : {}),
+      ...(v.offerId ? { offerId: v.offerId } : {}),
       ...(v.failureRevision !== undefined ? { failureRevision: v.failureRevision } : {}),
       ...(v.pendingActionRevision !== undefined ? { pendingActionRevision: v.pendingActionRevision } : {}),
-      ...(await authorizedTargets(tx, this.db, uid, acl, v)),
+      ...targets,
       lastActivityAt: v.lastActivityAt,
       deliverAfter: deliveryTime(v, deviceId),
       deliverable: await inspectNotice(tx, this.db, uid, v, this.clock())
@@ -407,7 +470,9 @@ export class InboxStore {
       account = owner(this.db, uid);
     return this.db.runTransaction(
       async tx => {
-        let q = account.collection(notices ? 'inboxNotices' : 'inbox');
+        let q = notices
+          ? notifications(account).where('notificationVersion', '==', notificationVersion)
+          : account.collection('inbox');
         const prefix = searchTitle(p.searchPrefix ?? '');
         if (!notices) {
           if (p.category === 'messages') q = q.where('category', 'in', messageCategories);
@@ -619,7 +684,8 @@ export class InboxStore {
       ref = { kind: 'assistant', sourceId: p.sourceId, conversationId: p.conversationId, generation: p.generation };
     const doc = account.collection('inbox').doc(makeKey(ref)),
       now = this.clock();
-    return this.db.runTransaction(async tx => {
+    let revoke = false;
+    const result = await this.db.runTransaction(async tx => {
       const root = source(this.db, uid, ref),
         watermark = root.collection('checkpoints').doc(p.conversationId);
       const [binding, snapshot, checkpoint] = await tx.getAll(root, doc, watermark);
@@ -632,6 +698,7 @@ export class InboxStore {
       const saved = checkpoint.data();
       const oldConsent = saved?.conversationConsentRevision ?? 0;
       const newConsent = p.conversationConsentRevision ?? 0;
+      revoke = newConsent > oldConsent || p.action === 'assistantRemove';
       if (oldConsent && newConsent < oldConsent) deny(409, 'STALE_CONVERSATION_CONSENT');
       const restoring = saved?.removed && saved.generation === p.generation;
       // Older experimental tombstones have only a read cursor. Give those a
@@ -729,14 +796,16 @@ export class InboxStore {
         kind = 'failure';
       else if (row.sourceCursor > (current?.sourceCursor ?? p.baseline))
         kind = p.previewKind === 'failure' ? 'failure' : 'completion';
+      const actionWasHandled = previousPending && (!pending || p.pendingActionCount < current.pendingActionCount);
+      const handled = actionWasHandled && current.pendingActionRevision !== undefined
+        ? await tx.get(notifications(account).doc(notificationId(account, row.key, p.generation, oldConsent,
+          'action:' + current.pendingActionRevision)))
+        : null;
+      let writeNotice;
       if (kind && !(saved?.removed && p.sourceRevision <= saved.sourceRevision)) {
         const actionNotice = kind === 'approval' || kind === 'input',
           statusFailure = kind === 'failure' && row.state === 'failed';
-        addNotice(
-          tx,
-          account,
-          row,
-          {
+        const notice = conversationNotice(account, row, {
             kind,
             cursor: row.sourceCursor,
             timing: await captureTiming(tx, account, now),
@@ -747,10 +816,11 @@ export class InboxStore {
                 : 'assistant:' + p.sourceRevision,
             at: actionNotice ? row.pendingActionAt : statusFailure ? row.failureAt : p.lastActivityAt,
             ...(statusFailure ? { failureRevision } : {})
-          },
-          now
-        );
+          });
+        writeNotice = await prepareNotifications(tx, account, [notice], now, this.notificationsStartAt);
       }
+      if (handled?.data()?.result === 'pending') markNotificationSeen(tx, account, handled, now, 'processed');
+      writeNotice?.();
       tx.set(watermark, {
         generation: p.generation,
         sourceRevision: p.sourceRevision,
@@ -761,6 +831,25 @@ export class InboxStore {
       writeRow(tx, account, doc, before, row, now);
       return { sourceRevision: row.sourceRevision, sourceCursor: row.sourceCursor };
     });
+    if (revoke) await this.pruneNotificationSource(uid, ref);
+    return result;
+  }
+  async pruneNotificationSource(uid, ref) {
+    const account = owner(this.db, uid);
+    const query = notifications(account).where('key', '==', makeKey(ref)).orderBy('__name__').limit(100);
+    let after;
+    for (;;) {
+      const docs = await this.db.runTransaction(async tx => {
+        const page = (await tx.get(after ? query.startAfter(after) : query)).docs;
+        const allowed = await Promise.all(page.map(doc => this.notificationAccess(tx, uid, doc)));
+        page.forEach((doc, i) => {
+          if (!allowed[i]) retireNotification(tx, account, doc);
+        });
+        return page;
+      });
+      if (docs.length < 100) return;
+      after = docs.at(-1);
+    }
   }
   // Consume the immutable source change log in sequence. Eventarc is only the wake-up:
   // concurrent folds serialize on the recipient row, and a redelivery resumes at its watermark.
@@ -771,7 +860,7 @@ export class InboxStore {
     const { head: indexed, visualizationsAfter } = prepared ?? (ref.kind === 'assistant'
       ? { head: 0, visualizationsAfter: 0 }
       : await advanceSharedIndex(this.db, source(this.db, uid, ref).collection('conversations').doc(ref.conversationId)));
-    let cost;
+    let cost, revoke;
     const result = await this.db.runTransaction(async tx => {
       cost = {
         logicalCanonicalReads: ref.kind === 'assistant' ? 0 : 4,
@@ -798,6 +887,7 @@ export class InboxStore {
         [snapshot, read, checkpoint] = docs.slice(3);
       }
       const before = snapshot.data();
+      revoke = !acl || (before && before.ref.generation !== acl.generation);
       if (!acl) {
         if (before) Object.assign(cost, writeRow(tx, account, doc, before, null, now));
         return false;
@@ -837,13 +927,13 @@ export class InboxStore {
         row.lastActualReadAt = now;
       }
       const added = [], notices = [];
-      let hasRecall = false;
+      const recalled = new Set();
       for (const e of entries) {
         const m = byId.get(e.messageId);
         if (!m) deny(503, 'MESSAGE_GAP');
         row.sourceRevision = e.seq;
         if (e.operation === 'recall') {
-          hasRecall = true;
+          recalled.add(e.messageId);
           continue;
         }
         if (e.operation !== 'create') continue;
@@ -858,8 +948,8 @@ export class InboxStore {
         const event = semanticResult
           ? { cursor: m.seq, kind: 'completion', mention: false }
           : messageEvent(m, uid, chat, byId.get(m.replyTo));
-        if (!event || m.seq <= row.readThrough) continue;
-        added.push(event);
+        if (!event) continue;
+        if (m.seq > row.readThrough) added.push(event);
         if (!semanticResult)
           notices.push({
             ...event,
@@ -869,7 +959,7 @@ export class InboxStore {
             createChangeId: e.id
           });
       }
-      if (resume || (current && (row.readThrough !== current.readThrough || hasRecall))) {
+      if (resume || (current && (row.readThrough !== current.readThrough || recalled.size))) {
         if (row.readThrough < row.sourceCursor) cost.recountQueries += 2;
         Object.assign(row, await counts(tx, acl.thread, uid, acl.member.joinedAt, row.readThrough, row.sourceCursor));
       } else {
@@ -902,13 +992,20 @@ export class InboxStore {
         }
         row.lastActivityAt = millis(chat.lastMessage?.at ?? acl.scope.createdAt);
       }
-      const admitted = notices.filter(e => e.kind !== 'message' || row.notificationMode === 'all');
+      const admitted = notices.filter(e => e.at >= this.notificationsStartAt && !recalled.has(e.messageId)
+        && (e.kind !== 'message' || row.notificationMode === 'all'));
       const timing = admitted.length ? await captureTiming(tx, account, now) : null;
+      const withdrawals = recalled.size ? await tx.getAll(...[...recalled].map(id =>
+        notifications(account).doc(notificationId(account, row.key, acl.generation, 0, id)))) : [];
+      const writeNotices = await prepareNotifications(tx, account,
+        admitted.map(e => conversationNotice(account, row, { ...e, timing })), now, this.notificationsStartAt);
+      withdrawals.forEach(doc => retireNotification(tx, account, doc));
       writeFriendCount(tx, card, row);
-      for (const e of admitted) addNotice(tx, account, row, { ...e, timing }, now);
+      writeNotices();
       Object.assign(cost, writeRow(tx, account, doc, before, row, now));
       return !caughtUp;
     });
+    if (revoke) await this.pruneNotificationSource(uid, ref);
     if (stats) for (const k of Object.keys(cost)) stats[k] += cost[k];
     return result;
   }

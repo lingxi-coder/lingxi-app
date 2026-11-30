@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import com.lingxi.code.bindings.client.ModelDetailsDto
 import org.json.JSONArray
 import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 private val booleanSettings = setOf("promptSuggestionEnabled", "disableArtifact", "disableAgentView", "disableAllHooks", "skipWebFetchPreflight", "alwaysThinkingEnabled", "showThinkingSummaries", "visionDelegationEnabled", "syncClaudeAiSkills")
 
@@ -24,7 +25,7 @@ internal fun TypedSettingField(key: String, value: String, onChange: (String) ->
         key == "enabledTools" || key == "trustedDirectories" -> StringListField(key, value, onChange, readOnly)
         key == "outputStyle" -> {
             val text = runCatching { JSONObject("{\"v\":$value}").optString("v", "") }.getOrDefault("")
-            OutlinedTextField(if (value == "null") "" else text, { onChange(JSONObject.quote(it)) }, label = { Text(settingsLabel("Output style")) }, enabled = !readOnly)
+            OutlinedTextField(if (value == "null") "" else text, { onChange(JSONObject.quote(it)) }, label = { Text(settingsLabel("Output style")) }, enabled = !readOnly, colors = lingxiOutlinedColors())
         }
         key == "providerRegion" -> Column {
             Text(settingsLabel("Model region"))
@@ -40,7 +41,7 @@ internal fun TypedSettingField(key: String, value: String, onChange: (String) ->
         key == "providers" -> ProviderFields(value, onChange, readOnly)
         key == "routing" -> RoutingFields(value, onChange, readOnly)
         key == "permissions" -> PermissionFields(value, onChange, readOnly)
-        else -> OutlinedTextField(value, onChange, label = { Text(settingsLabel("$key JSON")) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth())
+        else -> OutlinedTextField(value, onChange, label = { Text(settingsLabel("$key JSON")) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
     }
 }
 
@@ -49,7 +50,8 @@ private fun StringListField(label: String, value: String, onChange: (String) -> 
     val array = runCatching { JSONArray(value) }.getOrDefault(JSONArray())
     val lines = (0 until array.length()).joinToString("\n") { array.optString(it) }
     OutlinedTextField(lines, { text -> onChange(JSONArray(text.lines().map(String::trim).filter(String::isNotBlank).distinct()).toString()) },
-        label = { Text(stringResource(R.string.settings_list_one_per_line_fmt, settingsLabel(label))) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth())
+        label = { Text(stringResource(R.string.settings_list_one_per_line_fmt, settingsLabel(label))) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth(),
+        colors = lingxiOutlinedColors())
 }
 
 @Composable
@@ -84,7 +86,7 @@ private fun ProviderFields(value: String, onChange: (String) -> Unit, readOnly: 
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         providers.keys().asSequence().toList().sorted().forEach { id -> TextButton(onClick = { selected = id }) { Text(id) } }
-        OutlinedTextField(newId, { newId = it }, label = { Text(settingsLabel("New profile ID")) }, readOnly = readOnly)
+        OutlinedTextField(newId, { newId = it }, label = { Text(settingsLabel("New profile ID")) }, readOnly = readOnly, colors = lingxiOutlinedColors())
         TextButton(enabled = !readOnly && newId.isNotBlank(), onClick = {
             if (!Regex("[a-z0-9][a-z0-9._-]{0,63}").matches(newId) || newId in setOf("builtin","claude","prototype","constructor") || providers.has(newId)) error = "Use a unique lowercase profile ID (1–64 letters, digits, dots, underscores or hyphens)."
             else { selected = newId; onChange(JSONObject(providers.toString()).put(newId,JSONObject().put("type","openai").put("models",JSONArray())).toString()); newId = "" }
@@ -96,7 +98,7 @@ private fun ProviderFields(value: String, onChange: (String) -> Unit, readOnly: 
                 Row { RadioButton(current.optString("type") == type, { set("type",type) }, enabled = !readOnly); Text(type) }
             }
             listOf("baseUrl" to "Base URL").forEach { (key,label) ->
-                OutlinedTextField(current.optString(key), { set(key,it) }, label = { Text(settingsLabel(label)) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(current.optString(key), { set(key,it) }, label = { Text(settingsLabel(label)) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
             }
             val models = current.optJSONArray("models") ?: JSONArray()
             Text(settingsLabel("Models"))
@@ -104,7 +106,8 @@ private fun ProviderFields(value: String, onChange: (String) -> Unit, readOnly: 
                 val model = models.optJSONObject(index) ?: JSONObject().put("id",models.optString(index))
                 OutlinedTextField(model.optString("id"), { id ->
                     val next = JSONArray(models.toString()); next.put(index,JSONObject(model.toString()).put("id",id)); set("models",next)
-                }, label = { Text(settingsLabel("Model ID")) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth())
+                }, label = { Text(settingsLabel("Model ID")) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth(),
+                colors = lingxiOutlinedColors())
             }
             TextButton(enabled = !readOnly, onClick = { set("models",JSONArray(models.toString()).put(JSONObject().put("id",""))) }) { Text(settingsLabel("Add model")) }
             TextButton(enabled = !readOnly, onClick = { val next = JSONObject(providers.toString()); next.remove(selected); onChange(next.toString()); selected = "" }) { Text(settingsLabel("Remove profile from this layer")) }
@@ -114,7 +117,7 @@ private fun ProviderFields(value: String, onChange: (String) -> Unit, readOnly: 
             ReportSettingsDraft("provider-advanced/$selected",advancedDraft.dirty)
             TextButton(onClick = { advanced = !advanced }) { Text(settingsLabel("Advanced")) }
             if (advanced) {
-                OutlinedTextField(advancedDraft.value,{advancedDraft.edit(it)},label={Text(settingsLabel("Provider JSON · aliases, pricing, capabilities"))},readOnly=readOnly,modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(advancedDraft.value,{advancedDraft.edit(it)},label={Text(settingsLabel("Provider JSON · aliases, pricing, capabilities"))},readOnly=readOnly,modifier=Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
                 TextButton(enabled=!readOnly,onClick={
                     runCatching {
                         val definition=JSONObject(advancedDraft.value)
@@ -140,8 +143,8 @@ private fun RoutingFields(value: String, onChange: (String) -> Unit, readOnly: B
         aliases.keys().asSequence().toList().sorted().forEach { name ->
             Row { Text(settingsLabel("$name → ${aliases.optString(name)}"), modifier = Modifier.weight(1f)); TextButton(enabled = !readOnly, onClick = { val next = JSONObject(aliases.toString()); next.remove(name); set("aliases",next) }) { Text(settingsLabel("Remove")) } }
         }
-        OutlinedTextField(alias, { alias = it }, label = { Text(settingsLabel("Alias")) }, enabled = !readOnly)
-        OutlinedTextField(target, { target = it }, label = { Text(settingsLabel("Target profile/model")) }, enabled = !readOnly)
+        OutlinedTextField(alias, { alias = it }, label = { Text(settingsLabel("Alias")) }, enabled = !readOnly, colors = lingxiOutlinedColors())
+        OutlinedTextField(target, { target = it }, label = { Text(settingsLabel("Target profile/model")) }, enabled = !readOnly, colors = lingxiOutlinedColors())
         TextButton(enabled = !readOnly && alias.isNotBlank() && target.contains('/'), onClick = { set("aliases",JSONObject(aliases.toString()).put(alias.trim(),target.trim())); alias = ""; target = "" }) { Text(settingsLabel("Add alias")) }
         val retry = routing.optJSONObject("retry") ?: JSONObject()
         listOf("maxAttempts", "backoffMs").forEach { key ->
@@ -149,12 +152,13 @@ private fun RoutingFields(value: String, onChange: (String) -> Unit, readOnly: B
                 val next = JSONObject(retry.toString())
                 if (text.isBlank()) next.remove(key) else text.toIntOrNull()?.takeIf { it >= 0 }?.let { next.put(key,it) }
                 set("retry",next)
-            }, label = { Text(stringResource(if (key == "maxAttempts") R.string.settings_retry_max_attempts else R.string.settings_retry_backoff_ms)) }, enabled = !readOnly)
+            }, label = { Text(stringResource(if (key == "maxAttempts") R.string.settings_retry_max_attempts else R.string.settings_retry_backoff_ms)) }, enabled = !readOnly,
+            colors = lingxiOutlinedColors())
         }
         var fallbackDraft by remember(routing.optJSONObject("fallback")?.toString()) { mutableStateOf(routing.optJSONObject("fallback")?.toString(2) ?: "{}") }
         val parsedFallback = runCatching { JSONObject(fallbackDraft) }.getOrNull()
         ReportSettingsDraft("routing-fallback",!jsonEquivalent(parsedFallback,routing.optJSONObject("fallback") ?: JSONObject()))
-        OutlinedTextField(fallbackDraft, { fallbackDraft = it }, label = { Text(settingsLabel("Fallback routes JSON")) }, readOnly = readOnly, isError = parsedFallback == null, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(fallbackDraft, { fallbackDraft = it }, label = { Text(settingsLabel("Fallback routes JSON")) }, readOnly = readOnly, isError = parsedFallback == null, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
         TextButton(enabled = !readOnly && parsedFallback != null, onClick = { set("fallback",parsedFallback!!) }) { Text(settingsLabel("Use fallback routes")) }
     }
 }
@@ -178,15 +182,16 @@ internal fun McpServerFields(value: String, onChange: (String) -> Unit, readOnly
             Text("HTTP / SSE")
         }
         val key = if (stdio) "command" else "url"
-        OutlinedTextField(config.optString(key), { update(key,it) }, label = { Text(key) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(config.optString(key), { update(key,it) }, label = { Text(key) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
         if (stdio) {
             val args = config.optJSONArray("args") ?: JSONArray()
             OutlinedTextField((0 until args.length()).joinToString("\n") { args.optString(it) },
                 { text -> update("args",JSONArray(if (text.isEmpty()) emptyList<String>() else text.lines())) },
-                label = { Text(settingsLabel("args · one argument per line")) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth())
+                label = { Text(settingsLabel("args · one argument per line")) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth(),
+                colors = lingxiOutlinedColors())
         }
         var advanced by remember { mutableStateOf(false) }
         TextButton(onClick = { advanced = !advanced }) { Text(settingsLabel("Advanced")) }
-        if (advanced) OutlinedTextField(value,onChange,label = { Text(settingsLabel("JSON · env, headers, transport")) },readOnly = readOnly,modifier = Modifier.fillMaxWidth())
+        if (advanced) OutlinedTextField(value,onChange,label = { Text(settingsLabel("JSON · env, headers, transport")) },readOnly = readOnly,modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
     }
 }

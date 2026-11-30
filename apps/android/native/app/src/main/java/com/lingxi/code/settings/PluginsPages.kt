@@ -59,6 +59,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /** The Local App Builder has its own icon; every other plugin shows the plug. */
 internal fun pluginIcon(id: String): LXIconName =
@@ -569,6 +570,7 @@ private fun AddMarketplaceDialog(onAdd: (String) -> Unit, onDismiss: () -> Unit)
                     singleLine = true,
                     placeholder = { Text(stringResource(R.string.plugins_marketplace_add_hint)) },
                     modifier = Modifier.fillMaxWidth().testTag("settings.plugins.marketplace.source"),
+                    colors = lingxiOutlinedColors(),
                 )
             }
         },

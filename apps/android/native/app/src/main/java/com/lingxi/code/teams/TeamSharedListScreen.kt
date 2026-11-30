@@ -61,6 +61,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * A Bot's shared list (Desktop `SharedListDialog`): the people who may use the Bot and the Bot's own runs change the same items.
@@ -177,7 +178,8 @@ internal fun TeamSharedListDialog(bot: TeamBotCard, model: TeamMessagingModel, m
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(text, { text = it }, Modifier.weight(1f).testTag("teams.list.new"), singleLine = true,
                             placeholder = { Text(stringResource(R.string.teams_list_add_placeholder)) }, isError = !TeamSharedListRules.fits(text),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { add() }))
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { add() }),
+                            colors = lingxiOutlinedColors())
                         Button(enabled = !busy && TeamSharedListRules.usable(text), onClick = { add() }, modifier = Modifier.testTag("teams.list.add")) { Text(stringResource(R.string.teams_list_add)) }
                     }
                     if (!TeamSharedListRules.fits(text)) Text(stringResource(R.string.teams_list_too_long), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -239,7 +241,7 @@ private fun ListItemRow(item: TeamSharedListItem, enabled: Boolean, onDone: (Boo
 @Composable
 private fun ListItemEditor(item: TeamSharedListItem, text: String, busy: Boolean, onText: (String) -> Unit, onCancel: () -> Unit, onSave: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        OutlinedTextField(text, onText, Modifier.fillMaxWidth().testTag("teams.list.edit.${item.itemId}"), label = { Text(stringResource(R.string.teams_list_edit_title)) }, isError = !TeamSharedListRules.fits(text))
+        OutlinedTextField(text, onText, Modifier.fillMaxWidth().testTag("teams.list.edit.${item.itemId}"), label = { Text(stringResource(R.string.teams_list_edit_title)) }, isError = !TeamSharedListRules.fits(text), colors = lingxiOutlinedColors())
         if (!TeamSharedListRules.fits(text)) Text(stringResource(R.string.teams_list_too_long), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !busy && TeamSharedListRules.usable(text) && text.trim() != item.text, onClick = onSave) { Text(stringResource(R.string.common_save)) }

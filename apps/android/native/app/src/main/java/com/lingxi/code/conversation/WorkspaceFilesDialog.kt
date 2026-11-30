@@ -40,6 +40,7 @@ import kotlinx.coroutines.*
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 private data class FileTransfer(val sources: List<String>, val move: Boolean)
 private data class FileNameEdit(val entry: WorkspaceFileEntry?)
@@ -232,7 +233,8 @@ internal fun WorkspaceFilesDialog(
                         item { IconButton(onClick = { navigate(path.substringBeforeLast('/')) }, enabled = path != repository.guestHome) { Icon(Icons.Outlined.ArrowUpward, stringResource(R.string.files_parent)) } }
                     }
                     OutlinedTextField(query, { query = it }, placeholder = { Text(stringResource(R.string.files_search)) },
-                        singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("files.search"), leadingIcon = { Icon(Icons.Outlined.Search, null) })
+                        singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("files.search"), leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                        colors = lingxiOutlinedColors())
                     if (query.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(recursive, { recursive = it }); Text(stringResource(R.string.files_recursive)) }
                     progress?.let { value -> Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) { Text(value.name, maxLines = 1); LinearProgressIndicator(progress = { value.completed.toFloat() / maxOf(1, value.total) }, modifier = Modifier.fillMaxWidth()); Text("${value.completed}/${value.total}") }
@@ -274,7 +276,7 @@ internal fun WorkspaceFilesDialog(
             }
         }
         edit?.let { target -> AlertDialog(onDismissRequest = { edit = null }, title = { Text(stringResource(if (target.entry == null) R.string.files_new_folder else R.string.files_rename)) },
-            text = { OutlinedTextField(name, { name = it }, singleLine = true, modifier = Modifier.testTag("files.name")) },
+            text = { OutlinedTextField(name, { name = it }, singleLine = true, modifier = Modifier.testTag("files.name"), colors = lingxiOutlinedColors()) },
             confirmButton = { TextButton(enabled = name.isNotBlank() && !busy, onClick = {
                 val value = name; val protected = latestProtected() + path
                 action(true) { withContext(Dispatchers.IO) { if (target.entry == null) repository.create(path, value) else repository.rename(target.entry.path, value, protected) }; edit = null }
@@ -287,7 +289,7 @@ internal fun WorkspaceFilesDialog(
             }) { Text(stringResource(R.string.files_delete), color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { deleting = emptyList() }) { Text(stringResource(R.string.files_cancel)) } })
         if (goTo) AlertDialog(onDismissRequest = { goTo = false }, title = { Text(stringResource(R.string.workspace_browser_go_to_folder)) },
-            text = { OutlinedTextField(enteredPath, { enteredPath = it }, singleLine = true) }, confirmButton = { TextButton(onClick = {
+            text = { OutlinedTextField(enteredPath, { enteredPath = it }, singleLine = true, colors = lingxiOutlinedColors()) }, confirmButton = { TextButton(onClick = {
                 action { val next = withContext(Dispatchers.IO) { repository.canonical(enteredPath) }; navigate(next); goTo = false }
             }) { Text(stringResource(R.string.workspace_browser_open)) } }, dismissButton = { TextButton(onClick = { goTo = false }) { Text(stringResource(R.string.files_cancel)) } })
         if (conflict) AlertDialog(onDismissRequest = { conflict = false; destination = null; importing = null; exportUri = null; exporting = emptyList() }, title = { Text(stringResource(R.string.files_conflict)) },

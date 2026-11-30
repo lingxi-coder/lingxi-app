@@ -54,6 +54,7 @@ import com.lingxi.code.theme.ConfirmDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.ZoneId
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * A shared document (Desktop `DocumentDialog`): read it, edit it, and look through its history. Reading always checks the current Team
@@ -171,9 +172,11 @@ private fun DocumentReader(shown: TeamArtifact, error: String, modifier: Modifie
 private fun DocumentEditor(draft: TeamDocumentDraft, newer: TeamArtifact?, error: String, modifier: Modifier, onChange: (TeamDocumentDraft) -> Unit) {
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(draft.title, { onChange(draft.copy(title = it)) }, Modifier.fillMaxWidth().testTag("teams.artifact.edit.title"), singleLine = true,
-            label = { Text(stringResource(R.string.teams_doc_field_title)) }, isError = draft.trimmedTitle.isEmpty() || draft.trimmedTitle.length > 120)
+            label = { Text(stringResource(R.string.teams_doc_field_title)) }, isError = draft.trimmedTitle.isEmpty() || draft.trimmedTitle.length > 120,
+            colors = lingxiOutlinedColors())
         OutlinedTextField(draft.body, { onChange(draft.copy(body = it)) }, Modifier.fillMaxWidth().heightIn(min = 260.dp).testTag("teams.artifact.edit.body"),
-            label = { Text(stringResource(R.string.teams_doc_field_body)) }, isError = draft.tooLong, textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+            label = { Text(stringResource(R.string.teams_doc_field_body)) }, isError = draft.tooLong, textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            colors = lingxiOutlinedColors())
         if (draft.tooLong) Text(stringResource(R.string.teams_doc_too_long), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         DocumentFailure(error)
         if (newer != null) {

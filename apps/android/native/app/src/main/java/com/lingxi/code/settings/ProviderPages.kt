@@ -53,6 +53,7 @@ import com.lingxi.code.model.ProviderModelVisibilityRules
 import com.lingxi.code.model.ProviderPreset
 import com.lingxi.code.theme.LXFont
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * The three provider flows (LLM / web search / web fetch), ported 1:1 from the
@@ -926,5 +927,6 @@ private fun KeyField(
             }
         },
         modifier = Modifier.fillMaxWidth().testTag("provider.api-key"),
+        colors = lingxiOutlinedColors(),
     )
 }

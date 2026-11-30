@@ -9,7 +9,7 @@
 .extension-search-field { flex: 1 1 10rem; max-width: 320px; min-width: 0; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 0.5px solid var(--hub-border); border-radius: 7px; background: var(--hub-surface); color: var(--hub-muted); }
 .extension-search-field > svg { flex-shrink: 0; }
 .extension-search-field input { width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: var(--hub-text); font: inherit; font-size: 12.5px; }
-.extension-search-field:focus-within { outline: 2px solid var(--hub-accent); outline-offset: 2px; }
+.extension-search-field:focus-within { outline: none; }
 .extension-search-field input::placeholder { color: var(--hub-muted); }
 .extension-hub-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 6px 12px; border: 0; border-radius: 7px; background: var(--hub-accent-fill); color: var(--hub-on-accent); font: inherit; font-size: 12.5px; font-weight: 500; line-height: 1.4; white-space: nowrap; cursor: pointer; list-style: none; }
 .extension-hub-primary:hover { opacity: .85; }
@@ -125,7 +125,7 @@
   border-radius: .6rem; white-space: normal; font-size: .78rem; text-decoration: none;
 }
 .extension-collection-card footer :is(button, a):active { opacity: .72; }
-.extension-collection-card footer a:focus-visible { outline: 2px solid var(--hub-accent); outline-offset: 3px; }
+.extension-collection-card footer a:focus-visible { outline: none; }
 .extension-recommendation-source { width: fit-content; margin-top: 6px; color: var(--hub-accent); font-size: 11.5px; line-height: 1.5; text-decoration: none; }
 .extension-recommendation-source:hover { text-decoration: underline; }
 .extension-skills-sources .extension-catalog-tabs { margin-bottom: 16px; }
@@ -140,7 +140,7 @@
 .extension-hub-icon-button { display: inline-grid; place-items: center; width: 30px; height: 30px; flex-shrink: 0; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--hub-muted); cursor: pointer; list-style: none; }
 .extension-hub-icon-button::-webkit-details-marker { display: none; }
 .extension-hub-icon-button:hover { background: var(--hub-hover); color: var(--hub-text); }
-.extension-hub-main :is(button, summary, input, textarea, select):focus-visible, .extension-detail-dialog :is(button, summary):focus-visible { outline: 2px solid var(--hub-accent); outline-offset: 3px; }
+.extension-hub-main :is(button, summary, input, textarea, select):focus-visible, .extension-detail-dialog :is(button, summary):focus-visible { outline: none; }
 .extension-hub-caveat, .extension-hub-scope-note { margin: 0 0 18px; color: var(--hub-muted); font-size: 12px; }
 .extension-hub-caveat > summary, .extension-hub-marketplaces > summary, .extension-hub-secondary-settings > summary, .extension-hub-runtime > summary, .extension-hub-scope-note > summary { width: max-content; max-width: 100%; cursor: pointer; }
 .extension-hub-marketplaces, .extension-hub-secondary-settings, .extension-hub-runtime { margin-top: 30px; color: var(--hub-muted); font-size: 12px; }

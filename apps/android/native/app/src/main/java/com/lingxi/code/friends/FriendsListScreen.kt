@@ -72,6 +72,7 @@ import com.lingxi.code.teams.rememberTeamsListStrings
 import com.lingxi.code.theme.PersonAvatar
 import com.lingxi.code.theme.TeamTile
 import com.lingxi.code.theme.rememberReduceMotion
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * The Friends root (docs/FRIENDS-CLIENTS.md D3, D4, D5, D27): header, the name banner, the Team invitations and Requests sections, the filter
@@ -134,6 +135,7 @@ internal fun FriendsListScreen(
                     placeholder = { Text(stringResource(R.string.friends_filter_placeholder)) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { }),
                     modifier = Modifier.weight(1f).focusRequester(focus).testTag(FriendsTags.FILTER_FIELD),
+                    colors = lingxiOutlinedColors(),
                 )
                 IconButton(onClick = { searching = false; query = "" }) { Icon(Icons.Outlined.Close, stringResource(R.string.common_close)) }
             } else {

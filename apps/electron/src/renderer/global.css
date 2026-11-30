@@ -170,8 +170,7 @@ body {
 .sidebar-header-icon:focus-visible,
 .sidebar-primary-action:focus-visible,
 .sidebar-tree-row > button:first-child:focus-visible {
-  outline: 2px solid var(--desktop-accent);
-  outline-offset: -2px;
+  outline: none;
 }
 .desktop-rail-divider {
   width: 26px;
@@ -363,8 +362,7 @@ body {
   box-shadow: none;
 }
 .desktop-topbar-action:focus-visible {
-  outline: 2px solid var(--desktop-accent, #007aff);
-  outline-offset: 2px;
+  outline: none;
   background: var(--topbar-action-focus);
   box-shadow: inset 0 0 0 .5px var(--topbar-action-ring);
 }
@@ -671,8 +669,7 @@ body {
   color: var(--jump-hover-fg);
 }
 .desktop-stage-jump:focus-visible {
-  outline: 2px solid var(--desktop-accent);
-  outline-offset: 2px;
+  outline: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .desktop-stage-jump { transition: none; }
@@ -1025,10 +1022,6 @@ body {
   background: transparent;
 }
 .tw-compose-box:focus-within { box-shadow: none; }
-.beta-composer:has(> .composer-input-view > .composer-editor-control:focus-visible),
-.tw-compose-box:has(.composer-input-view > :focus-visible) {
-  border-color: var(--desktop-accent, #0072df);
-}
 @media (forced-colors: active) {
   .beta-composer:has(> .composer-input-view > .composer-editor-control:focus-visible),
   .tw-compose-box:has(.composer-input-view > :focus-visible) {
@@ -1217,8 +1210,7 @@ body {
 }
 .inline-interaction-close:active { scale: .96; }
 .inline-interaction-close:focus-visible {
-  outline: 2px solid var(--dialog-accent);
-  outline-offset: 2px;
+  outline: none;
 }
 .inline-interaction-body {
   min-height: 0;
@@ -1255,7 +1247,7 @@ body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.permission-prompt-detail:focus-visible { outline: 2px solid var(--dialog-accent); outline-offset: 2px; }
+.permission-prompt-detail:focus-visible { outline: none; }
 .permission-prompt-risk { margin: 10px 0 0; color: var(--dialog-text-3); font-size: 12px; line-height: 1.45; text-wrap: pretty; }
 .desktop-dialog-footer {
   padding: 0 32px 28px;
@@ -1333,9 +1325,6 @@ body {
 }
 .desktop-dialog-action:focus-visible {
   outline: none;
-  box-shadow:
-    0 0 0 2px var(--dialog-window),
-    0 0 0 4px var(--dialog-accent);
 }
 .desktop-dialog-action:active {
   scale: .96;
@@ -1409,7 +1398,7 @@ body {
 }
 .ask-dialog-question-trigger:hover { background: color-mix(in oklab, var(--dialog-text) 4%, transparent); }
 .ask-dialog-question-trigger:active { background: color-mix(in oklab, var(--dialog-text) 7%, transparent); }
-.ask-dialog-question-trigger:focus-visible { outline: 2px solid var(--dialog-accent); outline-offset: -3px; }
+.ask-dialog-question-trigger:focus-visible { outline: none; }
 .ask-dialog-question-index {
   width: 32px;
   height: 32px;
@@ -1493,7 +1482,7 @@ body {
   background: color-mix(in oklab, var(--dialog-text) 5%, var(--dialog-surface));
   box-shadow: 0 0 0 1px color-mix(in oklab, var(--dialog-text-2) 56%, var(--dialog-border));
 }
-.ask-dialog-option:has(input:focus-visible) { outline: 2px solid var(--dialog-accent); outline-offset: 2px; }
+.ask-dialog-option:has(input:focus-visible) { outline: none; }
 .ask-dialog-option input[type='radio'],
 .ask-dialog-option input[type='checkbox'],
 .ask-dialog-other-choice input[type='radio'],
@@ -1549,7 +1538,7 @@ body {
   flex: 0 0 auto;
 }
 .ask-dialog-other-choice:has(input:checked) .ask-dialog-other-icon { background: var(--dialog-text); color: var(--dialog-window); }
-.ask-dialog-other-choice:has(input:focus-visible) .ask-dialog-other-icon { outline: 2px solid var(--dialog-accent); outline-offset: 2px; }
+.ask-dialog-other-choice:has(input:focus-visible) .ask-dialog-other-icon { outline: none; }
 .ask-dialog-other-input {
   box-sizing: border-box;
   width: 100%;
@@ -1568,7 +1557,7 @@ body {
   transition-timing-function: cubic-bezier(.2, 0, 0, 1);
 }
 .ask-dialog-other-input::placeholder { color: var(--dialog-text-3); }
-.ask-dialog-other-input:focus-visible { outline: none; border-color: var(--dialog-border-strong); box-shadow: 0 0 0 3px color-mix(in oklab, var(--dialog-accent) 14%, transparent); }
+.ask-dialog-other-input:focus-visible { outline: none; border-color: var(--dialog-border-strong); }
 .ask-dialog-error {
   padding: 9px 11px;
   border-radius: 9px;
@@ -1597,7 +1586,7 @@ body {
 .permission-prompt-inline .desktop-dialog-action--secondary:hover { background: color-mix(in oklab, var(--dialog-accent) 15%, var(--dialog-window)); }
 .permission-prompt-inline .desktop-dialog-action--cancel { margin-right: auto; background: transparent; box-shadow: none; color: var(--dialog-text-2); }
 .permission-prompt-inline .desktop-dialog-action--cancel:hover { background: var(--dialog-surface-hover); }
-.permission-prompt-inline .desktop-dialog-action:focus-visible { outline: 2px solid var(--dialog-accent); outline-offset: 2px; }
+.permission-prompt-inline .desktop-dialog-action:focus-visible { outline: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .inline-interaction-close,
@@ -1761,8 +1750,7 @@ body {
 .local-app-instructions-toggle:focus-visible { background: var(--instructions-hover); }
 .local-app-instructions-toggle:active { background: var(--instructions-hover); opacity: .65; transition: none; }
 .local-app-instructions-toggle:focus-visible {
-  outline: 2px solid var(--instructions-focus);
-  outline-offset: 3px;
+  outline: none;
 }
 .local-app-instructions-body {
   min-width: 0;
@@ -2027,7 +2015,7 @@ body {
 }
 .code-card-copy:hover { background: var(--code-hover); color: var(--code-text); }
 .code-card-copy:active { scale: 0.97; }
-.code-card-copy:focus-visible { outline-color: var(--code-focus); }
+.code-card-copy:focus-visible { outline: none; }
 .code-card-copy[data-state='copied'] { color: var(--code-success); }
 .code-card-copy[data-state='error'] { color: var(--code-error); }
 .code-card-scroll {
@@ -2513,8 +2501,7 @@ textarea, input, select { font-family: inherit; }
 .composer-submit-button:active:not(:disabled) { scale: .96; }
 .composer-toolbar .composer-icon-action:focus-visible,
 .composer-toolbar .composer-submit-button:focus-visible {
-  outline: 2px solid var(--desktop-accent, #007aff);
-  outline-offset: 3px;
+  outline: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .composer-submit-actions,
@@ -2673,8 +2660,7 @@ textarea, input, select { font-family: inherit; }
   cursor: default;
 }
 .context-window-trigger:focus-visible {
-  outline: 2px solid var(--context-focus);
-  outline-offset: 2px;
+  outline: none;
 }
 .context-window-tooltip {
   position: fixed;
@@ -2719,7 +2705,7 @@ textarea, input, select { font-family: inherit; }
 .goal-status button { display: grid; place-items: center; flex-shrink: 0; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--goal-muted); cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 120ms ease; }
 .goal-status button:hover { background: var(--goal-hover); color: var(--goal-text); }
 .goal-status button:active { transform: scale(.94); }
-.goal-status button:focus-visible { outline: 2px solid var(--goal-focus); outline-offset: 2px; }
+.goal-status button:focus-visible { outline: none; }
 .goal-status button:disabled { opacity: .4; cursor: default; transform: none; }
 .goal-status-detail { padding: 10px 6px 4px 28px; color: var(--goal-text); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
 .goal-status-error { margin: 7px 6px 0 28px; }

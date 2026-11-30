@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /** This dialog belongs to native app details, never to the application page. */
 @Composable
@@ -192,7 +193,7 @@ internal fun LocalAppAgentInteractions(apps: UnifiedLocalApps, appId: String, re
                         Column(Modifier.padding(top = 10.dp)) { Text(label); Text(option.optString("description"), style = MaterialTheme.typography.bodySmall) }
                     }
                 }
-                OutlinedTextField(custom[key].orEmpty(), onValueChange = { custom = custom + (key to it) }, label = { Text("其他回答") })
+                OutlinedTextField(custom[key].orEmpty(), onValueChange = { custom = custom + (key to it) }, label = { Text("其他回答") }, colors = lingxiOutlinedColors())
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }

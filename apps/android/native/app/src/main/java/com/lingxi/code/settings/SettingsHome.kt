@@ -39,6 +39,7 @@ import com.lingxi.code.components.LXIconName
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.computeruse.ComputerUseFeatureProvider
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * The phone settings home: a search field, the account card and six groups.
@@ -55,6 +56,7 @@ internal fun SettingsHomePage(onNavigate: (String) -> Unit) {
             label = { Text(settingsLabel("Search settings")) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag(UiTags.SETTINGS_SEARCH),
+            colors = lingxiOutlinedColors(),
         )
         if (query.isBlank()) {
             SettingsAccountCard(onOpen = { onNavigate(SettingsRoutes.ACCOUNT) })

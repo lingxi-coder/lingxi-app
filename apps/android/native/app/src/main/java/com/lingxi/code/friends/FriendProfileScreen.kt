@@ -34,6 +34,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
 import com.lingxi.code.teams.TeamsMessageState
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * Profile settings (docs/FRIENDS-CLIENTS.md D11): display name, username and the two discoverability switches, with one Save that sends
@@ -97,6 +98,7 @@ private fun ProfileFields(state: FriendsState, profile: FriendProfile, onSave: (
             label = { Text(stringResource(R.string.friends_profile_name)) }, isError = !FriendsLogic.validDisplayName(name),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             modifier = Modifier.fillMaxWidth().testTag(FriendsTags.PROFILE_NAME),
+            colors = lingxiOutlinedColors(),
         )
         OutlinedTextField(
             value = handle, onValueChange = { handleEdit = it }, singleLine = true, enabled = !save.busy,
@@ -104,6 +106,7 @@ private fun ProfileFields(state: FriendsState, profile: FriendProfile, onSave: (
             supportingText = { Text(stringResource(if (handleTaken) R.string.friends_error_handle_taken else R.string.friends_profile_handle_hint)) },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
             modifier = Modifier.fillMaxWidth().testTag(FriendsTags.PROFILE_HANDLE),
+            colors = lingxiOutlinedColors(),
         )
         SwitchRow(R.string.friends_profile_find_handle, findByHandle, !save.busy) {
             handleDiscoveryEdit = it

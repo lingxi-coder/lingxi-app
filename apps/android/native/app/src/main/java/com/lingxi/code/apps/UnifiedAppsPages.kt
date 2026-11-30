@@ -24,6 +24,7 @@ import com.lingxi.code.theme.LingXiTheme
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 @Composable
 fun UnifiedAppsPage(apps: UnifiedLocalApps, onBack: () -> Unit, onOpen: (String) -> Unit, onDetails: (String) -> Unit,
@@ -91,7 +92,7 @@ fun UnifiedAppsPage(apps: UnifiedLocalApps, onBack: () -> Unit, onOpen: (String)
         }
         if (busy || state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         (error ?: state.error)?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
-        OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.local_app_v2_search)) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.local_app_v2_search)) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), colors = lingxiOutlinedColors())
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(pendingAuthoring, key = { "pending-authoring:${it.selectionId}" }) { pending ->
                 ElevatedCard(Modifier.fillMaxWidth().testTag("pending-authoring:${pending.selectionId}")) {
@@ -124,7 +125,8 @@ fun UnifiedAppsPage(apps: UnifiedLocalApps, onBack: () -> Unit, onOpen: (String)
         Column {
             Text(stringResource(R.string.local_app_v2_create_note))
             OutlinedTextField(name, { name = it; nameError = false }, label = { Text(stringResource(R.string.local_app_v2_name)) },
-                singleLine = true, isError = nameError)
+                singleLine = true, isError = nameError,
+                colors = lingxiOutlinedColors())
             if (nameError) Text(stringResource(R.string.local_app_authoring_name_invalid), color = MaterialTheme.colorScheme.error)
         }
     }, confirmButton = { TextButton(enabled = name.isNotBlank() && !busy, onClick = { authoringAction {

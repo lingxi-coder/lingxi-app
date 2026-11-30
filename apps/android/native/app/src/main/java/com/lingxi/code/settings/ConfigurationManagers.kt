@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 internal fun JSONArray.records(): List<JSONObject> = (0 until length()).mapNotNull { optJSONObject(it) }
 
@@ -86,7 +87,7 @@ internal fun McpConfigurationPage(
         }
         TextButton(onClick = { name = ""; config = "{}"; revisionAtEdit = currentRevision }) { Text(settingsLabel("New server")) }
         if (revisionAtEdit != null && currentRevision != revisionAtEdit) Text(settingsLabel("This layer changed while you were editing. Review your draft before saving."))
-        OutlinedTextField(name, { name = it }, label = { Text(settingsLabel("Server name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(name, { name = it }, label = { Text(settingsLabel("Server name")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
         McpServerFields(config, { config = it }, current == null)
         if (publicNameCollision) Text(stringResource(R.string.extension_directory_mcp_name_conflict), color = MaterialTheme.colorScheme.error)
         Text(settingsLabel("Use command/args for stdio or url for a remote server. Runtime support and approval are checked by the engine."))
@@ -169,8 +170,8 @@ internal fun SkillManager(bridge: SettingsEngineBridge, initialId: String? = nul
         if (selected == null) SingleChoiceRow(listOf("user", "project"), scope, { scope = it })
         val writable = selected == null || (loaded && document.optBoolean("writable"))
         if (loaded && !writable) Text(document.optString("readonlyReason").ifBlank { stringResource(R.string.chat_agent_read_only) })
-        OutlinedTextField(name, { name = it }, label = { Text(settingsLabel("Skill name")) }, readOnly = !writable, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(markdown, { markdown = it }, label = { Text(settingsLabel("SKILL.md")) }, readOnly = !writable, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(name, { name = it }, label = { Text(settingsLabel("Skill name")) }, readOnly = !writable, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
+        OutlinedTextField(markdown, { markdown = it }, label = { Text(settingsLabel("SKILL.md")) }, readOnly = !writable, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
         Button(enabled = writable && name.isNotBlank() && state.pending == null, onClick = {
             coroutine.launch { runCatching {
                 bridge.admin("skills", if (selected == null) "create_skill" else "save_document", target = selected,
@@ -253,7 +254,7 @@ internal fun PluginManager(bridge: SettingsEngineBridge, layer: String, onReconn
                 TextButton(enabled = writable, onClick = { preview(JSONObject().put("action",action).put("name",market.optString("name"))) }) { Text(stringResource(R.string.settings_plugins_preview_fmt, pluginActionLabel(action))) }
             }
         }
-        OutlinedTextField(marketplace, { marketplace = it }, label = { Text(settingsLabel("Marketplace source")) }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(marketplace, { marketplace = it }, label = { Text(settingsLabel("Marketplace source")) }, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
         TextButton(enabled = writable && marketplace.isNotBlank(), onClick = { preview(JSONObject().put("action","marketplace_add").put("source",marketplace.trim())) }) { Text(settingsLabel("Preview adding marketplace")) }
         val result = state.operation
         if (proposal != null && result != null && result.operationId == previewId && result.status == com.lingxi.code.bindings.client.ConfigurationOperationStatusDto.SUCCEEDED) {
@@ -294,7 +295,7 @@ internal fun HookManager(bridge: SettingsEngineBridge, layer: String) {
         Text(stringResource(R.string.settings_hooks_document_fmt, settingsLabel(layer)))
         if (!loaded) Text(settingsLabel("Waiting for this layer's hook document…"))
         if (locked) Text(settingsLabel("Managed policy: read-only"))
-        OutlinedTextField(draft.value, { draft.edit(it) }, label = { Text(settingsLabel("Hook event matchers and handlers JSON")) }, readOnly = locked || !loaded, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(draft.value, { draft.edit(it) }, label = { Text(settingsLabel("Hook event matchers and handlers JSON")) }, readOnly = locked || !loaded, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
         listOf("validate_document" to "Validate hooks", "save_document" to "Save hooks").forEach { (action,label) ->
             Button(enabled = loaded && !locked && state.pending == null, onClick = { coroutine.launch {
                 runCatching { bridge.admin("hooks", action, scope = layer, revision = draftRevision,

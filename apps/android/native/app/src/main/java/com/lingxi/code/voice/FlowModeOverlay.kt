@@ -74,6 +74,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /** Delivers chat-turn cancellation once for each visible Flow session. */
 internal class FlowCloseCancellation {
@@ -521,7 +522,8 @@ private fun FlowTextInput(
         text = {
             androidx.compose.material3.OutlinedTextField(value, onValueChange,
                 modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
-                placeholder = { Text(stringResource(R.string.voice_flow_text_input_placeholder)) })
+                placeholder = { Text(stringResource(R.string.voice_flow_text_input_placeholder)) },
+                colors = lingxiOutlinedColors())
         },
         confirmButton = {
             androidx.compose.material3.TextButton(onClick = onSend, enabled = value.isNotBlank()) {

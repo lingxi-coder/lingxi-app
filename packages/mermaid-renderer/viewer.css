@@ -5,7 +5,7 @@ body { margin: 0; height: 100vh; display: flex; flex-direction: column; }
 nav { display: flex; justify-content: flex-end; gap: 4px; padding: 4px; flex-shrink: 0; border-bottom: 1px solid #8883; }
 button { font: inherit; font-size: 16px; color: inherit; background: transparent; border: 0; border-radius: 4px; min-width: 38px; min-height: 36px; cursor: pointer; }
 button:hover, button[aria-pressed=true] { background: #8882; }
-button:focus-visible { outline: 2px solid #559bde; outline-offset: -2px; }
+button:focus-visible { outline: none; }
 main { flex: 1; min-height: 0; overflow: auto; padding: 12px; overscroll-behavior: contain; }
 #diagram { width: max-content; min-width: 100%; }
 svg { display: block; margin: auto; max-width: none !important; }

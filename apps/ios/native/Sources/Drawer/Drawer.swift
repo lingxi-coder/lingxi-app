@@ -253,7 +253,7 @@ struct Drawer: View {
         .padding(.vertical, 11)
         .background(t.surface)
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(searchFocused ? t.accent.opacity(0.5) : t.border, lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(t.border, lineWidth: 0.5))
         .padding(.horizontal, 18)
         .padding(.top, 8)
         .padding(.bottom, 12)

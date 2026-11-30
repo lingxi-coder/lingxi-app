@@ -52,6 +52,7 @@ import com.lingxi.code.R
 import com.lingxi.code.teams.TeamsSheet
 import com.lingxi.code.theme.PersonAvatar
 import java.util.Locale
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * Add friend (docs/FRIENDS-CLIENTS.md D6): live username search, and exact email or link lookup.
@@ -133,6 +134,7 @@ private fun FindSomeone(
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { if (proof != null && canSearch) onLookup(proof) }),
             modifier = Modifier.fillMaxWidth().testTag(FriendsTags.SEARCH_INPUT),
+            colors = lingxiOutlinedColors(),
         )
         Button(onClick = { proof?.let(onLookup) }, enabled = proof != null && canSearch, modifier = Modifier.testTag(FriendsTags.SEARCH_ACTION)) {
             if (lookup.looking) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text(stringResource(R.string.friends_search_action))
@@ -191,6 +193,7 @@ internal fun FriendResultCard(lookup: LookupState, onConfirm: (note: String) -> 
                         value = note, onValueChange = { if (FriendsLogic.noteFits(it)) note = it }, enabled = !lookup.confirming,
                         placeholder = { Text(stringResource(R.string.friends_note_placeholder)) }, minLines = 2, maxLines = 4,
                         modifier = Modifier.fillMaxWidth().testTag(FriendsTags.RESULT_NOTE),
+                        colors = lingxiOutlinedColors(),
                     )
                     ResultButton(R.string.friends_add, lookup.confirming) { onConfirm(note) }
                 }

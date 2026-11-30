@@ -71,6 +71,7 @@ import com.lingxi.code.tabs.TabLogic
 import com.lingxi.code.theme.BotAvatar
 import com.lingxi.code.theme.ConversationLead
 import com.lingxi.code.theme.TeamTile
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /** The Teams root (phone) or the left pane (wide): team switcher, search, new conversation, banners and the three groups. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -132,6 +133,7 @@ internal fun TeamsListScreen(
                     placeholder = { Text(stringResource(R.string.teams_search_placeholder)) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { }),
                     modifier = Modifier.weight(1f).focusRequester(focus).testTag(TeamsTags.SEARCH_FIELD),
+                    colors = lingxiOutlinedColors(),
                 )
                 IconButton(onClick = { searching = false; query = "" }) { Icon(Icons.Outlined.Close, stringResource(R.string.common_close)) }
             } else {

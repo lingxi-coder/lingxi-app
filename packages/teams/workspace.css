@@ -89,7 +89,7 @@
 .tw-scope .tw-icon-btn, .tw-dialog .tw-icon-btn { width: 28px; padding: 0; border-color: transparent; flex: none; }
 .tw-scope .tw-link, .tw-dialog .tw-link { border: 0; background: none; padding: 0 4px; color: var(--tw-accent-text); text-decoration: underline; text-underline-offset: 2px; }
 .tw-scope .tw-danger { color: var(--tw-danger); }
-.tw-scope :focus-visible, .tw-dialog :focus-visible { outline: 2px solid var(--tw-focus); outline-offset: 2px; }
+.tw-scope :focus-visible, .tw-dialog :focus-visible { outline: none; }
 .tw-scope textarea:focus-visible { outline: 0; }
 .tw-icon { flex: none; }
 .tw-hint { font-size: 12px; color: var(--tw-muted); line-height: 1.5; }
@@ -158,7 +158,7 @@
 .tw-form .tw-segment-option { flex-direction: row; align-items: center; padding: 3px 12px; border-radius: 6px; min-height: 28px; cursor: pointer; }
 .tw-segment-option[data-checked='true'] { background: var(--tw-selected); font-weight: 600; }
 .tw-segment-option input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.tw-segment-option:focus-within { outline: 2px solid var(--tw-focus); outline-offset: 2px; }
+.tw-segment-option:focus-within { outline: none; }
 .tw-fieldset { border: 1px solid var(--tw-border); border-radius: 8px; padding: 6px 10px 8px; max-height: 200px; overflow: auto; min-width: 0; }
 .tw-fieldset legend { padding: 0 4px; font-size: 12px; color: var(--tw-muted); }
 .tw-form .tw-check { flex-direction: row; align-items: center; gap: 8px; min-height: 28px; }
@@ -223,7 +223,6 @@
     color: var(--tw-accent-text);
   }
   .tw-new-channel-form .tw-check input[type='checkbox']:focus-visible { outline: 0; }
-  .tw-new-channel-form .tw-check input[type='checkbox']:focus-visible:not(:checked) { border-color: var(--tw-focus); }
 }
 .tw-new-channel-form .tw-check:has(input:enabled):active { background: var(--tw-selected); }
 .tw-new-channel-form .tw-hint { padding-block: 4px; }
@@ -607,7 +606,7 @@
 .tw-embed button { font: inherit; color: var(--tw-fg); background: transparent; border: 1px solid var(--tw-border); border-radius: 8px; min-height: 28px; padding: 3px 10px; cursor: pointer; }
 .tw-embed button:hover:enabled { background: var(--tw-hover); }
 .tw-embed button:disabled { opacity: 0.5; cursor: default; }
-.tw-embed button:focus-visible, .tw-embed textarea:focus-visible, .tw-embed input:focus-visible, .tw-embed select:focus-visible, .tw-embed summary:focus-visible { outline: 2px solid var(--tw-focus); outline-offset: 2px; }
+.tw-embed button:focus-visible, .tw-embed textarea:focus-visible, .tw-embed input:focus-visible, .tw-embed select:focus-visible, .tw-embed summary:focus-visible { outline: none; }
 .tw-embed textarea, .tw-embed input:not([type='checkbox']), .tw-embed select { width: 100%; min-height: 32px; padding: 5px 9px; color: inherit; background: transparent; border: 1px solid var(--tw-border); border-radius: 8px; font: inherit; }
 .tw-embed textarea { resize: vertical; min-height: 64px; }
 .tw-embed label { display: flex; flex-direction: column; gap: 6px; }
@@ -851,7 +850,7 @@
 .tw-profile-form .tw-profile-field { display: flex; flex-direction: column; padding: 11px 16px 12px; gap: 4px; }
 .tw-profile-form .tw-profile-field input[type="text"] { min-height: 32px; padding: 5px 8px; background: var(--tw-hover); border: 1px solid transparent; }
 .tw-profile-form .tw-profile-field input[aria-invalid='true'] { border-color: var(--tw-danger); }
-.tw-profile-form .tw-profile-field input:focus-visible { outline: none; background: var(--tw-selected); border-color: var(--tw-focus); }
+.tw-profile-form .tw-profile-field input:focus-visible { outline: none; background: var(--tw-selected); }
 .tw-profile-form .tw-profile-switch { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 16px; }
 .tw-profile-form .tw-profile-switch-child { padding-inline-start: 26px; }
 .tw-profile-switch:has(input:enabled) { cursor: pointer; }
@@ -1150,7 +1149,7 @@ button.tw-lookup-who { text-align: start; }
 .tw-settings-fields p { margin: 0; }
 .tw-settings-fields label { font-weight: 600; }
 .tw-settings-fields :is(input:not([type='checkbox']), textarea, select) { min-width: 0; background-color: var(--tw-surface); font-weight: 400; }
-.tw-scope .tw-settings-fields :is(input, textarea, select):focus-visible { outline: 2px solid var(--tw-focus); outline-offset: -1px; }
+.tw-scope .tw-settings-fields :is(input, textarea, select):focus-visible { outline: none; }
 .tw-channel-field { display: grid; gap: .375rem; }
 .tw-settings-fields textarea { resize: vertical; }
 .tw-settings-section footer { display: flex; justify-content: end; padding-top: .75rem; }

@@ -45,7 +45,7 @@
 .trust-folder-dialog button:hover { filter: brightness(.92); }
 .trust-folder-close:hover, .trust-folder-cancel:hover { background: var(--dialog-surface-hover); }
 .trust-folder-dialog button:active { transform: scale(.98); }
-.trust-folder-dialog button:focus-visible { outline: 2px solid var(--dialog-accent); outline-offset: 3px; }
+.trust-folder-dialog button:focus-visible { outline: none; }
 @media (prefers-reduced-motion: reduce) {
   .desktop-dialog-overlay:has(> .trust-folder-dialog), .desktop-dialog-panel.trust-folder-dialog { animation: none; }
   .trust-folder-dialog button:active { transform: none; }

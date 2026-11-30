@@ -23,6 +23,7 @@ import com.lingxi.code.project.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 
 /** Workspace selection and native browsing of the same persistent home mounted by Linux. */
@@ -177,9 +178,11 @@ internal fun WorkspaceDirectorySheet(
             title = { Text(stringResource(R.string.workspace_browser_edit_location)) },
             text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.workspace_browser_location_name)) },
-                    modifier = Modifier.testTag("workspace.edit.name"), singleLine = true)
+                    modifier = Modifier.testTag("workspace.edit.name"), singleLine = true,
+                    colors = lingxiOutlinedColors())
                 OutlinedTextField(path, { path = it }, label = { Text(stringResource(R.string.workspace_browser_path)) },
-                    modifier = Modifier.testTag("workspace.edit.path"), singleLine = true)
+                    modifier = Modifier.testTag("workspace.edit.path"), singleLine = true,
+                    colors = lingxiOutlinedColors())
                 Text(stringResource(R.string.workspace_browser_edit_location_hint))
             } },
             confirmButton = { TextButton(enabled = !busy && name.isNotBlank() && path.isNotBlank(), onClick = {

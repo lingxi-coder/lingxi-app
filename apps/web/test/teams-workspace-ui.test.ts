@@ -269,7 +269,7 @@ test('the default palette meets contrast in light and dark, and the stylesheet k
   assert.match(css, /\.tw-row-preview\s*\{[^}]*font-size:\s*12px/, 'previews are 12px');
   assert.match(css, /\.tw-scope button, \.tw-dialog button\s*\{[^}]*min-height:\s*28px/, 'controls are at least 28px tall');
   assert.match(css, /\.tw-scope \.tw-icon-btn[^{]*\{[^}]*width:\s*28px/, 'icon buttons are 28px wide');
-  assert.match(css, /\.tw-scope :focus-visible[^{]*\{[^}]*outline:\s*2px solid var\(--tw-focus\)/, 'keyboard focus is outlined');
+  assert.match(css, /\.tw-scope :focus-visible[^{]*\{[^}]*outline:\s*none/, 'keyboard focus does not draw an outer ring');
   assert.match(css, /prefers-reduced-motion:\s*reduce\)\s*\{[^}]*transition:\s*none/, 'motion can be turned off');
   for (const hidden of ['.tw-row-more', '.tw-msg-actions']) {
     assert.match(css, new RegExp(`${hidden.replace('.', '\\.')}[^{]*\\{[^}]*opacity:\\s*0`), `${hidden} starts hidden`);

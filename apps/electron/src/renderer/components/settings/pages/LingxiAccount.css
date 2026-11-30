@@ -132,7 +132,7 @@
 .account-settings-button:not(:disabled):hover { background: var(--account-hover); }
 .account-settings-button:not(:disabled):active { background: var(--account-hover); transform: translateY(1px); transition: none; }
 .account-settings button:disabled { opacity: .5; cursor: default; }
-.account-settings :is(button, a):focus-visible { outline: 2px solid var(--account-accent); outline-offset: 3px; }
+.account-settings :is(button, a):focus-visible { outline: none; }
 
 .account-settings-feedback {
   margin: .85rem .2rem 0;

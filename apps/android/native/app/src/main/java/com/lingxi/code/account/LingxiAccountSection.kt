@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lingxi.code.R
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 @Composable
 fun LingxiAccountSection(model: AccountViewModel = viewModel()) {
@@ -50,8 +51,8 @@ fun LingxiAccountSection(model: AccountViewModel = viewModel()) {
             TextButton(onClick = model::reload, enabled = !state.busy) { Text(stringResource(R.string.account_refresh)) }
             TextButton(onClick = { activity?.let(model::signOut) }, enabled = !state.busy && activity != null, modifier = Modifier.testTag("account.signout")) { Text(stringResource(R.string.account_sign_out)) }
         } else {
-            OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text(stringResource(R.string.account_email)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth().testTag("account.email"))
-            OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text(stringResource(R.string.account_password)) }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth().testTag("account.password"))
+            OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text(stringResource(R.string.account_email)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth().testTag("account.email"), colors = lingxiOutlinedColors())
+            OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text(stringResource(R.string.account_password)) }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth().testTag("account.password"), colors = lingxiOutlinedColors())
             Button(onClick = { model.emailSignIn(email, password, register) }, enabled = !state.busy && email.isNotBlank() && password.isNotEmpty(), modifier = Modifier.testTag("account.submit")) { Text(stringResource(if (register) R.string.account_create else R.string.account_sign_in)) }
             TextButton(onClick = { register = !register; password = "" }, enabled = !state.busy, modifier = Modifier.testTag("account.mode")) { Text(stringResource(if (register) R.string.account_existing else R.string.account_register)) }
             TextButton(onClick = { model.resetPassword(email) }, enabled = !state.busy && email.isNotBlank()) { Text(stringResource(R.string.account_forgot_password)) }

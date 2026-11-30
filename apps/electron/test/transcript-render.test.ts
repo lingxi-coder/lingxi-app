@@ -1074,9 +1074,10 @@ test('no blanket focus ring, but deliberate and high-contrast ones survive', () 
   assert.ok(/:focus-visible/.test(css), 'sanity: the file still has focus rules at all');
   // …and the composer ring, which fired on an ordinary mouse click.
   assert.doesNotMatch(css, /\.beta-composer:focus-within\s*\{[^}]*outline:\s*2px/);
-  // Removing the blanket rule must not strip focus indication where it was
-  // chosen on purpose, nor for users who asked the OS for stronger contrast.
-  assert.match(css, /\.desktop-topbar-action:focus-visible\s*\{[^}]*outline:\s*2px/);
+  // The topbar keeps its focus fill. The accent outline is gone. High contrast
+  // still restores a 3px ring.
+  assert.match(css, /\.desktop-topbar-action:focus-visible\s*\{[^}]*outline:\s*none/);
+  assert.match(css, /\.desktop-topbar-action:focus-visible\s*\{[^}]*background:/);
   assert.match(css, /prefers-contrast: more[\s\S]*?:focus-visible\s*\{\s*outline:\s*3px/);
 });
 

@@ -93,6 +93,7 @@ import com.lingxi.code.theme.ConfirmDialog
 import com.lingxi.code.theme.rememberReduceMotion
 import kotlinx.coroutines.launch
 import java.util.UUID
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * Bot services (Bots offered outside Teams) over the Teams tab: the services the person uses, a service looked up by its
@@ -156,6 +157,7 @@ private fun ServiceList(model: HostedServicesModel, state: HostedServicesState, 
             placeholder = { Text("https://…/services/s_…") }, modifier = Modifier.fillMaxWidth().testTag("services.link"),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Search),
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { if (link.isNotBlank()) lookup() }),
+            colors = lingxiOutlinedColors(),
         )
         Button(onClick = lookup, enabled = !state.busy && link.isNotBlank(), modifier = Modifier.testTag("services.lookup")) { Text(stringResource(R.string.services_lookup_action)) }
         state.error?.let { Text(stringResource(HostedService.errorRes(it)), Modifier.testTag("services.error").semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
@@ -427,7 +429,7 @@ private fun ServiceReport(model: HostedServicesModel, state: HostedServicesState
                         RadioButton(selected = reason == value, onClick = null); Text(stringResource(HostedService.reasonRes(value)), Modifier.padding(start = 8.dp))
                     }
                 }
-                OutlinedTextField(value = text, onValueChange = { if (it.length <= 1000) text = it }, label = { Text(stringResource(R.string.services_report_text)) }, minLines = 2, maxLines = 6, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = text, onValueChange = { if (it.length <= 1000) text = it }, label = { Text(stringResource(R.string.services_report_text)) }, minLines = 2, maxLines = 6, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
                 if (state.session != null) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(withSession, role = Role.Checkbox) { withSession = it }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = withSession, onCheckedChange = null); Text(stringResource(R.string.services_report_session), Modifier.padding(start = 8.dp))
                 }

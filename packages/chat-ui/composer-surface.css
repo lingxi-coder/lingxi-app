@@ -127,7 +127,9 @@
 .composer-image-remove:active { opacity: 0.72; }
 
 .composer-image-preview:focus-visible,
-.composer-image-remove:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.composer-image-remove:focus-visible {
+ outline: none;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .composer-surface { transition: none; }
@@ -181,6 +183,5 @@
 }
 
 .send-failure-notice > button:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: -2px;
+  outline: none;
 }

@@ -20,5 +20,5 @@
 .scheduled-setup-primary { display: inline-flex; align-items: center; justify-content: center; gap: 14px; border: 0; border-radius: 11px; padding: 11px 18px; color: var(--scheduled-bg); background: var(--scheduled-text); font: inherit; cursor: pointer; }
 .scheduled-setup-primary:disabled { opacity: .4; cursor: default; }
 .scheduled-setup-submit { width: 100%; }
-.scheduled-setup button:focus-visible, .scheduled-setup input:focus-visible, .scheduled-setup textarea:focus-visible, .scheduled-setup select:focus-visible { outline: 2px solid var(--scheduled-accent); outline-offset: 3px; }
+.scheduled-setup button:focus-visible, .scheduled-setup input:focus-visible, .scheduled-setup textarea:focus-visible, .scheduled-setup select:focus-visible { outline: none; }
 .scheduled-setup .scheduled-setup-title:focus { border-color: var(--scheduled-border); }

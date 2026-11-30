@@ -191,7 +191,6 @@
   --composer-attachment-fill: var(--bg);
   padding-top: 6px;
 }
-.rc-composer:focus-within { --composer-border: var(--accent); }
 .rc-composer .composer-editor-control { color: var(--ink); font-size: 16px; resize: vertical; }
 .rc-composer .rc-note { margin-inline: 12px; }
 .rc-composer .composer-toolbar .rc-icon-button { margin-inline-end: auto; }
@@ -264,7 +263,7 @@
 .rc-agent-avatar { display: inline-block; width: 18px; height: 18px; color: #70b86c; font-size: 21px; line-height: 18px; }
 .rc-agent-member > summary { list-style: none; }
 .rc-agent-member > summary::-webkit-details-marker { display: none; }
-.rc-inline-row:focus-visible, .rc-tool-head:focus-visible, .rc-agent-member > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 5px; }
+.rc-inline-row:focus-visible, .rc-tool-head:focus-visible, .rc-agent-member > summary:focus-visible { outline: none; border-radius: 5px; }
 .rc-inline-row:active, .rc-tool-head:active { opacity: .65; }
 @media (pointer: coarse) { .rc-tool-head, .rc-inline-row, .rc-agent-member > summary { min-height: 44px; } }
 @media (prefers-contrast: more) { .rc-inline-arrow { opacity: 1; } }

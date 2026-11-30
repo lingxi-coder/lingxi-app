@@ -23,7 +23,7 @@
 .catalog-status.dirty { color: var(--warning); }
 .catalog-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
 .catalog-shell input:not([type=checkbox]), .catalog-shell select, .catalog-shell textarea { min-width: 0; width: 100%; border: 1px solid var(--line-strong); border-radius: 7px; padding: 10px 11px; color: var(--ink); background: var(--surface); font: inherit; font-size: 13px; }
-.catalog-shell input:focus-visible, .catalog-shell select:focus-visible, .catalog-shell textarea:focus-visible, .catalog-shell button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.catalog-shell input:focus-visible, .catalog-shell select:focus-visible, .catalog-shell textarea:focus-visible, .catalog-shell button:focus-visible { outline: none; }
 .catalog-toolbar > input { flex: 1; }
 .catalog-toolbar > select { max-width: 190px; }
 .catalog-toolbar .button { flex-shrink: 0; }

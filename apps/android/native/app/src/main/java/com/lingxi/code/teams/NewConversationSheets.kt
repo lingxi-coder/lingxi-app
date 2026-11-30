@@ -62,6 +62,7 @@ import com.lingxi.code.R
 import com.lingxi.code.theme.BotAvatar
 import com.lingxi.code.theme.PersonAvatar
 import com.lingxi.code.theme.TeamTile
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /** The shared bottom sheet of the Teams tab: a title, a Close action and a keyboard-aware, scrollable body. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -118,6 +119,7 @@ internal fun CreateTeamSheet(busy: Boolean, error: String?, onSubmit: (String) -
         OutlinedTextField(
             value = name, onValueChange = { if (it.length <= 80) name = it }, singleLine = true, enabled = !busy,
             label = { Text(stringResource(R.string.teams_name)) }, modifier = Modifier.fillMaxWidth(),
+            colors = lingxiOutlinedColors(),
         )
         Text(stringResource(R.string.teams_disclosure), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (error != null) Text(stringResource(teamsErrorRes(error)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -139,6 +141,7 @@ internal fun JoinTeamSheet(prefill: String, busy: Boolean, error: String?, onSub
         OutlinedTextField(
             value = text, onValueChange = { if (it.length <= 200) text = it }, singleLine = true, enabled = !busy,
             label = { Text(stringResource(R.string.teams_invite_input)) }, isError = text.isNotBlank() && code == null, modifier = Modifier.fillMaxWidth(),
+            colors = lingxiOutlinedColors(),
         )
         if (text.isNotBlank() && code == null) Text(stringResource(R.string.teams_invite_invalid), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         Text(stringResource(R.string.teams_join_disclosure), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -184,8 +187,8 @@ internal fun NewConversationSheet(
                         SegmentedButton(selected = group, onClick = { group = true }, shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text(stringResource(R.string.teams_conversation_group)) }
                     }
                 }
-                if (channel) OutlinedTextField(value = name, onValueChange = { if (it.length <= 120) name = it }, singleLine = true, label = { Text(stringResource(R.string.teams_new_channel_name)) }, modifier = Modifier.fillMaxWidth())
-                if (!channel && group) OutlinedTextField(value = name, onValueChange = { if (it.length <= 120) name = it }, singleLine = true, label = { Text(stringResource(R.string.teams_new_group_name_optional)) }, modifier = Modifier.fillMaxWidth())
+                if (channel) OutlinedTextField(value = name, onValueChange = { if (it.length <= 120) name = it }, singleLine = true, label = { Text(stringResource(R.string.teams_new_channel_name)) }, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
+                if (!channel && group) OutlinedTextField(value = name, onValueChange = { if (it.length <= 120) name = it }, singleLine = true, label = { Text(stringResource(R.string.teams_new_group_name_optional)) }, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
                 if (others.isEmpty()) Text(stringResource(R.string.teams_new_no_members), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(stringResource(if (!channel && !group) R.string.teams_new_to else R.string.teams_members), Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge)
                 // A picker row is one element with the control's role and state (radio for one person, checkbox for several); the control inside is only its picture.

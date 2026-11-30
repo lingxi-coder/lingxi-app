@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
 import com.lingxi.code.theme.PersonAvatar
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * Invite friends (docs/FRIENDS-CLIENTS.md D26): a bottom sheet over the Teams tab, titled with the team, over the app-wide Friends workspace's
@@ -71,6 +72,7 @@ internal fun InviteFriendsSheet(
                 placeholder = { Text(stringResource(R.string.friends_filter_placeholder)) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { }),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).testTag(FriendsTags.INVITE_FILTER),
+                colors = lingxiOutlinedColors(),
             )
             when {
                 people.isNotEmpty() -> LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {

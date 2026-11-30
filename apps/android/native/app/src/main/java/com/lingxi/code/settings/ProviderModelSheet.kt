@@ -39,6 +39,7 @@ import com.lingxi.code.model.GenericProvider
 import com.lingxi.code.model.ProviderModelVisibility
 import com.lingxi.code.model.ProviderModelVisibilityRules
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /** One catalog, with separate single-select and visibility-management tasks. */
 @Composable
@@ -75,6 +76,7 @@ internal fun ProviderModelSheet(
             label = { Text(stringResource(R.string.composer_search_models_placeholder)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp).testTag("provider.models.search"),
+            colors = lingxiOutlinedColors(),
         )
         LazyColumn(Modifier.weight(1f).then(if (manageVisibility) Modifier else Modifier.selectableGroup())) {
             if (manageVisibility) {
@@ -104,6 +106,7 @@ internal fun ProviderModelSheet(
                                 label = { Text(stringResource(R.string.settings_provider_model_id)) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("provider.models.custom"),
+                                colors = lingxiOutlinedColors(),
                             )
                             Text(stringResource(R.string.settings_provider_custom_model_hint), style = MaterialTheme.typography.bodySmall, color = t.text3)
                         }

@@ -20,7 +20,7 @@
 .developer-shell button { cursor: pointer; }
 body:has(.developer-mobile-menu[open], .developer-search-modal[open]) { overflow: hidden; }
 .developer-shell a, .developer-shell button, .developer-shell input, .developer-shell select { transition: color .15s, background .15s, border-color .15s; }
-.developer-shell :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.developer-shell :focus-visible { outline: none; }
 .docs-skip-link { position: fixed; top: -70px; left: 20px; padding: 8px 16px; background: var(--surface); z-index: 100; border: 1px solid var(--accent); border-radius: 5px; }
 .docs-skip-link:focus { top: 10px; }
 .developer-header { position: sticky; top: 0; z-index: 30; height: 116px; border-bottom: 1px solid var(--line); background: var(--bg); }
@@ -230,7 +230,6 @@ body:has(.developer-mobile-menu[open], .developer-search-modal[open]) { overflow
 .developer-toc nav a { border-left: 2px solid transparent; margin-left: -1px; }
 .developer-toc nav a[aria-current='location'] { color: var(--accent); font-weight: 600; border-left-color: var(--accent); }
 .developer-controls .control-chip:hover, .developer-language:hover, .developer-copy-code:hover, .developer-search-input button:hover { color: var(--ink); background: var(--surface-2); }
-.developer-api-filters label:focus-within { border-color: var(--accent); }
 .developer-load-more:hover { background: var(--accent-soft); border-color: var(--accent); }
 .developer-api-search-link { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 15px 23px; border-top: 1px solid var(--line); background: var(--accent-soft); color: var(--accent); font-size: 13px; overflow-wrap: anywhere; }
 .developer-api-search-link > svg { flex-shrink: 0; }

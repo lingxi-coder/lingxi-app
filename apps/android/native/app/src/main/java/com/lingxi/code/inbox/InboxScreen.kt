@@ -62,6 +62,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 @Composable
 internal fun InboxScreen(
@@ -175,6 +176,7 @@ internal fun InboxScreenContent(
                     label = { Text(stringResource(R.string.inbox_search)) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                         .focusRequester(searchFocus).testTag("inbox.search"),
+                        colors = lingxiOutlinedColors(),
                 )
             }
             if (filter == InboxFilter.Archived) Text(stringResource(R.string.inbox_archived), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelLarge)

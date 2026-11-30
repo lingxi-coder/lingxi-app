@@ -15,7 +15,7 @@
 .desktop-home-view[hidden] { display: none !important; }
 .desktop-home-view > .desktop-inbox-panel { padding-inline: 10px; }
 .desktop-home-view .lx-inbox-entry[data-current] { background: color-mix(in srgb, var(--desktop-accent) 10%, var(--sidebar-material)); box-shadow: inset 2px 0 var(--desktop-accent); }
-.desktop-home-view .lx-inbox :focus-visible { outline-color: var(--desktop-accent); }
+.desktop-home-view .lx-inbox :focus-visible { outline: none; }
 @media (prefers-reduced-motion: reduce) {
   .desktop-rail-workspace { transition: none; }
   .desktop-rail-workspace:active { scale: none; }

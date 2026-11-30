@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 private val wireAlias = Regex("[A-Za-z0-9_-]{1,64}")
 
@@ -196,7 +197,7 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 580.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(title, { title = it.take(80); preview = null }, label = { Text(stringResource(R.string.teams_visualization_title)) })
+                OutlinedTextField(title, { title = it.take(80); preview = null }, label = { Text(stringResource(R.string.teams_visualization_title)) }, colors = lingxiOutlinedColors())
                 TextButton(onClick = { openFile.launch(arrayOf("text/html", "text/plain")) }) {
                     Text(stringResource(R.string.teams_visualization_import))
                 }
@@ -204,7 +205,7 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
                     val bytes = remember(html) { html.toByteArray().size.toLong() }
                     Text("HTML · " + android.text.format.Formatter.formatShortFileSize(context, bytes))
                 } else {
-                    OutlinedTextField(html, { html = it; preview = null }, label = { Text("HTML") }, minLines = 4)
+                    OutlinedTextField(html, { html = it; preview = null }, label = { Text("HTML") }, minLines = 4, colors = lingxiOutlinedColors())
                 }
                 TextButton(enabled = valid, onClick = { preview = bundle() }) {
                     Text(stringResource(R.string.teams_visualization_preview))
@@ -241,7 +242,7 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
                     }
                 }
                 selected?.let { item ->
-                    OutlinedTextField(alias, { alias = it.take(64) }, label = { Text(stringResource(R.string.teams_visualization_alias)) })
+                    OutlinedTextField(alias, { alias = it.take(64) }, label = { Text(stringResource(R.string.teams_visualization_alias)) }, colors = lingxiOutlinedColors())
                     val access = item.getString("access")
                     val modes = when {
                         location != "shared" && access == "edit" -> listOf("pinned", "live", "edit")
@@ -250,8 +251,8 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
                     }
                     PickerButton(translator.getValue(mode), modes.map { it to translator.getValue(it) }) { mode = it }
                     if (location != "shared") {
-                        OutlinedTextField(fields, { fields = it }, label = { Text(stringResource(R.string.teams_visualization_fields)) })
-                        OutlinedTextField(partitions, { partitions = it }, label = { Text(stringResource(R.string.teams_visualization_partitions)) })
+                        OutlinedTextField(fields, { fields = it }, label = { Text(stringResource(R.string.teams_visualization_fields)) }, colors = lingxiOutlinedColors())
+                        OutlinedTextField(partitions, { partitions = it }, label = { Text(stringResource(R.string.teams_visualization_partitions)) }, colors = lingxiOutlinedColors())
                     }
                     TextButton(onClick = { add() }, enabled = alias.matches(wireAlias) && bindings.size < 4
                         && bindings.none { it.optString("alias") == alias }) { Text(stringResource(R.string.teams_dataset_title)) }

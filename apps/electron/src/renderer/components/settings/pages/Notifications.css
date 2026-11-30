@@ -57,7 +57,7 @@
 .notification-preview-options button[aria-pressed="true"] { background: var(--notif-surface); color: var(--notif-text); box-shadow: 0 1px 4px rgb(0 0 0 / .08); }
 .notification-preview-options button:hover, .notification-timing-options button:hover:not(:disabled) { background: color-mix(in srgb, var(--notif-text) 6%, var(--notif-surface)); }
 .notification-preview-options button:active, .notification-timing-options button:active:not(:disabled) { background: color-mix(in srgb, var(--notif-text) 12%, var(--notif-surface)); }
-.notification-preview-options button:focus-visible, .notification-settings button:focus-visible { outline: 2px solid var(--notif-accent); outline-offset: 3px; }
+.notification-preview-options button:focus-visible, .notification-settings button:focus-visible { outline: none; }
 .notification-preview-caption { text-align: center; margin-top: 12px; font-size: 10px; color: var(--notif-secondary); }
 .notification-settings-dependent { min-width: 0; border: 0; padding: 0; margin: 0; }
 .notification-settings-dependent:disabled { opacity: .55; }

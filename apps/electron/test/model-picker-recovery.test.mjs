@@ -39,7 +39,10 @@ test('the model control is refused only when nothing is up to take the change', 
     logLevel: 'error',
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     plugins: [react()],
-    resolve: { alias: { '@renderer': resolve(electronRoot, 'src/renderer') } },
+    resolve: {
+      alias: { '@renderer': resolve(electronRoot, 'src/renderer') },
+      dedupe: ['react', 'react-dom', 'qrcode-generator'],
+    },
   });
   const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-model-picker-recovery-'));
   const childOutput = [];
@@ -102,8 +105,8 @@ test('the model control is refused only when nothing is up to take the change', 
 
     // A composer that cannot SEND — no provider connected, no trusted workspace
     // — must still let the model change; that control is the way out. The
-    // attach button proves `ready` really did go false.
-    assert.equal(notReady.attach, true, 'the fixture never actually left the ready state');
+    // Add context button proves `ready` really did go false.
+    assert.equal(notReady.addContext, true, 'the fixture never actually left the ready state');
     assert.equal(notReady.trigger, false, 'the model pill was disabled by a composer that merely cannot send');
     assert.ok(openedWhileNotReady, 'the picker would not open while the composer could not send');
 

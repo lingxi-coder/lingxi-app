@@ -101,7 +101,7 @@ async function main() {
     await settle(webContents);
     const notReady = await webContents.executeJavaScript(`(() => ({
       trigger: document.querySelector('button[aria-label^="Model: "]').disabled,
-      attach: document.querySelector('button[aria-label="Attach files"]').disabled,
+      addContext: document.querySelector('button[aria-label="Add context"]').disabled,
     }))()`);
     // Only reachable if it is live; otherwise report that and let the test say
     // so in one line rather than time out on a menu that cannot appear.

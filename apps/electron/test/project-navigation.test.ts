@@ -360,7 +360,8 @@ test('a running turn keeps drafting and local composer controls interactive', ()
 
   assert.match(promptTag, /contentEditable="true"/i);
   assert.match(promptTag, /aria-disabled="false"/);
-  for (const marker of ['aria-label="Attach files"', 'aria-label="Add context"', 'aria-label="Start ordinary recording"']) {
+  assert.doesNotMatch(markup, /aria-label="Attach files"/);
+  for (const marker of ['aria-label="Add context"', 'aria-label="Start ordinary recording"']) {
     assert.doesNotMatch(openingTag(markup, marker), /\bdisabled\b/, `${marker} must remain interactive`);
   }
   assert.doesNotMatch(markup, /aria-label="Goal active"/);

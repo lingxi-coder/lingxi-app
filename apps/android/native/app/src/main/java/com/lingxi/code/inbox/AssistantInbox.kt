@@ -70,8 +70,9 @@ internal class InboxAssistantPublisher(
     private data class Registration(val consentRevision: Long, val generation: Long)
     private val generations = mutableMapOf<Pair<String, String>, Registration>()
 
-    suspend fun sync(owner: String, consent: AssistantConsent, entries: List<AssistantCatalogEntry>): Boolean {
+    suspend fun sync(owner: String, consent: AssistantConsent, entries: List<AssistantCatalogEntry>): Pair<Boolean, Set<String>> {
         var changed = false
+        val publishedKeys = mutableSetOf<String>()
         val active = entries.groupBy { it.item.ref.sourceId }
         val (tracked, choices) = withContext(Dispatchers.IO) { trackedSources(owner) to storage.conversationConsents(owner) }
         val removals = choices.values.filterNot { it.consent.enabled }.groupBy { it.ref.sourceId }
@@ -87,7 +88,7 @@ internal class InboxAssistantPublisher(
                 val accepted = send(owner, JSONObject().put("action", "assistantSource").put("sourceId", source)
                     .put("sourceSecret", secret).put("enabled", consent.enabled).put("consentRevision", consent.revision))
                 val acceptedRevision = accepted.optLong("consentRevision", -1)
-                if (acceptedRevision != consent.revision || consent.enabled != accepted.optBoolean("enabled")) return changed
+                if (acceptedRevision != consent.revision || consent.enabled != accepted.optBoolean("enabled")) return changed to publishedKeys
                 val acceptedGeneration = accepted.getLong("generation")
                 if (consent.enabled) generations[sourceKey] = Registration(consent.revision, acceptedGeneration)
                 else {
@@ -117,25 +118,27 @@ internal class InboxAssistantPublisher(
                 if (!choice.enabled) continue
                 val checkpoint = "published:$generation:${choice.revision}:${item.key}"
                 val saved = withContext(Dispatchers.IO) { storage.value(owner, checkpoint)?.toLongOrNull() }
-                if (saved != null && saved >= item.sourceRevision) continue
-                val command = JSONObject().put("action", "assistantPublish").put("sourceId", source)
-                    .put("sourceSecret", secret).put("conversationId", item.ref.conversationId)
-                    .put("generation", generation).put("sourceRevision", item.sourceRevision).put("sourceCursor", item.sourceCursor)
-                    .put("baseline", item.baselineCursor).put("lastActivityAt", item.lastActivityAt)
-                    .put("state", item.state).put("pendingActionCount", item.pendingActionCount)
-                    .put("conversationConsentRevision", choice.revision)
-                    .put("previewKind", entry.previewKind ?: JSONObject.NULL).put("sourceLabel", "Android")
-                item.pendingActionRevision?.let { command.put("pendingActionRevision", it) }
-                item.pendingActionAt?.let { command.put("pendingActionAt", it) }
-                item.failureAt?.let { command.put("failureAt", it) }
-                item.failureRevision?.let { command.put("failureRevision", it) }
-                sendScoped(owner, sourceKey, command)
-                if (saved == null) migrateLocalRead(owner, item, generation)
-                withContext(Dispatchers.IO) { storage.setValue(owner, checkpoint, item.sourceRevision.toString()) }
-                changed = true
+                if (saved == null || saved < item.sourceRevision) {
+                    val command = JSONObject().put("action", "assistantPublish").put("sourceId", source)
+                        .put("sourceSecret", secret).put("conversationId", item.ref.conversationId)
+                        .put("generation", generation).put("sourceRevision", item.sourceRevision).put("sourceCursor", item.sourceCursor)
+                        .put("baseline", item.baselineCursor).put("lastActivityAt", item.lastActivityAt)
+                        .put("state", item.state).put("pendingActionCount", item.pendingActionCount)
+                        .put("conversationConsentRevision", choice.revision)
+                        .put("previewKind", entry.previewKind ?: JSONObject.NULL).put("sourceLabel", "Android")
+                    item.pendingActionRevision?.let { command.put("pendingActionRevision", it) }
+                    item.pendingActionAt?.let { command.put("pendingActionAt", it) }
+                    item.failureAt?.let { command.put("failureAt", it) }
+                    item.failureRevision?.let { command.put("failureRevision", it) }
+                    sendScoped(owner, sourceKey, command)
+                    withContext(Dispatchers.IO) { storage.setValue(owner, checkpoint, item.sourceRevision.toString()) }
+                    changed = true
+                }
+                publishedKeys += item.key
+                if (syncLocalRead(owner, item, generation, choice.revision)) changed = true
             }
         }
-        return changed
+        return changed to publishedKeys
     }
 
     private suspend fun sendScoped(owner: String, sourceKey: Pair<String, String>, command: JSONObject) {
@@ -150,15 +153,25 @@ internal class InboxAssistantPublisher(
     private fun trackedSources(owner: String): Set<String> =
         storage.value(owner, "assistantRegistered").orEmpty().split(',').filter { it.isNotBlank() }.toSet()
 
-    private suspend fun migrateLocalRead(owner: String, item: InboxItem, generation: Long) {
-        val local = withContext(Dispatchers.IO) {
-            storage.value(owner, "local:${item.key}")?.let { InboxItem.parse(JSONObject(it)) }
-        } ?: return
-        val through = minOf(local.readThrough, item.sourceCursor)
-        if (through <= item.baselineCursor) return
-        val operation = InboxOperation.read(item.ref.copy(generation = generation), through, 0L)
-        operation.body.put("operationId", java.util.UUID.nameUUIDFromBytes("${item.key}:$generation:$through".toByteArray()).toString())
-        send(owner, operation.body)
+    private suspend fun syncLocalRead(owner: String, item: InboxItem, generation: Long, consentRevision: Long): Boolean {
+        val checkpoint = "assistantRead:$generation:$consentRevision:${item.key}"
+        val through = withContext(Dispatchers.IO) {
+            val observed = storage.value(owner, "local:${item.key}")?.let { InboxItem.parse(JSONObject(it)) }
+            val saved = storage.value(owner, checkpoint)?.toLongOrNull() ?: item.baselineCursor
+            minOf(observed?.readThrough ?: 0, item.sourceCursor).takeIf { it > saved }
+        } ?: return false
+        val ref = item.ref.copy(generation = generation)
+        val query = JSONObject().put("action", "get").put("key", ref.key).put("generation", generation)
+        val cloud = send(owner, query).optJSONObject("item")?.let(InboxItem::parse)
+            ?.takeIf { it.ref == ref } ?: return false
+        if (cloud.readThrough < through) {
+            if (cloud.sourceCursor < through) return false
+            val operation = InboxOperation.read(ref, through, cloud.manualUnreadRevision, preserveManualUnread = true)
+            val accepted = send(owner, operation.body).optJSONObject("item")?.optLong("readThrough", -1) ?: -1
+            if (accepted < through) return false
+        }
+        withContext(Dispatchers.IO) { storage.setValue(owner, checkpoint, through.toString()) }
+        return cloud.readThrough < through
     }
 
     private suspend fun sourceSecret(owner: String, source: String): String = withContext(Dispatchers.IO) {

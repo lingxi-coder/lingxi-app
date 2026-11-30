@@ -3,6 +3,8 @@ import { projectTask } from './inbox-tasks.mjs';
 import { owner, pooled } from './inbox-store.mjs';
 import { digest } from './inbox-model.mjs';
 
+export const inboxBootstrapID = 'bootstrap-v2';
+
 export class InboxJobs {
   constructor(store, delivery, enqueue, held, rounds) {
     this.store = store;
@@ -22,7 +24,7 @@ export class InboxJobs {
     await this.wake(ref);
   }
   async bootstrap(uid) {
-    const doc = owner(this.store.db, uid).collection('inboxJobs').doc('bootstrap');
+    const doc = owner(this.store.db, uid).collection('inboxJobs').doc(inboxBootstrapID);
     try {
       await doc.create({ state: 'queued' });
     } catch (e) {
@@ -61,7 +63,7 @@ export class InboxJobs {
     }
     if (p.type === 'bootstrap') {
       const db = this.store.db,
-        job = owner(db, p.uid).collection('inboxJobs').doc('bootstrap');
+        job = owner(db, p.uid).collection('inboxJobs').doc(p.jobId ?? 'bootstrap');
       const check = (await job.get()).data();
       if (!check || check.state === 'done') return;
       const tasks = check.phase === 'tasks';
@@ -96,6 +98,8 @@ export class InboxJobs {
         }
       });
       const more = page.size === 16;
+      const needsTasks = !tasks && !more && (p.jobId !== inboxBootstrapID ||
+        (await job.parent.doc('bootstrap').get()).data()?.state !== 'done');
       await db.runTransaction(async tx => {
         const current = (await tx.get(job)).data();
         if (current.state === 'done' || current.after !== check.after || current.phase !== check.phase) return;
@@ -103,12 +107,12 @@ export class InboxJobs {
           job,
           more
             ? { state: 'queued', phase: tasks ? 'tasks' : 'conversations', after: page.docs.at(-1).ref.path }
-            : tasks
-              ? { state: 'done' }
-              : { state: 'queued', phase: 'tasks' }
+            : needsTasks
+              ? { state: 'queued', phase: 'tasks' }
+              : { state: 'done' }
         );
       });
-      if (more || !tasks) await this.enqueue(p);
+      if (more || needsTasks) await this.enqueue(p);
     }
   }
 }

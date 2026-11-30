@@ -26,7 +26,8 @@ const read = z
     manualUnreadRevision: cursor,
     operationId: id.optional(),
     observedPendingActionRevision: cursor.optional(),
-    observedFailureRevision: cursor.optional()
+    observedFailureRevision: cursor.optional(),
+    preserveManualUnread: z.literal(true).optional()
   })
   .strict();
 const label = max =>
@@ -60,6 +61,7 @@ const listScope = {
 };
 export const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('list'), ...page, ...listScope }).strict(),
+  z.object({ action: z.literal('teamUnread') }).strict(),
   z
     .object({ action: z.literal('notice'), id: z.string().regex(/^[a-f0-9]{64}$/u), deviceId: id.optional() })
     .strict(),
@@ -85,7 +87,14 @@ export const command = z.discriminatedUnion('action', [
       patch: preferences
     })
     .strict(),
-  z.object({ action: z.literal('accountPreferences'), dmReceipts: z.boolean().optional() }).strict(),
+  z
+    .object({
+      action: z.literal('accountPreferences'),
+      dmReceipts: z.boolean().optional(),
+      expectedDMReceiptsRevision: cursor.optional(),
+      operationId: id.optional()
+    })
+    .strict(),
   z.object({ action: z.literal('peerReceipt'), ...target }).strict(),
   z
     .object({
@@ -146,6 +155,8 @@ export const command = z.discriminatedUnion('action', [
 ]);
 export const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 export const millis = v => v?.toMillis?.() ?? v?.getTime?.() ?? Number(v ?? 0);
+export const inboxMembershipStart = (kind, member) =>
+  kind === 'service' ? (member.enteredAt ?? member.joinedAt) : member.joinedAt;
 export function splitKey(key) {
   const [kind, sourceId, conversationId] = key.split(':');
   return { kind, sourceId, conversationId };

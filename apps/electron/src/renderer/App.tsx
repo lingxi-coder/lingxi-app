@@ -423,20 +423,26 @@ export function App() {
     if (sharedPost && (page !== 'teams' || (!!teams.snapshot && !teams.snapshot.messagingConnecting &&
       (teams.snapshot.selectedTeamId !== sharedPost.teamId || teams.snapshot.selectedConversationId !== sharedPost.conversationId)))) setSharedPost(undefined);
   }, [page, sharedPost, teams.snapshot?.messagingConnecting, teams.snapshot?.selectedTeamId, teams.snapshot?.selectedConversationId]);
+  const pickerPreview = Boolean(sessionPicker && !settingsRoute && bridge.sessionLoading
+    && bridge.sessionResumePreview?.pickerRequestId === sessionPicker.id);
+  const sessionPickerSuspended = Boolean(sessionPicker && bridge.sessionLoading
+    && (pickerPreview || bridge.pendingPermission || bridge.pendingAskUserQuestion || bridge.pendingComputerAccess));
+  const conversationCovered = bridge.projectCreationOpen || settingsRoute !== null
+    || (sessionPicker !== null && !sessionPickerSuspended);
   const activeActivity = bridge.activeSession ? bridge.bootstrap?.projectCatalogs?.[bridge.activeSession.projectPath]?.sessions.find(row => row.uuid === bridge.activeSession!.sessionId)?.activity_json : undefined;
   const inboxReading = useAssistantInboxReading(inbox, bridge.activeSession?.sessionId,
-    activeActivity, page === 'chat' && !assistantNoticeTarget && !bridge.sessionLoading && !settingsRoute && !sessionPicker, notificationPreview || Boolean(messageTarget));
+    activeActivity, page === 'chat' && !assistantNoticeTarget && !bridge.sessionLoading && !conversationCovered, notificationPreview || Boolean(messageTarget));
   useEffect(() => {
     if (!inbox.api) return;
     const shown = () => {
-      const foreground = document.visibilityState === 'visible' && document.hasFocus() && !settingsRoute && !sessionPicker;
+      const foreground = document.visibilityState === 'visible' && document.hasFocus() && !conversationCovered;
       void inbox.api!.setVisible(foreground && page === 'chat' ? bridge.activeSession?.sessionId ?? null : null,
         foreground ? activeInboxKey ?? inboxReading.item?.key ?? null : null, visibleInboxItem?.ref.generation ?? inboxReading.item?.ref.generation)
         .catch(() => {});
     };
     shown(); window.addEventListener('focus', shown); window.addEventListener('blur', shown); document.addEventListener('visibilitychange', shown);
     return () => { window.removeEventListener('focus', shown); window.removeEventListener('blur', shown); document.removeEventListener('visibilitychange', shown); void inbox.api!.setVisible(null, null).catch(() => {}); };
-  }, [inbox.api, page, bridge.activeSession?.sessionId, activeInboxKey, inboxReading.item?.key, inboxReading.item?.ref.generation, visibleInboxItem?.ref.generation, settingsRoute, sessionPicker]);
+  }, [inbox.api, page, bridge.activeSession?.sessionId, activeInboxKey, inboxReading.item?.key, inboxReading.item?.ref.generation, visibleInboxItem?.ref.generation, conversationCovered]);
   /** Likewise Friends. */
   const showFriends = useCallback(() => { if (page !== 'friends') openPage('friends'); }, [openPage, page]);
   // A link to the requests or to a friend's chat is carried out as soon as there is a workspace to carry it out in.
@@ -831,10 +837,6 @@ export function App() {
       ? tr('desktop_shell_empty_session')
       : tr('desktop_shell_create_session');
   const askQuestion = bridge.pendingAskUserQuestion;
-  const pickerPreview = Boolean(sessionPicker && !settingsRoute && bridge.sessionLoading
-    && bridge.sessionResumePreview?.pickerRequestId === sessionPicker.id);
-  const sessionPickerSuspended = Boolean(sessionPicker && bridge.sessionLoading
-    && (pickerPreview || bridge.pendingPermission || bridge.pendingAskUserQuestion || bridge.pendingComputerAccess));
   const showTranscript = pickerPreview || (page === 'chat' && !assistantNoticeTarget);
 
   return (
@@ -847,7 +849,7 @@ export function App() {
         data-screen-label="LingXi Code Desktop Beta"
         style={{ width: '100vw', height: '100vh', overflow: 'hidden', display: 'flex', position: 'relative', background: palette.sidebarBg, color: palette.text, colorScheme: theme, '--desktop-accent': palette.accent, '--rail-material': palette.sidebarBg, '--nav-panel-border': palette.border, ...teamsTheme } as CSSProperties}
       >
-        <SettingsBackground active={bridge.projectCreationOpen || settingsRoute !== null || (sessionPicker !== null && !sessionPickerSuspended)}>
+        <SettingsBackground active={conversationCovered}>
           <ChatTopbarTarget.Provider value={hasChatTopbar ? chatTopbar : undefined}>
           <BetaSidebar
             bridge={bridge}

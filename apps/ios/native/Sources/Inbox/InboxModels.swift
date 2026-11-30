@@ -229,6 +229,8 @@ struct InboxOperation: Codable, Equatable, Identifiable, Sendable {
     var manualUnreadRevision: Int?
     var expectedManualUnreadRevision: Int?
     var expectedPreferencesRevision: Int?
+    var expectedDMReceiptsRevision: Int?
+    var precedingDMReceiptsOperationID: String?
     var observedPendingActionRevision: Int?
     var observedFailureRevision: Int?
     var preferences: InboxPreferencePatch?
@@ -482,6 +484,7 @@ struct InboxAccountState: Codable, Equatable, Sendable {
     var assistantSharing: [String: InboxAssistantSharing]?
     var readBatch: InboxReadBatch?
     var peerReceipts = false
+    var peerReceiptsRevision: Int?
 
     static let maxEntries = 10_000
     static let maxQueueBytes = 16 * 1024 * 1024
@@ -533,7 +536,10 @@ struct InboxAccountState: Codable, Equatable, Sendable {
         switch operation.action {
         case .markRead:
             value.readThrough = max(value.readThrough, operation.through ?? 0)
-            if value.manualUnreadRevision == operation.manualUnreadRevision { value.manualUnread = false }
+            if value.manualUnread && value.manualUnreadRevision == operation.manualUnreadRevision {
+                value.manualUnread = false
+                value.manualUnreadRevision += 1
+            }
         case .markUnread:
             if operation.expectedManualUnreadRevision == nil ||
                 operation.expectedManualUnreadRevision == max(value.manualUnreadRevision, row.manualUnreadRevision) {

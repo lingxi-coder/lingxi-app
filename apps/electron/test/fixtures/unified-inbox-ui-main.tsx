@@ -83,6 +83,7 @@ const opens: string[] = [];
 let sequence = 0;
 let summarySync = false;
 let dmReceipts = false;
+let dmReceiptsRevision = 0;
 let conversationSummarySync = true;
 
 function refresh() {
@@ -110,8 +111,12 @@ function serve(uid: string | null, command: InboxCommand): unknown {
     (!command.searchPrefix || row.title.toLowerCase().startsWith(command.searchPrefix))).sort(orderItems) : [] };
   if (!uid) throw new Error('SIGN_IN_REQUIRED');
   if (command.action === 'accountPreferences') {
-    dmReceipts = command.dmReceipts ?? dmReceipts;
-    return { dmReceipts };
+    if (command.dmReceipts !== undefined && command.dmReceipts !== dmReceipts) {
+      if (command.expectedDMReceiptsRevision !== dmReceiptsRevision) throw new Error('DM_RECEIPTS_REVISION_CONFLICT');
+      dmReceipts = command.dmReceipts;
+      dmReceiptsRevision++;
+    }
+    return { dmReceipts, dmReceiptsRevision };
   }
   if (command.action === 'notices') return { items: [] };
   if (command.action === 'peerReceipt') return { readThrough: null };

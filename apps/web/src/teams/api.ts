@@ -19,6 +19,7 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
     return token;
   });
   const inbox = new InboxController({uid:user.uid,request:inboxRequest});
+  inbox.startOutbox();
   const callbacks = new Set<(event: { invalidated?: boolean }) => void>();
   const messageCallbacks = new Set<(signal?: MessageSignal) => void>();
   const messageStops = new Map<string, () => void>();

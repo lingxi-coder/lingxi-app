@@ -101,8 +101,18 @@ export class SummaryPublisher {
     const operationId = createHash('sha256')
       .update(JSON.stringify(['promoted', key, generation, through]))
       .digest('hex');
-    await this.post(uid, epoch, { action: 'markRead', key, generation, through, manualUnreadRevision: 0, operationId });
+    await this.syncLocalRead(uid, epoch, key, generation, through, operationId);
     if (!this.stopped && this.context().epoch === epoch) this.store.promotedReadSent(uid, key, through);
+  }
+
+  private async syncLocalRead(uid: string, epoch: number, key: string, generation: number, through: number, operationId?: string) {
+    const { item } = await this.post<{ item: InboxItem }>(uid, epoch, { action: 'get', key, generation });
+    if (item.readThrough >= through) return;
+    const { item: updated } = await this.post<{ item: InboxItem }>(uid, epoch, {
+      action: 'markRead', key, generation, through, operationId,
+      manualUnreadRevision: item.manualUnreadRevision, preserveManualUnread: true,
+    });
+    if (updated.readThrough < through) throw new Error('ASSISTANT_READ_NOT_CONFIRMED');
   }
   private async sync(uid: string, epoch: number) {
     const consentEpoch = this.consentEpoch;
@@ -211,7 +221,8 @@ export class SummaryPublisher {
           continue;
         }
         checkChat();
-        const revision = Math.max(entry.item.sourceRevision, prev?.generation === generation ? prev.revision + 1 : 1);
+        const revision = Math.max(entry.item.sourceRevision, prev?.revision ?? 1,
+          prev?.generation === generation ? prev.revision + 1 : 1);
         this.store.attempt(uid, key, generation);
         await this.post(uid, epoch, {
           action: 'assistantPublish',
@@ -228,20 +239,19 @@ export class SummaryPublisher {
         ) {
           const personal = this.store.row(JSON.stringify(uid), entry);
           if (personal.readThrough > entry.summary.baseline)
-            await this.post(uid, epoch, {
-              action: 'markRead',
-              key,
-              generation,
-              through: personal.readThrough,
-              manualUnreadRevision: 0,
-            });
-          if (personal.manualUnread)
-            await this.post(uid, epoch, {
-              action: 'markUnread',
-              key,
-              generation,
-              operationId: 'migration-' + generation + '-' + personal.manualUnreadRevision,
-            });
+            await this.syncLocalRead(uid, epoch, key, generation, personal.readThrough);
+          if (personal.manualUnread) {
+            const { item: cloud } = await this.post<{ item: InboxItem }>(uid, epoch, { action: 'get', key, generation });
+            // A migration must not recreate a reminder already handled on another client.
+            if (cloud.manualUnreadRevision === 0 && !cloud.manualUnread)
+              await this.post(uid, epoch, {
+                action: 'markUnread',
+                key,
+                generation,
+                expectedManualUnreadRevision: cloud.manualUnreadRevision,
+                operationId: 'migration-' + generation + '-' + personal.manualUnreadRevision,
+              });
+          }
           if (personal.archived || personal.pinOrder !== null || personal.notificationMode !== 'mentions') {
             await this.preferences(uid, epoch, key, generation, 0, {
               archived: personal.archived,

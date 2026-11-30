@@ -17,7 +17,7 @@ import { hasNotificationRollout,inboxNotificationEnabled } from './inbox-rollout
 import { onTeamMessageCreated } from './team-message-push.mjs';
 import { InboxStore } from './inbox-store.mjs';
 import { InboxDelivery } from './inbox-delivery.mjs';
-import { InboxJobs } from './inbox-jobs.mjs';
+import { InboxJobs, inboxBootstrapID } from './inbox-jobs.mjs';
 import { HeldReplyJobs, becameHeld } from './held-reply-jobs.mjs';
 import { ReplyRoundJobs, becameCandidate, becameWinner } from './reply-round-jobs.mjs';
 import { mirrorFriendChat, mirrorFriendRead } from './friend-summary.mjs';
@@ -301,8 +301,11 @@ export const onInboxNotice = onDocumentCreated({ ...triggerOpts, document: 'user
 export const onInboxReadBatch = onDocumentCreated({...triggerOpts,document:'users/{uid}/inboxReadBatches/{id}'},
   e=>enqueue({type:'readBatch',uid:e.params.uid,id:e.params.id}));
 export const onInboxBootstrap = onDocumentCreated(
-  { ...triggerOpts, document: 'users/{uid}/inboxJobs/bootstrap' },
-  e => enqueue({ type: 'bootstrap', uid: e.params.uid })
+  { ...triggerOpts, document: 'users/{uid}/inboxJobs/{jobId}' },
+  e => {
+    const { uid, jobId } = e.params;
+    if (['bootstrap', inboxBootstrapID].includes(jobId)) return enqueue({ type: 'bootstrap', uid, jobId });
+  }
 );
 export const onInboxSourceBinding = onDocumentWritten(
   { ...triggerOpts, document: 'users/{uid}/inboxSources/{sourceId}' },

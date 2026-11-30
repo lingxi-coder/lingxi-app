@@ -195,6 +195,14 @@
 .rc-composer .rc-note { margin-inline: 12px; }
 .rc-composer .composer-toolbar .rc-icon-button { margin-inline-end: auto; }
 .rc-composer .button { min-height: 44px; }
+@media (hover: none) {
+  .rc-composer .composer-image-remove {
+    inline-size: 44px;
+    block-size: 44px;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
 .rc-icon-button { width: 44px; height: 44px; flex: none; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); font-size: 20px; cursor: pointer; }
 .rc-icon-button:disabled, .rc-composer .button:disabled { opacity: .5; cursor: default; }
 .rc-image-preview {

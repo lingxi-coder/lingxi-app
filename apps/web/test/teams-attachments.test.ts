@@ -64,12 +64,15 @@ test('attachments: a draft takes five files of up to 10 MiB and 20 MiB together,
   const file = (name: string, size: number, type = 'image/png') => ({ name, type, size });
   const first = admitFiles([], [file('a.png', 100), file('b.gif', 100, 'image/gif'), file('empty.txt', 0, 'text/plain'), file('huge.pdf', ATTACHMENT_FILE_BYTES + 1, 'application/pdf'), file('max.pdf', ATTACHMENT_FILE_BYTES, 'application/pdf')]);
   assert.deepEqual(first.accepted.map(item => [item.name, item.mime]), [['a.png', 'image/png'], ['max.pdf', 'application/pdf']]);
-  assert.deepEqual(first.refused, [{ name: 'b.gif', code: 'ATTACHMENT_TYPE' }, { name: 'empty.txt', code: 'ATTACHMENT_EMPTY' }, { name: 'huge.pdf', code: 'ATTACHMENT_TOO_LARGE' }]);
+  assert.deepEqual(first.refused, [{ name: 'b.gif', code: 'ATTACHMENT_TYPE' }, { name: 'empty.txt', code: 'ATTACHMENT_EMPTY' }, { name: 'huge.pdf', code: 'ATTACHMENT_TOO_LARGE', byteLength: ATTACHMENT_FILE_BYTES + 1 }]);
   // Counted with what the draft already holds, in the order chosen.
   const six = admitFiles([{ byteLength: 1 }, { byteLength: 1 }, { byteLength: 1 }], [file('4.png', 1), file('5.png', 1), file('6.png', 1)]);
   assert.deepEqual([six.accepted.map(item => item.name), six.refused], [['4.png', '5.png'], [{ name: '6.png', code: 'ATTACHMENT_COUNT' }]]);
   const heavy = admitFiles([{ byteLength: ATTACHMENT_FILE_BYTES }], [file('second.pdf', ATTACHMENT_FILE_BYTES, 'application/pdf'), file('third.png', 1), file('fourth.txt', 5, 'text/plain')]);
-  assert.deepEqual([heavy.accepted.map(item => item.name), heavy.refused], [['second.pdf'], [{ name: 'third.png', code: 'ATTACHMENT_TOTAL' }, { name: 'fourth.txt', code: 'ATTACHMENT_TOTAL' }]]);
+  assert.deepEqual([heavy.accepted.map(item => item.name), heavy.refused], [['second.pdf'], [
+    { name: 'third.png', code: 'ATTACHMENT_TOTAL', byteLength: 2 * ATTACHMENT_FILE_BYTES + 1 },
+    { name: 'fourth.txt', code: 'ATTACHMENT_TOTAL', byteLength: 2 * ATTACHMENT_FILE_BYTES + 5 },
+  ]]);
 });
 
 test('attachments: an upload goes in parts under stable command ids, so a step repeated after a lost answer is the same step (L3)', async () => {
@@ -294,4 +297,59 @@ test('a Bot reply names the files it read, and a stored message reads them back'
   assert.deepEqual(firestoreMessage('message_0002', { ...stored, readFiles: [{ attachmentId: 'attachment_01', name: 'ticket.png' }, { attachmentId: 7, name: 'x' }, { attachmentId: 'attachment_03', name: '' }, null] }).readFiles,
     [{ attachmentId: 'attachment_01', name: 'ticket.png' }]);
   assert.equal('readFiles' in firestoreMessage('message_0002', { ...stored, readFiles: 'ticket.png' }), false);
+});
+
+test('media: size details and scope admission, mixed legacy reads, and 60-second WAV output', async () => {
+  const { limitTeamVoiceWav, voiceWav } = await import('../../../packages/teams/voice-capture.js');
+  const { firestoreMessage } = await import('../../../packages/teams/firestore.js');
+  const pcm = new Float32Array(16_000 * 61).fill(0.5);
+  const voice = Buffer.from(await voiceWav([pcm], 16_000).arrayBuffer());
+  assert.equal(voice.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(voice.readUInt32LE(24), 16_000);
+  assert.equal(voice.readUInt32LE(40), 16_000 * 60 * 2);
+  assert.equal(voice.length, 44 + 16_000 * 60 * 2);
+  const lateStop = new Uint8Array(voice.length + 512);
+  lateStop.set(voice);
+  const header = new DataView(lateStop.buffer);
+  header.setUint32(4, lateStop.length - 8, true);
+  header.setUint32(40, lateStop.length - 44, true);
+  assert.deepEqual(Buffer.from(await limitTeamVoiceWav(lateStop).arrayBuffer()), voice);
+  const files = [{ name: 'voice.wav', type: 'audio/x-wav', size: voice.length }, { name: 'movie.mp4', type: '', size: ATTACHMENT_FILE_BYTES + 1 }];
+  assert.deepEqual(admitFiles([], files).accepted.map(item => item.mime), ['audio/wav']);
+  assert.deepEqual(admitFiles([], files).refused, [{ name: 'movie.mp4', code: 'ATTACHMENT_TOO_LARGE', byteLength: ATTACHMENT_FILE_BYTES + 1 }]);
+  assert.equal(admitFiles([], files, false).accepted.length, 0);
+  const sound = attachment('voice.wav', 'audio/wav', voice);
+  const legacy = attachment('old.pdf', 'application/pdf', bytesOf(4));
+  const data = { seq: 1, changeSeq: 1, changeId: 'change_01', kind: 'text', text: '', author: { kind: 'user', uid: 'me' }, attachments: [legacy] };
+  assert.deepEqual(firestoreMessage('message_01', { ...data, mediaAttachments: [sound] }).attachments, [legacy, sound]);
+  assert.deepEqual(firestoreMessage('message_01', data).attachments, [legacy]);
+  assert.equal(firestoreMessage('message_01', { ...data, mediaAttachments: [sound], recalled: true }).attachments, undefined);
+});
+
+scenario('Media downloads when opened and releases the player source when recalled', async context => {
+  withDom(context);
+  const bytes = bytesOf(60);
+  const file = attachment('clip.mp4', 'video/mp4', bytes);
+  const calls: string[] = [];
+  const read = reader(new Map([[file.attachmentId, bytes]]), calls);
+  const api = { messages: async <T>(command: MessageCommand) => await read(command) as T };
+  let files: readonly MessageAttachment[] = [file];
+  let notify = () => {};
+  const store = { subscribe(listener: () => void) { notify = listener; return () => { notify = () => {}; }; }, getSnapshot: () => files };
+  const page = await mount(store, files => createElement(MessageFiles, { api, scope, files, locale: 'en' }));
+  context.after(() => page.unmount());
+  assert.deepEqual(calls, []);
+  assert.equal(page.find(node => node.type === 'video').length, 0);
+  const view = page.find(node => node.type === 'button' && classes(node).includes('tw-media-placeholder'))[0]!;
+  await page.click(view);
+  await until(() => page.find(node => node.type === 'video').length === 1, 'downloaded video');
+  const video = page.find(node => node.type === 'video')[0]!;
+  assert.equal(video.props.controls, true);
+  assert.deepEqual([video.props.width, video.props.height], [320, 180]);
+  assert.deepEqual(calls, [`${file.attachmentId}:0`]);
+  const src = String(video.props.src);
+  await page.during(() => { files = [{ ...file, revoked: true }]; notify(); });
+  assert.equal(page.find(node => node.type === 'video').length, 0);
+  assert.match(page.text(), /Taken back by its sender/);
+  await assert.rejects(fetch(src));
 });

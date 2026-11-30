@@ -71,7 +71,12 @@ class TeamAttachmentsTest {
         val result = TeamAttachments.admit(emptyList(), chosen)
         assertEquals(listOf(0, 4, 6), result.accepted.map { it.index })
         assertEquals(listOf("image/png", "application/pdf", "text/plain"), result.accepted.map { it.mime })
-        assertEquals(listOf(TeamFileRefusal("app.zip", "ATTACHMENT_TYPE"), TeamFileRefusal("empty.txt", "ATTACHMENT_EMPTY"), TeamFileRefusal("big.pdf", "ATTACHMENT_TOO_LARGE"), TeamFileRefusal("c.txt", "ATTACHMENT_TOTAL")), result.refused)
+        assertEquals(listOf(
+            TeamFileRefusal("app.zip", "ATTACHMENT_TYPE"),
+            TeamFileRefusal("empty.txt", "ATTACHMENT_EMPTY"),
+            TeamFileRefusal("big.pdf", "ATTACHMENT_TOO_LARGE", 10L * mib + 1),
+            TeamFileRefusal("c.txt", "ATTACHMENT_TOTAL", 21L * mib),
+        ), result.refused)
         // A sixth file is refused whatever its size; what the draft already holds counts.
         val full = TeamAttachments.admit(listOf(1, 1, 1, 1), listOf(TeamAttachments.Picked("e.txt", "", 1), TeamAttachments.Picked("f.txt", "", 1)))
         assertEquals(listOf("e.txt"), full.accepted.map { it.name })

@@ -195,7 +195,11 @@ internal fun TeamComposer(
     val waitsForHost = conversation.kind != "bot_dm"
     val blockedBots = TeamBotEntry.blockedRequests(requestTargets, bots, editing != null || answeringWait, waitsForHost)
     val validFormats = TeamMessageFormat.valid(formats, text)
-    val canSend = validFormats && TeamAttachments.canSend(text, files) && !messaging.submitting && blockedBots.isEmpty() && (editing != null || (staleTargets.isEmpty() && !staleBotDm))
+    val allowMedia = onChooseFiles != null && TeamAttachments.supportsMedia(conversation.kind)
+    var voiceBusy by remember(conversation.id) { mutableStateOf(false) }
+    var voicePreviews by remember(conversation.id) { mutableStateOf<Map<String, ByteArray>>(emptyMap()) }
+    LaunchedEffect(files) { voicePreviews = voicePreviews.filterKeys { name -> files.any { it.name == name } } }
+    val canSend = !voiceBusy && validFormats && TeamAttachments.canSend(text, files) && !messaging.submitting && blockedBots.isEmpty() && (editing != null || (staleTargets.isEmpty() && !staleBotDm))
     val hasAskableBots = askable && bots.any { it.selectable && "shared_bot:${it.sharedBotId}" in conversation.participants }
     fun update(value: String, caret: TextRange = TextRange(value.length), targets: Set<String> = draft.targets,
                mentions: List<TeamMentionEntity> = entities, replaced: TextRange? = null) {
@@ -312,7 +316,7 @@ internal fun TeamComposer(
                     }
                 }
             }
-            TeamDraftFiles(files, refusals, onRemoveFile, onDismissRefusals)
+            TeamDraftFiles(files, refusals, onRemoveFile, onDismissRefusals, voicePreviews)
             blockedBots.forEach { bot ->
                 Text(bot.name + " · " + botAvailabilityText(bot), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
@@ -358,7 +362,8 @@ internal fun TeamComposer(
                 val canInsertMention = canMention && ((roster.isNotEmpty() && entities.size < TeamMentionEntity.LIMIT) ||
                     (editing == null && hasAskableBots && draft.targets.size < TeamsComposeLogic.MAX_TARGETS))
                 TeamAttachButton(
-                    enabled = !messaging.submitting,
+                    enabled = !messaging.submitting && !voiceBusy,
+                    allowMedia = allowMedia, onDictate = if (allowMedia && voice != null) ({ voice.toggle() }) else null,
                     onChosen = onChooseFiles,
                     canAttach = files.size < TeamAttachments.MESSAGE_FILES,
                     onMention = if (canInsertMention) ({
@@ -391,7 +396,15 @@ internal fun TeamComposer(
                     },
                 )
                 Spacer(Modifier.weight(1f))
-                if (voice != null) TeamVoiceButton(voice, enabled = !messaging.submitting)
+                if (allowMedia && voice?.listening != true) {
+                    androidx.compose.runtime.key(conversation.id) {
+                        TeamVoiceMessageButton(enabled = !messaging.submitting && files.size < TeamAttachments.MESSAGE_FILES,
+                            onBusy = { voiceBusy = it }) { voiceFile ->
+                            voicePreviews = voicePreviews + (voiceFile.name to voiceFile.bytes)
+                            onChooseFiles?.invoke(listOf(voiceFile))
+                        }
+                    }
+                } else if (voice != null) TeamVoiceButton(voice, enabled = !messaging.submitting)
                 ComposerSendButton(
                     label = stringResource(if (editing != null) R.string.teams_message_save else R.string.teams_message_send),
                     enabled = canSend,

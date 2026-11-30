@@ -7,6 +7,7 @@ enum TeamsErrors {
     static func key(_ code: String) -> String {
         switch code {
         // Files in a message: why one was not taken, could not be uploaded or cannot be opened.
+        case "BOT_MEDIA_UPGRADE_REQUIRED": "teams_bot_media_upgrade"
         case "ATTACHMENT_TYPE", "UPLOAD_TYPE_MISMATCH": "teams_file_error_type"
         case "ATTACHMENT_EMPTY": "teams_file_error_empty"
         case "ATTACHMENT_TOO_LARGE": "teams_file_error_too_large"

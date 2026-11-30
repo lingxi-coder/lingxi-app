@@ -502,16 +502,19 @@ export class TeamsWorkspace {
    * Add chosen files to a conversation's unsent message and start uploading them. Resolves with the files that were not taken and why.
    * An upload keeps the conversation it was started for: choosing another conversation while it runs changes nothing about where it goes.
    */
-  addFiles = (conversationId: string, files: readonly PickedFile[]): { name: string; code: FileRefusal }[] => {
+  addFiles = (conversationId: string, files: readonly PickedFile[], allowMedia = true, onAdded?: (uploadId: string) => void): { name: string; code: FileRefusal; byteLength?: number }[] => {
     const model = this.messaging;
     if (!model || this.closed || !files.length) return [];
     const key = this.draftKey(conversationId), scope = model.scope, old = this.draftFileLists.get(key) ?? EMPTY_FILES;
-    const { accepted, refused } = admitFiles(old, files);
+    const { accepted, refused } = admitFiles(old, files, allowMedia);
     const started = accepted.map(item => ({ ...item, uploadId: crypto.randomUUID() }));
     if (started.length) {
       this.draftFileLists.set(key, [...old, ...started.map(item => ({ uploadId: item.uploadId, name: item.name, mime: item.mime, byteLength: item.file.size, state: 'uploading' as const, sent: 0 }))]);
       this.publish();
-      for (const item of started) void this.upload(key, scope, conversationId, item);
+      for (const item of started) {
+        onAdded?.(item.uploadId);
+        void this.upload(key, scope, conversationId, item);
+      }
     }
     return refused;
   };

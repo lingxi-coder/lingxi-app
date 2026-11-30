@@ -12,6 +12,7 @@ struct TeamMessageAttachment: Codable, Equatable, Sendable, Identifiable {
     let sha256: String
     var revoked: Bool? = nil
     var id: String { attachmentId }
+    var isMedia: Bool { mime == "audio/wav" || mime == "video/mp4" }
     var isImage: Bool { mime == "image/png" || mime == "image/jpeg" }
 }
 
@@ -41,12 +42,14 @@ struct TeamChosenFile: Sendable {
     let type: String
     let data: Data
     var error: String? = nil
+    var sourceSize: Int? = nil
 }
 
 /// A chosen file that did not go into the message, and why.
 struct TeamFileRefusal: Equatable, Sendable, Identifiable {
     let name: String
     let code: String
+    var byteLength: Int? = nil
     var id: String { name + "\u{0}" + code }
 }
 
@@ -69,7 +72,8 @@ struct TeamAttachmentPart: Decodable, Sendable {
 /// Android has the same in `teams/TeamAttachments.kt`.
 enum TeamAttachments {
     static let partBytes = 700 * 1024, fileBytes = 10 * 1024 * 1024, messageFiles = 5, messageBytes = 20 * 1024 * 1024
-    static let types = ["image/png", "image/jpeg", "application/pdf", "text/plain"]
+    static let types = ["image/png", "image/jpeg", "application/pdf", "text/plain", "audio/wav", "video/mp4"]
+    static func supportsMedia(_ kind: String) -> Bool { ["channel", "dm", "bot_dm"].contains(kind) }
     private static let textEndings = ["txt", "md", "markdown", "csv", "log"]
 
     /// The type a file is sent as, from what the system says about it and from its name; `nil` for a kind of
@@ -77,14 +81,17 @@ enum TeamAttachments {
     static func type(name: String, declared: String) -> String? {
         let given = declared.lowercased().split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         switch given {
-        case "image/png", "image/jpeg", "application/pdf": return given
+        case "image/png", "image/jpeg", "application/pdf", "audio/wav", "video/mp4": return given
+        case "audio/x-wav", "audio/wave", "audio/vnd.wave": return "audio/wav"
         case "image/jpg": return "image/jpeg"
         case "text/plain", "text/markdown", "text/csv": return "text/plain"
-        case "": break
+        case "", "application/octet-stream": break
         default: return nil
         }
         let ending = name.split(separator: ".").count > 1 ? name.split(separator: ".").last.map { $0.lowercased() } ?? "" : ""
         switch ending {
+        case "mp4": return "video/mp4"
+        case "wav": return "audio/wav"
         case "png": return "image/png"
         case "jpg", "jpeg": return "image/jpeg"
         case "pdf": return "application/pdf"
@@ -123,10 +130,10 @@ enum TeamAttachments {
     struct Admission: Equatable, Sendable {
         /// Indices into the chosen files, with the name and type each is sent as.
         var accepted: [(index: Int, name: String, mime: String)] = []
-        var refused: [(name: String, code: String)] = []
+        var refused: [TeamFileRefusal] = []
         static func == (a: Admission, b: Admission) -> Bool {
             a.accepted.map { [String($0.index), $0.name, $0.mime] } == b.accepted.map { [String($0.index), $0.name, $0.mime] }
-                && a.refused.map { [$0.name, $0.code] } == b.refused.map { [$0.name, $0.code] }
+                && a.refused == b.refused
         }
     }
 
@@ -139,7 +146,11 @@ enum TeamAttachments {
             let mime = type(name: file.name, declared: file.type), sendName = name(file.name)
             let code: String? = mime == nil ? "ATTACHMENT_TYPE" : file.size == 0 ? "ATTACHMENT_EMPTY" : file.size > fileBytes ? "ATTACHMENT_TOO_LARGE"
                 : count >= messageFiles ? "ATTACHMENT_COUNT" : total + file.size > messageBytes ? "ATTACHMENT_TOTAL" : nil
-            if let code { result.refused.append((sendName, code)); continue }
+            if let code {
+                let size = code == "ATTACHMENT_TOTAL" ? total + file.size : code == "ATTACHMENT_TOO_LARGE" ? file.size : nil
+                result.refused.append(TeamFileRefusal(name: sendName, code: code, byteLength: size))
+                continue
+            }
             result.accepted.append((index, sendName, mime!)); count += 1; total += file.size
         }
         return result

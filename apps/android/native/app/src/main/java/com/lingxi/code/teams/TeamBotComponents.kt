@@ -151,6 +151,7 @@ internal fun TeamTaskCard(
     val usageShown = completed || (task.state == "cancelled" && task.usage != null)
     val wait = task.wait?.takeIf { task.state == "waiting" }
     val detail: RunDetail? = when {
+        task.mediaUnsupported -> RunDetail(stringResource(R.string.teams_bot_media_unsupported), "teams.task.media.${task.taskId}")
         usageShown -> RunDetail(TeamsBotText.usageLine(task.usage, words), "teams.task.usage.${task.taskId}")
         // Another Bot's reply is not a question to the person who asked, whom the service names as the wait's recipient: the line names the Bot it waits for.
         wait != null && wait.kind == "delegation" ->

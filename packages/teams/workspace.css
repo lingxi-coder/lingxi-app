@@ -1536,3 +1536,80 @@ button.tw-lookup-who { text-align: start; }
 @media (max-width: 760px) {
   .tw-drawer-head .tw-connection-label > span:last-child { inline-size: 0; overflow: hidden; }
 }
+
+.tw-voice-composer,
+.tw-media-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tw-voice-composer .tw-icon-btn,
+.tw-media-actions .tw-icon-btn {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.tw-voice-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tw-voice-composer [data-recording] {
+  color: var(--accent);
+}
+
+.tw-media-error {
+  max-width: 14rem;
+  font-size: 0.75rem;
+}
+
+.tw-media-attachment {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  min-width: 0;
+  max-width: min(100%, 320px);
+}
+
+.tw-media-video,
+.tw-media-audio,
+.tw-media-full {
+  display: block;
+  max-width: 100%;
+}
+
+.tw-media-video {
+  width: 320px;
+  height: auto;
+  max-height: 180px;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  object-fit: contain;
+  background: var(--surface-hover);
+}
+
+.tw-media-audio {
+  width: 240px;
+  min-width: 0;
+}
+
+.tw-media-full {
+  width: 100%;
+  height: auto;
+  max-height: 70vh;
+  object-fit: contain;
+  border-radius: 10px;
+}
+
+.tw-media-placeholder {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  max-width: 100%;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}

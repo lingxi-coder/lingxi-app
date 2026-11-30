@@ -6,6 +6,7 @@ import { serviceLink, type HostedServicesApi } from '../../../../../packages/tea
 import { ChannelJoinDialog } from '../../../../../packages/teams/ChannelManagement';
 import type { ChannelInvite } from '../../../../../packages/teams/channel-settings';
 import type { ChannelPostTarget } from '../../../../../packages/teams/share';
+import { DesktopTeamVoice } from './DesktopTeamVoice';
 import { TeamConversationView } from '../../../../../packages/teams/TeamConversationView';
 import { TeamDetailsDrawer } from '../../../../../packages/teams/TeamDetailsDrawer';
 import { TeamSettingsSurface, type TeamsPanel } from '../../../../../packages/teams/TeamSettingsSurface';
@@ -73,13 +74,13 @@ export function TeamsMain({ teams, friends, locale, drawer, panel, services, inb
         onClose={panel.close} onAddFriend={addFriend} onInviteFriends={friends.workspace ? () => setInviting(snapshot.selectedTeamId) : undefined} /> : undefined}>
         <div className="teams-conversation">
           {!panel.open ? status : null}
-          <TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown}
+          <DesktopTeamVoice><TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown}
             sharedPostId={sharedPost && sharedPost.teamId === snapshot.team?.id && sharedPost.conversationId === snapshot.conversation?.id ? sharedPost.postId : undefined} onExitPost={onExitPost}
             panelId={panel.id} covered={panel.covered || !!adding || !!inviting || !!channelInvite}
             onOpenTeamSettings={opener => panel.show({ scope: 'team', teamId: snapshot.selectedTeamId }, opener)}
             detailsOpen={panel.open} onToggleDetails={opener => {
               if (snapshot.conversation) panel.toggle({ scope: 'conversation', teamId: snapshot.selectedTeamId, conversationId: snapshot.conversation.id }, opener);
-            }} />
+            }} /></DesktopTeamVoice>
         </div>
       </TeamSettingsSurface>
       {channelInvite && onChannelInviteHandled ? <ChannelJoinDialog key={channelInvite.code} workspace={workspace} snapshot={snapshot} locale={locale} invite={channelInvite} onClose={onChannelInviteHandled} /> : null}

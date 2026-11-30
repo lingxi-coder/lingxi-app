@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { validTeamMedia } from '../src/team-media-format.mjs';
+import { contentPreview } from '../src/team-message-preview.mjs';
+
+import { wav } from './support/team-media-fixtures.mjs';
+
+const box = (kind, ...payload) => {
+  const body = Buffer.concat(payload), prefix = Buffer.alloc(8);
+  prefix.writeUInt32BE(body.length + 8); prefix.write(kind, 4);
+  return Buffer.concat([prefix, body]);
+};
+const video = (kind = 'avc1', includeHeader = true, configuration = [1, 66, 0, 30, 255, 225, 0, 1, 103, 1, 0, 1, 104]) => {
+  const codec = includeHeader ? box('avcC', Buffer.from(configuration)) : Buffer.alloc(0);
+  const entry = box(kind, Buffer.alloc(78), codec);
+  const stsd = box('stsd', Buffer.from([0, 0, 0, 0, 0, 0, 0, 1]), entry);
+  const track = box('trak', box('mdia', box('hdlr', Buffer.alloc(8), Buffer.from('vide')), box('minf', box('stbl', stsd))));
+  return Buffer.concat([box('ftyp', Buffer.from('isom\0\0\0\0')), box('mdat', Buffer.from([1])), box('moov', track)]);
+};
+
+test('Teams voice accepts exactly 60 seconds and rejects empty, forged and truncated WAV', () => {
+  const limit = wav(60 * 16_000);
+  assert.equal(validTeamMedia('audio/wav', limit), true);
+  assert.equal(validTeamMedia('audio/wav', wav(60 * 16_000 + 1)), false);
+  assert.equal(validTeamMedia('audio/wav', wav(0)), false);
+  assert.equal(validTeamMedia('audio/wav', limit.subarray(0, -1)), false);
+  const wrongRate = wav(16);
+  wrongRate.writeUInt32LE(44_100, 24);
+  assert.equal(validTeamMedia('audio/wav', wrongRate), false);
+});
+
+test('Teams video needs a complete MP4 container and H.264 sample description', () => {
+  assert.equal(validTeamMedia('video/mp4', video()), true);
+  assert.equal(validTeamMedia('video/mp4', video('hvc1')), false);
+  assert.equal(validTeamMedia('video/mp4', video('avc1', false)), false);
+  assert.equal(validTeamMedia('video/mp4', video('avc1', true, [1, 66, 0, 30, 255, 225, 0, 9, 103])), false);
+  assert.equal(validTeamMedia('video/mp4', video().subarray(0, -1)), false);
+  assert.equal(validTeamMedia('video/mp4', wav(48)), false);
+});
+
+test('mixed message previews keep legacy files and skip recalled media', () => {
+  assert.equal(contentPreview('', [{ name: 'legacy.pdf' }], [{ name: 'voice.wav' }, { name: 'video.mp4', revoked: true }]), 'legacy.pdf, voice.wav');
+  assert.equal(contentPreview(' caption ', undefined, [{ name: 'voice.wav' }]), 'caption');
+});

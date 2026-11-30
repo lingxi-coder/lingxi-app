@@ -257,6 +257,8 @@ export type TeamsKey =
   | 'teams_bot_delegates_to'
   | 'teams_bot_disabled'
   | 'teams_bot_examples_hint'
+  | 'teams_bot_media_unsupported'
+  | 'teams_bot_media_upgrade'
   | 'teams_bot_message'
   | 'teams_bot_not_permitted'
   | 'teams_bot_not_supported'
@@ -448,6 +450,13 @@ export type TeamsKey =
   | 'teams_loading'
   | 'teams_loading_messages'
   | 'teams_make_owner'
+  | 'teams_media_add_video'
+  | 'teams_media_mic_denied'
+  | 'teams_media_play_failed'
+  | 'teams_media_record'
+  | 'teams_media_record_failed'
+  | 'teams_media_stop'
+  | 'teams_media_voice'
   | 'teams_member'
   | 'teams_members'
   | 'teams_members_count_one_fmt'
@@ -1501,6 +1510,8 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   teams_bot_delegates_to: { en: 'May delegate to', 'zh-Hans': '可委托给', 'zh-Hant': '可委派給', ja: '委任できる相手', ko: '위임할 수 있는 Bot' },
   teams_bot_disabled: { en: 'Sharing stopped', 'zh-Hans': '已停止共享', 'zh-Hant': '已停止共享', ja: '共有停止中', ko: '공유 중지됨' },
   teams_bot_examples_hint: { en: 'Examples add to your draft. Review and send when ready.', 'zh-Hans': '示例会加入草稿，请检查后自行发送。', 'zh-Hant': '範例會加入草稿，請檢查後自行傳送。', ja: '入力例は下書きに追加されます。内容を確認してから送信してください。', ko: '예시는 초안에 추가됩니다. 내용을 확인한 뒤 직접 보내세요.' },
+  teams_bot_media_unsupported: { en: 'This Bot’s model could not use one or more media attachments.', 'zh-Hans': '此 Bot 的模型无法处理部分或全部媒体附件。', 'zh-Hant': '此 Bot 的模型無法處理部分或全部媒體附件。', ja: 'この Bot のモデルでは一部またはすべての添付メディアを処理できません。', ko: '이 Bot의 모델은 일부 또는 모든 미디어 첨부 파일을 처리할 수 없습니다.' },
+  teams_bot_media_upgrade: { en: 'Update the Bot’s Desktop host to send it voice messages or videos.', 'zh-Hans': '请更新 Bot 的 Desktop 主机后再发送语音或视频。', 'zh-Hant': '請更新 Bot 的 Desktop 主機後再傳送語音或影片。', ja: '音声や動画を送信するには、Bot の Desktop ホストを更新してください。', ko: '음성이나 동영상을 보내려면 Bot의 Desktop 호스트를 업데이트하세요.' },
   teams_bot_message: { en: 'Message Bot', 'zh-Hans': '与 Bot 对话', 'zh-Hant': '與 Bot 對話', ja: 'Bot とチャット', ko: 'Bot과 대화' },
   teams_bot_not_permitted: { en: 'Not permitted', 'zh-Hans': '无使用权限', 'zh-Hant': '無使用權限', ja: '利用権限がありません', ko: '사용 권한 없음' },
   teams_bot_not_supported: { en: 'Not supported', 'zh-Hans': '不支持', 'zh-Hant': '不支援', ja: '非対応', ko: '지원되지 않음' },
@@ -1692,6 +1703,13 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   teams_loading: { en: 'Loading…', 'zh-Hans': '正在加载…', 'zh-Hant': '正在載入…', ja: '読み込み中…', ko: '불러오는 중…' },
   teams_loading_messages: { en: 'Loading messages…', 'zh-Hans': '正在加载消息…', 'zh-Hant': '正在載入訊息…', ja: 'メッセージを読み込んでいます…', ko: '메시지를 불러오는 중…' },
   teams_make_owner: { en: 'Make owner', 'zh-Hans': '设为所有者', 'zh-Hant': '設為擁有者', ja: 'オーナーにする', ko: '소유자로 지정' },
+  teams_media_add_video: { en: 'Choose videos', 'zh-Hans': '选择视频', 'zh-Hant': '選擇影片', ja: '動画を選択', ko: '동영상 선택' },
+  teams_media_mic_denied: { en: 'Allow microphone access to record a voice message.', 'zh-Hans': '允许使用麦克风后即可录制语音。', 'zh-Hant': '允許使用麥克風後即可錄製語音。', ja: '音声を録音するにはマイクへのアクセスを許可してください。', ko: '음성 메시지를 녹음하려면 마이크 접근을 허용하세요.' },
+  teams_media_play_failed: { en: 'This media file could not be played.', 'zh-Hans': '无法播放此媒体文件。', 'zh-Hant': '無法播放此媒體檔案。', ja: 'メディアを再生できませんでした。', ko: '이 미디어 파일을 재생하지 못했습니다.' },
+  teams_media_record: { en: 'Record voice message', 'zh-Hans': '录制语音', 'zh-Hant': '錄製語音', ja: '音声を録音', ko: '음성 메시지 녹음' },
+  teams_media_record_failed: { en: 'Recording could not be saved. Try again.', 'zh-Hans': '录制未能保存，请重试。', 'zh-Hant': '錄製未能儲存，請重試。', ja: '録画または録音を保存できませんでした。もう一度お試しください。', ko: '녹화를 저장하지 못했습니다. 다시 시도하세요.' },
+  teams_media_stop: { en: 'Stop recording', 'zh-Hans': '停止录制', 'zh-Hant': '停止錄製', ja: '録音を停止', ko: '녹음 중지' },
+  teams_media_voice: { en: 'Voice message', 'zh-Hans': '语音消息', 'zh-Hant': '語音訊息', ja: '音声メッセージ', ko: '음성 메시지' },
   teams_member: { en: 'Member', 'zh-Hans': '成员', 'zh-Hant': '成員', ja: 'メンバー', ko: '멤버' },
   teams_members: { en: 'Members', 'zh-Hans': '成员', 'zh-Hant': '成員', ja: 'メンバー', ko: '멤버' },
   teams_members_count_one_fmt: { en: '%1$d member', 'zh-Hans': '%1$d 位成员', 'zh-Hant': '%1$d 位成員', ja: 'メンバー %1$d 人', ko: '멤버 %1$d명' },

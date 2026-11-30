@@ -6,7 +6,12 @@ import type { MessageApi } from './messages.js';
  * carries it. Its bytes are read back through the service every time, so they are only ever shown to someone who reads that conversation now.
  */
 export const ATTACHMENT_PART_BYTES = 700 * 1024, ATTACHMENT_FILE_BYTES = 10 * 1024 * 1024, ATTACHMENT_MESSAGE_FILES = 5, ATTACHMENT_MESSAGE_BYTES = 20 * 1024 * 1024;
-export const ATTACHMENT_TYPES = ['image/png', 'image/jpeg', 'application/pdf', 'text/plain'] as const;
+export const MEDIA_ATTACHMENT_TYPES = ['audio/wav', 'video/mp4'] as const;
+export const ATTACHMENT_TYPES = ['image/png', 'image/jpeg', 'application/pdf', 'text/plain', ...MEDIA_ATTACHMENT_TYPES] as const;
+export const isMediaAttachment = ({ mime }: { mime: string }): boolean => (MEDIA_ATTACHMENT_TYPES as readonly string[]).includes(mime);
+export const supportsMediaAttachments = (kind: string): boolean => kind === 'channel' || kind === 'dm' || kind === 'bot_dm';
+export const VIDEO_ATTACHMENT_ACCEPT = 'video/mp4,.mp4';
+export const MEDIA_ATTACHMENT_ACCEPT = `${VIDEO_ATTACHMENT_ACCEPT},audio/wav,.wav`;
 export type AttachmentType = typeof ATTACHMENT_TYPES[number];
 /** What a file picker is asked for. */
 export const PHOTO_ATTACHMENT_ACCEPT = 'image/png,image/jpeg,.png,.jpg,.jpeg';
@@ -23,9 +28,13 @@ const TEXT_NAMES = /\.(txt|md|markdown|csv|log)$/iu;
 export function attachmentType(name: string, type: string): AttachmentType | undefined {
   const given = type.toLowerCase().split(';')[0]!.trim();
   if (given === 'image/png' || given === 'image/jpeg' || given === 'application/pdf') return given;
+  if (given === 'video/mp4' || given === 'audio/wav') return given;
+  if (given === 'audio/x-wav' || given === 'audio/wave' || given === 'audio/vnd.wave') return 'audio/wav';
   if (given === 'image/jpg') return 'image/jpeg';
   if (given === 'text/plain' || given === 'text/markdown' || given === 'text/csv') return 'text/plain';
-  if (given) return undefined;
+  if (given && given !== 'application/octet-stream') return undefined;
+  if (/\.mp4$/iu.test(name)) return 'video/mp4';
+  if (/\.wav$/iu.test(name)) return 'audio/wav';
   if (/\.png$/iu.test(name)) return 'image/png';
   if (/\.jpe?g$/iu.test(name)) return 'image/jpeg';
   if (/\.pdf$/iu.test(name)) return 'application/pdf';
@@ -53,16 +62,20 @@ export function fileSize(bytes: number, locale = 'en-US'): string {
  * Which of the chosen files go into a draft that already holds `draft`, in the order they were chosen, and why each of the others
  * does not: not a kind Teams takes, empty, over 10 MiB, a sixth file, or more than 20 MiB together.
  */
-export function admitFiles<F extends { name: string; type: string; size: number }>(draft: readonly Pick<DraftFile, 'byteLength'>[], files: readonly F[]): {
-  accepted: { file: F; name: string; mime: AttachmentType }[]; refused: { name: string; code: FileRefusal }[];
+export function admitFiles<F extends { name: string; type: string; size: number }>(draft: readonly Pick<DraftFile, 'byteLength'>[], files: readonly F[], allowMedia = true): {
+  accepted: { file: F; name: string; mime: AttachmentType }[]; refused: { name: string; code: FileRefusal; byteLength?: number }[];
 } {
-  const accepted: { file: F; name: string; mime: AttachmentType }[] = [], refused: { name: string; code: FileRefusal }[] = [];
+  const accepted: { file: F; name: string; mime: AttachmentType }[] = [], refused: { name: string; code: FileRefusal; byteLength?: number }[] = [];
   let count = draft.length, total = draft.reduce((sum, file) => sum + file.byteLength, 0);
   for (const file of files) {
     const mime = attachmentType(file.name, file.type), name = attachmentName(file.name);
-    const code: FileRefusal | undefined = !mime ? 'ATTACHMENT_TYPE' : file.size === 0 ? 'ATTACHMENT_EMPTY' : file.size > ATTACHMENT_FILE_BYTES ? 'ATTACHMENT_TOO_LARGE'
+    const code: FileRefusal | undefined = !mime || (!allowMedia && isMediaAttachment({ mime })) ? 'ATTACHMENT_TYPE' : file.size === 0 ? 'ATTACHMENT_EMPTY' : file.size > ATTACHMENT_FILE_BYTES ? 'ATTACHMENT_TOO_LARGE'
       : count >= ATTACHMENT_MESSAGE_FILES ? 'ATTACHMENT_COUNT' : total + file.size > ATTACHMENT_MESSAGE_BYTES ? 'ATTACHMENT_TOTAL' : undefined;
-    if (code) { refused.push({ name, code }); continue; }
+    if (code) {
+      const byteLength = code === 'ATTACHMENT_TOTAL' ? total + file.size : code === 'ATTACHMENT_TOO_LARGE' ? file.size : undefined;
+      refused.push({ name, code, ...(byteLength !== undefined ? { byteLength } : {}) });
+      continue;
+    }
     accepted.push({ file, name, mime: mime! }); count += 1; total += file.size;
   }
   return { accepted, refused };

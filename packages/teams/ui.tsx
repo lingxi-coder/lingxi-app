@@ -1,3 +1,4 @@
+import { audioGlyphs } from '../chat-ui/audioGlyphs';
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
 import type { TeamConversation } from './messages.js';
 import { rovingIndex } from './roving.js';
@@ -136,6 +137,7 @@ const paths = {
   dotsCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM6.9 12a.6.6 0 1 0 1.2 0 .6.6 0 1 0-1.2 0M11.4 12a.6.6 0 1 0 1.2 0 .6.6 0 1 0-1.2 0M15.9 12a.6.6 0 1 0 1.2 0 .6.6 0 1 0-1.2 0',
   checkCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12l3 3 5-6',
   alert: 'M12 3l10 18H2L12 3zM12 10v5M12 18h.01',
+  ...audioGlyphs,
   pauseCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10 9v6M14 9v6',
   playCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10 8.5l5 3.5-5 3.5z',
   circleAlert: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v5M12 16h.01',

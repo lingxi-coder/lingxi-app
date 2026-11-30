@@ -10,6 +10,7 @@ import java.util.Base64
  * are gone. The bytes are read through the service every time, so they are only ever shown to someone who reads that conversation now.
  */
 internal data class TeamMessageAttachment(val attachmentId: String, val name: String, val mime: String, val byteLength: Int, val sha256: String, val revoked: Boolean = false) {
+    val isMedia get() = mime == "audio/wav" || mime == "video/mp4"
     val isImage get() = mime == "image/png" || mime == "image/jpeg"
     companion object {
         /** The files of one stored message, read strictly: a list that breaks the contract fails the message, as any other bad field does. */
@@ -49,10 +50,10 @@ internal data class TeamDraftFile(val uploadId: String, val name: String, val mi
 }
 
 /** A file the viewer chose, read into memory. [error]: it could not be read or made into a kind Teams takes. */
-internal class TeamChosenFile(val name: String, val type: String, val bytes: ByteArray, val error: String? = null)
+internal class TeamChosenFile(val name: String, val type: String, val bytes: ByteArray, val error: String? = null, val sourceSize: Long? = null)
 
 /** A chosen file that did not go into the message, and why. */
-internal data class TeamFileRefusal(val name: String, val code: String)
+internal data class TeamFileRefusal(val name: String, val code: String, val byteLength: Long? = null)
 
 /** The rules for files in a Team message. No Android types, so they are tested on the JVM; iOS has the same in `TeamAttachments.swift`. */
 internal object TeamAttachments {
@@ -60,7 +61,8 @@ internal object TeamAttachments {
     const val FILE_BYTES = 10 * 1024 * 1024
     const val MESSAGE_FILES = 5
     const val MESSAGE_BYTES = 20 * 1024 * 1024
-    val TYPES = listOf("image/png", "image/jpeg", "application/pdf", "text/plain")
+    val TYPES = listOf("image/png", "image/jpeg", "application/pdf", "text/plain", "audio/wav", "video/mp4")
+    fun supportsMedia(kind: String): Boolean = kind == "channel" || kind == "dm" || kind == "bot_dm"
     /** What the system's file chooser is asked for. A picture of another kind is made into a JPEG; anything else that gets through is refused with the reason. */
     val CHOOSER_TYPES = arrayOf("image/*", "application/pdf", "text/plain", "text/markdown", "text/csv", "text/comma-separated-values")
     private val TEXT_ENDINGS = setOf("txt", "md", "markdown", "csv", "log")
@@ -68,14 +70,17 @@ internal object TeamAttachments {
     /** The type a file is sent as, from what the system says about it and from its name; null for a kind of file Teams does not take. */
     fun type(name: String, declared: String): String? {
         when (val given = declared.lowercase().substringBefore(';').trim()) {
-            "image/png", "image/jpeg", "application/pdf" -> return given
+            "image/png", "image/jpeg", "application/pdf", "audio/wav", "video/mp4" -> return given
+            "audio/x-wav", "audio/wave", "audio/vnd.wave" -> return "audio/wav"
             "image/jpg" -> return "image/jpeg"
             "text/plain", "text/markdown", "text/csv" -> return "text/plain"
-            "" -> Unit
+            "", "application/octet-stream" -> Unit
             else -> return null
         }
         val ending = if ('.' in name) name.substringAfterLast('.').lowercase() else ""
         return when (ending) {
+            "mp4" -> "video/mp4"
+            "wav" -> "audio/wav"
             "png" -> "image/png"
             "jpg", "jpeg" -> "image/jpeg"
             "pdf" -> "application/pdf"
@@ -103,7 +108,9 @@ internal object TeamAttachments {
     }
 
     /** 1.4 MB, 320 KB, 12 B. */
-    fun size(bytes: Int): String = when {
+    fun size(bytes: Int): String = size(bytes.toLong())
+
+    fun size(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> { val tenths = Math.round(bytes / (1024.0 * 1024.0) * 10); if (tenths % 10 == 0L) "${tenths / 10} MB" else "${tenths / 10}.${tenths % 10} MB" }
         bytes >= 1024 -> "${Math.round(bytes / 1024.0)} KB"
         else -> "$bytes B"
@@ -130,7 +137,14 @@ internal object TeamAttachments {
                 total + file.size > MESSAGE_BYTES -> "ATTACHMENT_TOTAL"
                 else -> null
             }
-            if (code != null) refused += TeamFileRefusal(sendName, code)
+            if (code != null) {
+                val size = when (code) {
+                    "ATTACHMENT_TOO_LARGE" -> file.size.toLong()
+                    "ATTACHMENT_TOTAL" -> total + file.size
+                    else -> null
+                }
+                refused += TeamFileRefusal(sendName, code, size)
+            }
             else { accepted += Accepted(index, sendName, mime!!); count += 1; total += file.size }
         }
         return Admission(accepted, refused)

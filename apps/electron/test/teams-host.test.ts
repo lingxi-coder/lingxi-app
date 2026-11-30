@@ -1522,6 +1522,57 @@ function withFiles(f:ReturnType<typeof fixture>,files:Record<number,{id:string;n
 }
 const digestOf=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 const fileTask=(seq:number)=>({taskId:'task00001',conversationId,sharedBotId,requester:{uid:'human2',generation:1},state:'queued',messageId:`message${String(seq).padStart(6,'0')}`,messageSeq:seq,createdAt:Date.now(),deadline:Date.now()+300000});
+test('Team media is read only for the requesting message and unsupported media can finish without dispatch', async t => {
+ for (const [modalities, caption, expectedFiles, expectedText] of [
+  [['audio'], '', ['voice.wav'], 'Done'],
+  [['text'], 'Describe this video', [], 'Done'],
+  [['text'], '', [], ''],
+ ] as const) {
+  let batch: any;
+  let worker = '';
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = [];
+  const model: TeamModelRoute = {
+   ...route(), model_provider: 'google', model_protocol: 'gemini_generate_content', model_id: 'gemini-fixture',
+   model_profile: { profile_name: 'google', models: [{ request_model: 'gemini-fixture', metadata: { inputModalities: [...modalities] } }] },
+  };
+  const f = fixture(t, async o => {
+   if (o.bootstrap.type === 'inspect_scope') return { status: 'inspected', cursor };
+   batch = JSON.parse(readFileSync(o.bootstrap.inputBatchRef!.path, 'utf8'));
+   return { status: 'completed', cursor, text: 'Done', finishedAt: Date.now() };
+  }, {
+   binaries: () => ({ host: '/mock/host', worker }),
+   modelRoute: async () => ({ route: model, profiles: [model.model_profile], assertCurrent: async () => {} }),
+   diagnostics: (event, details) => diagnostics.push({ event, details }),
+  });
+  worker = join(f.root, 'media-worker');
+  writeFileSync(worker, "#!/bin/sh\nprintf 'team-media-attachments-v1\\n'\n", { mode: 0o755 });
+  await f.connector.publishLocalBot('owner', f.input);
+  const voice = { id: 'attachment_a', name: 'voice.wav', mime: 'audio/wav', bytes: Buffer.from('audio') };
+  const video = { id: 'attachment_b', name: 'clip.mp4', mime: 'video/mp4', bytes: Buffer.from('video') };
+  const old = { ...voice, id: 'attachment_old' };
+  const asked = withFiles(f, { 1: [old], 2: [voice, video] });
+  const read = f.mock.service.hostReadChat.bind(f.mock.service);
+  f.mock.service.hostReadChat = async (context, request) => {
+   const result = await read(context, request);
+   return { ...result, messages: result.messages.map(({ attachments, ...row }) => ({
+    ...row, ...(row.seq === 2 ? { text: caption } : {}), mediaAttachments: attachments,
+   })) };
+  };
+  f.mock.tasks.push(fileTask(2));
+  f.mock.wake();
+  const resultReady = () => f.mock.tasks[0].state === 'completed' || diagnostics.some(row => row.event === 'team_task_deferred');
+  const until = Date.now() + 8_000;
+  while (!resultReady() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(f.mock.tasks[0].state, 'completed', JSON.stringify(diagnostics));
+  const done = f.mock.commands.find(command => command.action === 'completeTask')!.payload;
+  assert.equal(done.mediaUnsupported, true);
+  assert.equal(done.text, expectedText);
+  assert.equal(Boolean(batch), Boolean(expectedText));
+  assert.deepEqual(batch?.files?.map((file: { name: string }) => file.name) ?? [], expectedFiles);
+  assert.deepEqual(asked, expectedFiles.length ? ['attachment_a:0', 'attachment_a:1'] : []);
+  assert.equal(batch?.messages[0].attachments, undefined);
+ }
+});
 test('the files of the asking message, of the one it answers and of the newest others reach the worker with their bytes, and a finished task names them',async t=>{
  let batch:any;const f=fixture(t,async o=>{if(o.bootstrap.type==='inspect_scope')return {status:'inspected',cursor};batch=JSON.parse(readFileSync(o.bootstrap.inputBatchRef!.path,'utf8'));return {status:'completed',cursor,text:'Done',finishedAt:Date.now()};});
  await f.connector.publishLocalBot('owner',f.input);

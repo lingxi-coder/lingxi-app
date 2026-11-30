@@ -119,6 +119,7 @@ internal fun rememberTeamsListStrings(): TeamsListStrings {
 @StringRes
 internal fun teamsErrorRes(code: String): Int = when {
     // Files in a message: why one was not taken, could not be uploaded or cannot be opened.
+    code == "BOT_MEDIA_UPGRADE_REQUIRED" -> R.string.teams_bot_media_upgrade
     code == "ATTACHMENT_TYPE" || code == "UPLOAD_TYPE_MISMATCH" -> R.string.teams_file_error_type
     code == "ATTACHMENT_EMPTY" -> R.string.teams_file_error_empty
     code == "ATTACHMENT_TOO_LARGE" -> R.string.teams_file_error_too_large

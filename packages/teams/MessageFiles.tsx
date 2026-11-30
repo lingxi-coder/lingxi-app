@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { downloadAttachment, fileSize, isImage, type DraftFile, type MessageAttachment } from './attachments.js';
+import { downloadAttachment, fileSize, isImage, isMediaAttachment, type DraftFile, type MessageAttachment } from './attachments.js';
 import { messageErrorText } from './errors.js';
 import type { ExecutionScope } from './execution.js';
 import type { MessageApi } from './messages.js';
@@ -35,16 +35,16 @@ export function saveFile(file: MessageAttachment, bytes: Uint8Array): void {
 }
 
 /** The files of an unsent message: what each is, how far its upload is, and a way to take it out again. */
-export function DraftFiles({ files, locale, onRemove }: { files: readonly DraftFile[]; locale: string; onRemove(uploadId: string): void }): ReactElement | null {
+export function DraftFiles({ files, locale, onRemove, voicePreviews }: { files: readonly DraftFile[]; locale: string; onRemove(uploadId: string): void; voicePreviews?: Record<string, File> }): ReactElement | null {
   const t = useTeamsText(locale);
   if (!files.length) return null;
   return <ul className="tw-files tw-draft-files" aria-label={t('tw_file_to_send')}>
     {files.map(file => <li key={file.uploadId} className="tw-file" data-state={file.state}>
-      <Icon name={isImage(file) ? 'image' : 'file'} />
+      <Icon name={file.mime === 'audio/wav' ? 'waveform' : file.mime === 'video/mp4' ? 'playCircle' : isImage(file) ? 'image' : 'file'} />
       <span className="tw-file-text"><b>{file.name}</b>
         <small role="status">{file.state === 'failed' ? messageErrorText(file.error ?? 'UPLOAD_FAILED', locale)
           : file.state === 'uploading' ? t('tw_file_uploading_fmt', Math.floor(file.sent / file.byteLength * 100))
-          : fileSize(file.byteLength, locale)}</small></span>
+          : fileSize(file.byteLength, locale)}</small>{voicePreviews?.[file.uploadId] && <DraftVoicePreview file={voicePreviews[file.uploadId]} />}</span>
       <button type="button" className="tw-icon-btn" aria-label={t('teams_file_remove_fmt', file.name)} onClick={() => onRemove(file.uploadId)}><Icon name="x" size={12} /></button>
     </li>)}
   </ul>;
@@ -61,8 +61,12 @@ export function MessageFiles({ api, scope, files, locale, layout, save = saveFil
   /** Present for the sender while they may still change the conversation. */ onRevoke?(file: MessageAttachment): void;
 }): ReactElement {
   const t = useTeamsText(locale);
-  const renderFile = (file: MessageAttachment, tile: boolean) => <MessageFile key={file.attachmentId} api={api} scope={scope}
-    file={file} locale={locale} save={save} onRevoke={onRevoke} tile={tile} />;
+  const renderFile = (file: MessageAttachment, tile: boolean) => {
+    const key = `${scope.teamId}:${scope.generation}:${file.attachmentId}`;
+    return isMediaAttachment(file) && !file.revoked
+      ? <MessageMedia key={key} api={api} scope={scope} file={file} locale={locale} save={save} onRevoke={onRevoke} />
+      : <MessageFile key={key} api={api} scope={scope} file={file} locale={locale} save={save} onRevoke={onRevoke} tile={tile} />;
+  };
   if (layout !== 'gallery') return <ul className="tw-files" aria-label={t('remote_files')}>{files.map(file => renderFile(file, false))}</ul>;
   const groups: { pictures: boolean; files: MessageAttachment[] }[] = [];
   for (const file of files) {
@@ -145,5 +149,86 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
     {open ? <Dialog title={file.name} onClose={() => setOpen(false)}>
       {picture ? <img className="tw-file-full" src={url} alt={file.name} /> : <pre className="tw-file-textview">{text}{file.byteLength > 256 * 1024 ? `\n${t('tw_file_truncated')}` : ''}</pre>}
     </Dialog> : null}
+  </li>;
+}
+
+function DraftVoicePreview({ file }: { file: File }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return url ? <audio className="tw-media-audio" src={url} controls preload="metadata" aria-label={file.name} /> : null;
+}
+
+function MessageMedia({ api, scope, file, locale, save, onRevoke }: {
+  api: Api; scope: ExecutionScope; file: MessageAttachment; locale: string;
+  save(file: MessageAttachment, bytes: Uint8Array): void; onRevoke?(file: MessageAttachment): void;
+}) {
+  const t = useTeamsText(locale);
+  const [url, setUrl] = useState(''), [busy, setBusy] = useState(false);
+  const [error, setError] = useState(''), [expanded, setExpanded] = useState(false);
+  const objectUrl = useRef('');
+  const pending = useRef<AbortController>();
+  const inline = useRef<HTMLVideoElement>(null);
+  const full = useRef<HTMLVideoElement>(null);
+  const playAt = useRef(0);
+  const isVideo = file.mime === 'video/mp4';
+  useEffect(() => () => {
+    pending.current?.abort();
+    if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
+  }, []);
+  async function load(download = false) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true); setError('');
+    try {
+      const bytes = await downloadAttachment(api, scope, file, controller.signal);
+      if (controller.signal.aborted) return;
+      if (download) save(file, bytes);
+      else {
+        if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
+        objectUrl.current = URL.createObjectURL(blobOf(file, bytes));
+        setUrl(objectUrl.current);
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(messageErrorText(cause instanceof Error ? cause.message : 'ATTACHMENT_UNREADABLE', locale));
+    } finally {
+      if (!controller.signal.aborted) { pending.current = undefined; setBusy(false); }
+    }
+  }
+  function resize(element: HTMLVideoElement | null, open: boolean) {
+    playAt.current = element?.currentTime ?? 0;
+    element?.pause();
+    setExpanded(open);
+  }
+  return <li className="tw-media-attachment" data-kind={isVideo ? 'video' : 'audio'}>
+    {url ? isVideo ? !expanded && <video className="tw-media-video" ref={inline} src={url} width={320} height={180}
+      onLoadedMetadata={event => { event.currentTarget.currentTime = playAt.current; }}
+      onError={() => setError(t('teams_media_play_failed'))} controls playsInline preload="metadata" aria-label={file.name} />
+      : <audio className="tw-media-audio" src={url} controls preload="metadata" aria-label={file.name}
+        onError={() => setError(t('teams_media_play_failed'))} />
+      : <button type="button" className={isVideo ? 'tw-media-video tw-media-placeholder' : 'tw-media-placeholder'}
+        onClick={() => void load()} disabled={busy} aria-label={t('tw_file_view_fmt', file.name)}>
+        <Icon name={isVideo ? 'playCircle' : 'waveform'} size={20} />{busy ? t('teams_loading') : file.name}
+      </button>}
+    <span className="tw-media-actions">
+      <small>{fileSize(file.byteLength, locale)}</small>
+      {isVideo && url && <button type="button" className="tw-icon-btn" aria-label={t('tw_file_view_fmt', file.name)}
+        onClick={() => resize(inline.current, true)}><Icon name="expand" /></button>}
+      <button type="button" className="tw-icon-btn" disabled={busy} aria-label={t('tw_file_save_fmt', file.name)}
+        onClick={() => void load(true)}><Icon name="download" /></button>
+      {onRevoke && <button type="button" className="tw-icon-btn tw-danger" aria-label={t('tw_file_take_back_fmt', file.name)}
+        onClick={() => { resize(full.current ?? inline.current, false); onRevoke(file); }}><Icon name="trash" /></button>}
+    </span>
+    {error && <small role="alert">{error}</small>}
+    {expanded && <Dialog title={file.name} onClose={() => resize(full.current, false)}>
+      <video className="tw-media-full" ref={full} src={url} width={640} height={360} playsInline controls
+        onLoadedMetadata={event => { event.currentTarget.currentTime = playAt.current; }}
+        onError={() => setError(t('teams_media_play_failed'))} aria-label={file.name} />
+      {error && <small role="alert">{error}</small>}
+    </Dialog>}
   </li>;
 }

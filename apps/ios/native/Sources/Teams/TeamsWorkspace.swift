@@ -503,8 +503,8 @@ final class TeamsWorkspace {
         let key = draftKey(conversationID)
         let readable = chosen.filter { $0.error == nil }
         let admission = TeamAttachments.admit(draft: (draftFiles[key] ?? []).map(\.byteLength), files: readable.map { .init(name: $0.name, type: $0.type, size: $0.data.count) })
-        let refused = chosen.compactMap { file in file.error.map { TeamFileRefusal(name: TeamAttachments.name(file.name), code: $0) } }
-            + admission.refused.map { TeamFileRefusal(name: $0.name, code: $0.code) }
+        let refused = chosen.compactMap { file in file.error.map { TeamFileRefusal(name: TeamAttachments.name(file.name), code: $0, byteLength: file.sourceSize) } }
+            + admission.refused
         if refused.isEmpty { fileRefusals.removeValue(forKey: key) } else { fileRefusals[key] = refused }
         for accepted in admission.accepted {
             let data = readable[accepted.index].data

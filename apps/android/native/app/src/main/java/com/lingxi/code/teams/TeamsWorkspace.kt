@@ -260,7 +260,7 @@ internal class TeamsWorkspace(
         val key = draftKey(conversationId)
         val readable = chosen.filter { it.error == null }
         val admission = TeamAttachments.admit(mutableDraftFiles.value[key].orEmpty().map { it.byteLength }, readable.map { TeamAttachments.Picked(it.name, it.type, it.bytes.size) })
-        val refused = chosen.filter { it.error != null }.map { TeamFileRefusal(TeamAttachments.name(it.name), it.error!!) } + admission.refused
+        val refused = chosen.filter { it.error != null }.map { TeamFileRefusal(TeamAttachments.name(it.name), it.error!!, it.sourceSize) } + admission.refused
         mutableFileRefusals.update { if (refused.isEmpty()) it - key else it + (key to refused) }
         for (accepted in admission.accepted) {
             val bytes = readable[accepted.index].bytes

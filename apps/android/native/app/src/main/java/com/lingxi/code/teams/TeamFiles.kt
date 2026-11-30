@@ -1,5 +1,7 @@
 package com.lingxi.code.teams
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -15,6 +17,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +34,8 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.PlayCircleOutline
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -37,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +74,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.core.content.ContextCompat
+import com.lingxi.code.components.LXIconName
+import com.lingxi.code.components.materialIcon
 import com.lingxi.code.R
 import com.lingxi.code.theme.ConfirmDialog
 import kotlinx.coroutines.CancellationException
@@ -85,10 +96,10 @@ internal object TeamFileReader {
     /** A picture that has to be made into a JPEG is read up to this size; a larger one is refused as too large. */
     private const val PICTURE_BYTES = 64 * 1024 * 1024
 
-    suspend fun read(context: Context, uris: List<Uri>, photos: Boolean = false): List<TeamChosenFile> =
-        withContext(Dispatchers.IO) { uris.map { read(context.contentResolver, it, photos) } }
+    suspend fun read(context: Context, uris: List<Uri>, photos: Boolean = false, videos: Boolean = false): List<TeamChosenFile> =
+        withContext(Dispatchers.IO) { uris.map { read(context, context.contentResolver, it, photos, videos) } }
 
-    private fun read(resolver: ContentResolver, uri: Uri, photo: Boolean): TeamChosenFile {
+    private suspend fun read(context: Context, resolver: ContentResolver, uri: Uri, photo: Boolean, video: Boolean): TeamChosenFile {
         var name = uri.lastPathSegment ?: "file"; var size = -1L
         runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { row ->
@@ -98,23 +109,26 @@ internal object TeamFileReader {
         // A provider that does not know a file's kind says "octet-stream": the name decides then.
         val type = resolver.getType(uri).orEmpty().let { if (it == "application/octet-stream") "" else it }
         val picture = photo || type.startsWith("image/")
-        fun refused(code: String) = TeamChosenFile(name, type, ByteArray(0), code)
+        val movie = video || type.startsWith("video/") || name.substringAfterLast('.').lowercase() in setOf("mp4", "mov")
+        fun refused(code: String, actualSize: Long? = size.takeIf { it >= 0 }) = TeamChosenFile(name, type, ByteArray(0), code, actualSize)
         return try {
             // A file over the limit is refused before it is read.
             if (!picture && size > TeamAttachments.FILE_BYTES) return refused("ATTACHMENT_TOO_LARGE")
             val limit = if (picture) PICTURE_BYTES else TeamAttachments.FILE_BYTES
             val bytes = resolver.openInputStream(uri)?.use { stream ->
                 val out = ByteArrayOutputStream(); val buffer = ByteArray(64 * 1024)
-                while (true) { val count = stream.read(buffer); if (count < 0) break; out.write(buffer, 0, count); if (out.size() > limit) return refused("ATTACHMENT_TOO_LARGE") }
+                while (true) { val count = stream.read(buffer); if (count < 0) break; out.write(buffer, 0, count); if (out.size() > limit) return refused("ATTACHMENT_TOO_LARGE", size.takeIf { it > 0 } ?: out.size().toLong()) }
                 out.toByteArray()
             } ?: return refused("ATTACHMENT_UNREADABLE")
+            if (movie) return normalizeTeamVideo(context, name, bytes)
             if (!picture) return TeamChosenFile(name, type, bytes)
             // A PNG or JPEG within the limit is sent as it is; any other picture (HEIC, WebP, a very large photo) is made into a JPEG.
             val kind = TeamAttachments.pictureType(bytes)
             if (kind != null && bytes.size <= TeamAttachments.FILE_BYTES) return TeamChosenFile(name, kind, bytes)
             val jpeg = TeamPictures.jpeg(bytes, 4096) ?: return refused("ATTACHMENT_TYPE")
             TeamChosenFile((if ('.' in name) name.substringBeforeLast('.') else name) + ".jpg", "image/jpeg", jpeg)
-        } catch (_: Exception) { refused("ATTACHMENT_UNREADABLE") }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { refused("ATTACHMENT_UNREADABLE") }
     }
 }
 
@@ -138,6 +152,8 @@ internal object TeamPictures {
 private fun fileIcon(mime: String): ImageVector = when (mime) {
     "image/png", "image/jpeg" -> Icons.Outlined.Image
     "application/pdf" -> Icons.Outlined.PictureAsPdf
+    "video/mp4" -> Icons.Outlined.PlayCircleOutline
+    "audio/wav" -> LXIconName.AudioWave.materialIcon
     else -> Icons.AutoMirrored.Outlined.InsertDriveFile
 }
 
@@ -151,18 +167,28 @@ internal fun TeamAttachButton(
     canAttach: Boolean,
     onMention: (() -> Unit)?,
     onFormat: (TeamTextStyle) -> Unit,
+    allowMedia: Boolean = false,
+    onDictate: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var reading by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     var showFormats by remember { mutableStateOf(false) }
+    var camera by remember { mutableStateOf(false) }
+    var cameraDenied by remember { mutableStateOf(false) }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) camera = true
+        else cameraDenied = true
+    }
+    if (camera && allowMedia) TeamVideoCamera(onDismiss = { camera = false }) { onChosen?.invoke(listOf(it)) }
+    if (cameraDenied) Text(stringResource(R.string.teams_media_camera_denied), style = MaterialTheme.typography.labelSmall)
 
-    fun read(uris: List<Uri>, photos: Boolean = false) {
+    fun read(uris: List<Uri>, photos: Boolean = false, videos: Boolean = false) {
         if (uris.isEmpty()) return
         reading = true
         scope.launch {
-            try { onChosen?.invoke(TeamFileReader.read(context.applicationContext, uris, photos)) }
+            try { onChosen?.invoke(TeamFileReader.read(context.applicationContext, uris, photos, videos)) }
             finally { reading = false }
         }
     }
@@ -170,6 +196,7 @@ internal fun TeamAttachButton(
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(TeamAttachments.MESSAGE_FILES)) { uris ->
         read(uris, photos = true)
     }
+    val videos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(TeamAttachments.MESSAGE_FILES)) { read(it, videos = true) }
     val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         read(uris)
     }
@@ -208,16 +235,34 @@ internal fun TeamAttachButton(
                             photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                     )
+                    if (allowMedia) {
+                        DropdownMenuItem(enabled = canAttach, text = { Text(stringResource(R.string.teams_media_add_video)) },
+                            leadingIcon = { Icon(Icons.Outlined.PlayCircleOutline, null) }, onClick = {
+                                expanded = false
+                                videos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            })
+                        if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                            DropdownMenuItem(enabled = canAttach, text = { Text(stringResource(R.string.teams_media_shoot)) },
+                                leadingIcon = { Icon(Icons.Outlined.Videocam, null) }, onClick = {
+                                    expanded = false; cameraDenied = false
+                                    val needed = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                                        .filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }.toTypedArray()
+                                    if (needed.isEmpty()) camera = true else cameraPermission.launch(needed)
+                                })
+                        }
+                    }
                     DropdownMenuItem(
                         enabled = canAttach,
                         text = { Text(stringResource(R.string.teams_file_add_documents)) },
                         leadingIcon = { Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, contentDescription = null) },
                         onClick = {
                             expanded = false
-                            documents.launch(TeamAttachments.CHOOSER_TYPES)
+                            documents.launch(if (allowMedia) TeamAttachments.CHOOSER_TYPES + arrayOf("video/mp4", "video/quicktime", "audio/wav", "audio/x-wav") else TeamAttachments.CHOOSER_TYPES)
                         },
                     )
                 }
+                if (onDictate != null) DropdownMenuItem(text = { Text(stringResource(R.string.composer_record)) },
+                    leadingIcon = { Icon(LXIconName.Mic.materialIcon, null) }, onClick = { expanded = false; onDictate() })
                 if (onMention != null) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.teams_composer_mention)) },
@@ -241,7 +286,7 @@ internal fun TeamAttachButton(
  * that were not taken, each with the reason.
  */
 @Composable
-internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileRefusal>, onRemove: (String) -> Unit, onDismissRefusals: () -> Unit) {
+internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileRefusal>, onRemove: (String) -> Unit, onDismissRefusals: () -> Unit, previews: Map<String, ByteArray> = emptyMap()) {
     if (files.isEmpty() && refusals.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag(TeamsTags.DRAFT_FILES), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         files.forEach { file ->
@@ -264,10 +309,20 @@ internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileR
                 }
                 IconButton(onClick = { onRemove(file.uploadId) }) { Icon(Icons.Outlined.Close, remove, Modifier.size(18.dp)) }
             }
+            previews[file.name]?.let { TeamMediaPlayback(it, video = false) }
         }
         if (refusals.isNotEmpty()) Row(Modifier.fillMaxWidth().testTag(TeamsTags.REFUSED_FILES), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f).padding(vertical = 6.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                refusals.forEach { refusal -> Text("${refusal.name}: ${stringResource(teamsErrorRes(refusal.code))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                refusals.forEach { refusal ->
+                    val limit = when (refusal.code) {
+                        "ATTACHMENT_TOO_LARGE" -> TeamAttachments.FILE_BYTES
+                        "ATTACHMENT_TOTAL" -> TeamAttachments.MESSAGE_BYTES
+                        else -> null
+                    }
+                    val size = refusal.byteLength
+                    val details = if (size == null || limit == null) "" else " (${TeamAttachments.size(size)} / ${TeamAttachments.size(limit)})"
+                    Text("${refusal.name}: ${stringResource(teamsErrorRes(refusal.code))}$details", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
             }
             IconButton(onClick = onDismissRefusals) { Icon(Icons.Outlined.Close, stringResource(R.string.common_close), Modifier.size(18.dp)) }
         }
@@ -323,6 +378,12 @@ internal fun TeamMessageFiles(message: TeamMessage, own: Boolean, workspace: Tea
                         Text(file.name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         Text(stringResource(R.string.teams_file_taken_back), style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+                return@forEach
+            }
+            if (file.isMedia) {
+                androidx.compose.runtime.key(file.attachmentId) {
+                    TeamReceivedMedia(file, model, if (own) ({ takingBack = file }) else null)
                 }
                 return@forEach
             }
@@ -397,5 +458,49 @@ private fun InlinePicture(file: TeamMessageAttachment, model: TeamMessagingModel
     if (known != null) Image(known, null, Modifier.widthIn(max = 240.dp).heightIn(max = 240.dp).clip(MaterialTheme.shapes.medium))
     else Box(Modifier.size(160.dp, 110.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         if (failed) Icon(Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.outline) else CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingModel, revoke: (() -> Unit)?) {
+    var request by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var loaded by remember { mutableStateOf<ByteArray?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    val video = file.mime == "video/mp4"
+    val label = stringResource(R.string.teams_file_open_fmt, file.name)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val bytes = loaded
+        if (bytes != null) TeamMediaPlayback(bytes, video)
+        else Row(
+            Modifier.widthIn(max = 320.dp).then(if (video) Modifier.fillMaxWidth().aspectRatio(16f / 9f).heightIn(max = 180.dp) else Modifier.heightIn(min = 48.dp))
+                .clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceVariant)
+                .combinedClickable(enabled = !busy, onClickLabel = label, onClick = { request++ },
+                    onLongClick = if (revoke != null) ({ menu = true }) else null)
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            else Icon(fileIcon(file.mime), null, Modifier.size(22.dp))
+            Text(file.name, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(TeamAttachments.size(file.byteLength), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (revoke != null && bytes != null) TextButton(onClick = revoke) { Text(stringResource(R.string.teams_file_take_back)) }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(stringResource(R.string.teams_file_take_back)) }, onClick = { menu = false; revoke?.invoke() })
+        }
+        failed?.let { Text(stringResource(teamsErrorRes(it)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
+    }
+    LaunchedEffect(request) {
+        if (request == 0) return@LaunchedEffect
+        busy = true; failed = null
+        try { loaded = model.download(file) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { failed = (error as? TeamMessageFailure)?.code ?: "ATTACHMENT_UNREADABLE" }
+        finally { busy = false }
     }
 }

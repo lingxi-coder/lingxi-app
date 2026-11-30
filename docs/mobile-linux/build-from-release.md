@@ -31,7 +31,7 @@ cd apps/android/native
 新生成密钥可用于本地构建；Google 登录还需要按 [Firebase 配置](../firebase-auth.md) 注册该证书的公开指纹。私钥不随 Release 或 Git 发布。
 
 构建 Store 变体时，将后两条命令的 `direct` / `DirectDebug` 换为 `play` / `PlayDebug`。
-准备脚本安装原生支持和 installer 的 Maven 包，下载两种 ABI 的 rootfs，并为两个变体暂存资源。
+准备脚本安装原生支持和 installer 的 Maven 包，下载两种 ABI 的 rootfs，并为两个变体暂存资源。如果已发布的 Android Maven 包落后于 Cargo 锁定的提交，脚本会从锁定的 SDK 源码构建原生支持，并按该提交记录的校验和验证 rootfs。
 产品 JNI 由固定 Harness 和 SDK 的 Rust 源码构建，保持 Kotlin/JNI 同源；不链接独立 SDK 的第二份 Rust FFI。
 Gradle 会在合并 `Play` / `Direct` 资产前运行官方 rootfs staging，并跟踪双 ABI
 release evidence、SDK 锁定的 producer 输入和当前原生支持 manifest。默认 evidence

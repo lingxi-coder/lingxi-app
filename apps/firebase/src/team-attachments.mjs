@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
+import { isMediaType, mediaTypes, validTeamMedia } from './team-media-format.mjs';
 import { SharedBotError } from './shared-bots.mjs';
 import { contentPreview } from './team-message-preview.mjs';
 
@@ -12,7 +13,7 @@ import { contentPreview } from './team-message-preview.mjs';
  * `…/parts/{index}` its bytes in base64. Clients read neither directly.
  */
 export const attachmentLimits = { partBytes: 700 * 1024, fileBytes: 10 * 1024 * 1024, messageFiles: 5, messageBytes: 20 * 1024 * 1024 };
-export const attachmentTypes = ['image/png', 'image/jpeg', 'application/pdf', 'text/plain'];
+export const attachmentTypes = ['image/png', 'image/jpeg', 'application/pdf', 'text/plain', ...mediaTypes];
 /** What one member may hold that no message carries yet, and for how long. */
 const openUploads = 10, openBytes = 40 * 1024 * 1024, uploadMs = 24 * 60 * 60 * 1000;
 const { partBytes } = attachmentLimits;
@@ -37,7 +38,8 @@ function typed(mime, head) {
 }
 
 export async function createUpload(store, { tx, team, identity, command: { payload: p }, now }) {
-  await store.conversation(tx, team, p.conversationId, identity, true);
+  const { value: conversation } = await store.conversation(tx, team, p.conversationId, identity, true);
+  if (isMediaType(p.mime) && !['channel', 'dm', 'bot_dm'].includes(conversation.kind)) deny(400, 'ATTACHMENT_TYPE');
   const uploads = team.collection('uploads'), ref = uploads.doc(p.uploadId);
   const existing = (await tx.get(ref)).data(), mine = await tx.get(uploads.where('openBy', '==', identity.uid).limit(openUploads * 4));
   if (existing) {
@@ -79,18 +81,20 @@ export async function finalizeUpload(_store, { tx, team, identity, command: { pa
   if (upload.state !== 'uploading') return view(upload, now);
   if (upload.expiresAt <= now) deny(410, 'UPLOAD_EXPIRED');
   const digest = createHash('sha256'), text = upload.mime === 'text/plain' ? new TextDecoder('utf-8', { fatal: true }) : null;
+  const media = isMediaType(upload.mime) ? [] : null;
   let length = 0, head = Buffer.alloc(0), readable = true;
   for (const part of partRefs(ref, upload)) {
     const value = (await tx.get(part)).data();
     if (!value) deny(409, 'UPLOAD_INCOMPLETE');
     const bytes = Buffer.from(value.data, 'base64');
     digest.update(bytes); length += bytes.length;
+    media?.push(bytes);
     if (!head.length) head = bytes.subarray(0, 8);
     if (text && readable) try { text.decode(bytes, { stream: true }); readable = !bytes.includes(0); } catch { readable = false; }
   }
   if (text && readable) try { text.decode(); } catch { readable = false; }
   const code = length !== upload.byteLength || digest.digest('hex') !== upload.sha256 ? 'UPLOAD_DIGEST_MISMATCH'
-    : (text ? readable : typed(upload.mime, head)) ? null : 'UPLOAD_TYPE_MISMATCH';
+    : (media ? validTeamMedia(upload.mime, Buffer.concat(media, length)) : text ? readable : typed(upload.mime, head)) ? null : 'UPLOAD_TYPE_MISMATCH';
   if (code) {
     for (const part of partRefs(ref, upload)) tx.delete(part);
     tx.update(ref, { state: 'failed', code, openBy: FieldValue.delete(), expiresAt: FieldValue.delete() });
@@ -159,12 +163,14 @@ export async function revokeAttachment(store, { tx, team, identity, command: { p
   if (message && !message.recalled) {
     const changeSeq = chat.value.lastChangeSeq + 1, at = new Date(now);
     if (!Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
-    const attachments = message.attachments.map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
-    tx.update(messageRef, { attachments, changeSeq, changeId: p.changeId });
+    const field = isMediaType(upload.mime) ? 'mediaAttachments' : 'attachments';
+    const files = (message[field] ?? []).map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
+    const changed = { ...message, [field]: files };
+    tx.update(messageRef, { [field]: files, changeSeq, changeId: p.changeId });
     tx.create(changeRef, { seq: changeSeq, messageId: upload.messageId, operation: 'edit', actorUid: identity.uid, generation: identity.generation,
       textDigest: createHash('sha256').update(message.text, 'utf8').digest('hex'), at });
     const update = { lastChangeSeq: changeSeq, lastChange: { id: p.changeId, seq: changeSeq } };
-    if (chat.value.lastMessage?.id === upload.messageId) update['lastMessage.preview'] = contentPreview(message.text, attachments);
+    if (chat.value.lastMessage?.id === upload.messageId) update['lastMessage.preview'] = contentPreview(message.text, changed.attachments, changed.mediaAttachments);
     tx.update(chat.ref, update);
   }
   return { attachmentId: p.attachmentId, state: 'revoked' };
@@ -185,7 +191,7 @@ export async function taskFiles(tx, team, task, claimed = []) {
 
 /** A message recalled through the service gives up its files at once. Reads first; the returned function writes. */
 export async function recallAttachments(tx, team, message, now) {
-  const live = (message.attachments ?? []).filter(a => !a.revoked);
+  const live = [...(message.attachments ?? []), ...(message.mediaAttachments ?? [])].filter(a => !a.revoked);
   if (!live.length) return () => {};
   const refs = live.map(a => team.collection('uploads').doc(a.attachmentId)), uploads = (await tx.getAll(...refs)).map(doc => doc.data());
   return () => { for (const [index, upload] of uploads.entries()) if (upload?.state === 'attached') {

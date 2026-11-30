@@ -218,6 +218,7 @@ struct TeamTask: Decodable, Equatable, Identifiable, Sendable {
     var wait: TeamTaskWait? = nil
     /// Present only while queued: the message was sent while the Bot's Desktop was off, so the task waits up to a day for it instead of five minutes.
     var hostWait: Bool? = nil
+    var mediaUnsupported: Bool? = nil
     /// Another Bot asked for this task (Bot v3 B8).
     var delegation: TeamTaskDelegation? = nil
     var id: String { taskId }

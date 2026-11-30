@@ -13,6 +13,32 @@ spec.loader.exec_module(release)
 
 
 class ReleasePreparationTests(unittest.TestCase):
+    def test_stale_android_bundle_uses_verified_locked_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / 'scripts/lib'
+            config.mkdir(parents=True)
+            (config / 'mobile-linux-sdk-release.json').write_text(json.dumps({
+                'tag': 'rc3', 'sdk_source_revision': 'published',
+            }))
+            (config / 'mobile-linux-rootfs-release.json').write_text(json.dumps({'tag': 'rc3'}))
+            sdk = root / 'locked-sdk'
+            with patch.object(release, 'ROOT', root), \
+                 patch.object(release, 'resolve_sdk', return_value={'root': str(sdk), 'revision': 'locked'}), \
+                 patch.object(release.subprocess, 'run') as run, \
+                 patch.object(release, 'module') as loader, \
+                 patch.object(release, 'prepare_android_rootfs') as rootfs:
+                release.prepare('android', root / 'cache')
+                self.assertIn('--support-only', run.call_args.args[0])
+                self.assertTrue(run.call_args.kwargs['check'])
+                android = root / 'apps/android/native'
+                loader.return_value.verify_maven.assert_called_once_with(android / 'build/mobileLinuxSdk/maven', 'locked')
+                rootfs.assert_called_once_with(android, sdk)
+                for platform in ('ios', 'all'):
+                    with self.assertRaisesRegex(ValueError, 'published SDK does not match'):
+                        release.prepare(platform, root / 'cache')
+                self.assertEqual(run.call_count, 1)
+
     def rootfs_fixture(self, directory):
         rootfs, sdk = directory / 'rootfs', directory / 'sdk'
         source_archive = directory / 'source/rootfs.tar.gz'

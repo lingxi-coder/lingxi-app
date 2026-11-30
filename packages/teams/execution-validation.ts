@@ -60,7 +60,7 @@ const payloads: Record<string, Check> = {
   submit: v => withFormats({ channelMode: optional(v => v === 'chat' || v === 'posts'), conversationId: id, messageId: id, changeId: id, text: t => typeof t === 'string' && bytes(t) <= 8192, targets: list(id, 0, 8), replyTo: optional(id), attachments: optional(list(id, 1, 5)), mentionEntities: optional(list(isMentionEntity, 0, MAX_MEMBER_MENTIONS)), privateDataSource: optional(t => typeof t === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(t)) })(v)
     && record(v) && (v.attachments !== undefined || ((v.targets as unknown[]).length >= 1 && (v.text as string).length >= 1)),
   createUpload: shape({ conversationId: id, uploadId: id, name: v => typeof v === 'string' && v.length >= 1 && v.length <= 120 && v === v.trim() && !/[/\\\u0000-\u001f\u007f]/u.test(v) && v !== '.' && v !== '..',
-    mime: oneOf('image/png', 'image/jpeg', 'application/pdf', 'text/plain'), byteLength: v => positive(v) && (v as number) <= 10 * 1024 * 1024, sha256 }),
+    mime: oneOf('image/png', 'image/jpeg', 'application/pdf', 'text/plain', 'audio/wav', 'video/mp4'), byteLength: v => positive(v) && (v as number) <= 10 * 1024 * 1024, sha256 }),
   putUploadPart: shape({ uploadId: id, index: partIndex, data: v => typeof v === 'string' && v.length >= 4 && v.length <= 955736 && /^[A-Za-z0-9+/]+={0,2}$/u.test(v) }),
   finalizeUpload: shape({ uploadId: id }),
   cancelUpload: shape({ uploadId: id }),

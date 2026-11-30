@@ -32,6 +32,10 @@ struct TeamComposerView: View {
     let onCancelEdit: () -> Void
     let onCancelReply: () -> Void
 
+    @State private var voiceBusy = false
+    @State private var voicePreviews: [String: Data] = [:]
+    private var canSendMedia: Bool { onChooseFiles != nil && !answeringWait && editing == nil && TeamAttachments.supportsMedia(conversation.kind) }
+
     @State private var selection: NSRange?
     @State private var typingStyle: (caret: Int, style: Int)?
     /// The `@` the viewer dismissed the picker for (UTF-16 offset); the picker stays closed until the `@` changes.
@@ -127,7 +131,7 @@ struct TeamComposerView: View {
                     ComposerInputSurface(focused: focused) {
                         contextBars
                         chips
-                        TeamDraftFilesView(files: files, refusals: refusals, onRemove: onRemoveFile, onDismissRefusals: onDismissRefusals)
+                        TeamDraftFilesView(files: files, refusals: refusals, onRemove: onRemoveFile, onDismissRefusals: onDismissRefusals, voicePreviews: voicePreviews)
                         editor
                         toolbar
                     }
@@ -403,7 +407,7 @@ struct TeamComposerView: View {
     private var editor: some View {
         ComposerTextInput(text: $draft.text, isFocused: $focused, placeholder: placeholder,
                           textColor: theme.text, hintColor: theme.text4, argumentHint: { _, _ in nil },
-                          onSubmit: onSend, onAcceptSuggestion: nil, selection: $selection, onEdit: updateText,
+                          onSubmit: { if !voiceBusy { onSend() } }, onAcceptSuggestion: nil, selection: $selection, onEdit: updateText,
                           styledText: styledEditor, submitsOnReturn: false, maxLines: 6, accessibilityIdentifier: "teams.composer.input")
             .padding(.horizontal, 6).padding(.vertical, 2)
             .onChange(of: draft.text) { _, _ in dismissedMention = -1 }
@@ -413,16 +417,28 @@ struct TeamComposerView: View {
         HStack(spacing: 0) {
             let canInsertMention = canMention && ((!roster.isEmpty && (draft.mentionEntities?.count ?? 0) < TeamMentionEntity.limit)
                 || (askable && draft.targets.count < TeamsComposeLogic.maxTargets))
-            TeamAttachButton(disabled: busy, canAttach: files.count < TeamAttachments.messageFiles,
+            TeamAttachButton(disabled: busy || voiceBusy, canAttach: files.count < TeamAttachments.messageFiles,
+                             media: canSendMedia, onDictate: canSendMedia ? onVoice : nil,
                              onChosen: onChooseFiles, onMention: canInsertMention ? insertAt : nil, onFormat: applyFormat)
             Spacer(minLength: 4)
+            if canSendMedia && !listening {
+                TeamVoiceButton(disabled: busy || files.count >= TeamAttachments.messageFiles, onBusy: { voiceBusy = $0 }) { voice in
+                    voicePreviews[voice.name] = voice.data
+                    onChooseFiles?([voice])
+                }
+                .id(conversation.id)
+                .onChange(of: files.map(\.name)) { _, names in
+                    voicePreviews = voicePreviews.filter { names.contains($0.key) }
+                }
+            } else {
             Button(action: onVoice) {
                 Image(systemName: listening ? "stop.fill" : "mic").font(.system(size: 18)).foregroundStyle(theme.text2)
             }
             .buttonStyle(ComposerActionButtonStyle())
             .accessibilityLabel(Text(LocalizedStringKey(listening ? "composer_stop_recording" : "composer_record")))
             .accessibilityIdentifier("teams.composer.voice")
-            let canSend = !busy && availabilityBlock == nil && TeamMessageFormat.isValid(draft.formats ?? [], in: draft.text) && TeamAttachments.canSend(text: draft.text, files: files)
+            }
+            let canSend = !voiceBusy && !busy && availabilityBlock == nil && TeamMessageFormat.isValid(draft.formats ?? [], in: draft.text) && TeamAttachments.canSend(text: draft.text, files: files)
             Button(action: onSend) {
                 ComposerTurnActionIcon(systemName: editing != nil ? "checkmark" : "arrow.up", symbolSize: 15, background: theme.accent)
             }

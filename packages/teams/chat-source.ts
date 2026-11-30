@@ -12,6 +12,7 @@ export interface ChatSourceMessage {
   sourceTaskId?: string; deliveryId?: string; artifactId?: string; waitId?: string;
   /** The files the message carries, as it names them. Their bytes are read through the service, one file at a time. */
   attachments?: MessageAttachment[];
+  mediaAttachments?: MessageAttachment[];
   resourceRef?: ResourceRef;
   visualization?: { title: string; reference: TeamVisualization['reference']; bindings: Omit<TeamVisualization['bindings'][number], 'grant'>[] };
 }
@@ -75,6 +76,7 @@ export function chatSourceMessage(messageId: string, data: DocumentData): ChatSo
     // A recalled message gave its files up with its text.
     ...(resourceRef ? { resourceRef } : {}), ...(visualization ? { visualization } : {}),
     ...(data.attachments !== undefined && data.recalled !== true ? { attachments: attachments(data.attachments) } : {}),
+    ...(data.mediaAttachments !== undefined && data.recalled !== true ? { mediaAttachments: attachments(data.mediaAttachments) } : {}),
     // A Bot's message names its task as `taskId`; the human answer to a Bot's question stores it as `sourceTaskId`.
     ...(data.taskId !== undefined ? { sourceTaskId: id(data.taskId) ? data.taskId : fail('INVALID_DATA') }
       : data.sourceTaskId !== undefined ? { sourceTaskId: id(data.sourceTaskId) ? data.sourceTaskId : fail('INVALID_DATA') } : {}),

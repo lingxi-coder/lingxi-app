@@ -40,7 +40,7 @@ function pointerFrom(snapshot, at) {
   const message = snapshot.data();
   const when = at instanceof Timestamp ? at : message.createdAt instanceof Timestamp ? message.createdAt : null;
   return completeLastMessage({ id: snapshot.id, seq: message.seq, at: when, author: message.author,
-    preview: contentPreview(message.text, message.attachments), ...(message.recalled === true ? { recalled: true } : {}) });
+    preview: contentPreview(message.text, message.attachments, message.mediaAttachments), ...(message.recalled === true ? { recalled: true } : {}) });
 }
 
 /** A pointer for the conversation, decided from its messages: { after, source } or { unfixable }. */

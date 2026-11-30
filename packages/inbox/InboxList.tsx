@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Icon } from '../teams/ui.js';
+import { teamsText } from '../teams/i18n.js';
 import {
   isUnread,
   type InboxFilter,
@@ -321,8 +322,9 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
           {rows.slice(start, end).map((row, i) => {
             const status = statusText(row, cn),
               draft = drafts.get(row.key);
+            const message = row.previewRecalled ? teamsText(locale)('teams_message_recalled') : row.preview;
             const preview =
-              [status, draft ? (cn ? '草稿 ' : 'Draft: ') + draft : row.preview]
+              [status, draft ? (cn ? '草稿 ' : 'Draft: ') + draft : message]
                 .filter(Boolean)
                 .join(' · ') ||
               row.sourceLabel ||
@@ -346,6 +348,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                   type="button"
                   className="lx-inbox-row"
                   data-row-key={row.key}
+                  data-unread={isUnread(row) || undefined}
                   aria-current={row.key === activeKey ? 'page' : undefined}
                   title={[row.title, context, preview].join(' · ')}
                   onKeyDown={(event) => {

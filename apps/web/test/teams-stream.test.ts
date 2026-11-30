@@ -81,8 +81,10 @@ test('the viewer\'s own unread messages never anchor the divider; later messages
 });
 
 test('a recalled message does not begin a run for the next one, but can continue one', () => {
-  const rows = buildStreamRows([msg(1, when(2, 10, 0)), msg(2, when(2, 10, 1), { recalled: true, text: '' }), msg(3, when(2, 10, 2))], options());
+  const messages = [msg(1, when(2, 10, 0)), msg(2, when(2, 10, 1), { recalled: true, text: '' }), msg(3, when(2, 10, 2))];
+  const rows = buildStreamRows(messages, options());
   assert.equal(shape(rows), '[Today] 1 2+ 3');
+  assert.equal(shape(buildStreamRows(messages, options({ lastReadSeq: 1 }))), '[Today] 1 2+ <new> 3');
 });
 
 test('messages without a time never start a day and are never grouped', () => {

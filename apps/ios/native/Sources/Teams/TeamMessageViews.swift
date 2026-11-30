@@ -117,7 +117,7 @@ struct TeamConversationContext {
     @MainActor
     static func make(workspace: TeamsWorkspace, conversationID: String, held: TeamHeldKeeper? = nil) -> TeamConversationContext? {
         guard let model = workspace.messaging, let uid = workspace.uid, let team = workspace.team,
-              let conversation = model.cache?.conversations.first(where: { $0.id == conversationID }) else { return nil }
+              let conversation = model.listedConversations.first(where: { $0.id == conversationID }) else { return nil }
         let strings = TeamsListStrings.current
         let members = workspace.directory
         let bots = model.bots

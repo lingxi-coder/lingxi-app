@@ -19,6 +19,22 @@ final class FriendsModelsTests: XCTestCase {
 
     // MARK: cards
 
+    func testOnlyTheFriendChatProvidesProjectedUnreadAndManualReminder() throws {
+        func card(_ id: String?) throws -> FriendCard {
+            var summary: [String: Any] = ["lastSeq": 9, "lastReadSeq": 3, "unreadCount": 0, "manualUnread": true]
+            summary["unreadConversationId"] = id
+            return try XCTUnwrap(FriendCard.parse(uid: "u2", data: friend(summary), millis: millis))
+        }
+        let canonical = try card("friend_chat").renamed("Friend", handle: nil)
+        XCTAssertEqual(canonical.unread, 0)
+        XCTAssertTrue(canonical.manualUnread)
+        for key in [nil, "other"] {
+            let legacy = try card(key)
+            XCTAssertEqual(legacy.unread, 6)
+            XCTAssertFalse(legacy.manualUnread)
+        }
+    }
+
     func testAFriendCardCarriesTheChatSummary() throws {
         let card = try XCTUnwrap(FriendCard.parse(
             uid: "u2", data: friend(["lastSeq": 7, "lastReadSeq": 4, "lastChangeSeq": 9, "lastMessage": pointer(seq: 7)]), millis: millis))

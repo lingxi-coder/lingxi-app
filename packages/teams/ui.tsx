@@ -13,9 +13,11 @@ export const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : us
 export function useDocumentShown(): boolean {
   const [shown, setShown] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
   useEffect(() => {
-    const change = () => setShown(document.visibilityState !== 'hidden');
-    document.addEventListener('visibilitychange', change);
-    return () => document.removeEventListener('visibilitychange', change);
+    if (typeof document === 'undefined') return;
+    const page = document;
+    const change = () => setShown(page.visibilityState !== 'hidden');
+    page.addEventListener('visibilitychange', change);
+    return () => page.removeEventListener('visibilitychange', change);
   }, []);
   return shown;
 }
@@ -152,10 +154,10 @@ export function Icon({ name, size = 16, className }: { name: IconName; size?: nu
   return <svg className={className ? `tw-icon ${className}` : 'tw-icon'} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === 'more' ? 3 : 2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d={paths[name]} /></svg>;
 }
 
-/** Numeric unread badge. The label is the accessible name; the digits are only decoration. */
-export function UnreadBadge({ count, locale }: { count: number; locale: string }): ReactElement | null {
+/** The label announces the full count, or a manual reminder with no incoming messages. */
+export function UnreadBadge({ count, manual = false, locale }: { count: number; manual?: boolean; locale: string }): ReactElement | null {
   const t = useTeamsText(locale);
-  if (count <= 0) return null;
+  if (count <= 0) return manual ? <span className="tw-badge tw-badge-dot" role="img" aria-label={t('inbox_unread')} /> : null;
   return <span className="tw-badge" role="img" aria-label={t('tw_unread_fmt', count)}>{count > 99 ? '99+' : count}</span>;
 }
 

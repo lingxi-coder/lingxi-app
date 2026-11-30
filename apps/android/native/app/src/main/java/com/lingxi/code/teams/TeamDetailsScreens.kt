@@ -305,7 +305,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.botsSection(
 @Composable
 internal fun ConversationDetailsSheet(
     conversation: TeamMessageConversation, label: String, members: List<TeamMember>, bots: List<TeamBotCard>, uid: String, strings: TeamsListStrings,
-    unread: Int, online: Boolean, onMarkRead: () -> Unit, onDismiss: () -> Unit,
+    hasUnread: Boolean, online: Boolean, onMarkRead: () -> Unit, onDismiss: () -> Unit,
     /**
      * Sends the Bots of this Chat that answer on their own, with the setting that changed beside them: how many answer one message and whether a message that mentions
      * only people is judged (`judge` or `quiet`). What is null is left as it is.
@@ -322,7 +322,7 @@ internal fun ConversationDetailsSheet(
             ConversationLead(conversation, members, bots, uid, strings, 56.dp, label)
         }
         if (conversation.kind == "channel" && online && visualization != null) TeamVisualizationSettings(conversation.id, visualization)
-        if (unread > 0 && online) TextButton(onClick = { onMarkRead(); onDismiss() }) { Text(stringResource(R.string.teams_mark_read)) }
+        if (hasUnread && online) TextButton(onClick = { onMarkRead(); onDismiss() }) { Text(stringResource(R.string.teams_mark_read)) }
         val participants = TeamsListLogic.conversationParticipants(conversation, members, bots, uid, strings)
         if (participants.isNotEmpty()) Text(
             stringResource(R.string.teams_members), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall,

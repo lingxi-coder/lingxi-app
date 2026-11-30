@@ -432,6 +432,55 @@ scenario('marking read goes to the server and clears the unread divider and the 
   assert.equal(page.has('Mark as read'), false); assert.equal(page.find(node => node.props['data-unread-divider'] !== undefined).length, 0);
 });
 
+scenario('jumping from history loads the latest page and preserves skipped unread messages', async context => {
+  const { fake, workspace, snapshot } = await open(context, fake => {
+    fake.conversations.get('team-aaaa')![0]!.lastSeq = 5;
+  });
+  workspace.selectConversation('chan-general');
+  await until(() => snapshot().messages.length === 3, 'the historical page');
+  const page = await mount(workspace, conversationView(workspace)); context.after(() => page.unmount());
+  fake.threads.set('chan-general', [message(4), message(5)]);
+  await page.click(page.oneByClass('tw-jump'));
+  await until(() => snapshot().messages.at(-1)?.seq === 5, 'the latest page');
+  assert.equal(page.find(node => classes(node).includes('tw-jump')).length, 0);
+  assert.deepEqual(commandsOf(fake, 'read'), []);
+  assert.equal(snapshot().conversation?.lastReadSeq, 1);
+  assert.ok(page.has('Mark as read'));
+});
+
+scenario('the DM checks peer receipts only when it can display the outgoing delivery status', async context => {
+  const requests: Array<(value: { readThrough: number }) => void> = [];
+  const { fake, workspace, snapshot } = await open(context, fake => {
+    fake.threads.set('dm-bob', [message(1)]);
+    fake.api.peerReceipt = () => new Promise(resolve => requests.push(resolve));
+  });
+  const events = new EventTarget();
+  let visibility: DocumentVisibilityState = 'hidden';
+  Object.defineProperty(document, 'visibilityState', { get: () => visibility });
+  document.addEventListener = events.addEventListener.bind(events);
+  document.removeEventListener = events.removeEventListener.bind(events);
+  const setVisibility = (state: DocumentVisibilityState) => { visibility = state; events.dispatchEvent(new Event('visibilitychange')); };
+  workspace.selectConversation('dm-bob');
+  await until(() => snapshot().messages.length === 1, 'the incoming message');
+  const page = await mount(workspace, conversationView(workspace)); context.after(() => page.unmount());
+  await page.during(() => setVisibility('visible'));
+  assert.equal(requests.length, 0);
+  const [watch] = fake.open('team-aaaa', 'dm-bob');
+  const outgoing = message(2, { author: { kind: 'user', uid } });
+  await page.during(() => fake.emit(watch!, { kind: 'messages', conversationId: 'dm-bob', replace: false, messages: [outgoing] }));
+  assert.equal(requests.length, 1);
+  await page.during(() => setVisibility('hidden'));
+  await page.during(() => requests[0]!({ readThrough: 2 }));
+  assert.equal(page.find(node => node.props['data-state'] === 'read').length, 0);
+  await page.during(() => setVisibility('visible'));
+  assert.equal(requests.length, 2);
+  await page.during(() => requests[1]!({ readThrough: 2 }));
+  assert.equal(page.find(node => node.props['data-state'] === 'read').length, 1);
+  await page.during(() => fake.emit(watch!, { kind: 'messages', conversationId: 'dm-bob', replace: false, messages: [message(3)] }));
+  assert.equal(page.find(node => node.props['data-state'] === 'read').length, 0);
+  assert.equal(requests.length, 2);
+});
+
 // ── Sidebar ──
 
 scenario('sidebar: choosing a row opens it, the team menu switches teams, the row menu marks read', async context => {

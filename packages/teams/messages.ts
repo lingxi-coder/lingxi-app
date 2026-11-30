@@ -16,18 +16,27 @@ export function authorIdentity(author: MessageAuthor): string {
     case 'task': return 'task:' + author.taskId;
   }
 }
-export interface TeamConversation {
+/** The source read cursor and, when available, the recipient's versioned Inbox projection. */
+export interface ConversationReadState {
+  lastReadSeq: number;
+  unreadCount?: number;
+  /** A server-confirmed absence permits legacy read marks to replace a personal projection. */
+  personalMissing?: boolean;
+  manualUnread?: boolean;
+  manualUnreadRevision?: number;
+  pendingActionRevision?: number;
+  failureRevision?: number;
+  unreadSourceRevision?: number;
+  unreadStateRevision?: number;
+}
+export interface TeamConversation extends ConversationReadState {
   id: string; kind: 'dm' | 'group' | 'channel' | 'bot_dm'; title: string; participants: string[];
   /** Who can read it, as written when it was made: its people and the maintainers its Bots had then. Absent when the source does not say. */
   readers?: string[];
   description?: string;
   posting?: ChannelPosting;
   channelAdmins?: Record<string, number>;
-  unreadCount?: number;
-  manualUnreadRevision?:number;
-  pendingActionRevision?:number;
-  failureRevision?:number;
-  lastSeq: number; lastChangeSeq: number; lastReadSeq: number;
+  lastSeq: number; lastChangeSeq: number;
   /** Newest message for conversation lists. Absent until the conversation has a message; then always the full pointer. */
   lastMessage?: { id: string; seq: number; at: string | null; author: MessageAuthor; preview: string; recalled?: true };
   /** The Bots that judge for themselves whether to answer this Chat's messages. Absent until a member first sets it. `maxReplies` and `humanMentions` are absent until set: 1 Bot answers a message nobody asked them about, and a message that mentions only people is for them (`quiet`). */
@@ -71,6 +80,7 @@ export type MessageCommand = MessageMutation | MemberExecutionCommand | ChannelC
   | MessageScope & { action:'history';conversationId:string;before?:number }
   | MessageScope & { action: 'postHistory'; conversationId: string; postId: string; before?: number }
   | MessageScope & { action: 'postInteraction'; conversationId: string; postId: string; liked?: boolean }
+  | MessageScope & { action: 'readStates'; conversationIds: string[] }
   | MessageScope & { action: 'read'; conversationId: string; lastReadSeq: number };
 export interface MessageSignal { bots?: boolean; conversationId?: string }
 export interface MessageApi {
@@ -86,11 +96,17 @@ export type MessageSnapshot = MessageScope & { uid: string; fromCache: boolean }
   | { kind: 'postStats'; conversationId: string; postId: string; stats?: PostStats; reaction?: { liked: boolean; revision: number } }
   | { kind: 'directory'; conversations: TeamConversation[] }
   | { kind: 'messages'; conversationId: string; messages: TeamMessage[]; removed?: string[]; replace?: boolean; older?:boolean; rebase?:boolean; updatedIds?:string[] }
-  | { kind: 'read'; conversationId: string; lastReadSeq: number; unreadCount?:number; manualUnreadRevision?:number;pendingActionRevision?:number;failureRevision?:number }
+  | (ConversationReadState & { kind: 'read'; conversationId: string })
+  | { kind: 'readInvalidation'; shards: string[]; revisions?: Record<string, number> }
   | { kind: 'signal'; signal?: MessageSignal }
   | { kind: 'error'; error: string }
 );
-interface CommandMetadata { error?: string; leaseUntil?: number; attempted?: boolean; retryDelay?: number; enqueuedAt?: string }
+interface CommandMetadata {
+  error?: string; leaseUntil?: number; attempted?: boolean; retryDelay?: number; enqueuedAt?: string;
+  /** The committed head observed when composing, and the last preceding send accepted from this queue. */
+  enqueuedAfterSeq?: number;
+  previousLocalSend?: { messageId: string; changeSeq: number };
+}
 type CreationCommand = Extract<MessageCommand, { action: 'create' | 'createConversation' }>;
 type OutboxCommand = MessageMutation | Extract<MemberExecutionCommand, { action: 'submit' | 'answerWait' }>;
 export interface PendingCommand<C> extends CommandMetadata { command: C }
@@ -123,14 +139,47 @@ export function pendingCommands(value: PendingCommands): PendingCommands {
 export const projectionKey = (uid: string, scope: MessageScope) => JSON.stringify([uid, scope.teamId, scope.generation]);
 export const emptyProjection = (uid: string, scope: MessageScope): MessageProjection => ({ version: 2, uid, ...scope, conversations: [], threads: {}, outbox: [] });
 const sameLastMessage = (a: TeamConversation['lastMessage'], b: TeamConversation['lastMessage']) => a === b || (!!a && !!b && a.id === b.id && a.seq === b.seq && a.at === b.at
-  && a.preview === b.preview && a.recalled === b.recalled && authorIdentity(a.author) === authorIdentity(b.author));
+  && a.preview === b.preview && a.recalled === b.recalled && a.author.displayName === b.author.displayName && authorIdentity(a.author) === authorIdentity(b.author));
+export const sameReadState = (a: ConversationReadState, b: ConversationReadState) =>
+  a.lastReadSeq === b.lastReadSeq && a.unreadCount === b.unreadCount && a.personalMissing === b.personalMissing && a.manualUnread === b.manualUnread &&
+  a.manualUnreadRevision === b.manualUnreadRevision && a.pendingActionRevision === b.pendingActionRevision &&
+  a.failureRevision === b.failureRevision && a.unreadSourceRevision === b.unreadSourceRevision && a.unreadStateRevision === b.unreadStateRevision;
+
+function mergeReadState(old: ConversationReadState, next: ConversationReadState): ConversationReadState {
+  // The read document and the Inbox projection arrive independently. Only the Inbox knows which
+  // messages counted for this recipient. Source folds and user actions each have their own revision.
+  const stale = (next.unreadSourceRevision ?? -1) < (old.unreadSourceRevision ?? -1)
+    || (next.unreadStateRevision ?? -1) < (old.unreadStateRevision ?? -1)
+    || (next.manualUnreadRevision ?? -1) < (old.manualUnreadRevision ?? -1)
+    || (next.unreadSourceRevision === undefined && next.unreadStateRevision === undefined &&
+      (old.personalMissing || next.lastReadSeq < old.lastReadSeq));
+  const personal = next.personalMissing || (next.unreadCount !== undefined && !stale) ? next : old;
+  return {
+    lastReadSeq: Math.max(old.lastReadSeq, next.lastReadSeq),
+    unreadCount: personal.unreadCount,
+    personalMissing: personal.personalMissing,
+    manualUnread: personal.manualUnread,
+    manualUnreadRevision: personal.manualUnreadRevision,
+    pendingActionRevision: personal.pendingActionRevision,
+    failureRevision: personal.failureRevision,
+    unreadSourceRevision: personal.unreadSourceRevision,
+    unreadStateRevision: personal.unreadStateRevision,
+  };
+}
+export function mergeConversationRead(row: TeamConversation, read: ConversationReadState): TeamConversation {
+  const next = mergeReadState(row, read);
+  return sameReadState(row, next) ? row : { ...row, ...next };
+}
 export function mergeConversation(old: TeamConversation | undefined, value: TeamConversation): TeamConversation {
-  // Like the cursors, never step back to an older message; the same seq is newer when its edit/recall changed the preview.
-  const lastMessage = old?.lastMessage && (!value.lastMessage || old.lastMessage.seq > value.lastMessage.seq) ? old.lastMessage : value.lastMessage;
-  const merged = { ...value, lastSeq: Math.max(old?.lastSeq ?? 0, value.lastSeq), lastChangeSeq: Math.max(old?.lastChangeSeq ?? 0, value.lastChangeSeq), lastReadSeq: Math.max(old?.lastReadSeq ?? 0, value.lastReadSeq),
+  if (!old || old === value) return value;
+  const previous = old.lastMessage, incoming = value.lastMessage;
+  const keepPrevious = previous && (!incoming || previous.seq > incoming.seq || (previous.seq === incoming.seq &&
+    (old.lastChangeSeq > value.lastChangeSeq || (previous.recalled && !incoming.recalled))));
+  const lastMessage = keepPrevious ? previous : incoming;
+  const merged = { ...value, ...mergeReadState(old, value), lastSeq: Math.max(old.lastSeq, value.lastSeq), lastChangeSeq: Math.max(old.lastChangeSeq, value.lastChangeSeq),
     ...(lastMessage ? { lastMessage } : {}) };
-  if (old && old.kind === merged.kind && old.title === merged.title
-    && old.unreadCount === merged.unreadCount && old.manualUnreadRevision === merged.manualUnreadRevision && old.pendingActionRevision === merged.pendingActionRevision && old.failureRevision===merged.failureRevision && old.lastSeq === merged.lastSeq && old.lastChangeSeq === merged.lastChangeSeq && old.lastReadSeq === merged.lastReadSeq
+  if (old.kind === merged.kind && old.title === merged.title
+    && sameReadState(old, merged) && old.lastSeq === merged.lastSeq && old.lastChangeSeq === merged.lastChangeSeq
     && sameLastMessage(old.lastMessage, merged.lastMessage)
     && old.participants.length === merged.participants.length && old.participants.every((value, index) => value === merged.participants[index])
     && (old.readers ?? []).join('\n') === (merged.readers ?? []).join('\n')
@@ -297,12 +346,29 @@ export class TeamMessaging {
   private receive(snapshot: MessageSnapshot): void {
     if (this.closed || snapshot.uid !== this.uid || snapshot.teamId !== this.scope.teamId || snapshot.generation !== this.scope.generation) return;
     if (snapshot.kind === 'error') { this.cancelPrefetch(); this.finishConnecting(); this.error = snapshot.error; this.offline = true; void this.deny(new Error(snapshot.error)); this.emit(); return; }
-    if (snapshot.kind === 'postStats') return;
+    if (snapshot.kind === 'postStats' || snapshot.kind === 'readInvalidation') return;
+    if (snapshot.kind === 'read') {
+      const index = this.state.conversations.findIndex(row => row.id === snapshot.conversationId);
+      if (index < 0) return;
+      const previous = this.state.conversations[index]!;
+      const next = mergeConversationRead(previous, snapshot);
+      if (previous !== next) {
+        const conversations = this.state.conversations.slice();
+        conversations[index] = next;
+        this.state = { ...this.state, conversations };
+        this.emit();
+      }
+      return;
+    }
+    const wasOffline = this.offline;
     if (snapshot.kind === 'directory') {
       this.state = mergeDirectory(this.state, snapshot.conversations, true);
       const allowed = new Set(snapshot.conversations.map(value => value.id));
       if (this.prefetch && !allowed.has(this.prefetch.id)) this.cancelPrefetch();
-      this.state = { ...this.state, threads: Object.fromEntries(Object.entries(this.state.threads).filter(([id]) => allowed.has(id))) };
+      const threads = this.state.threads;
+      if (Object.keys(threads).some(id => !allowed.has(id))) {
+        this.state = { ...this.state, threads: Object.fromEntries(Object.entries(threads).filter(([id]) => allowed.has(id))) };
+      }
       if (!snapshot.fromCache && this.selected && !allowed.has(this.selected) && (this.state.creation ? pendingPayload(this.state.creation).conversationId : undefined) !== this.selected) { this.selected = ''; this.awaitingEcho = []; this.watch(); }
       this.directoryCached = snapshot.fromCache;
     } else if (snapshot.kind === 'messages') {
@@ -321,12 +387,16 @@ export class TeamMessaging {
       }
       this.messagesCached = snapshot.fromCache;
       if (!snapshot.fromCache && snapshot.replace) this.cancelPrefetch(snapshot.conversationId);
-    } else if (snapshot.kind === 'read') {
-      this.state = { ...this.state, conversations: this.state.conversations.map(value => value.id === snapshot.conversationId ? { ...value, lastReadSeq: Math.max(value.lastReadSeq, snapshot.lastReadSeq), ...(snapshot.unreadCount===undefined?{}:{unreadCount:snapshot.unreadCount}), ...(snapshot.failureRevision===undefined?{}:{failureRevision:snapshot.failureRevision}),...(snapshot.pendingActionRevision===undefined?{}:{pendingActionRevision:snapshot.pendingActionRevision}), ...(snapshot.manualUnreadRevision===undefined?{}:{manualUnreadRevision:snapshot.manualUnreadRevision}) } : value) };
     }
     this.offline = this.directoryCached || (!!this.selected && this.messagesCached);
     if (!this.offline) this.finishConnecting();
-    if (!snapshot.fromCache) { this.error = ''; this.retryDelay = 1000; void this.refresh(); }
+    if (!snapshot.fromCache) {
+      this.error = '';
+      this.retryDelay = 1000;
+      // Command storage has its own change subscription. Normal transcript and directory updates
+      // can arrive for every message or receipt and don't change the durable queue.
+      if (snapshot.kind === 'signal' || (wasOffline && !this.offline)) void this.refresh();
+    }
     this.emit();
   }
   private scheduleRetry(): void {
@@ -445,6 +515,14 @@ export class TeamMessaging {
     this.select(conversationId); await this.refresh();
     return conversationId;
   }
+  private newMessagePosition(conversation?: TeamConversation): CommandMetadata {
+    const tail = this.state.threads[this.selected]?.messages.at(-1);
+    return {
+      enqueuedAt: new Date().toISOString(),
+      enqueuedAfterSeq: Math.max(conversation?.lastSeq ?? 0, tail?.seq ?? 0),
+      previousLocalSend: this.awaitingEcho.at(-1)?.previousLocalSend,
+    };
+  }
   /** `attachments`: checked uploads of this sender for the open conversation. A new message may be files alone. */
   async queue(operation: MessageMutation['operation'], text: string, messageId: string = crypto.randomUUID(), replyTo?: string, targets: string[] = [], attachments: string[] = [], privateDataSource?: string, mentionEntities?: MentionEntity[], formats?: MessageFormat[]) {
     if (this.closed || !this.selected || (operation !== 'recall' && ((!text.trim() && !attachments.length) || new TextEncoder().encode(text).length > 8192))) throw new Error('INVALID_INPUT');
@@ -466,7 +544,7 @@ export class TeamMessaging {
         ...(replyTo ? { replyTo } : {}), ...(attachments.length ? { attachments: [...attachments] } : {}),
         ...(privateDataSource ? { privateDataSource } : {}), ...(mentionEntities?.length ? { mentionEntities } : {}), ...(text.trim() && formats?.length ? { formats } : {}) })
       : { action: 'mutate', ...this.scope, conversationId: this.selected, messageId, changeId, operation, text, ...channel, ...(replyTo ? { replyTo } : {}), ...(mentionEntities !== undefined ? { mentionEntities } : {}), ...(formats !== undefined ? { formats } : {}) };
-    const intent = { command, enqueuedAt: operation === 'create' ? new Date().toISOString() : undefined };
+    const intent = { command, ...(operation === 'create' ? this.newMessagePosition(conversation) : {}) };
     await this.commit(old => ({ ...old, outbox: [...old.outbox, intent] }));
     void this.refresh();
   }
@@ -480,7 +558,7 @@ export class TeamMessaging {
     const changeId = crypto.randomUUID();
     if (formats !== undefined && !validMessageFormats(text, formats)) throw new Error('INVALID_INPUT');
     const command = executionCommand(this.scope, 'answerWait', { conversationId: this.selected, waitId, messageId: crypto.randomUUID(), changeId, text, ...(formats?.length ? { formats } : {}) });
-    const intent = { command, enqueuedAt: new Date().toISOString() };
+    const intent = { command, ...this.newMessagePosition(this.state.conversations.find(row => row.id === this.selected)) };
     await this.commit(old => ({ ...old, outbox: [...old.outbox, intent] }));
     await this.refresh();
     const refused = this.state.outbox.find(item => pendingPayload(item).changeId === changeId)?.error;
@@ -498,27 +576,41 @@ export class TeamMessaging {
     if (!this.closed) void this.refresh();
   }
   async discardCreation() { await this.commit(old => { if ((old.creation?.attempted && !old.creation.error) || (old.creation?.leaseUntil ?? 0) > Date.now()) throw new Error('MESSAGE_IN_FLIGHT'); return { ...old, creation: undefined }; }); }
-  async markRead(through?:number) {
-    const id = this.selected, thread = this.state.threads[id];
-    if (!thread || this.closed || this.offline && !this.api.readVisible) return;
+  async markRead(through?: number, id = this.selected) {
+    const thread = this.state.threads[id];
+    if (this.closed || (this.offline && !this.api.readVisible)) return;
     const conversation = this.state.conversations.find(row => row.id === id);
-    const seq = through ?? conversation?.lastSeq ?? thread.messages.at(-1)?.seq ?? 0;
+    if (!conversation && !thread) return;
+    const seq = through ?? conversation?.lastSeq ?? thread?.messages.at(-1)?.seq ?? 0;
+    if (conversation && seq <= conversation.lastReadSeq && !conversation.manualUnread && !conversation.unreadCount
+      && !conversation.pendingActionRevision && !conversation.failureRevision) return;
     if (this.api.readVisible) {
       await this.api.readVisible(this.scope, id, seq, conversation?.manualUnreadRevision ?? 0,
         conversation?.pendingActionRevision, conversation?.failureRevision);
       return;
     }
     let value: { lastReadSeq: number };
-    try { value = await this.api.messages<{ lastReadSeq: number }>({ action: 'read', ...this.scope, conversationId: id, lastReadSeq: seq }); } catch (error) { await this.deny(error); throw error; }
+    try {
+      value = await this.api.messages<{ lastReadSeq: number }>({ action: 'read', ...this.scope, conversationId: id, lastReadSeq: seq });
+    } catch (error) {
+      if (id === this.selected || !(error instanceof Error && error.message === 'CONVERSATION_REQUIRED')) await this.deny(error);
+      throw error;
+    }
     if (this.closed) return;
-    this.state = { ...this.state, conversations: this.state.conversations.map(c => c.id === id ? { ...c, lastReadSeq: Math.max(c.lastReadSeq, value.lastReadSeq) } : c) }; this.emit();
+    this.receive({ ...this.scope, uid: this.uid, kind: 'read', conversationId: id, lastReadSeq: value.lastReadSeq, fromCache: false });
   }
   refresh(): Promise<void> {
     if (this.closed) return Promise.resolve();
     if (this.running) { this.again = true; return this.running; }
     this.running = (async () => {
-      do { this.again = false; await this.cycle(); } while (this.again && !this.closed);
-    })().finally(() => { this.running = undefined; });
+      try {
+        do { this.again = false; await this.cycle(); } while (this.again && !this.closed);
+      } finally {
+        // Release in the same microtask as the final check. A new refresh must either join a
+        // loop that will run again or start its own cycle and wait for that cycle's work.
+        this.running = undefined;
+      }
+    })();
     return this.running;
   }
   private async deny(error: unknown) {
@@ -531,7 +623,8 @@ export class TeamMessaging {
     try {
       await this.reload();
       let creation: MessageProjection['creation'];
-      if (this.state.creation) await this.commit(old => {
+      const hadCreation = !!this.state.creation;
+      if (hadCreation) await this.commit(old => {
         if (!old.creation || old.creation.error || (old.creation.leaseUntil ?? 0) > Date.now()) return old;
         creation = { ...old.creation, leaseUntil: Date.now() + 30000, attempted: true }; return { ...old, creation };
       });
@@ -552,8 +645,8 @@ export class TeamMessaging {
           if (!isPermanent) throw error;
         }
       }
-      // Reload the durable queue; another window/tab can append while this one waits.
-      await this.reload();
+      // Another window can append to the queue while this one is creating a conversation.
+      if (hadCreation) await this.reload();
       const blockedConversations = new Set<string>();
       for (const pending of this.state.outbox) {
         if (pending.error || this.closed || blockedConversations.has(pendingPayload(pending).conversationId)) continue;
@@ -563,18 +656,31 @@ export class TeamMessaging {
         const changeId = pendingPayload(intent).changeId;
         try {
           const command = intent.command;
-          await this.api.messages(command);
+          const receipt = await this.api.messages<{ changeSeq?: number }>(command);
           if (this.closed) return;
-          // Transport can settle before Firestore delivers the row. Retire the
-          // durable command without removing the message from the open transcript.
           const payload = pendingPayload(intent);
+          const previousLocalSend = createsMessage(intent) && typeof receipt?.changeSeq === 'number' && Number.isSafeInteger(receipt.changeSeq)
+            ? { messageId: payload.messageId, changeSeq: receipt.changeSeq } : undefined;
+          // Transport can settle before Firestore delivers the row. Keep the bubble and the
+          // order of later queued sends across either arrival order.
           if (createsMessage(intent) && this.selected === payload.conversationId
             && !this.state.threads[this.selected]?.messages.some(row =>
               row.id === payload.messageId && row.author.kind === 'user' && row.author.uid === this.uid)
             && !this.awaitingEcho.some(value => pendingPayload(value).changeId === changeId)) {
-            this.awaitingEcho = [...this.awaitingEcho, { ...intent, acknowledged: true }];
+            this.awaitingEcho = [...this.awaitingEcho, { ...intent, acknowledged: true, previousLocalSend }];
           }
-          await this.commit(old => ({ ...old, outbox: old.outbox.filter(item => pendingPayload(item).changeId !== changeId) }));
+          await this.commit(old => {
+            const outbox: PendingCommands['outbox'] = [];
+            let retired = false;
+            for (const item of old.outbox) {
+              const next = pendingPayload(item);
+              if (next.changeId === changeId) { retired = true; continue; }
+              const follows = retired && previousLocalSend && item.enqueuedAfterSeq !== undefined && createsMessage(item)
+                && next.conversationId === payload.conversationId && (item.previousLocalSend?.changeSeq ?? 0) < previousLocalSend.changeSeq;
+              outbox.push(follows ? { ...item, previousLocalSend } : item);
+            }
+            return retired ? { ...old, outbox } : old;
+          });
         } catch (error) {
           await this.commit(old => ({ ...old, outbox: old.outbox.map(item => pendingPayload(item).changeId === changeId ? failedCommand(item, error, isPermanentMessageError(error)) : item) }));
           if (!isPermanentMessageError(error)) throw error;

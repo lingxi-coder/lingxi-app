@@ -164,14 +164,12 @@ final class TeamsWorkspace {
     }
     /// People of the selected team, for display names; kept across an invalidation, unlike `detail`.
     var directory: [TeamMember] { detail?.members ?? directories[selectedTeamID] ?? [] }
-    /// Unread messages per team: the selected team from its open directory (once its read marks are known),
-    /// every other team from its directory-only watcher.
-    var unreadByTeam: [String: Int] {
+    var unreadByTeam: [String: InboxUnread] {
         guard uid == InboxStore.shared.uid else { return [:] }
         return InboxStore.shared.unreadByTeam
     }
 
-    var totalUnread: Int { unreadByTeam.values.reduce(0, +) }
+    var totalUnread: InboxUnread { unreadByTeam.values.reduce(InboxUnread(), +) }
 
     // MARK: Lifecycle
 
@@ -639,10 +637,9 @@ final class TeamsWorkspace {
 
     @discardableResult
     func markRead(_ conversationID: String) async -> Bool {
-        guard let team = messagingTeam else { return false }
-        let ref = InboxRef(kind: .team, sourceId: team.id, conversationId: conversationID, generation: team.generation)
-        guard let row = InboxStore.shared.row(ref) else { return false }
-        InboxStore.shared.markRead([row])
+        guard let model = messaging, let conversation = model.cache?.conversations.first(where: { $0.id == conversationID }),
+              let row = model.inboxRow(for: conversation) else { return false }
+        InboxStore.shared.markRead(row, through: conversation.lastSeq)
         return true
     }
 

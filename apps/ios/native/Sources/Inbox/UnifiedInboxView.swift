@@ -214,8 +214,9 @@ private struct InboxConversationRow: View {
                 Text(row.title.isEmpty ? String(localized: "inbox_untitled") : row.title)
                     .font(.headline.weight(row.isUnread ? .bold : .regular))
                 context
-                if !row.preview.isEmpty {
-                    Text(row.preview).font(.subheadline).foregroundStyle(.secondary)
+                if row.previewRecalled == true || !row.preview.isEmpty {
+                    Text(row.previewRecalled == true ? String(localized: "teams_message_recalled") : row.preview)
+                        .font(.subheadline).foregroundStyle(.secondary)
                         .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
                 }
             }
@@ -250,7 +251,7 @@ private struct InboxConversationRow: View {
             if row.offline { Label("teams_bot_avail_offline", systemImage: "wifi.slash") }
             if row.needsAttention { Label("inbox_attention", systemImage: "exclamationmark.circle") }
             if row.isUnread {
-                TeamsUnreadBadge(count: min(100, max(1, row.unreadCount)))
+                TeamsUnreadBadge(count: row.unreadCount, manual: row.manualUnread)
             }
         }
         .font(.caption)

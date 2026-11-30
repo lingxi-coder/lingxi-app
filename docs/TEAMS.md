@@ -333,7 +333,10 @@ one-line excerpt), so a list never loads message history:
 - `preview` is the message text with whitespace runs (newlines included)
   collapsed to single spaces, trimmed and cut to at most 120 Unicode code points,
   never in the middle of a surrogate pair. Bot replies, status lines and
-  questions preview as their text; a whitespace-only message previews as `''`.
+  questions preview as their text. A file-only message lists the names of its
+  available attachments. Withdrawing a file from the newest message refreshes the
+  excerpt at its original activity time. With no text or available files, the
+  preview is `''`.
 - An edit or recall of the message that is currently `lastMessage.id` updates the
   pointer in the same transaction: an edit refreshes `preview`, a recall sets
   `preview: ''` and `recalled: true`. `id`, `seq`, `at` and `author` never change,

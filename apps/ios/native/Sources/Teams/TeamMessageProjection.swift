@@ -41,7 +41,15 @@ struct TeamMessageConversation: Equatable, Identifiable, Sendable {
     /// What this Chat narrowed each of its Bots to use here, by shared Bot id, within what the Bot published. A Bot with no entry is not narrowed.
     var botScopes: [String: TeamBotScopeEntry]? = nil
     func merging(_ old: TeamMessageConversation?) -> TeamMessageConversation {
-        var value = self; value.lastReadSeq = max(old?.lastReadSeq ?? 0, lastReadSeq); value.lastSeq = max(old?.lastSeq ?? 0, lastSeq); value.lastChangeSeq = max(old?.lastChangeSeq ?? 0, lastChangeSeq); return value
+        guard let old else { return self }
+        var value = self
+        value.lastReadSeq = max(old.lastReadSeq, lastReadSeq)
+        if (lastSeq, lastChangeSeq) < (old.lastSeq, old.lastChangeSeq) {
+            value.lastSeq = old.lastSeq
+            value.lastChangeSeq = old.lastChangeSeq
+            value.lastMessage = old.lastMessage
+        }
+        return value
     }
     var unread: Int { max(0, lastSeq - lastReadSeq) }
     /// The raw SharedBot ID stored on a DM or carried by its explicit `shared_bot:` participant.

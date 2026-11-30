@@ -28,6 +28,7 @@ struct TeamConversationView: View {
     @State private var anchorSeq: Int?
     @State private var visibleMessageIDs: Set<String> = []
     @State private var seenMessages = InboxReadVisibility()
+    @State private var seenRef: InboxRef?
     @State private var peerRead: Int?
     /// The oldest message the reader asked for with "show earlier messages".
     @State private var startID: String?
@@ -97,6 +98,7 @@ struct TeamConversationView: View {
             if let next { inbox.setCurrent(next) }
             else if let old { inbox.setCurrent(nil, replacing: old) }
             seenMessages = InboxReadVisibility()
+            seenRef = next
         }
         .onDisappear {
             if let ref = inboxRef { inbox.setCurrent(nil, replacing: ref) }
@@ -185,6 +187,12 @@ struct TeamConversationView: View {
         let conversation = context.conversation
         let unread = model.unread(of: conversation)
         let messages = model.cache?.threads[conversation.id]?.messages ?? []
+        let selectedReadReady = model.selected == conversation.id && model.readsReady
+        let readRef = placed && selectedReadReady && !model.offline && inbox.notificationPreview == nil
+            && !showDetails && !showDataset && !showVisualization
+            ? activeInboxRef : nil
+        let readRow = readRef == nil ? nil : model.inboxRow(for: conversation)
+        let readBaseline = max(conversation.lastReadSeq, readRow?.readThrough ?? 0)
         let participants = TeamsListLogic.conversationParticipants(conversation, members: context.members, bots: context.bots, uid: context.uid, strings: context.strings)
         let carrying = carriesFiles(context)
         let connectionError = !model.error.isEmpty
@@ -205,7 +213,7 @@ struct TeamConversationView: View {
             if conversation.kind == "bot_dm", let bot = context.bots.first(where: { conversation.participants.contains("shared_bot:\($0.sharedBotId)") }) {
                 TeamBotMemberInfo(bot: bot, cards: context.bots, conversation: conversation, unverified: model.botsUnverified).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 6)
             }
-            stream(context, messages: messages)
+            stream(context, messages: messages, readRef: readRef)
             voicePanel
             if context.participant && !connectionOffline && editing == nil {
                 HStack {
@@ -278,7 +286,7 @@ struct TeamConversationView: View {
                 }
             }
             // A friendship's chats read themselves, but connection recovery still belongs in the top bar.
-            let canMarkRead = unread > 0 && context.pair == nil
+            let canMarkRead = unread.isUnread && context.pair == nil
             if canMarkRead || connectionError || connectionOffline {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -321,29 +329,22 @@ struct TeamConversationView: View {
             await held.keepTime()
         }
         // The divider's anchor: the read mark as it was on opening, once the marks are known.
-        .task(id: model.readsReady) {
-            guard anchorSeq == nil else { return }
-            if model.readsReady {
-                anchorSeq = conversation.lastReadSeq
-            } else {
+        .task(id: selectedReadReady) {
+            if selectedReadReady, anchorSeq == nil || anchorSeq == Int.max {
+                anchorSeq = max(conversation.lastReadSeq, model.inboxRow(for: conversation)?.readThrough ?? 0)
+            } else if anchorSeq == nil {
                 // Without a read mark there is no divider; never wait for it forever.
                 do { try await Task.sleep(for: .seconds(4)) } catch { return }
                 if anchorSeq == nil { anchorSeq = Int.max }
             }
         }
-        .task(id: ReadVisibilityKey(ref: activeInboxRef, ids: visibleMessageIDs,
-                                   lastRead: conversation.lastReadSeq, canRead: placed && model.readsReady && !model.fromCache)) {
-            guard let ref = activeInboxRef, placed, model.readsReady, !model.fromCache,
-                  let row = inbox.row(ref) else { return }
-            let visible = messages.filter { visibleMessageIDs.contains("message:" + $0.id) }.map(\.seq)
-            guard !visible.isEmpty else { return }
-            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            guard activeInboxRef == ref, !Task.isCancelled else { return }
-            let baseline = max(row.readThrough, conversation.lastReadSeq)
-            let through = seenMessages.observe(visible, after: baseline)
-            inbox.sawContent(row, through: through)
+        .onChange(of: ReadProgress(ref: readRef, sourceCursor: readRow?.sourceCursor, baseline: readBaseline)) { _, progress in
+            guard progress.ref != nil else { return }
+            // A delayed inbox response or a receipt from another device can close a gap
+            // after the visible cells have already qualified.
+            observeVisible([], context: context)
         }
-        .task(id: PeerReceiptKey(ref: activeInboxRef, sourceRevision: inbox.activeRow?.sourceRevision, enabled: inbox.dmReceipts)) {
+        .task(id: PeerReceiptKey(ref: activeInboxRef, enabled: inbox.dmReceipts)) {
             peerRead = nil
             guard conversation.kind == "dm" || conversation.kind == "friend_chat", let ref = activeInboxRef else { return }
             while inbox.dmReceipts, !Task.isCancelled {
@@ -361,17 +362,27 @@ struct TeamConversationView: View {
         let offline: Bool
     }
 
-    private struct ReadVisibilityKey: Equatable {
+    private struct ReadProgress: Equatable {
         let ref: InboxRef?
-        let ids: Set<String>
-        let lastRead: Int
-        let canRead: Bool
+        let sourceCursor: Int?
+        let baseline: Int
     }
 
     private struct PeerReceiptKey: Equatable {
         let ref: InboxRef?
-        let sourceRevision: Int?
         let enabled: Bool
+    }
+
+    private func observeVisible(_ sequences: [Int], context: TeamConversationContext) {
+        guard let ref = activeInboxRef else { return }
+        if seenRef != ref {
+            seenRef = ref
+            seenMessages = InboxReadVisibility()
+        }
+        let row = context.model.inboxRow(for: context.conversation)
+        let baseline = max(row?.readThrough ?? 0, context.conversation.lastReadSeq)
+        let through = seenMessages.observe(sequences, after: baseline)
+        if let row, through > baseline { inbox.sawContent(row, through: through) }
     }
 
     private func banners(_ context: TeamConversationContext) -> some View {
@@ -395,7 +406,7 @@ struct TeamConversationView: View {
         let container: CGFloat
     }
 
-    private func stream(_ context: TeamConversationContext, messages: [TeamMessage]) -> some View {
+    private func stream(_ context: TeamConversationContext, messages: [TeamMessage], readRef: InboxRef?) -> some View {
         let conversation = context.conversation
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let streamMessages = messages.map(StreamMessage.init)
@@ -455,11 +466,19 @@ struct TeamConversationView: View {
                         StreamUnreadDivider().id(row.key)
                     case let .message(item, grouped):
                         if let message = byID[item.id] {
+                            let reading = visibleMessageIDs.contains(row.key) ? readRef : nil
                             TeamMessageCell(
                                 message: message, grouped: grouped, context: context, quote: quote(of: message, byID: byID, context: context),
                                 onReply: locked ? nil : { startReply($0) },
                                 onEdit: context.isMine(message) && context.participant && message.decision == nil && message.kind != "visualization" ? { beginEdit($0) } : nil,
                                 onRecall: context.isMine(message) && context.participant && message.decision == nil ? { recalling = $0 } : nil)
+                            .task(id: reading) {
+                                guard let reading else { return }
+                                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                                guard !Task.isCancelled, reading == activeInboxRef, visibleMessageIDs.contains(row.key),
+                                      !context.model.offline, inbox.notificationPreview == nil else { return }
+                                observeVisible([message.seq], context: context)
+                            }
                             .id(row.key)
                         }
                     }
@@ -534,8 +553,6 @@ struct TeamConversationView: View {
             if placed && !atBottom {
                 Button {
                     withAnimation(.lxMotion(reduceMotion)) { position.scrollTo(edge: .bottom) }
-                    if let ref = activeInboxRef, let row = inbox.row(ref) { inbox.markRead([row]) }
-                    seenSeq = newest
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.down")

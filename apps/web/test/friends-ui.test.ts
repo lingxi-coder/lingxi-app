@@ -38,7 +38,7 @@ scenario('the root: requests first, then friends by last activity with their pre
     f.cards = [
       card('bob', { lastSeq: 5, lastReadSeq: 3, lastMessage: pointer(5, { at: at(2), preview: 'See you at 3' }) }),
       card('carol', { lastSeq: 7, lastReadSeq: 7, lastMessage: pointer(7, { at: at(3, 9), preview: 'Thanks!', author: { kind: 'user', uid } }) }),
-      card('dave'), card('erin', { state: 'incoming', note: 'Hi, it is Erin', handle: 'erin_w' }), card('finn', { state: 'outgoing' }),
+      card('dave', { unreadCount: 0, manualUnread: true }), card('erin', { state: 'incoming', note: 'Hi, it is Erin', handle: 'erin_w' }), card('finn', { state: 'outgoing' }),
     ];
   });
   context.after(() => workspace.close());
@@ -50,8 +50,10 @@ scenario('the root: requests first, then friends by last activity with their pre
   assert.deepEqual(rows.map(row => textOf(row.findAll((node: any) => classes(node).includes('tw-row-title'))[0])), ['Carol', 'Bob', 'Dave'], 'the newest message first, the friend with none last');
   const preview = (row: any) => textOf(row.findAll((node: any) => classes(node).includes('tw-row-preview'))[0]);
   assert.deepEqual(rows.map(preview), ['You: Thanks!', 'See you at 3', 'No messages yet']);
-  assert.deepEqual(rows.map(row => row.props['data-unread']), [false, true, false]);
-  const badges = page.byClass('tw-badge'); assert.equal(badges.length, 1); assert.equal(textOf(badges[0]), '2'); assert.equal(badges[0].props['aria-label'], '2 unread');
+  assert.deepEqual(rows.map(row => row.props['data-unread']), [false, true, true]);
+  const badges = page.byClass('tw-badge');
+  assert.deepEqual(badges.map(textOf), ['2', '']);
+  assert.deepEqual(badges.map((badge: any) => badge.props['aria-label']), ['2 unread', 'Unread']);
   assert.ok(text.includes('Today') || /\d/.test(text), 'a time sits on each row with a message');
 
   const filter = page.oneByLabel('Search friends');

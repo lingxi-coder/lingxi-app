@@ -22,7 +22,24 @@ export type StreamRow =
   | { type: 'message'; key: string; message: TeamMessage; grouped: boolean };
 
 const dayFormatters = new Map<string, Intl.DateTimeFormat>();
-const clockFormatters = new Map<string, Intl.DateTimeFormat>();
+const listTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+const listTimeOptions = {
+  clock: { hour: 'numeric', minute: '2-digit' },
+  weekday: { weekday: 'short' },
+  date: { month: 'short', day: 'numeric' },
+  year: { year: 'numeric', month: 'short', day: 'numeric' },
+} satisfies Record<string, Intl.DateTimeFormatOptions>;
+
+function formatListInstant(ms: number, locale: string, timeZone: string | undefined, style: keyof typeof listTimeOptions): string {
+  const key = `${locale}:${timeZone ?? ''}:${style}`;
+  let formatter = listTimeFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, { timeZone, ...listTimeOptions[style] });
+    if (listTimeFormatters.size >= 64) listTimeFormatters.clear();
+    listTimeFormatters.set(key, formatter);
+  }
+  return formatter.format(ms);
+}
 /** `YYYY-MM-DD` of an instant in a time zone, comparable as a string. */
 function dayKey(ms: number, timeZone?: string): string {
   const id = timeZone ?? '';
@@ -32,9 +49,9 @@ function dayKey(ms: number, timeZone?: string): string {
   const get = (type: string) => parts.find(part => part.type === type)?.value ?? '';
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
-function previousDay(key: string): string {
+function previousDay(key: string, days = 1): string {
   const [year, month, day] = key.split('-').map(Number) as [number, number, number];
-  return new Date(Date.UTC(year, month - 1, day - 1)).toISOString().slice(0, 10);
+  return new Date(Date.UTC(year, month - 1, day - days)).toISOString().slice(0, 10);
 }
 function instant(value: string | null | undefined): number | undefined {
   if (!value) return undefined;
@@ -55,15 +72,7 @@ export function dayLabel(ms: number, now: Date | number, locale: string, timeZon
 /** Hour and minute of a message in the viewer's locale. Empty for a missing or invalid time. */
 export function formatClock(value: string | null | undefined, locale: string, timeZone?: string): string {
   const ms = instant(value);
-  if (ms === undefined) return '';
-  const key = `${locale}:${timeZone ?? ''}`;
-  let formatter = clockFormatters.get(key);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat(locale, { timeZone, hour: 'numeric', minute: '2-digit' });
-    if (clockFormatters.size >= 32) clockFormatters.clear();
-    clockFormatters.set(key, formatter);
-  }
-  return formatter.format(ms);
+  return ms === undefined ? '' : formatListInstant(ms, locale, timeZone, 'clock');
 }
 
 /** Compact conversation-list time: clock today, "Yesterday", weekday this week, then the date. */
@@ -71,15 +80,12 @@ export function formatListTime(value: string | null | undefined, now: Date | num
   const ms = instant(value);
   if (ms === undefined) return '';
   const nowMs = asMs(now), day = dayKey(ms, timeZone), today = dayKey(nowMs, timeZone);
-  const zone = timeZone ? { timeZone } : {};
-  if (day === today) return formatClock(value, locale, timeZone);
+  if (day === today) return formatListInstant(ms, locale, timeZone, 'clock');
   if (day === previousDay(today)) return teamsText(locale)('tw_day_yesterday');
   // Two to six days back a weekday name is unambiguous; seven days back would repeat today's.
-  let sixDaysAgo = today;
-  for (let i = 0; i < 6; i++) sixDaysAgo = previousDay(sixDaysAgo);
-  if (day >= sixDaysAgo && day < today) return new Intl.DateTimeFormat(locale, { ...zone, weekday: 'short' }).format(ms);
+  if (day >= previousDay(today, 6) && day < today) return formatListInstant(ms, locale, timeZone, 'weekday');
   const sameYear = day.slice(0, 4) === today.slice(0, 4);
-  return new Intl.DateTimeFormat(locale, { ...zone, month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) }).format(ms);
+  return formatListInstant(ms, locale, timeZone, sameYear ? 'date' : 'year');
 }
 
 const postTimeFormatters = new Map<string, Intl.RelativeTimeFormat>();
@@ -101,7 +107,7 @@ const sameAuthor = (a: TeamMessage['author'], b: TeamMessage['author']) => autho
 
 /** The first unread message written by someone else: where the "new messages" divider goes. */
 export function firstUnreadMessage(messages: readonly TeamMessage[], lastReadSeq: number, uid: string): TeamMessage | undefined {
-  return messages.find(message => message.seq > lastReadSeq && !(message.author.kind === 'user' && message.author.uid === uid));
+  return messages.find(message => message.seq > lastReadSeq && !message.recalled && !(message.author.kind === 'user' && message.author.uid === uid));
 }
 
 /**

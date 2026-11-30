@@ -166,12 +166,11 @@ final class FriendsWorkspace {
     /// The team offers in the order of D27: live before expired, the newest first, then the team id.
     var sortedOffers: [TeamOffer] { FriendsLogic.sortedOffers(offers, nowMs: clockMs) }
     func isBusy(offer: TeamOffer) -> Bool { offerBusy.contains(offer.teamId) }
-    /// The unread count a row shows (D13): the card's, except for the chat on screen.
-    func unread(of card: FriendCard) -> Int {
-        guard uid == InboxStore.shared.uid, let team = card.teamId, let generation = card.generation else { return 0 }
+    func unread(of card: FriendCard) -> InboxUnread {
+        guard uid != nil, let team = card.teamId, let generation = card.generation else { return InboxUnread() }
         let ref = InboxRef(kind: .team, sourceId: team, conversationId: FriendsLogic.chatConversationID, generation: generation)
-        guard let row = InboxStore.shared.row(ref) else { return 0 }
-        return max(row.manualUnread ? 1 : 0, row.unreadCount)
+        if uid == InboxStore.shared.uid, let row = InboxStore.shared.row(ref) { return row.unread }
+        return InboxUnread(count: card.unread, manual: card.manualUnread)
     }
     func isBusy(_ uid: String) -> Bool { busy.contains(uid) }
 

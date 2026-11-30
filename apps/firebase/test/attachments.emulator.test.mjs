@@ -96,8 +96,14 @@ test('attachments: a picture and a document are uploaded in parts, sent, and rea
   await assert.rejects(execute('readAttachmentPart', { attachmentId: first.uploadId, index: 3 }, owner), { code: 'UPLOAD_PART_INVALID' });
   await assert.rejects(execute('readAttachmentPart', { attachmentId: 'upload_unknown', index: 0 }, owner), { code: 'ATTACHMENT_REQUIRED' });
   // Files alone are a message too, listed by their names.
-  const alone = await send([(await upload(pdf(2048), { name: 'tickets.pdf', mime: 'application/pdf' })).uploadId]);
+  const ticket = await upload(pdf(2048), { name: 'tickets.pdf', mime: 'application/pdf' });
+  const alone = await send([ticket.uploadId]);
   assert.deepEqual([(await messageData(alone.messageId)).text, (await chatData()).lastMessage.preview, (await chatData()).lastSeq], ['', 'tickets.pdf', 2]);
+  await execute('revokeAttachment', { attachmentId: first.uploadId, changeId: 'revoke_older_file' });
+  assert.equal((await chatData()).lastMessage.preview, 'tickets.pdf');
+  await execute('revokeAttachment', { attachmentId: ticket.uploadId, changeId: 'revoke_latest_file' });
+  const last = (await chatData()).lastMessage;
+  assert.deepEqual([last.id, last.seq, last.preview, last.recalled], [alone.messageId, 2, '', undefined]);
 });
 
 test('one reply can mention a participant, ask a Bot and carry an attachment', options, async () => {

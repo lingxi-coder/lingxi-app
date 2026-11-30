@@ -45,6 +45,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -243,18 +245,19 @@ private fun InboxRow(
     var menu by remember { mutableStateOf(false) }
     val fallback = stringResource(R.string.inbox_untitled)
     val source = stringResource(inboxCategoryRes(row.category))
+    val preview = if (row.previewRecalled) stringResource(R.string.teams_message_recalled) else row.preview
     val stateLabel = when {
         row.offline -> stringResource(R.string.inbox_offline_summary)
         row.pendingActionCount > 0 -> stringResource(R.string.inbox_attention)
         row.attentionKind == "failure" -> stringResource(R.string.inbox_failure)
         row.notificationMode == "none" -> stringResource(R.string.inbox_muted)
-        row.preview.isBlank() -> when (row.state) {
+        preview.isBlank() -> when (row.state) {
             "completed" -> stringResource(R.string.inbox_completed)
             else -> ""
         }
         else -> ""
     }
-    val detail = listOf(row.context.ifBlank { source }, stateLabel, row.preview).filter { it.isNotBlank() }.joinToString(" · ")
+    val detail = listOf(row.context.ifBlank { source }, stateLabel, preview).filter { it.isNotBlank() }.joinToString(" · ")
     val time = remember(row.lastActivityAt) {
         row.lastActivityAt.takeIf { it > 0 }?.let {
             Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT))
@@ -275,8 +278,11 @@ private fun InboxRow(
             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (row.unread) {
-            Badge(Modifier.padding(start = 8.dp)) {
-                Text(if (row.unreadCount >= 100) "99+" else maxOf(row.unreadCount, 1).toString())
+            val modifier = Modifier.padding(start = 8.dp)
+            if (row.unreadCount > 0) Badge(modifier) { Text(if (row.unreadCount >= 100) "99+" else row.unreadCount.toString()) }
+            else {
+                val unreadLabel = stringResource(R.string.inbox_unread)
+                Badge(modifier.semantics { contentDescription = unreadLabel })
             }
         }
         Box {

@@ -68,15 +68,14 @@ internal fun FriendsTab(
     val state by workspace.state.collectAsStateWithLifecycle()
     val inbox = if (workspaceOverride == null) remember(context) { com.lingxi.code.inbox.InboxController.get(context.applicationContext) } else null
     val inboxProjection = inbox?.projectedRows?.collectAsStateWithLifecycle()?.value.orEmpty()
-    val inboxRows = inbox?.state?.collectAsStateWithLifecycle()?.value?.rows.orEmpty()
-    val projectedUnread = remember(inboxProjection, inboxRows, inbox, state.cards) {
+    val projectedUnread = remember(inboxProjection, inbox, state.cards) {
         val pairs = state.cards.associate { it.uid to it.pair }
-        if (inbox == null) null else (inboxProjection.values + inboxRows).mapNotNull { row ->
+        if (inbox == null) null else inboxProjection.values.mapNotNull { row ->
             val peer = row.peerUid ?: return@mapNotNull null
             val pair = pairs[peer] ?: return@mapNotNull null
-            if (row.category != "friend" || row.archived || row.ref.sourceId != pair.teamId
+            if (row.category != "friend" || row.ref.sourceId != pair.teamId
                 || row.ref.generation != pair.generation || row.ref.conversationId != FriendsLogic.CHAT_CONVERSATION_ID) return@mapNotNull null
-            peer to maxOf(row.unreadCount, if (row.manualUnread) 1 else 0)
+            peer to if (row.archived) com.lingxi.code.inbox.ConversationUnread(0) else row.unreadBadge
         }.toMap()
     }
     val link by workspace.link.state.collectAsStateWithLifecycle()

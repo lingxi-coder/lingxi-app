@@ -58,7 +58,8 @@ export function firestoreFriendCard(uid: string, value: DocumentData): FriendCar
     teamId: nonEmpty(value.teamId), generation: count(value.generation) || undefined, lastSeq: count(value.lastSeq), lastReadSeq: count(value.lastReadSeq),
     lastChangeSeq: count(value.lastChangeSeq),
     // Older counts may have come from a Bot DM. The chat's own sequence and read mark are the fallback.
-    unreadCount: value.unreadConversationId === FRIEND_CHAT ? count(value.unreadCount) : undefined, lastMessage });
+    unreadCount: value.unreadConversationId === FRIEND_CHAT ? count(value.unreadCount) : undefined,
+    manualUnread: value.unreadConversationId === FRIEND_CHAT && value.manualUnread === true ? true : undefined, lastMessage });
 }
 
 /** `users/{uid}/blocks/{other}` -> entry. The name may be missing on an entry made before names were kept. */
@@ -212,7 +213,7 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
   const { collection, doc, onSnapshot, orderBy, query, where } = sdk;
   let closed = false;
   const stops: (() => void)[] = [];
-  const personal = new Map<string,{unreadCount:number;manualUnreadRevision:number;pendingActionRevision?:number;failureRevision?:number}>();
+  const personal = new Map<string, Omit<import('./messages.js').ConversationReadState, 'lastReadSeq'>>();
   const readSeq = new Map<string, number>();
   let authorized = false;
   let offlineExpiry:ReturnType<typeof setTimeout>|undefined;
@@ -259,15 +260,21 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
       if(!current()) return;
       const value=mark.data(), lastReadSeq=value?.generation===scope.generation ? value.lastReadSeq : 0;
       readSeq.set(conversationId,lastReadSeq);
-      emit({kind:'read',conversationId,lastReadSeq,fromCache:mark.metadata.fromCache,...personal.get(conversationId)});
+      emit({kind:'read',conversationId,lastReadSeq,fromCache:mark.metadata.fromCache});
     },fail);
-    const own=sdk.onSnapshot(doc(db,'users',uid,'inbox','team:'+scope.teamId+':'+conversationId),mark=>{
+    const own=sdk.onSnapshot(doc(db,'users',uid,'inbox','team:'+scope.teamId+':'+conversationId),{includeMetadataChanges:true},mark=>{
       const row=mark.data();
-      if(!current() || row?.ref?.generation!==scope.generation) return;
-      const value={unreadCount:count(row.unreadCount)??0,manualUnreadRevision:count(row.manualUnreadRevision)??0,pendingActionRevision:count(row.pendingActionRevision),failureRevision:count(row.failureRevision)};
+      if(!current()) return;
+      if (row?.ref?.generation !== scope.generation) {
+        if (!mark.metadata.fromCache) personal.delete(conversationId);
+        return;
+      }
+      const value={unreadCount:count(row.unreadCount)??0,manualUnread:row.manualUnread===true,
+        unreadSourceRevision:count(row.sourceRevision)??0,unreadStateRevision:count(row.stateRevision)??0,
+        manualUnreadRevision:count(row.manualUnreadRevision)??0,pendingActionRevision:count(row.pendingActionRevision),failureRevision:count(row.failureRevision)};
       personal.set(conversationId,value);
       emit({kind:'read',conversationId,lastReadSeq:count(row.readThrough)??0,fromCache:mark.metadata.fromCache,...value});
-    },()=>{/* Existing installations may only expose the source read mark. */});
+    },()=>{ personal.delete(conversationId); });
     stopMessages=()=>{stopped=true;version++;stopChanges?.();read();own();};
     const recent = async (rebase = false) => {
       const ticket=++version;
@@ -334,7 +341,7 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
     }).catch(error=>{if(current())fail(error);});
   }
   function close(): void {
-    if(closed)return;closed = true; clearTimeout(offlineExpiry);stops.forEach(stop => stop()); stopMessages?.();stopExact?.();
+    if(closed)return;closed = true; clearTimeout(offlineExpiry);stops.forEach(stop => stop()); stopMessages?.();stopExact?.();stopRecent?.();
   }
   function decode(id:string,value:DocumentData):TeamConversation {
           const lastMessage = firestoreLastMessage(value.lastMessage);
@@ -352,6 +359,7 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
   }
   let sourceWindow:TeamConversation[]=[];
   let exact:TeamConversation|undefined, exactReady=!conversationId, stopExact:(()=>void)|undefined, windowCache=true;
+  let stopRecent: (() => void) | undefined;
   function updateDirectory() {
     if(!exactReady)return;
     const rows=sourceWindow.filter(row=>row.id!==conversationId || !stopExact);
@@ -376,44 +384,74 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
       membershipLease(uid,scope,0);emit({kind:'error',fromCache:snapshot.metadata.fromCache,error:'STALE_MEMBERSHIP'});close();
     }
   }, fail));
-  stops.push(onSnapshot(query(memberConversations, sdk.limit(50)),
-    { includeMetadataChanges: true }, snapshot => {
-      if (closed) return;
-      let conversations: TeamConversation[];
-      try {
-        conversations = snapshot.docs.map(snapshot => {
-          return decode(snapshot.id,snapshot.data());
+  type DirectoryPage = import('firebase/firestore').QuerySnapshot;
+  let idPage: DirectoryPage | undefined, recentPage: DirectoryPage | undefined;
+  let recentIndexAvailable = true;
+  function receiveDirectory(snapshot: DirectoryPage) {
+    if (closed || !idPage) return;
+    // Most teams fit in a single membership query. Only a full ID window needs the
+    // activity index. Empty conversations have no nested timestamp and fill the remaining slots.
+    const recent = recentPage?.docs ?? [];
+    const seen = new Set(recent.map(doc => doc.id));
+    const rows = recent.concat(idPage.docs.filter(doc => !seen.has(doc.id)
+      && (!recentPage || recentPage.metadata.fromCache || !doc.data().lastMessage?.at))).slice(0, 50);
+    windowCache = idPage.metadata.fromCache || (idPage.docs.length === 50 && recentIndexAvailable
+      && (!recentPage || recentPage.metadata.fromCache));
+    try {
+      sourceWindow = rows.map(doc => decode(doc.id, doc.data()));
+    } catch {
+      emit({ kind:'error', fromCache:windowCache, error:'INVALID_DATA' }); close(); return;
+    }
+    if(!conversationId || sourceWindow.some(row=>row.id===conversationId)) {
+      stopExact?.();stopExact=undefined;exact=undefined;exactReady=true;
+    } else if(!stopExact){
+      exactReady=false;
+      // The selected channel may be outside the first page or still being created.
+      // A membership-filtered query can return an empty result while the create is in flight.
+      const selectedQuery = query(memberConversations, orderBy(sdk.documentId()), sdk.startAt(conversationId), sdk.endAt(conversationId));
+      stopExact=onSnapshot(selectedQuery,{includeMetadataChanges:true},snap=>{
+        if(closed)return;
+        if(snap.empty && snap.metadata.fromCache)return;
+        try {
+          const row = snap.docs[0];
+          exact = row ? decode(row.id, row.data()) : undefined;
+          exactReady=true;updateDirectory();
+        } catch {emit({kind:'error',fromCache:snap.metadata.fromCache,error:'INVALID_DATA'});close();}
+      },fail);
+    }
+    updateDirectory();
+    if (authorized && !snapshot.metadata.fromCache && conversationId && snapshot.docChanges().some(change => change.doc.id === conversationId && change.doc.data().participants?.some((value: string) => value.startsWith('shared_bot:')))) {
+      emit({ kind: 'signal', fromCache: false, signal: { conversationId } });
+    }
+  }
+  stops.push(onSnapshot(query(memberConversations, sdk.limit(50)), { includeMetadataChanges: true }, snapshot => {
+    if (closed) return;
+    idPage = snapshot;
+    if (snapshot.docs.length < 50) {
+      stopRecent?.(); stopRecent = undefined; recentPage = undefined;
+    } else if (!stopRecent && recentIndexAvailable) {
+      stopRecent = onSnapshot(query(memberConversations, orderBy('lastMessage.at', 'desc'), sdk.limit(50)),
+        { includeMetadataChanges: true }, page => {
+          if (closed) return;
+          recentPage = page;
+          receiveDirectory(page);
+        }, error => {
+          if (error.code !== 'failed-precondition') { fail(error); return; }
+          // The ID window remains usable while the composite index is building.
+          recentIndexAvailable = false;
+          recentPage = undefined;
+          if (idPage) receiveDirectory(idPage);
         });
-      } catch {
-        // A conversation that breaks the stored contract is not shown half-parsed; the team's listeners stop with the error.
-        emit({ kind: 'error', fromCache: snapshot.metadata.fromCache, error: 'INVALID_DATA' });
-        close();
-        return;
-      }
-      sourceWindow=conversations;
-      windowCache=snapshot.metadata.fromCache;
-      if(!conversationId || conversations.some(row=>row.id===conversationId)) {
-        stopExact?.();stopExact=undefined;exact=undefined;exactReady=true;
-      } else if(!stopExact){
-        exactReady=false;
-        // The selected channel may be outside the first page or still being created.
-        // A membership-filtered query can return an empty result while the create is in flight.
-        const selectedQuery = query(memberConversations, orderBy(sdk.documentId()), sdk.startAt(conversationId), sdk.endAt(conversationId));
-        stopExact=onSnapshot(selectedQuery,{includeMetadataChanges:true},snap=>{
-          if(closed)return;
-          if(snap.empty && snap.metadata.fromCache)return;
-          try {
-            const row = snap.docs[0];
-            exact = row ? decode(row.id, row.data()) : undefined;
-            exactReady=true;updateDirectory();
-          } catch {emit({kind:'error',fromCache:snap.metadata.fromCache,error:'INVALID_DATA'});close();}
-        },fail);
-      }
-      updateDirectory();
-      if (authorized && !snapshot.metadata.fromCache && conversationId && snapshot.docChanges().some(change => change.doc.id === conversationId && change.doc.data().participants?.some((value: string) => value.startsWith('shared_bot:')))) {
-        emit({ kind: 'signal', fromCache: false, signal: { conversationId } });
-      }
-    }, fail));
+    }
+    receiveDirectory(snapshot);
+  }, fail));
+  stops.push(onSnapshot(query(collection(db, 'users', uid, 'inboxSignals'), sdk.limit(16)),
+    { includeMetadataChanges: true }, snapshot => {
+      if (closed || snapshot.metadata.fromCache) return;
+      const revisions: Record<string, number> = {};
+      for (const doc of snapshot.docs) revisions[doc.id] = count(doc.data().revision) ?? 0;
+      emit({ kind:'readInvalidation', fromCache:false, shards:Object.keys(revisions), revisions });
+    }, () => { /* Older installations still provide the selected conversation's source and personal reads. */ }));
   // Subscribe only to sanitized invalidation stamps; task state uses authenticated commands.
   stops.push(onSnapshot(collection(db, ...root, 'signals'), { includeMetadataChanges: true }, snapshot => {
     if (authorized && !snapshot.metadata.fromCache) emit({ kind: 'signal', fromCache: false, signal: { bots: true } });

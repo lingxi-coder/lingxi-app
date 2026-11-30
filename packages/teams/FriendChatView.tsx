@@ -15,6 +15,7 @@ import { useTeamsText } from './i18n.js';
 import type {InboxNoticeTarget} from '../inbox/contracts';
 export interface FriendChatViewProps extends FriendsViewProps {
   notificationTarget?:InboxNoticeTarget;
+  covered?: boolean;
   renderMarkdown?: RenderMarkdown;
   /** The current time for "Today" and "Yesterday". Defaults to now. */
   now?: number | Date;
@@ -56,7 +57,7 @@ function Unavailable({ locale, onBack }: { locale: string; onBack(): void }): Re
   </section>;
 }
 
-function PairChat({ notificationTarget,workspace, snapshot, renderAvatar, renderMarkdown, locale, now, chat, pair }: FriendChatViewProps & { chat: FriendChat; pair: TeamsWorkspace }): ReactElement {
+function PairChat({ notificationTarget,workspace, snapshot, renderAvatar, renderMarkdown, locale, now, chat, pair, covered }: FriendChatViewProps & { chat: FriendChat; pair: TeamsWorkspace }): ReactElement {
   const t = useTeamsText(locale);
   const view = useSyncExternalStore(pair.subscribe, pair.getSnapshot);
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
@@ -107,6 +108,7 @@ function PairChat({ notificationTarget,workspace, snapshot, renderAvatar, render
     <div className="tw-friends-thread">
       {welcome ? <p className="tw-banner" role="status">{nowFriends(chat.name, locale)}</p> : null}
       <TeamConversationView notificationTarget={targetMatches ? notificationTarget : undefined} workspace={pair} snapshot={view} renderAvatar={renderAvatar} renderMarkdown={renderMarkdown} locale={locale} now={now}
+        covered={covered || profile}
         friend={friendChat ? { uid: chat.uid, name: chat.name, handle: chat.handle, actions, onOpenProfile: () => setProfile(true) } : undefined}
         onBack={friendChat ? undefined : toChat} />
     </div>

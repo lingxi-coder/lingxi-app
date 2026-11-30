@@ -99,7 +99,7 @@ internal fun FriendsListScreen(
     onJoinOffer: (String) -> Unit,
     onDeclineOffer: (String) -> Unit,
     modifier: Modifier = Modifier,
-    projectedUnread: Map<String, Int>? = null,
+    projectedUnread: Map<String, com.lingxi.code.inbox.ConversationUnread>? = null,
 ) {
     val locale = LocalConfiguration.current.locales[0]
     val collator = remember(locale) { FriendsLogic.friendCollator(locale) }
@@ -237,7 +237,8 @@ internal fun FriendsListScreen(
                             Text(stringResource(R.string.friends_filter_empty), Modifier.fillMaxWidth().padding(24.dp).testTag(FriendsTags.FILTER_EMPTY), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         else -> items(shown, key = { "friend-${it.uid}" }) { card ->
-                            val unread = projectedUnread?.get(card.uid) ?: if (projectedUnread == null) FriendsLogic.unreadShown(card, state.openChatUid) else 0
+                            val unread = projectedUnread?.get(card.uid) ?: com.lingxi.code.inbox.ConversationUnread(
+                                if (projectedUnread == null) FriendsLogic.unreadShown(card, state.openChatUid) else FriendsLogic.unreadOf(card), card.manualUnread)
                             FriendRow(
                                 card, TeamsListLogic.pointerPreview(card.lastMessage, uid, strings), listTimeText(card.lastAtMs, now), unread,
                                 selected = card.uid == openChatUid, onClick = { onOpenChat(card.uid) },
@@ -274,7 +275,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.requestGroup(
 }
 
 @Composable
-private fun FriendRow(card: FriendCard, preview: String, time: String, unread: Int, selected: Boolean, onClick: () -> Unit) {
+private fun FriendRow(card: FriendCard, preview: String, time: String, unread: com.lingxi.code.inbox.ConversationUnread, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
@@ -285,15 +286,15 @@ private fun FriendRow(card: FriendCard, preview: String, time: String, unread: I
         PersonAvatar(card.uid, card.displayName, 40.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(card.displayName.ifEmpty { stringResource(R.string.teams_member) }, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (time.isNotEmpty()) Text(time, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(card.displayName.ifEmpty { stringResource(R.string.teams_member) }, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = if (unread.active) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (time.isNotEmpty()) Text(time, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = if (unread.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    preview, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Normal,
-                    color = if (unread > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    preview, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = if (unread.active) FontWeight.Bold else FontWeight.Normal,
+                    color = if (unread.active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                if (unread > 0) { Spacer(Modifier.width(8.dp)); UnreadBadge(unread) }
+                if (unread.active) { Spacer(Modifier.width(8.dp)); UnreadBadge(unread.count, manual = unread.manual) }
             }
         }
     }

@@ -133,11 +133,14 @@ internal fun TeamConversationScreen(
         }
     }
     val inboxProjection by workspace.inbox.projectedRows.collectAsState()
+    val inboxSignals by workspace.inbox.signalRevisions.collectAsState()
     val inboxRows by workspace.inbox.state.collectAsState()
-    val unread = (inboxRows.rows.firstOrNull { it.ref == inboxRef } ?: inboxProjection[inboxRef.key])
-        ?.takeIf { it.ref == inboxRef }?.let { maxOf(it.unreadCount, if (it.manualUnread) 1 else 0) } ?: 0
+    val inboxRow = inboxProjection[inboxRef.key]?.takeIf { it.ref == inboxRef }
     val cache = messaging.cache
     val conversation = cache?.conversations?.firstOrNull { it.id == conversationId }
+    val directoryRead = messaging.authorizedDirectoryReads(inboxSignals)[conversationId]
+    val hasUnread = if (conversation != null && directoryRead?.supersedes(inboxRow) == true) directoryRead.badge(conversation.lastSeq).active
+        else inboxRow?.unread == true
     val creation = cache?.creation?.takeIf { (it.optJSONObject("payload") ?: it).optString("conversationId") == conversationId }
     val members = teams.detail?.members.orEmpty()
     val strings = rememberTeamsListStrings()
@@ -194,7 +197,7 @@ internal fun TeamConversationScreen(
                 error = messaging.error.takeIf { it.isNotEmpty() && it != "SERVICE_UNAVAILABLE" },
                 offline = messaging.directoryReady && messaging.offline,
                 onReconnect = workspace::reconnect,
-                onMarkRead = if (friend == null && conversation != null && unread > 0 && online) {
+                onMarkRead = if (friend == null && conversation != null && hasUnread && online) {
                     { workspace.messagingModel.markRead(conversation.id, conversation.lastSeq) }
                 } else null,
             )
@@ -203,7 +206,7 @@ internal fun TeamConversationScreen(
         when {
             conversation == null && creation != null -> PendingConversation(creation, onDiscard = { workspace.messagingModel.discardCreation(); onBack() }, modifier = Modifier.weight(1f))
             conversation == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
-            else -> ConversationBody(workspace, uid, team, teams, messaging, conversation, label, members, strings, online, onRecall = { recalling = it }, modifier = Modifier.weight(1f), disclosure = friend == null)
+            else -> ConversationBody(workspace, uid, team, teams, messaging, conversation, label, members, strings, online, inboxRow, directoryRead, inboxRows.dmReceipts, onRecall = { recalling = it }, modifier = Modifier.weight(1f), disclosure = friend == null)
         }
     }
 
@@ -218,7 +221,7 @@ internal fun TeamConversationScreen(
         else TeamTriageRules.bots(conversation, bots, TeamMemberRef(uid, team.generation)).filter { it.sharedBotId !in triageDenied }
     if (showDetails && conversation != null) ConversationDetailsSheet(
         conversation = conversation, label = label, members = members, bots = bots, uid = uid, strings = strings,
-        unread = unread, online = online,
+        hasUnread = hasUnread, online = online,
         onMarkRead = { workspace.messagingModel.markRead(conversation.id, conversation.lastSeq) }, onDismiss = { showDetails = false },
         onAutoReply = { targets, maxReplies, humanMentions -> val revision = conversation.autoReply?.revision ?: 0; autoReplySent = revision
             workspace.messagingModel.setConversationAutoReply(conversation.id, revision, targets, maxReplies, humanMentions, onFailed = { autoReplySent = null }) },
@@ -299,7 +302,8 @@ private fun PendingConversation(creation: JSONObject, onDiscard: () -> Unit, mod
 @Composable
 private fun ConversationBody(
     workspace: TeamsWorkspace, uid: String, team: TeamSummary, teams: TeamsState, messaging: TeamMessagingState, conversation: TeamMessageConversation,
-    label: String, members: List<TeamMember>, strings: TeamsListStrings, online: Boolean, onRecall: (TeamMessage) -> Unit, modifier: Modifier,
+    label: String, members: List<TeamMember>, strings: TeamsListStrings, online: Boolean,
+    inboxRow: com.lingxi.code.inbox.InboxItem?, directoryRead: TeamDirectoryRead?, dmReceipts: Boolean, onRecall: (TeamMessage) -> Unit, modifier: Modifier,
     disclosure: Boolean = true,
 ) {
     val conversationId = conversation.id
@@ -310,15 +314,14 @@ private fun ConversationBody(
     val messages = thread?.messages.orEmpty()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
-    val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED) && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val inboxRef = remember(team.id, conversationId, team.generation) { com.lingxi.code.inbox.InboxRef("team", team.id, conversationId, team.generation) }
-    val inboxState by workspace.inbox.state.collectAsState()
-    val row = inboxState.rows.firstOrNull { it.ref == inboxRef }
-    val readThrough = maxOf(row?.readThrough ?: 0, conversation.lastReadSeq)
+    val readThrough = maxOf(inboxRow?.readThrough ?: 0, directoryRead?.lastReadSeq ?: 0, conversation.lastReadSeq)
+    val readReady = inboxRow != null || directoryRead != null || messaging.readsReady
     var receipt by remember(uid, inboxRef) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(uid, inboxRef, inboxState.dmReceipts, conversation.lastSeq, messaging.offline, foreground) {
+    LaunchedEffect(uid, inboxRef, dmReceipts, conversation.kind, conversation.participants, messaging.offline, foreground) {
         receipt = null
-        if (!foreground || !inboxState.dmReceipts || messaging.offline || conversation.kind != "dm" ||
+        if (!foreground || !dmReceipts || messaging.offline || conversation.kind != "dm" ||
             conversation.participants.size != 2 || conversation.participants.any { !it.startsWith("user:") }) return@LaunchedEffect
         while (true) {
             receipt = try { workspace.inbox.peerReceipt(inboxRef) }
@@ -333,10 +336,10 @@ private fun ConversationBody(
     val tick = rememberNowState(1_000L)
 
     // The divider stays where it was when the conversation opened, even while automatic mark-read advances the watermark.
-    var anchor by remember(conversationId) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(conversationId, messaging.readsReady, thread != null) {
+    var anchor by remember(uid, inboxRef) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(uid, inboxRef, readReady, thread != null) {
         if (anchor == null && thread != null) {
-            if (messaging.readsReady) anchor = conversation.lastReadSeq else { delay(4_000); if (anchor == null) anchor = Long.MAX_VALUE }
+            if (readReady) anchor = readThrough else { delay(4_000); if (anchor == null) anchor = Long.MAX_VALUE }
         }
     }
     var startId by remember(conversationId) { mutableStateOf<String?>(null) }
@@ -404,20 +407,32 @@ private fun ConversationBody(
     LaunchedEffect(atBottom) { if (atBottom && thread?.hasLater != true) unseen = 0 }
     LaunchedEffect(heldOrphans.size) { if (initial && listState.isAtBottom()) listState.scrollToItem(maxOf(0, stream.lastIndex)) }
 
-    val visibleKeys by remember(listState) {
+    val minReadHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 16.dp.roundToPx() }
+    val visibleKeys by remember(listState, minReadHeight) {
         derivedStateOf {
             val info = listState.layoutInfo
-            info.visibleItemsInfo.filter { it.offset < info.viewportEndOffset && it.offset + it.size > info.viewportStartOffset }
+            info.visibleItemsInfo.filter {
+                minOf(it.offset + it.size, info.viewportEndOffset) - maxOf(it.offset, info.viewportStartOffset) >= minOf(minReadHeight, it.size) && it.size > 0
+            }
                 .mapNotNull { it.key as? String }.toSet()
         }
     }
-    val visibleSeq = remember(messages, visibleKeys) { messages.filter { "message:${it.id}" in visibleKeys }.map { it.seq } }
-    LaunchedEffect(initial, visibleSeq, readThrough, foreground, messaging.readsReady) {
-        if (!initial || !foreground || !messaging.readsReady) return@LaunchedEffect
-        val through = com.lingxi.code.inbox.contiguousVisibleRead(readThrough, visibleSeq)
-        if (through <= readThrough) return@LaunchedEffect
-        delay(300)
-        workspace.messagingModel.markRead(conversationId, through, automatic = true)
+    val visibleSeq = remember(byId, visibleKeys) {
+        visibleKeys.mapNotNullTo(mutableSetOf()) { key -> if (key.startsWith("message:")) byId[key.removePrefix("message:")]?.seq else null }
+    }
+    val readVisibility = remember(uid, inboxRef) { TeamReadVisibility() }
+    LaunchedEffect(uid, inboxRef, initial, visibleSeq, readThrough, foreground, readReady, online) {
+        if (!initial || !foreground || !readReady || !online) {
+            readVisibility.pause()
+            return@LaunchedEffect
+        }
+        while (true) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            readVisibility.observe(readThrough, visibleSeq, now)?.let { through ->
+                workspace.messagingModel.markRead(conversationId, through, automatic = true, observed = inboxRow, observedDirectory = directoryRead)
+            }
+            delay(readVisibility.nextDelay(now) ?: break)
+        }
     }
     var jumpAfterLoad by remember(conversationId) { mutableStateOf(false) }
     LaunchedEffect(jumpAfterLoad, messaging.loadingHistory, stream.lastOrNull()?.key) {
@@ -523,7 +538,6 @@ private fun ConversationBody(
             }
             if (initial && (!atBottom || thread?.hasLater == true)) Surface(
                 onClick = {
-                    workspace.messagingModel.markRead(conversationId, conversation.lastSeq)
                     if (thread?.hasLater == true) {
                         workspace.messagingModel.jumpLatest(conversationId)
                         jumpAfterLoad = true

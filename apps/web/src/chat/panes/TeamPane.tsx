@@ -20,12 +20,13 @@ interface Props {
   postId?: string;
   locale: string;
   friends?: FriendsApi;
+  covered?: boolean;
   /** The open conversation changed inside the pane (a new Bot DM, a details action): follow it in the address bar. */
   onFollow(target: ChatTarget): void;
 }
 
 /** One conversation of one team. A team the viewer is not in shows that, never another team. */
-export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationId, postId, locale, friends, onFollow }: Props) {
+export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationId, postId, locale, friends, covered, onFollow }: Props) {
   const t = useTeamsText(locale);
   const zh = locale === 'zh';
   const [drawer, setDrawer] = useState(false);
@@ -63,7 +64,7 @@ export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationI
         <TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
           sharedPostId={selected === conversationId ? postId : undefined} onExitPost={() => onFollow({ kind: 'team', teamId, conversationId })}
           detailsOpen={drawer} onToggleDetails={() => setDrawer(current => !current)} onOpenChannelSettings={() => setDrawer(false)}
-          covered={!!settings.active} onOpenTeamSettingsInChat={selected === conversationId ? opener => settings.open('general', opener) : undefined} />
+          covered={covered || !!settings.active || !!adding} onOpenTeamSettingsInChat={selected === conversationId ? opener => settings.open('general', opener) : undefined} />
       </div>
       {drawer ? <TeamDetailsDrawer snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar}
         onClose={() => setDrawer(false)} onAddFriend={friends ? setAdding : undefined} /> : null}

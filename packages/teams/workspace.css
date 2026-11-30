@@ -111,6 +111,8 @@
 .tw-team-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; border-radius: 24%; color: #fff; font-size: 11px; font-weight: 700; }
 .tw-team-mark > img { display: block; inline-size: 100%; block-size: 100%; border-radius: inherit; object-fit: cover; }
 .tw-badge { display: inline-block; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--tw-badge-bg); color: var(--tw-badge-fg); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; flex: none; }
+.tw-badge-dot { min-width: 8px; width: 8px; height: 8px; padding: 0; }
+@media (forced-colors: active) { .tw-badge-dot { background: CanvasText; forced-color-adjust: none; } }
 
 /* ── Menus ── */
 .tw-menu {

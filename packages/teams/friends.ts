@@ -17,7 +17,7 @@ export interface FriendCard {
   /** Both only when `friends`; the generation is read from the card, never assumed. */
   teamId?: string; generation?: number;
   /** The chat summary, only when `friends`. Each part is absent until the first message or read mark. */
-  lastSeq?: number; lastReadSeq?: number; unreadCount?:number; lastChangeSeq?: number; lastMessage?: Pointer;
+  lastSeq?: number; lastReadSeq?: number; unreadCount?: number; manualUnread?: boolean; lastChangeSeq?: number; lastMessage?: Pointer;
 }
 /** `users/{uid}/blocks/{other}`; `at` in epoch milliseconds. The name is the one the person had when blocked. */
 export interface BlockEntry { uid: string; at: number; displayName: string; handle?: string }

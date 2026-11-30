@@ -107,7 +107,7 @@ struct TeamConversationDetailsSheet: View {
             if conversation.kind == "channel" && !model.offline {
                 TeamVisualizationSettings(conversation: conversation.id, model: model)
             }
-            if unread > 0 {
+            if unread.isUnread {
                 Section {
                     Button("teams_mark_read", systemImage: "checkmark.circle") {
                         Task { await workspace.markRead(conversation.id) }

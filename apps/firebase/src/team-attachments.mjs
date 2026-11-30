@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { SharedBotError } from './shared-bots.mjs';
+import { contentPreview } from './team-message-preview.mjs';
 
 /**
  * Files in a Team message (detailed design 19). A member uploads a file for one Chat in parts, the service checks the whole
@@ -158,10 +159,13 @@ export async function revokeAttachment(store, { tx, team, identity, command: { p
   if (message && !message.recalled) {
     const changeSeq = chat.value.lastChangeSeq + 1, at = new Date(now);
     if (!Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
-    tx.update(messageRef, { attachments: message.attachments.map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a), changeSeq, changeId: p.changeId });
+    const attachments = message.attachments.map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
+    tx.update(messageRef, { attachments, changeSeq, changeId: p.changeId });
     tx.create(changeRef, { seq: changeSeq, messageId: upload.messageId, operation: 'edit', actorUid: identity.uid, generation: identity.generation,
       textDigest: createHash('sha256').update(message.text, 'utf8').digest('hex'), at });
-    tx.update(chat.ref, { lastChangeSeq: changeSeq, lastChange: { id: p.changeId, seq: changeSeq } });
+    const update = { lastChangeSeq: changeSeq, lastChange: { id: p.changeId, seq: changeSeq } };
+    if (chat.value.lastMessage?.id === upload.messageId) update['lastMessage.preview'] = contentPreview(message.text, attachments);
+    tx.update(chat.ref, update);
   }
   return { attachmentId: p.attachmentId, state: 'revoked' };
 }

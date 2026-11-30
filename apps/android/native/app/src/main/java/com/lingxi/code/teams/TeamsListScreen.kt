@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
@@ -65,6 +66,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
+import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.tabs.TabLogic
 import com.lingxi.code.theme.BotAvatar
 import com.lingxi.code.theme.ConversationLead
@@ -96,7 +98,7 @@ internal fun TeamsListScreen(
     onReviewTask: (String) -> Unit = {},
     onDiscardCommand: (String) -> Unit = {},
     modifier: Modifier = Modifier,
-    projectedUnread: Map<String, Int>? = null,
+    projectedUnread: Map<String, ConversationUnread>? = null,
 ) {
     val team = teams.teams.firstOrNull { it.id == teams.selectedId }
     val members = teams.detail?.members.orEmpty()
@@ -111,7 +113,8 @@ internal fun TeamsListScreen(
     val labels = remember(conversations, members, bots, uid, strings) { conversations.associate { it.id to TeamsListLogic.conversationLabel(it, members, uid, bots, strings) } }
     val visible = remember(conversations, labels, query) { conversations.filter { TeamsListLogic.conversationMatches(labels[it.id].orEmpty(), query) } }
     val groups = remember(visible, uid) { TeamsListLogic.groupConversations(visible, uid) }
-    val unreadOf = { c: TeamMessageConversation -> projectedUnread?.get(c.id) ?: if (projectedUnread == null && messaging.readsReady) TeamsListLogic.unreadCount(c) else 0 }
+    val unreadOf = { c: TeamMessageConversation -> projectedUnread?.get(c.id)
+        ?: ConversationUnread(if (projectedUnread == null && messaging.readsReady) TeamsListLogic.unreadCount(c) else 0) }
     val online = !messaging.offline
     val otherTeamsUnread = unreadByTeam.filterKeys { it != teams.selectedId }.values.sum()
     val invalid = messaging.error == "INVALID_DATA" || messaging.error == "INVALID_MESSAGE_SNAPSHOT"
@@ -219,7 +222,8 @@ internal fun TeamsListScreen(
                     for ((id, title, rows) in sections) {
                         if (rows.isEmpty()) continue
                         val isCollapsed = id in collapsed
-                        item(key = "section-$id") { SectionHeader(id, stringResource(title), isCollapsed, rows.sumOf { unreadOf(it) }, onClick = { onToggleSection(id) }) }
+                        item(key = "section-$id") { SectionHeader(id, stringResource(title), isCollapsed,
+                            ConversationUnread(rows.sumOf { unreadOf(it).count }, rows.any { unreadOf(it).manual }), onClick = { onToggleSection(id) }) }
                         if (!isCollapsed) items(rows, key = { "row-${it.id}" }) { conversation ->
                             val unread = unreadOf(conversation)
                             val last = conversation.lastMessage
@@ -230,7 +234,7 @@ internal fun TeamsListScreen(
                             }
                             ConversationRow(
                                 conversation, labels[conversation.id].orEmpty(), preview, listTimeText(last?.atMs, now), unread, selected = conversation.id == openConversationId,
-                                canMarkRead = unread > 0 && online, members = members, bots = bots, uid = uid, strings = strings,
+                                canMarkRead = unread.active && online, members = members, bots = bots, uid = uid, strings = strings,
                                 onClick = { onOpenConversation(conversation.id) }, onMarkRead = { onMarkRead(conversation) },
                             )
                         }
@@ -243,13 +247,13 @@ internal fun TeamsListScreen(
 
 /** A collapsible group heading (U11): the whole row is the 48 dp button, the chevron is decorative, the state is spoken as Expanded or Collapsed. */
 @Composable
-private fun SectionHeader(id: String, title: String, collapsed: Boolean, unread: Int, onClick: () -> Unit) {
+private fun SectionHeader(id: String, title: String, collapsed: Boolean, unread: ConversationUnread, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).disclosure(expanded = !collapsed, onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp).testTag(TeamsTags.section(id)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-        if (collapsed && unread > 0) UnreadBadge(unread)
+        if (collapsed && unread.active) UnreadBadge(unread.count, manual = unread.manual)
         Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(20.dp).rotate(if (collapsed) -90f else 0f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -273,12 +277,12 @@ private fun TeamBotRow(bot: TeamBotCard, enabled: Boolean, onClick: () -> Unit) 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationRow(
-    conversation: TeamMessageConversation, label: String, preview: String, time: String, unread: Int, selected: Boolean, canMarkRead: Boolean,
+    conversation: TeamMessageConversation, label: String, preview: String, time: String, unread: ConversationUnread, selected: Boolean, canMarkRead: Boolean,
     members: List<TeamMember>, bots: List<TeamBotCard>, uid: String, strings: TeamsListStrings, onClick: () -> Unit, onMarkRead: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val markRead = stringResource(R.string.teams_mark_read)
-    val weight = if (unread > 0) FontWeight.Bold else FontWeight.Normal
+    val weight = if (unread.active) FontWeight.Bold else FontWeight.Normal
     Box {
         Row(
             Modifier.fillMaxWidth()
@@ -291,12 +295,12 @@ private fun ConversationRow(
             ConversationLead(conversation, members, bots, uid, strings, 40.dp, label)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (time.isNotEmpty()) Text(time, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = if (unread.active) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (time.isNotEmpty()) Text(time, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = if (unread.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(preview, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = weight, color = if (unread > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (unread > 0) { Spacer(Modifier.width(8.dp)); UnreadBadge(unread) }
+                    Text(preview, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = weight, color = if (unread.active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (unread.active) { Spacer(Modifier.width(8.dp)); UnreadBadge(unread.count, manual = unread.manual) }
                 }
             }
         }
@@ -308,7 +312,12 @@ private fun ConversationRow(
 
 /** The unread pill; the number stops at `99+`. */
 @Composable
-internal fun UnreadBadge(count: Int, modifier: Modifier = Modifier) {
+internal fun UnreadBadge(count: Int, modifier: Modifier = Modifier, manual: Boolean = false) {
+    if (count == 0 && manual) {
+        val label = stringResource(R.string.inbox_unread)
+        Box(modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape).semantics { contentDescription = label })
+        return
+    }
     val text = TabLogic.tabBadgeText(count) ?: return
     Box(
         modifier.defaultMinSize(minWidth = 20.dp, minHeight = 20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).padding(horizontal = 6.dp),

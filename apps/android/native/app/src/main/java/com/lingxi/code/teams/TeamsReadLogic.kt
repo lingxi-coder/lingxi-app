@@ -16,3 +16,34 @@ internal object TeamsReadLogic {
         return newestRenderedSeq.takeIf { it > lastReadSeq }
     }
 }
+
+/** Dwell is per committed message, so a row entering the viewport does not restart its neighbours' clocks. */
+internal class TeamReadVisibility {
+    private val visibleSince = mutableMapOf<Long, Long>()
+    private val seen = sortedSetOf<Long>()
+    private var through = 0L
+
+    fun pause() = visibleSince.clear()
+
+    fun observe(readThrough: Long, visible: Set<Long>, nowMs: Long): Long? {
+        through = maxOf(through, readThrough)
+        val previous = through
+        seen.headSet(through, true).clear()
+        val iterator = visibleSince.iterator()
+        while (iterator.hasNext()) {
+            val (seq, since) = iterator.next()
+            val qualified = nowMs - since >= 300
+            if (seq > through && qualified) seen.add(seq)
+            if (seq <= through || qualified || seq !in visible) iterator.remove()
+        }
+        while (seen.remove(through + 1)) through++
+        // Match the retained message window, keeping the nearest gaps while browsing ahead.
+        while (seen.size > 200) seen.pollLast()
+        for (seq in visible) {
+            if (seq > through && seq !in seen && (seen.size < 200 || seq < seen.last())) visibleSince.putIfAbsent(seq, nowMs)
+        }
+        return through.takeIf { it > previous }
+    }
+
+    fun nextDelay(nowMs: Long): Long? = visibleSince.values.minOrNull()?.let { (it + 300 - nowMs).coerceAtLeast(1) }
+}

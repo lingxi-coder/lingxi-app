@@ -60,16 +60,48 @@ test('initial cache waits for server confirmation; errors and timeout still sett
 
 test('SDK message snapshots update views without any HTTP reads or durable history writes', async context => {
   const storage = memoryStorage(), source = fixture();
+  const loads = context.mock.method(storage, 'load');
   let timers = 0;
   context.mock.method(globalThis, 'setInterval', () => { timers++; throw new Error('Unexpected fixed polling'); });
   const model = new TeamMessaging(source.api, storage, uid, scope); context.after(() => model.close()); await model.start(); model.select(conversation.id);
   await until(() => !!model.state.threads[conversation.id]); await model.refresh();
   assert.equal(model.state.threads[conversation.id]!.messages[0]!.text, 'Synthetic');
   assert.equal(storage.records.size, 0); assert.equal(timers, 0);
+  const idleLoads = loads.mock.callCount();
+  source.emit({ uid, ...scope, kind: 'directory', fromCache: false, conversations: [conversation] });
+  source.emit({ uid, ...scope, kind: 'messages', conversationId: conversation.id, fromCache: false, replace: false, messages: [] });
+  assert.equal(loads.mock.callCount(), idleLoads, 'live snapshots do not reopen command storage');
+  await model.refresh();
+  assert.equal(loads.mock.callCount(), idleLoads + 1, 'one durable read on an explicit refresh of the idle queue');
   source.emit({ uid, ...scope, kind: 'messages', conversationId: conversation.id, fromCache: true, messages: [{ ...message, text: '', recalled: true, changeSeq: 10 }] });
   assert.equal(model.offline, true); assert.equal(model.state.threads[conversation.id]!.messages[0]!.text, '');
   source.emit({ uid, ...scope, kind: 'messages', conversationId: conversation.id, fromCache: false, messages: [{ ...message, text: '', recalled: true, changeSeq: 10 }] });
   assert.equal(model.offline, false);
+});
+
+test('a durable command arriving as a refresh finishes starts another cycle', async context => {
+  const storage = memoryStorage();
+  const sent: string[] = [];
+  const source = fixture(async command => { sent.push(command.action); return {} as never; });
+  const model = new TeamMessaging(source.api, storage, uid, scope);
+  context.after(() => model.close());
+  const key = projectionKey(uid, scope);
+  // Another tab publishes after the current cycle's last notification and completion check.
+  const notified = new Promise<void>(resolve => {
+    const unsubscribe = model.onChanged(() => {
+      unsubscribe();
+      queueMicrotask(() => queueMicrotask(() => {
+        storage.records.set(key, { ...pendingCommands(emptyProjection(uid, scope)), outbox: [{ command: {
+          ...scope, action: 'mutate', conversationId: conversation.id, operation: 'create',
+          messageId: 'new-message', changeId: 'new-change', text: 'Just queued',
+        } }] });
+        resolve(model.refresh());
+      }));
+    });
+  });
+  await Promise.all([model.refresh(), notified]);
+  assert.deepEqual(sent, ['mutate']);
+  assert.deepEqual(storage.records.get(key)?.outbox, []);
 });
 
 test('cross-device read snapshots are monotonic; wrong UID/generation and late selection are ignored', async context => {
@@ -82,6 +114,44 @@ test('cross-device read snapshots are monotonic; wrong UID/generation and late s
   assert.equal(model.state.threads[conversation.id]!.messages.length, 1);
   model.select('other-chat'); source.emit({ uid, ...scope, kind: 'messages', conversationId: conversation.id, fromCache: false, messages: [] });
   assert.equal(model.state.threads[conversation.id], undefined);
+});
+
+test('directory, read document and personal Inbox snapshots keep the newest recipient state', async context => {
+  const source = fixture(), storage = memoryStorage();
+  const loads = context.mock.method(storage, 'load');
+  const model = new TeamMessaging(source.api, storage, uid, scope);
+  context.after(() => model.close());
+  await model.start();
+  await model.refresh();
+  const directory = (row: TeamConversation) =>
+    source.emit({ uid, ...scope, kind: 'directory', fromCache: true, conversations: [row] });
+  const receipt = { uid, ...scope, kind: 'read' as const, conversationId: conversation.id, fromCache: false };
+  const latest = { ...receipt, lastReadSeq: 3, unreadCount: 1, manualUnread: true, manualUnreadRevision: 2,
+    unreadSourceRevision: 11, unreadStateRevision: 4 };
+  directory({ ...conversation, lastSeq: 8, lastChangeSeq: 11 });
+  const countBeforeReads = loads.mock.callCount();
+  source.emit(latest);
+  // An intervening message may be the viewer's own. The separate source cursor cannot recalculate the count.
+  source.emit({ ...receipt, lastReadSeq: 4 });
+  const row = model.state.conversations[0]!;
+  assert.equal(row.lastReadSeq, 4);
+  assert.equal(row.unreadCount, 1);
+  assert.equal(row.manualUnread, true);
+  source.emit({ ...latest, unreadCount: 7, unreadSourceRevision: 10, fromCache: true });
+  source.emit({ ...latest, manualUnread: false, unreadStateRevision: 3, fromCache: true });
+  assert.equal(model.state.conversations[0], row);
+  assert.equal(loads.mock.callCount(), countBeforeReads, 'read receipts do not reload the command outbox');
+  directory({ ...conversation, lastSeq: 8, lastChangeSeq: 11, unreadCount: 0 });
+  assert.equal(model.state.conversations[0], row, 'unversioned first directory of the next listener');
+  source.emit({ ...latest, lastReadSeq: 8, unreadCount: 0, manualUnread: false, unreadStateRevision: 5, manualUnreadRevision: 3 });
+  source.emit(latest);
+  assert.equal(model.state.conversations[0]?.unreadCount, 0);
+  assert.equal(model.state.conversations[0]?.manualUnread, false);
+  source.emit({ ...receipt, lastReadSeq: 8, personalMissing: true });
+  assert.equal(model.state.conversations[0]?.unreadCount, undefined);
+  assert.equal(model.state.conversations[0]?.manualUnreadRevision, undefined);
+  directory({ ...conversation, lastSeq: 9, lastReadSeq: 8, unreadCount: 0 });
+  assert.equal(model.state.conversations[0]?.unreadCount, undefined, 'legacy read mark survives another unverified directory');
 });
 
 test('switching channels overlaps listener handoff and ignores delayed callbacks from the old watch', async context => {

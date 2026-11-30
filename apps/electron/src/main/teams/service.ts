@@ -222,7 +222,7 @@ export class TeamsService {
       if (command.schemaVersion !== 1 || !['listSharedBots', 'createConversation', 'submit', 'pauseSharedBot', 'deleteSharedBot', 'answerWait', 'cancelTask', 'getTask', 'listTasks', 'listTriage', 'listHeldReplies', 'approveReply', 'rejectReply', 'readArtifact', 'listArtifactRevisions', 'reviseArtifact', 'listOperations', 'resolveOperation', 'readList', 'writeList', 'listHistory', 'decideWait', 'setConversationPolicy', 'setConversationAutoReply', 'setConversationBotScope', 'endTransfer',
         'createUpload', 'putUploadPart', 'finalizeUpload', 'cancelUpload', 'readAttachmentPart', 'revokeAttachment'].includes(command.action)) throw new Error('INVALID_INPUT');
       if (command.action === 'pauseSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
-    } else if (!['create', 'read', 'mutate', 'channelSettings', 'postHistory', 'postInteraction'].includes(command.action)) throw new Error('INVALID_INPUT');
+    } else if (!['create', 'read', 'readStates', 'mutate', 'channelSettings', 'postHistory', 'postInteraction'].includes(command.action)) throw new Error('INVALID_INPUT');
     await this.connect(expectedUid);
     const result = await this.checked<T>(expectedUid, '/messages', command);
     if (command.action === 'deleteSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);

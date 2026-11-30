@@ -41,6 +41,16 @@ struct InboxRef: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
+struct InboxUnread: Equatable, Sendable {
+    var count = 0
+    var manual = false
+    var isUnread: Bool { count > 0 || manual }
+
+    static func + (lhs: Self, rhs: Self) -> Self {
+        Self(count: lhs.count + rhs.count, manual: lhs.manual || rhs.manual)
+    }
+}
+
 struct InboxRow: Codable, Equatable, Identifiable, Sendable {
     var schemaVersion = 1
     var key: String
@@ -48,6 +58,7 @@ struct InboxRow: Codable, Equatable, Identifiable, Sendable {
     var category: InboxCategory
     var title: String
     var preview = ""
+    var previewRecalled: Bool?
     var context: String?
     var sourceLabel: String?
     var peerUid: String?
@@ -74,6 +85,7 @@ struct InboxRow: Codable, Equatable, Identifiable, Sendable {
 
     var id: String { key }
     var isUnread: Bool { manualUnread || unreadCount > 0 }
+    var unread: InboxUnread { InboxUnread(count: unreadCount, manual: manualUnread) }
     var needsAttention: Bool { pendingActionCount > 0 || mentionCount > 0 || attentionKind != nil }
     var valid: Bool {
         schemaVersion == 1 && ref.valid && key == ref.key &&
@@ -88,6 +100,12 @@ struct InboxRow: Codable, Equatable, Identifiable, Sendable {
                   manualUnreadRevision: manualUnreadRevision,
                   observedPendingActionRevision: pendingActionRevision,
                   observedFailureRevision: failureRevision)
+    }
+
+    /// The list response and the selected conversation can arrive in either order.
+    func isNewer(than other: Self) -> Bool {
+        sourceRevision >= other.sourceRevision && stateRevision >= other.stateRevision &&
+            (sourceRevision > other.sourceRevision || stateRevision > other.stateRevision)
     }
 
     static func ordered(_ left: Self, _ right: Self) -> Bool {

@@ -7,6 +7,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.Query
 import com.lingxi.code.inbox.InboxController
+import com.lingxi.code.inbox.InboxItem
 import com.lingxi.code.inbox.InboxOperation
 import com.lingxi.code.inbox.InboxRef
 import com.google.firebase.firestore.ListenerRegistration
@@ -18,6 +19,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -31,15 +39,19 @@ import java.util.UUID
 
 /**
  * [offline] = the SDK serves the directory or the open thread from its cache, or an HTTP step failed; [directoryCached] is the
- * directory snapshot alone (it gates automatic mark-read) and [directoryReady] says the first one has arrived. [readsReady] = every listed conversation has delivered its first
- * open thread has a private read mark. [botsLoaded] / [botsFailed] feed `composerLock`.
+ * directory snapshot alone and [directoryReady] says the first one has arrived. [readsReady] means the open thread's
+ * private read document is known, including a server-confirmed missing document. [botsLoaded] / [botsFailed] feed `composerLock`.
  */
 internal data class TeamMessagingState(val cache: TeamMessageCache? = null, val selected: String = "", val offline: Boolean = true, val error: String = "", val revoked: Boolean = false, val submitting: Boolean = false, val bots: List<TeamBotCard> = emptyList(), val tasks: List<TeamTask> = emptyList(), val artifact: TeamArtifact? = null,
     val directoryCached: Boolean = true, val directoryReady: Boolean = false, val readsReady: Boolean = false, val botsLoaded: Boolean = false, val botsFailed: Boolean = false,
     /** Counts the service's Bot change signals (a Bot, its tasks or its shared list changed). An open list reads itself again on each. */
     val botSignals: Long = 0, val loadingHistory: Boolean = false,
     /** Why the Bot of a Bot DM stayed silent, by task: the rows of the Bot's auto-reply log, read for the person who maintains the Bot and for nobody else ([TeamMessagingModel.loadTriageReasons]). */
-    val triageReasons: Map<String, TeamTriageItem> = emptyMap())
+    val triageReasons: Map<String, TeamTriageItem> = emptyMap(),
+    val directoryReads: Map<String, TeamDirectoryRead> = emptyMap(), val directoryReadEpoch: Long = -1) {
+    fun authorizedDirectoryReads(signals: com.lingxi.code.inbox.InboxSignalRevisions?): Map<String, TeamDirectoryRead> =
+        if (!directoryCached && signals?.epoch == directoryReadEpoch) directoryReads else emptyMap()
+}
 /**
  * The selected team's full messaging: directory, reads, signals, the open thread, the HTTP command journal and the Bot
  * cards and runs. Owned by [TeamsWorkspace], which starts and stops it; [scope] runs on the main thread.
@@ -77,6 +89,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     private var signalListener: ListenerRegistration? = null
     private var membershipReady = false
     private var directoryCached = true
+    private var directoryEpoch = 0L
     private var messagesCached = true
     private var botsDirty = true
     /** The tasks whose reason was already looked for, found or not: a task is looked for once. */
@@ -106,16 +119,26 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             if (error != null) { listenerFailed(error); return@addSnapshotListener }
             if (snapshot == null) return@addSnapshotListener
             try {
-                val previous = mutable.value.cache?.conversations?.associateBy { it.id } ?: emptyMap()
+                val previous = mutable.value.cache?.conversations.orEmpty()
+                val changes = snapshot.documentChanges
                 val conversations = try {
-                    snapshot.documents.map { doc -> TeamMessageConversation.fromDocument(doc.id, doc.data ?: throw TeamMessageFailure("INVALID_DATA"), previous[doc.id]?.lastReadSeq ?: 0, ::firestoreMillis) }
+                    if (changes.isEmpty()) previous else previous.toMutableList().apply {
+                        for (change in changes) {
+                            val old = if (change.oldIndex >= 0) removeAt(change.oldIndex) else null
+                            if (change.newIndex < 0) continue
+                            val doc = change.document
+                            add(change.newIndex, TeamMessageConversation.fromDocument(doc.id, doc.data, 0, ::firestoreMillis).merging(old))
+                        }
+                    }
                 } catch (_: TeamMessageFailure) {
                     // One bad conversation document stops this team's listeners; a half-parsed list is never shown.
                     invalidData(); return@addSnapshotListener
                 }
                 val ids = conversations.map { it.id }.toSet()
+                if (!directoryCached && snapshot.metadata.isFromCache) directoryEpoch++
                 directoryCached = snapshot.metadata.isFromCache
-                mutable.update { it.copy(cache = it.cache?.copy(conversations = conversations, threads = it.cache.threads.filterKeys(ids::contains)), offline = sdkOffline(), directoryCached = directoryCached, directoryReady = true) }
+                mutable.update { it.copy(cache = it.cache?.copy(conversations = conversations, threads = it.cache.threads.filterKeys(ids::contains)), offline = sdkOffline(), directoryCached = directoryCached, directoryReady = true,
+                    directoryReads = if (directoryCached) emptyMap() else it.directoryReads) }
                 val selectedId = mutable.value.selected
                 if (selectedId in ids && readListener == null) select(selectedId)
                 syncChanges()
@@ -138,6 +161,67 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         else mutable.update { it.copy(offline = true, error = "MESSAGE_LISTENER_FAILED") }
     }
     private fun sdkOffline(selected: String = mutable.value.selected): Boolean = directoryCached || (selected.isNotEmpty() && messagesCached)
+
+    /** The Inbox already covers its loaded page. Fetch other directory rows in batches and revalidate only changed account shards. */
+    suspend fun watchDirectoryReads() {
+        val accountInbox = inbox ?: return
+        val life = lifecycle
+        val directory = state.map { (if (it.directoryCached) emptyList() else it.cache?.conversations.orEmpty()) to directoryEpoch }.distinctUntilChanged()
+            .map { (rows, epoch) -> rows.map { it.id } to epoch }.distinctUntilChanged()
+        val pageIds = accountInbox.state.map { page ->
+            page.rows.filter { it.ref.kind == "team" && it.ref.sourceId == teamId && it.ref.generation == generation }
+                .mapTo(mutableSetOf()) { it.ref.conversationId }
+        }.distinctUntilChanged()
+        var signalEpoch = -1L
+        try {
+            combine(directory, pageIds, accountInbox.signalRevisions) { (ids, epoch), covered, signal ->
+                Triple(ids.filterNot(covered::contains), epoch, signal)
+            }.distinctUntilChanged().onEach { (missing, epoch, signal) ->
+                if (!active || life != lifecycle) throw CancellationException()
+                val retained = if (signal == null || signal.epoch != signalEpoch || directoryCached || epoch != directoryEpoch) emptyMap()
+                    else mutable.value.directoryReads.filterKeys(missing.toHashSet()::contains)
+                mutable.update { it.copy(directoryReads = retained) }
+                if (signal == null || directoryCached || epoch != directoryEpoch) return@onEach
+                signalEpoch = signal.epoch
+                val signals = signal.shards
+                val changed = missing.filter { id ->
+                    val read = retained[id]
+                    read == null || read.signalRevision != (signals[read.shard] ?: 0L)
+                }
+                for (ids in changed.chunked(51)) {
+                    if (directoryCached || epoch != directoryEpoch || accountInbox.signalRevisions.value?.epoch != signalEpoch) break
+                    val input = JSONObject().put("action", "readStates").put("conversationIds", JSONArray(ids))
+                    val response = call(input, life)
+                    val current = accountInbox.signalRevisions.value
+                    if (directoryCached || epoch != directoryEpoch || current == null || current.epoch != signalEpoch) break
+                    val currentSignals = current.shards
+                    val requested = ids.toHashSet()
+                    val reads = response.getJSONArray("states").objects().associate { row ->
+                        row.getString("id") to TeamDirectoryRead.parse(row, signals)
+                    }
+                    val old = mutable.value.directoryReads
+                    val next = TeamDirectoryRead.applyBatch(old, requested, reads, signals, currentSignals)
+                    val omitted = (requested - reads.keys).filterTo(mutableSetOf()) { id ->
+                        val shard = old[id]?.shard
+                        if (shard == null) signals == currentSignals else signals[shard] == currentSignals[shard]
+                    }
+                    accountInbox.invalidateTeamRows(uid, teamId, generation, omitted)
+                    mutable.update { it.copy(directoryReads = next, directoryReadEpoch = signalEpoch) }
+                }
+            }.retryWhen { error, attempt ->
+                val retry = life == lifecycle && retryDirectoryReads(error)
+                if (retry) delay(1_000L shl attempt.coerceAtMost(4).toInt())
+                retry
+            }.catch { error ->
+                if (error is CancellationException) throw error
+                if (life == lifecycle && error is TeamMessageFailure && (error.status == 401 || error.status == 403 || error.code == "STALE_MEMBERSHIP")) {
+                    accountInbox.invalidateTeamRows(uid, teamId, generation)
+                }
+            }.collect()
+        } finally {
+            if (life == lifecycle) mutable.update { it.copy(directoryReads = emptyMap()) }
+        }
+    }
     /** A stored document broke the contract: show nothing half-parsed, say so, and stop this team's listeners (Desktop `INVALID_DATA`). */
     private fun invalidData() {
         mutable.update { it.copy(cache = it.cache?.copy(conversations = emptyList(), threads = emptyMap()), selected = "", error = "INVALID_DATA", offline = true, bots = emptyList(), tasks = emptyList(), artifact = null, readsReady = false, triageReasons = emptyMap()) }
@@ -200,8 +284,9 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             if (!selectionCurrent(life, epoch, id)) return@addSnapshotListener
             if (error != null) { listenerFailed(error); return@addSnapshotListener }
             if (snapshot == null) return@addSnapshotListener
-            val seq = if (snapshot.getLong("generation") == generation) snapshot.getLong("lastReadSeq") ?: 0 else 0
-            mutable.update { it.copy(readsReady = true,
+            val current = snapshot.getLong("generation") == generation
+            val seq = if (current) snapshot.getLong("lastReadSeq") ?: 0 else 0
+            mutable.update { it.copy(readsReady = it.readsReady || current || !snapshot.metadata.isFromCache,
                 cache = it.cache?.copy(conversations = it.cache.conversations.map { c -> if (c.id == id) c.copy(lastReadSeq = maxOf(c.lastReadSeq, seq)) else c })) }
         }
         scope.launch { inbox?.prime(InboxRef("team", teamId, id, generation)) }
@@ -610,13 +695,17 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         for (uploadId in files) cancelUpload(uploadId)
     }
     fun discardCreation() = launchOperation { commit(lifecycle) { if ((it.creation?.optBoolean("attempted") == true && !it.creation.has("error")) || (it.creation?.optLong("leaseUntil") ?: 0) > System.currentTimeMillis()) throw TeamMessageFailure("MESSAGE_IN_FLIGHT"); it.copy(creation = null) } }
-    fun markRead(conversationId: String, seq: Long, automatic: Boolean = false) {
+    fun markRead(conversationId: String, seq: Long, automatic: Boolean = false, observed: InboxItem? = null,
+                 observedDirectory: TeamDirectoryRead? = null) {
         val ref = InboxRef("team", teamId, conversationId, generation)
         if (!active || !ref.isValid()) return
         if (inbox != null) {
-            val row = inbox.snapshot(ref)
-            val manualRevision = row?.manualUnreadRevision ?: 0L
-            inbox.mutate(InboxOperation.read(ref, seq, manualRevision, row?.pendingActionRevision, row?.failureRevision.takeUnless { automatic }), automatic = automatic)
+            val row = if (automatic) observed?.takeIf { it.ref == ref } else inbox.snapshot(ref)
+            val directory = if (automatic) observedDirectory else mutable.value.authorizedDirectoryReads(inbox.signalRevisions.value)[conversationId]
+            val operation = if (directory != null && directory.supersedes(row)) {
+                InboxOperation.read(ref, seq, directory.manualRevision, directory.pendingRevision, directory.failureRevision.takeUnless { automatic })
+            } else InboxOperation.read(ref, seq, row?.manualUnreadRevision ?: 0, row?.pendingActionRevision, row?.failureRevision.takeUnless { automatic })
+            inbox.mutate(operation, automatic = automatic)
             return
         }
         launchOperation {
@@ -798,3 +887,10 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
 
 /** A Firestore timestamp as epoch milliseconds; null for any other value (the strict `lastMessage.at` rule). */
 internal fun firestoreMillis(value: Any): Long? = (value as? Timestamp)?.let { it.seconds * 1000 + it.nanoseconds / 1_000_000 }
+
+internal fun retryDirectoryReads(error: Throwable): Boolean = when (error) {
+    is java.io.IOException, is com.google.firebase.FirebaseNetworkException -> true
+    is TeamMessageFailure -> error.status !in setOf(401, 403, 409) &&
+        (error.code == "SERVICE_UNAVAILABLE" || error.status == 429 || (error.status ?: 0) >= 500)
+    else -> false
+}

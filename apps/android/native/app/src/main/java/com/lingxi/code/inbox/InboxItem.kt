@@ -35,6 +35,10 @@ internal data class InboxCursor(val lastActivityAt: Long, val key: String, val p
         .apply { titleSort?.let { put("titleSort", it) } }
 }
 
+internal data class ConversationUnread(val count: Int, val manual: Boolean = false) {
+    val active get() = count > 0 || manual
+}
+
 internal data class InboxItem(
     val ref: InboxRef,
     val category: String,
@@ -67,9 +71,24 @@ internal data class InboxItem(
     val peerUid: String? = null,
     val remoteHostId: String? = null,
     val baselineCursor: Long = 0,
+    val previewRecalled: Boolean = false,
 ) {
     val key get() = ref.key
     val unread get() = manualUnread || unreadCount > 0
+    val unreadBadge get() = ConversationUnread(unreadCount, manualUnread)
+
+    /** Page, GET and mutation replies can finish out of order. A recipient count belongs to its source and personal revisions. */
+    fun mergeTeamSnapshot(previous: InboxItem?): InboxItem {
+        if (ref.kind != "team" || previous == null || previous.key != key) return this
+        if (ref.generation != previous.ref.generation) return if (ref.generation > previous.ref.generation) this else previous
+        val current = if (sourceRevision >= previous.sourceRevision && sourceCursor >= previous.sourceCursor &&
+            stateRevision >= previous.stateRevision && manualUnreadRevision >= previous.manualUnreadRevision &&
+            preferencesRevision >= previous.preferencesRevision && readThrough >= previous.readThrough) this else previous
+        val through = maxOf(readThrough, previous.readThrough)
+        return if (through == current.readThrough) current else current.copy(readThrough = through,
+            unreadCount = if (through >= current.sourceCursor) 0 else current.unreadCount,
+            mentionCount = if (through >= current.sourceCursor) 0 else current.mentionCount)
+    }
     val attention get() = pendingActionCount > 0 || mentionCount > 0 || !attentionKind.isNullOrEmpty()
     val needsBadge get() = !archived && (attention || unread)
 
@@ -93,6 +112,7 @@ internal data class InboxItem(
         .put("ref", JSONObject().put("kind", ref.kind).put("sourceId", ref.sourceId)
             .put("conversationId", ref.conversationId).put("generation", ref.generation))
         .put("category", category).put("title", title).put("preview", preview)
+        .apply { if (previewRecalled) put("previewRecalled", true) }
         .put("lastActivityAt", lastActivityAt).put("sourceCursor", sourceCursor).put("sourceRevision", sourceRevision)
         .put("readThrough", readThrough).put("unreadCount", unreadCount).put("mentionCount", mentionCount)
         .put("pendingActionCount", pendingActionCount).put("pendingActionRevision", pendingActionRevision ?: JSONObject.NULL)
@@ -116,6 +136,7 @@ internal data class InboxItem(
             if (category !in setOf(parsed.kind, "friend") || category == "friend" && parsed.kind != "team") return null
             return InboxItem(
                 ref = parsed, category = category, title = json.optString("title").take(240), preview = json.optString("preview").take(320),
+                previewRecalled = json.optBoolean("previewRecalled"),
                 lastActivityAt = json.optLong("lastActivityAt"), sourceCursor = json.optLong("sourceCursor"),
                 sourceRevision = json.optLong("sourceRevision"), readThrough = json.optLong("readThrough"),
                 unreadCount = json.optInt("unreadCount").coerceIn(0, 100), mentionCount = json.optInt("mentionCount").coerceIn(0, 100),
@@ -173,7 +194,7 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
         return when (action) {
             "markRead" -> {
                 val through = maxOf(item.readThrough, body.getLong("through"))
-                val clearManual = body.getLong("manualUnreadRevision") == item.manualUnreadRevision
+                val clearManual = item.manualUnread && body.getLong("manualUnreadRevision") == item.manualUnreadRevision
                 item.copy(
                     readThrough = through,
                     unreadCount = when {
@@ -183,6 +204,7 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
                     },
                     mentionCount = if (through >= item.sourceCursor) 0 else item.mentionCount,
                     manualUnread = item.manualUnread && !clearManual,
+                    manualUnreadRevision = item.manualUnreadRevision + if (clearManual) 1 else 0,
                 )
             }
             "markUnread" -> {

@@ -31,6 +31,7 @@ test('count incoming user-visible items and distinguish balanced DM, mention, re
     assert.equal(messageEvent(excluded, 'me', {}), null);
   for (const [input, conversation, reply, kind] of [
     [m, {}, null, 'message'],
+    [{ ...m, kind: 'visualization' }, { kind: 'channel' }, null, 'message'],
     [m, { kind: 'dm' }, null, 'dm'],
     [{ ...m, mentions: ['user:me'] }, {}, null, 'mention'],
     [m, {}, { author: { kind: 'user', uid: 'me' } }, 'reply']

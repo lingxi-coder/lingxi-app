@@ -55,6 +55,14 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
   const [apis, setApis] = useState<{ teams: ReturnType<typeof webTeamsApi>; friends: ReturnType<typeof webFriendsApi>; inbox: InboxController }>();
   const [agentChats, setAgentChats] = useState<AgentChatSummary[]>([]);
   const [drawer, setDrawer] = useState(false);
+  useEffect(() => {
+    if (!drawer) return;
+    const narrow = window.matchMedia('(max-width: 760px)');
+    const closeOnResize = () => { if (!narrow.matches) setDrawer(false); };
+    narrow.addEventListener('change', closeOnResize);
+    closeOnResize();
+    return () => narrow.removeEventListener('change', closeOnResize);
+  }, [drawer]);
   // A shared link that continued here offers the app once, with the prompt a new-chat link brought; the marker leaves the
   // address straight away.
   const [viaLink, setViaLink] = useState(() => cameViaLink(window.location.search) ? { prompt: sharedPrompt(window.location.hash) } : undefined);
@@ -91,14 +99,15 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
   const follow = useCallback((next: ChatTarget) => openChat(next, true), []);
 
   let pane: ReactNode;
-  if (pair) pane = <FriendPane friends={friends} pairTeamId={target.teamId} locale={locale} />;
-  else if (target.kind === 'team') pane = <TeamPane teams={teams} teamId={target.teamId} conversationId={target.conversationId} postId={target.postId} locale={locale} friends={apis?.friends} onFollow={follow} />;
-  else if (target.kind === 'friend') pane = <FriendPane friends={friends} uid={target.uid} locale={locale} />;
+  if (pair) pane = <FriendPane friends={friends} pairTeamId={target.teamId} locale={locale} covered={drawer} />;
+  else if (target.kind === 'team') pane = <TeamPane teams={teams} teamId={target.teamId} conversationId={target.conversationId} postId={target.postId} locale={locale} friends={apis?.friends} covered={drawer} onFollow={follow} />;
+  else if (target.kind === 'friend') pane = <FriendPane friends={friends} uid={target.uid} locale={locale} covered={drawer} />;
   else if (target.kind === 'bot') pane = <BotPane teams={teams} teamId={target.teamId} botId={target.botId} locale={locale} onFollow={open} />;
   else pane = renderAgent({ target, onAgentChats: setAgentChats, open });
 
   return <div className="chat-shell teams-web" data-drawer={drawer ? 'open' : undefined}>
     <ChatSidebar locale={locale} theme={theme} target={target} rows={inbox?.items ?? []} rowsError={inbox?.error || undefined} agentChats={agentChats}
+      loadingRows={inbox?.busy} onMoreRows={inbox?.hasMore ? apis?.inbox.more : undefined}
       account={user.displayName || user.email || (zh ? '我的账号' : 'My account')}
       onNewChat={() => open({ kind: 'home' })} onOpenAgent={id => open({ kind: 'agent', id })}
       onOpenRow={destination => destination.kind === 'chat' ? open(destination.target) : window.location.assign(destination.href)}

@@ -199,15 +199,12 @@ export function applyRead(row, through, manualRevision) {
     stateRevision: row.stateRevision + Number(clear || row.readThrough !== readThrough)
   };
 }
+const visibleHumanKinds = new Set(['text', 'status', 'question', 'task_ref', 'app_ref', 'visualization']);
+export function isHumanInboxMessage(message) {
+  return message?.author?.kind === 'user' && !message.recalled && visibleHumanKinds.has(message.kind);
+}
 export function messageEvent(m, uid, conversation, reply) {
-  if (
-    !m ||
-    m.recalled ||
-    m.author?.kind !== 'user' ||
-    m.author.uid === uid ||
-    !['text', 'status', 'question', 'task_ref', 'app_ref'].includes(m.kind)
-  )
-    return null;
+  if (!isHumanInboxMessage(m) || m.author.uid === uid) return null;
   const mention = messageMentionRecipients(m).includes(uid);
   return {
     cursor: m.seq,

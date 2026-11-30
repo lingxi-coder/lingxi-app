@@ -21,6 +21,7 @@ import {
   millis,
   capped,
   applyRead,
+  isHumanInboxMessage,
   messageEvent,
   command,
   deliveryTime,
@@ -152,12 +153,18 @@ async function counts(tx, thread, uid, joinedAt, through, upper) {
     .orderBy('seq')
     .orderBy('at');
   const mentions = base.where('mentions', 'array-contains', uid).orderBy('seq').orderBy('at');
-  const pages = await Promise.all([all, mentions].map(q => tx.get(q.limit(100).select())));
-  return { unreadCount: pages[0].size, mentionCount: pages[1].size };
+  const [unread, mentioned] = await Promise.all([all, mentions].map(query => tx.get(query.limit(100).count())));
+  return { unreadCount: unread.data().count, mentionCount: mentioned.data().count };
 }
-async function friendCard(tx, account, row) {
-  if (row.category !== 'friend' || !row.peerUid) return null;
-  const snapshot = await tx.get(account.collection('friends').doc(row.peerUid));
+async function friendCard(tx, account, row, acl) {
+  let peer = row.category === 'friend' ? row.peerUid : undefined;
+  if (acl) {
+    if (acl.scope?.kind !== 'pair' || row.ref.conversationId !== PAIR_CONVERSATION_ID) return null;
+    // A command can arrive before the first inbox fold has set the pair's category and peer.
+    peer = acl.chat.memberUids.find(uid => uid !== account.id);
+  }
+  if (!peer) return null;
+  const snapshot = await tx.get(account.collection('friends').doc(peer));
   const data = snapshot.data();
   return data?.state === 'friends' && data.teamId === row.ref.sourceId && data.generation === row.ref.generation
     ? snapshot
@@ -165,10 +172,11 @@ async function friendCard(tx, account, row) {
 }
 function writeFriendCount(tx, card, row) {
   if (!card || row.ref.conversationId !== PAIR_CONVERSATION_ID) return;
-  const { unreadCount, unreadConversationId } = card.data();
-  if (unreadCount !== row.unreadCount || unreadConversationId !== PAIR_CONVERSATION_ID) {
-    tx.update(card.ref, { unreadCount: row.unreadCount, unreadConversationId: PAIR_CONVERSATION_ID });
-  }
+  const { unreadCount, unreadConversationId, manualUnread } = card.data();
+  const manualChanged = (manualUnread === true) !== (row.manualUnread === true);
+  if (unreadCount === row.unreadCount && unreadConversationId === PAIR_CONVERSATION_ID && !manualChanged) return;
+  tx.update(card.ref, { unreadCount: row.unreadCount, unreadConversationId: PAIR_CONVERSATION_ID,
+    ...(manualChanged ? { manualUnread: row.manualUnread === true } : {}) });
 }
 async function sourcePage(tx, thread, after, head) {
   if (after > head) deny(503, 'SOURCE_WATERMARK_REGRESSED');
@@ -201,10 +209,13 @@ async function advanceSharedIndex(db, thread, stats) {
     writes = 0;
     reads = 1;
     const [chat, saved] = await tx.getAll(thread, checkpoint);
-    if (!chat.exists) return 0;
+    if (!chat.exists) return { head: 0, visualizationsAfter: 0 };
     const head = chat.data().lastChangeSeq,
       after = saved.data()?.revision ?? 0;
-    if (after === head) return head;
+    // Older count indexes omitted visualization messages. A lagging reader must start counting them
+    // at the same boundary as the shared index, including after a partial read or a recall.
+    const visualizationsAfter = saved.data()?.visualizationsAfter ?? after;
+    if (after === head) return { head, visualizationsAfter };
     const page = await sourcePage(tx, thread, after, head);
     reads += page.sourceReads ?? 0;
     for (const e of page.entries) {
@@ -217,8 +228,7 @@ async function advanceSharedIndex(db, thread, stats) {
         writes++;
         continue;
       }
-      const human =
-        m.author?.kind === 'user' && ['text', 'status', 'question', 'task_ref', 'app_ref'].includes(m.kind);
+      const human = isHumanInboxMessage(m);
       const result =
         m.author?.kind === 'shared_bot' && typeof m.deliveryId === 'string' && typeof m.taskId === 'string';
       if (!human && !result) continue;
@@ -231,8 +241,8 @@ async function advanceSharedIndex(db, thread, stats) {
       });
     }
     const revision = page.entries.at(-1).seq;
-    tx.set(checkpoint, { revision });
-    return revision;
+    tx.set(checkpoint, { revision, visualizationsAfter });
+    return { head: revision, visualizationsAfter };
   });
   if (stats) {
     stats.normalizedEventWrites += writes;
@@ -498,6 +508,7 @@ export class InboxStore {
           manualUnreadRevision: row.manualUnreadRevision + 1,
           stateRevision: row.stateRevision + 1
         };
+        writeFriendCount(tx, await friendCard(tx, account, row, acl), row);
       } else if (p.action === 'markRead') {
         if (p.manualUnreadRevision < (row.readRevisionFloor ?? 0)) return { item: publicRow(row) };
         if (p.through > (acl.chat?.lastSeq ?? row.sourceCursor)) deny(409, 'INVALID_READ_CURSOR');
@@ -542,7 +553,7 @@ export class InboxStore {
           row.lastActualReadAt = now;
           row.actualReadRevision = (row.actualReadRevision ?? 0) + 1;
         }
-        writeFriendCount(tx, await friendCard(tx, account, row), row);
+        writeFriendCount(tx, await friendCard(tx, account, row, acl), row);
         if (readRef && (previousRead?.generation !== acl.generation || previousRead.lastReadSeq !== row.readThrough))
           tx.set(readRef, { lastReadSeq: row.readThrough, generation: acl.generation });
       }
@@ -757,14 +768,9 @@ export class InboxStore {
     const account = owner(this.db, uid),
       doc = account.collection('inbox').doc(makeKey(ref)),
       now = this.clock();
-    const indexed =
-      ref.kind === 'assistant'
-        ? 0
-        : (prepared?.head ??
-          (await advanceSharedIndex(
-            this.db,
-            source(this.db, uid, ref).collection('conversations').doc(ref.conversationId)
-          )));
+    const { head: indexed, visualizationsAfter } = prepared ?? (ref.kind === 'assistant'
+      ? { head: 0, visualizationsAfter: 0 }
+      : await advanceSharedIndex(this.db, source(this.db, uid, ref).collection('conversations').doc(ref.conversationId)));
     let cost;
     const result = await this.db.runTransaction(async tx => {
       cost = {
@@ -843,6 +849,7 @@ export class InboxStore {
         if (e.operation !== 'create') continue;
         row.sourceCursor = Math.max(row.sourceCursor, m.seq);
         if (millis(m.createdAt) < millis(acl.member.joinedAt)) continue;
+        if (m.kind === 'visualization' && e.seq <= visualizationsAfter) continue;
         const semanticResult =
           m.author?.kind === 'shared_bot' &&
           !m.recalled &&
@@ -886,7 +893,13 @@ export class InboxStore {
       const caughtUp = row.sourceRevision === chat.lastChangeSeq;
       if (caughtUp) {
         row.sourceCursor = chat.lastSeq;
-        row.preview = messagePreview(chat.lastMessage?.preview);
+        if (chat.lastMessage?.recalled === true) {
+          row.preview = '';
+          row.previewRecalled = true;
+        } else {
+          row.preview = messagePreview(chat.lastMessage?.preview);
+          delete row.previewRecalled;
+        }
         row.lastActivityAt = millis(chat.lastMessage?.at ?? acl.scope.createdAt);
       }
       const admitted = notices.filter(e => e.kind !== 'message' || row.notificationMode === 'all');
@@ -943,18 +956,19 @@ export class InboxStore {
     );
     const after = snapshots.map(d => d.data()?.sourceRevision ?? 0),
       pages = new Map();
-    const indexed = conv ? await advanceSharedIndex(this.db, thread, stats) : 0;
-    if (conv)
+    if (conv) {
+      const { head, visualizationsAfter } = await advanceSharedIndex(this.db, thread, stats);
       await pooled([...new Set(after)], async revision => {
         const page = await this.db.runTransaction(
-          tx => sourcePage(tx, thread, revision, Math.max(indexed, revision)),
+          tx => sourcePage(tx, thread, revision, Math.max(head, revision)),
           {
             readOnly: true
           }
         );
         stats.logicalCanonicalReads += page.sourceReads ?? 0;
-        pages.set(revision, page);
+        pages.set(revision, { ...page, visualizationsAfter });
       });
+    }
     let more = false;
     await pooled(
       uids.map((uid, i) => ({ uid, page: pages.get(after[i]) })),

@@ -30,7 +30,7 @@ struct TeamsListView: View {
         let bots: [TeamBotCard]
         let labels: [String: String]
         let online: Bool
-        func unread(_ conversation: TeamMessageConversation) -> Int { model?.unread(of: conversation) ?? 0 }
+        func unread(_ conversation: TeamMessageConversation) -> InboxUnread { model?.unread(of: conversation) ?? InboxUnread() }
     }
 
     private func open(_ bot: TeamBotCard, example: String? = nil) {
@@ -45,7 +45,7 @@ struct TeamsListView: View {
         let members = workspace.directory
         let bots = model?.bots ?? []
         let memberBots = TeamBotMemberRules.directory(bots)
-        let all = model?.cache?.conversations ?? []
+        let all = model?.listedConversations ?? []
         let labels = Dictionary(all.map { ($0.id, TeamsListLogic.conversationLabel($0, members: members, uid: uid, bots: bots, strings: strings)) }, uniquingKeysWith: { first, _ in first })
         let context = Context(model: model, strings: strings, members: members, bots: bots, labels: labels, online: model.map { !$0.offline } ?? false)
         let visible = all.filter { TeamsListLogic.conversationMatches(label: labels[$0.id] ?? "", query: query) }
@@ -182,18 +182,18 @@ struct TeamsListView: View {
     /// The selected team and the way to another (spec §6.2): its name, a chevron, and the unread count of
     /// the other teams.
     private var teamChip: some View {
-        let others = workspace.unreadByTeam.reduce(0) { $0 + ($1.key == team.id ? 0 : $1.value) }
+        let others = workspace.unreadByTeam.reduce(InboxUnread()) { $1.key == team.id ? $0 : $0 + $1.value }
         return Button(action: onSwitchTeam) {
             HStack(spacing: 6) {
                 TeamAvatar(teamID: team.id, name: team.name, size: 20)
                 Text(team.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                TeamsUnreadBadge(count: others)
+                TeamsUnreadBadge(count: others.count, manual: others.manual)
             }
         }
         .accessibilityLabel(Text(verbatim: team.name))
-        .accessibilityValue(others > 0 ? Text("teams_other_unread") : Text(verbatim: ""))
+        .accessibilityValue(others.isUnread ? Text("teams_other_unread") : Text(verbatim: ""))
         .accessibilityHint(Text("teams_switch_team"))
         .accessibilityIdentifier("teams.chip")
     }
@@ -260,7 +260,10 @@ struct TeamsListView: View {
                     HStack(spacing: 8) {
                         Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).textCase(nil)
                         Spacer()
-                        if collapsed { TeamsUnreadBadge(count: rows.reduce(0) { $0 + context.unread($1) }) }
+                        if collapsed {
+                            let unread = rows.reduce(InboxUnread()) { $0 + context.unread($1) }
+                            TeamsUnreadBadge(count: unread.count, manual: unread.manual)
+                        }
                         Image(systemName: "chevron.down")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
@@ -303,7 +306,7 @@ struct TeamsListView: View {
         .listRowBackground(conversation.id == selectedConversation ? Color.accentColor.opacity(0.12) : Color.clear)
         .accessibilityAddTraits(conversation.id == selectedConversation ? .isSelected : [])
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if unread > 0 && context.online {
+            if unread.isUnread && context.online {
                 Button("teams_mark_read", systemImage: "checkmark.circle") {
                     Task { await workspace.markRead(conversation.id) }
                 }
@@ -320,7 +323,7 @@ struct TeamConversationRow: View {
     let conversation: TeamMessageConversation
     let label: String
     let preview: String
-    let unread: Int
+    let unread: InboxUnread
     let participants: [TeamIdentity]
     let time: String
 
@@ -330,18 +333,18 @@ struct TeamConversationRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(label)
-                        .font(.body.weight(unread > 0 ? .bold : .regular))
+                        .font(.body.weight(unread.isUnread ? .bold : .regular))
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(time).font(.caption).foregroundStyle(unread > 0 ? Color.primary : Color.secondary)
+                    Text(time).font(.caption).foregroundStyle(unread.isUnread ? Color.primary : Color.secondary)
                 }
                 HStack(alignment: .center, spacing: 8) {
                     Text(preview)
-                        .font(.subheadline.weight(unread > 0 ? .semibold : .regular))
-                        .foregroundStyle(unread > 0 ? Color.primary : Color.secondary)
+                        .font(.subheadline.weight(unread.isUnread ? .semibold : .regular))
+                        .foregroundStyle(unread.isUnread ? Color.primary : Color.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    TeamsUnreadBadge(count: unread)
+                    TeamsUnreadBadge(count: unread.count, manual: unread.manual)
                 }
             }
         }

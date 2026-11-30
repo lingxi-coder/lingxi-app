@@ -240,8 +240,11 @@
   white-space: nowrap;
 }
 .lx-inbox-title {
-  font-weight: 600;
+  font-weight: 500;
   font-size: 0.98em;
+}
+.lx-inbox-row[data-unread] .lx-inbox-title {
+  font-weight: 650;
 }
 .lx-inbox-headline time {
   flex: none;

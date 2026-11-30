@@ -4,7 +4,7 @@ import { executionCommand, sharedBotUsable, type SharedBotCard } from './executi
 import { botDmHandedOver } from './compose.js';
 import { indexedDbCommandStorage } from './command-storage.js';
 import { inviteLink, type TeamCommand, type TeamDetail, type TeamMember, type TeamSummary, type TeamsApi } from './index.js';
-import { TeamMessaging, type CommandStorage, type MessageScope, type PendingCommands, type TeamConversation, type TeamMessage, type VisiblePendingMessage } from './messages.js';
+import { mergeConversation, mergeConversationRead, TeamMessaging, type CommandStorage, type MessageScope, type PendingCommands, type TeamConversation, type TeamMessage, type VisiblePendingMessage } from './messages.js';
 import { admitFiles, uploadAttachment, type AttachmentType, type DraftFile, type FileRefusal } from './attachments.js';
 import { teamsText } from './i18n.js';
 
@@ -15,7 +15,11 @@ export interface Identity { kind: 'user' | 'bot' | 'task'; id: string; name: str
 
 /** Prefer the projected incoming count. Older conversation rows fall back to their stored read mark. */
 export const unreadCount = (conversation: Pick<TeamConversation, 'lastSeq' | 'lastReadSeq' | 'unreadCount'>): number => conversation.unreadCount ?? Math.max(0, conversation.lastSeq - conversation.lastReadSeq);
-const totalUnreadOf = (conversations: readonly TeamConversation[]): number => conversations.reduce((sum, conversation) => sum + unreadCount(conversation), 0);
+function totalUnreadOf(conversations: Iterable<TeamConversation>): number {
+  let total = 0;
+  for (const conversation of conversations) total += unreadCount(conversation);
+  return total;
+}
 
 const activity = (conversation: TeamConversation): number | undefined => {
   const ms = conversation.lastMessage?.at ? Date.parse(conversation.lastMessage.at) : Number.NaN;
@@ -687,21 +691,9 @@ export class TeamsWorkspace {
     else await model.create('dm', defaultConversationTitle([peerUid], this.detail?.members ?? this.directories.get(this.selection) ?? EMPTY_MEMBERS, this.uid), [this.uid, peerUid]);
   });
 
-  /**
-   * Mark a conversation read (the open one by default). The open conversation goes through
-   * `TeamMessaging.markRead`; any other is read up to its `lastSeq` with the same `read` command.
-   * Nothing happens offline.
-   */
-  markRead = (conversationId: string = this.messaging?.selected ?? ''): Promise<boolean> => this.run(async () => {
-    const model = this.messaging;
-    if (!model || !conversationId) return;
-    if (conversationId === model.selected) { await model.markRead(); return; }
-    const row = model.state.conversations.find(value => value.id === conversationId);
-    if (!row || unreadCount(row) === 0) return;
-    if(this.api.readVisible) {await this.api.readVisible(model.scope,conversationId,row.lastSeq,row.manualUnreadRevision??0);return;}
-    if(model.offline)return;
-    await this.api.messages({ action: 'read', ...model.scope, conversationId, lastReadSeq: row.lastSeq });
-  });
+  /** Explicitly mark the directory row through its current last message, including personal unread flags. */
+  markRead = (conversationId: string = this.messaging?.selected ?? ''): Promise<boolean> =>
+    this.run(async () => this.messaging?.markRead(undefined, conversationId));
 
   // ── Lifecycle ──
 
@@ -793,7 +785,7 @@ export class TeamsWorkspace {
     const wanted = new Map(this.teams.filter(team => team.id !== this.selection).slice(0, this.maxWatchedTeams).map(team => [team.id, team] as const));
     for (const [id, watcher] of this.watchers) {
       if (wanted.get(id)?.generation === watcher.generation) continue;
-      watcher.stop(); this.watchers.delete(id);
+      watcher.stop(); this.watchers.delete(id); this.unread.delete(id);
     }
     for (const team of wanted.values()) if (!this.watchers.has(team.id)) this.watch(team);
     for (const id of [...this.unread.keys()]) if (id !== this.selection && !wanted.has(id)) this.unread.delete(id);
@@ -808,17 +800,26 @@ export class TeamsWorkspace {
       watcher.stop = this.api.watchMessages(scope, '', snapshot => {
         if (this.closed || this.watchers.get(team.id) !== watcher) return;
         if (snapshot.uid !== this.uid || snapshot.teamId !== team.id || snapshot.generation !== team.generation) return;
-        if (snapshot.kind === 'directory') rows = new Map(snapshot.conversations.map(value => [value.id, value]));
-        else if (snapshot.kind === 'read') {
+        let total: number;
+        if (snapshot.kind === 'directory') {
+          rows = new Map(snapshot.conversations.map(value => [value.id, mergeConversation(rows.get(value.id), value)]));
+          total = totalUnreadOf(rows.values());
+        } else if (snapshot.kind === 'read') {
           const row = rows.get(snapshot.conversationId);
           if (!row) return;
-          rows.set(row.id, { ...row, lastReadSeq: Math.max(row.lastReadSeq, snapshot.lastReadSeq) });
+          const updated = mergeConversationRead(row, snapshot);
+          if (updated === row) return;
+          rows.set(row.id, updated);
+          total = (this.unread.get(team.id) ?? 0) + unreadCount(updated) - unreadCount(row);
         } else if (snapshot.kind === 'error') {
           // Revoked or failed: stop counting; the next list refresh restarts the listener if the team is still there.
           watcher.stop(); this.watchers.delete(team.id); this.unread.delete(team.id); this.publish();
           return;
         } else return;
-        this.unread.set(team.id, totalUnreadOf([...rows.values()])); this.publish();
+        if (total !== this.unread.get(team.id)) {
+          this.unread.set(team.id, total);
+          this.publish();
+        }
       });
     } catch { this.watchers.delete(team.id); }
   }
@@ -833,7 +834,11 @@ export class TeamsWorkspace {
     const model = this.messaging, selected = model?.selected ?? '';
     const conversations = model?.state.conversations ?? EMPTY_CONVERSATIONS;
     const unreadByTeam: Record<string, number> = Object.fromEntries(this.unread);
-    if (model && this.messagingTeam) unreadByTeam[this.messagingTeam.id] = totalUnreadOf(conversations);
+    if (model && this.messagingTeam) {
+      const id = this.messagingTeam.id;
+      unreadByTeam[id] = this.current?.messaging === model && this.current.conversations === conversations
+        ? this.current.unreadByTeam[id]! : totalUnreadOf(conversations);
+    }
     const team = this.teams.find(value => value.id === this.selection) ?? (this.selection && this.messagingTeam?.id === this.selection ? this.messagingTeam : undefined);
     return {
       uid: this.uid, authority: this.authority, loading: !this.listed, busy: this.busy, messageBusy: this.messageBusy,

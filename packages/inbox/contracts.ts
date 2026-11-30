@@ -32,6 +32,8 @@ export interface InboxItem extends InboxPreferences {
   remoteHostId?: string;
   title: string;
   preview: string;
+  /** Present when the latest message was recalled. Older projections can have an empty preview without a reason. */
+  previewRecalled?: boolean;
   lastActivityAt: number;
   sourceCursor: number;
   sourceRevision: number;

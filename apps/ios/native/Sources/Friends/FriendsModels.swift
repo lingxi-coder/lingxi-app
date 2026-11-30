@@ -36,10 +36,11 @@ struct FriendCard: Equatable, Identifiable, Sendable {
     /// The Teams pointer to the newest message; `nil` = no message yet.
     let lastMessage: TeamLastMessage?
     var version: String? = nil
+    var projectedUnread: Int?
+    var manualUnread = false
 
     var id: String { uid }
-    /// `max(0, lastSeq - lastReadSeq)`; `lastChangeSeq` is the backend's ordering token and never counts.
-    var unread: Int { max(0, lastSeq - lastReadSeq) }
+    var unread: Int { projectedUnread ?? max(0, lastSeq - lastReadSeq) }
     /// The time of the newest message in epoch milliseconds, `nil` when there is none or it is unreadable.
     var lastAtMs: Int64? { lastMessage?.atMs }
 
@@ -58,16 +59,20 @@ struct FriendCard: Equatable, Identifiable, Sendable {
                 lastMessage = try? TeamsPointerParser.parseLastMessage(present: true, value: pointer, millis: millis)
             }
         }
+        let hasChatUnread = state == .friends && data["unreadConversationId"] as? String == FriendsLogic.chatConversationID
         return FriendCard(
             uid: uid, state: state, displayName: data["displayName"] as? String ?? "", handle: nonEmpty(data["handle"]), note: nonEmpty(data["note"]),
             sinceMs: data["since"].flatMap(millis) ?? 0, teamId: teamId, generation: generation, lastSeq: lastSeq, lastReadSeq: lastReadSeq,
-            lastMessage: lastMessage, version: nonEmpty(data["version"]))
+            lastMessage: lastMessage, version: nonEmpty(data["version"]),
+            projectedUnread: hasChatUnread ? TeamsPointerParser.safeInteger(data["unreadCount"]).flatMap { $0 >= 0 ? $0 : nil } : nil,
+            manualUnread: hasChatUnread && data["manualUnread"] as? Bool == true)
     }
 
     func renamed(_ name: String, handle: String?) -> FriendCard {
         FriendCard(
             uid: uid, state: state, displayName: name, handle: handle, note: note, sinceMs: sinceMs, teamId: teamId, generation: generation,
-            lastSeq: lastSeq, lastReadSeq: lastReadSeq, lastMessage: lastMessage, version: version)
+            lastSeq: lastSeq, lastReadSeq: lastReadSeq, lastMessage: lastMessage, version: version,
+            projectedUnread: projectedUnread, manualUnread: manualUnread)
     }
 }
 

@@ -40,7 +40,7 @@ import { HeldReplyCard } from './HeldReplyCard';
 import { useHeldReplies } from './held-hooks.js';
 import { heldReplyBots, placeHeld, type HeldRow } from './held-replies.js';
 import { buildStreamRows, formatClock, formatPostTime, placeTasks, visibleStart, WINDOW_SIZE, type StreamRow } from './stream.js';
-import { Avatar, ConversationLead, Dialog, Icon, PopupMenu, TeamMark, platformChip, platformNotice, useIsoLayoutEffect, type MenuItem, type RenderAvatar, type RenderMarkdown } from './ui';
+import { Avatar, ConversationLead, Dialog, Icon, PopupMenu, TeamMark, platformChip, platformNotice, useDocumentShown, useIsoLayoutEffect, type MenuItem, type RenderAvatar, type RenderMarkdown } from './ui';
 import { conversationLabel, unreadCount, type Identity, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
 import { intlTag, teamsText, useTeamsText } from './i18n.js';
 
@@ -190,19 +190,27 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const [triageOpen, setTriageOpen] = useState(false), [triageDenied, setTriageDenied] = useState<string[]>([]);
   const [answerWait, setAnswerWait] = useState<string>();
   const [focusToken, setFocusToken] = useState(0);
-  const [peerRead,setPeerRead]=useState<number|null>(null);
-  useEffect(()=>{
-    if(conversation.kind!=='dm' || snapshot.offline || !workspace.api.peerReceipt) {setPeerRead(null);return;}
-    let live=true,run=0;
-    const load=()=>{
-      const version=++run;
-      if(document.visibilityState!=='visible'){setPeerRead(null);return;}
-      void workspace.api.peerReceipt!({teamId:team.id,generation:team.generation},conversation.id)
-        .then(value=>{if(live && version===run)setPeerRead(value.readThrough);}).catch(()=>{if(live && version===run)setPeerRead(null);});
+  const tail = messages.at(-1);
+  const shown = useDocumentShown();
+  const showReceipt = conversation.kind === 'dm' && shown && !covered && !settings && !snapshot.offline
+    && tail?.author.kind === 'user' && tail.author.uid === uid && !tail.recalled && tail.seq >= conversation.lastSeq;
+  const [peerRead, setPeerRead] = useState<number | null>(null);
+  useEffect(() => {
+    const receipt = workspace.api.peerReceipt;
+    if (!showReceipt || !receipt) { setPeerRead(null); return; }
+    let live = true, timer: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      try {
+        const result = await receipt({ teamId: team.id, generation: team.generation }, conversation.id);
+        if (live) setPeerRead(result.readThrough);
+      } catch {
+        if (live) setPeerRead(null);
+      }
+      if (live) timer = setTimeout(load, 30_000);
     };
-    load();const timer=setInterval(load,30000);document.addEventListener('visibilitychange',load);
-    return ()=>{live=false;clearInterval(timer);document.removeEventListener('visibilitychange',load);};
-  },[workspace,conversation.id,conversation.kind,snapshot.offline,team.id,team.generation]);
+    void load();
+    return () => { live = false; clearTimeout(timer); };
+  }, [workspace, conversation.id, showReceipt, team.id, team.generation]);
   const [pinned, setPinned] = useState(true);
   const [seen, setSeen] = useState(() => messages[messages.length - 1]?.seq ?? 0);
   const scroller = useRef<HTMLDivElement>(null), content = useRef<HTMLOListElement>(null);
@@ -466,7 +474,13 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   // Placed once, when the first rows arrive.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows.length]);
-  const tail = messages[messages.length - 1];
+  const hasLater = tail !== undefined && tail.seq < conversation.lastSeq;
+  const jumpToLatest = () => {
+    pinnedRef.current = true;
+    setPinned(true);
+    if (hasLater) model.select(conversation.id);
+    toBottom();
+  };
   useIsoLayoutEffect(() => {
     const grew = snapshot.pending.length > pendingCount.current;
     pendingCount.current = snapshot.pending.length;
@@ -592,7 +606,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       <div className="tw-head-actions">
         {hasTopbar ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} friend={!!friend} /> : null}
         {friend ? null : <span className="tw-platform" title={platformNotice(locale)}><Icon name="lock" size={13} /><span>{platformChip(locale)}</span></span>}
-        {unread > 0 && !friend ? <button type="button" className="tw-head-action" aria-label={t('tw_mark_as_read')} title={t('tw_mark_as_read')}
+        {(unread > 0 || conversation.manualUnread) && !friend ? <button type="button" className="tw-head-action" aria-label={t('tw_mark_as_read')} title={t('tw_mark_as_read')}
           disabled={snapshot.messageBusy || snapshot.offline} onClick={() => void workspace.markRead()}><Icon name="check" /><span>{t('tw_mark_as_read')}</span></button> : null}
         {link ? <ShareLinkButton link={link} title={label} locale={locale} note={conversation.kind === 'bot_dm' ? t('teams_share_bot_note') : undefined} /> : null}
         {friend?.actions}
@@ -683,7 +697,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
             afterTask = !!placed;
             return <Fragment key={row.key}><MessageItem message={localized(message)} grouped={grouped} author={author} mine={mine} owner={message.author.kind === 'shared_bot' ? nameOf(botsById.get(message.author.sharedBotId)?.maintainer.uid ?? '') : ''}
               quote={message.postId && message.replyTo === message.postId ? undefined : quoteOf(message)} locale={tag} now={minute * 60000} renderAvatar={renderAvatar} renderMarkdown={renderMarkdown} question={question && !approval} approval={!!approval} pending={delivery}
-              read={mine && message === tail && peerRead !== null && peerRead >= message.seq}
+              read={showReceipt && message === tail && peerRead !== null && peerRead >= message.seq}
               onReply={!canReply || message.channelPost ? undefined : answering ? () => startAnswer(answering) : answer} onEdit={!pending && mine && participant && !message.decision && message.kind !== 'visualization' ? edit : undefined} onRecall={!pending && mine && participant && !message.decision ? setRecall : undefined}>
               {message.readFiles?.length && !message.recalled ? <p className="tw-msg-sources" title={message.readFiles.map(file => file.name).join('\n')}>
                 <Icon name="clip" size={12} /> {t('tw_conv_read_files_fmt', message.readFiles.map(file => file.name).join(t('tw_list_separator')))}</p> : null}
@@ -741,7 +755,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
           })}
         </ol>
       </div>
-      {!sharedPostId && (!pinned || (tail && tail.seq < conversation.lastSeq)) ? <button type="button" className="tw-jump" onClick={() => { if(tail && tail.seq<conversation.lastSeq) model.select(conversation.id); void workspace.markRead(); toBottom(); pinnedRef.current = true; setPinned(true); }}>
+      {!sharedPostId && (!pinned || hasLater) ? <button type="button" className="tw-jump" onClick={jumpToLatest}>
         <Icon name="arrowDown" />{unseen > 0 ? t('teams_new_messages_pill_fmt', unseen) : t('tw_conv_latest')}
       </button> : null}
     </div>

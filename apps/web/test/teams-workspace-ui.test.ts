@@ -389,6 +389,22 @@ test('sidebar: unread rows have a row menu, zh text, and details when the host o
   assert.equal(count(/<header class="tw-sidebar-head">[^]*?<\/header>/.exec(withHost)?.[0] ?? '', /<button/g), 1, 'the team switcher is the only control in its row');
 });
 
+test('a manually unread DM with no incoming count has an accessible dot and a mark-as-read action', async context => {
+  const { workspace, snapshot } = await open(fake => {
+    const row = fake.conversations.get('team-aaaa')!.find(value => value.id === 'dm-bob')!;
+    Object.assign(row, { unreadCount: 0, manualUnread: true, manualUnreadRevision: 3 });
+  });
+  context.after(() => workspace.close());
+  const markup = html(sidebar(workspace, snapshot(), { query: 'Lunch?' }));
+  assert.match(markup, /data-unread="true" data-kind="dm"/);
+  assert.match(markup, /class="tw-badge tw-badge-dot" role="img" aria-label="Unread"><\/span>/);
+  assert.doesNotMatch(markup, /aria-label="0 unread"/);
+  assert.match(markup, /aria-label="Conversation actions"/);
+  workspace.selectConversation('dm-bob');
+  await until(() => snapshot().conversation?.id === 'dm-bob');
+  assert.match(html(view(workspace, snapshot())), /aria-label="Mark as read"/);
+});
+
 test('sidebar: avatars come from the host when it renders them, from initials otherwise', async context => {
   const { workspace, snapshot } = await open(); context.after(() => workspace.close());
   const asked: string[] = [];
@@ -614,8 +630,46 @@ test('an unavailable Bot keeps the failed message visible with a retry action, w
   assert.match(markup, /Host offline · Maintainer: Owner/); assert.match(markup, /Hello/); assert.match(markup, />Retry<\/button>/);
   assert.doesNotMatch(markup, /No messages yet\. Say hello\./);
   assert.match(html(sidebar(workspace, snapshot())), /Not sent: Hello/);
+  assert.deepEqual(rowTags(html(sidebar(workspace, snapshot(), { query: 'Hello' }))).map(row => row.id), ['bot-chat']);
   workspace.selectConversation('dm-bob');
   assert.match(html(sidebar(workspace, snapshot())), /Not sent: Hello/, 'the failed message remains visible after switching conversations');
+  const conversations = snapshot().conversations.map(value => value.id === 'bot-chat' ? {
+    ...value, lastSeq: 1, lastMessage: { seq: 1, id: 'incoming', at: at(2), author: { kind: 'user' as const, uid: 'bob' }, preview: 'New incoming message' },
+  } : value);
+  const withIncoming = { ...snapshot(), conversations };
+  assert.match(html(sidebar(workspace, withIncoming)), /New incoming message/);
+  assert.doesNotMatch(html(sidebar(workspace, withIncoming)), /Not sent: Hello/);
+  assert.deepEqual(rowTags(html(sidebar(workspace, withIncoming, { query: 'Hello' }))), []);
+});
+
+test('queued previews retain send order across Firestore and command acknowledgements from either side of the clock', async context => {
+  const { fake, workspace, snapshot } = await open();
+  context.after(() => workspace.close());
+  workspace.selectConversation('dm-bob');
+  await until(() => snapshot().conversation?.id === 'dm-bob' && !snapshot().offline);
+  const original = fake.messages;
+  const waiting = new Map<string, (value: { changeSeq: number }) => void>();
+  fake.messages = async <T>(command: Parameters<typeof original>[0]): Promise<T> => {
+    if (command.action !== 'mutate') return original<T>(command);
+    return new Promise(resolve => waiting.set(command.messageId, value => resolve(value as T)));
+  };
+  const model = snapshot().messaging!;
+  await model.queue('create', 'First local', 'first-local');
+  await until(() => waiting.has('first-local'));
+  await model.queue('create', 'Second local', 'second-local');
+  const base = snapshot().conversations.find(value => value.id === 'dm-bob')!;
+  const committed = (id: string, seq: number, change: number, preview: string) => {
+    const row = { ...base, lastSeq: seq, lastChangeSeq: change, lastMessage: { id, seq, at: at(1), author: { kind: 'user' as const, uid }, preview } };
+    return html(sidebar(workspace, { ...snapshot(), conversations: [row] }));
+  };
+  assert.match(committed('first-local', 2, 4, 'First local'), /Pending: Second local/);
+  waiting.get('first-local')!({ changeSeq: 4 });
+  await until(() => waiting.has('second-local'));
+  assert.match(committed('first-local', 2, 5, 'Edited first'), /Pending: Second local/);
+  assert.match(committed('other-device', 3, 6, 'From my other device'), /You: From my other device/);
+  assert.doesNotMatch(committed('second-local', 3, 6, 'Second local'), /Pending:/);
+  waiting.get('second-local')!({ changeSeq: 6 });
+  await until(() => !model.state.outbox.length);
 });
 
 test('conversation view: no team, no conversations, a pending creation', async context => {

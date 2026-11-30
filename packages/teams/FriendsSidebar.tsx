@@ -152,7 +152,7 @@ function FriendRow({ card, uid, locale, tag, now, renderAvatar, selected, tabSto
     { id: 'remove', label: t('friends_menu_remove'), danger: true, separated: true, onSelect: onRemove },
   ];
   const open = (from: 'main' | 'more') => { origin.current = from; onMenu(menuOpen ? '' : card.uid); };
-  return <li className="tw-row" data-selected={selected} data-unread={unread > 0}>
+  return <li className="tw-row" data-selected={selected} data-unread={unread > 0 || card.manualUnread === true}>
     {/* The browser raises `contextmenu` for the Menu key and Shift+F10 on the focused row too. */}
     <button ref={mainRef} type="button" className="tw-row-main" data-row={card.uid} aria-current={selected ? 'page' : undefined} tabIndex={tabStop ? 0 : -1}
       onClick={onOpen} onFocus={() => onFocusRow(card.uid)} onContextMenu={event => { event.preventDefault(); open('main'); }}>
@@ -161,7 +161,7 @@ function FriendRow({ card, uid, locale, tag, now, renderAvatar, selected, tabSto
         <span className="tw-row-top"><span className="tw-row-title">{card.displayName}</span>{time ? <time className="tw-row-time" dateTime={card.lastMessage?.at ?? undefined}>{time}</time> : null}</span>
         <span className="tw-row-bottom">
           <span className="tw-row-preview">{card.lastMessage ? pointerPreview(card.lastMessage, uid, locale) : t('teams_preview_none')}</span>
-          <UnreadBadge count={unread} locale={locale} />
+          <UnreadBadge count={unread} manual={card.manualUnread} locale={locale} />
         </span>
       </span>
     </button>

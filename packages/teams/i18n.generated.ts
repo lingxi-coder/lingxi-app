@@ -137,6 +137,7 @@ export type TeamsKey =
   | 'friends_title'
   | 'friends_unblock'
   | 'friends_unblock_footer'
+  | 'inbox_unread'
   | 'mobile_bots_show_more_fmt'
   | 'remote_back'
   | 'remote_bot_new_chat'
@@ -1374,6 +1375,7 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   friends_title: { en: 'Friends', 'zh-Hans': '好友', 'zh-Hant': '好友', ja: '友だち', ko: '친구' },
   friends_unblock: { en: 'Unblock', 'zh-Hans': '解除屏蔽', 'zh-Hant': '解除封鎖', ja: 'ブロック解除', ko: '차단 해제' },
   friends_unblock_footer: { en: 'Unblocking doesn\'t restore the friendship. Either of you can send a new request.', 'zh-Hans': '解除屏蔽不会恢复好友关系，双方都可以重新发送请求。', 'zh-Hant': '解除封鎖不會恢復好友關係，雙方都可以重新傳送請求。', ja: 'ブロックを解除しても友だち関係は元に戻りません。どちらからでも新しくリクエストを送れます。', ko: '차단을 해제해도 친구 관계는 복원되지 않습니다. 양쪽 모두 새 요청을 보낼 수 있습니다.' },
+  inbox_unread: { en: 'Unread', 'zh-Hans': '未读', 'zh-Hant': '未讀', ja: '未読', ko: '읽지 않음' },
   mobile_bots_show_more_fmt: { en: 'Show %1$d more', 'zh-Hans': '显示另外 %1$d 个', 'zh-Hant': '顯示另外 %1$d 個', ja: '他の %1$d 件を表示', ko: '%1$d개 더 보기' },
   remote_back: { en: 'Back', 'zh-Hans': '返回', 'zh-Hant': '返回', ja: '戻る', ko: '뒤로' },
   remote_bot_new_chat: { en: 'New chat', 'zh-Hans': '新对话', 'zh-Hant': '新對話', ja: '新しいチャット', ko: '새 채팅' },

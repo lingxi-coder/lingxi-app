@@ -11,6 +11,7 @@ private struct TeamTaskCancellation: Decodable, Sendable { let taskId: String; l
 private struct TeamAutoReplyAck: Decodable, Sendable { let revision: Int }
 private struct TeamBotScopeAck: Decodable, Sendable { let revision: Int }
 private struct TeamMessageAck: Decodable, Sendable { let lastReadSeq: Int?; let conversationId: String? }
+private struct TeamDirectoryReads: Decodable, Sendable { let states: [TeamDirectoryReadState] }
 final class TeamMessageRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
@@ -59,6 +60,10 @@ final class TeamMessagingModel {
     @ObservationIgnored private var memberListener: ListenerRegistration?
     @ObservationIgnored private var signalListener: ListenerRegistration?
     @ObservationIgnored private var readListener: ListenerRegistration?
+    private let directoryReads = TeamDirectoryReadCache()
+    @ObservationIgnored private var directoryReadAuthority: Int?
+    @ObservationIgnored private var directoryReadTask: Task<Void, Never>?
+    @ObservationIgnored private var directoryReadsUnsupported = false
     @ObservationIgnored private var changesListener: ListenerRegistration?
     @ObservationIgnored private var applyingChanges: Task<Void, Never>?
     @ObservationIgnored private var liveIDs: Set<String> = []
@@ -76,8 +81,7 @@ final class TeamMessagingModel {
     private(set) var directoryFromServer = false
     /// Counts the service's Bot change signals (a Bot, its tasks or its shared list changed). An open list reads itself again on each.
     private(set) var botSignals = 0
-    /// Conversations whose first `reads/{uid}` snapshot has not arrived yet. Their `lastReadSeq` is not known, so
-    /// nothing is unread, no "new messages" divider is placed and nothing is marked read until it is.
+    /// The selected conversation waits for its server-backed read document before placing the divider.
     private(set) var readsPending: Set<String> = []
     /// Bumped whenever the listeners are torn down or re-created, so a callback already queued by a removed
     /// listener can tell it is stale.
@@ -113,6 +117,7 @@ final class TeamMessagingModel {
             Task { @MainActor in guard let self, self.active, self.lifecycle == life else { return }; if current != uid { self.invalidate() } }
         }
         cache = TeamMessageProjection(version: 1, uid: uid, teamId: team.id, generation: team.generation)
+        observeInboxSignals(life: life)
         watchMembers(life: life)
         task = Task { [weak self] in
             guard let self else { return }
@@ -143,11 +148,14 @@ final class TeamMessagingModel {
                     if let error { self.listenerFailed(error); return }
                     guard let snapshot else { return }
                     let previous = Dictionary(uniqueKeysWithValues: (self.cache?.conversations ?? []).map { ($0.id, $0) })
+                    let changed = Set(snapshot.documentChanges.map { $0.document.documentID })
                     let conversations: [TeamMessageConversation]
                     do {
                         conversations = try snapshot.documents.map { doc in
+                            if !changed.contains(doc.documentID), let value = previous[doc.documentID] { return value }
                             let data = doc.data().filter { Self.conversationFields.contains($0.key) }
-                            return try TeamsPointerParser.parseConversation(id: doc.documentID, data: data, lastReadSeq: previous[doc.documentID]?.lastReadSeq ?? 0, millis: Self.milliseconds)
+                            return try TeamsPointerParser.parseConversation(id: doc.documentID, data: data, lastReadSeq: 0, millis: Self.milliseconds)
+                                .merging(previous[doc.documentID])
                         }
                     } catch {
                         // A conversation that breaks the stored contract is never shown half-parsed: the team's
@@ -163,7 +171,9 @@ final class TeamMessagingModel {
                     self.readsPending.formIntersection(ids)
                     self.directoryReady = true
                     self.directoryCached = snapshot.metadata.isFromCache; self.directoryFromServer = !snapshot.metadata.isFromCache; self.updateOffline()
+                    self.directoryReads.updateDirectory(snapshot.metadata.isFromCache ? [] : ids)
                     if !snapshot.metadata.isFromCache {
+                        self.refreshDirectoryReads()
                         if !self.selected.isEmpty, !ids.contains(self.selected), self.cache?.creation?.conversationId != self.selected { self.select("") }
                         self.refresh()
                     }
@@ -196,6 +206,10 @@ final class TeamMessagingModel {
     }
     private func removeListeners() {
         watchGeneration += 1
+        directoryFromServer = false
+        directoryReadTask?.cancel(); directoryReadTask = nil
+        directoryReadsUnsupported = false
+        directoryReads.updateDirectory([])
         listener?.remove(); messageListener?.remove(); memberListener?.remove(); signalListener?.remove()
         listener = nil; messageListener = nil; memberListener = nil; signalListener = nil
         closeSelectedListeners()
@@ -291,7 +305,7 @@ final class TeamMessagingModel {
                 guard let self, self.admitsThread(id, revision: revision) else { return }
                 if let error { self.listenerFailed(error); return }
                 guard let mark else { return }
-                self.readsPending.remove(id)
+                if !mark.metadata.isFromCache { self.readsPending.remove(id) }
                 let data = mark.data()
                 let seq = (data?["generation"] as? NSNumber)?.intValue == self.generation
                     ? (data?["lastReadSeq"] as? NSNumber)?.intValue ?? 0 : 0
@@ -774,17 +788,85 @@ final class TeamMessagingModel {
             cache?.conversations[index].lastReadSeq = lastReadSeq
         }
     }
-    /// Unread messages of one conversation; 0 until its read mark is known (a mark that has not arrived yet must
-    /// not make the whole conversation look unread).
-    func unread(of conversation: TeamMessageConversation) -> Int {
+    private func observeInboxSignals(life: Int) {
+        guard active, lifecycle == life else { return }
+        let inbox = InboxStore.shared
+        let (authority, revisions) = withObservationTracking {
+            (inbox.cloudAuthorityRevision, inbox.uid == uid ? inbox.signalRevisions ?? [:] : [:])
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeInboxSignals(life: life) }
+        }
+        if directoryReadAuthority != authority {
+            directoryReadAuthority = authority
+            directoryReads.updateDirectory([])
+            if directoryFromServer, inbox.uid == uid {
+                directoryReads.updateDirectory(Set(cache?.conversations.map(\.id) ?? []))
+            }
+        }
+        directoryReads.updateSignals(revisions)
+        refreshDirectoryReads()
+    }
+
+    private func refreshDirectoryReads() {
+        guard active, directoryFromServer, !directoryReadsUnsupported, directoryReads.hasPending, directoryReadTask == nil else { return }
+        let life = lifecycle, watch = watchGeneration
+        directoryReadTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.watchGeneration == watch { self.directoryReadTask = nil } }
+            var retryDelay = 1
+            while !Task.isCancelled, self.watchGeneration == watch, self.directoryFromServer, let request = self.directoryReads.takeRequest() {
+                do {
+                    let page: TeamDirectoryReads = try await self.call(["action": "readStates", "conversationIds": request.ids], life: life)
+                    guard !Task.isCancelled, self.watchGeneration == watch else { return }
+                    self.directoryReads.receive(page.states, for: request)
+                    let denied = self.directoryReads.denied.intersection(request.ids)
+                    if !denied.isEmpty, InboxStore.shared.uid == self.uid {
+                        InboxStore.shared.discardDeniedTeamRows(Set(denied.map {
+                            InboxRef(kind: .team, sourceId: self.teamId, conversationId: $0, generation: self.generation)
+                        }))
+                    }
+                    if self.directoryReads.hasPending {
+                        do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
+                    }
+                    retryDelay = 1
+                } catch {
+                    guard !Task.isCancelled, self.watchGeneration == watch else { return }
+                    // Older servers can still serve the personal inbox and selected read document.
+                    if (error as? TeamMessageFailure)?.code == "INVALID_INPUT" {
+                        self.directoryReadsUnsupported = true
+                        self.directoryReads.updateDirectory([])
+                        return
+                    }
+                    do { try await Task.sleep(for: .seconds(retryDelay)) } catch { return }
+                    self.directoryReads.retry(request)
+                    retryDelay = min(30, retryDelay * 2)
+                }
+            }
+        }
+    }
+
+    func inboxRow(for conversation: TeamMessageConversation) -> InboxRow? {
+        let inbox = InboxStore.shared
+        guard active, !revoked, uid == inbox.uid else { return nil }
         let ref = InboxRef(kind: .team, sourceId: teamId, conversationId: conversation.id, generation: generation)
-        if let row = InboxStore.shared.row(ref) { return max(row.manualUnread ? 1 : 0, row.unreadCount) }
-        return 0
+        guard directoryFromServer, directoryReadAuthority == inbox.cloudAuthorityRevision else { return inbox.row(ref) }
+        guard !directoryReads.denied.contains(conversation.id) else { return nil }
+        let compact = directoryReads.states[conversation.id]?.inboxRow(for: ref, title: conversation.title, lastSeq: conversation.lastSeq)
+        return inbox.teamRow(ref, directory: compact)
+    }
+
+    var listedConversations: [TeamMessageConversation] {
+        let conversations = cache?.conversations ?? []
+        return directoryReads.denied.isEmpty ? conversations : conversations.filter { !directoryReads.denied.contains($0.id) }
+    }
+
+    func unread(of conversation: TeamMessageConversation) -> InboxUnread {
+        inboxRow(for: conversation)?.unread ?? InboxUnread()
     }
     /// Every listed conversation has delivered its read mark.
     var readsReady: Bool { directoryReady && readsPending.isEmpty }
     /// Sum of the unread messages of every conversation of this team.
-    var unreadTotal: Int { (cache?.conversations ?? []).reduce(0) { $0 + unread(of: $1) } }
+    var unreadTotal: Int { (cache?.conversations ?? []).reduce(0) { $0 + unread(of: $1).count } }
     /// The listeners deliver the saved copy (directory, or the open conversation) rather than the server's.
     var fromCache: Bool { directoryCached || (!selected.isEmpty && messagesCached) }
     private func scheduleDeadline() {
@@ -940,7 +1022,9 @@ final class TeamMessagingModel {
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             let code = (object?["error"] as? [String: Any])?["code"] as? String ?? "SERVICE_UNAVAILABLE"
-            if ["MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED", "CONVERSATION_REQUIRED"].contains(code) { invalidate() }
+            let readDenied = body["action"] as? String == "readStates" &&
+                ([401, 403].contains((response as? HTTPURLResponse)?.statusCode ?? 0) || code == "SOURCE_ACCESS_REQUIRED")
+            if readDenied || ["MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED", "CONVERSATION_REQUIRED"].contains(code) { invalidate() }
             throw TeamMessageFailure(code: code)
         }
         return data

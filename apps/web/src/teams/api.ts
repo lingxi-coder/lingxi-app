@@ -3,6 +3,7 @@ import * as firestore from 'firebase/firestore';
 import { collection, onSnapshot, type Firestore } from 'firebase/firestore';
 import { teamCommandPath, teamsTransport, type TeamsApi, type TeamCommand, type TeamDetail, type TeamResult, type TeamSummary } from '../../../../packages/teams';
 import { InboxController } from '../../../../packages/inbox/controller';
+import { withDirectoryReads } from '../../../../packages/teams/directory-reads.js';
 import { createInboxRequest } from '../../../../packages/inbox/client';
 import { prefetchFirestoreMessages, readFirestoreMessagePage, watchFirestoreMessages } from '../../../../packages/teams/firestore.js';
 import type { MessageSignal, MessageCommand } from '../../../../packages/teams/messages';
@@ -36,6 +37,9 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
     if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');
     return result;
   };
+  const watchDirectory = withDirectoryReads(user.uid, (scope, id, next, postId) =>
+    watchFirestoreMessages(firestore, db, user.uid, scope, id, next, () => !closed && currentUid() === user.uid, postId),
+    (scope, conversationIds) => checked('/messages', { ...scope, action: 'readStates', conversationIds }));
   return {
     async openBotMarket() {
       if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');
@@ -69,11 +73,11 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
     watchMessages(scope, conversationId, next, postId) {
       if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');
       const key = crypto.randomUUID();
-      const stop = watchFirestoreMessages(firestore, db, user.uid, scope, conversationId, snapshot => {
+      const stop = watchDirectory(scope, conversationId, snapshot => {
         if (closed) return;
         next(snapshot);
         if (snapshot.kind === 'signal' || snapshot.kind === 'error') for (const callback of messageCallbacks) callback(snapshot.kind === 'signal' ? snapshot.signal : undefined);
-      }, () => !closed && currentUid() === user.uid, postId);
+      }, postId);
       messageStops.set(key, stop);
       return () => { stop(); messageStops.delete(key); };
     },

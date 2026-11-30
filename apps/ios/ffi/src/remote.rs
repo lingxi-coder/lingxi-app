@@ -282,6 +282,18 @@ impl IosRemoteControlClient {
         self.inner.fetch_image(session_id, image_ref).await
     }
 
+    /// A thumbnail for inline display, or the original bytes for the viewer.
+    pub async fn fetch_image_variant(
+        &self,
+        session_id: String,
+        image_ref: String,
+        thumbnail: bool,
+    ) -> Result<RemoteImageFfi, RemoteFfiError> {
+        self.inner
+            .fetch_image_variant(session_id, image_ref, thumbnail)
+            .await
+    }
+
     /// Send a prompt. It shows up in `outgoing` until its own record comes back;
     /// a failure shows there too (see `retry_prompt`). While a turn runs only text is sent.
     pub async fn send_prompt(

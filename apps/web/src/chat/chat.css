@@ -24,14 +24,20 @@
 .chat-side-row:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .chat-side-row[aria-current='page'] { background: color-mix(in srgb, var(--accent) 13%, var(--surface)); }
 .chat-side-row:disabled { opacity: .55; cursor: default; }
-.chat-side-row:focus-visible, .chat-side-new:focus-visible, .chat-side-me:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+.chat-side-row:focus-visible { outline: none; background: var(--accent-soft); color: var(--accent-strong); }
+.chat-side-new:focus-visible, .chat-side-me:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+@media (forced-colors: active) { .chat-side-row:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; } }
 .chat-side-agent { min-height: 38px; }
 .chat-side-avatar { display: inline-flex; flex: 0 0 30px; align-items: center; justify-content: center; height: 30px; border-radius: 9px; background: var(--accent-soft); color: var(--accent-strong); font-size: 13px; font-weight: 600; }
 .chat-side-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.chat-side-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chat-side-line time { flex: none; color: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chat-side-row[data-unread] .chat-side-title { font-weight: 650; }
+.chat-side-more { color: var(--accent-strong); font-size: 13px; }
 .chat-side-title, .chat-side-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-side-title { font-size: 14px; line-height: 1.35; }
 .chat-side-sub { color: var(--ink-2); font-size: 12px; line-height: 1.35; }
-.chat-side-unread { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--danger); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.chat-side-unread { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-size: 11px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 .chat-side-unread:empty { min-width: 8px; width: 8px; height: 8px; padding: 0; }
 .chat-side-account { position: relative; padding: 8px; border-top: 1px solid var(--line); }
 .chat-side-me { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 10px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; cursor: pointer; }

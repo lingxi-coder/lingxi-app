@@ -94,6 +94,8 @@ test('one bad card never fails the list: a pointer that is not whole counts as a
   assert.equal(firestoreFriendCard('bob', { ...base, lastMessage: { ...pointer, at: null } })!.lastMessage?.at, null, 'a pointer the server has not stamped yet');
   assert.equal(firestoreFriendCard('bob', { ...base, unreadCount: 3 })!.unreadCount, undefined);
   assert.equal(firestoreFriendCard('bob', { ...base, unreadCount: 2, unreadConversationId: 'friend_chat' })!.unreadCount, 2);
+  assert.equal(firestoreFriendCard('bob', { ...base, manualUnread: true, unreadConversationId: 'friend_chat' })!.manualUnread, true);
+  assert.equal(firestoreFriendCard('bob', { ...base, manualUnread: true, unreadConversationId: 'bot-chat' })!.manualUnread, undefined);
   for (const counter of [-1, 1.5, '3', null, Number.NaN, 2 ** 60]) {
     const value = firestoreFriendCard('bob', { ...base, lastSeq: counter, lastReadSeq: counter, lastChangeSeq: counter })!;
     assert.deepEqual([value.lastSeq, value.lastReadSeq, value.lastChangeSeq], [undefined, undefined, undefined], String(counter));

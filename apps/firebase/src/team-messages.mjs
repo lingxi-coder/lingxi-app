@@ -5,10 +5,11 @@ import { recallVisualization } from './team-visualization-storage.mjs';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { mirrorHttpRead } from './inbox-store.mjs';
+import { shard } from './inbox-model.mjs';
 import { channelCommand, channelFields, channelMessageFields, countPostReply, executeChannelCommand, interactWithPost } from './channel-settings.mjs';
 import { createTeamConversation } from './team-conversations.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
-import { messagePreview } from './team-message-preview.mjs';
+import { completeLastMessage, contentPreview, messagePreview } from './team-message-preview.mjs';
 import { recallAttachments } from './team-attachments.mjs';
 import { mentionEntitiesSchema, mentionFields, mentionMemberRefs, preserveMentionEntities, validMentionEntities } from './team-mentions.mjs';
 import { serviceMessageActions, serviceScope } from './hosted-bot-service.mjs';
@@ -22,6 +23,7 @@ const thread = { ...scope, conversationId: id };
 const text = z.string().min(1).refine(value => Buffer.byteLength(value, 'utf8') <= 8192);
 export const messageCommand = z.discriminatedUnion('action', [
   z.object({ action: z.literal('list'), ...scope, after: id.optional() }).strict(),
+  z.object({ action: z.literal('readStates'), ...scope, conversationIds: z.array(id).min(1).max(51) }).strict(),
   z.object({ action: z.literal('create'), ...thread, kind: z.enum(['dm', 'group', 'channel']),
     title: z.string().trim().min(1).max(120), participantUids: z.array(uid).min(1).max(200) }).strict(),
   z.object({ action: z.literal('sync'), ...thread, after: cursor, limit: z.number().int().min(1).max(100).optional() }).strict(),
@@ -47,13 +49,62 @@ const message = snapshot => {
 };
 function conversation(snapshot, read, generation) {
   const value = snapshot.data();
+  const last = completeLastMessage(value.lastMessage);
   return { id: snapshot.id, kind: value.kind, title: value.title, participants: value.participants, ...channelFields(value),
     lastSeq: value.lastSeq, lastChangeSeq: value.lastChangeSeq,
+    ...(last && last.author.kind !== 'bot' ? { lastMessage: { ...last, at: time(last.at) } } : {}),
     ...(value.autoReply ? { autoReply: { revision: value.autoReply.revision, targets: value.autoReply.targets,
       ...(value.autoReply.maxReplies !== undefined ? { maxReplies: value.autoReply.maxReplies } : {}),
       ...(value.autoReply.humanMentions !== undefined ? { humanMentions: value.autoReply.humanMentions } : {}) } } : {}),
     ...(value.botScopes ? { botScopes: value.botScopes } : {}),
     lastReadSeq: read?.generation === generation ? read.lastReadSeq : 0 };
+}
+
+// The directory contains up to 50 conversations and one exact selection. Check all
+// requested memberships at the same snapshot as the viewer's private counters.
+async function readStates(tx, db, team, uid, generation, ids) {
+  const refs = [...new Set(ids)].map(id => team.collection('conversations').doc(id));
+  const conversations = await tx.getAll(...refs, { fieldMask: ['memberUids'] });
+  const visible = conversations.filter(doc => {
+    const members = doc.get('memberUids');
+    return Array.isArray(members) && members.includes(uid);
+  });
+  if (!visible.length) return { states: [] };
+  const inbox = db.collection('users').doc(uid).collection('inbox');
+  const keys = visible.map(doc => 'team:' + team.id + ':' + doc.id);
+  const personal = await tx.getAll(...keys.map(key => inbox.doc(key)), {
+    fieldMask: ['ref', 'readThrough', 'unreadCount', 'manualUnread', 'manualUnreadRevision',
+      'sourceCursor', 'sourceRevision', 'stateRevision', 'pendingActionRevision', 'failureRevision'],
+  });
+  const rows = personal.map((doc, i) => {
+    const row = doc.data();
+    return row?.ref?.kind === 'team' && row.ref.sourceId === team.id && row.ref.conversationId === visible[i].id
+      && row.ref.generation === generation && Number.isSafeInteger(row.unreadCount) && row.unreadCount >= 0
+      && Number.isSafeInteger(row.readThrough) && row.readThrough >= 0 ? row : undefined;
+  });
+  const missing = visible.filter((_doc, i) => !rows[i]);
+  const marks = new Map();
+  if (missing.length) {
+    const reads = await tx.getAll(...missing.map(doc => doc.ref.collection('reads').doc(uid)));
+    for (const read of reads) {
+      const mark = read.data();
+      if (mark?.generation === generation && Number.isSafeInteger(mark.lastReadSeq) && mark.lastReadSeq >= 0)
+        marks.set(read.ref.parent.parent.id, mark.lastReadSeq);
+    }
+  }
+  return { states: visible.map((doc, i) => {
+    const row = rows[i];
+    const key = { id: doc.id, shard: shard(keys[i]) };
+    if (!row) return {
+      ...key, personalMissing: true, lastReadSeq: marks.get(doc.id) ?? 0, ...(marks.has(doc.id) ? {} : { unreadCount: 0 }),
+    };
+    return { ...key, lastReadSeq: row.readThrough, unreadCount: row.unreadCount, manualUnread: row.manualUnread === true,
+      manualUnreadRevision: row.manualUnreadRevision ?? 0, unreadSourceRevision: row.sourceRevision ?? 0,
+      unreadStateRevision: row.stateRevision ?? 0,
+      ...(row.sourceCursor === undefined ? {} : { unreadSourceCursor: row.sourceCursor }),
+      ...(row.pendingActionRevision === undefined ? {} : { pendingActionRevision: row.pendingActionRevision }),
+      ...(row.failureRevision === undefined ? {} : { failureRevision: row.failureRevision }) };
+  }) };
 }
 
 /** One canonical transaction protocol for all four clients. SDK writes remain
@@ -84,6 +135,7 @@ export class TeamMessagesStore {
       else if (team.data()?.state !== 'active' || !self.exists) fail(403, 'MEMBERSHIP_REQUIRED');
       if (self.data().generation !== input.generation) fail(409, 'STALE_MEMBERSHIP');
       const threads = teamRef.collection('conversations');
+      if (input.action === 'readStates') return readStates(tx, this.db, teamRef, user.uid, input.generation, input.conversationIds);
       if (input.action === 'list') {
         let query = threads.where('memberUids', 'array-contains', user.uid).orderBy('__name__').limit(101);
         if (input.after) query = query.startAfter(input.after);
@@ -126,11 +178,10 @@ export class TeamMessagesStore {
         if (input.after > c.lastChangeSeq) fail(409, 'INVALID_CHANGE_CURSOR');
         const page = await tx.get(ref.collection('changes').where('seq', '>', input.after).orderBy('seq').limit(input.limit ?? 100));
         const ids = [...new Set(page.docs.map(doc => doc.data().messageId))];
-        const snapshots = ids.length ? await tx.getAll(...ids.map(id => ref.collection('messages').doc(id))) : [];
+        const [read, ...snapshots] = await tx.getAll(readRef, ...ids.map(id => ref.collection('messages').doc(id)));
         if (page.docs.some((doc, index) => doc.data().seq !== input.after + index + 1) || snapshots.some(doc => !doc.exists)
           || (page.empty && input.after !== c.lastChangeSeq)) fail(503, 'CHANGE_GAP');
-        const read = (await tx.get(readRef)).data();
-        return { conversation: conversation(current, read, input.generation),
+        return { conversation: conversation(current, read.data(), input.generation),
           changes: page.docs.map(doc => ({ id: doc.id, ...doc.data(), at: time(doc.data().at) })),
           messages: snapshots.map(message), hasMore: (page.docs.at(-1)?.data().seq ?? input.after) < c.lastChangeSeq };
       }
@@ -216,12 +267,12 @@ export class TeamMessagesStore {
             ...(m.visualization ? { visualization: null } : {}) } : {}) });
         // Only the newest message is mirrored. An older edit/recall leaves the pointer alone; a recall never leaves its text behind.
         if (c.lastMessage?.id === input.messageId) {
-          update.lastMessage = { ...c.lastMessage, preview: input.operation === 'recall' ? '' : messagePreview(input.text),
+          update.lastMessage = { ...c.lastMessage, preview: input.operation === 'recall' ? '' : contentPreview(input.text, m.attachments),
             ...(input.operation === 'recall' ? { recalled: true } : {}) };
         }
       }
       tx.update(ref, update); tx.create(changeRef, change); releaseFiles(); recall.write(clock);
       return { messageId: input.messageId, changeId: input.changeId, changeSeq };
-    });
+    }, input.action === 'readStates' ? { readOnly: true } : undefined);
   }
 }

@@ -97,6 +97,44 @@ async function seed(n, foldInitial = true, fields = () => ({}), target = ref) {
   if (foldInitial) while (await store.fold('me', target)) {}
 }
 const get = async () => (await store.execute('me', { action: 'get', key })).item;
+test('the latest recalled preview stays at its original position until another message arrives', options, async () => {
+  const messages = new TeamMessagesStore(db, () => now);
+  const send = (operation, messageId, changeId, text) => messages.execute({ uid: 'peer' }, {
+    action: 'mutate', teamId: tid, conversationId: cid, generation: 1, operation, messageId, changeId, text
+  });
+  await send('create', 'message_one', 'change_one', 'First draft');
+  await store.fold('me', ref);
+  const initial = await get();
+  now += 1000;
+  await send('edit', 'message_one', 'change_two', 'Edited message');
+  await store.fold('me', ref);
+  assert.equal((await get()).preview, 'Edited message');
+  await send('recall', 'message_one', 'change_three', '');
+  await store.fold('me', ref);
+  const recalled = await get();
+  assert.equal(recalled.preview, '');
+  assert.equal(recalled.previewRecalled, true);
+  assert.equal(recalled.lastActivityAt, initial.lastActivityAt);
+  assert.equal(recalled.unreadCount, 0);
+  await send('create', 'message_two', 'change_four', 'Next message');
+  await store.fold('me', ref);
+  const next = await get();
+  assert.equal(next.preview, 'Next message');
+  assert.equal(next.previewRecalled, undefined);
+  assert.ok(next.lastActivityAt > initial.lastActivityAt);
+  assert.equal(next.unreadCount, 1);
+});
+
+test('visualization unread begins where the shared index first admits it, including for a lagging reader', options, async () => {
+  await seed(3, false, () => ({ kind: 'visualization' }));
+  await db.doc(thread + '/inboxMetadata/countIndex').set({ revision: 2 });
+  await store.fold('me', ref);
+  assert.equal((await get()).unreadCount, 1);
+  await store.execute('me', read(1));
+  assert.equal((await get()).unreadCount, 1);
+  assert.deepEqual((await db.collection(thread + '/inboxCountEvents').get()).docs.map(doc => doc.id), ['message_0003']);
+  assert.equal((await db.collection('users/me/inboxNotices').get()).size, 1);
+});
 test('ordered fold, duplicates, 99+ partial reads, frozen manual revision, and legacy healing', options, async () => {
   await seed(130);
   assert.equal((await get()).unreadCount, 100);
@@ -499,6 +537,13 @@ test('friend card uses incoming projection count and pair key with consent-gated
   const humanThread = team + '/conversations/' + human.conversationId;
   await db.doc(humanThread).set((await db.doc(thread).get()).data());
   await db.doc(thread).update({ kind: 'bot_dm' });
+  const card = db.doc('users/me/friends/peer');
+  const markUnread = (key, expectedManualUnreadRevision) => store.execute('me', {
+    action: 'markUnread', key, generation: 1, expectedManualUnreadRevision, operationId: 'read_later'
+  });
+  await markUnread(humanKey, 0);
+  assert.equal((await card.get()).get('manualUnread'), true, 'a mark before the first fold is mirrored immediately');
+  assert.notEqual((await db.doc('users/peer/friends/me').get()).get('manualUnread'), true);
   await seed(2, true, undefined, human);
   const row = (await store.execute('me', { action: 'get', key: humanKey })).item;
   assert.equal(row.peerUid, 'peer');
@@ -509,13 +554,21 @@ test('friend card uses incoming projection count and pair key with consent-gated
   await seed(3);
   assert.equal((await get()).unreadCount, 3, 'the Bot DM has its own Inbox count');
   assert.equal((await db.doc('users/me/friends/peer').get()).data().unreadCount, 2);
-  await store.execute('me', read(3));
-  assert.equal((await db.doc('users/me/friends/peer').get()).data().unreadCount, 2);
+  const beforeBot = (await card.get()).updateTime;
+  await markUnread(key, 0);
+  await store.execute('me', read(3, 1));
+  assert.ok((await card.get()).updateTime.isEqual(beforeBot), 'marking or clearing a Bot DM does not write the friend card');
   await store.fold('peer', human);
   assert.equal((await db.doc('users/peer/friends/me').get()).data().unreadCount, 0);
   assert.equal((await db.doc(humanThread + '/reads/peer').get()).exists, false);
   await store.execute('me', { ...read(1), key: humanKey });
-  assert.equal((await db.doc('users/me/friends/peer').get()).data().unreadCount, 1);
+  assert.equal((await card.get()).get('unreadCount'), 1);
+  assert.equal((await card.get()).get('manualUnread'), true, 'a read with an older manual revision keeps the reminder');
+  await store.execute('me', { ...read(1, 1), key: humanKey });
+  const cleared = await card.get();
+  assert.equal(cleared.get('manualUnread'), false, 'the same observed revision clears it without moving the cursor');
+  await markUnread(humanKey, 0);
+  assert.ok((await card.get()).updateTime.isEqual(cleared.updateTime), 'a stale mark leaves the cleared card alone');
 });
 test(
   'a delayed replay of a prior true read cannot cancel a newer same-cursor Assistant approval',
@@ -942,6 +995,7 @@ test(
   async () => {
     await seed(130, true, i => ({
       ...(i >= 125 ? { mentions: ['user:me'] } : {}),
+      ...(i === 129 ? { kind: 'visualization' } : {}),
       ...(i === 128 ? { author: { uid: 'me', kind: 'user' } } : {})
     }));
     assert.equal((await get()).unreadCount, 100);

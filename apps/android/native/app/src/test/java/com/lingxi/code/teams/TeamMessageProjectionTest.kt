@@ -60,7 +60,63 @@ class TeamMessageProjectionTest {
         assertEquals(TeamLastMessage("m9", 9, null, "user", "u2", null, "see you", true), parsed.lastMessage)
         assertEquals(11L, parsed.lastChangeSeq)
         // Re-reading the same document never moves the watermark or the sequence numbers backwards.
-        val merged = parsed.copy(lastSeq = 2, lastChangeSeq = 3, lastReadSeq = 1).merging(parsed)
+        val merged = parsed.copy(lastSeq = 2, lastChangeSeq = 3, lastReadSeq = 1, lastMessage = null).merging(parsed)
         assertEquals(9L, merged.lastSeq); assertEquals(11L, merged.lastChangeSeq); assertEquals(4L, merged.lastReadSeq)
+        assertEquals(parsed.lastMessage, merged.lastMessage)
+        val beforeRecall = parsed.copy(lastChangeSeq = 10, lastMessage = parsed.lastMessage!!.copy(recalled = false))
+        assertEquals(true, beforeRecall.merging(parsed).lastMessage?.recalled)
+        assertEquals(true, parsed.merging(beforeRecall).lastMessage?.recalled)
+    }
+
+    @Test fun directoryCountsRespectTheRecipientProjectionOrADeliberateLegacyFallback() {
+        val wire = JSONObject().put("id", "dm").put("shard", "14").put("lastReadSeq", 3)
+        val signals = mapOf("14" to 7L)
+        assertEquals(5, TeamDirectoryRead.parse(wire, signals).badge(8).count)
+        val projected = TeamDirectoryRead.parse(wire.put("unreadCount", 0), signals)
+        assertEquals(7L, projected.signalRevision)
+        assertEquals(0, projected.badge(8).count)
+        val manual = TeamDirectoryRead.parse(wire.put("manualUnread", true), signals).badge(8)
+        assertTrue(manual.active)
+        assertEquals(0, manual.count)
+    }
+
+    @Test fun aBusyShardCanPublishVersionedCountsAndAStableOmissionPurgesTheOldRow() {
+        val before = mapOf("1" to 5L, "2" to 7L)
+        val after = before + ("1" to 6L)
+        fun read(shard: String, source: Long, personal: Long) = TeamDirectoryRead.parse(JSONObject()
+            .put("shard", shard).put("lastReadSeq", 4).put("unreadCount", 2)
+            .put("unreadSourceRevision", source).put("unreadStateRevision", personal), before)
+        val old = mapOf("busy" to read("1", 4, 2), "revoked" to read("2", 1, 1), "other" to read("2", 2, 1))
+        val newer = read("1", 6, 3)
+        val requested = setOf("busy", "revoked")
+        val result = TeamDirectoryRead.applyBatch(old, requested, mapOf("busy" to newer), before, after)
+        assertEquals(newer, result["busy"])
+        assertEquals(5L, result["busy"]?.signalRevision)
+        assertEquals(null, result["revoked"])
+        assertEquals(old["other"], result["other"])
+        assertEquals(newer, TeamDirectoryRead.applyBatch(result, setOf("busy"), mapOf("busy" to read("1", 5, 2)), before, after)["busy"])
+        assertEquals(newer, TeamDirectoryRead.applyBatch(result, setOf("busy"), emptyMap(), before, after)["busy"])
+        val missing = TeamDirectoryRead.parse(JSONObject().put("shard", "1").put("lastReadSeq", 0).put("personalMissing", true), before)
+        assertEquals(newer, TeamDirectoryRead.applyBatch(result, setOf("busy"), mapOf("busy" to missing), before, after)["busy"])
+    }
+
+    @Test fun directoryNetworkFailuresRetryAndDeniedMembershipDoesNotRetry() {
+        assertTrue(retryDirectoryReads(java.net.UnknownHostException()))
+        assertTrue(retryDirectoryReads(java.net.SocketTimeoutException()))
+        assertTrue(retryDirectoryReads(com.google.firebase.FirebaseNetworkException("offline")))
+        assertTrue(retryDirectoryReads(TeamMessageFailure("SERVICE_UNAVAILABLE", 503)))
+        assertFalse(retryDirectoryReads(TeamMessageFailure("PERMISSION_DENIED", 403)))
+        assertFalse(retryDirectoryReads(TeamMessageFailure("STALE_MEMBERSHIP", 409)))
+        assertFalse(retryDirectoryReads(kotlinx.coroutines.CancellationException()))
+    }
+
+    @Test fun compactDirectoryStateRequiresCurrentServerDirectoryAndAccountLease() {
+        val signals = com.lingxi.code.inbox.InboxSignalRevisions(2, mapOf("1" to 4L))
+        val read = TeamDirectoryRead.parse(JSONObject().put("shard", "1").put("lastReadSeq", 7), signals.shards)
+        val state = TeamMessagingState(directoryCached = false, directoryReadEpoch = signals.epoch, directoryReads = mapOf("chat" to read))
+        assertEquals(read, state.authorizedDirectoryReads(signals)["chat"])
+        assertTrue(state.copy(directoryCached = true).authorizedDirectoryReads(signals).isEmpty())
+        assertTrue(state.authorizedDirectoryReads(null).isEmpty())
+        assertTrue(state.authorizedDirectoryReads(signals.copy(epoch = 3)).isEmpty())
     }
 }

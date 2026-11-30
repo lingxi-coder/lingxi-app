@@ -7,7 +7,7 @@ import { serviceScope } from './hosted-bot-service.mjs';
 import { confirmShareDelivery } from './dataset-message-grant.mjs';
 import { confirmVisualizationDelivery, fail as visualizationError, visualizationChannelEnabled } from './team-visualization-contract.mjs';
 import { allowedPrivateSource } from './lingxi-data-sources.mjs';
-import { messagePreview } from './team-message-preview.mjs';
+import { contentPreview, messagePreview } from './team-message-preview.mjs';
 import { channelMessageFields, countPostReply, mayPost } from './channel-settings.mjs';
 import { prepareSharedConversation } from './team-conversations.mjs';
 import { effectiveScope, emptyScope, scopeSize, withinPublished } from './bot-scope.mjs';
@@ -677,7 +677,7 @@ export class SharedBotsStore {
       submissionDigest: digest, submissionReceipt: response });
     tx.update(ref, { lastSeq: seq, lastChangeSeq: changeSeq, lastChange: { id: p.changeId, seq: changeSeq },
       // A message of files alone is listed by their names.
-      lastMessage: { id: p.messageId, seq, at, author, preview: messagePreview(sharedText || files.attachments.map(file => file.name).join(', ')) } });
+      lastMessage: { id: p.messageId, seq, at, author, preview: contentPreview(sharedText, files.attachments) } });
     for (const [i, target] of tasks.entries()) {
       const task = queuedTask({ ...target, conversationId: p.conversationId, messageId: p.messageId,
         changeId: p.changeId, seq, requester: identity, bot: bots[i].data(), lockUntil: locks[i].data()?.until ?? 0, now, optional: dmOptional, visibility: 'asked',

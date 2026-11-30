@@ -467,6 +467,8 @@ fun ChatScreen(
                         linkedRowHighlight = linkedRowHighlight,
                         onOpenTerminal = onOpenTerminal,
                         onToggleToolCall = onToggleToolCall,
+                        remoteImageCacheKey = remoteImageCacheKey,
+                        loadRemoteImage = loadRemoteImage,
                         modifier = Modifier.fillMaxSize()
                             .nestedScroll(transcriptGestures)
                             .pointerInput(listState) {
@@ -804,6 +806,8 @@ private fun MessageList(
     linkedRowHighlight: String? = null,
     onOpenTerminal: (sessionId: String, initCommand: String) -> Unit = { _, _ -> },
     onToggleToolCall: (String) -> Unit = {},
+    remoteImageCacheKey: String,
+    loadRemoteImage: (suspend (String, Boolean) -> ByteArray)?,
     modifier: Modifier = Modifier,
 ) {
     val currentOnShare by rememberUpdatedState(onShare)

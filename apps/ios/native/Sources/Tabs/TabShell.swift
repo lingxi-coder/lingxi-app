@@ -125,9 +125,10 @@ struct TabShell<ChatsContent: View, SettingsContent: View>: View {
     private func badge(for tab: AppTab) -> String? {
         if tab == .chats { return TabLogic.tabBadgeText(inbox.unreadBadge) }
         guard FirebaseAccount.shared.user != nil else { return nil }
+        if tab == .teams, teamsWorkspace.totalUnread.count == 0, teamsWorkspace.totalUnread.manual { return "•" }
         let count = switch tab {
         case .bots: botsBadge.count
-        case .teams: teamsWorkspace.totalUnread
+        case .teams: teamsWorkspace.totalUnread.count
         case .friends: friendsWorkspace.badge
         case .chats, .settings: 0
         }
@@ -144,14 +145,14 @@ struct TabShell<ChatsContent: View, SettingsContent: View>: View {
     private var tabView: some View {
         let signedIn = FirebaseAccount.shared.user != nil
         let botsWaiting = signedIn ? botsBadge.count : 0
-        let teamsUnread = signedIn ? teamsWorkspace.totalUnread : 0
+        let teamsUnread = signedIn ? teamsWorkspace.totalUnread : InboxUnread()
         let friendsUnread = signedIn ? friendsWorkspace.badge : 0
         let botsBadgeText = TabLogic.tabBadgeText(botsWaiting)
-        let teamsBadgeText = TabLogic.tabBadgeText(teamsUnread)
+        let teamsBadgeText = badge(for: .teams)
         let friendsBadgeText = TabLogic.tabBadgeText(friendsUnread)
         // What VoiceOver reads after the tab's name, with the real number (the badge text caps at 99+).
         let botsValue: LocalizedStringKey = botsBadgeText == nil ? "" : "remote_bot_waiting \(botsWaiting)"
-        let teamsValue: LocalizedStringKey = teamsBadgeText == nil ? "" : "tabs_badge_unread \(teamsUnread)"
+        let teamsValue: LocalizedStringKey = teamsUnread.count > 0 ? "tabs_badge_unread \(teamsUnread.count)" : (teamsUnread.manual ? "inbox_unread" : "")
         let friendsValue: LocalizedStringKey = friendsBadgeText == nil ? "" : "tabs_badge_unread \(friendsUnread)"
         return TabView(selection: selection) {
             Tab("session_details_messages", systemImage: "bubble.left.and.bubble.right", value: AppTab.chats) {

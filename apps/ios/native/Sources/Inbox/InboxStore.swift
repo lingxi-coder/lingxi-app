@@ -26,8 +26,10 @@ final class InboxStore {
     private(set) var markingAllRead = false
     var canMarkAllRead: Bool { uid != nil && !offline && storageAvailable && !markingAllRead }
     private(set) var personalRevision = 0
-    private(set) var unreadByTeam: [String: Int] = [:]
+    private(set) var unreadByTeam: [String: InboxUnread] = [:]
     private(set) var activeRow: InboxRow?
+    private(set) var signalRevisions: [String: Int]?
+    private var teamRows: [InboxRef: InboxRow] = [:]
     var filter: InboxFilter = .all { didSet { if filter != oldValue { resetQuery() } } }
     var search = "" {
         didSet {
@@ -54,7 +56,7 @@ final class InboxStore {
     @ObservationIgnored private var loadedCloudPages = 0
     @ObservationIgnored private var readBatchTask: Task<Void, Never>?
     @ObservationIgnored private var readBatchTaskRevision = 0
-    @ObservationIgnored private var cloudAuthorityRevision = 0
+    private(set) var cloudAuthorityRevision = 0
     @ObservationIgnored private var local: [String: InboxRow] = [:]
     @ObservationIgnored private var localActivity: [String: InboxAssistantActivity] = [:]
     @ObservationIgnored private var availableRemoteRows: [InboxRow] = []
@@ -77,7 +79,7 @@ final class InboxStore {
     @ObservationIgnored private var noticeRefresh: Task<Void, Never>?
     @ObservationIgnored private var verifiedActive: InboxRow?
     @ObservationIgnored private var pendingPush: InboxPush?
-    @ObservationIgnored private var stagedRead: InboxRead?
+    @ObservationIgnored private var stagedRead: (row: InboxRow, read: InboxRead)?
     @ObservationIgnored private var routeRequest = 0
 
     var activeRef: InboxRef? { current }
@@ -93,6 +95,7 @@ final class InboxStore {
         state = InboxAccountState()
         pendingByKey = [:]
         activeRow = nil; verifiedActive = nil
+        teamRows = [:]; unreadByTeam = [:]; signalRevisions = nil
         files = InboxFiles(uid: account)
         storageAvailable = false
         local = [:]; localActivity = [:]; availableRemoteRows = []; availableRemoteActivity = [:]
@@ -169,11 +172,18 @@ final class InboxStore {
 
     private func installSubscriptions(_ uid: String, life: Int) {
         let account = Firestore.firestore().collection("users").document(uid)
-        signals = account.collection("inboxSignals").limit(to: 16).addSnapshotListener { [weak self] _, error in
+        signals = account.collection("inboxSignals").limit(to: 16).addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
+            let revisions = snapshot.flatMap { snapshot in
+                snapshot.metadata.isFromCache ? nil : Dictionary(uniqueKeysWithValues: snapshot.documents.map {
+                    ($0.documentID, ($0.data()["revision"] as? NSNumber)?.intValue ?? 0)
+                })
+            }
             Task { @MainActor in
                 guard let self, self.epoch == life, Auth.auth().currentUser?.uid == uid else { return }
-                if self.subscriptionUnauthorized(error) { self.purgeCloud() }
-                else if error == nil { self.requestRefresh(); self.refreshActive(); self.refreshNotices() }
+                if self.subscriptionUnauthorized(error) { self.purgeCloud(); return }
+                guard let revisions, revisions != self.signalRevisions else { return }
+                self.signalRevisions = revisions
+                self.requestRefresh(); self.refreshActive(); self.refreshNotices()
             }
         }
         badges = account.collection("inboxBadges").limit(to: 16).addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
@@ -337,6 +347,10 @@ final class InboxStore {
     }
 
     private func dropCloud(where rejected: (InboxRef) -> Bool) {
+        if let stagedRead, rejected(stagedRead.row.ref) {
+            self.stagedRead = nil
+            readTask?.cancel(); readTask = nil
+        }
         remote.removeAll { rejected($0.ref) }
         cached.removeAll { rejected($0.ref) }
         if let row = verifiedActive, rejected(row.ref) { verifiedActive = nil }
@@ -349,12 +363,22 @@ final class InboxStore {
     }
 
     private func purgeCloud(rejected: InboxRef? = nil, failure: InboxAuthorityFailure? = nil) {
+        if let rejected, let failure { purgeCloud(where: { failure.revokes($0, rejected: rejected) }) }
+        else { purgeCloud(where: nil) }
+    }
+
+    func discardDeniedTeamRows(_ refs: Set<InboxRef>) {
+        guard refs.contains(where: { cloudVerification[$0] != nil }) else { return }
+        purgeCloud(where: refs.contains)
+    }
+
+    private func purgeCloud(where rejected: ((InboxRef) -> Bool)?) {
         query &+= 1
         cloudAuthorityRevision &+= 1
         loading = false
         next = nil
-        if let rejected, let failure {
-            dropCloud { failure.revokes($0, rejected: rejected) }
+        if let rejected {
+            dropCloud(where: rejected)
         } else {
             dropCloud { _ in true }
             badgeFromServer = 0
@@ -464,12 +488,27 @@ final class InboxStore {
         let matches = orderedMatches(rows.values)
         visible = Array(matches.prefix(limit))
         hasMore = next != nil || matches.count > limit
-        if let current {
-            activeRow = rows[current.key].flatMap { $0.ref == current ? $0 : nil }
-                ?? verifiedActive.map(applyingPending)
+        var teamRows = Dictionary(uniqueKeysWithValues: rows.values.filter { $0.ref.kind == .team }.map { ($0.ref, $0) })
+        for row in cached where row.ref.kind == .team && cloudAuthorized(row.ref, at: now) {
+            if let listed = rows[row.key], listed.ref != row.ref { continue }
+            if teamRows[row.ref].map({ row.isNewer(than: $0) }) ?? true {
+                teamRows[row.ref] = applyingPending(row)
+            }
         }
-        unreadByTeam = Dictionary(grouping: rows.values.filter { $0.category == .team && !$0.archived }, by: \.ref.sourceId)
-            .mapValues { $0.reduce(0) { min(100, $0 + max($1.manualUnread ? 1 : 0, $1.unreadCount)) } }
+        self.teamRows = teamRows
+        if let current {
+            let listed = rows[current.key].flatMap { $0.ref == current ? $0 : nil }
+            if let verifiedActive, verifiedActive.ref == current,
+               listed.map({ current.kind == .team && verifiedActive.isNewer(than: $0) }) ?? true {
+                activeRow = applyingPending(verifiedActive)
+            } else {
+                activeRow = listed
+            }
+        }
+        unreadByTeam = teamRows.values.reduce(into: [:]) { counts, row in
+            guard row.category == .team, !row.archived else { return }
+            counts[row.ref.sourceId] = (counts[row.ref.sourceId] ?? InboxUnread()) + row.unread
+        }
         updateBadge()
     }
 
@@ -530,6 +569,10 @@ final class InboxStore {
     }
 
     func row(_ ref: InboxRef) -> InboxRow? {
+        if ref.kind == .team {
+            guard cloudAuthorized(ref) else { return nil }
+            return activeRow?.ref == ref ? activeRow : teamRows[ref]
+        }
         if let row = activeRow, row.ref == ref { return row }
         if let row = visible.first(where: { $0.ref == ref }) { return row }
         if cloudAuthorized(ref), local[ref.key] == nil || allowsAssistantSync(ref.key),
@@ -540,6 +583,14 @@ final class InboxStore {
         }
         if let row = availableRemoteRows.first(where: { $0.ref == ref }) { return applyingPending(row) }
         return nil
+    }
+
+    /// The team directory can include conversations outside the loaded inbox page.
+    func teamRow(_ ref: InboxRef, directory: InboxRow?) -> InboxRow? {
+        let listed = row(ref)
+        guard let directory else { return listed }
+        if let listed, !directory.isNewer(than: listed) { return listed }
+        return applyingPending(directory)
     }
 
     func updateRemoteAssistant(rows: [InboxRow], activity: [String: InboxAssistantActivity]) {
@@ -686,6 +737,10 @@ final class InboxStore {
         // revisions, so a later message or manual reminder survives.
         let operations = rows.map { ($0, InboxOperation($0.frozenRead())) }
         apply(operations)
+    }
+
+    func markRead(_ row: InboxRow, through: Int) {
+        apply([(row, InboxOperation(row.frozenRead(through: through)))])
     }
 
     func markUnread(_ rows: [InboxRow]) {
@@ -883,6 +938,7 @@ final class InboxStore {
                     verifyCloud([row])
                     if let index = remote.firstIndex(where: { $0.ref == row.ref }) { remote[index] = row }
                     if let index = cached.firstIndex(where: { $0.ref == row.ref }) { cached[index] = row }
+                    else if row.ref.kind == .team { cached.append(row) }
                     if current == row.ref { verifiedActive = row }
                 }
             }
@@ -943,11 +999,12 @@ final class InboxStore {
     /// The caller supplies a contiguous, visibly read cursor. Reference and
     /// search previews never call this method.
     func sawContent(_ row: InboxRow, through: Int) {
-        guard foreground, notificationPreview == nil, current == row.ref, through > row.readThrough else { return }
+        guard foreground, notificationPreview == nil, current == row.ref else { return }
         let read = row.frozenRead(through: through)
-        if let stagedRead, stagedRead.key == read.key, stagedRead.through >= read.through { return }
-        stagedRead = read
-        readTask?.cancel()
+        guard read.through > row.readThrough else { return }
+        if let stagedRead, stagedRead.row.ref == row.ref, stagedRead.read.through >= read.through { return }
+        stagedRead = (row, read)
+        guard readTask == nil else { return }
         readTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
             self?.leaveReadContext()
@@ -956,10 +1013,11 @@ final class InboxStore {
 
     func leaveReadContext() {
         readTask?.cancel(); readTask = nil
-        guard let read = stagedRead else { return }
-        stagedRead = nil
-        guard let ref = InboxRef(key: read.key, generation: read.generation), let original = row(ref) else { return }
-        apply([(original, InboxOperation(read))], flushDelay: .zero)
+        guard let stagedRead else { return }
+        self.stagedRead = nil
+        let ref = stagedRead.row.ref
+        guard let original = row(ref) ?? (ref.kind == .team && current == ref ? stagedRead.row : nil) else { return }
+        apply([(original, InboxOperation(stagedRead.read))], flushDelay: .zero)
     }
 
     private func updatePresence() {

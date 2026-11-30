@@ -17,6 +17,9 @@ class InboxContractTest {
     @Test fun friendUsesTeamKeyAndCanonicalParserRejectsMismatchedProjection() {
         val row = InboxItem(team, "friend", "Friend", peerUid = "peer")
         assertEquals(row, InboxItem.parse(row.json()))
+        val recalled = row.copy(previewRecalled = true)
+        assertEquals(recalled, InboxItem.parse(recalled.json()))
+        assertFalse(row.json().has("previewRecalled"))
         assertEquals("team:pair_42:chat", row.key)
         assertNull(InboxItem.parse(row.json().put("key", "friend:pair_42:chat")))
         assertNull(InboxRef.fromKey("team:pair_42:../chat", 4))
@@ -35,9 +38,29 @@ class InboxContractTest {
         val cleared = InboxOperation.read(result, 53).apply(result)
         assertFalse(cleared.unread)
         assertTrue(cleared.attention)
-        assertEquals(4L, cleared.manualUnreadRevision)
+        assertEquals(5L, cleared.manualUnreadRevision)
         assertEquals(53L, frozen.apply(cleared).readThrough)
         assertEquals(cleared, frozen.apply(cleared.copy(ref = team.copy(generation = 5))).copy(ref = team))
+    }
+
+    @Test fun aLatePageKeepsAPrimedReceiptAndPendingActionsAreAppliedAgainstThatVersion() {
+        val page = InboxItem(team, "friend", "Friend", preview = "old", sourceCursor = 8,
+            sourceRevision = 8, stateRevision = 1, readThrough = 3, unreadCount = 4)
+        val primed = page.copy(preview = "new", sourceCursor = 10, sourceRevision = 11, stateRevision = 3,
+            readThrough = 9, unreadCount = 1, manualUnread = true, manualUnreadRevision = 2)
+        assertEquals(primed, page.mergeTeamSnapshot(primed))
+        assertEquals(primed, primed.mergeTeamSnapshot(page))
+        assertTrue(InboxOperation.read(page).apply(page.mergeTeamSnapshot(primed)).manualUnread)
+        val cleared = InboxOperation.read(primed).apply(page.mergeTeamSnapshot(primed))
+        assertEquals(10L, cleared.readThrough)
+        assertEquals(3L, cleared.manualUnreadRevision)
+        assertFalse(cleared.unread)
+        val newMember = page.copy(ref = team.copy(generation = team.generation + 1), readThrough = 0)
+        assertEquals(newMember, primed.mergeTeamSnapshot(newMember))
+        assertEquals(newMember, newMember.mergeTeamSnapshot(primed))
+        val fartherRead = page.copy(readThrough = 10)
+        assertEquals(10L, fartherRead.mergeTeamSnapshot(primed).readThrough)
+        assertEquals(0, fartherRead.mergeTeamSnapshot(primed).unreadCount)
     }
 
     @Test fun consecutiveReadCoalescesOnlyWithIdenticalObservedRevisions() {

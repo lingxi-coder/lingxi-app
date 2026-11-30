@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ChatTopbarTarget, connectionStatus } from './ChatTopbar';
-import { pendingPayload, type TeamConversation } from './messages.js';
+import { createsMessage, pendingPayload, type TeamConversation, type VisiblePendingMessage } from './messages.js';
 import { snippet } from './compose.js';
 import { NewBotDmDialog, NewConversationDialog } from './NewConversationDialog';
 import { formatListTime } from './stream.js';
@@ -67,15 +67,53 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
   const groups = useMemo(() => groupConversations(snapshot.conversations, snapshot.uid), [snapshot.conversations, snapshot.uid]);
   const selectedId = snapshot.selectedConversationId, uid = snapshot.uid;
   const nowMs = now === undefined ? Date.now() : typeof now === 'number' ? now : now.getTime();
+  const outbox = snapshot.messaging?.state.outbox;
+  const latestLocal = useMemo(() => {
+    const conversations = new Map<string, { latest: VisiblePendingMessage; ids: Set<string> }>();
+    const add = (intent: VisiblePendingMessage) => {
+      if (!createsMessage(intent)) return;
+      const { conversationId, messageId } = pendingPayload(intent);
+      const current = conversations.get(conversationId);
+      if (!current) { conversations.set(conversationId, { latest: intent, ids: new Set([messageId]) }); return; }
+      current.ids.add(messageId);
+      if (!intent.enqueuedAt || !current.latest.enqueuedAt || intent.enqueuedAt >= current.latest.enqueuedAt) current.latest = intent;
+    };
+    for (const intent of snapshot.pending) if (intent.acknowledged) add(intent);
+    for (const intent of outbox ?? []) add(intent);
+    return conversations;
+  }, [outbox, snapshot.pending]);
+  const members = useMemo(() => new Map(snapshot.directory.map(member => [member.uid, member.displayName])), [snapshot.directory]);
+  const bots = useMemo(() => new Map(snapshot.bots.map(bot => [bot.sharedBotId, bot.name])), [snapshot.bots]);
   function authorName(author: import('./messages').MessageAuthor): string {
     if (author.kind === 'task') return author.displayName;
-    if (author.kind === 'shared_bot') return snapshot.bots.find(bot => bot.sharedBotId === author.sharedBotId)?.name || t('teams_bot_tag');
-    return snapshot.directory.find(member => member.uid === author.uid)?.displayName || (author.uid === uid ? t('teams_you') : t('teams_member'));
+    if (author.kind === 'shared_bot') return bots.get(author.sharedBotId) || author.displayName || t('teams_bot_tag');
+    return members.get(author.uid) || author.displayName || (author.uid === uid ? t('teams_you') : t('teams_member'));
+  }
+  function summary(conversation: TeamConversation) {
+    const last = conversation.lastMessage;
+    const queued = latestLocal.get(conversation.id);
+    if (queued) {
+      const local = queued.latest;
+      const payload = pendingPayload(local);
+      const preceding = local.previousLocalSend;
+      const previousOwnEcho = last?.author.kind === 'user' && last.author.uid === uid && (queued.ids.has(last.id)
+        || (preceding && (last.id === preceding.messageId || conversation.lastChangeSeq <= preceding.changeSeq)));
+      const newerCommit = local.enqueuedAfterSeq === undefined
+        ? last?.at && local.enqueuedAt && Date.parse(last.at) >= Date.parse(local.enqueuedAt)
+        : last && last.seq > local.enqueuedAfterSeq && !previousOwnEcho;
+      if (last?.id !== payload.messageId && !newerCommit) {
+        const files = 'attachments' in payload ? payload.attachments?.length ?? 0 : 0;
+        const text = snippet(payload.text) || (files ? t(files === 1 ? 'tw_files_one' : 'tw_files_other_fmt', files) : t('teams_preview_non_text'));
+        const status = local.acknowledged ? t('teams_you') : t(local.error ? 'tw_sidebar_not_sent' : 'tw_sidebar_pending');
+        return { preview: t('tw_preview_fmt', status, text), at: local.enqueuedAt };
+      }
+    }
+    return { preview: conversationPreview(conversation, uid, locale, message => authorName(message.author)), at: last?.at };
   }
   const needle = (query ?? '').trim().toLocaleLowerCase(), searching = needle !== '';
   const matches = (conversation: TeamConversation): boolean => {
     const label = conversationLabel(conversation, snapshot.directory, uid, { bots: snapshot.bots, locale });
-    const preview = conversationPreview(conversation, uid, locale, last => authorName(last.author));
+    const { preview } = summary(conversation);
     return label.toLocaleLowerCase().includes(needle) || preview.toLocaleLowerCase().includes(needle);
   };
   const narrowed = (rows: TeamConversation[]) => searching ? rows.filter(matches) : rows;
@@ -153,8 +191,8 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
               <button type="button" className="tw-icon-btn" aria-label={section.add} title={section.add} onClick={() => setDialog(section.dialog)}><Icon name="plus" /></button>
             </div>
             {section.visible.length ? <ul className="tw-rows">
-              {section.visible.map(conversation => <ConversationRow key={conversation.id} conversation={conversation} snapshot={snapshot} renderAvatar={renderAvatar}
-                selected={conversation.id === selectedId} tabStop={conversation.id === tabStop} locale={tag} now={nowMs} authorName={authorName}
+              {section.visible.map(conversation => <ConversationRow key={conversation.id} conversation={conversation} snapshot={snapshot} renderAvatar={renderAvatar} {...summary(conversation)}
+                selected={conversation.id === selectedId} tabStop={conversation.id === tabStop} locale={tag} now={nowMs}
                 menuOpen={menuFor === conversation.id} onMenu={setMenuFor} onFocusRow={setFocusId}
                 onSelect={select} onMarkRead={id => void workspace.markRead(id)} onOpenDetails={onOpenDetails}
                 onPrefetch={workspace.prefetchConversation} onCancelPrefetch={workspace.cancelConversationPrefetch} />)}
@@ -173,9 +211,9 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
   </nav>;
 }
 
-function ConversationRow({ conversation, snapshot, renderAvatar, selected, tabStop, locale, now, authorName, menuOpen, onMenu, onFocusRow, onSelect, onMarkRead, onOpenDetails, onPrefetch, onCancelPrefetch }: {
+function ConversationRow({ conversation, snapshot, renderAvatar, selected, tabStop, locale, now, preview, at, menuOpen, onMenu, onFocusRow, onSelect, onMarkRead, onOpenDetails, onPrefetch, onCancelPrefetch }: {
   conversation: TeamConversation; snapshot: TeamsSnapshot; renderAvatar?: RenderAvatar; selected: boolean; tabStop: boolean; locale: string; now: number;
-  authorName(author: import('./messages').MessageAuthor): string; menuOpen: boolean;
+  preview: string; at?: string | null; menuOpen: boolean;
   onMenu(id: string): void; onFocusRow(id: string): void; onSelect(id: string): void; onMarkRead(id: string): void; onOpenDetails?(id: string): void;
   onPrefetch(id: string): void; onCancelPrefetch(id: string): void;
 }): ReactElement {
@@ -183,20 +221,14 @@ function ConversationRow({ conversation, snapshot, renderAvatar, selected, tabSt
   const mainRef = useRef<HTMLButtonElement>(null), moreRef = useRef<HTMLButtonElement>(null), origin = useRef<'main' | 'more'>('more');
   const unread = unreadCount(conversation);
   const label = conversationLabel(conversation, snapshot.directory, snapshot.uid, { bots: snapshot.bots, locale });
-  const pending = [...(snapshot.messaging?.state.outbox ?? [])].reverse().find(item => {
-    const payload = pendingPayload(item);
-    return payload.conversationId === conversation.id && (!('operation' in payload) || payload.operation === 'create');
-  });
-  const preview = pending
-    ? `${pending.error ? t('tw_sidebar_not_sent') : t('tw_sidebar_pending')}: ${snippet(pendingPayload(pending).text)}`
-    : conversationPreview(conversation, snapshot.uid, locale, last => authorName(last.author));
-  const time = pending ? '' : formatListTime(conversation.lastMessage?.at, now, locale);
+  const markedUnread = unread > 0 || conversation.manualUnread === true;
+  const time = formatListTime(at, now, locale);
   const items: MenuItem[] = [
-    ...(unread > 0 ? [{ id: 'read', label: t('tw_mark_as_read'), icon: 'check' as const, disabled: snapshot.offline, onSelect: () => onMarkRead(conversation.id) }] : []),
+    ...(markedUnread ? [{ id: 'read', label: t('tw_mark_as_read'), icon: 'check' as const, disabled: snapshot.offline, onSelect: () => onMarkRead(conversation.id) }] : []),
     ...(onOpenDetails ? [{ id: 'details', label: t('teams_conversation_details'), icon: 'info' as const, onSelect: () => onOpenDetails(conversation.id) }] : []),
   ];
   const open = (from: 'main' | 'more') => { origin.current = from; onMenu(menuOpen ? '' : conversation.id); };
-  return <li className="tw-row" data-selected={selected} data-unread={unread > 0} data-kind={conversation.kind}>
+  return <li className="tw-row" data-selected={selected} data-unread={markedUnread} data-kind={conversation.kind}>
     <button ref={mainRef} type="button" className="tw-row-main" data-row={conversation.id} aria-current={selected ? 'page' : undefined} tabIndex={tabStop ? 0 : -1}
       onClick={() => onSelect(conversation.id)} onFocus={event => {
         onFocusRow(conversation.id);
@@ -208,8 +240,8 @@ function ConversationRow({ conversation, snapshot, renderAvatar, selected, tabSt
       onContextMenu={items.length ? event => { event.preventDefault(); open('main'); } : undefined}>
       <span className="tw-row-lead"><ConversationLead conversation={conversation} label={label} snapshot={snapshot} locale={locale} render={renderAvatar} /></span>
       <span className="tw-row-text">
-        <span className="tw-row-top"><span className="tw-row-title">{label}</span>{time ? <time className="tw-row-time" dateTime={conversation.lastMessage?.at ?? undefined}>{time}</time> : null}</span>
-        <span className="tw-row-bottom"><span className="tw-row-preview">{preview}</span><UnreadBadge count={unread} locale={locale} /></span>
+        <span className="tw-row-top"><span className="tw-row-title">{label}</span>{time ? <time className="tw-row-time" dateTime={at ?? undefined}>{time}</time> : null}</span>
+        <span className="tw-row-bottom"><span className="tw-row-preview">{preview}</span><UnreadBadge count={unread} manual={conversation.manualUnread} locale={locale} /></span>
       </span>
     </button>
     {items.length ? <button ref={moreRef} type="button" className="tw-row-more" aria-label={t('tw_sidebar_conversation_actions')} aria-haspopup="menu" aria-expanded={menuOpen}

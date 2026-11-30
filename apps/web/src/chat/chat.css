@@ -255,3 +255,8 @@
 
 .agent-preset:has(.agent-service-mark) { flex-direction: row; align-items: center; gap: 10px; }
 .agent-preset:has(.agent-service-mark) .agent-preset-name { display: block; }
+
+@media (max-width: 760px) {
+  .chat-main:has(.tw-settings-surface[data-panel-mode='overlay']) > .chat-drawer-toggle { visibility: hidden; }
+  .chat-main .tw-drawer-head.tw-conv-head { padding-inline-start: 14px; }
+}

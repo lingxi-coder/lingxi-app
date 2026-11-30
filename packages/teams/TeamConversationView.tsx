@@ -4,7 +4,6 @@ import {SourceNoticePreview} from '../inbox/SourceNoticePreview';
 import type {InboxNoticeTarget} from '../inbox/contracts';
 import { durableReadFrontier,observeTranscript,type VisibleReadFrontier } from '../inbox/visibility.js';
 import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { ChannelSettingsPage } from './ChannelManagement';
 import { canChannelSend } from './channel-settings';
 import { ChatTopbarHeader, ChatTopbarTarget, TopbarConnection } from './ChatTopbar';
 import { useTeamTasks } from './bot-runs.js';
@@ -62,10 +61,9 @@ export interface TeamConversationViewProps {
   snapshot: TeamsSnapshot;
   /** Whether the details drawer is open. With `onToggleDetails` the header shows a button for it. */
   detailsOpen?: boolean;
-  onToggleDetails?(): void;
-  onOpenChannelSettings?(): void;
+  onToggleDetails?(opener: HTMLButtonElement): void;
+  panelId?: string;
   onOpenTeamSettings?(opener: HTMLButtonElement): void;
-  onOpenTeamSettingsInChat?(opener: HTMLButtonElement): void;
   /** Settings covers this mounted conversation; messages underneath should not count as read. */
   covered?: boolean;
   renderAvatar?: RenderAvatar;
@@ -126,7 +124,7 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
       <div className="tw-conv-identity tw-team-home-heading">
         {team && openSettings ? <TeamMark id={team.id} name={team.name} avatar={snapshot.detail?.team.id === team.id ? snapshot.detail.profile?.avatar : undefined} /> : null}
         <div className="tw-conv-title"><h2>{team?.name ?? t('teams_title')}</h2></div>
-        {openSettings ? <button type="button" className="tw-icon-btn" data-team-settings-home="" data-team-settings-opener=""
+        {openSettings ? <button type="button" className="tw-icon-btn" id={props.panelId ? props.panelId + '-opener' : undefined} data-team-settings-home="" data-team-settings-opener=""
           aria-label={t('tw_team_settings')} title={t('tw_team_settings')} onClick={event => openSettings(event.currentTarget)}><Icon name="gear" /></button> : null}
       </div>
       <TopbarConnection snapshot={snapshot} workspace={props.workspace} locale={locale} />
@@ -155,7 +153,7 @@ export function CreationBanner({ workspace, snapshot, locale }: { workspace: Tea
 
 type Pane = TeamConversationViewProps & { conversation: TeamConversation; model: NonNullable<TeamsSnapshot['messaging']>; team: NonNullable<TeamsSnapshot['team']> };
 
-function ConversationPane({ workspace, snapshot, conversation, model, team, detailsOpen, onToggleDetails, onOpenChannelSettings, onOpenTeamSettingsInChat, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
+function ConversationPane({ workspace, snapshot, conversation, model, team, detailsOpen, onToggleDetails, panelId, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
   const t = useTeamsText(locale);
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
   const uid = snapshot.uid, messages = snapshot.messages, tag = intlTag(locale);
@@ -174,12 +172,6 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const [threadLoading, setThreadLoading] = useState(new Set<string>());
   const threadRequests = useRef(new Set<string>());
   const [threadErrors, setThreadErrors] = useState(new Set<string>());
-  const [settings, setSettings] = useState(false);
-  const gear = useRef<HTMLButtonElement>(null);
-  const returnToGear = useRef(false);
-  useIsoLayoutEffect(() => {
-    if (!settings && returnToGear.current) { gear.current?.focus(); returnToGear.current = false; }
-  }, [settings]);
   const [startId, setStartId] = useState<string>();
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const requestingEarlier = useRef(false);
@@ -193,7 +185,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const [focusToken, setFocusToken] = useState(0);
   const tail = messages.at(-1);
   const shown = useDocumentShown();
-  const showReceipt = conversation.kind === 'dm' && shown && !covered && !settings && !snapshot.offline
+  const showReceipt = conversation.kind === 'dm' && shown && !covered && !snapshot.offline
     && tail?.author.kind === 'user' && tail.author.uid === uid && !tail.recalled && tail.seq >= conversation.lastSeq;
   const [peerRead, setPeerRead] = useState<number | null>(null);
   useEffect(() => {
@@ -501,12 +493,12 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   useEffect(() => { if (pinned) setSeen(tail?.seq ?? 0); }, [pinned, tail?.seq]);
   const readFrontier=useRef<VisibleReadFrontier>();
   const recheckRead = useRef<() => void>();
-  const foreground = useRef(!covered && !settings);
+  const foreground = useRef(!covered);
   const [readError,setReadError]=useState(false);
   useIsoLayoutEffect(() => {
-    foreground.current = !covered && !settings;
+    foreground.current = !covered;
     recheckRead.current?.();
-  }, [covered, settings]);
+  }, [covered]);
   // Capture the manual flag only on entry. A later flag set on another device survives old exposure callbacks.
   useEffect(()=>{
     const node=scroller.current;
@@ -586,12 +578,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const link = !(onBack && conversation.kind === 'bot_dm') ? conversationShareLink(team.id, conversation) : null;
 
   const canAddData = !channel && participant && !lock && !snapshot.offline && !!workspace.api.datasets;
-  const settingsLabel = t('tw_channel_settings');
   return <>
-    {settings && channel ? <ChannelSettingsPage workspace={workspace} snapshot={snapshot} locale={locale} conversation={conversation} renderAvatar={renderAvatar}
-      onClose={() => { returnToGear.current = true; setSettings(false); }} /> : null}
-    <section className="tw-scope tw-conv" aria-label={label} hidden={settings} style={settings ? { display: 'none' } : undefined}>
-    {!settings ? <ChatTopbarHeader><header className="tw-conv-head">
+    <section className="tw-scope tw-conv" aria-label={label}>
+    <ChatTopbarHeader><header className="tw-conv-head">
       {onBack ? <button type="button" className="tw-icon-btn" aria-label={t('remote_back')} title={t('remote_back')} onClick={onBack}><Icon name="chevronLeft" /></button> : null}
       <div className="tw-conv-identity">
         {friend ? <Avatar identity={{ kind: 'user', id: friend.uid, name: friend.name }} size={hasTopbar ? 32 : 40} render={renderAvatar} />
@@ -601,9 +590,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
           {friend ? friend.handle ? <p>@{friend.handle}</p> : null : subtitle ? <p>{subtitle}</p> : null}
         </div>
         {friend?.onOpenProfile || (!friend && onToggleDetails) ? <button type="button" className="tw-conv-identity-button"
-          aria-label={t(friend ? 'friends_menu_view_profile' : channel ? 'tw_channel_details' : 'teams_conversation_details')}
-          aria-expanded={friend ? undefined : !!detailsOpen} aria-haspopup={friend ? 'dialog' : undefined}
-          onClick={friend ? friend.onOpenProfile : onToggleDetails} /> : null}
+          aria-label={t(friend ? 'friends_menu_view_profile' : channel ? 'tw_channel_details_settings' : 'teams_conversation_details')}
+          aria-expanded={friend ? undefined : !!detailsOpen} aria-controls={friend || !detailsOpen ? undefined : panelId} aria-haspopup={friend ? 'dialog' : undefined}
+          onClick={friend ? friend.onOpenProfile : event => onToggleDetails?.(event.currentTarget)} /> : null}
       </div>
       <div className="tw-head-actions">
         {hasTopbar ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} friend={!!friend} /> : null}
@@ -624,15 +613,10 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         {auto.bots.length ? <button type="button" className="tw-icon-btn" aria-pressed={auto.on.length > 0} aria-label={t('teams_auto_reply_title')} title={t('teams_auto_reply_title')} onClick={() => setAutoReplyOpen(true)}><Icon name="bot" /></button> : null}
         {limitable.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_bot_scope_title')} title={t('teams_bot_scope_title')} onClick={() => setBotScopeOpen(true)}><Icon name="sliders" /></button> : null}
         {logBots.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_triage_title')} title={t('teams_triage_title')} onClick={() => setTriageOpen(true)}><Icon name="clock" /></button> : null}
-        {hasChannelSettings ? <button ref={gear} type="button" className="tw-icon-btn" aria-label={settingsLabel} title={settingsLabel}
-          onClick={() => { onOpenChannelSettings?.(); setSettings(true); }}><Icon name="gear" /></button> : null}
-        {onOpenTeamSettingsInChat && !friend ? <button type="button" className="tw-icon-btn" data-team-settings-opener=""
-          aria-label={t('tw_team_settings')} title={t('tw_team_settings')} onClick={event => onOpenTeamSettingsInChat(event.currentTarget)}>
-          <Icon name={hasChannelSettings ? 'sliders' : 'gear'} />
-        </button> : null}
-        {onToggleDetails && !friend ? <button type="button" className="tw-icon-btn" aria-pressed={!!detailsOpen} aria-label={t(channel ? 'tw_channel_details' : 'teams_team_details')} title={t(channel ? 'tw_channel_details' : 'teams_team_details')} onClick={onToggleDetails}><Icon name="panel" /></button> : null}
+        {onToggleDetails && !friend ? <button type="button" id={panelId ? panelId + '-opener' : undefined} className="tw-icon-btn" aria-expanded={!!detailsOpen} aria-controls={detailsOpen ? panelId : undefined}
+          aria-label={t(channel ? 'tw_channel_details_settings' : 'teams_conversation_details')} title={t(channel ? 'tw_channel_details_settings' : 'teams_conversation_details')} onClick={event => onToggleDetails(event.currentTarget)}><Icon name="panel" /></button> : null}
       </div>
-    </header></ChatTopbarHeader> : null}
+    </header></ChatTopbarHeader>
     {readError?<p role="status">{locale.startsWith('zh')?'已读状态暂时无法同步':'Read status could not sync'}</p>:null}
     {!hasTopbar && (snapshot.messagingError
       ? <div className="tw-banner" role="alert" data-kind="error"><span>{messageErrorText(snapshot.messagingError, locale)}</span><button type="button" className="tw-link" onClick={() => workspace.reconnect()}>{t('teams_reconnect')}</button></div>
@@ -722,7 +706,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
               {message.artifactId && !tasks?.some(task => task.artifactId === message.artifactId) ? <ArtifactButton key={message.artifactId} api={workspace.api} scope={scope} artifactId={message.artifactId} locale={locale} renderMarkdown={renderMarkdown} people={snapshot} replyText={replyText} /> : null}
               {tasks?.map(task => <div className="tw-embed" key={task.taskId}>{botRun(task, replyText)}</div>)}
               {message.channelPost && !pending ? <PostActions api={workspace.api} scope={scope} conversationId={conversation.id} post={message} locale={tag}
-                online={!snapshot.offline && !covered && !settings} participant={participant} knownReplies={thread?.filter(row => !row.message.recalled).length ?? 0}
+                online={!snapshot.offline && !covered} participant={participant} knownReplies={thread?.filter(row => !row.message.recalled).length ?? 0}
                 threadComplete={page?.next === null}
                 openForReply={sharedPostId === message.id || reply?.id === message.id || reply?.postId === message.id}
                 needsThread={!page && !threadLoading.has(message.id) && !threadErrors.has(message.id)}

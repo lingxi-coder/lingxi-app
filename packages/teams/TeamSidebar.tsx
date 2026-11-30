@@ -24,7 +24,7 @@ export interface TeamSidebarProps {
   /** A conversation was chosen, including the one already open. */
   onConversationSelected?(id: string): void;
   /** Show a conversation's details. Without it the row menu has no such entry. */
-  onOpenDetails?(id: string): void;
+  onOpenDetails?(id: string, opener?: HTMLElement): void;
   /** Show Bot services (Bots offered outside Teams). Without it the sidebar has no such entry. */
   onOpenServices?(): void;
   /** An invitation opened from a link. The join dialog opens with it filled in, but never joins by itself. */
@@ -214,7 +214,7 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
 function ConversationRow({ conversation, snapshot, renderAvatar, selected, tabStop, locale, now, preview, at, menuOpen, onMenu, onFocusRow, onSelect, onMarkRead, onOpenDetails, onPrefetch, onCancelPrefetch }: {
   conversation: TeamConversation; snapshot: TeamsSnapshot; renderAvatar?: RenderAvatar; selected: boolean; tabStop: boolean; locale: string; now: number;
   preview: string; at?: string | null; menuOpen: boolean;
-  onMenu(id: string): void; onFocusRow(id: string): void; onSelect(id: string): void; onMarkRead(id: string): void; onOpenDetails?(id: string): void;
+  onMenu(id: string): void; onFocusRow(id: string): void; onSelect(id: string): void; onMarkRead(id: string): void; onOpenDetails?(id: string, opener?: HTMLElement): void;
   onPrefetch(id: string): void; onCancelPrefetch(id: string): void;
 }): ReactElement {
   const t = useTeamsText(locale);
@@ -225,7 +225,7 @@ function ConversationRow({ conversation, snapshot, renderAvatar, selected, tabSt
   const time = formatListTime(at, now, locale);
   const items: MenuItem[] = [
     ...(markedUnread ? [{ id: 'read', label: t('tw_mark_as_read'), icon: 'check' as const, disabled: snapshot.offline, onSelect: () => onMarkRead(conversation.id) }] : []),
-    ...(onOpenDetails ? [{ id: 'details', label: t('teams_conversation_details'), icon: 'info' as const, onSelect: () => onOpenDetails(conversation.id) }] : []),
+    ...(onOpenDetails ? [{ id: 'details', label: t('teams_conversation_details'), icon: 'info' as const, onSelect: () => onOpenDetails(conversation.id, (origin.current === 'more' ? moreRef : mainRef).current ?? undefined) }] : []),
   ];
   const open = (from: 'main' | 'more') => { origin.current = from; onMenu(menuOpen ? '' : conversation.id); };
   return <li className="tw-row" data-selected={selected} data-unread={markedUnread} data-kind={conversation.kind}>

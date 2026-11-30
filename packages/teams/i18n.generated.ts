@@ -727,6 +727,7 @@ export type TeamsKey =
   | 'tw_channel_confirm'
   | 'tw_channel_description'
   | 'tw_channel_details'
+  | 'tw_channel_details_settings'
   | 'tw_channel_dismiss_admin'
   | 'tw_channel_invite_changed'
   | 'tw_channel_invite_copy_manual'
@@ -1098,6 +1099,11 @@ export type TeamsKey =
   | 'tw_off'
   | 'tw_on'
   | 'tw_opening'
+  | 'tw_panel_back_chat'
+  | 'tw_panel_back_home'
+  | 'tw_panel_expand'
+  | 'tw_panel_restore'
+  | 'tw_panel_scope'
   | 'tw_people'
   | 'tw_post_activity_failed'
   | 'tw_post_hide_replies'
@@ -1965,6 +1971,7 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_channel_confirm: { en: 'Confirm', 'zh-Hans': '确认', 'zh-Hant': '確認', ja: '確認', ko: '확인' },
   tw_channel_description: { en: 'Description', 'zh-Hans': '简介', 'zh-Hant': '簡介', ja: '説明', ko: '설명' },
   tw_channel_details: { en: 'Channel details', 'zh-Hans': '频道详情', 'zh-Hant': '頻道詳情', ja: 'チャンネルの詳細', ko: '채널 상세 정보' },
+  tw_channel_details_settings: { en: 'Channel details and settings', 'zh-Hans': '频道详情与设置', 'zh-Hant': '頻道詳細資訊與設定', ja: 'チャンネルの詳細と設定', ko: '채널 세부 정보 및 설정' },
   tw_channel_dismiss_admin: { en: 'Remove administrator', 'zh-Hans': '撤任', 'zh-Hant': '撤換管理員', ja: '管理者から外す', ko: '관리자 해제' },
   tw_channel_invite_changed: { en: 'The invitation link has changed. Refresh and try again.', 'zh-Hans': '邀请链接已变更，请刷新后重试。', 'zh-Hant': '邀請連結已變更，請重新整理後再試。', ja: '招待リンクが変更されました。更新してからやり直してください。', ko: '초대 링크가 변경되었습니다. 새로 고침한 후 다시 시도하세요.' },
   tw_channel_invite_copy_manual: { en: 'Select the link to copy it.', 'zh-Hans': '请选择链接并复制。', 'zh-Hant': '請選取連結並複製。', ja: 'リンクを選択してコピーしてください。', ko: '링크를 선택해 복사하세요.' },
@@ -2336,6 +2343,11 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_off: { en: 'Off', 'zh-Hans': '已关闭', 'zh-Hant': '已關閉', ja: 'オフ', ko: '꺼짐' },
   tw_on: { en: 'On', 'zh-Hans': '已开启', 'zh-Hant': '已開啟', ja: 'オン', ko: '켜짐' },
   tw_opening: { en: 'Opening…', 'zh-Hans': '正在打开…', 'zh-Hant': '正在開啟…', ja: '開いています…', ko: '여는 중…' },
+  tw_panel_back_chat: { en: 'Back to conversation', 'zh-Hans': '返回会话', 'zh-Hant': '返回對話', ja: '会話に戻る', ko: '대화로 돌아가기' },
+  tw_panel_back_home: { en: 'Back to Team Home', 'zh-Hans': '返回团队主页', 'zh-Hant': '返回團隊首頁', ja: 'チームホームに戻る', ko: '팀 홈으로 돌아가기' },
+  tw_panel_expand: { en: 'Expand panel', 'zh-Hans': '展开面板', 'zh-Hant': '展開面板', ja: 'パネルを展開', ko: '패널 확장' },
+  tw_panel_restore: { en: 'Restore panel size', 'zh-Hans': '恢复面板大小', 'zh-Hant': '還原面板大小', ja: 'パネルのサイズを元に戻す', ko: '패널 크기 복원' },
+  tw_panel_scope: { en: 'Details and settings scope', 'zh-Hans': '详情与设置范围', 'zh-Hant': '詳細資訊與設定範圍', ja: '詳細と設定の範囲', ko: '세부 정보 및 설정 범위' },
   tw_people: { en: 'People', 'zh-Hans': '成员', 'zh-Hant': '成員', ja: 'メンバー', ko: '멤버' },
   tw_post_activity_failed: { en: 'Couldn’t update post activity.', 'zh-Hans': '暂时无法更新帖子互动数据。', 'zh-Hant': '暫時無法更新貼文互動資料。', ja: '投稿の反応を更新できませんでした。', ko: '게시물 반응을 업데이트하지 못했습니다.' },
   tw_post_hide_replies: { en: 'Hide replies', 'zh-Hans': '收起回复', 'zh-Hant': '收合回覆', ja: '返信を閉じる', ko: '댓글 접기' },

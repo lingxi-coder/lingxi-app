@@ -1,49 +1,122 @@
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useState, type ReactNode } from 'react';
 import { ChatTopbarTarget } from './ChatTopbar';
 import type { TeamSettingsSection } from './TeamSettingsPage';
 import type { TeamsSnapshot } from './workspace';
 
-interface Route {
-  id: number;
-  scope: string;
-  section: TeamSettingsSection;
-  opener?: HTMLElement;
-  openedFromHeader: boolean;
-}
+export type PanelMode = 'closed' | 'docked' | 'overlay' | 'expanded';
+export type PanelTarget =
+  | { scope: 'team'; teamId: string; section?: TeamSettingsSection }
+  | { scope: 'conversation'; teamId: string; conversationId: string };
+type Request = { target: PanelTarget; authority: string; opener?: HTMLElement; revision: number; scope?: PanelTarget['scope'] };
 
-export function useTeamSettings(snapshot?: TeamsSnapshot) {
+export function useTeamsPanel(snapshot?: TeamsSnapshot, breakpoint = 50, route?: { teamId: string; conversationId: string }) {
+  const id = useId();
+  const [surface, setSurface] = useState<HTMLDivElement | null>(null);
+  const [dockable, setDockable] = useState(false);
+  const [request, setRequest] = useState<Request>();
+  const [expanded, setExpanded] = useState(false);
+  const [destination, setDestination] = useState<{ authority: string; conversationId: string }>();
   const team = snapshot?.team;
-  const scope = team ? JSON.stringify([snapshot?.uid, team.id, team.generation, snapshot?.selectedConversationId]) : '';
-  const [route, setRoute] = useState<Route>();
-  const nextId = useRef(0);
-  const active = !!scope && route?.scope === scope ? route : undefined;
-  useEffect(() => { if (route && !active) setRoute(current => current === route ? undefined : current); }, [route, active]);
-  const open = useCallback((section: TeamSettingsSection = 'general', trigger?: HTMLElement) => {
-    if (!scope) return;
-    const opener = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : undefined);
-    setRoute({ id: ++nextId.current, scope, section, opener, openedFromHeader: opener?.dataset?.teamSettingsOpener !== undefined });
-  }, [scope]);
-  const dismiss = useCallback(() => setRoute(undefined), []);
-  const back = useCallback(() => {
-    dismiss();
-    window.requestAnimationFrame(() => {
-      const opener = active?.opener;
-      const target = opener?.isConnected ? opener
-        : active?.openedFromHeader ? document.querySelector<HTMLElement>('[data-team-settings-opener]') : undefined;
-      target?.focus({ preventScroll: true });
-    });
-  }, [active, dismiss]);
-  return { active, open, dismiss, back };
-}
+  const authority = team ? JSON.stringify([snapshot?.uid, team.id, team.generation]) : '';
+  const current = request?.authority === authority ? request : undefined;
+  const target = current?.target;
+  const scope = !snapshot?.conversation ? 'team' : current?.scope ?? target?.scope ?? 'conversation';
+  const routeReady = !route || route.teamId === team?.id && route.conversationId === (snapshot?.conversation?.id ?? '');
+  const open = !!target && routeReady && (target.scope === 'team' ||
+    target.conversationId === snapshot?.selectedConversationId && target.conversationId === snapshot?.conversation?.id);
+  const mode: PanelMode = !open ? 'closed' : !dockable ? 'overlay' : expanded ? 'expanded' : 'docked';
 
-/** Preserve the conversation layout, scroll position and draft while the settings page covers it. */
-export function TeamSettingsSurface({ settings, children }: { settings?: ReactNode; children: ReactNode }) {
+  useEffect(() => {
+    const view = surface?.ownerDocument.defaultView;
+    if (!surface || !view) return;
+    const workspace = breakpoint === 69 ? surface.closest('.teams-web-body') ?? surface : surface;
+    const measure = () => setDockable(workspace.clientWidth >= breakpoint * (parseFloat(view.getComputedStyle(surface.ownerDocument.documentElement).fontSize) || 16));
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(workspace);
+    return () => observer?.disconnect();
+  }, [surface, breakpoint]);
+
+  useEffect(() => {
+    if (!request) return;
+    const unavailable = snapshot && target?.scope === 'conversation' && snapshot.selectedConversationId !== target.conversationId
+      && !snapshot.loading && !snapshot.messagingConnecting && !snapshot.offline
+      && !snapshot.conversations.some(conversation => conversation.id === target.conversationId);
+    if (request.authority !== authority || unavailable) {
+      setRequest(previous => previous === request ? undefined : previous);
+      setExpanded(false);
+    }
+  }, [request, authority, snapshot, target]);
+
+  const dismiss = useCallback(() => { setRequest(undefined); setExpanded(false); }, []);
+  const close = useCallback(() => {
+    dismiss();
+    const restore = (retry: boolean) => {
+      const usable = (element?: HTMLElement | null) => element?.isConnected && element.getClientRects().length > 0 &&
+        !element.closest('[inert], :disabled') && getComputedStyle(element).visibility === 'visible';
+      const opener = current?.opener;
+      const header = document.getElementById(id + '-opener');
+      const element = usable(opener) ? opener : usable(header) ? header : undefined;
+      if (element) {
+        element.focus({ preventScroll: true });
+        if (document.activeElement === element) return;
+      }
+      // A covering panel can displace a portaled header until the host commits it again.
+      if (retry) { window.requestAnimationFrame(() => restore(false)); return; }
+      const row = surface?.closest('.teams-web-body, .teams-page, .chat-pane-team')?.querySelector<HTMLElement>('[aria-current="page"]');
+      if (usable(row)) row?.focus({ preventScroll: true });
+    };
+    window.requestAnimationFrame(() => restore(true));
+  }, [current, dismiss, id, surface]);
+
+  const finishNavigation = useCallback((conversationId: string) => {
+    dismiss();
+    setDestination(conversationId ? { authority, conversationId } : undefined);
+  }, [authority, dismiss]);
+  useEffect(() => {
+    if (!destination) return;
+    if (destination.authority !== authority) { setDestination(undefined); return; }
+    if (!request && routeReady && destination.conversationId === snapshot?.conversation?.id && surface) {
+      surface.querySelector<HTMLElement>('.tw-message-editor')?.focus({ preventScroll: true });
+      setDestination(undefined);
+    }
+  }, [authority, destination, request, routeReady, snapshot?.conversation?.id, surface]);
+
+  const show = useCallback((next: PanelTarget, opener?: HTMLElement) => {
+    if (!authority || next.teamId !== team?.id) return;
+    setDestination(undefined);
+    setRequest(previous => ({ target: next, authority, opener: opener ?? previous?.opener, revision: (previous?.revision ?? 0) + 1 }));
+  }, [authority, team?.id]);
+  const setScope = useCallback((next: PanelTarget['scope']) => {
+    setRequest(previous => previous ? { ...previous, scope: next } : previous);
+  }, []);
+  const toggle = useCallback((next: PanelTarget, opener?: HTMLElement) => {
+    if (open && scope === next.scope && (next.scope === 'team' || snapshot?.conversation?.id === next.conversationId)) close();
+    else show(next, opener);
+  }, [open, scope, snapshot?.conversation?.id, close, show]);
+  const followSelection = useCallback((teamId: string, conversationId: string) => {
+    if (!current) return;
+    if (!dockable || expanded) dismiss();
+    else {
+      setExpanded(false);
+      show(conversationId ? { scope: 'conversation', teamId, conversationId } : { scope: 'team', teamId });
+    }
+  }, [current, dockable, expanded, dismiss, show]);
+
+  return { id, setSurface, open, mode, covered: mode === 'overlay' || mode === 'expanded',
+    target, scope, setScope, hasSession: !!current, revision: current?.revision, show, toggle, close, dismiss, finishNavigation, followSelection, setExpanded };
+}
+export type TeamsPanel = ReturnType<typeof useTeamsPanel>;
+
+/** The panel is a sibling so covering the conversation never disables the panel. */
+export function TeamSettingsSurface({ controller, panel, children }: {
+  controller: TeamsPanel; panel?: ReactNode; children: ReactNode;
+}) {
   const topbar = useContext(ChatTopbarTarget);
-  const covered = !!settings;
-  return <div className="tw-settings-surface">
-    <div className="tw-settings-underlay" data-settings-covered={covered} {...(covered ? { inert: '' } : {})}>
-      <ChatTopbarTarget.Provider value={covered ? null : topbar}>{children}</ChatTopbarTarget.Provider>
+  return <div ref={controller.setSurface} className="tw-settings-surface" data-panel-mode={controller.mode}>
+    <div className="tw-settings-underlay" data-settings-covered={controller.covered} {...(controller.covered ? { inert: '' } : {})}>
+      <ChatTopbarTarget.Provider value={controller.covered ? null : topbar}>{children}</ChatTopbarTarget.Provider>
     </div>
-    {settings}
+    {panel}
   </div>;
 }

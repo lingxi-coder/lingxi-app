@@ -4,21 +4,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 const SAVE_AFTER_MS = 400;
 
 export interface TeamsDrawer {
-  open: boolean;
   /** The width to draw at: the one chosen in this window, else the saved one, else none (the panel's own default). */
   width: number | undefined;
-  toggle(): void;
-  close(): void;
   setWidth(width: number): void;
 }
 
 /**
- * The conversation details panel of the window: whether it is open and how wide. Only the width outlives the
- * window. It is saved once it has stayed as it is for a moment (a drag would otherwise write the file on every move),
- * and not at all when it is what the file holds already.
+ * Persist the docked panel width once it settles so each pointer move does not write settings.
+ * Skip a write when the saved width already matches.
  */
 export function useTeamsDrawer({ savedWidth, save }: { savedWidth: number | undefined; save(width: number): void }): TeamsDrawer {
-  const [open, setOpen] = useState(false);
   const [chosen, setChosen] = useState<number>();
   const saved = useRef(savedWidth);
   saved.current = savedWidth;
@@ -44,7 +39,5 @@ export function useTeamsDrawer({ savedWidth, save }: { savedWidth: number | unde
     return () => { window.removeEventListener('pagehide', flush); flush(); };
   }, [flush]);
 
-  const toggle = useCallback(() => setOpen(current => !current), []);
-  const close = useCallback(() => setOpen(false), []);
-  return { open, width: chosen ?? savedWidth, toggle, close, setWidth };
+  return { width: chosen ?? savedWidth, setWidth };
 }

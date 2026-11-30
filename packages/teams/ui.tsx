@@ -123,6 +123,8 @@ const paths = {
   checks: 'M2 12l5 5L17 7m-5 10L22 7',
   arrowDown: 'M12 5v14M6 13l6 6 6-6',
   arrowUp: 'M12 19V5M6 11l6-6 6 6',
+  expand: 'M14 4h6v6M20 4l-6.5 6.5M10 20H4v-6M4 20l6.5-6.5',
+  collapse: 'M20 10h-6V4M14 10l6-6M4 14h6v6M10 14l-6 6',
   panel: 'M4 5h16v14H4zM15 5v14',
   copy: 'M9 9h11v11H9zM5 15V5h10',
   link: 'M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L12 5.6M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2',

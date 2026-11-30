@@ -10,6 +10,8 @@ import { classes, editorNode, hostNode, mount, scenario, textOf, withDom } from 
 // These tests drive the components' event handlers and effects through react-test-renderer (see support/workspacePage).
 const { TeamConversationView } = loadTeamsModule<typeof import('../../../packages/teams/TeamConversationView')>('TeamConversationView');
 const { TeamDetailsDrawer } = loadTeamsModule<typeof import('../../../packages/teams/TeamDetailsDrawer')>('TeamDetailsDrawer');
+const { ChannelPanelContent } = loadTeamsModule<typeof import('../../../packages/teams/ChannelManagement')>('ChannelManagement');
+const { TeamSettingsSurface, useTeamsPanel } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsSurface')>('TeamSettingsSurface');
 const { TeamSettingsPage } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsPage')>('TeamSettingsPage');
 const { TeamSidebar } = loadTeamsModule<typeof import('../../../packages/teams/TeamSidebar')>('TeamSidebar');
 
@@ -735,7 +737,7 @@ scenario('the conversation view toggles the details drawer through its header bu
   workspace.selectConversation('chan-general'); await until(() => snapshot().messages.length === 3, 'the thread');
   let toggled = 0;
   const page = await mount(workspace, conversationView(workspace, { detailsOpen: true, onToggleDetails: () => { toggled++; } })); context.after(() => page.unmount());
-  const button = page.find(node => node.type === 'button' && node.props['aria-pressed'] === true && node.props['aria-label'] === 'Channel details')[0];
+  const button = page.find(node => node.type === 'button' && node.props['aria-expanded'] === true && node.props['aria-label'] === 'Channel details and settings' && node.props.className === 'tw-icon-btn')[0];
   assert.ok(button);
   assert.doesNotMatch(page.text(), /Add data/);
   await page.click(button); assert.equal(toggled, 1);
@@ -754,9 +756,8 @@ scenario('channel settings change Bot behavior for the active channel and stay s
   assert.match(page.text(), /Bob.*Fixture Bot.*Alice/);
   assert.doesNotMatch(page.text(), /Owner/, 'the remaining teammate is outside this channel');
   await page.unmount();
-  const settings = await mount(workspace, conversationView(workspace));
+  const settings = await mount(workspace, snapshot => createElement(ChannelPanelContent, { workspace, snapshot, conversation: snapshot.conversation!, locale: 'en' }));
   context.after(() => settings.unmount());
-  await settings.click(settings.oneByLabel('Channel settings'));
   await settings.click(settings.button('Bots'));
   await settings.click(settings.button('What Bots can use in this chat'));
   assert.match(settings.text(), /Calendar/);
@@ -771,7 +772,7 @@ scenario('channel settings change Bot behavior for the active channel and stay s
   assert.equal(settings.find(node => node.type === 'dialog').length, 0);
 });
 
-scenario('channel gear preserves the chat draft and saves independent post and reply settings', async context => {
+scenario('channel panel preserves the chat draft and saves independent post and reply settings', async context => {
   const { workspace, snapshot } = await open(context, fake => {
     const old = fake.messages;
     fake.messages = async <T>(command: MessageCommand) => {
@@ -788,23 +789,35 @@ scenario('channel gear preserves the chat draft and saves independent post and r
   });
   workspace.selectConversation('chan-general');
   await until(() => snapshot().messages.length === 3 && !snapshot().offline, 'the channel');
-  const page = await mount(workspace, conversationView(workspace));
+  function Host({ snapshot }: { snapshot: TeamsSnapshot }) {
+    const panel = useTeamsPanel(snapshot);
+    return createElement(TeamSettingsSurface, { controller: panel,
+      panel: panel.open ? createElement(TeamDetailsDrawer, { workspace, snapshot, controller: panel, locale: 'en', onClose: panel.close }) : undefined,
+      children: conversationView(workspace, {
+        covered: panel.covered, detailsOpen: panel.open,
+        onToggleDetails: () => panel.toggle({ scope: 'conversation', teamId: snapshot.team!.id, conversationId: 'chan-general' }),
+      })(snapshot),
+    });
+  }
+  const page = await mount(workspace, snapshot => createElement(Host, { snapshot }));
   context.after(() => page.unmount());
   const input = () => page.messageEditor();
   await page.type(input(), 'Keep this draft');
-  await page.click(page.oneByLabel('Channel settings'));
-  assert.match(page.text(), /General.*Name.*Description/);
+  await page.click(page.find(node => node.type === 'button' && node.props['aria-label'] === 'Channel details and settings' && node.props.className === 'tw-icon-btn')[0]);
+  assert.equal(page.oneByClass('tw-settings-underlay').props.inert, '');
+  assert.equal(page.find(node => node.type === 'button' && node.props.role === 'tab' && node.props['aria-selected'] === true && textOf(node) === 'Members').length, 1);
   await page.click(page.button('Posting'));
-  const fields = () => page.find(node => node.type === 'select');
+  const settings = () => page.byClass('tw-panel-settings').find(node => node.props['aria-label'] === 'Channel settings')!;
+  const fields = () => settings().findAll((node: any) => node.type === 'select');
   await page.type(fields()[0], 'posts');
   await page.type(fields()[1], 'selected');
   await page.check(page.find(node => node.type === 'input' && textOf(node.parent).includes('Fixture Bot'))[0]);
   await page.type(fields()[2], 'none');
-  await page.submit(page.find(node => node.type === 'form' && node.props.className === 'tw-form')[0]);
+  await page.submit(settings().findByType('form'));
   assert.deepEqual(snapshot().conversation?.posting, {
     mode: 'posts', senders: 'selected', selected: ['shared_bot:assistant-fixture'], replies: 'none',
   });
-  await page.click(page.oneByLabel('Back to channel'));
+  await page.click(page.oneByLabel('Back to conversation'));
   assert.match(page.text(), /You do not have permission to post here/);
   assert.equal(workspace.draft('chan-general'), 'Keep this draft');
 });

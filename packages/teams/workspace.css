@@ -573,7 +573,7 @@
 .tw-mention small { margin-left: auto; font-size: 12px; color: var(--tw-muted); }
 
 /* ── Details drawer ── */
-.tw-drawer { position: relative; display: flex; flex-direction: column; height: 100%; flex: none; min-width: 0; max-width: 100%; background: var(--tw-bg); border-inline-start: 1px solid var(--tw-line); }
+.tw-drawer:not([hidden]) { position: relative; display: flex; flex-direction: column; height: 100%; flex: none; min-width: 0; max-width: 100%; background: var(--tw-bg); border-inline-start: 1px solid var(--tw-line); }
 .tw-resize {
   position: absolute;
   inset-block: 0;
@@ -1362,3 +1362,27 @@ button.tw-lookup-who { text-align: start; }
 }
 .tw-send[data-post] { inline-size: auto; padding-inline: .75rem; white-space: nowrap; }
 .tw-post-context { list-style: none; padding: .5rem 1rem; }
+
+.tw-settings-surface > .tw-drawer { height: auto; container: teams-drawer / inline-size; }
+.tw-settings-surface:is([data-panel-mode='overlay'], [data-panel-mode='expanded']) > .tw-drawer {
+  position: absolute; inset: 0; width: 100%; z-index: 6; border-inline-start: 0;
+}
+.tw-panel-settings .tw-settings-layout { padding: .25rem 0 1rem; }
+@container teams-drawer (width < 42rem) {
+  .tw-panel-settings .tw-settings-layout { grid-template-columns: minmax(0, 1fr); gap: .875rem; }
+  .tw-panel-settings .tw-settings-nav { display: flex; overflow-x: auto; scrollbar-width: thin; }
+  .tw-scope .tw-panel-settings .tw-settings-heading > h2 { font-size: 1.125rem; }
+  .tw-panel-settings .tw-settings-nav > button { flex: none; padding-inline: .6rem; }
+  .tw-panel-settings .tw-settings-nav[data-more-tabs] { mask-image: linear-gradient(to right, #000 calc(100% - 1rem), transparent); }
+}
+
+.tw-settings-surface > .tw-drawer:not([hidden]) { display: flex; }
+.tw-scope .tw-settings-nav button[aria-selected='true'] { color: var(--tw-fg); background: var(--tw-selected); font-weight: 600; }
+.tw-scope :is(.tw-settings-nav, .tw-drawer-scope) button:focus-visible { background: var(--tw-hover); color: var(--tw-accent-text); }
+@media (forced-colors: active) {
+  .tw-scope :is(.tw-settings-nav, .tw-drawer-scope) button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+
+@media (max-width: 760px) {
+  .tw-drawer-head .tw-connection-label > span:last-child { inline-size: 0; overflow: hidden; }
+}

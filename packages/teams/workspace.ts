@@ -105,6 +105,14 @@ export function conversationParticipants(conversation: TeamConversation, members
   return [...people.filter(person => !person.self), ...robots, ...people.filter(person => person.self)];
 }
 
+export function panelParticipants(conversation: TeamConversation, snapshot: TeamsSnapshot, locale: string) {
+  const { directory, bots, uid } = snapshot;
+  if (conversation.kind !== 'channel' || conversation.participants.length) return conversationParticipants(conversation, directory, bots, uid, locale);
+  return directory.map(member => ({
+    kind: 'user' as const, id: member.uid, name: member.displayName || teamsText(locale)('teams_member'), self: member.uid === uid,
+  }));
+}
+
 /** The viewer's own Bot DM with a Bot, if there is one. (A Bot's owner also sees other people's.) With `bots`, a DM from before the Bot changed maintainer does not count: the Bot answers in a new one. */
 export function findBotDm(conversations: readonly TeamConversation[], uid: string, sharedBotId: string, bots: readonly SharedBotCard[] = []): TeamConversation | undefined {
   return conversations.find(conversation => conversation.kind === 'bot_dm' && conversation.participants.includes(`shared_bot:${sharedBotId}`) && conversation.participants.includes(`user:${uid}`)
@@ -663,7 +671,7 @@ export class TeamsWorkspace {
     if (botParties.some(key => !this.bots.some(bot => bot.sharedBotId === key && sharedBotUsable(bot)))) throw new Error('BOT_USE_REQUIRED');
     await model.create(kind, title.trim(), [this.uid, ...parties], botParties);
   });
-  private botDmTarget = async (bot: SharedBotCard, fresh = false): Promise<string | undefined> => {
+  selectBotDm = async (bot: SharedBotCard, fresh = false): Promise<string | undefined> => {
     const model = this.messaging;
     if (!model) return;
     if (!sharedBotUsable(bot)) throw new Error('BOT_USE_REQUIRED');
@@ -672,12 +680,12 @@ export class TeamsWorkspace {
     return model.create('bot_dm', bot.name, [this.uid], [bot.sharedBotId]);
   };
   /** Open the viewer's Bot DM, creating it when `fresh` or when there is none. Throws when the Bot is not usable; wrap it in `attempt`. */
-  startBotDm = async (bot: SharedBotCard, fresh = false): Promise<void> => { await this.botDmTarget(bot, fresh); };
+  startBotDm = async (bot: SharedBotCard, fresh = false): Promise<void> => { await this.selectBotDm(bot, fresh); };
   openBotDm = (bot: SharedBotCard, fresh = false): Promise<boolean> => this.run(() => this.startBotDm(bot, fresh));
   openBotExample = (bot: SharedBotCard, example: string): Promise<boolean> => this.run(async () => {
     const model = this.messaging, authority = this.authority;
     if (!model) return;
-    const target = await this.botDmTarget(bot);
+    const target = await this.selectBotDm(bot);
     if (!target || model.selected !== target || this.messaging !== model || !this.isCurrentScope(model.scope, authority)) return;
     // The ID comes from the same DM-opening path, so a slow directory listener cannot lose the draft.
     this.fillExample(target, example);

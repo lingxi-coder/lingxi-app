@@ -11,8 +11,7 @@ import { ChannelJoinDialog } from '../../../../packages/teams/ChannelManagement'
 import type { ChannelInvite } from '../../../../packages/teams/channel-settings';
 import { TeamConversationView } from '../../../../packages/teams/TeamConversationView';
 import { TeamDetailsDrawer } from '../../../../packages/teams/TeamDetailsDrawer';
-import { TeamSettingsPage } from '../../../../packages/teams/TeamSettingsPage';
-import { TeamSettingsSurface, useTeamSettings } from '../../../../packages/teams/TeamSettingsSurface';
+import { TeamSettingsSurface, useTeamsPanel } from '../../../../packages/teams/TeamSettingsSurface';
 import { TeamSidebar } from '../../../../packages/teams/TeamSidebar';
 import type { RenderMarkdown } from '../../../../packages/teams/ui';
 import { useTeamsWorkspace, type UseTeams } from '../../../../packages/teams/useTeamsWorkspace';
@@ -50,39 +49,40 @@ export function TeamsWorkspaceView({ api, uid, ...layout }: LayoutProps & { api:
  */
 export function TeamsWorkspaceLayout({ teams: { workspace, snapshot }, locale, invite, channelInvite, onChannelInviteHandled, onInviteHandled, onInviteResolved, friends }: LayoutProps & { teams: UseTeams }) {
   const t = useTeamsText(locale);
-  const [drawer, setDrawer] = useState(false);
-  const settings = useTeamSettings(snapshot);
+  const panel = useTeamsPanel(snapshot, 69);
   const [adding, setAdding] = useState<{ teamId: string; member: TeamMember }>();
   const [inviting, setInviting] = useState<string>();
   const [invited, setInvited] = useState<string[]>();
   const [pane, setPane] = useState<'list' | 'conversation'>();
   if (!workspace || !snapshot) return <p role="status" className="teams-web-note">{t('teams_loading')}</p>;
-  const activePane = settings.active ? 'conversation' : pane ?? (snapshot.team ? 'conversation' : 'list');
+  const activePane = panel.open ? 'conversation' : pane ?? (snapshot.team ? 'conversation' : 'list');
+  const teamId = snapshot.selectedTeamId;
   const addFriend = friends ? (member: TeamMember) => setAdding({ teamId: snapshot.selectedTeamId, member }) : undefined;
   const status = invited ? <InviteNotice names={invited} locale={locale} onDone={() => setInvited(undefined)} /> : null;
   return (
     <div className="teams-web-body" data-pane={activePane}>
       <div className="teams-web-sidebar">
         <TeamSidebar workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} initialInvite={invite} onInviteHandled={onInviteHandled} onInviteResolved={() => { setPane('conversation'); onInviteResolved?.(); }}
-          onOpenSettings={opener => settings.open('general', opener)}
-          onConversationSelected={() => { settings.dismiss(); setPane('conversation'); }} />
+          onOpenSettings={opener => { panel.show({ scope: 'team', teamId }, opener); setPane('conversation'); }}
+          onConversationSelected={id => { panel.followSelection(teamId, id); setPane('conversation'); }}
+          onOpenDetails={(id, opener) => { panel.show({ scope: 'conversation', teamId, conversationId: id }, opener); workspace.selectConversation(id); setPane('conversation'); }} />
       </div>
-      <TeamSettingsSurface settings={settings.active ? <TeamSettingsPage key={settings.active.id} initialSection={settings.active.section}
-        workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} onClose={settings.back} status={status}
-        onOpenChat={() => { settings.dismiss(); setPane('conversation'); }} onAddFriend={addFriend}
-        onInviteFriends={friends ? () => setInviting(snapshot.selectedTeamId) : undefined} /> : undefined}>
+      <TeamSettingsSurface controller={panel} panel={panel.hasSession ? <TeamDetailsDrawer controller={panel} workspace={workspace} snapshot={snapshot} locale={locale}
+        renderAvatar={renderTeamAvatar} status={status} onClose={panel.close} onAddFriend={addFriend}
+        onInviteFriends={friends ? () => setInviting(teamId) : undefined} /> : undefined}>
         <div className="teams-web-conversation">
           {activePane === 'conversation' ? <ChatTopbarControl><button type="button" className="teams-web-back" onClick={() => {
             setPane('list');
-            setDrawer(false);
+            panel.dismiss();
           }}>{t('tw_back_conversations')}</button></ChatTopbarControl> : null}
-          {!settings.active ? status : null}
+          {!panel.open ? status : null}
           <TeamConversationView notificationTarget={noticeTargetFromSearch(typeof location==='undefined'?'':location.search)} workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
-            covered={!!settings.active} onOpenTeamSettings={opener => settings.open('general', opener)}
-            onOpenChannelSettings={() => setDrawer(false)} detailsOpen={drawer} onToggleDetails={() => setDrawer(current => !current)} />
+            panelId={panel.id} covered={panel.covered || activePane === 'list' || !!adding || !!inviting || !!channelInvite}
+            onOpenTeamSettings={opener => panel.show({ scope: 'team', teamId }, opener)} detailsOpen={panel.open}
+            onToggleDetails={opener => {
+              if (snapshot.conversation) panel.toggle({ scope: 'conversation', teamId, conversationId: snapshot.conversation.id }, opener);
+            }} />
         </div>
-        {drawer && snapshot.conversation ? <TeamDetailsDrawer snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar}
-          onClose={() => setDrawer(false)} onAddFriend={addFriend} /> : null}
       </TeamSettingsSurface>
       {channelInvite && onChannelInviteHandled ? <ChannelJoinDialog key={channelInvite.code} workspace={workspace} snapshot={snapshot} locale={locale} invite={channelInvite} onClose={onChannelInviteHandled} onJoined={() => setPane('conversation')} /> : null}
       {adding && friends && adding.teamId === snapshot.selectedTeamId ? <MemberFriend friends={friends} teams={workspace.api} uid={snapshot.uid} teamId={adding.teamId} member={adding.member} locale={locale} onClose={() => setAdding(undefined)} /> : null}

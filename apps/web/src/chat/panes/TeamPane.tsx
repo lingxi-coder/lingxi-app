@@ -3,8 +3,7 @@ import type { TeamMember } from '../../../../../packages/teams';
 import type { FriendsApi } from '../../../../../packages/teams/friends';
 import { TeamConversationView } from '../../../../../packages/teams/TeamConversationView';
 import { TeamDetailsDrawer } from '../../../../../packages/teams/TeamDetailsDrawer';
-import { TeamSettingsPage } from '../../../../../packages/teams/TeamSettingsPage';
-import { TeamSettingsSurface, useTeamSettings } from '../../../../../packages/teams/TeamSettingsSurface';
+import { TeamSettingsSurface, useTeamsPanel } from '../../../../../packages/teams/TeamSettingsSurface';
 import { useTeamsText } from '../../../../../packages/teams/i18n';
 import type { UseTeams } from '../../../../../packages/teams/useTeamsWorkspace';
 import type { ChatTarget } from '../../app/router';
@@ -29,11 +28,10 @@ interface Props {
 export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationId, postId, locale, friends, covered, onFollow }: Props) {
   const t = useTeamsText(locale);
   const zh = locale === 'zh';
-  const [drawer, setDrawer] = useState(false);
   const [adding, setAdding] = useState<TeamMember>();
   useEffect(() => { workspace?.openConversation(teamId, conversationId); }, [workspace, teamId, conversationId]);
   const selected = snapshot?.selectedTeamId === teamId ? snapshot.selectedConversationId : '';
-  const settings = useTeamSettings(selected === conversationId ? snapshot : undefined);
+  const panel = useTeamsPanel(snapshot, 50, { teamId, conversationId });
   // Follow only a change made after the requested conversation opened, never the previous one still selected.
   const settled = useRef('');
   useEffect(() => {
@@ -41,6 +39,14 @@ export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationI
     if (selected === conversationId) { settled.current = requested; return; }
     if (selected && settled.current === requested) onFollow({ kind: 'team', teamId, conversationId: selected });
   }, [selected, conversationId, teamId, onFollow]);
+  const { followSelection, dismiss } = panel;
+  const previousRoute = useRef({ teamId, conversationId });
+  useEffect(() => {
+    const previous = previousRoute.current;
+    previousRoute.current = { teamId, conversationId };
+    if (previous.teamId !== teamId) dismiss();
+    else if (previous.conversationId !== conversationId) followSelection(teamId, conversationId);
+  }, [teamId, conversationId, followSelection, dismiss]);
   const retry = useMemo(() => workspace ? { label: zh ? '重试' : 'Try again', run: () => void workspace.refresh() } : undefined, [workspace, zh]);
   if (!workspace || !snapshot || snapshot.loading) return <PaneNotice busy text={t('teams_loading')} />;
   // A list that failed to load says nothing about membership: that is a retry, not "you are not a member".
@@ -57,17 +63,15 @@ export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationI
     title={zh ? '无法打开这个对话' : 'This chat is not available'}
     text={zh ? '这个对话已不存在，或者你不在其中。' : 'This conversation no longer exists, or you are not in it.'} />;
   return <div className="chat-pane-team">
-    <TeamSettingsSurface settings={settings.active ? <TeamSettingsPage key={settings.active.id} initialSection={settings.active.section}
-      workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar}
-      onClose={settings.back} onOpenChat={settings.back} onAddFriend={friends ? setAdding : undefined} /> : undefined}>
+    <TeamSettingsSurface controller={panel} panel={panel.hasSession ? <TeamDetailsDrawer controller={panel} workspace={workspace} snapshot={snapshot} locale={locale}
+      renderAvatar={renderTeamAvatar} onClose={panel.close} onAddFriend={friends ? setAdding : undefined} /> : undefined}>
       <div className="chat-pane-conversation">
         <TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
           sharedPostId={selected === conversationId ? postId : undefined} onExitPost={() => onFollow({ kind: 'team', teamId, conversationId })}
-          detailsOpen={drawer} onToggleDetails={() => setDrawer(current => !current)} onOpenChannelSettings={() => setDrawer(false)}
-          covered={covered || !!settings.active || !!adding} onOpenTeamSettingsInChat={selected === conversationId ? opener => settings.open('general', opener) : undefined} />
+          panelId={panel.id} detailsOpen={panel.open} onToggleDetails={opener => panel.toggle({ scope: 'conversation', teamId, conversationId }, opener)}
+          covered={covered || panel.covered || !!adding}
+          onOpenTeamSettings={opener => panel.show({ scope: 'team', teamId }, opener)} />
       </div>
-      {drawer ? <TeamDetailsDrawer snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar}
-        onClose={() => setDrawer(false)} onAddFriend={friends ? setAdding : undefined} /> : null}
     </TeamSettingsSurface>
     {adding && friends && snapshot.team ? <MemberFriend friends={friends} teams={workspace.api} uid={snapshot.uid} teamId={snapshot.team.id} member={adding} locale={locale} onClose={() => setAdding(undefined)} /> : null}
   </div>;

@@ -493,7 +493,7 @@ test('conversation view: header, stream with day and unread dividers, grouped ru
   const header = /<header class="tw-conv-head">[^]*?<\/header>/.exec(markup)?.[0] ?? '';
   assert.match(header, /class="tw-chan"[^>]*>#</, 'a channel\'s header has the # tile'); assert.match(header, /<h2>general<\/h2>/, 'and its title is the name alone'); assert.match(header, /<p>2 members · 1 Bot<\/p>/, 'Bots are not counted as members');
   assert.equal(count(header.replace(/<[^>]*>/g, ''), /#/g), 1, 'one #, the tile\'s: the title does not repeat it');
-  assert.match(markup, /class="tw-platform" title="[^"]*readable by the platform[^"]*"[^]*?<span>Platform readable<\/span>/);
+  assert.doesNotMatch(header, /Platform readable|Add data/);
   assert.match(markup, /role="log" aria-label="Messages" tabindex="0"/);
   assert.equal(count(markup, /class="tw-date"/g), 1); assert.match(markup, /class="tw-date"><span>Today<\/span>/);
   assert.equal(count(markup, /data-unread-divider/g), 1); assert.match(markup, /<span>New messages<\/span>/);

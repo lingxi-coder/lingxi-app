@@ -40,7 +40,7 @@ import { HeldReplyCard } from './HeldReplyCard';
 import { useHeldReplies } from './held-hooks.js';
 import { heldReplyBots, placeHeld, type HeldRow } from './held-replies.js';
 import { buildStreamRows, formatClock, formatPostTime, placeTasks, visibleStart, WINDOW_SIZE, type StreamRow } from './stream.js';
-import { Avatar, ConversationLead, Dialog, Icon, PopupMenu, TeamMark, platformChip, platformNotice, useDocumentShown, useIsoLayoutEffect, type MenuItem, type RenderAvatar, type RenderMarkdown } from './ui';
+import { Avatar, ConversationLead, Dialog, Icon, PopupMenu, TeamMark, platformNotice, useDocumentShown, useIsoLayoutEffect, type MenuItem, type RenderAvatar, type RenderMarkdown } from './ui';
 import { conversationLabel, unreadCount, type Identity, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
 import { intlTag, teamsText, useTeamsText } from './i18n.js';
 
@@ -184,6 +184,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const requestingEarlier = useRef(false);
   const [editing, setEditing] = useState<TeamMessage>(), [reply, setReply] = useState<TeamMessage>(), [recall, setRecall] = useState<TeamMessage>();
+  const [datasetPickerOpen, setDatasetPickerOpen] = useState(false);
   const [takeBack, setTakeBack] = useState<MessageAttachment>();
   const [autoReplyOpen, setAutoReplyOpen] = useState(false), [botScopeOpen, setBotScopeOpen] = useState(false);
   /** The auto-reply log of this Chat, and the Bots the service said this person does not maintain after all. */
@@ -584,6 +585,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   // friendship's Bot DM (reached with Back) has no link of its own.
   const link = !(onBack && conversation.kind === 'bot_dm') ? conversationShareLink(team.id, conversation) : null;
 
+  const canAddData = !channel && participant && !lock && !snapshot.offline && !!workspace.api.datasets;
   const settingsLabel = t('tw_channel_settings');
   return <>
     {settings && channel ? <ChannelSettingsPage workspace={workspace} snapshot={snapshot} locale={locale} conversation={conversation} renderAvatar={renderAvatar}
@@ -605,7 +607,6 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       </div>
       <div className="tw-head-actions">
         {hasTopbar ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} friend={!!friend} /> : null}
-        {friend ? null : <span className="tw-platform" title={platformNotice(locale)}><Icon name="lock" size={13} /><span>{platformChip(locale)}</span></span>}
         {(unread > 0 || conversation.manualUnread) && !friend ? <button type="button" className="tw-head-action" aria-label={t('tw_mark_as_read')} title={t('tw_mark_as_read')}
           disabled={snapshot.messageBusy || snapshot.offline} onClick={() => void workspace.markRead()}><Icon name="check" /><span>{t('tw_mark_as_read')}</span></button> : null}
         {link ? <ShareLinkButton link={link} title={label} locale={locale} note={conversation.kind === 'bot_dm' ? t('teams_share_bot_note') : undefined} /> : null}
@@ -613,11 +614,6 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         {participant && !lock && !snapshot.offline && conversation.kind === 'channel' &&
           <VisualizationComposer api={workspace.api} scope={{ ...scope, conversationId: conversation.id }} locale={locale}
             participantName={uid => snapshot.directory.find(member => member.uid === uid)?.displayName ?? uid} />}
-        {!channel && participant && !lock && !snapshot.offline && <DatasetConversationPicker
-          api={workspace.api} destination={{ team: team.id, conversation: conversation.id }} generation={team.generation}
-          sharedBot={conversationBot}
-          locale={locale} participantName={uid => snapshot.directory.find(member => member.uid === uid)?.displayName
-            || (uid === snapshot.uid ? t('teams_you') : uid)} />}
         {participant && !snapshot.offline && maintainedBot && <BotDatasetTaskSettings
           key={conversation.id + ':' + maintainedBot.revision} api={workspace.api} locale={locale} name={maintainedBot.name}
           scope={{ team: team.id, conversation: conversation.id, bot: maintainedBot.sharedBotId }} />}
@@ -761,6 +757,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     </div>
 
     {(!sharedPostId || reply || editing || answerTask) && <Composer workspace={workspace} snapshot={snapshot} conversation={conversation} label={label} locale={locale} renderAvatar={renderAvatar}
+      onAddData={canAddData ? () => setDatasetPickerOpen(true) : undefined}
       editing={editing} reply={reply ? { message: reply, author: authorOf(reply).name } : undefined} focusToken={focusToken}
       answering={answerTask ? { waitId: answerTask.wait!.waitId, author: botIdentity(answerTask.sharedBotId).name, question: byId.get(answerTask.wait!.messageId) } : undefined}
       onClearAnswering={() => setAnswerWait(undefined)} onAnswered={runs.refresh}
@@ -772,6 +769,11 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         }
       }} />}
 
+    {datasetPickerOpen && <DatasetConversationPicker
+      api={workspace.api} destination={{ team: team.id, conversation: conversation.id }} generation={team.generation}
+      sharedBot={conversationBot} onClose={() => setDatasetPickerOpen(false)}
+      locale={locale} participantName={uid => snapshot.directory.find(member => member.uid === uid)?.displayName
+        || (uid === snapshot.uid ? t('teams_you') : uid)} />}
     {autoReplyOpen ? <AutoReplyDialog workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} onClose={() => setAutoReplyOpen(false)} /> : null}
     {botScopeOpen ? <BotScopeDialog workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} onClose={() => setBotScopeOpen(false)} /> : null}
     {triageOpen && logBots.length ? <TriageLogDialog api={workspace.api} scope={scope} bots={logBots} conversation={{ id: conversation.id, title: label }} locale={locale} onClose={() => setTriageOpen(false)}

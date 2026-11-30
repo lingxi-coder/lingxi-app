@@ -285,12 +285,11 @@
 .tw-link-share { position: relative; display: inline-flex; }
 .tw-link-share-status { position: absolute; z-index: 40; top: calc(100% + 6px); right: 0; padding: 5px 10px; border-radius: 8px; background: var(--tw-fg, #1d1c1d); color: var(--tw-bg, #fff); font-size: 12px; white-space: nowrap; pointer-events: none; }
 .tw-link-share-status:empty { opacity: 0; padding: 0; }
-.tw-platform { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--tw-muted); padding: 3px 7px; white-space: nowrap; }
 .tw-scope .tw-head-actions button, .tw-scope .tw-conv-head > .tw-icon-btn { min-width: 36px; min-height: 36px; border-color: transparent; border-radius: 9px; }
 .tw-scope .tw-head-actions [aria-pressed='true'], .tw-scope .tw-head-actions [aria-expanded='true'] { color: var(--tw-accent-text); background: var(--tw-selected); }
 @container conversation (width < 36rem) {
   .tw-head-actions { gap: 2px; }
-  .tw-head-actions .tw-platform span, .tw-head-action span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tw-head-action span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .tw-scope .tw-head-action { padding: 0; }
 }
 @media (pointer: coarse) {
@@ -314,7 +313,7 @@
 .tw-connection-detail { position: absolute; inset-block-start: calc(100% + 5px); inset-inline-end: 0; z-index: 50; width: min(240px, 60vw); padding: 10px; border: 1px solid var(--tw-line); border-radius: 10px; background: var(--tw-surface); box-shadow: var(--tw-shadow); }
 .tw-scope .tw-connection-detail .tw-link { margin-top: 4px; }
 @container outer-chat (width < 40rem) {
-  .tw-outer-chat .tw-platform span, .tw-outer-chat .tw-head-action span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tw-outer-chat .tw-head-action span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .tw-outer-chat .tw-head-action { padding: 0; }
 }
 @container outer-chat (width < 25rem) {
@@ -325,10 +324,28 @@
 }
 .tw-banner { align-items: center; gap: 8px; justify-content: space-between; margin: 8px 16px 0; padding: 6px 10px; color: var(--tw-fg); }
 .tw-stream-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.tw-chat-thread { container: chat-thread / inline-size; }
+.tw-chat-thread {
+  container: chat-thread / inline-size;
+  background: color-mix(in srgb, var(--tw-bg) 64%, var(--tw-sidebar-bg));
+}
+.tw-chat-thread[data-posts-mode] { background: var(--tw-bg); }
 .tw-stream { flex: 1; min-height: 0; overflow-y: auto; position: relative; overscroll-behavior: contain; padding-block-end: 8px; }
-.tw-chat-thread .tw-stream { display: flex; flex-direction: column; padding-block-end: 12px; background: color-mix(in srgb, var(--tw-bg) 78%, var(--tw-sidebar-bg)); }
-.tw-chat-thread .tw-stream > * { flex: none; }
+.tw-chat-thread .tw-stream {
+  display: flex;
+  flex-direction: column;
+  margin-inline-end: 8px;
+  padding-block-end: 12px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tw-border) transparent;
+}
+.tw-chat-thread .tw-stream > * { flex: none; scrollbar-color: auto; }
+@media (prefers-contrast: more), (pointer: coarse) {
+  .tw-chat-thread .tw-stream { scrollbar-width: auto; scrollbar-color: var(--tw-fg) transparent; }
+}
+@media (forced-colors: active) {
+  .tw-chat-thread .tw-stream { scrollbar-width: auto; scrollbar-color: auto; }
+}
 .tw-earlier { display: flex; justify-content: center; padding-block: 8px; }
 .tw-scope .tw-earlier button {
   border-color: transparent; border-radius: 999px; background: var(--tw-surface);
@@ -337,7 +354,7 @@
 .tw-scope .tw-earlier button[aria-disabled='true'] { color: var(--tw-muted); cursor: wait; }
 .tw-scope .tw-chat-thread .tw-messages { inline-size: 100%; max-inline-size: 52rem; margin-block-start: auto; margin-inline: auto; padding: 8px clamp(10px, 3%, 24px) 0; }
 .tw-date { display: flex; justify-content: center; margin-block: 16px 8px; font-size: 12px; color: var(--tw-muted); }
-.tw-date span { padding: 2px 8px; font-weight: 600; }
+.tw-date span { padding: 3px 10px; border-radius: 999px; background: var(--tw-hover); font-weight: 600; }
 .tw-unread { display: flex; align-items: center; gap: 10px; margin-block: 12px 8px; font-size: 12px; font-weight: 700; color: var(--tw-accent-text); }
 .tw-unread::before, .tw-unread::after { content: ''; flex: 1; height: 1px; background: currentColor; opacity: 0.4; }
 .tw-msg { display: flex; align-items: flex-start; gap: 8px; padding-block: 1px; }
@@ -346,15 +363,22 @@
 .tw-msg-lead { flex: 0 0 32px; display: flex; align-items: center; padding-block-start: 3px; }
 .tw-msg-main { position: relative; min-inline-size: 0; max-inline-size: min(calc(100% - 44px), 34rem); }
 .tw-msg[data-kind='bot'] .tw-msg-main { flex: 1; max-inline-size: min(calc(100% - 40px), 44rem); padding-block: 4px; }
-.tw-msg-bubble { padding: 7px 11px 5px; border: 1px solid var(--tw-line); border-radius: 16px; background: var(--tw-surface); }
-.tw-msg-agent { padding-block: 2px; }
+.tw-msg[data-kind='bot'] .tw-msg-main:has(> .tw-msg-agent) { flex: 0 1 auto; }
+.tw-msg-bubble, .tw-msg-agent {
+  padding: .4375rem .6875rem .3125rem;
+  border: 1px solid var(--tw-line);
+  border-radius: 17px;
+  background: var(--tw-surface);
+}
+.tw-msg-agent { padding: .625rem .75rem .375rem; }
 .tw-msg[data-mine='true'] .tw-msg-bubble { background: color-mix(in srgb, var(--tw-accent) 6%, var(--tw-bg)); }
-.tw-msg[data-grouped='true']:not([data-mine='true']) .tw-msg-bubble { border-start-start-radius: 6px; }
+.tw-msg:not([data-mine='true']) :is(.tw-msg-bubble, .tw-msg-agent) { border-end-start-radius: 5px; }
+.tw-msg[data-mine='true'] .tw-msg-bubble { border-end-end-radius: 5px; }
+.tw-msg[data-grouped='true']:not([data-mine='true']) :is(.tw-msg-bubble, .tw-msg-agent) { border-start-start-radius: 6px; }
 .tw-msg[data-grouped='true'][data-mine='true'] .tw-msg-bubble { border-start-end-radius: 6px; }
-.tw-msg[data-kind='user']:not([data-mine='true']):has(+ .tw-msg[data-grouped='true']) .tw-msg-bubble { border-end-start-radius: 6px; }
-.tw-msg[data-mine='true']:has(+ .tw-msg[data-grouped='true']) .tw-msg-bubble { border-end-end-radius: 6px; }
 .tw-msg-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 7px; margin-block-end: 2px; }
 .tw-msg-author { font-size: 13px; overflow-wrap: anywhere; }
+.tw-msg :is(.tw-msg-bubble, .tw-msg-agent) .tw-msg-author { color: var(--tw-accent-text); }
 .tw-tag { font-size: 11px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--tw-line); color: var(--tw-muted); }
 .tw-msg-head small, .tw-msg-head time, .tw-msg-meta { font-size: 11px; color: var(--tw-muted); }
 .tw-msg-meta { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 2px 5px; margin-block-start: 2px; font-variant-numeric: tabular-nums; line-height: 1.2; }
@@ -362,11 +386,12 @@
 .tw-msg-delivery { display: inline-flex; align-self: center; inline-size: 13px; block-size: 13px; }
 .tw-msg-delivery[data-state='failed'], .tw-msg-delivery-error { color: var(--tw-danger); }
 .tw-msg-delivery-error { display: block; margin-block-start: 3px; font-size: 11px; text-align: end; }
-.tw-msg-agent .tw-msg-meta { justify-content: flex-start; }
-.tw-msg-text-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+.tw-msg-delivery[data-state='read'] { color: var(--tw-accent-text); }
+.tw-msg-agent .tw-msg-meta { margin-inline-start: auto; }
+.tw-msg-text-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .625rem; }
 .tw-msg-text-line .tw-msg-body { min-inline-size: 0; }
 .tw-msg-text-line .tw-msg-meta { margin-inline-start: auto; }
-.tw-msg-body { font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tw-msg-body { font-size: .875rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tw-msg-body.tw-md, .tw-artifact .tw-md { white-space: normal; }
 .tw-md { min-width: 0; overflow-wrap: anywhere; }
 .tw-md > :first-child { margin-top: 0; }
@@ -402,7 +427,9 @@
   .tw-msg-actions { opacity: 1; pointer-events: auto; position: static; width: fit-content; margin-block-start: 3px; margin-inline-start: auto; box-shadow: none; border: 0; padding: 0; background: transparent; }
   .tw-scope .tw-msg-actions button { min-width: 44px; min-height: 44px; }
 }
-@media (prefers-reduced-motion: reduce) { .tw-msg-actions { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .tw-msg-actions { transition: none; }
+}
 
 /* Keep a Bot reply's content prominent and its controls in the message flow. */
 .tw-msg-agent .tw-msg-head { margin-block-end: 5px; }
@@ -416,12 +443,11 @@
   font-weight: 600;
 }
 .tw-msg-agent .tw-quote {
-  margin-block: 0 6px;
+  margin-block: 0 8px;
   padding-block: 4px;
-  border-inline-start-color: var(--tw-line);
   max-height: none;
 }
-.tw-msg-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.tw-msg-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; }
 .tw-msg-footer .tw-msg-meta { margin-block-start: 0; }
 .tw-msg-footer .tw-msg-actions {
   position: static;
@@ -548,8 +574,34 @@
 
 /* ── Details drawer ── */
 .tw-drawer { position: relative; display: flex; flex-direction: column; height: 100%; flex: none; min-width: 0; max-width: 100%; background: var(--tw-bg); border-inline-start: 1px solid var(--tw-line); }
-.tw-resize { position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 5; touch-action: none; }
-.tw-resize:hover, .tw-resize:focus-visible, .tw-resize:active { background: color-mix(in srgb, var(--tw-focus) 45%, transparent); outline: 0; }
+.tw-resize {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -1px;
+  inline-size: 12px;
+  cursor: col-resize;
+  z-index: 5;
+  touch-action: none;
+}
+.tw-resize::after {
+  content: '';
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0;
+  translate: 0 -50%;
+  inline-size: 3px;
+  block-size: 36px;
+  border-radius: 999px;
+  background: var(--tw-muted);
+  opacity: 0;
+  pointer-events: none;
+}
+.tw-resize:hover::after { opacity: .65; }
+.tw-scope .tw-resize:focus-visible { outline: 0; }
+.tw-resize:is(:focus-visible, :active)::after { background: var(--tw-accent-text); opacity: 1; }
+@media (forced-colors: active) {
+  .tw-resize:is(:hover, :focus-visible, :active)::after { background: Highlight; forced-color-adjust: none; opacity: 1; }
+}
 .tw-drawer-head { display: flex; align-items: center; gap: 12px; padding: 16px 14px; flex: none; }
 .tw-drawer-title { flex: 1; min-width: 0; }
 .tw-drawer-title h2, .tw-drawer-title strong { overflow-wrap: anywhere; }
@@ -1014,11 +1066,11 @@ button.tw-lookup-who { text-align: start; }
   .tw-scope .tw-icon-btn, .tw-dialog .tw-icon-btn, .tw-scope .tw-row-more { min-width: 44px; }
   .tw-scope input:not([type='checkbox']):not([type='radio']), .tw-scope select, .tw-dialog input:not([type='checkbox']):not([type='radio']), .tw-dialog select, .tw-embed select, .tw-embed input:not([type='checkbox']) { min-height: 44px; }
   .tw-form .tw-check, .tw-form .tw-segment-option, .tw-mention, .tw-target { min-height: 44px; }
+  .tw-bot-member-details button, .tw-task-export button { min-height: 44px; }
+  .tw-task-export a { display: inline-flex; align-items: center; min-height: 44px; }
   .tw-row { display: flex; align-items: center; }
   .tw-scope .tw-row-main { flex: 1; width: auto; min-width: 0; }
   .tw-scope .tw-row-more { position: static; flex: none; }
-  .tw-bot-member-details button, .tw-task-export button { min-height: 44px; }
-  .tw-task-export a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 .tw-stream [data-unread-divider] { scroll-initial-target: nearest; }
@@ -1195,7 +1247,6 @@ button.tw-lookup-who { text-align: start; }
 .tw-settings-fields.tw-people > li:last-child { border-bottom: 0; }
 .tw-channel-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 /* A channel post has a reading column, a joined media surface, and one row of actions. */
-.tw-chat-thread[data-posts-mode] > .tw-stream { background: var(--tw-bg); }
 .tw-scope .tw-chat-thread[data-posts-mode] > .tw-stream > .tw-messages {
   max-inline-size: 40rem; margin-block-start: 0; padding: 0;
 }

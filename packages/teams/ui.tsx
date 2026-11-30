@@ -142,6 +142,7 @@ const paths = {
   xCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9l6 6M15 9l-6 6',
   help: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5M12 17h.01',
   clip: 'M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9',
+  dataset: 'M20 6a8 3 0 1 1-16 0 8 3 0 0 1 16 0zM4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
   file: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6',
   image: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM9 9.5h.01M20 15l-4.5-4.5L6 20',
   download: 'M12 4v11M7 11l5 5 5-5M5 20h14',
@@ -286,9 +287,8 @@ export function rovingKeys(event: KeyboardEvent<HTMLElement>, selector = '[data-
 
 /** Which tab of the details drawer to show. */
 
-/** Who can read Team data. Shown wherever a person creates, joins or opens a team, and on the conversation header and the details panel. */
+/** Who can read Team data. Shown wherever a person creates, joins or opens a team, and in the details panel. */
 export const platformNotice = (locale: string): string => teamsText(locale)('teams_disclosure');
-export const platformChip = (locale: string): string => teamsText(locale)('tw_team_platform_readable');
 
 /** Stands where markup goes in a translated sentence: `withSlot(t('teams_replying_to_fmt', SLOT), <b>{name}</b>)` puts the node where the language says the name. */
 export const SLOT = '\uE000';

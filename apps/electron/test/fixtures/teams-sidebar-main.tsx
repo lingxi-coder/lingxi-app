@@ -145,7 +145,10 @@ const desktopTeams = {
   detail: async (_uid: string, teamId: string) => fake.api.detail(teamId),
   execute: async (_uid: string, command: any) => fake.api.execute(command),
   messages: async (_uid: string, command: any) => fake.api.messages(command),
-  datasets: async () => ({ resources: [], cursor: null, audience: {}, audienceDigest: '' }),
+  datasets: async (_uid: string, request: unknown) => {
+    calls.push(['datasets', request]);
+    return { resources: [], cursor: null, audience: {}, audienceDigest: '' };
+  },
   data: async () => ({ datasets: [], sources: [] }),
   onChanged: (callback: any) => fake.api.onChanged(callback),
   onMessagesChanged: (callback: any) => fake.api.onMessagesChanged(callback),

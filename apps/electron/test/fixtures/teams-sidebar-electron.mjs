@@ -388,6 +388,46 @@ try {
     mkdirSync(screenshots, { recursive: true });
     writeFileSync(join(screenshots, 'chat-message-list.png'), (await win.webContents.capturePage()).toPNG());
   }
+  if (process.env.LINGXI_TEST_TEAMS_CHAT_CHROME === '1') {
+    await setViewport(1280, 570);
+    await click(channelDetails);
+    await wait(`document.querySelector('.tw-drawer')`);
+    const dividerGeometry = await run(`(() => {
+      const stream = document.querySelector('.teams-conversation .tw-stream');
+      const handle = document.querySelector('.tw-resize').getBoundingClientRect();
+      const grip = getComputedStyle(document.querySelector('.tw-resize'), '::after');
+      return { gap: handle.left - stream.getBoundingClientRect().right, gripWidth: grip.inlineSize,
+        scrollbarWidth: getComputedStyle(stream).scrollbarWidth };
+    })()`);
+    assert.ok(dividerGeometry.gap >= 6, 'the scroll area leaves room beside the resize target');
+    assert.equal(dividerGeometry.gripWidth, '3px');
+    assert.equal(dividerGeometry.scrollbarWidth, 'thin');
+    await wait(`(() => { const stream = document.querySelector('.teams-conversation .tw-stream'); return stream.scrollHeight > stream.clientHeight; })()`);
+    const handle = "document.querySelector('.tw-resize')";
+    await run(`${handle}.focus()`);
+    assert.equal(await run(`getComputedStyle(${handle}, '::after').opacity`), '1');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Left' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Left' });
+    await wait(`document.querySelector('.tw-drawer').getBoundingClientRect().width === 376`);
+    if (screenshots) writeFileSync(join(screenshots, 'chat-details-divider.png'), (await win.webContents.capturePage()).toPNG());
+    await click('.tw-drawer button[aria-label="Close details"]');
+    await click(row('dm-bob'));
+    await wait(`document.querySelector('${row('dm-bob')}[aria-current="page"]')`);
+    assert.doesNotMatch(await run(`document.querySelector('.desktop-window-toolbar .tw-conv-head').innerText`), /Add data|Platform readable/);
+    const addData = '.tw-compose-leading button[aria-label="Add data"]';
+    await wait(`document.querySelector(${JSON.stringify(addData)})`);
+    await run(`document.querySelector(${JSON.stringify(addData)}).focus()`);
+    await click(addData);
+    await wait(`document.querySelector('dialog.tw-data-record[open] h2')?.textContent === 'Add data'`);
+    await wait(`window.fixtureCalls.some(([method, request]) => method === 'datasets' && request.command?.action === 'discover')`);
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await wait(`!document.querySelector('dialog.tw-data-record[open]') && document.activeElement === document.querySelector(${JSON.stringify(addData)})`);
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ chatChrome: true }));
+    win.destroy(); app.exit(0);
+    return;
+  }
   const reply = '.tw-msg[data-message-id="message-2"] button[aria-label="Reply"]';
   await run(`document.querySelector(${JSON.stringify(reply)}).focus()`);
   await wait(`getComputedStyle(document.querySelector(${JSON.stringify(reply)}).parentElement).opacity === '1'`);
@@ -428,7 +468,7 @@ try {
   assert.equal(await run(`document.querySelector('.tw-drawer h2').textContent`), 'general');
   assert.equal(await run(`document.querySelector('.tw-drawer .tw-drawer-title p').textContent`), 'Channel · 2 members');
   assert.equal(await shown('.tw-drawer-footer'), false);
-  assert.doesNotMatch(await run(`document.querySelector('.desktop-window-toolbar .tw-conv-head').innerText`), /Add data/);
+  assert.doesNotMatch(await run(`document.querySelector('.desktop-window-toolbar .tw-conv-head').innerText`), /Add data|Platform readable/);
   await click(channelSettingsGear);
   await wait(`document.querySelector('${channelSettings}') && !document.querySelector('.tw-drawer')`);
   await click('.desktop-window-toolbar button[aria-label="Back to channel"]');

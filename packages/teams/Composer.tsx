@@ -69,6 +69,7 @@ export interface ComposerProps {
   onAnswered(): void;
   /** Up arrow in an empty box: edit the viewer's newest message. */
   onEditLast(): void;
+  onAddData?(): void;
 }
 
 /**
@@ -79,7 +80,7 @@ export interface ComposerProps {
  * Files are added through the + menu, by pasting or by dropping them on the box. Each starts uploading at once for this
  * conversation and shows as a chip; the message can be sent once every file has arrived, and may be files alone.
  */
-export function Composer({ workspace, snapshot, conversation, label, locale, renderAvatar, editing, reply, answering, focusToken, onClearEditing, onClearReply, onClearAnswering, onAnswered, onEditLast }: ComposerProps): ReactElement {
+export function Composer({ workspace, snapshot, conversation, label, locale, renderAvatar, editing, reply, answering, focusToken, onClearEditing, onClearReply, onClearAnswering, onAnswered, onEditLast, onAddData }: ComposerProps): ReactElement {
   const t = useTeamsText(locale);
   const listId = useId();
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
@@ -456,6 +457,8 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
             onMention={canMention && ((roster.members.length > 0 && entities.length < MAX_MEMBER_MENTIONS)
               || (askable && targets.length < MAX_TARGETS)) ? insertMention : undefined}
             onFormat={applyFormat} activeStyles={activeStyles} />
+          {!editing && !answering && onAddData ? <button type="button" className="tw-icon-btn" aria-label={t('tw_dataset_add')}
+            title={t('tw_dataset_add')} aria-haspopup="dialog" onClick={onAddData}><Icon name="dataset" /></button> : null}
         </div>
         {bytes > MESSAGE_BYTES * 0.9 ? <span className="tw-count" data-over={bytes > MESSAGE_BYTES} role="status">{bytes.toLocaleString(intlTag(locale))} / {MESSAGE_BYTES.toLocaleString(intlTag(locale))}</span> : null}
         {editing ? <button type="button" onClick={onClearEditing}>{t('common_cancel')}</button> : null}

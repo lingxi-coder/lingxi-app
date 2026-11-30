@@ -190,7 +190,7 @@ struct TeamsTab: View {
     private func destination(_ route: TeamsRoute) -> some View {
         switch route {
         case let .conversation(id):
-            TeamConversationView(conversationID: id)
+            TeamConversationView(conversationID: id).id(id)
         case .details:
             TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { path = [] })
         }

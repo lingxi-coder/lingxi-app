@@ -108,37 +108,86 @@ struct TeamVideoCamera: UIViewControllerRepresentable {
     }
 }
 
+@MainActor
+final class TeamVoiceCapture {
+    static let durationLimit = 60
+    private static let sampleRate: UInt32 = 16_000
+    private let device = IOSRealtimeAudioDevice()
+
+    func record(onStart: () -> Void) async throws -> Data {
+        let invalidations = await VoiceAudioSessionCoordinator.shared.invalidationEvents()
+        do {
+            let frames = try await device.startTimestamped(
+                inputSampleRateHz: Self.sampleRate, audioSessionPurpose: .recognition
+            )
+            try Task.checkCancellation()
+            onStart()
+            let deadline = Task {
+                do { try await Task.sleep(for: .seconds(Self.durationLimit)) }
+                catch { return }
+                await stop()
+            }
+            let interruption = Task {
+                for await event in invalidations where await device.owns(event) {
+                    await stop()
+                    return true
+                }
+                return false
+            }
+            defer { deadline.cancel(); interruption.cancel() }
+
+            let maximumBytes = Int(Self.sampleRate) * Self.durationLimit * 2
+            var pcm = Data()
+            for try await frame in frames {
+                try Task.checkCancellation()
+                pcm.append(contentsOf: frame.pcm16le.prefix(maximumBytes - pcm.count))
+                if pcm.count == maximumBytes { break }
+            }
+            let closed = await device.stop()
+            interruption.cancel()
+            let wasInterrupted = await interruption.value
+            try Task.checkCancellation()
+            guard closed, !wasInterrupted else { throw AudioServiceFailure.unavailable }
+            return try IOSPcmPlayback.wave(pcm: pcm, sampleRateHz: Self.sampleRate, maximumBytes: UInt64(maximumBytes))
+        } catch {
+            await stop()
+            throw error
+        }
+    }
+
+    func stop() async { await device.stop() }
+}
+
 struct TeamVoiceButton: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.theme) private var theme
     let disabled: Bool
     let onBusy: (Bool) -> Void
     let onFile: (TeamChosenFile) -> Void
-    @State private var owner: IOSAudioOwner?
+    @State private var capture: TeamVoiceCapture?
     @State private var operation: Task<Void, Never>?
-    @State private var handle: String?
     @State private var began: Date?
     @State private var problem: String?
 
     var body: some View {
         HStack(spacing: 4) {
-            if owner != nil {
+            if capture != nil {
                 Button(action: cancel) { Image(systemName: "xmark") }
                     .buttonStyle(ComposerActionButtonStyle()).accessibilityLabel(Text("common_cancel"))
             }
             if let began {
                 TimelineView(.periodic(from: began, by: 1)) { timeline in
-                    let seconds = Int(max(0, min(60, timeline.date.timeIntervalSince(began))))
+                    let seconds = Int(max(0, min(Double(TeamVoiceCapture.durationLimit), timeline.date.timeIntervalSince(began))))
                     Text(verbatim: String(format: "%d:%02d", seconds / 60, seconds % 60)).monospacedDigit().font(.caption)
                 }
             }
             Button(action: toggle) {
-                Image(systemName: handle == nil ? "mic" : "stop.fill").font(.system(size: 19))
-                    .foregroundStyle(handle == nil ? theme.text2 : theme.accent)
+                Image(systemName: began == nil ? "mic" : "stop.fill").font(.system(size: 19))
+                    .foregroundStyle(began == nil ? theme.text2 : theme.accent)
             }
             .buttonStyle(ComposerActionButtonStyle())
-            .disabled((disabled && owner == nil) || (owner != nil && handle == nil))
-            .accessibilityLabel(Text(LocalizedStringKey(handle == nil ? "teams_media_record" : "teams_media_stop")))
+            .disabled(began == nil && (disabled || capture != nil))
+            .accessibilityLabel(Text(LocalizedStringKey(began == nil ? "teams_media_record" : "teams_media_stop")))
             .accessibilityIdentifier("teams.composer.voice-message")
             if let problem { Text(LocalizedStringKey(problem)).font(.caption2).foregroundStyle(.orange) }
         }
@@ -147,85 +196,45 @@ struct TeamVoiceButton: View {
     }
 
     private func toggle() {
-        if handle != nil { finish(); return }
-        guard owner == nil else { return }
+        if let capture, began != nil {
+            began = nil
+            Task { await capture.stop() }
+            return
+        }
+        guard capture == nil else { return }
         problem = nil
-        let selected = IOSAudioOwner.ui(instanceID: "team-voice-\(UUID().uuidString)")
-        owner = selected
+        let selected = TeamVoiceCapture()
+        capture = selected
         onBusy(true)
         operation = Task {
-            let result = await perform(.startRecording(sampleRateHz: 16_000, format: "m4a"), owner: selected)
-            guard owner == selected else { _ = await IOSAudioService.shared.endOwner(selected); return }
-            switch result {
-            case let .recordingStarted(id):
-                handle = id
-                began = Date()
-                operation = Task {
-                    do { try await Task.sleep(for: .seconds(60)) } catch { return }
-                    finish()
+            defer {
+                if capture === selected {
+                    capture = nil
+                    operation = nil
+                    began = nil
+                    onBusy(false)
                 }
-            case let .failed(error):
-                problem = error.kind == .permissionDenied ? "teams_media_mic_denied" : "teams_media_record_failed"
-                cancel()
-            default:
-                problem = "teams_media_record_failed"
-                cancel()
             }
-        }
-    }
-
-    private func finish() {
-        guard let owner, let handle else { return }
-        operation?.cancel()
-        self.handle = nil
-        operation = Task {
-            let result = await perform(.stopRecording(handle: handle), owner: owner)
-            guard self.owner == owner else { return }
-            if case let .recording(data, _) = result,
-               let wav = try? await Task.detached(operation: { try Self.wav(data) }).value,
-               self.owner == owner, !Task.isCancelled {
+            do {
+                let wav = try await selected.record { began = Date() }
+                guard capture === selected, !Task.isCancelled else { return }
                 onFile(TeamChosenFile(name: String(localized: "teams_media_voice") + " \(UUID().uuidString.prefix(8)).wav", type: "audio/wav", data: wav))
-            } else if self.owner == owner {
-                problem = "teams_media_record_failed"
+            } catch AudioServiceFailure.permissionDenied {
+                if capture === selected { problem = "teams_media_mic_denied" }
+            } catch {
+                if capture === selected, !Task.isCancelled { problem = "teams_media_record_failed" }
             }
-            if self.owner == owner { cancel() }
         }
     }
 
     private func cancel() {
-        guard let owner else { return }
-        self.owner = nil
+        guard let capture else { return }
+        self.capture = nil
         operation?.cancel()
-        operation = nil; handle = nil; began = nil
+        operation = nil
+        began = nil
         onBusy(false)
-        Task { _ = await IOSAudioService.shared.endOwner(owner) }
-    }
-
-    private func perform(_ operation: IOSAudioOperation, owner: IOSAudioOwner) async -> IOSAudioOperationResult {
-        let service = IOSAudioService.shared
-        return await service.execute(.init(identity: .init(id: UUID().uuidString.lowercased(), generation: 1, serviceEpoch: service.serviceEpoch),
-            owner: owner, initiator: nil, timeoutBudgetMs: 15_000, maxPayloadBytes: 1024 * 1024, operation: operation))
-    }
-
-    nonisolated private static func wav(_ data: Data) throws -> Data {
-        let input = try TeamFileStore.write(data, name: "recording.m4a")
-        defer { TeamFileStore.remove(input) }
-        let file = try AVAudioFile(forReading: input, commonFormat: .pcmFormatInt16, interleaved: true)
-        let format = file.processingFormat
-        guard format.sampleRate == 16_000, format.channelCount == 1, file.length > 0,
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(min(960_000, file.length))) else {
-            throw TeamMessageFailure(code: "ATTACHMENT_UNREADABLE")
-        }
-        try file.read(into: buffer)
-        guard let samples = buffer.int16ChannelData?.pointee, buffer.frameLength > 0 else { throw TeamMessageFailure(code: "ATTACHMENT_EMPTY") }
-        let count = Int(buffer.frameLength) * 2
-        var wav = Data()
-        func u32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { wav.append(contentsOf: $0) } }
-        func u16(_ value: UInt16) { withUnsafeBytes(of: value.littleEndian) { wav.append(contentsOf: $0) } }
-        wav.append(contentsOf: "RIFF".utf8); u32(UInt32(count + 36)); wav.append(contentsOf: "WAVEfmt ".utf8)
-        u32(16); u16(1); u16(1); u32(16_000); u32(32_000); u16(2); u16(16)
-        wav.append(contentsOf: "data".utf8); u32(UInt32(count)); wav.append(Data(bytes: samples, count: count))
-        return wav
+        Task { await capture.stop() }
     }
 }
 

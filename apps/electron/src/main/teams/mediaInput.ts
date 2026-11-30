@@ -24,7 +24,10 @@ export function workerAcceptsTeamMedia(worker: string): Promise<boolean> {
   let probe = probes.get(worker);
   if (!probe) {
     probe = new Promise(resolve => {
-      const child = execFile(worker, ['--team-media-attachments'], { timeout: 1500, maxBuffer: 512 }, (error, stdout) => {
+      const child = execFile(worker, ['--team-media-attachments'], { timeout: 10_000, maxBuffer: 512 }, (error, stdout) => {
+        // A cold signature check, interrupted process, or missing executable can
+        // clear up before the next heartbeat. Only a worker answer is durable.
+        if (error && typeof error.code !== 'number') probes.delete(worker);
         resolve(!error && stdout.trim() === 'team-media-attachments-v1');
       });
       child.stdin?.end();

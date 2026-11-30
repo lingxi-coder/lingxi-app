@@ -26,19 +26,25 @@ export function botAvailabilityText(bot: SharedBotCard, locale: string): string 
 export function SharedBotCardSummary({ bot, maintainer, locale, renderAvatar, compact, showComputer }: {
   bot: SharedBotCard; maintainer: string; locale: string; renderAvatar?: RenderAvatar; compact?: boolean; showComputer?: boolean;
 }) {
-  const t = useTeamsText(locale);
   const online = bot.state === 'published' && bot.availability === 'ready';
-  const computer = showComputer ? bot.computer : undefined;
-  const platform = computer ? ({ darwin: 'macOS', win32: 'Windows', linux: 'Linux' })[computer.platform] : undefined;
   return <BotCardSummary heading={compact && !showComputer ? 'h4' : 'h3'} compact={compact} name={bot.name} description={bot.description}
     avatar={<Avatar identity={{ kind: 'bot', id: bot.sharedBotId, name: bot.name }} size={compact ? 32 : 40} render={renderAvatar} />}
     status={<span className="bot-card-status tw-bot-card-status" data-online={online}>{botAvailabilityText(bot, locale)}</span>}
-    metadata={<>
-      {showComputer ? <span className="tw-bot-computer"><Icon name="computer" size={14} />
-        {computer ? t('tw_bot_computer_fmt', computer.name, platform ?? t('chat_status_unknown')) : t('tw_bot_computer_unknown')}
-      </span> : null}
-      <span>{t('tw_maintainer')}: {maintainer}</span>
-    </>} />;
+    metadata={<SharedBotCardMetadata bot={bot} maintainer={maintainer} locale={locale} showComputer={showComputer} />} />;
+}
+
+export function SharedBotCardMetadata({ bot, maintainer, locale, showComputer }: {
+  bot: SharedBotCard; maintainer: string; locale: string; showComputer?: boolean;
+}) {
+  const t = useTeamsText(locale);
+  const computer = bot.computer;
+  const platform = computer ? ({ darwin: 'macOS', win32: 'Windows', linux: 'Linux' })[computer.platform] : undefined;
+  return <>
+    {showComputer ? <span className="tw-bot-computer"><Icon name="computer" size={14} />
+      {computer ? t('tw_bot_computer_fmt', computer.name, platform ?? t('chat_status_unknown')) : t('tw_bot_computer_unknown')}
+    </span> : null}
+    <span>{t('tw_maintainer')}: {maintainer}</span>
+  </>;
 }
 
 /**

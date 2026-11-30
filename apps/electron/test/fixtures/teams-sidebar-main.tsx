@@ -137,8 +137,12 @@ fake.execute = async command => {
 
 const desktopTeams = {
   localBots: async () => [],
+  selectSharedFiles: async () => [],
+  publishLocalBot: async () => { throw new Error('unexpected publication'); },
+  openBotMarket: async () => { throw new Error('unexpected marketplace navigation'); },
   hostStatus: async () => ({
-    bots: [], openAtLogin: { available: false, enabled: false, needsApproval: false },
+    bots: teamBotUi ? [{ teamId: 'team-aaaa', sharedBotId: ownerBot.sharedBotId, state: 'ready', running: 0 }] : [],
+    openAtLogin: { available: false, enabled: false, needsApproval: false },
     keepAwake: false, onBattery: false, decisionConfigured: false, isolationAvailable: true,
   }),
   list: async () => fake.api.list(),

@@ -270,23 +270,34 @@ try {
     assert.notEqual(await run(`getComputedStyle(document.querySelector('.tw-compose-box')).getPropertyValue('--composer-surface')`), idleSurface, 'the composer surface indicates focus');
     await openTeamSettings();
     await pickSettingsSection(teamSettings, 'Bots');
-    const botCard = `${teamSettings} .team-directory-card`;
-    const botDetails = `${botCard} details`;
-    await wait(`document.querySelector('${botDetails}')`);
-    const botCardHeight = () => run(`document.querySelector('${botCard}').getBoundingClientRect().height`);
-    const collapsedBotHeight = await botCardHeight();
-    assert.equal(await run(`document.querySelector('${botDetails}').open`), false);
-    assert.equal(await run(`document.querySelector('${botCard} .bot-card-name').textContent`), 'Fixture Bot');
-    assert.equal(await cardAvatar(botCard), sharedAvatar, 'settings uses the same Bot avatar as Team home');
+    const botRow = `${teamSettings} .tw-team-bot-row[aria-label="Fixture Bot"]`;
+    const botDetails = 'dialog[open][role="dialog"]';
+    const botPanel = `${teamSettings} .tw-team-bot-settings`;
+    await wait(`document.querySelector('${botRow}')`);
+    assert.equal(await run(`document.querySelectorAll('${botPanel} button').length`), 3, 'the directory has one action per Bot');
+    assert.doesNotMatch(await run(`document.querySelector('${botPanel}').innerText`), /Studio Mac|Design Mac mini|Maintainer|Message Bot|Publish a Desktop Bot|Find Bots|This Mac/);
+    assert.equal(await cardAvatar(botRow), sharedAvatar, 'settings uses the same Bot avatar as Team home');
     assert.equal(await cardRadius(`${teamSettings} .team-bot-grid`), sharedRadius, 'the grouped list uses the shared surface radius');
-    assert.match(await run(`document.querySelector('${botCard}').innerText`), /Studio Mac · macOS/);
-    assert.match(await run(`document.querySelector(${JSON.stringify(teamSettings)}).innerText`), /Design Mac mini · macOS/);
-    assert.equal(await shown(`${botCard} .tw-bot-card-actions button`), true);
-    await click(`${botDetails} summary`);
-    assert.equal(await run(`document.querySelector('${botDetails}').open`), true);
-    assert.ok(await botCardHeight() > collapsedBotHeight, 'secondary Bot information expands in place');
-    await click(`${botDetails} summary`);
-    assert.equal(await botCardHeight(), collapsedBotHeight);
+    await run(`document.querySelector('${botRow}').focus()`);
+    const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r' });
+    await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' });
+    await wait(`document.querySelector('${botDetails}')`);
+    await assertDialogCentered();
+    assert.match(await run(`document.querySelector('${botDetails}').innerText`), /Fixture Bot[\s\S]*Studio Mac · macOS[\s\S]*Message Bot/);
+    assert.equal(await run('document.activeElement?.getAttribute("aria-label")'), 'Close');
+    if (screenshots) {
+      mkdirSync(screenshots, { recursive: true });
+      writeFileSync(join(screenshots, 'team-bot-details.png'), (await win.webContents.capturePage()).toPNG());
+    }
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await wait(`!document.querySelector('${botDetails}') && document.activeElement?.matches('${botRow}')`);
+    await click(`${teamSettings} .tw-team-bot-row[aria-label="Design review"]`);
+    await wait(`document.querySelector('${botDetails} .tw-dialog-title')?.textContent === 'Design review'`);
+    assert.match(await run(`document.querySelector('${botDetails}').innerText`), /Design Mac mini · macOS/);
+    assert.equal(await shown(`${botDetails} .tw-bot-delete`), false);
+    await click(`${botDetails} button[aria-label="Close"]`);
 
     if (screenshots) {
       mkdirSync(screenshots, { recursive: true });
@@ -296,15 +307,16 @@ try {
     }
     await setViewport(900, 700);
     await wait(`getComputedStyle(document.querySelector('${teamSettings} .tw-settings-layout')).gridTemplateColumns.split(' ').length === 1`);
-    assert.equal(await run(`document.querySelector('${botCard}').scrollWidth <= document.querySelector('${botCard}').clientWidth`), true, 'Bot actions fit the narrow settings page');
-    await click(`${botDetails} summary`);
+    assert.equal(await run(`document.querySelector('${botRow}').scrollWidth <= document.querySelector('${botRow}').clientWidth`), true, 'the Bot row fits the narrow settings page');
+    await click(botRow);
+    await wait(`document.querySelector('${botDetails}')`);
     await click(`${botDetails} .tw-bot-delete`);
     await wait(`document.activeElement?.textContent === 'Cancel'`);
-    await click('dialog[open] [data-autofocus]');
+    await click('dialog[open][role="alertdialog"] [data-autofocus]');
     assert.equal((await calls()).some(call => call[1]?.action === 'deleteSharedBot'), false);
     await click(`${botDetails} .tw-bot-delete`);
     await click('dialog[open] .tw-danger-btn');
-    await wait(`document.querySelector('${botCard} .bot-card-name')?.textContent === 'Design review' && !document.querySelector('dialog[open]')`);
+    await wait(`!document.querySelector('${botRow}') && document.querySelectorAll('${botPanel} .tw-team-bot-row').length === 2 && !document.querySelector('dialog[open]')`);
     assert.deepEqual((await calls()).find(call => call[1]?.action === 'deleteSharedBot')[1].payload,
       { sharedBotId: 'assistant-fixture', expectedRevision: 1 });
     await setViewport(1280, 850);

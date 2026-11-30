@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BotDirectory } from './BotDirectory';
 import { TeamChannelAdmins } from './ChannelManagement';
 import { ChatTopbarHeader, TopbarConnection } from './ChatTopbar';
-import { messageErrorText, teamsErrorText } from './errors';
+import { teamsErrorText } from './errors';
 import { intlTag, useTeamsText } from './i18n';
 import type { TeamCommand, TeamMember, TeamRole } from './index';
 import { SettingsLayout, SettingsRole, type SettingsSection } from './SettingsLayout';
@@ -217,13 +217,12 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
       {active.id === 'channelAdmins' ? <TeamChannelAdmins workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderAvatar} /> : null}
       {visible && active.id === 'bots' ? <div className="tw-embed">
         <BotDirectory key={snapshot.authority} api={workspace.api} uid={uid} team={team} members={snapshot.directory} bots={snapshot.bots} locale={locale}
-          busy={snapshot.messageBusy} renderAvatar={renderAvatar}
+          busy={snapshot.messageBusy} renderAvatar={renderAvatar} inTeamSettings actionError={snapshot.actionError}
           status={snapshot.botsUnverified ? t('teams_bots_unverified') : !snapshot.botsLoaded ? t('teams_bots_loading') : ''}
           attempt={workspace.attempt} onChanged={workspace.refreshBots}
           onOpen={async bot => { const id = await workspace.selectBotDm(bot); if (id && workspace.getSnapshot().selectedConversationId === id) onOpenChat(); }}
           onExample={async (bot, example) => { if (await workspace.openBotExample(bot, example)) onOpenChat(); }}
           onOpenChat={id => { workspace.selectConversation(id); onOpenChat(); }} />
-        {snapshot.actionError ? <p role="alert" className="tw-error">{messageErrorText(snapshot.actionError, locale)}</p> : null}
       </div> : null}
     </SettingsLayout>
     {confirmation ? <Dialog role="alertdialog" title={confirmation.title} description={confirmation.body} onClose={() => setConfirmation(undefined)}>

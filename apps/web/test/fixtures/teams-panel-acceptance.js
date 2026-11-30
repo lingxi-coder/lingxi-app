@@ -82,20 +82,24 @@ async page => {
     verify(await tab('Members').getAttribute('aria-selected') === 'true', 'B starts on Members');
   });
   await run('P1-3 Bot handoff', async () => {
+    const botRow = drawer.getByRole('button', {name:'Fixture Bot',exact:true});
+    const details = page.getByRole('dialog', {name:'Fixture Bot',exact:true});
     await boot('chat'); await open(); await tab('Team').click(); await tab('Bots').click();
-    await drawer.getByRole('button', {name:'Message Bot',exact:true}).click();
+    await botRow.click();
+    await details.getByRole('button', {name:'Message Bot',exact:true}).click();
     await page.waitForURL(/conversation=fixture-bot/);
     verify(!(await drawer.count()), 'Bot destination dismisses panel');
     await boot('chat'); await open(); await tab('Team').click(); await tab('Bots').click();
-    await drawer.locator('.team-directory-card summary').click();
-    await drawer.getByRole('button', {name:'Draft a progress update',exact:true}).click();
+    await botRow.click();
+    await details.getByRole('button', {name:'Draft a progress update',exact:true}).click();
     await page.waitForURL(/conversation=fixture-bot/);
     await page.waitForFunction(() => document.querySelector('.tw-message-editor')?.textContent === 'Draft a progress update');
     await boot('chat'); await open(); await tab('Team').click(); await tab('Bots').click();
     await page.evaluate(() => window.panelFixture.failBotOpen());
-    await drawer.getByRole('button', {name:'Message Bot',exact:true}).click();
-    await drawer.getByRole('alert').waitFor();
-    verify(await drawer.isVisible(), 'failed Bot open leaves its error in the panel');
+    await botRow.click();
+    await details.getByRole('button', {name:'Message Bot',exact:true}).click();
+    await details.getByRole('alert').waitFor();
+    verify(await details.isVisible(), 'failed Bot open leaves its error in the Bot details');
 
   });
   await run('P2-1 cross-scope drafts', async () => {
@@ -152,6 +156,15 @@ async page => {
         }
         await tab('Members').focus(); await page.keyboard.press('End'); await page.keyboard.press('Enter');
         verify(await tab('Bots').getAttribute('aria-selected') === 'true', 'overflow tab reachable');
+        await tab('Team').click(); await tab('Bots').click();
+        const bot = drawer.getByRole('button', {name:'Fixture Bot',exact:true});
+        await bot.focus(); await page.keyboard.press('Space');
+        const botDetails = page.getByRole('dialog', {name:'Fixture Bot',exact:true});
+        const box = await botDetails.boundingBox();
+        verify(box && box.x >= 15 && box.x + box.width <= width - 15, 'Bot details fit the viewport');
+        await page.keyboard.press('Escape');
+        verify(await bot.evaluate(node => node === document.activeElement), 'closing Bot details restores row focus');
+        await tab('Channel').click();
         await tab('General').click(); await drawer.locator('input[maxlength="120"]').fill('New name');
         verify(await drawer.getByRole('button',{name:'Save',exact:true}).isVisible(), 'Save is visible');
         verify(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth), 'no page horizontal overflow');

@@ -171,7 +171,9 @@ export function UnreadBadge({ count, manual = false, locale }: { count: number; 
  * keeps focus inside, closes on Escape or a click outside its panel, and gives focus back to what
  * opened it. Render it only while it is open; theme variables still inherit from its parent.
  */
-export function Dialog({ title, role = 'dialog', description, onClose, children }: { title: string; role?: 'dialog' | 'alertdialog'; description?: ReactNode; onClose(): void; children: ReactNode }): ReactElement {
+export function Dialog({ title, role = 'dialog', description, closeLabel, onClose, children }: {
+  title: string; role?: 'dialog' | 'alertdialog'; description?: ReactNode; closeLabel?: string; onClose(): void; children: ReactNode;
+}): ReactElement {
   const ref = useRef<HTMLDialogElement>(null), id = useId(), bodyId = `${id}-body`;
   const close = useRef(onClose);
   close.current = onClose;
@@ -183,11 +185,15 @@ export function Dialog({ title, role = 'dialog', description, onClose, children 
     (node.querySelector<HTMLElement>('[data-autofocus]') ?? node.querySelector<HTMLElement>('input:not([type=hidden]), textarea, select, button'))?.focus();
     return () => { if (node.open && typeof node.close === 'function') node.close(); opener?.focus(); };
   }, []);
+  const heading = <h2 id={id} className="tw-dialog-title">{title}</h2>;
   return <dialog ref={ref} className="tw-dialog" role={role} aria-labelledby={id} aria-describedby={description ? bodyId : undefined}
     onCancel={event => { event.preventDefault(); close.current(); }}
     onClick={event => { if (event.target === event.currentTarget) close.current(); }}>
     <div className="tw-dialog-panel">
-      <h2 id={id} className="tw-dialog-title">{title}</h2>
+      {closeLabel ? <div className="tw-dialog-heading">
+        {heading}
+        <button type="button" className="tw-icon-btn" data-autofocus aria-label={closeLabel} onClick={onClose}><Icon name="x" /></button>
+      </div> : heading}
       {description ? <p id={bodyId} className="tw-dialog-body">{description}</p> : null}
       {children}
     </div>

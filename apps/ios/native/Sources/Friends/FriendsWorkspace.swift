@@ -169,7 +169,10 @@ final class FriendsWorkspace {
     func unread(of card: FriendCard) -> InboxUnread {
         guard uid != nil, let team = card.teamId, let generation = card.generation else { return InboxUnread() }
         let ref = InboxRef(kind: .team, sourceId: team, conversationId: FriendsLogic.chatConversationID, generation: generation)
-        if uid == InboxStore.shared.uid, let row = InboxStore.shared.row(ref) { return row.unread }
+        if uid == InboxStore.shared.uid {
+            return InboxStore.shared.friendUnread(ref, count: card.unread, manual: card.manualUnread,
+                                                  head: card.lastSeq, through: card.lastReadSeq)
+        }
         return InboxUnread(count: card.unread, manual: card.manualUnread)
     }
     func isBusy(_ uid: String) -> Bool { busy.contains(uid) }

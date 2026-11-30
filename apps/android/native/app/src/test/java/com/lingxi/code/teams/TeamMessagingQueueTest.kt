@@ -5,12 +5,14 @@ import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GetTokenResult
+import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.EventListener
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QueryDocumentSnapshot
 import com.google.firebase.firestore.QuerySnapshot
 import java.io.BufferedInputStream
 import java.net.InetAddress
@@ -420,13 +422,17 @@ class TeamMessagingQueueTest {
                 val member = mock(DocumentSnapshot::class.java, RETURNS_DEEP_STUBS)
                 doReturn(GENERATION).`when`(member).getLong("generation")
                 memberListener.onEvent(member, null)
-                val row = mock(DocumentSnapshot::class.java, RETURNS_DEEP_STUBS)
+                val row = mock(QueryDocumentSnapshot::class.java, RETURNS_DEEP_STUBS)
                 doReturn(CHAT).`when`(row).id
                 doReturn(mapOf("kind" to (conversationKind ?: if (bot) "bot_dm" else "dm"), "title" to "Queue regression",
                     "participants" to if (bot) listOf("user:$MEMBER", "shared_bot:$BOT") else listOf("user:$MEMBER", "user:owner_test"),
                     "lastSeq" to 0L, "lastChangeSeq" to 0L, "lastMessage" to null)).`when`(row).data
                 val snapshot = mock(QuerySnapshot::class.java, RETURNS_DEEP_STUBS)
-                doReturn(listOf(row)).`when`(snapshot).documents
+                val added = mock(DocumentChange::class.java)
+                doReturn(-1).`when`(added).oldIndex
+                doReturn(0).`when`(added).newIndex
+                doReturn(row).`when`(added).document
+                doReturn(listOf(added)).`when`(snapshot).documentChanges
                 directoryListener.onEvent(snapshot, null)
                 assertEquals("Live directory error: ${model.state.value.error}", listOf(CHAT), model.state.value.cache?.conversations?.map { it.id })
                 model.select(CHAT)

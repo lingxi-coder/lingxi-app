@@ -15,6 +15,7 @@ export function webServicesApi(user: User, currentUid: () => string | undefined)
   const token = async () => { current(); const value = await user.getIdToken(); current(); return value; };
   const services = servicesTransport('', token), messages = teamsTransport('', token);
   const inbox=new InboxController({uid:user.uid,request:createInboxRequest('/v1/inbox',token)});
+  inbox.startOutbox();
   return {
     readVisible:(scope,id,through,manualUnreadRevision)=>inbox.mutate({action:'markRead',key:'service:'+scope.serviceId+':'+id,generation:scope.generation,through,manualUnreadRevision}),
     async services<T>(command: ServiceCommand) { current(); const result = await services<T>(command); current(); return result; },

@@ -493,12 +493,13 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   useEffect(() => { if (pinned) setSeen(tail?.seq ?? 0); }, [pinned, tail?.seq]);
   const readFrontier=useRef<VisibleReadFrontier>();
   const recheckRead = useRef<() => void>();
-  const foreground = useRef(!covered);
+  const readCovered = covered || !!recall || !!takeBack || autoReplyOpen || botScopeOpen || triageOpen;
+  const foreground = useRef(!readCovered);
   const [readError,setReadError]=useState(false);
   useIsoLayoutEffect(() => {
-    foreground.current = !covered;
+    foreground.current = !readCovered;
     recheckRead.current?.();
-  }, [covered]);
+  }, [readCovered]);
   // Capture the manual flag only on entry. A later flag set on another device survives old exposure callbacks.
   useEffect(()=>{
     const node=scroller.current;

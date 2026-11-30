@@ -34,6 +34,7 @@ test('the strict policy allows only what the viewer needs', () => {
   assert.deepEqual(policy.get('font-src'), ["'self'"]);
   assert.deepEqual(policy.get('img-src'), ["'self'", 'data:', 'blob:']);
   assert.deepEqual(policy.get('connect-src'), [
+    "'self'",
     'https://lingxi-5e4b2-default-rtdb.firebaseio.com',
     'https://identitytoolkit.googleapis.com',
     'https://securetoken.googleapis.com',

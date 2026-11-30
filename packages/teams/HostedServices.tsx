@@ -7,7 +7,7 @@ import { ChatConnectionStatus, ChatTopbarHeader, ChatTopbarTarget } from './Chat
 import type { LocalPublishableBot, SharedHostBot, TeamTaskView } from './execution.js';
 import { availabilityText, newServiceId, serviceCommand, serviceErrorText, serviceIdFrom, type HostedServicesApi, type PublishedService,
   type ServiceList, type ServiceMessage, type ServiceReportReason, type ServiceScope, type ServiceSession, type ServiceSync, type ServiceView } from './hosted-service.js';
-import { Avatar, Dialog, Icon, PopupMenu, type RenderMarkdown } from './ui';
+import { Avatar, Dialog, Icon, PopupMenu, useIsoLayoutEffect, type RenderMarkdown } from './ui';
 import { intlTag, useTeamsText } from './i18n.js';
 
 /**
@@ -196,15 +196,34 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
     });
   }
   const currentRead=sessions?.find(s=>s.id===sessionId)?.lastReadSeq;
+  const reading = useRef<{ selection: typeof selection; frontier: VisibleReadFrontier }>();
+  const synchronizedRead = useRef<{ selection: typeof selection; through: number }>();
   const canMarkRead = checks.entitled && checks.conversation && transcriptReady;
+  const readCovered = reporting || leaving;
+  const foreground = useRef(!readCovered);
+  const recheckRead = useRef<() => void>();
+  useIsoLayoutEffect(() => {
+    foreground.current = !readCovered;
+    recheckRead.current?.();
+  }, [readCovered]);
   useEffect(()=>{
     if(!canMarkRead || !sessionId || currentRead===undefined || !scroller.current)return;
-    const frontier=new VisibleReadFrontier(currentRead,0,(through,revision)=>{
+    const synced = synchronizedRead.current;
+    const baseline = synced?.selection === selection ? Math.max(currentRead, synced.through) : currentRead;
+    const frontier=new VisibleReadFrontier(baseline,0,(through,revision)=>{
       if(!isCurrent() || !readiness.current.entitled || !readiness.current.conversation)return;
       const read=api.readVisible?.(scope,sessionId,through,revision) ?? api.serviceMessages({action:'read',...scope,conversationId:sessionId,lastReadSeq:through});
       void read.catch(e=>{ if (isCurrent() && !loseAccess(code(e))) setStatus(serviceErrorText(code(e),locale)); });
     });
-    return observeTranscript(scroller.current,frontier);
+    reading.current = { selection, frontier };
+    const stop = observeTranscript(scroller.current, frontier, {
+      isForeground: () => foreground.current,
+      onRecheck: recheck => { recheckRead.current = recheck; return () => { recheckRead.current = undefined; }; },
+    });
+    return () => {
+      stop();
+      if (reading.current?.frontier === frontier) reading.current = undefined;
+    };
   },[api,scopeKey,selection,currentRead,canMarkRead]);
   useEffect(() => {
     let closed = false;
@@ -260,6 +279,9 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
       while (current()) {
         const page = await api.serviceMessages<ServiceSync>({ action: 'sync', ...scope, conversationId: id, after: at.after, limit: 50 });
         if (!current()) return;
+        synchronizedRead.current = { selection, through: page.conversation.lastReadSeq };
+        const read = reading.current;
+        if (read?.selection === selection) read.frontier.advance(page.conversation.lastReadSeq);
         if (page.conversation.lastChangeSeq - at.after > 1000 || page.changes.some((change, index) => change.seq !== at.after + index + 1)) {
           await history();
           break;

@@ -1,7 +1,12 @@
 import { FieldPath } from 'firebase-admin/firestore';
 import { DAY, deny, digest, messageCategories, millis, searchTitle } from './inbox-model.mjs';
 
-const view = (id, v) => ({ jobId: id, state: v.state, processed: v.processed });
+const open = state => state === 'queued' || state === 'running';
+const expired = (snapshot, now) => now - snapshot.createTime.toMillis() > 55 * 60000;
+const view = (snapshot, now) => {
+  const v = snapshot.data();
+  return { jobId: snapshot.id, state: open(v.state) && expired(snapshot, now) ? 'expired' : v.state, processed: v.processed };
+};
 const jobRef = (db, uid, id) => db.collection('users').doc(uid).collection('inboxReadBatches').doc(id);
 export async function startReadBatch(store, uid, p) {
   const doc = jobRef(store.db, uid, p.operationId),
@@ -14,33 +19,33 @@ export async function startReadBatch(store, uid, p) {
   };
   const signature = digest(scope);
   return store.db.runTransaction(async tx => {
-    const current = (await tx.get(doc)).data();
-    if (current) {
-      if (current.signature !== signature) deny(409, 'OPERATION_CONFLICT');
-      return view(doc.id, current);
+    const current = await tx.get(doc);
+    if (current.exists) {
+      if (current.data().signature !== signature) deny(409, 'OPERATION_CONFLICT');
+      return view(current, now);
     }
     if (!p.requestedAt || p.requestedAt < now - 300000 || p.requestedAt > now + 60000)
       deny(409, 'BATCH_REQUEST_EXPIRED');
     const v = { state: 'queued', processed: 0, signature, scope, after: null, expiresAt: new Date(now + 30 * DAY) };
     tx.create(doc, v);
-    return view(doc.id, v);
+    return { jobId: doc.id, state: v.state, processed: v.processed };
   });
 }
 export async function readBatchStatus(store, uid, id) {
   const doc = await jobRef(store.db, uid, id).get();
   if (!doc.exists || millis(doc.data().expiresAt) <= store.clock()) deny(404, 'INBOX_JOB_MISSING');
-  return view(id, doc.data());
+  return view(doc, store.clock());
 }
 export async function runReadBatch(store, uid, id, enqueue) {
   const job = jobRef(store.db, uid, id),
     snap = await job.get(),
     v = snap.data();
-  if (!v || !['queued', 'running'].includes(v.state)) return;
+  if (!v || !open(v.state)) return;
   const boundary = snap.createTime;
-  if (store.clock() - boundary.toMillis() > 55 * 60000) {
+  if (expired(snap, store.clock())) {
     await store.db.runTransaction(async tx => {
       const c = (await tx.get(job)).data();
-      if (c && ['running', 'queued'].includes(c.state)) tx.update(job, { state: 'expired' });
+      if (c && open(c.state)) tx.update(job, { state: 'expired' });
     });
     return;
   }
@@ -89,7 +94,7 @@ export async function runReadBatch(store, uid, id, enqueue) {
   const more = page.size === 50;
   await store.db.runTransaction(async tx => {
     const cur = (await tx.get(job)).data();
-    if (!cur || cur.after !== v.after || !['queued', 'running'].includes(cur.state)) return;
+    if (!cur || cur.after !== v.after || !open(cur.state)) return;
     tx.update(job, {
       state: more ? 'running' : 'complete',
       after: page.docs.at(-1)?.id ?? cur.after,

@@ -45,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
@@ -281,9 +282,11 @@ private fun InboxRow(
         }
         if (row.unread) {
             val modifier = Modifier.padding(start = 8.dp)
-            if (row.unreadCount > 0) Badge(modifier) { Text(if (row.unreadCount >= 100) "99+" else row.unreadCount.toString()) }
-            else {
-                val unreadLabel = stringResource(R.string.inbox_unread)
+            val unreadLabel = stringResource(R.string.inbox_unread)
+            if (row.unreadCount > 0) {
+                val count = if (row.unreadCount >= 100) "99+" else row.unreadCount.toString()
+                Badge(modifier.clearAndSetSemantics { contentDescription = "$unreadLabel, $count" }) { Text(count) }
+            } else {
                 Badge(modifier.semantics { contentDescription = unreadLabel })
             }
         }

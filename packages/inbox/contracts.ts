@@ -82,6 +82,7 @@ export interface InboxPage {
   next?: InboxCursor | null;
 }
 export interface FrozenRead {
+  preserveManualUnread?: true;
   observedPendingActionRevision?: number;
   observedFailureRevision?: number;
   operationId?: string;
@@ -179,12 +180,13 @@ export type InboxCommand =
       remoteHostId?: string;
       previewKind: 'reply' | 'taskResult' | 'failure' | null;
     }
-  | { action: 'accountPreferences'; dmReceipts?: boolean }
+  | { action: 'accountPreferences'; dmReceipts?: boolean; expectedDMReceiptsRevision?: number; operationId?: string }
   | { action: 'peerReceipt'; key: string; generation: number }
   | { action: 'presence'; deviceId: string; key: string | null; generation?: number; foreground: boolean }
   | { action: 'get'; key: string; generation?: number }
   | { action: 'notice'; id: string; deviceId?: string }
   | { action: 'notices'; after?: InboxCursor; deviceId?: string };
+export interface InboxAccountPreferences { dmReceipts: boolean; dmReceiptsRevision: number }
 export type InboxRequest = <T>(command: InboxCommand) => Promise<T>;
 export function inboxKey(ref: Pick<InboxRef, 'kind' | 'sourceId' | 'conversationId'>): string {
   if (

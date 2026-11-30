@@ -29,6 +29,7 @@ export function enqueue(state: InboxRecord, command: InboxMutation, id: string) 
     tail.command.key === command.key &&
     tail.command.generation === command.generation &&
     tail.command.manualUnreadRevision === command.manualUnreadRevision &&
+    tail.command.preserveManualUnread === command.preserveManualUnread &&
     tail.command.observedFailureRevision === command.observedFailureRevision &&
     tail.command.observedPendingActionRevision === command.observedPendingActionRevision
   ) {

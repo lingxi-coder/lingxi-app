@@ -9,13 +9,14 @@ import { watchInbox } from '../../../../packages/inbox/firestore';
 import { auth } from '../app/firebase';
 import { teamsDatabase } from '../teams/firestore';
 import { SignInCard } from '../teams/SignInCard';
+import type { InboxAccountPreferences } from '../../../../packages/inbox/contracts';
 import { sourceRoute } from '../inbox/route';
 import type { Locale } from '../utils/locale';
 import '../teams/teams-web.css';
 
 export function SignedInInbox({ user, locale, focusKey, projects, title }: { user: User; locale: Locale; focusKey?: string; projects: boolean; title: string }) {
   const [controller, setController] = useState<InboxController>();
-  const [receipts, setReceipts] = useState<boolean>(),
+  const [receipts, setReceipts] = useState<InboxAccountPreferences>(),
     [preferenceError, setError] = useState('');
   useEffect(() => {
     let live = true;
@@ -37,9 +38,9 @@ export function SignedInInbox({ user, locale, focusKey, projects, title }: { use
       };
       void resolve().catch(e=>{if(live)setError(e.message);});
     }
-    if (!projects) void request<{ dmReceipts: boolean }>({ action: 'accountPreferences' })
+    if (!projects) void request<InboxAccountPreferences>({ action: 'accountPreferences' })
       .then((result) => {
-        if (live) setReceipts(result.dmReceipts);
+        if (live) setReceipts(result);
       })
       .catch((e) => {
         if (live) setError(e.message);
@@ -66,20 +67,25 @@ export function SignedInInbox({ user, locale, focusKey, projects, title }: { use
             <input
               type="checkbox"
               disabled={receipts === undefined}
-              checked={receipts ?? false}
+              checked={receipts?.dmReceipts ?? false}
               onChange={(e) => {
+                if (!receipts) return;
                 const enabled = e.currentTarget.checked;
                 setReceipts(undefined);
                 const request = webInboxRequest(user);
-                void request<{ dmReceipts: boolean }>({ action: 'accountPreferences', dmReceipts: enabled })
-                  .then((result) => {
-                    setReceipts(result.dmReceipts);
-                    setError('');
-                  })
-                  .catch((e) => {
-                    setReceipts(!enabled);
+                void request<InboxAccountPreferences>({
+                  action: 'accountPreferences', dmReceipts: enabled,
+                  expectedDMReceiptsRevision: receipts.dmReceiptsRevision,
+                }).then((result) => {
+                  setReceipts(result);
+                  setError('');
+                }).catch(async (e) => {
+                  const latest = await request<InboxAccountPreferences>({ action: 'accountPreferences' }).catch(() => receipts);
+                  if (auth.currentUser?.uid === user.uid) {
+                    setReceipts(latest);
                     setError(e.message);
-                  });
+                  }
+                });
               }}
             />
             {locale === 'zh'

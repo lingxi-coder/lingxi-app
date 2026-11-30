@@ -790,6 +790,7 @@ test('a private row promoted during a global read receives the frozen cursor wit
   const started = new Promise<void>((r) => (start = r)),
     hold = new Promise<void>((r) => (release = r));
   const calls: Record<string, unknown>[] = [];
+  const cloud = { readThrough: 0, manualUnread: true, manualUnreadRevision: 7 };
   const f = fixture('owner', [row()], dir, {
     fetcher: async (_, init) => {
       const c = JSON.parse(String(init?.body));
@@ -800,6 +801,13 @@ test('a private row promoted during a global read receives the frozen cursor wit
         return Response.json({ jobId: c.operationId, state: 'complete', processed: 0 });
       }
       if (c.action === 'assistantSource') return Response.json({ generation: 1, enabled: true });
+      if (c.action === 'get') return Response.json({ item: cloud });
+      if (c.action === 'markRead') {
+        assert.equal(c.manualUnreadRevision, cloud.manualUnreadRevision);
+        assert.equal(c.preserveManualUnread, true);
+        cloud.readThrough = c.through;
+        return Response.json({ item: cloud });
+      }
       return Response.json({ ok: true });
     },
   });
@@ -817,7 +825,9 @@ test('a private row promoted during a global read receives the frozen cursor wit
     await new Promise((r) => setTimeout(r, 10));
   const read = calls.find((c) => c.action === 'markRead');
   assert.equal(read?.through, 12);
-  assert.equal(read?.manualUnreadRevision, 0);
+  assert.equal(read?.manualUnreadRevision, 7);
+  assert.equal(read?.preserveManualUnread, true);
+  assert.equal(cloud.manualUnread, true);
   assert.ok(read?.operationId);
 });
 

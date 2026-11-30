@@ -817,7 +817,7 @@ export class InboxService {
       }
     }
     if (!uid) {
-      if (c.action === 'accountPreferences' && c.dmReceipts === undefined) return { dmReceipts: false } as T;
+      if (c.action === 'accountPreferences' && c.dmReceipts === undefined) return { dmReceipts: false, dmReceiptsRevision: 0 } as T;
       throw new Error('SIGN_IN_REQUIRED');
     }
     let result: T;
@@ -845,11 +845,14 @@ export class InboxService {
       const projection = await this.localProjection();
       this.check(uid, epoch);
       if (projection.mirrored.has(c.key)) {
-        this.store.remember(JSON.stringify(uid), result.item as InboxItem);
-        if (c.action === 'markRead' && c.observedFailureRevision) {
+        const item = result.item as InboxItem;
+        this.store.remember(JSON.stringify(uid), item);
+        if (c.action === 'markRead' && c.observedFailureRevision === item.failureRevision &&
+            c.observedFailureRevision && c.through >= Math.max(item.sourceCursor, item.readThrough)) {
           const entry = (await this.catalog()).get(c.key);
           this.check(uid, epoch);
-          if (entry) this.store.observeFailure(JSON.stringify(uid), entry, c.observedFailureRevision);
+          if (entry && c.through >= entry.item.sourceCursor)
+            this.store.observeFailure(JSON.stringify(uid), entry, c.observedFailureRevision);
         }
       }
     }

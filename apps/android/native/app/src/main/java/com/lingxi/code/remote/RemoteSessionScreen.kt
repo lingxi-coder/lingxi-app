@@ -392,7 +392,9 @@ internal fun RemoteSessionScreen(
                 readOnly = preview != null,
                 remoteImageCacheKey = "${remote.source.imageCacheScope}:${meta.imageRevision}",
                 loadRemoteImage = if (preview == null) { ref, thumbnail -> remote.source.readImage(ref, thumbnail).bytes } else null,
+                inboxReadKey = inboxRow?.ref?.let { "${it.key}:${it.generation}" },
                 inboxActivityCursor = inboxRow?.sourceCursor ?: 0,
+                inboxReadThrough = inboxRow?.readThrough ?: 0,
                 onInboxVisibleMessages = if (preview == null && inboxRow != null && !state.streaming) { rendered ->
                     val current = maxOf(inboxRow.baselineCursor, inboxRow.readThrough, assistantActivity?.baseline ?: 0)
                     val through = if (assistantActivity != null && assistantActivity.cursor == inboxRow.sourceCursor &&
@@ -403,9 +405,6 @@ internal fun RemoteSessionScreen(
                     }
                     if (through > current) inbox.mutate(com.lingxi.code.inbox.InboxOperation.read(inboxRow, through, observeFailure = false), inboxRow, automatic = true)
                 } else null,
-                onInboxJumpLatest = {
-                    if (preview == null) inboxRow?.let { inbox.mutate(com.lingxi.code.inbox.InboxOperation.read(it), it) }
-                },
                 onSend = { chat.send(it) },
                 onSendWithAttachment = { text, _ ->
                     chat.send(text, images = attachments.map { ImageRefDto(it.mediaType, it.base64) })

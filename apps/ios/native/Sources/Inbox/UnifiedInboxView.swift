@@ -278,6 +278,7 @@ private struct UnifiedInboxSettings: View {
                 }
                 Section {
                     Toggle("inbox_receipts", isOn: Binding(get: { inbox.dmReceipts }, set: inbox.setDMReceipts))
+                        .disabled(!inbox.dmReceiptsReady)
                 } footer: {
                     Text("inbox_receipts_footer")
                 }

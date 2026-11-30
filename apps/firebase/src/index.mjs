@@ -15,7 +15,7 @@ import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import { info } from 'firebase-functions/logger';
 import { InboxStore } from './inbox-store.mjs';
 import { InboxDelivery } from './inbox-delivery.mjs';
-import { InboxJobs } from './inbox-jobs.mjs';
+import { InboxJobs, inboxBootstrapID } from './inbox-jobs.mjs';
 import { expirePendingNotifications, invitationId, markNotificationSeen, notificationExpiry, notifications } from './notifications.mjs';
 import { HeldReplyJobs, becameHeld } from './held-reply-jobs.mjs';
 import { ReplyRoundJobs, becameCandidate, becameWinner } from './reply-round-jobs.mjs';
@@ -321,8 +321,11 @@ export const pruneNotifications = onSchedule({
 export const onInboxReadBatch = onDocumentCreated({...triggerOpts,document:'users/{uid}/inboxReadBatches/{id}'},
   e=>enqueue({type:'readBatch',uid:e.params.uid,id:e.params.id}));
 export const onInboxBootstrap = onDocumentCreated(
-  { ...triggerOpts, document: 'users/{uid}/inboxJobs/bootstrap' },
-  e => enqueue({ type: 'bootstrap', uid: e.params.uid })
+  { ...triggerOpts, document: 'users/{uid}/inboxJobs/{jobId}' },
+  e => {
+    const { uid, jobId } = e.params;
+    if (['bootstrap', inboxBootstrapID].includes(jobId)) return enqueue({ type: 'bootstrap', uid, jobId });
+  }
 );
 export const onInboxSourceBinding = onDocumentWritten(
   { ...triggerOpts, document: 'users/{uid}/inboxSources/{sourceId}' },

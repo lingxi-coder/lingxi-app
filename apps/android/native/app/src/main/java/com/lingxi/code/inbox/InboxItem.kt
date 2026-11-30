@@ -171,6 +171,7 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
         if (slot != new.slot) return null
         if (action == "markRead" && (
                 body.getLong("manualUnreadRevision") != new.body.getLong("manualUnreadRevision") ||
+                    body.optBoolean("preserveManualUnread") != new.body.optBoolean("preserveManualUnread") ||
                     body.nullableLong("observedPendingActionRevision") != new.body.nullableLong("observedPendingActionRevision") ||
                     body.nullableLong("observedFailureRevision") != new.body.nullableLong("observedFailureRevision")
                 )) return null
@@ -194,7 +195,8 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
         return when (action) {
             "markRead" -> {
                 val through = maxOf(item.readThrough, body.getLong("through"))
-                val clearManual = item.manualUnread && body.getLong("manualUnreadRevision") == item.manualUnreadRevision
+                val clearManual = !body.optBoolean("preserveManualUnread") && item.manualUnread &&
+                    body.getLong("manualUnreadRevision") == item.manualUnreadRevision
                 item.copy(
                     readThrough = through,
                     unreadCount = when {
@@ -234,8 +236,10 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
         fun read(
             ref: InboxRef, through: Long, manualRevision: Long,
             observedPendingActionRevision: Long? = null, observedFailureRevision: Long? = null,
+            preserveManualUnread: Boolean = false,
         ): InboxOperation = forRef(ref, "markRead") {
             put("through", through).put("manualUnreadRevision", manualRevision).put("operationId", UUID.randomUUID().toString())
+            if (preserveManualUnread) put("preserveManualUnread", true)
             observedPendingActionRevision?.let { put("observedPendingActionRevision", it) }
             observedFailureRevision?.let { put("observedFailureRevision", it) }
         }

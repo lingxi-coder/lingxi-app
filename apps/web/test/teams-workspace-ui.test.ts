@@ -275,7 +275,8 @@ test('the default palette meets contrast in light and dark, and the stylesheet k
     assert.match(css, new RegExp(`${hidden.replace('.', '\\.')}[^{]*\\{[^}]*opacity:\\s*0`), `${hidden} starts hidden`);
     assert.match(css, new RegExp(`:focus-within [^{]*${hidden.replace('.', '\\.')}|\\.tw-row:focus-within ${hidden.replace('.', '\\.')}`), `${hidden} also shows on focus-within`);
   }
-  assert.doesNotMatch(css, /display:\s*none/, 'nothing is removed from the accessibility tree by CSS');
+  const elementStyles = css.replace(/[^{}\n]*::-webkit-(?:details-marker|search-cancel-button)\s*\{[^}]*\}/g, '');
+  assert.doesNotMatch(elementStyles, /display:\s*none/, 'authored elements are not removed from the accessibility tree by CSS');
 });
 
 test('the stylesheet: tokens reach dialogs, an outline is one token that clears 3:1, native menus follow the scheme and touch targets are 44px', () => {

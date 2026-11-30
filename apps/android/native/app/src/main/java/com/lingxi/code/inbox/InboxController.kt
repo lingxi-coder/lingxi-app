@@ -66,7 +66,13 @@ internal class InboxController private constructor(
     private var signalEpoch = 0L
     private var lastServerShards: Map<String, Long>? = null
     private val badgeCount = MutableStateFlow(0)
+    private val teamUnreadTotals = MutableStateFlow<Map<String, Int>?>(null)
+    private var teamUnreadRefresh: Job? = null
+    private var teamUnreadDirty = false
+    private var dmReceiptsRevision: Long? = null
+    private val receiptWrites = Mutex()
     private val localAssistant = MutableStateFlow<List<InboxItem>>(emptyList())
+    private val publishedAssistants = MutableStateFlow<Set<String>>(emptySet())
     private val otherAssistant = MutableStateFlow<List<InboxItem>>(emptyList())
     private val pending = MutableStateFlow<List<InboxOperation>>(emptyList())
     private val deviceIdSeed = runCatching { com.lingxi.code.push.PushRegistration.identity(context).id }
@@ -81,6 +87,7 @@ internal class InboxController private constructor(
     private var syncJob: Job? = null
     private var syncRequested = false
     private var presenceJob: Job? = null
+    private var activeAssistantLookup: Job? = null
     private var presenceOwner: Any? = null
     private val primedRefs = mutableSetOf<InboxRef>()
     private var cloudQuery = InboxQuery(category = "messages")
@@ -111,12 +118,28 @@ internal class InboxController private constructor(
     private var localOwner: String = ""
     private val assistantPublisher = InboxAssistantPublisher(store, ::request)
 
-    val badge = combine(badgeCount, localAssistant) { count, local ->
-        (count + local.count { it.localOnly && it.needsBadge }).coerceAtMost(100)
+    val badge = combine(badgeCount, localAssistant, projection, publishedAssistants) { count, local, confirmed, published ->
+        val localUnread = local.count { row ->
+            val mirrored = assistantCloudAllowed(row.key) && (row.key in published || confirmed[row.key]?.localOnly == false)
+            row.localOnly && row.needsBadge && !mirrored
+        }
+        (count + localUnread).coerceAtMost(100)
     }.stateIn(scope, SharingStarted.Eagerly, 0)
-    val teamUnread = projectedRows.map { rows ->
-        rows.values.filter { it.category == "team" && !it.archived }
-            .groupingBy { it.ref.sourceId }.fold(0) { count, row -> (count + maxOf(row.unreadCount, if (row.manualUnread) 1 else 0)).coerceAtMost(100) }
+    private fun teamUnreadValue(row: InboxItem): Int =
+        if (row.category != "team" || row.archived) 0 else maxOf(row.unreadCount, if (row.manualUnread) 1 else 0)
+
+    val teamUnread = combine(teamUnreadTotals, projection, pending) { totals, confirmed, operations ->
+        val counts = totals?.toMutableMap() ?: mutableMapOf()
+        val byKey = operations.groupBy { it.ref.key }
+        val keys = if (totals == null) confirmed.keys else byKey.keys
+        for (key in keys) {
+            val row = confirmed[key]?.takeIf { it.category == "team" } ?: continue
+            val displayed = byKey[key].orEmpty().fold(row) { item, operation -> operation.apply(item) }
+            val baseline = if (totals == null) 0 else teamUnreadValue(row)
+            val team = row.ref.sourceId
+            counts[team] = (counts[team] ?: 0) + teamUnreadValue(displayed) - baseline
+        }
+        counts.filterValues { it > 0 }.mapValues { it.value.coerceAtMost(100) }
     }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
     val teamBadge = teamUnread.map { it.values.sum().coerceAtMost(100) }.stateIn(scope, SharingStarted.Eagerly, 0)
 
@@ -175,6 +198,7 @@ internal class InboxController private constructor(
         syncJob?.cancel()
         syncRequested = false
         presenceJob?.cancel()
+        activeAssistantLookup?.cancel()
         pendingReadKeys.clear()
         cloudLeaseJob?.cancel()
         cloudRenewalJob?.cancel()
@@ -185,6 +209,11 @@ internal class InboxController private constructor(
         authorityEpoch++
         accountVerifiedAt = 0
         badgeCount.value = 0
+        teamUnreadRefresh?.cancel()
+        teamUnreadDirty = false
+        teamUnreadTotals.value = null
+        publishedAssistants.value = emptySet()
+        dmReceiptsRevision = null
         pending.value = emptyList()
         cloudItems = emptyList()
         projection.value = emptyMap()
@@ -222,10 +251,7 @@ internal class InboxController private constructor(
             launch { restoreReadBatch(uid) }
             publishAssistant()
             scheduleDrain(0)
-            launch {
-                val prefs = runCatching { request(uid, JSONObject().put("action", "accountPreferences")) }.getOrNull()
-                if (prefs != null && valid(uid)) mutable.update { it.copy(dmReceipts = prefs.optBoolean("dmReceipts")) }
-            }
+            launch { receiptWrites.withLock { refreshReceipts(uid) } }
         }
         val root = db.collection("users").document(uid)
         registrations += root.collection("notificationBadges").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, _ ->
@@ -357,6 +383,7 @@ internal class InboxController private constructor(
         if (!isCloudInboxLeaseFresh(accountVerifiedAt, now)) {
             clearSignalAuthority()
             badgeCount.value = 0
+            teamUnreadTotals.value = null
             accountVerifiedAt = 0
         }
     }
@@ -407,7 +434,9 @@ internal class InboxController private constructor(
             projection.value = emptyMap()
             primedRefs.clear()
             badgeCount.value = 0
+            teamUnreadTotals.value = null
             accountVerifiedAt = 0
+            dmReceiptsRevision = null
             mutable.update { it.copy(loading = false, hasMore = false, cached = false, failed = true, dmReceipts = false) }
         } else {
             verifiedAt.keys.removeAll(removed)
@@ -434,7 +463,9 @@ internal class InboxController private constructor(
             row.copy(conversationSummarySync = conversationChoices[row.key]?.consent?.enabled ?: true)
         }).associateBy { it.key }
         val rows = local.toMutableMap()
-        for (remote in cloudItems) {
+        val cloudRows = cloudItems.associateBy { it.key } +
+            projection.value.filterValues { it.ref.kind == "assistant" }
+        for (remote in cloudRows.values) {
             if (!cloudFresh(remote.ref)) continue
             val source = local[remote.key]
             if (source == null || remote.ref.kind != "assistant") {
@@ -480,6 +511,10 @@ internal class InboxController private constructor(
                             if (operation.action == "markRead") AssistantInboxAlerts.cancelRead(operation.ref, operation.body.getLong("through"), operation.body.nullableLong("observedPendingActionRevision"),
                                 operation.body.nullableLong("observedFailureRevision"))
                         }
+                    }
+                    if (operation.action == "markRead") {
+                        if (activeRef?.key == item.key) refreshActiveAssistant()
+                        if (assistantCloudAllowed(item.key) && assistantSources[item.key]?.route?.hostId == null) publishAssistant()
                     }
                     return@launch
                 }
@@ -712,20 +747,60 @@ internal class InboxController private constructor(
     }
 
     private fun refreshSoon() {
+        refreshTeamUnread()
+        refreshActiveAssistant()
         if (refreshJob?.isActive == true) return
         refreshJob = scope.launch { delay(250); load(reset = true, allowCache = false) }
+    }
+
+    private fun refreshTeamUnread() {
+        val uid = owner ?: return
+        teamUnreadDirty = true
+        if (teamUnreadRefresh?.isActive == true) return
+        teamUnreadRefresh = scope.launch {
+            while (teamUnreadDirty && valid(uid)) {
+                delay(250)
+                teamUnreadDirty = false
+                try {
+                    val counts = request(uid, JSONObject().put("action", "teamUnread")).getJSONObject("byTeam")
+                    if (!valid(uid)) return@launch
+                    teamUnreadTotals.value = counts.keys().asSequence().associateWith { key ->
+                        counts.getJSONObject(key).getInt("badge")
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* Keep the last authorized counts while reconnecting. */ }
+            }
+        }
+    }
+
+    private fun applyReceipts(uid: String, prefs: JSONObject) {
+        if (!valid(uid)) return
+        dmReceiptsRevision = prefs.nullableLong("dmReceiptsRevision")
+        mutable.update { it.copy(dmReceipts = prefs.optBoolean("dmReceipts"), writeError = null) }
+    }
+
+    private suspend fun refreshReceipts(uid: String) {
+        try { applyReceipts(uid, request(uid, JSONObject().put("action", "accountPreferences"))) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { }
     }
 
     fun setReceipts(enabled: Boolean) {
         val uid = owner ?: return
         scope.launch {
-            try {
-                val response = request(uid, JSONObject().put("action", "accountPreferences").put("dmReceipts", enabled))
-                if (valid(uid)) mutable.update { it.copy(dmReceipts = response.optBoolean("dmReceipts"), writeError = null) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (valid(uid)) mutable.update { it.copy(writeError = "network") }
+            receiptWrites.withLock {
+                if (!valid(uid)) return@withLock
+                val revision = dmReceiptsRevision
+                try {
+                    val command = JSONObject().put("action", "accountPreferences").put("dmReceipts", enabled)
+                    revision?.let { command.put("expectedDMReceiptsRevision", it) }
+                    applyReceipts(uid, request(uid, command))
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) {
+                    val conflict = failure is TeamMessageFailure && failure.code.startsWith("DM_RECEIPTS_REVISION_")
+                    if (conflict) refreshReceipts(uid)
+                    if (valid(uid)) mutable.update { it.copy(writeError = if (conflict) "preferenceConflict" else "network") }
+                }
             }
         }
     }
@@ -852,7 +927,11 @@ internal class InboxController private constructor(
                 syncRequested = false
                 val entries = assistantSources.values.filter { it.publishable && it.route.hostId == null }
                 try {
-                    if (assistantPublisher.sync(uid, assistantConsent, entries) && valid(uid)) refreshSoon()
+                    val (changed, published) = assistantPublisher.sync(uid, assistantConsent, entries)
+                    if (valid(uid)) {
+                        publishedAssistants.value = published
+                        if (changed) refreshSoon()
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -861,6 +940,47 @@ internal class InboxController private constructor(
                     syncRequested = true
                 }
             }
+        }
+    }
+
+    private fun assistantCloudAllowed(key: String): Boolean {
+        val entry = assistantSources[key] ?: return false
+        return entry.route.hostId != null || (consentReady && remoteEnabled && conversationChoices[key]?.consent?.enabled != false)
+    }
+
+    private fun refreshActiveAssistant() {
+        val uid = owner ?: return
+        val ref = activeRef?.takeIf { it.kind == "assistant" && assistantCloudAllowed(it.key) } ?: return
+        activeAssistantLookup?.cancel()
+        activeAssistantLookup = scope.launch {
+            delay(150)
+            try {
+                val body = JSONObject().put("action", "get").put("key", ref.key)
+                val cloud = request(uid, body).optJSONObject("item")?.let(InboxItem::parse)
+                    ?.takeIf { it.key == ref.key && it.ref.generation > 0 } ?: return@launch
+                if (!valid(uid) || activeRef?.key != ref.key || !assistantCloudAllowed(ref.key)) return@launch
+                val local = localAssistant.value.firstOrNull { it.key == ref.key }
+                    ?: otherAssistant.value.firstOrNull { it.key == ref.key }
+                verify(cloud.ref)
+                primedRefs.add(cloud.ref)
+                val confirmed = cloud.mergeTeamSnapshot(projection.value[cloud.key])
+                projection.update { it + (confirmed.key to confirmed) }
+                publishRows()
+                scheduleLeaseExpiry()
+                // Reconcile a locally observed cursor from before this summary was reachable.
+                // An independent reminder on another device must survive that reconciliation.
+                val through = minOf(local?.readThrough ?: 0, cloud.sourceCursor)
+                if (through > cloud.readThrough && pending.value.none {
+                    it.ref == cloud.ref && it.action == "markRead" && it.body.optLong("through") >= through
+                }) {
+                    mutate(InboxOperation.read(cloud.ref, through, cloud.manualUnreadRevision, preserveManualUnread = true), automatic = true)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: TeamMessageFailure) {
+                val cached = projection.value[ref.key]?.ref
+                if (valid(uid) && cached?.kind == "assistant" &&
+                    (failure.status == 403 || failure.code in sourceAuthorityErrors)) invalidateCloud(uid, cached)
+            } catch (_: Exception) { }
         }
     }
 
@@ -873,6 +993,14 @@ internal class InboxController private constructor(
             item.ref.kind == "assistant" && item.ref.conversationId == id &&
                 (item.key == key || item.remoteHostId == hostId)
         }
+    }
+
+    fun friendUnread(ref: InboxRef, count: Int, manual: Boolean, head: Long, through: Long): ConversationUnread {
+        val confirmed = projection.value[ref.key]?.takeIf { it.ref == ref && cloudFresh(ref) }
+            ?: return ConversationUnread(count, manual)
+        val base = confirmed.copy(sourceCursor = head, readThrough = through, unreadCount = count, manualUnread = manual)
+        val row = pending.value.fold(base) { item, operation -> operation.apply(item) }
+        return if (row.archived) ConversationUnread(0) else row.unreadBadge
     }
 
     fun snapshot(ref: InboxRef): InboxItem? =
@@ -930,12 +1058,14 @@ internal class InboxController private constructor(
         presenceOwner = owner
         _activeKey.value = ref.key
         activeRef = ref
+        refreshActiveAssistant()
         refreshPresence()
     }
 
     fun leave(owner: Any) {
         if (presenceOwner !== owner) return
         _activeKey.value?.let(::flushRead)
+        activeAssistantLookup?.cancel()
         presenceOwner = null
         _activeKey.value = null
         activeRef = null
@@ -1072,7 +1202,7 @@ internal class InboxController private constructor(
             }
             throw failure
         }
-        if (!valid(uid) || action in setOf("get", "list", "peerReceipt", "notice") && epoch != authorityEpoch) throw CancellationException()
+        if (!valid(uid) || action in setOf("get", "list", "teamUnread", "peerReceipt", "notice") && epoch != authorityEpoch) throw CancellationException()
         return result
     }
 

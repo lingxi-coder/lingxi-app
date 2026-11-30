@@ -1770,10 +1770,8 @@ struct RootView: View {
                     else if assistantVisibleResults[rowID] == uuid { assistantVisibleResults.removeValue(forKey: rowID) }
                 },
                 onInboxJumpToLatest: {
-                    guard let ref = localInboxContext, let row = inbox.row(ref) else { return }
                     inboxPreviewSession = nil
                     inbox.dismissNotificationPreview()
-                    inbox.markRead([row])
                 }
             )
             .safeAreaInset(edge: .top, spacing: 0) {

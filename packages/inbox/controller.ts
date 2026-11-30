@@ -65,6 +65,7 @@ export class InboxController {
   private revision = 0;
   private closed = false;
   private started = false;
+  private outboxOnly = false;
   private running?: Promise<void>;
   private batchTimer?: ReturnType<typeof setTimeout>;
   private retry?: ReturnType<typeof setTimeout>;
@@ -112,8 +113,17 @@ export class InboxController {
       void this.drain();
     }, 75);
   };
+  private replayOutbox = () => { void this.drain(); };
+  startOutbox() {
+    if (this.closed || this.started || this.outboxOnly) return;
+    this.outboxOnly = true;
+    globalThis.addEventListener?.('online', this.replayOutbox);
+    this.replayOutbox();
+  }
   async start() {
     if (this.started || this.closed) return;
+    globalThis.removeEventListener?.('online', this.replayOutbox);
+    this.outboxOnly = false;
     this.started = true;
     // Render the last authorized first page before the network request. Source access expires when offline.
     try {
@@ -566,7 +576,8 @@ export class InboxController {
         this.set({ error: reason, offline: !forbidden(reason) });
         if (
           !forbidden(reason) &&
-          !['INBOX_ITEM_MISSING', 'INVALID_INPUT', 'INVALID_READ_CURSOR'].includes(reason)
+          !['INBOX_ITEM_MISSING', 'INVALID_INPUT', 'INVALID_READ_CURSOR',
+            'MANUAL_REVISION_REQUIRED', 'MANUAL_REVISION_CONFLICT'].includes(reason)
         ) {
           this.retry = setTimeout(() => void this.drain(), 5000);
           break;
@@ -596,7 +607,7 @@ export class InboxController {
       });
       this.set({ pending });
     }
-    if (changed && !this.closed) await this.refresh();
+    if (changed && !this.closed && !this.outboxOnly) await this.refresh();
     if (rejected) this.set({ error: rejected });
   }
   close() {
@@ -608,6 +619,7 @@ export class InboxController {
     clearTimeout(this.refreshTimer);
     this.stop?.();
     globalThis.removeEventListener?.('online', this.dirty);
+    globalThis.removeEventListener?.('online', this.replayOutbox);
     this.listeners.clear();
   }
 }

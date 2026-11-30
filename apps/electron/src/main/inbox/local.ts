@@ -410,9 +410,10 @@ export class LocalInboxStore {
         const key = String(frozen.key),
           entry = entries.get(key);
         if (entry && entry.item.sourceCursor >= Number(frozen.cursor)) {
-          if (frozen.failureRevision) this.observeFailure(uid, entry, Number(frozen.failureRevision));
           const row = this.row(uid, entry),
             through = Math.max(row.readThrough, Number(frozen.cursor));
+          if (frozen.failureRevision && Number(frozen.cursor) >= Math.max(row.sourceCursor, row.readThrough))
+            this.observeFailure(uid, entry, Number(frozen.failureRevision));
           const clears = row.manualUnread && row.manualUnreadRevision === frozen.manual;
           // A private row can be published while the account-wide server snapshot is being admitted.
           // The new cloud row must receive the frozen cursor without clearing any newer cloud-side manual flag.
@@ -569,9 +570,10 @@ export class LocalInboxStore {
       }
       if (cmd.action === 'markRead') {
         if (cmd.through > row.sourceCursor) throw new Error('INVALID_READ_CURSOR');
-        this.observeFailure(uid, entry, cmd.observedFailureRevision);
+        if (cmd.through >= Math.max(row.sourceCursor, row.readThrough))
+          this.observeFailure(uid, entry, cmd.observedFailureRevision);
         const next = Math.max(row.readThrough, cmd.through);
-        const clear = row.manualUnread && row.manualUnreadRevision === cmd.manualUnreadRevision;
+        const clear = !cmd.preserveManualUnread && row.manualUnread && row.manualUnreadRevision === cmd.manualUnreadRevision;
         if (next === row.readThrough && !clear) {
           this.db.exec('COMMIT');
           return row;

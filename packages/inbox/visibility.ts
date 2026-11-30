@@ -26,11 +26,13 @@ export class VisibleReadFrontier {
     this.schedule();
   }
   advance(through: number) {
+    if (this.closed) return;
     this.through = Math.max(this.through, through);
     this.sent = Math.max(this.sent, through);
     this.confirmed = this.confirmed.filter(([, hi]) => hi > this.through);
     for (const n of this.visible.keys()) if (n <= this.through) this.visible.delete(n);
     this.tick();
+    this.schedule();
   }
   restore(ranges: Array<[number, number]>) {
     if (this.closed) return;
@@ -145,7 +147,8 @@ export function observeTranscript(
   const shown = new Map<string, number>(), reported = new Set<string>();
   let messageTimer: ReturnType<typeof setTimeout> | undefined;
   const selector = options?.selector ?? '[data-message-seq]';
-  const foreground = () => document.visibilityState === 'visible' && document.hasFocus() && (options?.isForeground?.() ?? true);
+  const foreground = () => document.visibilityState === 'visible' && document.hasFocus() &&
+    !root.closest('[inert]') && (options?.isForeground?.() ?? true);
   function recheckMessages() {
     if (!options?.onViewedMessages) return;
     clearTimeout(messageTimer);
@@ -222,6 +225,10 @@ export function observeTranscript(
     attributes: true,
     attributeFilter: ['data-inbox-uuids', 'data-message-id', 'data-message-seq', 'data-recalled'],
   });
+  // The shell can make background content inert without changing its geometry.
+  const occlusion = new MutationObserver(recheck);
+  for (let ancestor: HTMLElement | null = root; ancestor; ancestor = ancestor.parentElement)
+    occlusion.observe(ancestor, { attributes: true, attributeFilter: ['inert'] });
   const stopRecheck = options?.onRecheck?.(recheck);
   window.addEventListener('focus', recheck);
   window.addEventListener('blur', recheck);
@@ -230,6 +237,7 @@ export function observeTranscript(
     clearTimeout(messageTimer);
     observer.disconnect();
     mutation.disconnect();
+    occlusion.disconnect();
     stopRecheck?.();
     window.removeEventListener('focus', recheck);
     window.removeEventListener('blur', recheck);

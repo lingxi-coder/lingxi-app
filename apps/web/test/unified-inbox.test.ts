@@ -148,6 +148,74 @@ test('visible dwell confirms contiguous content; flush uses the original manual 
   ]);
 });
 
+test('a remote read closes a gap during the write throttle without leaving the transcript', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10_000 });
+  const writes: number[] = [];
+  const frontier = new VisibleReadFrontier(0, 0, through => writes.push(through));
+  try {
+    frontier.observe(1, true);
+    t.mock.timers.tick(300);
+    frontier.observe(3, true);
+    t.mock.timers.tick(400);
+    frontier.advance(2);
+    t.mock.timers.tick(700);
+    assert.deepEqual(writes, [1, 3]);
+  } finally { frontier.close(); }
+});
+
+test('a queue-only entry replays durable reads when reopened without listing the inbox', async () => {
+  const { records, storage } = memory();
+  const first = controller(() => { throw Error('offline'); }, storage);
+  await first.markRead(row(1));
+  first.close();
+  const queued = records.get('alice')!.queue[0]!;
+  queued.lease = undefined;
+  const calls: InboxCommand[] = [];
+  let delivered!: () => void;
+  const replayed = new Promise<void>(resolve => { delivered = resolve; });
+  const reopened = controller(cmd => {
+    calls.push(cmd);
+    delivered();
+    return {};
+  }, storage);
+  const timeout = setTimeout(delivered, 1_000);
+  try {
+    reopened.startOutbox();
+    await replayed;
+    assert.deepEqual(calls, [queued.command]);
+  } finally {
+    clearTimeout(timeout);
+    reopened.close();
+  }
+});
+
+test('a legacy manual-revision rejection cannot block later read intents', async () => {
+  const { records, storage } = memory();
+  const paused = controller(() => { throw Error('offline'); }, storage);
+  await paused.mutate({ action: 'markUnread', key: row(1).key, generation: row(1).ref.generation, operationId: 'old-flag' });
+  await paused.markRead(row(2));
+  paused.close();
+  for (const entry of records.get('alice')!.queue) entry.lease = undefined;
+  const actions: string[] = [];
+  let delivered!: () => void;
+  const replayed = new Promise<void>(resolve => { delivered = resolve; });
+  const reopened = controller(cmd => {
+    actions.push(cmd.action);
+    if (cmd.action === 'markUnread') throw Error('MANUAL_REVISION_REQUIRED');
+    delivered();
+    return {};
+  }, storage);
+  const timeout = setTimeout(delivered, 1_000);
+  try {
+    reopened.startOutbox();
+    await replayed;
+    assert.deepEqual(actions, ['markUnread', 'markRead']);
+  } finally {
+    clearTimeout(timeout);
+    reopened.close();
+  }
+});
+
 test('offline intents survive restart; storage admission, auth fencing and user-visible read revision remain independent', async () => {
   const { records, storage } = memory();
   let online = false;

@@ -43,6 +43,7 @@ async function main() {
     const hasMainText = text => `document.querySelector('.desktop-main')?.innerText.includes(${JSON.stringify(text)})`;
     const rowCount = count => `document.querySelectorAll('.lx-inbox-row').length === ${count}`;
     const rail = view => `document.querySelector('.desktop-rail-${view}')`;
+    const noticeNav = "document.querySelector('.desktop-nav-rail button[title=\"Notifications\"]')";
     const clickRail = view => run(`${rail(view)}.click()`);
     const selectedView = view => `${rail(view)}?.getAttribute('aria-current') === 'page'`;
     const waitChats = () => wait(`document.querySelector('.desktop-inbox-panel') && ${selectedView('chats')}`);
@@ -64,6 +65,15 @@ async function main() {
     assert.equal(await run("Boolean(document.querySelector('.desktop-stage')?.offsetHeight)"), false);
     if (process.argv.includes('--inbox-toast')) {
       const toast = "document.querySelector('.desktop-inbox-toast')";
+      await wait(`${noticeNav}?.getAttribute('aria-label') === 'Notifications (2)'`);
+      await run(`${noticeNav}.click()`);
+      await wait("document.querySelectorAll('.lx-notification-row').length === 2");
+      assert.equal(await run("window.inboxFixture.noticeRows.every(item => item.seenAt === null)"), true);
+      assert.deepEqual(await run('window.inboxFixture.readThroughInertOverlay()'), {
+        covered: [0, 0], cursor: [1], exact: ['visible-probe'],
+      });
+      await clickRail('chats');
+      await waitChats();
       await run('window.inboxFixture.notifyAssistant(false)');
       await wait(`${toast}?.querySelector('p')?.textContent === 'Task completed · The compatibility report is ready.'`);
       assert.equal(await run("document.querySelector('.desktop-inbox-toast-announcement[role=status]')?.textContent"),
@@ -100,6 +110,8 @@ async function main() {
       await run(`${toast}.querySelector('.desktop-inbox-toast-view').click()`);
       await wait(`!${toast}`);
       await wait("window.inboxFixture.selected() === 'assistant-result' && document.querySelector('.desktop-assistant-notice-preview')?.textContent.includes('The compatibility report is ready.')");
+      await wait(`${noticeNav}?.getAttribute('aria-label') === 'Notifications (1)'`);
+      assert.deepEqual(await run("window.inboxFixture.noticeRows.map(item => item.seenAt !== null)"), [true, false]);
       await delay(450);
       assert.equal(Boolean(await run(request('markRead', 'assistant'))), false, 'notification preview must preserve unread');
       return;
@@ -154,7 +166,7 @@ async function main() {
     await selectFilter('Unread');
     await wait(rowCount(1));
     assert.equal(await run("Boolean(document.querySelector('.desktop-nav-rail [title=Home], .desktop-home-tabs'))"), false, 'Messages and Projects replace Home in the main rail');
-    assert.deepEqual(await run("[...document.querySelectorAll('.desktop-nav-rail button')].slice(0, 2).map(button => button.title)"), ['Messages', 'Projects']);
+    assert.deepEqual(await run("[...document.querySelectorAll('.desktop-nav-rail button')].slice(0, 3).map(button => button.title)"), ['Messages', 'Notifications', 'Projects']);
     await clickRail('projects');
     await wait(`${selectedView('projects')} && document.querySelector('.projects-sidebar-section')?.getBoundingClientRect().height > 0`);
     assert.equal(await run("document.querySelector('.desktop-inbox-panel').offsetHeight"), 0);
@@ -166,6 +178,10 @@ async function main() {
     }
     // Main navigation uses native Tab and Enter: focusing an item never navigates by itself.
     await run(`${rail('projects')}.focus()`);
+    contents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab', modifiers: ['shift'] });
+    contents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab', modifiers: ['shift'] });
+    await wait(`document.activeElement === ${noticeNav}`);
+    assert.equal(await run(selectedView('projects')), true);
     contents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab', modifiers: ['shift'] });
     contents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab', modifiers: ['shift'] });
     await wait(`document.activeElement === ${rail('chats')}`);

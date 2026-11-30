@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { DAY, deliveryTime, alertEnabled, digest, emptyRow, millis, splitKey } from './inbox-model.mjs';
 import { taskAllowed } from './inbox-tasks.mjs';
 import { buildPushMessage } from './push.mjs';
@@ -47,6 +48,7 @@ export function eligible(event, row, now) {
     return false;
   return true;
 }
+const deliveryLeaseMs = 60_000;
 const safeTarget = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(id);
 export async function authorizedTargets(tx, db, uid, acl, event) {
   const target = {};
@@ -177,22 +179,26 @@ export class InboxDelivery {
       notice = notifications(account).doc(id);
     const attempt = account.collection('inboxDeliveryKeys').doc(digest(id, deviceId));
     const now = this.clock();
+    const claimId = randomUUID();
     const event = await this.db.runTransaction(async tx => {
       const [e, record, presence] = await tx.getAll(
         notice,
         attempt,
         account.collection('inboxPresence').doc(deviceId)
       );
-      if (
-        (record.exists && record.data().state !== 'retry') ||
-        !(await inspectNotice(tx, this.db, uid, e.data(), now))
-      )
+      const previous = record.data();
+      if (previous && previous.state !== 'retry' && !(previous.state === 'claimed' && previous.claimId))
         return null;
+      if (!(await inspectNotice(tx, this.db, uid, e.data(), now))) return null;
       const p = presence.data(),
         v = e.data();
-      if (deliveryTime(v, deviceId) > now) return { deferredUntil: deliveryTime(v, deviceId) };
+      const due = Math.max(deliveryTime(v, deviceId), previous?.state === 'claimed' ? previous.leaseUntil : 0);
+      if (due > now) return { deferredUntil: due };
       if (p?.foreground && p.key === v.key && p.generation === v.generation && millis(p.expiresAt) > now) return null;
-      tx.set(attempt, { notificationVersion, state: 'claimed', at: now, expiresAt: new Date(now + 7 * DAY) });
+      tx.set(attempt, {
+        notificationVersion, state: 'claimed', claimId, at: now,
+        leaseUntil: now + deliveryLeaseMs, expiresAt: new Date(now + 7 * DAY)
+      });
       return v;
     });
     if (!event) return;
@@ -204,29 +210,41 @@ export class InboxDelivery {
       );
       return;
     }
-    const device = (await this.pushStore.device(deviceId).get()).data();
-    if (
-      device?.uid !== uid ||
-      device.revision !== revision ||
-      !device.notificationsEnabled ||
-      millis(device.expiresAt) <= this.clock()
-    )
-      return;
-    const deliveryBadge = await this.db.runTransaction(
-      async tx => {
-        const live = (await tx.get(account.collection('inboxPresence').doc(deviceId))).data();
-        if (
-          live?.foreground &&
-          live.key === event.key &&
-          live.generation === event.generation &&
-          millis(live.expiresAt) > this.clock()
-        )
+    let device, deliveryBadge;
+    try {
+      device = (await this.pushStore.device(deviceId).get()).data();
+      const eligibleDevice = device?.uid === uid && device.revision === revision &&
+        device.notificationsEnabled && millis(device.expiresAt) > this.clock();
+      deliveryBadge = await this.db.runTransaction(async tx => {
+        const [claimDoc, liveDoc, current] = await tx.getAll(attempt, account.collection('inboxPresence').doc(deviceId), notice);
+        const claim = claimDoc.data(), live = liveDoc.data();
+        const time = this.clock();
+        if (claim?.claimId !== claimId || claim.state !== 'claimed') return null;
+        if (claim.leaseUntil <= time) throw new Error('DELIVERY_LEASE_EXPIRED');
+        if (!eligibleDevice ||
+            (live?.foreground && live.key === event.key && live.generation === event.generation && millis(live.expiresAt) > time) ||
+            !(await inspectNotice(tx, this.db, uid, current.data(), time))) {
+          tx.update(attempt, { state: 'skipped' });
           return null;
-        if (!(await inspectNotice(tx, this.db, uid, (await tx.get(notice)).data(), this.clock()))) return null;
-        return await notificationCount(tx, account);
-      },
-      { readOnly: true }
-    );
+        }
+        const count = await notificationCount(tx, account);
+        // Only the pre-send claim can be renewed after a worker crash. Once
+        // dispatch starts, an unknown FCM outcome must not send twice.
+        tx.update(attempt, { state: 'sending' });
+        return count;
+      });
+    } catch (error) {
+      try {
+        await this.db.runTransaction(async tx => {
+          const live = (await tx.get(attempt)).data();
+          if (live?.claimId === claimId && ['claimed', 'sending'].includes(live.state))
+            tx.update(attempt, { state: 'retry' });
+        });
+      } catch {
+        // The lease still allows a retry if this cleanup also fails.
+      }
+      throw error;
+    }
     if (deliveryBadge === null) return;
     const key = event.key;
     try {
@@ -248,7 +266,6 @@ export class InboxDelivery {
       );
       message.apns.payload.aps.badge = deliveryBadge;
       await this.messaging.send(message);
-      await attempt.update({ state: 'sent' });
     } catch (error) {
       if (
         ['messaging/server-unavailable', 'messaging/quota-exceeded', 'messaging/message-rate-exceeded'].includes(
@@ -263,6 +280,8 @@ export class InboxDelivery {
       )
         await this.pushStore.invalidate({ id: deviceId, ...device });
       await attempt.update({ state: 'failed' });
+      return;
     }
+    await attempt.update({ state: 'sent' });
   }
 }

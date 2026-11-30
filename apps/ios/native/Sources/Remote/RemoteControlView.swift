@@ -413,7 +413,6 @@ struct RemoteSessionView: View {
                     onInboxJumpToLatest: {
                         guard source.phase == .live else { return }
                         inbox.dismissNotificationPreview()
-                        if let ref = activeRef, let row = inbox.row(ref) { inbox.markRead([row]) }
                     })
                     .environment(\.sessionImageLoader, source.previewMode == nil ? source.sessionImageLoader : nil)
                     .disabled(source.phase != .live || !source.hasReadyConnection)

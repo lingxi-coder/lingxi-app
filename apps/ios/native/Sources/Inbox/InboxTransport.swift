@@ -38,8 +38,18 @@ struct InboxTransport {
 
     struct Ack: Decodable {}
     struct Item: Decodable { let item: InboxRow }
-    struct AccountPreferences: Decodable { let dmReceipts: Bool }
+    struct AccountPreferences: Decodable {
+        let dmReceipts: Bool
+        let dmReceiptsRevision: Int?
+    }
     struct AssistantSource: Decodable { let enabled: Bool; let generation: Int }
+    struct TeamUnread: Decodable {
+        struct Totals: Decodable {
+            var count: Int
+            var manualCount: Int
+        }
+        let byTeam: [String: Totals]
+    }
     struct PeerReceipt: Decodable { let readThrough: Int? }
     struct ReadBatchStatus: Decodable {
         enum State: String, Decodable { case queued, running, complete, expired }
@@ -84,6 +94,7 @@ struct InboxTransport {
     struct OperationResult {
         var row: InboxRow?
         var source: AssistantSource?
+        var accountPreferences: AccountPreferences?
     }
 
     func operation(_ operation: InboxOperation) async throws -> OperationResult {
@@ -108,6 +119,8 @@ struct InboxTransport {
             }
         case .peerReceipts:
             body = ["action": "accountPreferences", "dmReceipts": operation.enabled ?? false]
+            body["expectedDMReceiptsRevision"] = operation.expectedDMReceiptsRevision
+            body["operationId"] = operation.id
         case .assistantSync:
             guard let ref = InboxRef(key: operation.key, generation: operation.generation) else {
                 throw InboxTransportError.invalidData
@@ -155,7 +168,9 @@ struct InboxTransport {
         case .assistantSync:
             let source: AssistantSource = try await request(body)
             return OperationResult(source: source)
-        case .assistantSummary, .assistantRemove, .peerReceipts:
+        case .peerReceipts:
+            return OperationResult(accountPreferences: try await request(body))
+        case .assistantSummary, .assistantRemove:
             let _: Ack = try await request(body)
             return OperationResult(source: binding)
         }

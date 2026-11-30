@@ -101,6 +101,8 @@ export class AssistantInboxReader {
       && item.ref.conversationId === position.sessionKey && item.ref.sourceId === activity.sourceId
       && item.sourceCursor <= activity.cursor;
     if (!exposed) { this.cancelExposure(); return; }
+    for (const cursor of this.confirmed) if (cursor <= this.frontier) this.confirmed.delete(cursor);
+    this.submitConfirmed(item, owner);
     const candidates = entries ?? [{ cursor: activity.cursor, resultUuids: activity.latestResultUuids }];
     const visible = candidates.filter(entry => entry.cursor <= item.sourceCursor
       && entry.resultUuids.some(id => position.visibleMessageUuids.includes(id)));
@@ -119,19 +121,24 @@ export class AssistantInboxReader {
         this.exposures.delete(entry.cursor);
         this.confirmed.add(entry.cursor);
         if (explicitLatest && entry.cursor === item.sourceCursor) { this.frontier = item.sourceCursor; this.jumpThrough = undefined; }
-        while (this.confirmed.delete(this.frontier + 1)) this.frontier++;
-        if (this.frontier <= item.readThrough && !item.manualUnread) return;
-        const command = { action: 'markRead' as const, ...freezeRead(item, this.frontier), manualUnreadRevision: this.entryManualRevision };
-        const identity = `${owner}:${command.through}:${this.entryManualRevision}`;
-        if (identity === this.lastAdmitted) return;
-        this.pending = command;
-        const remaining = 1000 - (this.clock.now() - this.lastSubmittedAt);
-        if (remaining <= 0) this.flush();
-        else {
-          if (this.submitTimer !== undefined) this.clock.cancel(this.submitTimer);
-          this.submitTimer = this.clock.schedule(() => this.flush(), remaining);
-        }
+        this.submitConfirmed(item, owner, true);
       }, 300));
+    }
+  }
+
+  private submitConfirmed(item: InboxItem, owner: string, observed = false): void {
+    const start = this.frontier;
+    while (this.confirmed.delete(this.frontier + 1)) this.frontier++;
+    if (!observed && this.frontier === start) return;
+    if (this.frontier <= item.readThrough && !(observed && item.manualUnread)) return;
+    const identity = `${owner}:${this.frontier}:${this.entryManualRevision}`;
+    if (identity === this.lastAdmitted || (this.pending?.through ?? -1) >= this.frontier) return;
+    this.pending = { action: 'markRead', ...freezeRead(item, this.frontier), manualUnreadRevision: this.entryManualRevision };
+    const remaining = 1000 - (this.clock.now() - this.lastSubmittedAt);
+    if (remaining <= 0) this.flush();
+    else {
+      if (this.submitTimer !== undefined) this.clock.cancel(this.submitTimer);
+      this.submitTimer = this.clock.schedule(() => this.flush(), remaining);
     }
   }
 

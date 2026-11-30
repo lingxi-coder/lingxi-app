@@ -1367,20 +1367,136 @@ button.tw-lookup-who { text-align: start; }
 .tw-settings-surface:is([data-panel-mode='overlay'], [data-panel-mode='expanded']) > .tw-drawer {
   position: absolute; inset: 0; width: 100%; z-index: 6; border-inline-start: 0;
 }
-.tw-panel-settings .tw-settings-layout { padding: .25rem 0 1rem; }
-@container teams-drawer (width < 42rem) {
-  .tw-panel-settings .tw-settings-layout { grid-template-columns: minmax(0, 1fr); gap: .875rem; }
-  .tw-panel-settings .tw-settings-nav { display: flex; overflow-x: auto; scrollbar-width: thin; }
-  .tw-scope .tw-panel-settings .tw-settings-heading > h2 { font-size: 1.125rem; }
-  .tw-panel-settings .tw-settings-nav > button { flex: none; padding-inline: .6rem; }
-  .tw-panel-settings .tw-settings-nav[data-more-tabs] { mask-image: linear-gradient(to right, #000 calc(100% - 1rem), transparent); }
+/* Channel and team settings share the same inspector chrome. */
+.tw-settings-surface > .tw-drawer {
+  --tw-panel-gutter: clamp(.875rem, 4cqi, 1.5rem);
+  --tw-panel-group: color-mix(in srgb, var(--tw-fg) 4%, var(--tw-bg));
 }
-
+.tw-settings-surface .tw-drawer-head {
+  gap: .625rem;
+  padding: .875rem var(--tw-panel-gutter);
+}
+.tw-settings-surface .tw-drawer-title h2 {
+  font-size: 1.125rem;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -.015em;
+}
+.tw-settings-surface .tw-drawer-title p { margin-block-start: .1875rem; }
+.tw-settings-surface .tw-drawer-body { padding: .75rem var(--tw-panel-gutter) 1.25rem; }
+.tw-drawer-scope {
+  align-self: center;
+  inline-size: min(calc(100% - 2 * var(--tw-panel-gutter)), 25rem);
+  margin: 0 0 .125rem;
+  background: var(--tw-panel-group);
+}
+.tw-scope .tw-drawer-scope > .tw-tab { min-block-size: 2rem; border: 0; }
+.tw-scope .tw-drawer-scope > .tw-tab[aria-selected='true'] {
+  background: var(--tw-selected);
+  color: var(--tw-fg);
+  font-weight: 650;
+}
 .tw-settings-surface > .tw-drawer:not([hidden]) { display: flex; }
-.tw-scope .tw-settings-nav button[aria-selected='true'] { color: var(--tw-fg); background: var(--tw-selected); font-weight: 600; }
-.tw-scope :is(.tw-settings-nav, .tw-drawer-scope) button:focus-visible { background: var(--tw-hover); color: var(--tw-accent-text); }
+
+.tw-panel-settings .tw-settings-layout { padding: 0 0 1rem; }
+.tw-panel-settings .tw-settings-nav {
+  align-content: start;
+  gap: .1875rem;
+  padding: .25rem;
+  border-radius: .75rem;
+  background: var(--tw-panel-group);
+}
+.tw-scope .tw-panel-settings .tw-settings-nav > button {
+  min-inline-size: 0;
+  min-block-size: 2.25rem;
+  padding: .375rem .5rem;
+  gap: .375rem;
+  border-radius: .5rem;
+  font-size: .8125rem;
+  line-height: 1.3;
+}
+.tw-panel-settings .tw-settings-nav > button > span { min-inline-size: 0; }
+.tw-scope .tw-panel-settings .tw-settings-nav button[aria-selected='true'] {
+  background: var(--tw-selected);
+  color: var(--tw-fg);
+  font-weight: 650;
+}
+.tw-panel-settings .tw-settings-nav button[aria-selected='true'] .tw-icon { color: var(--tw-accent-text); }
+.tw-scope .tw-panel-settings .tw-settings-heading > h2 {
+  font-size: clamp(1.125rem, 3cqi, 1.5rem);
+  line-height: 1.25;
+  letter-spacing: -.015em;
+}
+.tw-panel-settings :is(.tw-settings-section, .tw-settings-group) { gap: .75rem; }
+.tw-panel-settings .tw-settings-fields {
+  padding: .875rem;
+  border: 0;
+  background: var(--tw-panel-group);
+}
+.tw-panel-settings .tw-settings-fields :is(input:not([type='checkbox'], [type='radio']), textarea, select) {
+  min-block-size: 2.25rem;
+  background: var(--tw-surface);
+}
+.tw-panel-settings .tw-settings-fields :is(input:not([type='checkbox'], [type='radio']), textarea, select):focus-visible {
+  background: color-mix(in srgb, var(--tw-selected) 80%, var(--tw-surface));
+}
+.tw-panel-settings .tw-settings-fields :is(input[type='checkbox'], input[type='radio']):focus-visible {
+  outline: 2px solid var(--tw-focus);
+  outline-offset: 2px;
+}
+.tw-panel-settings .tw-settings-section footer { padding-block-start: .625rem; }
+.tw-panel-settings .tw-settings-section footer .tw-primary { min-block-size: 2.25rem; }
+.tw-panel-settings .tw-channel-settings {
+  gap: .1875rem;
+  padding: .25rem;
+  border-radius: .75rem;
+  background: var(--tw-panel-group);
+}
+.tw-panel-settings .tw-team-settings-membership { margin-block-start: 1.25rem; }
+.tw-scope .tw-drawer-head button.tw-icon-btn:focus-visible,
+.tw-scope .tw-drawer-scope > .tw-tab:focus-visible,
+.tw-scope .tw-panel-settings .tw-settings-nav button:focus-visible,
+.tw-scope .tw-panel-settings :is(button, summary):focus-visible {
+  background: var(--tw-fg);
+  color: var(--tw-bg);
+}
+.tw-scope .tw-panel-settings :is(button, summary):focus-visible .tw-icon { color: inherit; }
+.tw-scope .tw-drawer-scope button:active:enabled,
+.tw-scope .tw-panel-settings .tw-settings-nav button:active:enabled {
+  /* Press feedback follows the pointer without waiting for the hover transition. */
+  transition: none;
+  filter: brightness(.87);
+}
+@container teams-drawer (width < 42rem) {
+  .tw-panel-settings .tw-settings-layout { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .tw-panel-settings .tw-settings-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container teams-drawer (width < 22rem) {
+  .tw-settings-surface .tw-drawer-title h2 {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+  .tw-panel-settings .tw-form-row { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+  .tw-scope .tw-drawer-scope > .tw-tab,
+  .tw-scope .tw-panel-settings .tw-settings-nav > button { min-block-size: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tw-scope .tw-drawer-head button, .tw-scope .tw-drawer-scope button { transition: none; }
+}
 @media (forced-colors: active) {
-  .tw-scope :is(.tw-settings-nav, .tw-drawer-scope) button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  .tw-scope :is(.tw-drawer-scope, .tw-panel-settings .tw-settings-nav) button[aria-selected='true'] {
+    border: 1px solid Highlight;
+  }
+  .tw-scope .tw-drawer-head button.tw-icon-btn:focus-visible,
+  .tw-scope .tw-drawer-scope button:focus-visible,
+  .tw-scope .tw-panel-settings :is(button, summary, input, textarea, select):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 
 @media (max-width: 760px) {

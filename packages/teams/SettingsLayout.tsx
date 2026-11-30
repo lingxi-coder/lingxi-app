@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode, type Ref } from 'react';
+import { useId, type ReactNode, type Ref } from 'react';
 import { Icon, type IconName } from './ui';
 
 export interface SettingsSection<Id extends string> { id: Id; text: string; icon: IconName }
@@ -13,28 +13,7 @@ export function PanelTabs<Id extends string>({ label, items, active, onSelect, v
   className: string;
   scope?: boolean;
 }) {
-  const list = useRef<HTMLDivElement>(null);
-  const reveal = (button?: HTMLElement | null) => {
-    if (!button || vertical || !list.current) return;
-    const strip = list.current;
-    const left = button.getBoundingClientRect().left - strip.getBoundingClientRect().left;
-    if (left < 0) strip.scrollLeft += left;
-    else if (left + button.offsetWidth > strip.clientWidth) strip.scrollLeft += left + button.offsetWidth - strip.clientWidth;
-  };
-  const updateOverflow = () => {
-    const strip = list.current;
-    strip?.toggleAttribute?.('data-more-tabs', !vertical && strip.scrollWidth - strip.clientWidth - strip.scrollLeft > 1);
-  };
-  useEffect(() => {
-    reveal(list.current?.querySelector?.('[aria-selected="true"]'));
-    updateOverflow();
-    const strip = list.current;
-    if (!strip || vertical || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(updateOverflow);
-    observer.observe(strip);
-    return () => observer.disconnect();
-  }, [active, items.length, vertical]);
-  return <div ref={list} className={className} onScroll={updateOverflow} role="tablist" aria-label={label} aria-orientation={vertical ? 'vertical' : 'horizontal'}
+  return <div className={className} role="tablist" aria-label={label} aria-orientation={vertical ? 'vertical' : 'horizontal'}
     onKeyDown={event => {
       const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
       const index = buttons.indexOf(event.target as HTMLButtonElement);
@@ -43,13 +22,12 @@ export function PanelTabs<Id extends string>({ label, items, active, onSelect, v
         : event.key === (vertical ? 'ArrowDown' : 'ArrowRight') ? (index + 1) % buttons.length : -1;
       if (index < 0 || next < 0) return;
       event.preventDefault();
-      buttons[next]?.focus({ preventScroll: true });
-      reveal(buttons[next]);
+      buttons[next]?.focus();
     }}>
     {items.map(item => <button key={item.id} type="button" role="tab" className={scope ? 'tw-tab' : undefined}
       id={id + '-' + item.id} tabIndex={active === item.id ? 0 : -1} aria-selected={active === item.id}
       aria-controls={scope ? id + '-body-' + item.id : id + '-body'} onClick={() => onSelect(item.id)}>
-      {item.icon ? <Icon name={item.icon} /> : null}{item.text}
+      {item.icon ? <Icon name={item.icon} /> : null}<span>{item.text}</span>
     </button>)}
   </div>;
 }

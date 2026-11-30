@@ -110,7 +110,7 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
   const header = <header className={covering ? 'tw-conv-head tw-drawer-head' : 'tw-drawer-head'}>
     {scope === 'team' && team ? <TeamMark id={team.id} name={team.name} avatar={snapshot.detail?.profile?.avatar} />
       : conversation ? <ConversationLead conversation={conversation} label={label} snapshot={snapshot} locale={locale} size={40} render={renderAvatar} /> : null}
-    <div className="tw-drawer-title"><h2 ref={heading} tabIndex={-1}>{title}</h2>
+    <div className="tw-drawer-title"><h2 ref={heading} tabIndex={-1} title={embedded ? title : undefined}>{title}</h2>
       <p>{scope === 'team' && team ? t(team.memberCount === 1 ? 'teams_members_count_one_fmt' : 'teams_members_count_other_fmt', team.memberCount)
         : channel ? `${t('teams_conversation_channel')} · ${count}` : count}</p></div>
     {covering && workspace ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} /> : null}

@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { approvalOutcomes, sharedBotCommand } from '../src/shared-bot-commands.mjs';
 import { approvalMs, approvalOutcome } from '../src/held-replies.mjs';
-import { HELD_REPLY_COPY, becameHeld } from '../src/held-reply-jobs.mjs';
+import { notificationPushMessage } from '../src/inbox-delivery.mjs';
+import { becameHeld } from '../src/held-reply-jobs.mjs';
 
 const command = (action, payload) => ({ schemaVersion: 1, commandId: 'command_0001', teamId: 'team_0001', generation: 1, action, payload });
 const host = { deploymentId: 'deployment_01', hostId: 'host_0001', accountEpoch: 1 };
@@ -100,8 +101,16 @@ test('the time and the push of a held reply start when its task moves into the s
   assert.equal(becameHeld(undefined, undefined), false);
 });
 
-test('the push says only that a reply waits, never what it says', () => {
-  assert.deepEqual(Object.keys(HELD_REPLY_COPY).sort(), ['en', 'zh']);
-  for (const text of Object.values(HELD_REPLY_COPY)) assert.ok(text.length > 0 && text.length < 80, text);
-  assert.doesNotMatch(JSON.stringify(HELD_REPLY_COPY), /assistant|助手/iu);
+test('a held reply push carries only the generic approval notification and its opaque destination', () => {
+  const id = 'a'.repeat(64), now = Date.now();
+  const message = notificationPushMessage({ uid: 'me', fcmInstallationId: 'fixture',
+    appId: 'test.app', expiresAt: { toMillis: () => now + 60_000 } }, id, {
+    kind: 'approval', heldReply: true, key: 'team:private:thread', deliverUntil: now + 60_000,
+    title: 'Private title', text: 'Dinner at 7 works.'
+  }, now, 2);
+  assert.equal(message.data.route, 'notifications/' + id);
+  assert.equal(message.data.eventKind, 'approval');
+  assert.deepEqual(message.apns.payload.aps.alert, { title: 'LingXi', body: 'Conversation update' });
+  assert.equal(message.data.body, 'Conversation update');
+  assert.doesNotMatch(JSON.stringify(message), /Private title|Dinner at 7|team:private/);
 });

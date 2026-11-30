@@ -1,8 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { FieldValue, Filter } from 'firebase-admin/firestore';
 import { z } from 'zod';
-import { FRIEND_COPY, sendTeamPush } from './push.mjs';
+import { FRIEND_COPY, sendFriendPush } from './push.mjs';
 import { TEAM_MEMBER_LIMIT, TeamsError, admitMember, createPairTeam, displayName, endTeam, manager } from './teams.mjs';
+import { runNotificationTransaction, notificationChanged, invitationId, invitationNotice, markNotificationSeen, notifications, prepareNotifications } from './notifications.mjs';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
 // '|' joins the uids hashed into a pair key and a pair team id, so it cannot occur inside one.
@@ -107,7 +108,9 @@ const view = (owner, p, value) => ({ uid: owner, displayName: p.displayName, ...
  * so every transition that changes it commits the team, both `users/{uid}/friends` cards and `friendships/{pairKey}`
  * in one transaction. The friendship document serializes everything between two users. */
 export class FriendsStore {
-  constructor(db, clock = Date.now, { auth, notify } = {}) { this.db = db; this.clock = clock; this.auth = auth; this.notify = notify; }
+  constructor(db, clock = Date.now, { auth, notify, notificationsStartAt = 0 } = {}) {
+    Object.assign(this, { db, clock, auth, notify, notificationsStartAt });
+  }
   profileRef(owner) { return this.db.doc(`profiles/${owner}`); }
   friendRef(owner, peer) { return this.db.doc(`users/${owner}/friends/${peer}`); }
   blockRef(owner, peer) { return this.db.doc(`users/${owner}/blocks/${peer}`); }
@@ -542,14 +545,14 @@ export class FriendsStore {
     if (peer === me) fail(400, 'INVALID_INPUT');
     await this.take(me, 'request');
     const digest = hash(JSON.stringify(['offerTeam', input.teamId, peer]));
-    const { result, event } = await this.run(async tx => {
+    return runNotificationTransaction(this.db, async tx => {
       const receiptRef = this.db.doc(`users/${me}/friendRequests/${input.requestId}`), offerRef = this.db.doc(`users/${peer}/teamOffers/${input.teamId}`);
       const team = this.db.doc(`teams/${input.teamId}`);
       const [receipt, teamDoc, self, member, offer] = await tx.getAll(receiptRef, team, team.collection('members').doc(me), team.collection('members').doc(peer), offerRef);
       if (receipt.exists) {
         // A replay answers for the offer the first call made, whatever has become of it since.
         if (receipt.data().digest !== digest) fail(409, 'REQUEST_ID_CONFLICT');
-        return { result: { offerId: input.teamId, expiresAt: receipt.data().expiresAt.toDate().toISOString() } };
+        return { offerId: input.teamId, expiresAt: receipt.data().expiresAt.toDate().toISOString() };
       }
       const c = await this.load(tx, user, peer);
       if (teamDoc.data()?.state !== 'active' || !self.exists) fail(403, 'MEMBERSHIP_REQUIRED');
@@ -562,20 +565,36 @@ export class FriendsStore {
       if (!live && (await this.liveOffers(tx, peer, now)) >= OFFER_LIMIT) fail(409, 'OFFER_LIMIT');
       const expiresAt = new Date(now.getTime() + OFFER_TTL_MS);
       const version = live && offer.data().fromUid === me ? offer.data().version ?? LEGACY_VERSION : newVersion;
-      tx.set(offerRef, { teamId: input.teamId, teamName: teamDoc.data().name, fromUid: me, fromName: c.mine.displayName, role: 'member', expiresAt, version });
+      const value = { teamId: input.teamId, teamName: teamDoc.data().name, fromUid: me, fromName: c.mine.displayName,
+        role: 'member', expiresAt, version };
+      if (offer.data()?.version !== version || !live) {
+        const account = offerRef.parent.parent;
+        const superseded = offer.data()?.version ? await tx.get(notifications(account)
+          .doc(invitationId(account, input.teamId, offer.data().version))) : null;
+        const create = await prepareNotifications(tx, account, [invitationNotice(account, input.teamId, value, now.getTime())],
+          now.getTime(), this.notificationsStartAt);
+        if (superseded?.data()?.result === 'pending')
+          markNotificationSeen(tx, account, superseded, now.getTime(), 'unavailable');
+        create();
+      } else {
+        const account = offerRef.parent.parent;
+        const notice = await tx.get(notifications(account).doc(invitationId(account, input.teamId, version)));
+        if (notice.data()?.result === 'pending') {
+          tx.update(notice.ref, { actionUntil: expiresAt.getTime() });
+          notificationChanged(tx, account, notice.data().key, notice.id, 'changed');
+        }
+      }
+      tx.set(offerRef, value);
       tx.create(receiptRef, { digest, otherUid: peer, offerId: input.teamId, expiresAt, at: now });
-      return { result: { offerId: input.teamId, expiresAt: expiresAt.toISOString() },
-        ...(live ? {} : { event: { kind: 'offer', to: peer, from: me, name: c.mine.displayName, version, offerId: input.teamId, key: `${pairKey(me, peer)}:${input.requestId}` } }) };
-    });
-    if (event) await this.tell(event);
-    return result;
+      return { offerId: input.teamId, expiresAt: expiresAt.toISOString() };
+    }, { maxAttempts: 20 });
   }
   /** The friend joins through the same core as an invite link (`admitMember`: new generation, team index, both limits). An offer
    * that cannot be honoured any more (expired, the team deleted, the sender no longer a manager or friend) is deleted and
    * answers OFFER_UNAVAILABLE; a refusal the friend can fix (MEMBER_LIMIT, TEAM_LIMIT) keeps the offer. */
   async acceptOffer(user, input) {
     const me = user.uid, now = new Date(this.clock());
-    const outcome = await this.run(async tx => {
+    const outcome = await runNotificationTransaction(this.db, async tx => {
       const offerRef = this.db.doc(`users/${me}/teamOffers/${input.offerId}`), receiptRef = this.db.doc(`users/${me}/teamJoinRequests/${input.requestId}`);
       const [offer, receipt] = await tx.getAll(offerRef, receiptRef);
       if (receipt.exists) {
@@ -591,12 +610,19 @@ export class FriendsStore {
       const [teamDoc, sender, epoch, friendship] = await tx.getAll(team, team.collection('members').doc(o.fromUid), team.collection('membershipEpochs').doc(me), this.pairRef(me, o.fromUid));
       const honoured = millis(o.expiresAt) > now.getTime() && teamDoc.data()?.state === 'active' && teamDoc.data().kind !== 'pair'
         && manager(sender.data()) && friendship.data()?.state === 'friends';
-      if (!honoured) { tx.delete(offerRef); return { gone: true }; }
+      const account = offerRef.parent.parent;
+      const notice = o.version ? await tx.get(notifications(account).doc(invitationId(account, input.offerId, o.version))) : null;
+      if (!honoured) {
+        if (notice) markNotificationSeen(tx, account, notice, now.getTime(), 'unavailable');
+        tx.delete(offerRef);
+        return { gone: true };
+      }
       const generation = await admitMember(tx, this.db, { team: teamDoc, epoch, user, role: o.role, now });
+      if (notice) markNotificationSeen(tx, account, notice, now.getTime(), 'accepted');
       tx.delete(offerRef);
       tx.create(receiptRef, { teamId: o.teamId, offerId: input.offerId, generation, version: o.version ?? LEGACY_VERSION });
       return { teamId: o.teamId, generation, alreadyMember: false };
-    });
+    }, { maxAttempts: 20 });
     // The deletion above must commit, so the refusal is raised after the transaction instead of inside it.
     if (outcome.gone) fail(404, 'OFFER_UNAVAILABLE');
     return outcome;
@@ -604,12 +630,17 @@ export class FriendsStore {
   /** Declining, or dismissing an expired offer, deletes it; one that is no longer there is a harmless repeat. */
   async declineOffer(user, input) {
     const ref = this.db.doc(`users/${user.uid}/teamOffers/${input.offerId}`);
-    await this.run(async tx => {
+    await runNotificationTransaction(this.db, async tx => {
       const doc = await tx.get(ref);
       if (!doc.exists) return;
       if (!versionMatches(input.expectedVersion, doc.data().version)) fail(404, 'OFFER_UNAVAILABLE');
+      const account = ref.parent.parent, version = doc.data().version;
+      if (version) {
+        const notice = await tx.get(notifications(account).doc(invitationId(account, input.offerId, version)));
+        markNotificationSeen(tx, account, notice, this.clock(), 'declined');
+      }
       tx.delete(ref);
-    });
+    }, { maxAttempts: 20 });
     return { ok: true };
   }
 }
@@ -617,17 +648,13 @@ export class FriendsStore {
 /** Best-effort push for the people a request, a new friendship or a team offer concerns. The route opens the requests list.
  * It is sent only while the card (or offer) it announces is still there, so one that was withdrawn meanwhile stays silent. */
 export function friendNotifier({ db, pushStore, messaging, clock = Date.now }) {
-  const announced = async ({ kind, to, from, offerId, version, teamId }) => {
-    if (kind === 'offer') {
-      const offer = (await db.doc(`users/${to}/teamOffers/${offerId}`).get()).data();
-      return !!offer && versionMatches(version, offer.version);
-    }
+  const announced = async ({ kind, to, from, version, teamId }) => {
     const card = (await db.doc(`users/${to}/friends/${from}`).get()).data();
     return kind === 'request'
       ? card?.state === 'incoming' && versionMatches(version, card.version)
       : card?.state === 'friends' && versionMatches(teamId, card.teamId);
   };
-  return event => sendTeamPush(pushStore, messaging, {
+  return event => sendFriendPush(pushStore, messaging, {
     uid: event.to, title: event.name.trim().slice(0, 80) || 'LingXi', notificationId: hash(JSON.stringify(['friend', event.kind, event.key, event.to])),
     collapseKey: `friend:${hash(JSON.stringify([event.key])).slice(0, 32)}`, route: 'friend/requests', kind: `friend_${event.kind}`, copy: FRIEND_COPY[event.kind],
   }, () => announced(event), clock);

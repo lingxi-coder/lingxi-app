@@ -12,7 +12,6 @@ import { reservationMs } from '../src/team-visualization-storage.mjs';
 import { maxPackageBytes } from '../src/team-visualization-contract.mjs';
 import { markupPackage, putFixtureParts } from './visualization-fixture.mjs';
 import { InboxStore } from '../src/inbox-store.mjs';
-import { onTeamMessageCreated } from '../src/team-message-push.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
 const projectId = 'demo-lingxi-teams-t0', teamId = 'messages-team', conversationId = 'messages-chat';
@@ -446,21 +445,6 @@ test('T2: HTTP messages route authenticates, rejects old constructor and ignores
   assert.equal((await request('/v1/teams/messages', command({ memberUids: ['hidden'] }))).status, 400);
   assert.equal((await request('/v1/teams', { action: 'conversation', teamId, conversationId, kind: 'dm', title: 'legacy', participants: ['user:owner', 'user:alice'] })).status, 400);
   assert.equal((await request('/v1/teams/messages', command())).status, 200);
-});
-test('T2: push excludes sender, deduplicates attempts and carries no plaintext message', options, async () => {
-  await execute(command());
-  const original = (await db.doc(`teams/${teamId}/conversations/${conversationId}/messages/message01`).get()).data();
-  const sent = [], expiry = { toMillis: () => now + 3600000 };
-  const device = { id: 'synthetic-device', uid: 'alice', revision: 1, fcmInstallationId: 'synthetic-fid', expiresAt: expiry, locale: 'zh-CN', appId: 'com.lingxi.code', platform: 'android' };
-  const pushStore = { async active(uid) { return uid === 'alice' ? [device] : []; }, device() { return { async get() { return { data: () => device }; } }; } };
-  const input = { db, pushStore, messaging: { async send(value) { sent.push(value); } }, teamId, conversationId, messageId: 'message01', original, clock: () => now };
-  await Promise.all([onTeamMessageCreated(input), onTeamMessageCreated(input)]);
-  assert.equal(sent.length, 1); assert.equal(sent[0].data.recipientUid, 'alice'); assert.equal(sent[0].data.route, 'team/inbox'); assert.equal(sent[0].data.body, '团队有新消息');
-  assert.ok(!JSON.stringify(sent).includes('Synthetic message'));
-  await execute(command({ messageId: 'message02', changeId: 'change002' }));
-  const latest = (await db.doc(`teams/${teamId}/conversations/${conversationId}/messages/message02`).get()).data();
-  await teams.execute(owner, { action: 'remove', teamId, uid: 'alice', generation: 1 });
-  await onTeamMessageCreated({ ...input, messageId: 'message02', original: latest }); assert.equal(sent.length, 1);
 });
 test('lastMessage: creation records the message identity, its author and a one-line preview', options, async () => {
   assert.equal(await pointer(), null); // a new conversation has no message yet

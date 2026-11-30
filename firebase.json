@@ -137,7 +137,7 @@
         ]
       },
       {
-        "source": "/{chat,inbox,projects,teams,friends,services}{,/**}",
+        "source": "/{chat,inbox,notifications,projects,teams,friends,services}{,/**}",
         "headers": [
           {
             "key": "Cache-Control",

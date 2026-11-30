@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { InboxController, type InboxSnapshot } from '../../../../../packages/inbox/controller';
-import type { InboxItem } from '../../../../../packages/inbox/contracts';
+import { isUnread, type InboxCursor, type InboxItem, type InboxPage } from '../../../../../packages/inbox/contracts';
+import { NotificationsController } from '../../../../../packages/inbox/notifications';
 import { useAccountState } from './useAccountState';
 import { registerDesktopInboxReads } from './useTeams';
 import { AssistantInboxReader, assistantInboxActivity, type AssistantReadingEntry, type AssistantReadingPosition } from './inboxAssistantReading';
 
-const emptySnapshot: InboxSnapshot = { items: [], filter: 'all', archived: false, badge: 0, hasMore: false, busy: false, offline: false, error: '', pending: 0 };
+const emptySnapshot: InboxSnapshot = { items: [], filter: 'all', archived: false, badge: 0, messageBadge: 0, hasMore: false, busy: false, offline: false, error: '', pending: 0 };
 const noSubscribe = () => () => {};
 const noSnapshot = () => emptySnapshot;
 
@@ -13,20 +14,100 @@ export function useDesktopInbox() {
   const { state } = useAccountState();
   const uid = state?.user?.uid ?? null;
   const api = window.lingxi?.inbox;
-  const [opened, setOpened] = useState<{ uid: string | null; controller: InboxController }>();
+  const [opened, setOpened] = useState<{ uid: string | null; controller: InboxController; notifications: NotificationsController }>();
+  const projectListeners = useRef(new Set<() => void>());
+  const watchProjectReads = useCallback((listen: () => void) => {
+    projectListeners.current.add(listen);
+    return () => { projectListeners.current.delete(listen); };
+  }, []);
   useEffect(() => {
     if (!api) return;
+    const refreshProjects = () => { for (const listen of projectListeners.current) listen(); };
     const controller = new InboxController({ uid: uid ?? 'local', scope: 'messages', request: command => api.request(uid, command),
-      watch: (dirty, badge, error) => api.watch(uid, dirty, badge, error) });
-    setOpened({ uid, controller });
+      watch: (dirty, badge, error, messageBadge) => api.watch(uid, () => { dirty(); refreshProjects(); }, badge,
+        failure => { error(failure); refreshProjects(); }, messageBadge) });
+    const notifications = new NotificationsController(JSON.stringify(uid), command => api.request(uid, command),
+      (change, error) => api.watchNotifications(uid, change, error), undefined, after => api.localNotificationPage(uid, after));
+    setOpened({ uid, controller, notifications });
     const releaseReads = registerDesktopInboxReads(uid, controller);
     void controller.start();
-    return () => { releaseReads(); controller.close(); setOpened(current => current?.controller === controller ? undefined : current); };
+    void notifications.start();
+    return () => { releaseReads(); controller.close(); notifications.close(); setOpened(current => current?.controller === controller ? undefined : current); };
   }, [api, uid]);
   // Account changes may render before effect cleanup. Never expose the previous account for that frame.
   const controller = opened?.uid === uid ? opened.controller : undefined;
   const snapshot = useSyncExternalStore(controller?.subscribe ?? noSubscribe, controller?.getSnapshot ?? noSnapshot, noSnapshot);
-  return { uid, api, controller, snapshot };
+  return { uid, api, controller, snapshot, watchProjectReads, notifications: opened?.uid === uid ? opened.notifications : undefined };
+}
+
+const noProjectRows: ReadonlyMap<string, InboxItem> = new Map();
+export function useProjectAssistantReads(inbox: ReturnType<typeof useDesktopInbox>) {
+  const { uid, api, controller, watchProjectReads } = inbox;
+  const [state, setState] = useState<{ uid: string | null; rows: ReadonlyMap<string, InboxItem> }>();
+  const [failure, setFailure] = useState<{ uid: string | null }>();
+  const refresh = useRef<() => void>();
+  const current = useRef({ uid, controller });
+  current.current = { uid, controller };
+  useEffect(() => {
+    if (!api) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    let dirty = false;
+    const request = () => {
+      dirty = true;
+      if (!active || running || timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void load();
+      }, 150);
+    };
+    const load = async () => {
+      running = true;
+      dirty = false;
+      const rows = new Map<string, InboxItem>();
+      let after: InboxCursor | null = null;
+      try {
+        do {
+          const page: InboxPage = await api.request(uid, { action: 'list', category: 'assistant', filter: 'unread', ...(after ? { after } : {}) });
+          if (!active) return;
+          for (const row of page.items) if (row.ref.kind === 'assistant' && isUnread(row)) rows.set(row.key, row);
+          if (after && after.key === page.next?.key && after.lastActivityAt === page.next.lastActivityAt) break;
+          after = page.next ?? null;
+        } while (after);
+        if (active) setState({ uid, rows });
+      } catch {
+        if (active) setState(undefined);
+      } finally {
+        running = false;
+        if (active && dirty) request();
+      }
+    };
+    const stop = watchProjectReads(request);
+    refresh.current = request;
+    window.addEventListener('online', request);
+    void load();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      refresh.current = undefined;
+      stop();
+      window.removeEventListener('online', request);
+    };
+  }, [uid, api, watchProjectReads]);
+  const toggle = useCallback(async (key: string, unread?: InboxItem) => {
+    if (!controller) return;
+    setFailure(undefined);
+    try {
+      if (unread) await controller.markRead(unread);
+      else await controller.markUnread(await controller.get(key));
+      if (current.current.controller === controller && current.current.uid === uid) refresh.current?.();
+    } catch {
+      if (current.current.controller === controller && current.current.uid === uid) setFailure({ uid });
+    }
+  }, [controller, uid]);
+  const ready = Boolean(api && controller && state?.uid === uid);
+  return { ready, rows: ready ? state!.rows : noProjectRows, toggle, failed: failure?.uid === uid };
 }
 
 export function useAssistantInboxReading(inbox: ReturnType<typeof useDesktopInbox>,

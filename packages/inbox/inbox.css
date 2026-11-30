@@ -376,3 +376,64 @@
   font-size: inherit;
   opacity: .9;
 }
+
+.lx-notification-center {
+  overflow: auto;
+  padding: 1.25rem;
+  color: inherit;
+}
+.lx-notification-center h1 {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+}
+.lx-notification-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.lx-notification-list li + li {
+  margin-top: .25rem;
+}
+.lx-notification-row,
+.lx-notification-group > summary {
+  box-sizing: border-box;
+  padding: .6rem;
+  border-radius: .5rem;
+  cursor: pointer;
+}
+.lx-notification-row {
+  width: 100%;
+  display: flex;
+  text-align: start;
+  gap: .65rem;
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+}
+.lx-notification-row:hover,
+.lx-notification-group > summary:hover {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.lx-notification-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: .2rem;
+  overflow-wrap: anywhere;
+}
+.lx-notification-text > span,
+.lx-notification-row time {
+  font-size: .8em;
+}
+.lx-notification-group > ul {
+  padding-inline-start: 1.25rem;
+}
+.lx-notification-dot {
+  flex: none;
+  width: .5rem;
+  height: .5rem;
+  border-radius: 50%;
+  background: var(--lx-accent, Highlight);
+}

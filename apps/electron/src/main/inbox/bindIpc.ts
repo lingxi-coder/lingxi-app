@@ -1,5 +1,5 @@
 import type { ipcMain, BrowserWindow, IpcMainInvokeEvent } from 'electron';
-import type { InboxCommand } from '../../../../../packages/inbox/contracts.js';
+import type { InboxCommand, InboxCursor } from '../../../../../packages/inbox/contracts.js';
 import { CH_INBOX, CH_INBOX_CHANGED, CH_INBOX_NOTIFICATION } from '../../shared/inbox.js';
 import type { InboxService } from './service.js';
 
@@ -70,6 +70,9 @@ export function bindInboxIpc(
         if (uid !== null && (typeof uid !== 'string' || !uid || uid.length > 128)) throw new Error('INVALID_INPUT');
         if (c.type === 'request') value = await service.request(uid, c.command as InboxCommand);
         else if (c.type === 'badge') value = await service.badge(uid);
+        else if (c.type === 'localNotificationPage') value = await service.localNotificationPage(uid, c.after as InboxCursor | undefined);
+        else if (c.type === 'notificationSnapshot') value = await service.notificationSnapshot(uid);
+        else if (c.type === 'messageBadge') value = service.messageBadge(uid);
         else if (c.type === 'conversationSummarySync' && uid && typeof c.key === 'string') {
           value =
             'enabled' in c

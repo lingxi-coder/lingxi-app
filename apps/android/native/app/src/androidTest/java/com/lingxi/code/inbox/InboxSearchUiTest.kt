@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lingxi.code.R
 import com.lingxi.code.theme.LingXiTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,6 +20,24 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class InboxSearchUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun exactNoticeDoesNotOfferAConversationWideReadAction() {
+        val ref = InboxRef("team", "qa", "channel", 1)
+        val target = InboxNoticeTarget(ref, "a".repeat(64), "mention", 10, Long.MAX_VALUE, messageId = "earlier")
+        val newerSummary = InboxItem(ref, "team", "Channel", sourceCursor = 11, readThrough = 9, unreadCount = 2)
+        val preview = InboxNoticePreview(target, newerSummary, listOf("Mentioned at ten"))
+        var opened: InboxNoticeTarget? = null
+        compose.setContent {
+            LingXiTheme(darkTheme = false) {
+                InboxNoticeDialog(preview, loading = false, onDismiss = {}, onOpen = { opened = it.target })
+            }
+        }
+
+        compose.onNodeWithText("Mentioned at ten").assertIsDisplayed()
+        compose.onNodeWithText(compose.activity.getString(R.string.inbox_mark_read)).assertDoesNotExist()
+        compose.onNodeWithText(compose.activity.getString(R.string.inbox_open_conversation)).performClick()
+        compose.runOnIdle { assertEquals(target, opened) }
+    }
 
     @Test fun searchOpensOnTapAndClosingRestoresAllMessages() {
         val activity = compose.activity

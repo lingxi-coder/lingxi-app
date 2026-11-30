@@ -15,6 +15,8 @@ interface Props {
   participant: boolean;
   knownReplies: number;
   threadComplete: boolean;
+  unreadReplies: boolean;
+  unreadAnchor: boolean;
   openForReply: boolean;
   needsThread: boolean;
   loadThread(): void;
@@ -24,7 +26,7 @@ interface Props {
 
 /** Counts belong to the post. The viewer's own like comes from a private membership-checked receipt. */
 export function PostActions({ api, scope: { teamId, generation }, conversationId, post, locale, online, participant,
-  knownReplies, threadComplete, openForReply, needsThread, loadThread, onReply, children }: Props) {
+  knownReplies, threadComplete, unreadReplies, unreadAnchor, openForReply, needsThread, loadThread, onReply, children }: Props) {
   const t = useTeamsText(locale), threadId = useId();
   const replyButton = useRef<HTMLButtonElement>(null);
   const bar = useRef<HTMLDivElement>(null), version = useRef(0), saving = useRef(false);
@@ -86,6 +88,9 @@ export function PostActions({ api, scope: { teamId, generation }, conversationId
   const replyCount = replies === undefined && knownReplies > 0 ? `${count(knownReplies)}+` : count(replies);
   const replyLabel = t(onReply ? 'teams_message_reply' : 'tw_channel_replies'), likeLabel = t(liked ? 'tw_post_unlike' : 'tw_post_like'), viewsLabel = t('tw_post_views');
   return <div className="tw-post-discussion">
+    {!open && unreadReplies ? <div className="tw-unread" data-unread-divider={unreadAnchor ? '' : undefined}>
+      <span>{t('teams_new_messages_divider')}</span>
+    </div> : null}
     <div ref={bar} className="tw-post-actions" role="group" aria-label={t('teams_message_actions')}>
       <button ref={replyButton} type="button" aria-expanded={open} aria-controls={threadId} aria-label={`${replyLabel} · ${replies ?? replyCount}`} title={replyLabel}
         onClick={() => { if (onReply) { setOpen(true); onReply(); } else setOpen(!open); }}>

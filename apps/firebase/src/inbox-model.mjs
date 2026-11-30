@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { messageMentionRecipients } from './team-mentions.mjs';
 export const DAY = 86400000;
+export const messageUnreadJobID = 'messageUnread';
 export const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const cursor = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const generation = cursor.positive();
 const key = z.string().regex(/^(team|service|assistant):[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$/u);
 const target = { key, generation };
+const noticeId = z.string().regex(/^[a-f0-9]{64}$/u);
 const page = {
   after: z
     .object({
@@ -60,12 +62,20 @@ const listScope = {
   category: z.enum(['team', 'friend', 'service', 'assistant', 'messages']).optional()
 };
 export const command = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('bootstrapMessageUnread') }).strict(),
   z.object({ action: z.literal('list'), ...page, ...listScope }).strict(),
-  z.object({ action: z.literal('teamUnread') }).strict(),
+  z.object({ action: z.literal('teamUnread'), teamIds: z.array(id).max(30).optional() }).strict(),
   z
-    .object({ action: z.literal('notice'), id: z.string().regex(/^[a-f0-9]{64}$/u), deviceId: id.optional() })
+    .object({ action: z.literal('notice'), id: noticeId, deviceId: id.optional() })
     .strict(),
   z.object({ action: z.literal('notices'), deviceId: id.optional(), ...page }).strict(),
+  z.object({ action: z.literal('notificationCandidates'), deviceId: id, ...page }).strict(),
+  z.object({ action: z.literal('notificationItems'), ids: z.array(noticeId).min(1).max(50) }).strict(),
+  z.object({ action: z.literal('notificationCount') }).strict(),
+  z.object({ action: z.literal('notificationSeen'), ids: z.array(noticeId).min(1).max(50) }).strict(),
+  z.object({
+    action: z.literal('notificationObserved'), ...target, messageIds: z.array(id).min(1).max(50)
+  }).strict(),
   z.object({ action: z.literal('get'), key, generation: generation.optional() }).strict(),
   z.object({ action: z.literal('markRead'), ...read.shape }).strict(),
   z.object({ action: z.literal('markAllReadSnapshot'), operationId: id, requestedAt: cursor.optional(), ...listScope }).strict(),
@@ -214,9 +224,9 @@ const visibleHumanKinds = new Set(['text', 'status', 'question', 'task_ref', 'ap
 export function isHumanInboxMessage(message) {
   return message?.author?.kind === 'user' && !message.recalled && visibleHumanKinds.has(message.kind);
 }
-export function messageEvent(m, uid, conversation, reply) {
+export function messageEvent(m, uid, conversation, reply, mentionUids) {
   if (!isHumanInboxMessage(m) || m.author.uid === uid) return null;
-  const mention = messageMentionRecipients(m).includes(uid);
+  const mention = mentionUids ? mentionUids.has(uid) : messageMentionRecipients(m).includes(uid);
   return {
     cursor: m.seq,
     kind: mention

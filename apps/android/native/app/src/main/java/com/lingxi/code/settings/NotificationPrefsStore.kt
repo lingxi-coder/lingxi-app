@@ -59,7 +59,7 @@ class NotificationPrefsStore(context: Context) {
     }
 
     private companion object {
-        const val PREFERENCES_NAME = "notification_settings"
+        const val PREFERENCES_NAME = "notification_center_settings"
         const val KEY_ENABLED = "enabled"
         const val KEY_IDLE_PROMPT = "idlePromptNotifEnabled"
         const val KEY_INPUT_NEEDED = "inputNeededNotifEnabled"

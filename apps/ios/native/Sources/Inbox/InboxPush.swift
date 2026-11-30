@@ -73,32 +73,16 @@ struct InboxPush: Equatable, Sendable {
     static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
 
     var isAction: Bool {
-        ["approval", "input", "pending_input", "pending_approval", "waiting_for_input", "waiting_for_approval"].contains(eventKind)
+        ["approval", "input"].contains(eventKind)
     }
 
-    static func parse(_ payload: [AnyHashable: Any], currentUID: String?, enabled: Bool,
-                      now: Int64 = Self.now) -> Self? {
-        guard enabled, let currentUID, payload["kind"] as? String == "inbox",
+    static func notificationID(_ payload: [AnyHashable: Any], currentUID: String?,
+                               now: Int64 = Self.now) -> String? {
+        guard let currentUID, payload["kind"] as? String == "notification",
               payload["recipientUid"] as? String == currentUID,
-              let key = payload["key"] as? String,
-              let generation = integer(payload["generation"]),
-              let ref = InboxRef(key: key, generation: generation),
-              let rawRoute = payload["route"] as? String, rawRoute.hasPrefix("inbox/"),
-              String(rawRoute.dropFirst(6)).removingPercentEncoding == key,
-              let through = integer(payload["through"]), through >= 0,
-              let eventKind = payload["eventKind"] as? String, InboxRef.safe(eventKind),
-              let expiration = integer(payload["expiresAt"]), expiration > now else { return nil }
-        let eventID = (payload["notificationId"] as? String).flatMap { $0.utf8.count <= 512 ? $0 : nil }
-            ?? "\(key):\(generation):\(eventKind):\(through)"
-        let messageID = payload["messageId"] as? String
-        let taskID = payload["taskId"] as? String
-        guard messageID.map(InboxRef.safe) ?? true, taskID.map(InboxRef.safe) ?? true else { return nil }
-        return Self(ref: ref, recipient: currentUID, through: through, eventKind: eventKind,
-                    eventID: eventID, expiresAt: Int64(expiration), messageId: messageID, taskId: taskID)
-    }
-
-    private static func integer(_ value: Any?) -> Int? {
-        if let string = value as? String { return Int(string) }
-        return value as? Int
+              let id = payload["notificationId"] as? String, NotificationRow.validID(id),
+              payload["route"] as? String == "notifications/" + id,
+              let raw = payload["expiresAt"] as? String, let expires = Int64(raw), expires > now else { return nil }
+        return id
     }
 }

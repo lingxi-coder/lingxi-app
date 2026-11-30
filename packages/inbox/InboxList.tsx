@@ -5,16 +5,14 @@ import {
   isUnread,
   type InboxFilter,
   type InboxItem,
-  type InboxNoticeTarget,
 } from './contracts.js';
 import type { InboxController } from './controller.js';
-import { NoticeHistory } from './NoticeHistory.js';
 import { inboxErrorText } from './errors.js';
 import './inbox.css';
 
 export interface InboxListProps {
   controller: InboxController;
-  onOpen: (item: InboxItem, noticeTarget?: InboxNoticeTarget) => void | Promise<void>;
+  onOpen: (item: InboxItem) => void | Promise<void>;
   locale?: string;
   activeKey?: string;
   heading: ReactNode;
@@ -66,7 +64,6 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
     [viewport, setViewport] = useState(560);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchToggle = useRef<HTMLButtonElement>(null);
-  const [history, setHistory] = useState(false);
   const [actionKey, setActionKey] = useState(''),
     [error, setError] = useState('');
   const [height, setHeight] = useState(64),
@@ -217,9 +214,6 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                   </button>
                 ))}
               </div>
-              <button type="button" aria-pressed={history} onClick={() => setHistory(!history)}>
-                {cn ? '通知历史' : 'Notification history'}
-              </button>
               <button
                 type="button"
                 aria-pressed={state.archived}
@@ -279,10 +273,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
         </div>
       </div>
       {state.batchBusy ? <p role="status">{cn ? '正在标为已读…' : 'Marking conversations read…'}</p> : null}
-      {history ? <NoticeHistory controller={controller} cn={cn} onOpen={onOpen} /> : null}
-      {state.offline ? <p role="status">{state.cloudUnavailable
-        ? (cn ? '云端会话暂不可用，本机会话仍可使用。' : 'Cloud conversations are unavailable. Local chats are still available.')
-        : (cn ? '离线' : 'Offline')}</p> : null}
+      {state.offline ? <p role="status">{cn ? '离线' : 'Offline'}</p> : null}
       {state.error || error ? (
         <p role="alert">
           {inboxErrorText(error || state.error, cn)}{' '}

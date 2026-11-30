@@ -57,8 +57,8 @@ final class TabLogicTests: XCTestCase {
         }
     }
 
-    func testTheTabsAreChatsBotsTeamsFriendsSettings() {
-        XCTAssertEqual(AppTab.allCases, [.chats, .bots, .teams, .friends, .settings])
+    func testThePrimaryTabsPlaceNotificationsAfterChats() {
+        XCTAssertEqual(AppTab.destinations, [.chats, .notifications, .bots, .teams, .friends])
     }
 
     func testLinkTargetsMapToTabs() {

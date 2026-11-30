@@ -183,6 +183,15 @@ private struct HostedServiceSessionView: View {
                             }
                             ForEach(model.messages) { message in
                                 HostedServiceMessageCell(message: message, service: service)
+                                    .onGeometryChange(for: Bool.self) { proxy in
+                                        let frame = proxy.frame(in: .scrollView(axis: .vertical))
+                                        let viewport = proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? 0
+                                        return InboxReadVisibility.isExposed(top: frame.minY, bottom: frame.maxY, viewport: viewport)
+                                    } action: { exposed in
+                                        if exposed { visibleIDs.insert(message.seq) }
+                                        else { visibleIDs.remove(message.seq) }
+                                    }
+                                    .onDisappear { visibleIDs.remove(message.seq) }
                                     .id(message.seq)
                             }
                             ForEach(model.tasks.filter { $0.state != "completed" }) { task in taskLine(task) }
@@ -190,7 +199,6 @@ private struct HostedServiceSessionView: View {
                         }
                         .scrollTargetLayout()
                     }
-                    .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.1) { ids in visibleIDs = Set(ids) }
                     .onChange(of: model.messages.last?.seq) { _, _ in
                         withAnimation(.lxMotion(reduceMotion)) { proxy.scrollTo("end", anchor: .bottom) }
                     }

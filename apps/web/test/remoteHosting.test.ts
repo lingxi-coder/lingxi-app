@@ -66,12 +66,13 @@ test('security zones have disjoint policy patterns', () => {
 });
 
 test('the workspace alone gets Firestore connectivity and invitation and friend links suppress referrers', () => {
-  // Chat, Messages, Projects, Teams, Friends and Bot services are one security zone with one policy: the router moves
+  // Chat, Messages, Notifications, Projects, Teams, Friends and Bot services share one policy: the router moves
   // between them with pushState, so a document keeps the policy it was first loaded with. Never cached, and never leaking
   // a conversation, team or friend id in a referrer (D1).
   const teamPolicy = policyFor(WORKSPACE);
   assert.ok(teamPolicy);
-  for (const route of ['/chat', '/chat/team/a/b', '/inbox', '/projects/x', '/teams', '/teams/t', '/friends', '/friends/requests', '/services', '/services/s'])
+  for (const route of ['/chat', '/chat/team/a/b', '/inbox', '/notifications', '/notifications/' + 'a'.repeat(64),
+    '/projects/x', '/teams', '/teams/t', '/friends', '/friends/requests', '/services', '/services/s'])
     assert.ok(matches(WORKSPACE, route), route);
   assert.ok(!matches(WORKSPACE, '/chatter') && !matches(WORKSPACE, '/remote'));
   assert.ok(directives(teamPolicy).get('connect-src')!.includes('https://firestore.googleapis.com'));
@@ -89,7 +90,7 @@ test('the workspace alone gets Firestore connectivity and invitation and friend 
 });
 
 // Firebase Hosting's globs, as far as firebase.json uses them: `**` crosses `/`, `*` does not, `{a,b}` is either.
-const WORKSPACE = '/{chat,inbox,projects,teams,friends,services}{,/**}';
+const WORKSPACE = '/{chat,inbox,notifications,projects,teams,friends,services}{,/**}';
 const escapeLiteral = (text: string): string => text.replace(/[.+?^${}()|[\]\\]/gu, '\\$&');
 const globBody = (glob: string): string => glob.split('**').map((part) => part.split('*').map(escapeLiteral).join('[^/]*')).join('.*');
 const braceBody = (glob: string): string => {

@@ -90,7 +90,7 @@ import { HostController, resolveSavedConversationTranscript } from './host.js';
 import { HostNotifier } from './notifications.js';
 import { InboxService } from './inbox/service.js';
 import { installInboxIpc } from './inbox/ipc.js';
-import { NotificationDeliveryLedger } from './inbox/deliveryLedger.js';
+import { clearOldNotificationFiles, NotificationDeliveryLedger } from './inbox/deliveryLedger.js';
 import { hostname as inboxSourceName } from 'node:os';
 import { notificationPresentation } from './notificationPresentation.js';
 import { BOT_PERMISSION_TIMEOUT_SECS, DiagnosticBuffer, diagnosticEvent, sanitizeDiagnostic, resolveModBunExecutable } from './host-utils.js';
@@ -419,6 +419,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const sessionCatalog = new ProjectSessionCatalog(catalogOptions);
   const productPaths = await sessionCatalog.productPaths();
   const settings = new SettingsStore(userData, productPaths.workspaceRoot);
+  clearOldNotificationFiles(userData, dirname(settings.settingsPath));
   flushConversationSpaces = () => settings.conversationSpaces.flush();
   let lastComputerRevision = '';
   const computerSettings = new ComputerSettingsStore(userData, {
@@ -851,7 +852,12 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     account, teams: teamsService, userData,
     sourceCredentials: accountSessionStore(join(userData, 'inbox', 'source-credentials.enc'), safeStorage),
     isFocused: () => windowFocused,
-    notificationsEnabled: () => settings.getPublic().notifications?.enabled !== false,
+    notificationsEnabled: kind => {
+      const preferences = settings.getPublic().notifications;
+      return preferences?.enabled !== false &&
+        (!['approval', 'input'].includes(kind ?? '') || preferences?.inputNeededNotifEnabled !== false) &&
+        (kind !== 'completion' || preferences?.taskCompleteNotifEnabled !== false);
+    },
     localSessions: async () => {
       const spaces = settings.conversationSpaces.snapshot();
       const { sessions } = await sessionCatalog.listComplete(spaces.globalWorkspaces.chat, 'all');

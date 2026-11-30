@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { InboxNoticeTarget } from './contracts.js';
 import { executionCommand, type TeamTaskView } from '../teams/execution.js';
+import { readHeldReplies } from '../teams/held-replies.js';
 import { serviceCommand, type HostedServicesApi } from '../teams/hosted-service.js';
 import type { MessageApi } from '../teams/messages.js';
 
@@ -39,6 +40,15 @@ export async function readSourceNotice(
           );
     if (task.taskId !== target.taskId || task.conversationId !== scope.conversationId)
       throw Error('TARGET_UNAVAILABLE');
+    if (task.state === 'awaiting_approval' && 'messages' in api) {
+      const replies = await readHeldReplies(api, { teamId: scope.sourceId, generation: scope.generation },
+        { sharedBotId: task.sharedBotId, conversationId: scope.conversationId });
+      return { task, text: replies.find(reply => reply.taskId === task.taskId)?.text };
+    }
+    if (task.wait && target.messageId && task.wait.messageId === target.messageId) {
+      const message = await readSourceNotice(api, scope, { ...target, taskId: undefined });
+      return { ...message, task };
+    }
     return { task };
   }
   if (!Number.isSafeInteger(target.through) || target.through < 1) throw Error('TARGET_UNAVAILABLE');
@@ -123,8 +133,8 @@ export function SourceNoticePreview({
           {cn ? '这条通知的内容已不可用。' : 'The content of this notification is no longer available.'}
         </p>
       ) : task ? (
-        <p>
-          {task.wait?.kind === 'tool_approval'
+        <>
+          <p>{task.wait?.kind === 'tool_approval' || task.state === 'awaiting_approval'
             ? cn
               ? '待批准'
               : 'Approval needed'
@@ -132,8 +142,9 @@ export function SourceNoticePreview({
               ? cn
                 ? '待输入'
                 : 'Input needed'
-              : task.state}
-        </p>
+              : task.state}</p>
+          {value?.text ? <p>{value.text}</p> : null}
+        </>
       ) : value ? (
         <p>{value.recalled ? (cn ? '此消息已撤回。' : 'This message was recalled.') : value.text}</p>
       ) : null}

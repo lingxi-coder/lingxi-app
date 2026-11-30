@@ -4,8 +4,6 @@ import {
   orderItems,
   type InboxCategory,
   type InboxQueryCategory,
-  type InboxCursor,
-  type InboxNotice,
   type InboxFilter,
   type InboxItem,
   type InboxMutation,
@@ -17,13 +15,13 @@ import {
 import { browserInboxStorage, enqueue, type InboxStorage } from './storage.js';
 
 export interface InboxSnapshot {
-  cloudUnavailable?: boolean;
   items: InboxItem[];
   filter: InboxFilter;
   category?: InboxCategory;
   searchPrefix?: string;
   archived: boolean;
   badge: number;
+  messageBadge: number;
   hasMore: boolean;
   busy: boolean;
   offline: boolean;
@@ -36,7 +34,8 @@ interface Options {
   request: InboxRequest;
   storage?: InboxStorage;
   scope?: 'messages' | 'assistant';
-  watch?: (dirty: () => void, badge: (n: number) => void, error: (e: Error) => void) => () => void;
+  watch?: (dirty: () => void, badge: (n: number) => void, error: (e: Error) => void,
+    messageBadge?: (n: number | undefined) => void, connection?: (online: boolean) => void) => () => void;
 }
 const LEASE_MS = 5 * 60_000;
 const message = (error: unknown) => (error instanceof Error ? error.message : 'INBOX_REQUEST_FAILED');
@@ -56,6 +55,7 @@ export class InboxController {
     filter: 'all',
     archived: false,
     badge: 0,
+    messageBadge: 0,
     hasMore: false,
     busy: true,
     offline: false,
@@ -76,6 +76,8 @@ export class InboxController {
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private stop?: () => void;
   private verifiedUntil = 0;
+  private browserOffline = false;
+  private watchOffline = false;
   private partialLocal = new Set<string>();
   private rerun = false;
   private pages = 1;
@@ -103,12 +105,32 @@ export class InboxController {
     clearTimeout(this.expiry);
     this.expiry = setTimeout(
       () => {
-        if (this.state.offline)
-          this.set({ items: this.state.items.filter((i) => this.partialLocal.has(i.key)), hasMore: false });
+        if (this.state.offline) this.enterOffline();
       },
       Math.max(0, verifiedAt + LEASE_MS - Date.now()),
     );
   }
+  private enterOffline(error?: string) {
+    const expired = this.verifiedUntil <= Date.now();
+    if (expired) this.next = undefined;
+    this.set({
+      offline: true,
+      ...(error === undefined ? {} : { error }),
+      ...(expired ? { items: this.state.items.filter(item => this.partialLocal.has(item.key)), hasMore: false } : {}),
+    });
+  }
+  private onOffline = () => {
+    this.browserOffline = true;
+    this.enterOffline();
+  };
+  private onOnline = () => {
+    this.browserOffline = false;
+    this.dirty();
+  };
+  private onWatchConnection = (online: boolean) => {
+    this.watchOffline = !online;
+    if (!online) this.enterOffline();
+  };
   private dirty = () => {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout(() => {
@@ -128,6 +150,9 @@ export class InboxController {
     globalThis.removeEventListener?.('online', this.replayOutbox);
     this.outboxOnly = false;
     this.started = true;
+    this.browserOffline = globalThis.navigator?.onLine === false;
+    globalThis.addEventListener?.('online', this.onOnline);
+    globalThis.addEventListener?.('offline', this.onOffline);
     // Render the last authorized first page before the network request. Source access expires when offline.
     try {
       const saved = await this.storage.update(this.options.uid, (record) => ({
@@ -171,14 +196,16 @@ export class InboxController {
             })
             .catch(() => {});
         }
-        this.set({
-          offline: true,
-          error: message(error),
-          ...(forbidden(error.message) ? { items: [], badge: 0, hasMore: false } : {}),
-        });
+        if (forbidden(error.message))
+          this.set({ offline: true, error: message(error), items: [], badge: 0, messageBadge: 0, hasMore: false });
+        else this.enterOffline(message(error));
       },
+      (count) => {
+        const messageBadge = count ?? 0;
+        if (this.state.messageBadge !== messageBadge) this.set({ messageBadge });
+      },
+      this.onWatchConnection,
     );
-    globalThis.addEventListener?.('online', this.dirty);
     await Promise.all([this.refresh(), this.drain()]);
   }
   async setFilter(
@@ -218,20 +245,6 @@ export class InboxController {
       return '';
     }
   }
-  notice = async (id: string) => {
-    const { item } = await this.options.request<{ item: InboxNotice }>({ action: 'notice', id });
-    if (this.closed || item.id !== id || item.lastActivityAt <= Date.now() - 30 * 86400000)
-      throw new Error('NOTICE_MISSING');
-    return item;
-  };
-  notices = async (after?: InboxCursor) => {
-    const page = await this.options.request<{ items: InboxNotice[]; next?: InboxCursor | null }>({
-      action: 'notices',
-      ...(after ? { after } : {}),
-    });
-    if (this.closed) throw new Error('INVALID_SESSION');
-    return page;
-  };
   get = async (key: string, generation?: number) => {
     const { item } = await this.options.request<{ item: InboxItem }>({
       action: 'get',
@@ -298,8 +311,7 @@ export class InboxController {
         items: searchPrefix ? [...rows.values()] : [...rows.values()].sort(orderItems),
         hasMore: !!cursor,
         busy: false,
-        offline: !!first?.partialOffline,
-        cloudUnavailable: !!first?.cloudUnavailable,
+        offline: !!first?.partialOffline || this.browserOffline || this.watchOffline,
         error: '',
       });
       if (first?.partialOffline) return;
@@ -320,8 +332,10 @@ export class InboxController {
         busy: false,
         offline: true,
         error: reason,
+        ...(forbidden(reason) ? { messageBadge: 0 } : {}),
         ...(forbidden(reason) || this.verifiedUntil <= Date.now()
-          ? { items: [], hasMore: false, badge: 0 }
+          ? { items: forbidden(reason) ? [] : this.state.items.filter(item => this.partialLocal.has(item.key)),
+              hasMore: false, badge: 0 }
           : {}),
       });
       if (forbidden(reason))
@@ -572,7 +586,7 @@ export class InboxController {
           await this.storage.update(this.options.uid, (record) => {
             if (record.queue[0]?.lease?.owner === this.owner) delete record.queue[0].lease;
           });
-          this.set({ items: [], hasMore: false, badge: 0, error: reason });
+          this.set({ items: [], hasMore: false, badge: 0, messageBadge: 0, error: reason });
           break;
         }
         if (reason === 'PREFERENCE_REVISION_CONFLICT' && head.command.action === 'preferences') {
@@ -636,7 +650,8 @@ export class InboxController {
     clearTimeout(this.batchTimer);
     clearTimeout(this.refreshTimer);
     this.stop?.();
-    globalThis.removeEventListener?.('online', this.dirty);
+    globalThis.removeEventListener?.('online', this.onOnline);
+    globalThis.removeEventListener?.('offline', this.onOffline);
     globalThis.removeEventListener?.('online', this.replayOutbox);
     this.listeners.clear();
   }

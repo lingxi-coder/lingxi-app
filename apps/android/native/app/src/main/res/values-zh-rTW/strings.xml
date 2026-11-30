@@ -3653,4 +3653,23 @@
     <string name="teams_visualization_more">更多資料集</string>
     <string name="teams_visualization_audience">分享對象</string>
     <string name="teams_visualization_audience_fmt">分享對象：%1$s</string>
+    <string name="notifications_title">通知</string>
+    <string name="notifications_empty">暫無通知</string>
+    <string name="notifications_unseen_count">%1$d 則未看</string>
+    <string name="notifications_message_count">%1$d 則訊息</string>
+    <string name="notifications_invite">團隊邀請</string>
+    <string name="notifications_mention">提及你</string>
+    <string name="notifications_reply">回覆了你</string>
+    <string name="notifications_dm">好友私訊</string>
+    <string name="notifications_approval">待核准</string>
+    <string name="notifications_input">待回覆</string>
+    <string name="notifications_completion">任務完成</string>
+    <string name="notifications_failure">任務失敗</string>
+    <string name="notifications_message">頻道訊息</string>
+    <string name="notifications_accepted">已接受</string>
+    <string name="notifications_approved">已核准</string>
+    <string name="notifications_declined">已拒絕</string>
+    <string name="notifications_processed">已處理</string>
+    <string name="notifications_unavailable">已失效</string>
+    <string name="notifications_more">載入更多</string>
 </resources>

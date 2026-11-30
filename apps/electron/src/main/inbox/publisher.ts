@@ -92,8 +92,8 @@ export class SummaryPublisher {
       // The newer profile is authoritative; replaying a migration against its new revision would clobber an owner's edit.
       result = await this.post(uid, epoch, { action: 'get', key, generation });
     }
-    if (result.item && !this.stopped && this.context().epoch === epoch)
-      this.store.remember(JSON.stringify(uid), result.item);
+    if (result.item?.key === key && result.item.ref.generation === generation && !this.stopped && this.context().epoch === epoch)
+      this.store.rememberMirror(JSON.stringify(uid), result.item);
   }
   private async syncPromotedRead(uid: string, epoch: number, key: string, generation: number, ceiling: number) {
     const through = this.store.promotedRead(uid, key);

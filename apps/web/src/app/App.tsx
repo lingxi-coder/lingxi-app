@@ -1,5 +1,6 @@
 import { OpenLinkPage } from '../pages/OpenLinkPage';
 import { lazy, Suspense, useEffect, useState } from 'react';
+import WorkspaceNotifications from '../inbox/WorkspaceNotifications';
 import { ConsoleLayout } from '../layouts/ConsoleLayout';
 import { PrivacyPage, DataDeletionPage } from '../pages/PrivacyPage';
 import { LoginPage } from '../pages/LoginPage';
@@ -48,6 +49,8 @@ export function App() {
       document.title = locale === 'zh' ? '对话 — 灵犀 LingXi' : 'Chat — LingXi';
     } else if (route === '/inbox' || route.startsWith('/inbox/')) {
       document.title = locale === 'zh' ? '消息 — 灵犀 LingXi' : 'Messages — LingXi';
+    } else if (route === '/notifications' || route.startsWith('/notifications/')) {
+      document.title = locale === 'zh' ? '通知 — 灵犀 LingXi' : 'Notifications — LingXi';
     } else if (route === '/services' || route.startsWith('/services/')) {
       document.title = locale === 'zh' ? 'Bot 服务 — 灵犀 LingXi' : 'Bot services — LingXi';
     } else if (route === '/teams' || route === '/teams/join') {
@@ -85,15 +88,21 @@ export function App() {
     onRegionChange: setRegion,
   };
 
-  if (route === '/chat' || route.startsWith('/chat/')) return <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>}><ChatPage locale={locale} target={parseChatRoute(route) ?? { kind: 'home' }} theme={theme} onLocaleChange={setLocale} onThemeToggle={() => setTheme((current) => (current === 'light' ? 'dark' : 'light'))} /></Suspense>;
+  const chat = parseChatRoute(route);
+  const workspace = (content: React.ReactNode) => <WorkspaceNotifications>
+    <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>}>
+      {content}
+    </Suspense>
+  </WorkspaceNotifications>;
+  if (chat) return workspace(<ChatPage locale={locale} target={chat} theme={theme} onLocaleChange={setLocale} onThemeToggle={() => setTheme((current) => (current === 'light' ? 'dark' : 'light'))} />);
   if (route === '/projects') return <Suspense fallback={null}><InboxPage locale={locale} projects /></Suspense>;
   if (route === '/inbox' || route.startsWith('/inbox/')) return <Suspense fallback={null}><InboxPage locale={locale} focusKey={route.startsWith('/inbox/')?decodeURIComponent(route.slice(7)):undefined} /></Suspense>;
   if (route.startsWith('/open/')) return <OpenLinkPage locale={locale} />;
-  if (route === '/teams' || route === '/teams/join') return <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载团队…' : 'Loading teams…'}</main>}><TeamsPage locale={locale} /></Suspense>;
+  if (route === '/teams' || route === '/teams/join') return workspace(<TeamsPage locale={locale} />);
 
   if (route === '/services' || route.startsWith('/services/')) return <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>}><ServicesPage locale={locale} serviceId={parseServiceRoute(route) ?? undefined} /></Suspense>;
 
-  if (route === '/friends' || route === '/friends/add') return <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载好友…' : 'Loading friends…'}</main>}><FriendsPage locale={locale} route={route} badge={friendsBadge} onBadge={setFriendsBadge} /></Suspense>;
+  if (route === '/friends' || route === '/friends/add') return workspace(<FriendsPage locale={locale} route={route} badge={friendsBadge} onBadge={setFriendsBadge} />);
 
   if (isRemoteRoute(route) || route === '/login/remote') {
     const fallback = <main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>;

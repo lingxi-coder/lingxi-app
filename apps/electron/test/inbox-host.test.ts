@@ -3,11 +3,15 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { InboxItem, InboxPage } from '../../../packages/inbox/contracts.js';
+import type { InboxItem, InboxPage, InboxNotice, NotificationPage } from '../../../packages/inbox/contracts.js';
+import { InboxController } from '../../../packages/inbox/controller.js';
+import { emptyRecord } from '../../../packages/inbox/storage.js';
 import { InboxService, type DesktopInboxSession, type InboxOptions } from '../src/main/inbox/service.js';
 import { bindInboxIpc } from '../src/main/inbox/bindIpc.js';
 import { DELIVERY_RETENTION_MS, NotificationDeliveryLedger } from '../src/main/inbox/deliveryLedger.js';
-import { NoticeDelivery } from '../src/main/inbox/notices.js';
+import { LocalNotifications } from '../src/main/inbox/localNotifications.js';
+import { NoticeDelivery } from '../src/main/inbox/notificationDelivery.js';
+import { LocalInboxStore, localEntry } from '../src/main/inbox/local.js';
 import type { AccountSessionStore } from '../src/main/account.js';
 
 const key = 'assistant:source:session';
@@ -96,6 +100,73 @@ function fixture(
     },
   };
 }
+
+test('Desktop Messages receives the exact count while its list is blocked and clears it at account changes', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-message-badge-'));
+  let publishBadge: ((count: number | undefined) => void) | undefined;
+  let releaseList!: () => void, confirmBootstrap!: () => void;
+  let listCalls = 0, bootstrapCalls = 0;
+  const blockedList = new Promise<void>(resolve => { releaseList = resolve; });
+  const bootstrapRequested = new Promise<void>(resolve => { confirmBootstrap = resolve; });
+  const { service, setUid } = fixture('owner', [row()], dir, {
+    watch: (_sdk, _db, _uid, _dirty, badge, _error, messageBadge) => {
+      badge(10);
+      publishBadge = messageBadge;
+      return () => {};
+    },
+    fetcher: async (_url, init) => {
+      const { action } = JSON.parse(String(init?.body));
+      if (action === 'list') {
+        listCalls++;
+        await blockedList;
+      }
+      if (action === 'bootstrapMessageUnread') {
+        bootstrapCalls++;
+        confirmBootstrap();
+      }
+      return Response.json({ items: [], next: null });
+    },
+  });
+  const record = emptyRecord();
+  const inbox = new InboxController({ uid: 'owner', scope: 'messages', request: command => service.request('owner', command),
+    storage: { update: async (_uid, fn) => fn(record) },
+    watch: (dirty, badge, error, messageBadge) => service.onSignal(signal => {
+      if (signal.uid !== 'owner') return;
+      if (signal.type === 'messageBadge') messageBadge?.(signal.count);
+      if (signal.type === 'badge') badge(signal.count ?? 0);
+      if (signal.type === 'dirty') dirty();
+      if (signal.type === 'error') error(new Error(signal.error));
+    }),
+  });
+  t.after(() => { releaseList(); inbox.close(); service.close(); rmSync(dir, { recursive: true, force: true }); });
+  service.start();
+  const started = inbox.start();
+  for (let i = 0; !publishBadge || !listCalls; i++) {
+    assert.ok(i < 100);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(service.messageBadge('owner'), undefined);
+  publishBadge(undefined);
+  publishBadge(undefined);
+  await bootstrapRequested;
+  publishBadge(32);
+  assert.equal(inbox.getSnapshot().messageBadge, 32);
+  assert.equal(inbox.getSnapshot().busy, true);
+  publishBadge(0);
+  assert.equal(inbox.getSnapshot().messageBadge, 0);
+  assert.equal(listCalls, 1);
+  assert.equal(bootstrapCalls, 1);
+  releaseList();
+  await started;
+  publishBadge(7);
+  await inbox.setFilter('unread', 'friend', false, 'missing');
+  assert.equal(inbox.getSnapshot().messageBadge, 7);
+  const oldPublishBadge = publishBadge;
+  setUid('other');
+  oldPublishBadge(32);
+  assert.equal(service.messageBadge('other'), undefined);
+  assert.equal(inbox.getSnapshot().messageBadge, 0);
+});
 
 test('signed-out local reads survive restart, keep manual revision, count only semantic ordinals, preserve pending actions and exact open ref', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-local-'));
@@ -277,10 +348,11 @@ test('pending cloud notices re-check server eligibility before delivery and resp
     alerts: string[] = [];
   let canceled = false,
     visible = false;
-  const post = async (_uid: string, _epoch: number, command: { deviceId: string }) => {
+  const actions: string[] = [];
+  const post = async (_uid: string, _epoch: number, command: { action: string; deviceId: string; id?: string }) => {
+    actions.push(command.action);
     assert.equal(command.deviceId, 'device-1');
-    return {
-      items: [
+    const items = [
         {
           id: 'pending',
           key,
@@ -299,8 +371,10 @@ test('pending cloud notices re-check server eligibility before delivery and resp
           deliverAfter: now,
           deliverable: true,
         },
-      ],
-    };
+      ];
+    if (command.action === 'notice') return { item: items.find(row => row.id === command.id) };
+    assert.equal(command.action, 'notificationCandidates');
+    return { items };
   };
   const notices = new NoticeDelivery(
     post as never,
@@ -318,16 +392,17 @@ test('pending cloud notices re-check server eligibility before delivery and resp
   );
   t.after(() => notices.reset());
   visible = true;
-  notices.changed('a', 1);
+  notices.changed('a', 1, { count: 2, shards: { '0': { revision: 1 } } });
   await wait(170);
   assert.deepEqual(alerts, []);
   canceled = true;
   visible = false;
-  notices.changed('a', 1);
+  notices.changed('a', 1, { count: 2, shards: { '0': { revision: 2, changes: [{ id: 'direct', state: 'changed' }] } } });
   await wait(350);
-  notices.changed('a', 1);
+  notices.changed('a', 1, { count: 2, shards: { '0': { revision: 2, changes: [{ id: 'direct', state: 'changed' }] } } });
   await wait(150);
   assert.deepEqual(alerts, ['team:t:c']);
+  assert.deepEqual(actions, ['notificationCandidates', 'notice', 'notice']);
 });
 
 test('one shared remote subscription is closed on account switch and late signals cannot update the new badge', async (t) => {
@@ -439,7 +514,62 @@ test('a signed-in account can open its private Assistant catalog offline, while 
   await assert.rejects(f.service.request('owner', { action: 'list' }), /SOURCE_ACCESS_REQUIRED/);
 });
 
-test('local result notifications require a new committed unread ordinal, honor mute and cancel on actual read', async (t) => {
+test('signed-in local notifications are independently visible while cloud is blocked, offline or denied', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-private-notifications-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now(), store = new LocalNotifications(dir, now);
+  const local: InboxNotice = { id: 'a'.repeat(64), key, kind: 'completion', generation: 1,
+    lastActivityAt: now, seenAt: null, title: 'Private result', sourceLabel: '' };
+  store.record(JSON.stringify('owner'), local, now);
+  store.close();
+  let denied = false, release!: () => void, started!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const fetched = new Promise<void>(resolve => { started = resolve; });
+  const { service } = fixture('owner', [row()], dir, {
+    fetcher: async () => {
+      started(); await blocked;
+      if (denied) return Response.json({ error: 'INVALID_SESSION' }, { status: 403 });
+      throw new TypeError('fetch failed');
+    },
+  });
+  t.after(() => service.close());
+  const request = service.request<NotificationPage>('owner', { action: 'notices' });
+  await fetched;
+  assert.deepEqual((await service.localNotificationPage('owner')).items, [local]);
+  assert.equal((await service.notificationSnapshot('owner')).localCount, 1);
+  assert.deepEqual((await service.request<NotificationPage>('owner', { action: 'notificationItems', ids: [local.id] })).items, [local]);
+  release();
+  assert.deepEqual(await request, { items: [local], next: null, localIds: [local.id], partialOffline: true });
+  assert.deepEqual(await service.request('owner', { action: 'notificationCount' }), { count: 1, localCount: 1, partialOffline: true });
+  denied = true;
+  await assert.rejects(service.request('owner', { action: 'notices' }), /INVALID_SESSION/);
+  await assert.rejects(service.request('owner', { action: 'notificationCount' }), /INVALID_SESSION/);
+  await assert.rejects(service.request('owner', { action: 'notificationItems', ids: [local.id, 'b'.repeat(64)] }), /INVALID_SESSION/);
+  await service.request('owner', { action: 'notificationSeen', ids: [local.id] });
+  assert.equal((await service.notificationSnapshot('owner')).count, 0);
+  await assert.rejects(service.localNotificationPage('another-user'), /INVALID_SESSION/);
+});
+
+test('SQLite retention rejects an evicted event across restart including same-time ordering', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-retention-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now(), scope = JSON.stringify('owner');
+  const event = (i: number): InboxNotice => ({ id: i.toString(16).padStart(64, '0'), key, kind: 'reply',
+    generation: 1, lastActivityAt: now, seenAt: null, sourceLabel: '', title: '' });
+  const first = new LocalNotifications(dir, now);
+  for (let i = 0; i <= 1000; i++) assert.equal(first.record(scope, event(i), now), true);
+  assert.deepEqual(first.trim(scope), [event(1000).id]);
+  first.close();
+  const second = new LocalNotifications(dir, now);
+  t.after(() => second.close());
+  assert.equal(second.record(scope, event(1000), now), false);
+  assert.equal(second.record(scope, event(1002), now), false);
+  assert.equal(second.count(scope, now), 1000);
+  assert.deepEqual(second.trim(scope), []);
+  assert.equal(second.record(JSON.stringify('another-user'), event(1000), now), true);
+});
+
+test('local result notifications fence cutover history, preserve muted records and cancel popups after reading', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-result-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row('session', Date.now() - 5100),
@@ -448,17 +578,17 @@ test('local result notifications require a new committed unread ordinal, honor m
   t.after(() => f.service.close());
   f.service.start();
   await new Promise((resolve) => setTimeout(resolve, 220));
-  assert.deepEqual(received, [key]);
+  assert.deepEqual(received, []);
   const update = (cursor: number, at: number) => {
     const a = JSON.parse(r.row.activity_json!);
     r.row.activity_json = JSON.stringify({ ...a, cursor, lastMeaningfulAt: at, sourceRevision: cursor });
     f.service.invalidateLocal();
   };
-  update(13, Date.now() - 4380);
+  update(13, Date.now());
   await new Promise((resolve) => setTimeout(resolve, 390));
   await f.service.request(null, { action: 'markRead', key, generation: 1, through: 13, manualUnreadRevision: 0 });
   await new Promise((resolve) => setTimeout(resolve, 360));
-  assert.deepEqual(received, [key]);
+  assert.deepEqual(received, []);
   await f.service.request(null, {
     action: 'preferences',
     expectedPreferencesRevision: 0,
@@ -466,9 +596,13 @@ test('local result notifications require a new committed unread ordinal, honor m
     generation: 1,
     patch: { notificationMode: 'none' },
   });
-  update(14, Date.now() - 5100);
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  assert.deepEqual(received, [key]);
+  update(14, Date.now());
+  await new Promise((resolve) => setTimeout(resolve, 5300));
+  assert.deepEqual(received, []);
+  const { items } = await f.service.request<import('../../../packages/inbox/contracts.js').NotificationPage>(null, { action: 'notices' });
+  assert.deepEqual(items.map(item => item.through), [14, 13]);
+  await f.service.request(null, { action: 'notificationSeen', ids: [items[0]!.id] });
+  assert.deepEqual(await f.service.request(null, { action: 'notificationCount' }), { count: 1 });
   assert.equal(f.service.allowsNotifications('session'), false);
 });
 
@@ -510,6 +644,8 @@ test('first-turn failures with zero results alert immediately, keep zero unread 
   r.row.activity_json = JSON.stringify(activity);
   const create = () => fixture(null, [r], dir, { notify: (notice) => notices.push(notice) });
   const a = create();
+  activity.failureAt = Date.now();
+  r.row.activity_json = JSON.stringify(activity);
   a.service.start();
   await new Promise((r) => setTimeout(r, 230));
   assert.equal(notices.length, 1);
@@ -863,20 +999,70 @@ test('Unread and Needs attention include muted archived chats, while All, badges
   assert.equal(item.pendingActionCount, 1);
 });
 
-test('missing cloud Inbox deployment preserves signed-in local conversations', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'inbox-missing-cloud-'));
+test('transient Inbox outage preserves signed-in local conversations', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-outage-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const html of [false, true]) {
-    const f = fixture('owner', [row()], dir, { fetcher: async () => html
-      ? new Response('<html>Not found</html>', { status: 404 })
-      : Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }) });
-    const page = await f.service.request<InboxPage>('owner', { action: 'list' });
-    assert.equal(page.partialOffline, true);
-    assert.equal(page.cloudUnavailable, true);
-    assert.equal(page.items[0].key, key);
-    await assert.rejects(f.service.request('other', { action: 'list' }), /INVALID_SESSION/);
-    f.service.close();
-  }
+  const f = fixture('owner', [row()], dir, { fetcher: async () => new Response(null, { status: 503 }) });
+  t.after(() => f.service.close());
+  const page = await f.service.request<InboxPage>('owner', { action: 'list' });
+  assert.equal(page.partialOffline, true);
+  assert.equal(page.items[0].key, key);
+  await assert.rejects(f.service.request('other', { action: 'list' }), /INVALID_SESSION/);
+});
+
+test('an older Desktop list cannot roll back an acknowledged Assistant read, reminder or preferences', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-inbox-mirror-order-'));
+  const session = row();
+  const entry = localEntry(session)!;
+  const older: InboxItem = { ...entry.item, manualUnread: true, manualUnreadRevision: 1,
+    preferencesRevision: 1, stateRevision: 2, pinOrder: 9 };
+  const confirmed: InboxItem = { ...older, readThrough: 12, unreadCount: 0, manualUnread: false,
+    manualUnreadRevision: 2, preferencesRevision: 3, stateRevision: 5, pinOrder: null, notificationMode: 'none' };
+  let started!: () => void, finish!: () => void, offline = false;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const response = new Promise<void>(resolve => { finish = resolve; });
+  const { service } = fixture('owner', [session], dir, { fetcher: async (_, init) => {
+    const command = JSON.parse(String(init?.body));
+    if (command.action === 'assistantSource') return Response.json({ enabled: true, generation: 1 });
+    if (offline) throw new TypeError('offline');
+    if (command.action === 'list') {
+      started();
+      await response;
+      return Response.json({ items: [older], next: null });
+    }
+    if (command.action === 'markRead') return Response.json({ item: confirmed });
+    return Response.json({ ok: true });
+  } });
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  await service.setSummarySync('owner', true);
+  const late = service.request<InboxPage>('owner', { action: 'list' });
+  await ready;
+  try {
+    await service.request('owner', { action: 'markRead', key, generation: 1, through: 12, manualUnreadRevision: 1 });
+  } finally { finish(); }
+  const state = (row: InboxItem) => [row.readThrough, row.unreadCount, row.manualUnread,
+    row.manualUnreadRevision, row.stateRevision, row.notificationMode, row.preferencesRevision, row.pinOrder];
+  assert.deepEqual(state((await late).items[0]!), state(confirmed));
+  offline = true;
+  assert.deepEqual(state((await service.request<{ item: InboxItem }>('owner', { action: 'get', key })).item), state(confirmed));
+  assert.deepEqual(state((await service.request<InboxPage>('owner', { action: 'list' })).items[0]!), state(confirmed));
+});
+
+test('Desktop Assistant mirrors merge personal versions independently and isolate source generations', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-inbox-mirror-generation-'));
+  const store = new LocalInboxStore(dir);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const entry = localEntry(row())!;
+  const initial: InboxItem = { ...entry.item, ref: { ...entry.item.ref, generation: 2 }, readThrough: 12, unreadCount: 0,
+    manualUnread: true, manualUnreadRevision: 2, preferencesRevision: 4, notificationMode: 'none' };
+  store.rememberMirror('owner', initial);
+  const merged = store.rememberMirror('owner', { ...initial, readThrough: 11, manualUnread: false,
+    manualUnreadRevision: 3, preferencesRevision: 1, notificationMode: 'all' })!;
+  assert.deepEqual([merged.readThrough, merged.manualUnread, merged.manualUnreadRevision,
+    merged.notificationMode, merged.preferencesRevision], [12, false, 3, 'none', 4]);
+  assert.equal(store.rememberMirror('owner', { ...entry.item, readThrough: 12 }), undefined);
+  const newGeneration = store.row('owner', entry, undefined, 3);
+  assert.deepEqual([newGeneration.ref.generation, newGeneration.readThrough, newGeneration.preferencesRevision], [3, 10, 0]);
 });
 
 test('Inbox refreshes a rejected token once while preserving permission denial', async (t) => {
@@ -904,48 +1090,20 @@ test('Inbox refreshes a rejected token once while preserving permission denial',
   assert.deepEqual(refreshes, [false]);
 });
 
-test('missing cloud service suspends auth-error subscriptions and reconnects after recovery', async (t) => {
+test('an HTTP outage leaves the account subscription enabled', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-cloud-watch-recovery-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   let available = false, watches = 0;
   const f = fixture('owner', [row()], dir, {
-    fetcher: async () => available ? Response.json({ items: [], next: null })
-      : Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }),
-    watch: () => { watches++; return () => {}; },
-  });
-  t.after(() => f.service.close());
-  await f.service.request('owner', { action: 'list' });
-  f.service.start();
-  await new Promise(resolve => setTimeout(resolve, 50));
-  assert.equal(watches, 0, 'unavailable deployment cannot replace local rows with SDK auth errors');
-  available = true;
-  const page = await f.service.request<InboxPage>('owner', { action: 'list' });
-  for (let i = 0; i < 100 && !watches; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(watches, 1, 'a successful cloud request restores subscriptions');
-  assert.equal(page.items[0].key, key);
-  assert.equal(page.cloudUnavailable, undefined);
-});
-
-test('late cloud connection cannot add a duplicate watcher after unavailable-service recovery', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'inbox-late-cloud-watch-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  let resolveFirst!: (value: never) => void;
-  const first = new Promise<never>(resolve => { resolveFirst = resolve; });
-  let connections = 0, watches = 0, available = false;
-  const f = fixture('owner', [row()], dir, {
-    teams: { firestore: async () => ++connections === 1 ? first : ({ db: {} } as never) },
-    fetcher: async () => available ? Response.json({ items: [], next: null })
-      : Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }),
+    fetcher: async () => available ? Response.json({ items: [], next: null }) : new Response(null, { status: 503 }),
     watch: () => { watches++; return () => {}; },
   });
   t.after(() => f.service.close());
   f.service.start();
-  await f.service.request('owner', { action: 'list' });
-  available = true;
-  await f.service.request('owner', { action: 'list' });
+  assert.equal((await f.service.request<InboxPage>('owner', { action: 'list' })).partialOffline, true);
   for (let i = 0; i < 100 && !watches; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(watches, 1);
-  resolveFirst({ db: {} } as never);
-  await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(watches, 1, 'a stale Firestore handshake must not install another listener');
+  available = true;
+  assert.equal((await f.service.request<InboxPage>('owner', { action: 'list' })).items[0].key, key);
+  assert.equal(watches, 1);
 });

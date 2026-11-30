@@ -3653,4 +3653,23 @@
     <string name="teams_visualization_more">More datasets</string>
     <string name="teams_visualization_audience">Share with</string>
     <string name="teams_visualization_audience_fmt">Share with: %1$s</string>
+    <string name="notifications_title">Notifications</string>
+    <string name="notifications_empty">No notifications</string>
+    <string name="notifications_unseen_count">%1$d unseen</string>
+    <string name="notifications_message_count">%1$d messages</string>
+    <string name="notifications_invite">Team invitation</string>
+    <string name="notifications_mention">Mentioned you</string>
+    <string name="notifications_reply">Replied to you</string>
+    <string name="notifications_dm">Direct message</string>
+    <string name="notifications_approval">Approval needed</string>
+    <string name="notifications_input">Input needed</string>
+    <string name="notifications_completion">Task completed</string>
+    <string name="notifications_failure">Task failed</string>
+    <string name="notifications_message">Channel message</string>
+    <string name="notifications_accepted">Accepted</string>
+    <string name="notifications_approved">Approved</string>
+    <string name="notifications_declined">Declined</string>
+    <string name="notifications_processed">Resolved</string>
+    <string name="notifications_unavailable">Unavailable</string>
+    <string name="notifications_more">Load more</string>
 </resources>

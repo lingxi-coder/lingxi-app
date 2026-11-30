@@ -5,7 +5,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { TeamsStore, createTeamsHandler } from '../src/teams.mjs';
 import { SharedBotsStore, deriveGrantPermit } from '../src/shared-bots.mjs';
-import { onTeamMessageCreated } from '../src/team-message-push.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { createTeamVisualizations } from '../src/team-visualizations.mjs';
 import { markupPackage, putFixtureParts } from './visualization-fixture.mjs';
@@ -519,17 +518,6 @@ test('execution 2: removed claim/start HTTP actions racing the new start produce
   const bodies = await Promise.all(results.map(response => response.json()));
   assert.equal(bodies.filter(body => body.execute === true).length, 1);
   assert.equal((await chatRef().collection('triggers').get()).size, 0);
-});
-test('execution 2: shared Bot reply sends one generic push without result body or preview', options, async () => {
-  const started = await start(), completed = await execute('completeTask', result(started));
-  const original = (await chatRef().collection('messages').doc(completed.replyId).get()).data();
-  const sent = [], device = { id: 'fixture-device', uid: member.uid, revision: 1, fcmInstallationId: 'fixture-fid',
-    expiresAt: { toMillis: () => now + 3600000 }, locale: 'zh-CN', appId: 'com.lingxi.code', platform: 'android' };
-  const pushStore = { async active(uid) { return uid === member.uid ? [device] : []; }, device() { return { async get() { return { data: () => device }; } }; } };
-  const args = { db, pushStore, messaging: { async send(value) { sent.push(value); } }, teamId, conversationId, messageId: completed.replyId, original, clock: () => now };
-  await Promise.all([onTeamMessageCreated(args), onTeamMessageCreated(args)]);
-  assert.equal(sent.length, 1); assert.equal(sent[0].data.body, '团队有新消息');
-  assert.ok(!JSON.stringify(sent).includes('passports'));
 });
 test('execution 2: host restart rotates a durable account fence without minting another execution permit', options, async () => {
   const started = await start(), saved = result(started);

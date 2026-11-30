@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { JsxEmit, ModuleKind, ScriptTarget, transpileModule } from 'typescript';
 import * as intent from '../src/teams/invite-intent';
 import type { User } from 'firebase/auth';
@@ -11,7 +11,7 @@ import type { MessageCommand } from '../../../packages/teams/messages';
 import { FakeTeams, conversation, team, until } from './support/fakeTeams';
 import { loadTeamsModule } from './support/loadTeamsModule';
 import { fakeAuthHook } from './support/fakeAuthHook';
-import { hostNode, reactTestRenderer, scenario, settle, textOf, withDom } from './support/workspacePage';
+import { editorNode, hostNode, reactTestRenderer, scenario, settle, textOf, withDom } from './support/workspacePage';
 
 const { TeamsWorkspaceView } = loadTeamsModule<typeof import('../src/teams/TeamsWorkspaceView')>(new URL('../src/teams/TeamsWorkspaceView', import.meta.url).pathname);
 const { SignInCard } = loadTeamsModule<typeof import('../src/teams/SignInCard')>(new URL('../src/teams/SignInCard', import.meta.url).pathname);
@@ -54,7 +54,10 @@ function browserTabs(context: TestContext, persistent: Pick<Storage, 'getItem' |
 }
 
 scenario('a channel invitation waits for sign-in and explicit confirmation', async context => {
-  const fixture = pageFixture(), tab = browserTabs(context, store());
+  const fixture = pageFixture(), { create, act } = reactTestRenderer();
+  let tree: ReturnType<typeof create>;
+  context.after(async () => act(async () => tree?.unmount()));
+  const tab = browserTabs(context, store());
   const teamId = 'team-aaaa', conversationId = 'room-aaaa';
   const location = tab(`?channelTeam=${teamId}&channel=${conversationId}&channelCode=${code}`, '/teams/join');
   fixture.fake.teams = [team(teamId)];
@@ -65,10 +68,12 @@ scenario('a channel invitation waits for sign-in and explicit confirmation', asy
     fixture.fake.conversations.set(teamId, [conversation(conversationId, { title: 'Morning Meeting' })]);
     return { conversationId } as T;
   };
-  const { create, act } = reactTestRenderer();
-  let tree: ReturnType<typeof create>;
-  context.after(async () => act(async () => tree?.unmount()));
-  await act(async () => { tree = create(createElement(fixture.Page, { locale: 'en' }), { createNodeMock: hostNode }); await settle(); });
+  await act(async () => {
+    tree = create(createElement(fixture.Page, { locale: 'en' }), {
+      createNodeMock: (element: ReactElement) => element.props.contentEditable ? editorNode() : hostNode(),
+    });
+    await settle();
+  });
   assert.match(textOf(tree!.toJSON()), /Sign in to review and confirm the invitation/);
   await act(async () => { fixture.signIn(); await settle(); });
   assert.equal(fixture.fake.commands.some(command => command.action === 'channelSettings'), false);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { isUnread, type InboxItem } from '../../../../packages/inbox/contracts';
 import { inboxErrorText } from '../../../../packages/inbox/errors';
+import { useNotificationCount } from '../../../../packages/inbox/NotificationCenter';
 import { teamsText } from '../../../../packages/teams/i18n';
 import { formatListTime } from '../../../../packages/teams/stream';
 import type { ChatTarget } from '../app/router';
@@ -15,6 +16,7 @@ export interface ChatSidebarProps {
   target: ChatTarget;
   rows: readonly InboxItem[];
   agentChats: readonly AgentChatSummary[];
+  messageBadge: number;
   /** The inbox could not be listed: its error code. */
   rowsError?: string;
   loadingRows?: boolean;
@@ -50,7 +52,8 @@ function Section({ title, children, empty }: { title: string; children: ReactNod
 const initial = (text: string) => (text.trim()[0] ?? '·').toUpperCase();
 
 export function ChatSidebar(props: ChatSidebarProps) {
-  const { locale, target, rows, agentChats } = props;
+  const notificationCount = useNotificationCount();
+  const { locale, target, rows, agentChats, messageBadge } = props;
   const zh = locale === 'zh';
   const t = (en: string, cn: string) => zh ? cn : en;
   const teamText = teamsText(locale);
@@ -126,6 +129,18 @@ export function ChatSidebar(props: ChatSidebarProps) {
       </a>
     </div>
     <button type="button" className="chat-side-new" onClick={props.onNewChat}><IconChat width={18} height={18} />{t('New chat', '开启新对话')}</button>
+    <div className="chat-side-destinations">
+      <button type="button" className="chat-side-row" aria-current={target.kind === 'messages' ? 'page' : undefined}
+        aria-label={messageBadge > 0 ? t(`Messages, ${messageBadge} unread`, `消息，${messageBadge} 条未读`) : undefined}
+        onClick={() => props.onOpen('/inbox')}>
+        {t('Messages', '消息')}
+        {messageBadge > 0 ? <span className="chat-side-unread" aria-hidden="true">{messageBadge}</span> : null}
+      </button>
+      <button type="button" className="chat-side-row" aria-current={target.kind === 'notifications' ? 'page' : undefined} onClick={() => props.onOpen('/notifications')}>
+        {t('Notifications', '通知')}
+        {notificationCount > 0 ? <span className="chat-side-unread" aria-label={t(`${notificationCount} unseen`, `${notificationCount} 条未看`)}>{notificationCount}</span> : null}
+      </button>
+    </div>
     <div className="chat-side-scroll">
       {props.rowsError ? <p className="chat-side-empty" role="alert">{inboxErrorText(props.rowsError, zh)}</p> : null}
       <Section title={t('Agent', 'Agent 对话')}>{agentItems}</Section>

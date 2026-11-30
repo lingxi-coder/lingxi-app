@@ -24,10 +24,10 @@ async function runFixture(args = []) {
       cacheDir: join(temporary, 'vite'),
       configFile: false,
       logLevel: 'error',
-      server: { host: '127.0.0.1', port: 0, hmr: false },
+      server: { host: '127.0.0.1', port: 0, hmr: false, fs: { allow: [resolve(electronRoot, '../..')] } },
       plugins: [react()],
       optimizeDeps: { entries: ['unified-inbox-ui.html'] },
-      resolve: { alias: { '@renderer': join(electronRoot, 'src', 'renderer') }, dedupe: ['react', 'react-dom'] },
+      resolve: { alias: { '@renderer': join(electronRoot, 'src', 'renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] },
     });
     await vite.listen();
     const address = vite.httpServer?.address();

@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import java.io.File
 import java.util.UUID
 
 class InboxContractTest {
@@ -95,6 +96,44 @@ class InboxContractTest {
         val output = requireNotNull(mute.coalesce(unpin)).apply(item)
         assertEquals("none", output.notificationMode)
         assertNull(output.pinOrder)
+    }
+
+    @Test fun teamBadgeKeepsAConfirmedReadUntilAnAggregateStartedAfterItReturns() {
+        val unread = InboxItem(team, "team", "Channel", sourceCursor = 12, readThrough = 10, unreadCount = 2)
+        val operation = InboxOperation.read(unread)
+        val other = mapOf("other_team" to TeamUnreadCounts(3))
+        val old = other + (team.sourceId to TeamUnreadCounts(2))
+        val baseline = TeamUnreadTotals().refresh(old, null, 0).totals
+        assertEquals(mapOf("other_team" to ConversationUnread(3)), baseline.badges(mapOf(unread.key to unread), listOf(operation)))
+
+        val read = operation.apply(unread)
+        val confirmed = baseline.acknowledge(team, unread, read)
+        assertEquals(mapOf("other_team" to ConversationUnread(3)), confirmed.badges(mapOf(read.key to read), emptyList()))
+        assertEquals(mapOf("other_team" to ConversationUnread(3)), confirmed.badges(emptyMap(), emptyList()))
+        assertEquals(mapOf("other_team" to ConversationUnread(3)), confirmed.badges(mapOf(unread.key to unread), listOf(operation)))
+        val stale = confirmed.refresh(old + ("other_team" to TeamUnreadCounts(4)), null, baseline.revision)
+        assertEquals(setOf(team.sourceId), stale.deferred)
+        assertEquals(mapOf("other_team" to ConversationUnread(4)), stale.totals.badges(mapOf(read.key to read), emptyList()))
+        val fresh = stale.totals.refresh(emptyMap(), setOf(team.sourceId), confirmed.revision)
+        assertTrue(fresh.deferred.isEmpty())
+        assertEquals(mapOf("other_team" to ConversationUnread(4)), fresh.totals.badges(mapOf(read.key to read), emptyList()))
+    }
+
+    @Test fun aFirstAggregateCannotDoubleCountAnInFlightWrite() {
+        val unread = InboxItem(team, "team", "Channel", sourceCursor = 2, readThrough = 1, unreadCount = 1)
+        val other = InboxItem(team.copy(conversationId = "other"), "team", "Other", sourceCursor = 3, unreadCount = 3)
+        val operation = InboxOperation.read(unread)
+        val first = TeamUnreadTotals().refresh(mapOf(team.sourceId to TeamUnreadCounts(3)), null, 0, setOf(team.sourceId))
+        assertEquals(setOf(team.sourceId), first.deferred)
+        assertEquals(ConversationUnread(3), first.totals.badges(mapOf(unread.key to unread, other.key to other), listOf(operation))[team.sourceId])
+    }
+
+    @Test fun teamBadgeKeepsManualRemindersOutOfTheMessageCount() {
+        val unread = InboxItem(team, "team", "Channel", sourceCursor = 6, readThrough = 6, manualUnread = true)
+        val operation = InboxOperation.read(unread)
+        val baseline = TeamUnreadTotals().refresh(mapOf(team.sourceId to TeamUnreadCounts(manualCount = 1)), null, 0).totals
+        assertEquals(ConversationUnread(0, manual = true), baseline.badges(mapOf(team.key to unread), emptyList())[team.sourceId])
+        assertTrue(baseline.badges(mapOf(team.key to unread), listOf(operation)).isEmpty())
     }
 
     @Test fun sourceCursorSkipsNothingBetweenVisibleMessages() {
@@ -277,16 +316,31 @@ class InboxContractTest {
         assertTrue(InboxOperation.read(row).apply(row).attention)
     }
 
-    @Test fun notificationPreviewRequiresFreshExactTargetAndExpiry() {
-        val target = InboxNoticeTarget(team, "a".repeat(64), "mention", 12, 1_000, messageId = "message_123")
-        val verified = JSONObject().put("key", team.key).put("generation", team.generation).put("id", target.id)
-            .put("through", target.through).put("kind", target.kind).put("messageId", target.messageId)
-        assertEquals(target, target.verifiedBy(verified, 999))
-        assertNull(target.verifiedBy(verified, 1_000))
-        assertNull(target.verifiedBy(JSONObject(verified.toString()).put("through", 13), 999))
-        assertNull(target.verifiedBy(JSONObject(verified.toString()).apply { remove("messageId") }, 999))
-        val local = target.copy(ref = assistant, id = "${assistant.key}:2:reply", messageId = null)
-        assertFalse(local.ledgerKey() == local.copy(through = 13).ledgerKey())
+    @Test fun notificationEntryKeepsAnExactSourceAcrossCacheRestarts() {
+        val id = "a".repeat(64)
+        val value = JSONObject().put("key", team.key).put("generation", team.generation)
+            .put("id", id).put("through", 12).put("lastActivityAt", 1_000)
+            .put("kind", "mention").put("messageId", "message_123").put("seenAt", JSONObject.NULL)
+        val row = requireNotNull(NotificationEntry.parse(value))
+        assertEquals(team, row.ref)
+        assertEquals("message_123", row.messageId)
+        assertFalse(row.seen)
+        assertTrue(requireNotNull(NotificationEntry.parse(row.copy(seen = true).json())).seen)
+        assertNull(NotificationEntry.parse(value.put("id", "wrong")))
+    }
+
+    @Test fun ordinaryNotificationsFollowTheSharedGroupingFixture() {
+        val fixture = generateSequence(File(checkNotNull(System.getProperty("user.dir")))) { it.parentFile }
+            .map { it.resolve("packages/inbox/fixtures/notification-vectors.json") }.first { it.isFile }
+        val vectors = JSONObject(fixture.readText())
+        val kinds = vectors.getJSONArray("kindsNewestFirst")
+        val rows = (0 until kinds.length()).map { index ->
+            NotificationEntry(index.toString(16).padStart(64, '0'), team.key, team.generation, index.toLong(),
+                kinds.getString(index), "Channel", "Team", 100L - index, false, null, null, null, null)
+        }
+        val sizes = vectors.getJSONArray("groups")
+        assertEquals((0 until sizes.length()).map(sizes::getInt), groupNotifications(rows).map { it.size })
+        assertEquals(vectors.getInt("initialCount"), rows.count { !it.seen })
     }
 
     @Test fun assistantNoticePreviewDecodesUtf16TextAndOmitsToolBlocks() {

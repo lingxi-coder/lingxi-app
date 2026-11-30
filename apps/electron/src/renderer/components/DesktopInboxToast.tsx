@@ -1,10 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { InboxItem } from '../../../../../packages/inbox/contracts';
 import type { DesktopInboxApi, InboxNotification } from '../../shared/inbox';
 import { tr } from '../i18n/locale';
 import { Icon } from './Icon';
 
 const visibleMs = 8_000;
+export const ToastClockContext = createContext({
+  now: () => performance.now(),
+  schedule: (callback: () => void, delay: number) => {
+    const timer = window.setTimeout(callback, delay);
+    return () => window.clearTimeout(timer);
+  },
+});
 const eventLabels: Record<string, readonly [string, string]> = {
   mention: ['提到了你', 'Mentioned you'],
   reply: ['有新回复', 'New reply'],
@@ -82,17 +89,18 @@ function InboxToastCard({ notice, title, body, viewLabel, onOpen, onDismiss }: {
   const [focused, setFocused] = useState(false);
   const clock = useRef<{ notice: InboxNotification; remaining: number }>();
   const paused = hovered || focused;
+  const timer = useContext(ToastClockContext);
   useEffect(() => {
     if (clock.current?.notice !== notice) clock.current = { notice, remaining: visibleMs };
     if (paused) return;
     const state = clock.current;
-    const start = performance.now();
-    const timer = window.setTimeout(() => onDismiss(notice), state.remaining);
+    const start = timer.now();
+    const cancel = timer.schedule(() => onDismiss(notice), state.remaining);
     return () => {
-      window.clearTimeout(timer);
-      state.remaining = Math.max(0, state.remaining - (performance.now() - start));
+      cancel();
+      state.remaining = Math.max(0, state.remaining - (timer.now() - start));
     };
-  }, [notice, onDismiss, paused]);
+  }, [notice, onDismiss, paused, timer]);
 
   return <div className="desktop-inbox-toast"
     onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}

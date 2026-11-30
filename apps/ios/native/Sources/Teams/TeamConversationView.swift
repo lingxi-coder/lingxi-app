@@ -27,6 +27,7 @@ struct TeamConversationView: View {
     /// even though reading moves the mark. `Int.max` = no divider (the mark never arrived).
     @State private var anchorSeq: Int?
     @State private var visibleMessageIDs: Set<String> = []
+    @State private var viewedNotificationMessages: Set<String> = []
     @State private var seenMessages = InboxReadVisibility()
     @State private var seenRef: InboxRef?
     @State private var peerRead: Int?
@@ -378,6 +379,7 @@ struct TeamConversationView: View {
         if seenRef != ref {
             seenRef = ref
             seenMessages = InboxReadVisibility()
+            viewedNotificationMessages.removeAll()
         }
         let row = context.model.inboxRow(for: context.conversation)
         let baseline = max(row?.readThrough ?? 0, context.conversation.lastReadSeq)
@@ -472,12 +474,27 @@ struct TeamConversationView: View {
                                 onReply: locked ? nil : { startReply($0) },
                                 onEdit: context.isMine(message) && context.participant && message.decision == nil && message.kind != "visualization" ? { beginEdit($0) } : nil,
                                 onRecall: context.isMine(message) && context.participant && message.decision == nil ? { recalling = $0 } : nil)
+                            .onGeometryChange(for: Bool.self) { proxy in
+                                let frame = proxy.frame(in: .scrollView(axis: .vertical))
+                                let viewport = proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? 0
+                                return InboxReadVisibility.isExposed(top: frame.minY, bottom: frame.maxY, viewport: viewport)
+                            } action: { exposed in
+                                if exposed { visibleMessageIDs.insert(row.key) }
+                                else { visibleMessageIDs.remove(row.key) }
+                            }
+                            .onDisappear { visibleMessageIDs.remove(row.key) }
                             .task(id: reading) {
                                 guard let reading else { return }
                                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
                                 guard !Task.isCancelled, reading == activeInboxRef, visibleMessageIDs.contains(row.key),
                                       !context.model.offline, inbox.notificationPreview == nil else { return }
                                 observeVisible([message.seq], context: context)
+                                if message.author.kind == "user", !context.isMine(message), message.recalled != true,
+                                   ["text", "status", "question", "task_ref", "app_ref", "visualization"].contains(message.kind),
+                                   !viewedNotificationMessages.contains(message.id),
+                                   await inbox.notifications.observe(reading, messageID: message.id) {
+                                    viewedNotificationMessages.insert(message.id)
+                                }
                             }
                             .id(row.key)
                         }
@@ -498,10 +515,6 @@ struct TeamConversationView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .defaultScrollAnchor(.bottom, for: .alignment)
         .scrollPosition($position)
-        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
-            let next = Set(ids.filter { $0.hasPrefix("message:") })
-            if visibleMessageIDs != next { visibleMessageIDs = next }
-        }
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
             ScrollMetrics(nearBottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, container: geometry.containerSize.height)

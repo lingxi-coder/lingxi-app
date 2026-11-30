@@ -12,7 +12,6 @@ import { PAIR_CONVERSATION_ID, TEAM_MEMBER_LIMIT, TeamsStore, USER_TEAM_LIMIT, c
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { SharedBotsStore } from '../src/shared-bots.mjs';
 import { createTeamConversation } from '../src/team-conversations.mjs';
-import { onTeamMessageCreated } from '../src/team-message-push.mjs';
 
 const projectId = 'demo-lingxi-teams-t0', options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 120000 };
 const alice = { uid: 'alice', name: 'Alice' }, bob = { uid: 'bob', name: 'Bob' }, carol = { uid: 'carol', name: 'Carol' }, dave = { uid: 'dave' };
@@ -955,14 +954,31 @@ const offerOf = (from, teamId, to, extra = {}) => act(from, { action: 'offerTeam
 const accepts = (to, offerId, extra = {}) => act(to, { action: 'acceptOffer', offerId, requestId: rid(), ...extra });
 const makeTeam = (owner, teamId, name = 'Alpha') => teams.execute(owner, { action: 'create', teamId, name });
 const offersOf = uid => ids(`users/${uid}/teamOffers`);
-const offerPushes = () => events.filter(event => event.kind === 'offer');
+const offerNotifications = async () => (await db.collection('users/bob/inboxNotices').get()).docs.map(doc => doc.data());
+
+test('the original invite action settles only its notification and keeps the record', options, async () => {
+  await befriend(bob, alice);
+  for (const teamId of ['team-alpha', 'team-beta']) {
+    await makeTeam(alice, teamId);
+    await offerOf(alice, teamId, bob);
+  }
+  const count = async () => (await db.collection('users/bob/notificationBadges').get()).docs
+    .reduce((sum, doc) => sum + doc.data().count, 0);
+  assert.equal(await count(), 2);
+  const command = { action: 'acceptOffer', offerId: 'team-alpha', requestId: rid() };
+  await act(bob, command);
+  await act(bob, command);
+  assert.equal(await count(), 1);
+  assert.deepEqual((await offerNotifications()).map(row => [row.offerId, row.result, row.seenAt]).sort(),
+    [['team-alpha', 'accepted', now], ['team-beta', 'pending', null]]);
+});
 // Joins `member` to `teamId` through an invite link from `owner`.
 async function admit(owner, member, teamId, role = 'member') {
   const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: rid(), role, maxUses: 5, ttlSeconds: 3600 });
   return teams.execute(member, { action: 'join', code, requestId: rid() });
 }
 
-test('offerTeam: a manager offers a team as one document in the friend\'s own collection — one push, a replay-safe receipt, and a repeat refreshes instead of adding', options, async () => {
+test('offerTeam: a manager offers a team as one document in the friend\'s own collection — one notification, a replay-safe receipt, and a repeat refreshes instead of adding', options, async () => {
   await befriend(bob, alice); await makeTeam(alice, 'team-alpha');
   const requestId = rid(), command = { action: 'offerTeam', teamId: 'team-alpha', friendUid: 'bob', requestId };
   const first = await act(alice, command);
@@ -971,7 +987,8 @@ test('offerTeam: a manager offers a team as one document in the friend\'s own co
   assert.deepEqual(Object.keys(stored).sort(), ['expiresAt', 'fromName', 'fromUid', 'role', 'teamId', 'teamName', 'version']);
   assert.deepEqual([stored.teamId, stored.teamName, stored.fromUid, stored.fromName, stored.role, stored.expiresAt.toMillis()], ['team-alpha', 'Alpha', 'alice', 'Alice', 'member', now + OFFER_TTL_MS]);
   assert.deepEqual(await offersOf('alice'), [], 'the sender holds nothing');
-  assert.deepEqual(offerPushes(), [{ kind: 'offer', to: 'bob', from: 'alice', name: 'Alice', version: stored.version, offerId: 'team-alpha', key: `${pairKey('alice', 'bob')}:${requestId}` }]);
+  const [notification] = await offerNotifications();
+  assert.deepEqual([notification.kind, notification.offerId, notification.offerVersion, notification.seenAt], ['invite', 'team-alpha', stored.version, null]);
   // An offer grants nothing: the friend is not a member and has no team.
   assert.equal((await db.doc('teams/team-alpha/members/bob').get()).exists, false);
   assert.deepEqual((await teams.list('bob')).teams, []);
@@ -981,7 +998,7 @@ test('offerTeam: a manager offers a team as one document in the friend\'s own co
   // A replay answers with the first result, writes nothing and pushes nothing, even later; another request under the same id is a conflict.
   now += 2 * DAY;
   assert.deepEqual(await act(alice, command), first);
-  assert.equal(offerPushes().length, 1);
+  assert.equal((await offerNotifications()).length, 1);
   assert.equal((await data('users/bob/teamOffers/team-alpha')).expiresAt.toMillis(), stored.expiresAt.toMillis());
   await makeTeam(alice, 'team-beta', 'Beta');
   await rejects(act(alice, { ...command, teamId: 'team-beta' }), 409, 'REQUEST_ID_CONFLICT');
@@ -992,17 +1009,17 @@ test('offerTeam: a manager offers a team as one document in the friend\'s own co
   assert.equal(refreshed.expiresAt, new Date(now + OFFER_TTL_MS).toISOString());
   assert.deepEqual(await offersOf('bob'), ['team-alpha']);
   assert.equal((await data('users/bob/teamOffers/team-alpha')).expiresAt.toMillis(), now + OFFER_TTL_MS);
-  assert.equal(offerPushes().length, 1);
+  assert.equal((await offerNotifications()).length, 1);
   // Once it has expired it is still listed (until pruned); offering again revives the same document and tells the friend again.
   now += OFFER_TTL_MS + 1;
   assert.deepEqual(await offersOf('bob'), ['team-alpha']);
   await offerOf(alice, 'team-alpha', bob);
   assert.deepEqual(await offersOf('bob'), ['team-alpha']);
-  assert.equal(offerPushes().length, 2);
+  assert.equal((await offerNotifications()).length, 2);
   // Another team is another document.
   await offerOf(alice, 'team-beta', bob);
   assert.deepEqual(await offersOf('bob'), ['team-alpha', 'team-beta']);
-  assert.equal(offerPushes().length, 3);
+  assert.equal((await offerNotifications()).length, 3);
   assert.equal(await consistent(alice, bob), 'friends');
 });
 
@@ -1260,39 +1277,6 @@ test('prune: an offer is deleted a week after it expired — not before, in as m
   assert.equal((await db.collectionGroup('teamOffers').get()).size, 3);
 });
 
-test('push: a team offer notifies the friend once through the real notifier — the sender\'s name, generic text, the requests route, no team name — and a repeat, a decline or a broken provider changes nothing', options, async () => {
-  const sent = [], expiry = { toMillis: () => now + 3600000 };
-  const device = (uid, locale) => ({ id: `device-${uid}`, uid, revision: 1, fcmInstallationId: `fid-${uid}`, expiresAt: expiry, locale, appId: 'com.lingxi.code', platform: 'ios' });
-  const devices = [device('alice', 'en-US'), device('bob', 'zh-CN')];
-  const pushStore = { async active(uid) { return devices.filter(item => item.uid === uid); }, device(id) { return { async get() { return { data: () => devices.find(item => item.id === id) }; } }; } };
-  let broken = false;
-  const live = friendNotifier({ db, pushStore, messaging: { async send(value) { if (broken) throw new Error('provider down'); sent.push(value); } }, clock: () => now });
-  friends = new FriendsStore(db, () => now, { auth, notify: live });
-  await befriend(bob, alice); await makeTeam(alice, 'team-alpha', 'Secret Project'); await makeTeam(alice, 'team-beta', 'Beta');
-  const before = sent.length;
-  await offerOf(alice, 'team-alpha', bob);
-  assert.equal(sent.length, before + 1);
-  const message = sent.at(-1);
-  assert.deepEqual([message.data.recipientUid, message.data.route, message.data.kind, message.data.title, message.data.body], ['bob', 'friend/requests', 'friend_offer', 'Alice', '邀请你加入团队']);
-  assert.ok(!JSON.stringify(message).includes('Secret Project'));
-  await offerOf(alice, 'team-alpha', bob); // a repeat while live
-  assert.equal(sent.length, before + 1);
-  const version = (await data('users/bob/teamOffers/team-alpha')).version;
-  await act(bob, { action: 'declineOffer', offerId: 'team-alpha' });
-  const late = () => live({ kind: 'offer', to: 'bob', from: 'alice', name: 'Alice', version, offerId: 'team-alpha', key: 'late' });
-  await late();
-  assert.equal(sent.length, before + 1);
-  await offerOf(alice, 'team-alpha', bob);
-  await late();
-  assert.equal(sent.length, before + 2, 'only the replacement may notify');
-  await act(bob, { action: 'declineOffer', offerId: 'team-alpha' });
-  broken = true;
-  assert.equal((await offerOf(alice, 'team-beta', bob)).offerId, 'team-beta');
-  assert.deepEqual(await offersOf('bob'), ['team-beta']);
-  friends = new FriendsStore(db, () => now, { auth, notify: async () => { throw new Error('notifier bug'); } });
-  assert.equal((await offerOf(alice, 'team-alpha', bob)).offerId, 'team-alpha');
-});
-
 test('HTTP: team offers use the Friends route and the Teams error shape end to end', options, async () => {
   const users = { 'token-alice': alice, 'token-bob': bob };
   const handler = createTeamsHandler({ store: teams, friends, origins: ['https://lingxios.net'], createCustomToken: async () => '',
@@ -1415,16 +1399,6 @@ test('shared Bots in a friendship (F3): published for all, the friend lists it a
   const friendChat = await data(`teams/${teamId}/conversations/${PAIR_CONVERSATION_ID}`);
   assert.deepEqual([friendChat.lastSeq, friendChat.lastMessage], [0, null]);
   assert.deepEqual(await data('users/bob/friends/alice'), cardBefore);
-  // Push: both directions open the friend chat with the other friend, titled by the author (the Bot's name for its answer).
-  const sent = [], expiry = { toMillis: () => now + 3600000 };
-  const device = uid => ({ id: `device-${uid}`, uid, revision: 1, fcmInstallationId: `fid-${uid}`, expiresAt: expiry, locale: 'en-US', appId: 'com.lingxi.code', platform: 'android' });
-  const devices = [device('alice'), device('bob')];
-  const pushStore = { async active(uid) { return devices.filter(item => item.uid === uid); }, device(id) { return { async get() { return { data: () => devices.find(item => item.id === id) }; } }; } };
-  const push = async messageId => onTeamMessageCreated({ db, pushStore, messaging: { async send(value) { sent.push(value); } }, teamId, conversationId: 'bot_chat_01', messageId,
-    original: (await db.doc(`${chatPath}/messages/${messageId}`).get()).data(), clock: () => now });
-  await push('pair_message_1'); await push(done.replyId);
-  assert.deepEqual(sent.map(value => [value.data.recipientUid, value.data.route, value.data.kind, value.data.title]),
-    [['alice', 'friend/chat?uid=bob', 'friend_message', 'Bob'], ['bob', 'friend/chat?uid=alice', 'friend_message', 'Travel assistant']]);
   // Client reads follow the Team rules: both friends read the Bot chat, nobody else does.
   const read = (uid, path) => getDocs(collection(environment.authenticatedContext(uid).firestore(), path));
   assert.equal((await assertSucceeds(read('bob', `${chatPath}/messages`))).size, 2);
@@ -1455,42 +1429,6 @@ test('shared Bots in a friendship (F3): published for all, the friend lists it a
   assert.deepEqual((await command(bob, 'listSharedBots', {}, fresh)).bots, []);
   assert.deepEqual(await ids(`teams/${fresh}/conversations`), [PAIR_CONVERSATION_ID]);
   await rejects(command(bob, 'submit', again, fresh), 403, 'CONVERSATION_REQUIRED');
-});
-
-test('push: a message in a pair team opens the friend chat with the sender; Team messages keep the Team inbox', options, async () => {
-  await befriend(bob, alice);
-  const teamId = pairTeamId('alice', 'bob', 1), scope = { teamId, generation: 1, conversationId: PAIR_CONVERSATION_ID };
-  const expiry = { toMillis: () => now + 3600000 }, sent = [];
-  const device = (uid, locale) => ({ id: `device-${uid}`, uid, revision: 1, fcmInstallationId: `fid-${uid}`, expiresAt: expiry, locale, appId: 'com.lingxi.code', platform: 'android' });
-  const devices = [device('alice', 'en-US'), device('bob', 'zh-Hans'), device('carol', 'en')];
-  const pushStore = { async active(uid) { return devices.filter(item => item.uid === uid); }, device(id) { return { async get() { return { data: () => devices.find(item => item.id === id) }; } }; } };
-  const input = (messageId, original, extra = {}) => ({ db, pushStore, messaging: { async send(value) { sent.push(value); } }, teamId, conversationId: PAIR_CONVERSATION_ID, messageId, original, clock: () => now, ...extra });
-  const post = async (actor, id) => {
-    await messages.execute(actor, { action: 'mutate', ...scope, messageId: id, changeId: `c-${id}`, operation: 'create', text: `Private text of ${id}` });
-    return (await db.doc(`teams/${teamId}/conversations/${PAIR_CONVERSATION_ID}/messages/${id}`).get()).data();
-  };
-  await onTeamMessageCreated(input('message01', await post(alice, 'message01')));
-  assert.equal(sent.length, 1);
-  assert.deepEqual([sent[0].data.recipientUid, sent[0].data.route, sent[0].data.kind, sent[0].data.title, sent[0].data.body],
-    ['bob', 'friend/chat?uid=alice', 'friend_message', 'Alice', '好友有新消息']);
-  assert.ok(!JSON.stringify(sent).includes('Private text'));
-  await onTeamMessageCreated(input('message02', await post(bob, 'message02')));
-  assert.deepEqual([sent[1].data.recipientUid, sent[1].data.route, sent[1].data.title, sent[1].data.body], ['alice', 'friend/chat?uid=bob', 'Bob', 'New message from a friend']);
-  assert.equal(sent.length, 2);
-  // An ordinary team message is unchanged.
-  await teams.execute(alice, { action: 'create', teamId: 'plain-team', name: 'Plain' });
-  const { code } = await teams.execute(alice, { action: 'invite', teamId: 'plain-team', requestId: 'invite01', role: 'member', maxUses: 1, ttlSeconds: 3600 });
-  await teams.execute(bob, { action: 'join', code, requestId: 'join-bob' });
-  await messages.execute(alice, { action: 'create', teamId: 'plain-team', generation: 1, conversationId: 'plain-chat', kind: 'dm', title: 'Plain', participantUids: ['alice', 'bob'] });
-  await messages.execute(alice, { action: 'mutate', teamId: 'plain-team', generation: 1, conversationId: 'plain-chat', messageId: 'plain-01', changeId: 'c-plain-01', operation: 'create', text: 'Team text' });
-  const plain = (await db.doc('teams/plain-team/conversations/plain-chat/messages/plain-01').get()).data();
-  await onTeamMessageCreated(input('plain-01', plain, { teamId: 'plain-team', conversationId: 'plain-chat' }));
-  assert.deepEqual([sent[2].data.recipientUid, sent[2].data.route, sent[2].data.kind, sent[2].data.body], ['bob', 'team/inbox', 'team_message', '团队有新消息']);
-  // After the friendship ends nothing is delivered for it.
-  const late = await post(alice, 'message03');
-  await act(bob, { action: 'remove', otherUid: 'alice' });
-  await onTeamMessageCreated(input('message03', late));
-  assert.equal(sent.length, 3);
 });
 
 test('push: requests and new friends notify through the real notifier — generic text, friend route — and a failed push never fails the command', options, async () => {

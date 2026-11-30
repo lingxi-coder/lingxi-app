@@ -81,7 +81,7 @@ internal fun TeamsListScreen(
     teams: TeamsState,
     messaging: TeamMessagingState,
     collapsed: Set<String>,
-    unreadByTeam: Map<String, Int>,
+    unreadByTeam: Map<String, ConversationUnread>,
     openConversationId: String,
     listState: LazyListState,
     onOpenConversation: (String) -> Unit,
@@ -117,7 +117,7 @@ internal fun TeamsListScreen(
     val unreadOf = { c: TeamMessageConversation -> projectedUnread?.get(c.id)
         ?: ConversationUnread(if (projectedUnread == null && messaging.readsReady) TeamsListLogic.unreadCount(c) else 0) }
     val online = !messaging.offline
-    val otherTeamsUnread = unreadByTeam.filterKeys { it != teams.selectedId }.values.sum()
+    val otherTeamsUnread = unreadByTeam.any { (id, unread) -> id != teams.selectedId && unread.active }
     val invalid = messaging.error == "INVALID_DATA" || messaging.error == "INVALID_MESSAGE_SNAPSHOT"
     val listError = messaging.error.isNotEmpty() && !invalid && !messaging.revoked && messaging.error != "SERVICE_UNAVAILABLE"
     val otherUnread = stringResource(R.string.teams_other_unread)
@@ -145,7 +145,7 @@ internal fun TeamsListScreen(
                     Text(team?.name ?: stringResource(R.string.teams_choose_team), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(20.dp))
                     // The dot speaks as text, so inside the chip's one merged element it reads after the team name instead of replacing it.
-                    if (otherTeamsUnread > 0) Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).semantics { text = AnnotatedString(otherUnread) })
+                    if (otherTeamsUnread) Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).semantics { text = AnnotatedString(otherUnread) })
                 }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { searching = true }, modifier = Modifier.testTag(TeamsTags.SEARCH)) { Icon(Icons.Outlined.Search, stringResource(R.string.teams_search_placeholder)) }

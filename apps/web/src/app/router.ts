@@ -20,6 +20,7 @@ export const appRoutes = [
   '/remote',
   '/login/remote',
   '/inbox',
+  '/notifications',
   '/projects',
   '/teams',
   '/teams/join',
@@ -32,6 +33,7 @@ export const appRoutes = [
 export type AppRoute =
   | (typeof appRoutes)[number]
   | `/inbox/${string}`
+  | `/notifications/${string}`
   | `/chat/${string}`
   | `/open/${string}`
   | `/services/${string}`
@@ -112,7 +114,7 @@ export function parseServiceRoute(path: string): string | null {
 
 export type SecurityZone = 'remote' | 'sign-in' | 'site' | 'workspace';
 
-const workspaceRoots = ['/chat', '/projects', '/inbox', '/teams', '/friends', '/services'];
+const workspaceRoots = ['/chat', '/projects', '/inbox', '/notifications', '/teams', '/friends', '/services'];
 
 /** The signed-in workspace (Chat, Inbox, Teams, Friends, Services) shares one document policy, so moving inside it stays in-page. */
 export function securityZone(route: string): SecurityZone {
@@ -124,6 +126,8 @@ export function securityZone(route: string): SecurityZone {
 /** One place in the Chat workspace. Ids are case-sensitive, so the path is parsed as written. */
 export type ChatTarget =
   | { kind: 'home' }
+  | { kind: 'messages' }
+  | { kind: 'notifications'; id?: string }
   | { kind: 'providers' }
   | { kind: 'agent'; id: string }
   | { kind: 'team'; teamId: string; conversationId: string; postId?: string }
@@ -136,6 +140,10 @@ const chatId = /^[A-Za-z0-9_:.-]{1,128}$/u;
 export function parseChatRoute(path: string): ChatTarget | null {
   const pathname = (path.split(/[?#]/u)[0] ?? '').replace(/\/$/u, '');
   if (pathname === '/chat') return { kind: 'home' };
+  if (pathname === '/inbox') return { kind: 'messages' };
+  if (pathname === '/notifications') return { kind: 'notifications' };
+  const notice = /^\/notifications\/([a-f0-9]{64})$/u.exec(pathname);
+  if (notice) return { kind: 'notifications', id: notice[1] };
   if (pathname === '/chat/settings/providers') return { kind: 'providers' };
   if (pathname.split('/')[1]?.toLowerCase() !== 'chat') return null;
   const parts = pathname.split('/').slice(2);
@@ -159,6 +167,8 @@ export function chatRoute(target: ChatTarget): AppRoute {
   const e = encodeURIComponent;
   switch (target.kind) {
     case 'home': return '/chat';
+    case 'messages': return '/inbox';
+    case 'notifications': return target.id ? `/notifications/${e(target.id)}` : '/notifications';
     case 'providers': return '/chat/settings/providers';
     case 'agent': return `/chat/agent/${e(target.id)}`;
     case 'friend': return `/chat/friend/${e(target.uid)}`;

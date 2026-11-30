@@ -284,6 +284,12 @@ struct SettingsHost: View {
             .navigationTitle(title(of: page))
             .navigationBarTitleDisplayMode(page == .main ? .large : .inline)
             .toolbar {
+                if page == .main {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("settings_done", action: navigation.closeSettings)
+                            .accessibilityIdentifier("settings.done")
+                    }
+                }
                 if case .mcpEdit(let serverID) = page {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("settings_save") { saveMcpAndClose(serverID) }

@@ -3653,4 +3653,23 @@
     <string name="teams_visualization_more">更多数据集</string>
     <string name="teams_visualization_audience">共享给</string>
     <string name="teams_visualization_audience_fmt">共享给：%1$s</string>
+    <string name="notifications_title">通知</string>
+    <string name="notifications_empty">暂无通知</string>
+    <string name="notifications_unseen_count">%1$d 条未看</string>
+    <string name="notifications_message_count">%1$d 条消息</string>
+    <string name="notifications_invite">团队邀请</string>
+    <string name="notifications_mention">提到了你</string>
+    <string name="notifications_reply">回复了你</string>
+    <string name="notifications_dm">好友私聊</string>
+    <string name="notifications_approval">待审批</string>
+    <string name="notifications_input">待回复</string>
+    <string name="notifications_completion">任务完成</string>
+    <string name="notifications_failure">任务失败</string>
+    <string name="notifications_message">频道消息</string>
+    <string name="notifications_accepted">已接受</string>
+    <string name="notifications_approved">已批准</string>
+    <string name="notifications_declined">已拒绝</string>
+    <string name="notifications_processed">已处理</string>
+    <string name="notifications_unavailable">已失效</string>
+    <string name="notifications_more">加载更多</string>
 </resources>

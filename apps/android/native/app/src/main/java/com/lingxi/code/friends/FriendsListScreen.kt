@@ -87,6 +87,7 @@ internal fun FriendsListScreen(
     openChatUid: String,
     listState: LazyListState,
     scrollToRequests: Int,
+    focusedOffer: String? = null,
     onOpenChat: (String) -> Unit,
     onAdd: () -> Unit,
     onMe: () -> Unit,
@@ -117,13 +118,15 @@ internal fun FriendsListScreen(
     val outgoing = arranged.filter { it.state == FriendState.Outgoing }
     val friends = arranged.filter { it.state == FriendState.Friends }
     val shown = remember(friends, query) { friends.filter { FriendsLogic.matchesFilter(it, query) } }
-    val offers = remember(state.offers, state.nowMs) { state.offers.sortedWith(FriendsLogic.compareOffers(state.nowMs)) }
+    val offers = remember(state.offers, state.nowMs, focusedOffer) {
+        state.offers.sortedWith(compareBy<TeamOffer> { it.teamId != focusedOffer }.then(FriendsLogic.compareOffers(state.nowMs)))
+    }
     val showNameBanner = FriendsLogic.needsName(state.profile)
     val showProfileError = state.profile == null && state.profileOp.error != null
     val showLoadError = state.cardsFailed && state.cardsLoaded
     val leading = listOf(showNameBanner, showProfileError, showLoadError).count { it }
 
-    LaunchedEffect(scrollToRequests) { if (scrollToRequests > 0) { if (reduceMotion) listState.scrollToItem(leading) else listState.animateScrollToItem(leading) } }
+    LaunchedEffect(scrollToRequests, offers.size) { if (scrollToRequests > 0) { if (reduceMotion) listState.scrollToItem(leading) else listState.animateScrollToItem(leading) } }
 
     Column(modifier.fillMaxSize().testTag(FriendsTags.LIST)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {

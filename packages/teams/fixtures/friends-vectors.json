@@ -1399,15 +1399,15 @@
       },
       {
         "route": "friend/chat?uid=Hk3xQ9vR2mT7wL1pZ8cN4aB0cD2e",
-        "expect": "lingxi://friend/chat?uid=Hk3xQ9vR2mT7wL1pZ8cN4aB0cD2e"
+        "expect": null
       },
       {
         "route": "friend/chat?uid=a_b-9",
-        "expect": "lingxi://friend/chat?uid=a_b-9"
+        "expect": null
       },
       {
         "route": "team/inbox",
-        "expect": "lingxi://team/inbox"
+        "expect": null
       },
       {
         "route": "friend/add?code=aB0_aB0_aB0_aB0_aB0_aB0_aB0_aB0-",
@@ -1443,7 +1443,7 @@
       },
       {
         "route": "friend/chat?uid=uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
-        "expect": "lingxi://friend/chat?uid=uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+        "expect": null
       },
       {
         "route": "friend/chat?uid=uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
@@ -1491,11 +1491,11 @@
       },
       {
         "route": "team/chat?conversation=chat_0001&team=team_0001",
-        "expect": "lingxi://team/chat?conversation=chat_0001&team=team_0001"
+        "expect": null
       },
       {
         "route": "team/chat?conversation=a_b-9&team=f_Hk3xQ9vR2mT7wL1pZ8cN4aB0cD2e",
-        "expect": "lingxi://team/chat?conversation=a_b-9&team=f_Hk3xQ9vR2mT7wL1pZ8cN4aB0cD2e"
+        "expect": null
       },
       {
         "route": "team/chat",

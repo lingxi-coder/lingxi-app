@@ -28,6 +28,7 @@ export interface HostedServicesProps {
   /** People the publisher can offer a service to by name (their friends). Without it a service is offered to anyone with the link. */
   people?: ReadonlyArray<{ uid: string; name: string }>;
   onBackToTeams?(): void;
+  onVisibleSession?(session?: { serviceId: string; sessionId: string; generation: number }): void;
   /** How often an open session is read again, in milliseconds: while the Bot is answering, and otherwise. */
   refreshMs?: { answering: number; idle: number };
 }
@@ -40,7 +41,7 @@ export function HostedServices(props: HostedServicesProps): ReactElement {
   return <HostedServicesForAccount key={JSON.stringify([props.uid, props.initialServiceId])} {...props} />;
 }
 
-function HostedServicesForAccount({ notificationTarget,api, uid, locale, renderMarkdown, initialServiceId, initialSessionId, link, people, onBackToTeams, refreshMs = { answering: 2000, idle: 10000 } }: HostedServicesProps): ReactElement {
+function HostedServicesForAccount({ notificationTarget,api, uid, locale, renderMarkdown, initialServiceId, initialSessionId, link, people, onBackToTeams, onVisibleSession, refreshMs = { answering: 2000, idle: 10000 } }: HostedServicesProps): ReactElement {
   const t = useTeamsText(locale);
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
   const [list, setList] = useState<ServiceList>(), [status, setStatus] = useState(''), [busy, setBusy] = useState(false);
@@ -69,7 +70,7 @@ function HostedServicesForAccount({ notificationTarget,api, uid, locale, renderM
   const [dismissed,setDismissed]=useState('');
   const token=notificationTarget?JSON.stringify([notificationTarget.key,notificationTarget.generation,notificationTarget.through,notificationTarget.messageId,notificationTarget.taskId]):'';
   if(open && initialSessionId && open.serviceId===initialServiceId && notificationTarget && token!==dismissed)return <SourceNoticePreview api={api} kind="service" sourceId={open.serviceId} generation={open.generation??1} conversationId={initialSessionId} locale={locale} target={notificationTarget} onReturn={()=>setDismissed(token)}/>;
-  if (open) return <ServiceSessions key={JSON.stringify([open.serviceId, open.generation, initialSessionId])} api={api} uid={uid} locale={locale} service={open} initialSessionId={initialServiceId === open.serviceId ? initialSessionId : undefined} renderMarkdown={renderMarkdown} refreshMs={refreshMs}
+  if (open) return <ServiceSessions key={JSON.stringify([open.serviceId, open.generation, initialSessionId])} api={api} uid={uid} locale={locale} service={open} initialSessionId={initialServiceId === open.serviceId ? initialSessionId : undefined} renderMarkdown={renderMarkdown} refreshMs={refreshMs} onVisibleSession={onVisibleSession}
     onBack={() => { setOpen(undefined); void attempt(refresh); }} onLeft={() => { setOpen(undefined); void attempt(refresh); }}
     onAccessLost={reason => { setOpen(undefined); setList(undefined); setStatus(serviceErrorText(reason, locale)); void refresh().catch(() => undefined); }} />;
   return <section className="tw-scope tw-embed hosted-services" aria-label={t('services_title')}>
@@ -119,8 +120,9 @@ function ServiceTerms({ service, locale, busy, onEnter, onCancel }: { service: S
 }
 
 /** A caller's sessions with a service's Bot. Everything is read through the API on a timer: a service's records cannot be watched. */
-function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMarkdown, refreshMs, onBack, onLeft, onAccessLost }: {
+function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMarkdown, refreshMs, onBack, onLeft, onAccessLost, onVisibleSession }: {
   api: HostedServicesApi; uid: string; locale: string; service: ServiceView; initialSessionId?:string; renderMarkdown?: RenderMarkdown; refreshMs: { answering: number; idle: number }; onBack(): void; onLeft(): void; onAccessLost(reason: string): void;
+  onVisibleSession?: HostedServicesProps['onVisibleSession'];
 }): ReactElement {
   const t = useTeamsText(locale);
   const scope: ServiceScope = { serviceId: service.serviceId, generation: service.generation ?? 1 }, scopeKey = `${scope.serviceId}:${scope.generation}`;
@@ -200,6 +202,11 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
   const synchronizedRead = useRef<{ selection: typeof selection; through: number }>();
   const canMarkRead = checks.entitled && checks.conversation && transcriptReady;
   const readCovered = reporting || leaving;
+  useIsoLayoutEffect(() => {
+    if (!onVisibleSession || !sessionId || !canMarkRead || readCovered) return;
+    onVisibleSession({ serviceId: scope.serviceId, sessionId, generation: scope.generation });
+    return () => onVisibleSession(undefined);
+  }, [onVisibleSession, sessionId, canMarkRead, readCovered, scope.serviceId, scope.generation]);
   const foreground = useRef(!readCovered);
   const recheckRead = useRef<() => void>();
   useIsoLayoutEffect(() => {

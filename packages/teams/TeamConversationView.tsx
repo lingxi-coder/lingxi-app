@@ -2,6 +2,7 @@ import { formatTags, messageFormatParts, type MessageFormat } from './message-fo
 import { mentionTextParts } from './mentions.js';
 import {SourceNoticePreview} from '../inbox/SourceNoticePreview';
 import type {InboxNoticeTarget} from '../inbox/contracts';
+import { NotificationsContext } from '../inbox/notification-context.js';
 import { durableReadFrontier,observeTranscript,type VisibleReadFrontier } from '../inbox/visibility.js';
 import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { canChannelSend } from './channel-settings';
@@ -154,6 +155,7 @@ export function CreationBanner({ workspace, snapshot, locale }: { workspace: Tea
 type Pane = TeamConversationViewProps & { conversation: TeamConversation; model: NonNullable<TeamsSnapshot['messaging']>; team: NonNullable<TeamsSnapshot['team']> };
 
 function ConversationPane({ workspace, snapshot, conversation, model, team, detailsOpen, onToggleDetails, panelId, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
+  const notifications = useContext(NotificationsContext);
   const t = useTeamsText(locale);
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
   const uid = snapshot.uid, messages = snapshot.messages, tag = intlTag(locale);
@@ -268,7 +270,10 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   useEffect(() => {
     if (sharedPostId && !snapshot.offline && !threadErrors.has(sharedPostId)) void loadPost(sharedPostId);
   }, [sharedPostId, snapshot.offline, threadErrors, loadPost]);
-  const { postReplies, timeline } = useMemo(() => {
+  const { postReplies, unreadReply, timeline } = useMemo(() => {
+    const anchor = rows.findIndex(row => row.type === 'unread');
+    const next = anchor < 0 ? undefined : rows[anchor + 1];
+    const unreadReply = next?.type === 'message' && next.message.postId ? next.message : undefined;
     const replies = new Map<string, Extract<(typeof rows)[number], { type: 'message' }>[]>();
     const roots = new Set<string>();
     for (const row of rows) if (row.type === 'message') {
@@ -285,7 +290,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       for (const row of loaded) byId.set(row.message.id, row);
       replies.set(id, [...byId.values()].sort((a, b) => (a.message.seq || Infinity) - (b.message.seq || Infinity)));
     }
-    if (!replies.size) return { postReplies: replies, timeline: rows };
+    if (!replies.size) return { postReplies: replies, unreadReply, timeline: rows };
     const shown = new Set<string>();
     const timeline: (StreamRow | { type: 'missingPost'; key: string; postId: string })[] = [];
     let date: Extract<StreamRow, { type: 'date' }> | undefined;
@@ -293,7 +298,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     let followedReply = false;
     for (const row of rows) {
       if (row.type === 'date') { date = row; continue; }
-      if (row.type === 'unread') { unread = row; continue; }
+      if (row.type === 'unread') { if (!unreadReply) unread = row; continue; }
       const id = row.message.postId;
       if (id && (roots.has(id) || shown.has(id))) {
         followedReply = true;
@@ -311,7 +316,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       followedReply = false;
     }
     if (unread) timeline.push(unread);
-    return { postReplies: replies, timeline };
+    return { postReplies: replies, unreadReply, timeline };
   }, [rows, threadPages]);
   const focusedPost = sharedPostId ? byId.get(sharedPostId) : undefined;
   const chatDates = useMemo(() => {
@@ -462,7 +467,10 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     if (!node || placed.current || !rows.length) return;
     placed.current = true;
     const divider = node.querySelector<HTMLElement>('[data-unread-divider]');
-    if (divider) { if (typeof CSS === 'undefined' || !CSS.supports('scroll-initial-target','nearest')) node.scrollTop = Math.max(0, divider.offsetTop - 56); } else toBottom();
+    if (divider) {
+      if (typeof CSS === 'undefined' || !CSS.supports('scroll-initial-target', 'nearest'))
+        node.scrollTop = Math.max(0, node.scrollTop + divider.getBoundingClientRect().top - node.getBoundingClientRect().top - 56);
+    } else toBottom();
     measure();
   // Placed once, when the first rows arrive.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -509,9 +517,14 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     readFrontier.current=frontier;
     return observeTranscript(node,frontier, {
       isForeground: () => foreground.current,
+      ...(notifications ? {
+        isNotificationCandidate: (row: HTMLElement) => row.dataset.notificationCandidate === 'true',
+        onViewedMessages: (ids: string[]) =>
+          notifications.observe('team:' + team.id + ':' + conversation.id, team.generation, ids),
+      } : {}),
       onRecheck: recheck => { recheckRead.current = recheck; return () => { recheckRead.current = undefined; }; },
     });
-  },[model,conversation.id]);
+  },[model,conversation.id,notifications]);
   useEffect(()=>readFrontier.current?.advance(conversation.lastReadSeq),[conversation.lastReadSeq]);
   useEffect(() => {
     const node = content.current, box = scroller.current;
@@ -651,6 +664,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
           {!sharedPostId && unanswered.head.map(taskRow)}
           {feed.map(function renderRow(row): ReactNode {
             if (row.type === 'missingPost') return <li key={row.key} className="tw-post-context">
+              {unreadReply?.postId === row.postId ? <div className="tw-unread" data-unread-divider="">{t('teams_new_messages_divider')}</div> : null}
               <button type="button" className="tw-link" disabled={threadLoading.has(row.postId) || snapshot.offline} onClick={() => void loadPost(row.postId)}>
                 {threadLoading.has(row.postId) ? t('teams_loading_messages') : t('tw_channel_open_post')}
               </button>
@@ -709,13 +723,18 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
               {message.channelPost && !pending ? <PostActions api={workspace.api} scope={scope} conversationId={conversation.id} post={message} locale={tag}
                 online={!snapshot.offline && !covered} participant={participant} knownReplies={thread?.filter(row => !row.message.recalled).length ?? 0}
                 threadComplete={page?.next === null}
+                unreadReplies={thread?.some(({ message: reply }) => reply.seq > conversation.lastReadSeq && !reply.recalled && !isMine(reply)) ?? false}
+                unreadAnchor={unreadReply?.postId === message.id}
                 openForReply={sharedPostId === message.id || reply?.id === message.id || reply?.postId === message.id}
                 needsThread={!page && !threadLoading.has(message.id) && !threadErrors.has(message.id)}
                 loadThread={() => void loadPost(message.id)} onReply={canReply ? () => answering ? startAnswer(answering) : answer(message) : undefined}>
                   {page?.next || threadErrors.has(message.id) ? <button type="button" className="tw-link" disabled={threadLoading.has(message.id) || snapshot.offline}
                     onClick={() => void loadPost(message.id, Boolean(page?.next))}>{threadErrors.has(message.id) ? t('common_retry') : t('teams_messages_earlier')}</button> : null}
                   {threadLoading.has(message.id) ? <p role="status">{t('teams_loading_messages')}</p> : null}
-                  {thread?.length ? <ol className="tw-messages">{thread.map(renderRow)}</ol> : page && !threadLoading.has(message.id)
+                  {thread?.length ? <ol className="tw-messages">{thread.map(reply => <Fragment key={reply.key}>
+                    {reply.message.id === unreadReply?.id ? <li className="tw-unread" data-unread-divider=""><span>{t('teams_new_messages_divider')}</span></li> : null}
+                    {renderRow(reply)}
+                  </Fragment>)}</ol> : page && !threadLoading.has(message.id)
                     ? <p>{t('tw_channel_replies_empty')}</p> : null}
               </PostActions> : null}
             </MessageItem>{!sharedPostId && placed?.map(taskRow)}</Fragment>;
@@ -852,6 +871,9 @@ function messageInlineText(text: string, formats: MessageFormat[], mentions: Tea
   });
 }
 
+// Match the Teams message kinds eligible for Inbox notifications.
+const notificationMessageKinds = new Set(['text', 'status', 'question', 'task_ref', 'app_ref', 'visualization']);
+
 function MessageItem({ message, grouped, author, mine, owner, quote, question, approval, locale, now, renderAvatar, renderMarkdown, onReply, onEdit, onRecall, pending, read, children }: {
   message: TeamMessage; grouped: boolean; author: Identity; mine: boolean; owner: string; quote?: { author: string; text: string }; question?: boolean; /** A request to approve a change; the card under it says what. */ approval?: boolean; locale: string; renderAvatar?: RenderAvatar; renderMarkdown?: RenderMarkdown;
   onReply?(message: TeamMessage): void; onEdit?(message: TeamMessage): void; onRecall?(message: TeamMessage): void; children?: ReactNode;
@@ -904,7 +926,13 @@ function MessageItem({ message, grouped, author, mine, owner, quote, question, a
   const quoteContent = quote ? <blockquote className="tw-quote">{quote.author ? <b>{quote.author}</b> : null} {quote.text}</blockquote> : null;
   const pendingFiles = pending?.fileCount ? <p className="tw-msg-body tw-pending-files"><Icon name="clip" size={12} /> {pending.fileCount === 1 ? t('tw_files_one') : t('tw_files_other_fmt', pending.fileCount)}</p> : null;
   const deliveryError = state === 'failed' && pending ? <small className="tw-msg-delivery-error" role="status">{pending.label}</small> : null;
-  const messageAttributes = { 'data-recalled': message.recalled ? 'true' : undefined, 'data-message-id': message.id, 'data-message-seq': pending ? undefined : message.seq };
+  const messageAttributes = {
+    'data-recalled': message.recalled ? 'true' : undefined,
+    'data-message-id': message.id,
+    'data-message-seq': pending ? undefined : message.seq,
+    'data-notification-candidate': !mine && !pending && !message.recalled &&
+      message.author.kind === 'user' && notificationMessageKinds.has(message.kind) ? 'true' : undefined,
+  };
 
   if (postEntry) {
     const items: MenuItem[] = [];

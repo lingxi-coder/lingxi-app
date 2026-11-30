@@ -1,7 +1,6 @@
 import { browserInboxStorage, type InboxStorage } from './storage.js';
 /** Source-order cursor. A higher visible row cannot acknowledge an unseen intervening row. */
 export class VisibleReadFrontier {
-  private visible = new Map<number, number>();
   private confirmed: Array<[number, number]> = [];
   private sent: number;
   private lastWrite = -Infinity;
@@ -14,61 +13,39 @@ export class VisibleReadFrontier {
     private now = Date.now,
     private remember?: (ranges: Array<[number, number]>) => void,
   ) {
-    this.sent = through;
+    this.through = Number.isSafeInteger(through) && through >= 0 ? through : 0;
+    this.sent = this.through;
   }
-  observe(seq: number, inView: boolean) {
-    if (this.closed || seq <= this.through) return;
-    this.tick();
-    if (inView) {
-      if (!this.visible.has(seq) && !this.confirmed.some(([lo, hi]) => seq >= lo && seq <= hi))
-        this.visible.set(seq, this.now());
-    } else this.visible.delete(seq);
-    this.schedule();
+  needs(seq: number) {
+    return !this.closed && Number.isSafeInteger(seq) && seq > this.through && !this.confirmed.some(([lo, hi]) => seq >= lo && seq <= hi);
+  }
+  confirm(sequences: number[]) {
+    const ranges = sequences.filter(seq => this.needs(seq)).map((seq): [number, number] => [seq, seq]);
+    if (!ranges.length) return;
+    this.remember?.(ranges);
+    this.restore(ranges);
   }
   advance(through: number) {
-    if (this.closed) return;
+    if (this.closed || !Number.isSafeInteger(through) || through < 0) return;
     this.through = Math.max(this.through, through);
     this.sent = Math.max(this.sent, through);
     this.confirmed = this.confirmed.filter(([, hi]) => hi > this.through);
-    for (const n of this.visible.keys()) if (n <= this.through) this.visible.delete(n);
-    this.tick();
-    this.schedule();
+    this.advanceConfirmed();
   }
   restore(ranges: Array<[number, number]>) {
     if (this.closed) return;
     this.confirmed = mergeRanges([...this.confirmed, ...ranges], this.through);
-    this.tick();
-    this.schedule();
+    this.advanceConfirmed();
   }
-  private tick() {
-    const now = this.now();
-    const qualified: Array<[number, number]> = [];
-    for (const [seq, since] of this.visible)
-      if (now - since >= 300) {
-        qualified.push([seq, seq]);
-        this.visible.delete(seq);
-      }
-    if (qualified.length) {
-      this.confirmed = mergeRanges([...this.confirmed, ...qualified], this.through);
-      this.remember?.(qualified);
-    }
+  private advanceConfirmed() {
     while (this.confirmed[0] && this.confirmed[0]![0] <= this.through + 1) {
       this.through = Math.max(this.through, this.confirmed.shift()![1]);
     }
-    if (this.sent < this.through && now - this.lastWrite >= 1000) this.flush();
-  }
-  private schedule() {
     clearTimeout(this.timer);
-    let due = this.sent < this.through ? this.lastWrite + 1000 : Infinity;
-    for (const since of this.visible.values()) due = Math.min(due, since + 300);
-    if (Number.isFinite(due))
-      this.timer = setTimeout(
-        () => {
-          this.tick();
-          this.schedule();
-        },
-        Math.max(0, due - this.now()),
-      );
+    if (this.sent >= this.through) return;
+    const delay = this.lastWrite + 1000 - this.now();
+    if (delay <= 0) this.flush();
+    else this.timer = setTimeout(() => this.flush(), delay);
   }
   private flush() {
     if (this.sent >= this.through) return;
@@ -77,8 +54,6 @@ export class VisibleReadFrontier {
     this.commit(this.through, this.manualUnreadRevision);
   }
   leave() {
-    this.tick();
-    this.visible.clear();
     this.flush();
     clearTimeout(this.timer);
   }
@@ -128,6 +103,44 @@ export function durableReadFrontier(
   return frontier;
 }
 
+const dwellTime = 300;
+
+export function isTranscriptOccluded(element?: Element | null): boolean {
+  if (element?.closest('[inert]')) return true;
+  const doc = element?.ownerDocument ?? globalThis.document;
+  return Array.from(doc?.querySelectorAll?.('dialog:modal') ?? []).some(dialog => !element || !dialog.contains(element));
+}
+
+export function watchTranscriptOcclusion(listener: () => void, doc = globalThis.document): () => void {
+  if (!doc || typeof MutationObserver === 'undefined') return () => {};
+  const hasOpenDialog = (node: Node) => node.nodeType === 1 && (
+    (node as Element).matches('dialog[open]') || !!(node as Element).querySelector('dialog[open]')
+  );
+  const observer = new MutationObserver(records => {
+    if (records.some(record => record.type === 'attributes'
+      ? record.attributeName === 'inert' || (record.target as Element).localName === 'dialog'
+      : Array.from(record.addedNodes).some(hasOpenDialog) || Array.from(record.removedNodes).some(hasOpenDialog))) listener();
+  });
+  observer.observe(doc, { subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'inert'] });
+  return () => observer.disconnect();
+}
+
+function advanceDwell<T>(shown: Map<T, number>, visible: Set<T>, now: number) {
+  for (const value of shown.keys()) if (!visible.has(value)) shown.delete(value);
+  for (const value of visible) if (!shown.has(value)) shown.set(value, now);
+
+  const qualified: T[] = [];
+  let next = Infinity;
+  for (const [value, since] of shown) {
+    const due = since + dwellTime;
+    if (due <= now) {
+      qualified.push(value);
+      shown.delete(value);
+    } else next = Math.min(next, due);
+  }
+  return { qualified, next };
+}
+
 /** The observer follows rendered message elements only. Background tabs and blurred windows never accumulate dwell time. */
 export function observeTranscript(
   root: HTMLElement,
@@ -137,57 +150,143 @@ export function observeTranscript(
     cursors?: (node: HTMLElement) => readonly number[];
     onRecheck?: (recheck: () => void) => () => void;
     isForeground?: () => boolean;
+    isNotificationCandidate?: (node: HTMLElement) => boolean;
+    onViewedMessages?: (ids: string[]) => void;
   },
 ) {
   if (typeof IntersectionObserver === 'undefined') return () => frontier.close();
-  const intersecting = new Set<HTMLElement>(),
-    tracked = new Set<HTMLElement>();
-  let previous = new Set<number>();
+  const tracked = new Set<HTMLElement>();
+  const intersecting = new Map<HTMLElement, boolean>();
+  const awaitingSample = new Set<HTMLElement>();
+  const shown = new Map<string, number>(), reported = new Set<string>();
+  const shownCursors = new Map<number, number>();
+  let dwellTimer: ReturnType<typeof setTimeout> | undefined;
+  let frame: number | undefined;
+  let closed = false;
   const selector = options?.selector ?? '[data-message-seq]';
   const foreground = () => document.visibilityState === 'visible' && document.hasFocus() &&
-    !root.closest('[inert]') && (options?.isForeground?.() ?? true);
-  function recheck() {
-    const next = new Set<number>();
-    if (foreground())
-      for (const node of intersecting)
-        for (const seq of options?.cursors?.(node) ?? [Number(node.dataset.messageSeq)]) {
-          if (Number.isSafeInteger(seq) && seq > 0) next.add(seq);
-        }
-    for (const seq of previous) if (!next.has(seq)) frontier.observe(seq, false);
-    for (const seq of next) if (!previous.has(seq)) frontier.observe(seq, true);
-    previous = next;
-    if (!foreground()) frontier.leave();
+    !isTranscriptOccluded(root) && (options?.isForeground?.() ?? true);
+  const cursorsFor = (node: HTMLElement) => options?.cursors?.(node) ?? [Number(node.dataset.messageSeq)];
+  const unreadCursor = (seq: number) => frontier.needs(seq);
+  function notificationId(node: HTMLElement) {
+    const id = node.dataset.messageId;
+    if (options?.onViewedMessages && id && node.dataset.messageSeq && node.dataset.recalled !== 'true' &&
+      !reported.has(id) && (options.isNotificationCandidate?.(node) ?? true)) return id;
   }
+
+  function suspendDwell() {
+    clearTimeout(dwellTimer);
+    if (frame !== undefined) window.cancelAnimationFrame(frame);
+    frame = undefined;
+    shown.clear();
+    shownCursors.clear();
+    frontier.leave();
+  }
+
+  function updateDwell() {
+    if (closed) return;
+    if (!foreground()) {
+      suspendDwell();
+      return;
+    }
+    if (frame !== undefined || awaitingSample.size) return;
+    clearTimeout(dwellTimer);
+    const ids = new Set<string>(), sequences = new Set<number>();
+    for (const [node, inView] of intersecting) {
+      if (!inView) continue;
+      for (const seq of cursorsFor(node))
+        if (unreadCursor(seq)) sequences.add(seq);
+
+      const id = notificationId(node);
+      if (id) ids.add(id);
+    }
+    const now = performance.now();
+    const messages = advanceDwell(shown, ids, now);
+    const cursors = advanceDwell(shownCursors, sequences, now);
+    if (messages.qualified.length) {
+      for (const id of messages.qualified) reported.add(id);
+      options?.onViewedMessages?.(messages.qualified);
+    }
+    frontier.confirm(cursors.qualified);
+    const next = Math.min(messages.next, cursors.next);
+    if (Number.isFinite(next)) dwellTimer = setTimeout(recheck, Math.max(1, next - now));
+  }
+
+  function recordGeometry(entries: IntersectionObserverEntry[]) {
+    for (const entry of entries) {
+      const node = entry.target as HTMLElement;
+      awaitingSample.delete(node);
+      if (!tracked.has(node)) continue;
+      if (entry.isIntersecting) {
+        const { height, width } = entry.intersectionRect;
+        intersecting.set(node, width > 0 && height > 0 && height >= Math.min(16, entry.boundingClientRect.height));
+      } else intersecting.delete(node);
+    }
+  }
+
   const observer = new IntersectionObserver(
     (entries) => {
-      for (const entry of entries) {
-        const node = entry.target as HTMLElement;
-        if (!tracked.has(node)) continue;
-        if (
-          entry.isIntersecting &&
-          entry.intersectionRect.height > 0 &&
-          entry.intersectionRect.height >= Math.min(16, entry.boundingClientRect.height)
-        )
-          intersecting.add(node);
-        else intersecting.delete(node);
-      }
-      recheck();
+      recordGeometry(entries);
+      updateDwell();
     },
-    { root, threshold: [0, 0.01, 0.25, 0.5, 1] },
+    { root, threshold: [0, 1] },
   );
+
+  function recheck() {
+    if (closed) return;
+    if (!foreground()) {
+      suspendDwell();
+      return;
+    }
+    if (frame !== undefined || !intersecting.size) return;
+    clearTimeout(dwellTimer);
+    frame = window.requestAnimationFrame(() => {
+      frame = undefined;
+      if (!foreground()) {
+        suspendDwell();
+        return;
+      }
+      // Fresh observer samples include ancestor clipping. Batch only intersecting rows,
+      // including those below the 16px minimum, without forcing synchronous layout.
+      recordGeometry(observer.takeRecords());
+      for (const node of intersecting.keys()) {
+        if (awaitingSample.has(node) || (!notificationId(node) && !cursorsFor(node).some(unreadCursor))) continue;
+        awaitingSample.add(node);
+        observer.unobserve(node);
+        observer.observe(node);
+      }
+      updateDwell();
+    });
+  }
+
+  const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(recheck);
+  const observedChildren = new Set<Element>();
+  resize?.observe(root);
   function scan() {
     for (const node of tracked)
       if (!root.contains(node) || !node.matches(selector)) {
         observer.unobserve(node);
         tracked.delete(node);
         intersecting.delete(node);
+        awaitingSample.delete(node);
       }
     for (const node of root.querySelectorAll<HTMLElement>(selector))
       if (!tracked.has(node)) {
         tracked.add(node);
         observer.observe(node);
       }
-    recheck();
+    if (resize) {
+      for (const child of observedChildren) if (child.parentElement !== root) {
+        resize.unobserve(child);
+        observedChildren.delete(child);
+      }
+      for (const child of root.children) if (!observedChildren.has(child)) {
+        observedChildren.add(child);
+        resize.observe(child);
+      }
+    }
+    if (intersecting.size) recheck();
+    else updateDwell();
   }
   scan();
   const mutation = new MutationObserver(scan);
@@ -195,21 +294,25 @@ export function observeTranscript(
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['data-inbox-uuids', 'data-message-seq'],
+    attributeFilter: ['data-inbox-uuids', 'data-message-id', 'data-message-seq', 'data-recalled', 'data-notification-candidate'],
   });
-  // The shell can make background content inert without changing its geometry.
-  const occlusion = new MutationObserver(recheck);
-  for (let ancestor: HTMLElement | null = root; ancestor; ancestor = ancestor.parentElement)
-    occlusion.observe(ancestor, { attributes: true, attributeFilter: ['inert'] });
+  // A native modal and explicit inert have no effect on intersection geometry.
+  const stopOcclusion = watchTranscriptOcclusion(recheck, root.ownerDocument);
   const stopRecheck = options?.onRecheck?.(recheck);
+  root.addEventListener('scroll', recheck, { capture: true, passive: true });
   window.addEventListener('focus', recheck);
   window.addEventListener('blur', recheck);
   document.addEventListener('visibilitychange', recheck);
   return () => {
+    closed = true;
+    clearTimeout(dwellTimer);
+    if (frame !== undefined) window.cancelAnimationFrame(frame);
     observer.disconnect();
+    resize?.disconnect();
     mutation.disconnect();
-    occlusion.disconnect();
+    stopOcclusion();
     stopRecheck?.();
+    root.removeEventListener('scroll', recheck, true);
     window.removeEventListener('focus', recheck);
     window.removeEventListener('blur', recheck);
     document.removeEventListener('visibilitychange', recheck);

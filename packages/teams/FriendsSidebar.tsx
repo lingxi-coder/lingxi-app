@@ -54,7 +54,7 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now 
   useEffect(() => { if (shown) workspace.recount(); }, [shown, workspace]);
   useEffect(() => {
     if (snapshot.requestsFocus) requestsRef.current?.scrollIntoView?.({ block: 'start' });
-  }, [snapshot.requestsFocus]);
+  }, [snapshot.requestsFocus, snapshot.offers.length]);
   // A row's menu belongs to the list it was opened on.
   useEffect(() => { setMenuFor(''); }, [query]);
   useEffect(() => { if (dialog && !dialogCard) setDialog(undefined); }, [dialog, dialogCard]);
@@ -111,7 +111,7 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now 
       : <div className="tw-sections" onKeyDown={rovingKeys}>
         {snapshot.offers.length ? <section ref={requestsRef} className="tw-section" aria-labelledby="tw-friends-offers">
           <div className="tw-section-head"><h3 id="tw-friends-offers">{t('friends_section_offers')}</h3></div>
-          <Offers offers={snapshot.offers} now={snapshot.now} tag={tag} workspace={workspace} locale={locale}
+          <Offers offers={snapshot.offers} focus={snapshot.focusedOffer} now={snapshot.now} tag={tag} workspace={workspace} locale={locale}
             onJoined={name => setNotice(t('friends_offer_joined_fmt', name))} />
         </section> : null}
         {requests ? <section ref={snapshot.offers.length ? undefined : requestsRef} className="tw-section" aria-labelledby="tw-friends-requests">
@@ -216,14 +216,16 @@ function Requests({ title, cards, kind, workspace, locale, renderAvatar, onAccep
  * The team invitations (D27): at most 20 rows, then "Show all (n)". Join and Decline for a live offer, Dismiss for an expired one; a row is
  * disabled while one of its actions runs, and what a failed action says (D30) stays under the row.
  */
-function Offers({ offers, now, tag, workspace, locale, onJoined }: {
-  offers: readonly TeamOffer[]; now: number; tag: string; workspace: FriendsWorkspace; locale: string; onJoined(teamName: string): void;
+function Offers({ offers, focus, now, tag, workspace, locale, onJoined }: {
+  offers: readonly TeamOffer[]; focus?: string; now: number; tag: string; workspace: FriendsWorkspace; locale: string; onJoined(teamName: string): void;
 }): ReactElement {
   const t = useTeamsText(locale);
   const [all, setAll] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<{ teamId: string; action: OfferAction; code: string }>();
-  const shown = all ? offers : offers.slice(0, SECTION_ROWS);
+  const focused = offers.find(offer => offer.teamId === focus);
+  const ordered = focused ? [focused, ...offers.filter(offer => offer !== focused)] : offers;
+  const shown = all ? ordered : ordered.slice(0, SECTION_ROWS);
   const act = async (offer: TeamOffer, action: 'acceptOffer' | 'declineOffer') => {
     setBusy(offer.teamId); setFailed(undefined);
     const code = await (action === 'acceptOffer' ? workspace.acceptOffer(offer.teamId, offer.version ?? LEGACY_FRIEND_VERSION) : workspace.declineOffer(offer.teamId, offer.version ?? LEGACY_FRIEND_VERSION));

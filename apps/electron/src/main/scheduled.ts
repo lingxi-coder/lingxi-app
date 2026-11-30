@@ -494,7 +494,7 @@ export class ScheduledTaskService {
 
   private async notifyOnce(key: string, title: string, body: string, ref?: SessionRef): Promise<void> {
     const operation = this.notificationWrites.then(async () => {
-      const file = typeof this.settings.settingsPath === 'string' ? join(dirname(this.settings.settingsPath), 'scheduled-notifications.json') : undefined;
+      const file = typeof this.settings.settingsPath === 'string' ? join(dirname(this.settings.settingsPath), 'scheduled-notification-receipts.json') : undefined;
       if (!this.delivered) {
         try { this.delivered = new Set<string>(file ? JSON.parse(await readFile(file, 'utf8')) : []); }
         catch { this.delivered = new Set(); }
@@ -560,7 +560,7 @@ export class ScheduledTaskService {
       return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (task.automation?.notificationPolicy !== 'none' && !message.startsWith('busy:') && !message.startsWith('cancelled:')) await this.notifyOnce(`${source.projectPath}:${occurrenceId}`, 'Scheduled task needs attention', message);
+      if (!hostAdmitted && task.automation?.notificationPolicy !== 'none' && !message.startsWith('busy:') && !message.startsWith('cancelled:')) await this.notifyOnce(`${source.projectPath}:${occurrenceId}`, 'Scheduled task needs attention', message);
       throw error;
     }
   }

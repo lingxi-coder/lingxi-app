@@ -25,11 +25,14 @@ import { ChatTopbarTarget } from '../../../../packages/teams/ChatTopbar';
 import { DesktopDataSources } from './components/DesktopDataSources.js';
 import { useTeams } from './bridge/useTeams';
 import { useFriends } from './bridge/useFriends';
-import { useDesktopInbox, useAssistantInboxReading } from './bridge/useDesktopInbox';
+import { useDesktopInbox, useAssistantInboxReading, useProjectAssistantReads } from './bridge/useDesktopInbox';
 import { DesktopInboxPanel } from './components/DesktopInboxPanel';
 import { DesktopInboxToast } from './components/DesktopInboxToast';
 import { AssistantNoticePreview } from './components/AssistantNoticePreview';
-import type { InboxItem, InboxNoticeTarget } from '../../../../packages/inbox/contracts';
+import type { InboxItem, InboxNotice, InboxNoticeTarget } from '../../../../packages/inbox/contracts';
+import { NotificationCenter, useNotificationCount } from '../../../../packages/inbox/NotificationCenter';
+import { NotificationsContext } from '../../../../packages/inbox/notification-context';
+import { isTranscriptOccluded, watchTranscriptOcclusion } from '../../../../packages/inbox/visibility';
 import type { InboxNotification } from '../shared/inbox';
 import { friendLink, type FriendLink } from '../../../../packages/teams/friends';
 import { useTeamsDrawer } from './bridge/useTeamsDrawer';
@@ -57,6 +60,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type CSSProperties,
 } from 'react';
@@ -102,6 +106,8 @@ interface SessionPickerRequest {
 const TeamsMain = lazy(() => import('./components/TeamsMain').then(module => ({ default: module.TeamsMain })));
 // Likewise the Friends page; its sidebar and workspace are not lazy, so the rail can badge requests and unread chats from the start.
 const FriendsPage = lazy(() => import('./components/FriendsPage').then(module => ({ default: module.FriendsPage })));
+const noPairSubscription = () => () => {};
+const noPairSnapshot = () => undefined;
 
 export function App() {
   const { locale, preference } = useI18n();
@@ -148,6 +154,8 @@ export function App() {
   const palette = useMemo(() => tokens(theme === 'dark'), [theme, locale]);
   const bridge = useBridge();
   const inbox = useDesktopInbox();
+  const projectReads = useProjectAssistantReads(inbox);
+  const notificationCount = useNotificationCount(inbox.notifications);
   const botsApi = window.lingxi?.bots;
   const bots = useBots(botsApi);
   const { setMode: setSidebarMode, mode: sidebarMode } = useSidebarMode({
@@ -344,6 +352,7 @@ export function App() {
   // Bot services (Bots offered outside Teams) take the place of the Team's conversation in the Teams page.
   const [botServices, setBotServices] = useState(false);
   const [serviceInboxTarget, setServiceInboxTarget] = useState<{ serviceId: string; sessionId: string }>();
+  const [visibleService, setVisibleService] = useState<{ serviceId: string; sessionId: string; generation: number }>();
   const [chatTopbar, setChatTopbar] = useState<HTMLDivElement | null>(null);
   const openBotServices = useCallback(() => { dismissTeamSettings(); setBotServices(true); }, [dismissTeamSettings]);
   const closeBotServices = useCallback(() => setBotServices(false), []);
@@ -368,8 +377,8 @@ export function App() {
         if (target) {
           url.searchParams.set('preview', '1'); url.searchParams.set('through', String(target.through));
           url.searchParams.set('generation', String(item.ref.generation));
-          if (target.messageId) url.searchParams.set('message', target.messageId);
-          if (target.taskId) url.searchParams.set('task', target.taskId);
+          if (target.messageId) url.searchParams.set('messageId', target.messageId);
+          if (target.taskId) url.searchParams.set('taskId', target.taskId);
         }
         window.open(url.toString(), '_blank', 'noopener,noreferrer');
       } else throw new Error(locale.startsWith('zh') ? '请在原设备开启此会话的远程访问，并确认设备在线。' : 'Enable remote access for this conversation on its source device and make sure it is online.');
@@ -388,16 +397,32 @@ export function App() {
       setBotServices(false); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
     } else throw new Error(locale.startsWith('zh') ? '请先登录后再打开此会话。' : 'Sign in before opening this conversation.');
   }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, locale, setSidebarMode, cancelLocalAppNavigation, sessionNavigationBlocked, dismissTeamSettings]);
+  const openNoticeItem = useCallback(async (notice: InboxNotice) => {
+    if (notice.offerId) {
+      if (notice.result === 'pending') {
+        friends.workspace?.showRequests(notice.offerId);
+        setSidebarMode('friends');
+        openPage('friends');
+      } else if (notice.result === 'accepted') {
+        teams.workspace?.selectTeam(notice.offerId);
+        setSidebarMode('teams');
+        openPage('teams');
+      }
+      return;
+    }
+    if (!inbox.api) throw new Error('SOURCE_UNAVAILABLE');
+    const { item } = await inbox.api.request<{ item: InboxItem }>(inbox.uid, { action: 'get', key: notice.key, generation: notice.generation });
+    await openInboxItem(item, notice);
+  }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, openInboxItem, openPage, setSidebarMode]);
   const openInboxNotification = useCallback(async (notice: InboxNotification) => {
-    if (notice.key && inbox.api) {
-      const { item } = await inbox.api.request<{ item: InboxItem }>(inbox.uid, { action: 'get', key: notice.key, generation: notice.generation });
-      await openInboxItem(item, { through: notice.through ?? 0, messageId: notice.messageId, taskId: notice.taskId,
-        key: notice.key, generation: notice.generation });
+    if (notice.id) {
+      if (!inbox.notifications) throw new Error('SOURCE_UNAVAILABLE');
+      await openNoticeItem(await inbox.notifications.open(notice.id));
     } else if (notice.ref) {
       setInboxSourceTarget(undefined); setNotificationPreview(true); setProjectBrowser(true); setPage('chat'); setSidebarMode('home');
       await localAppBridge.current.openSession(notice.ref.projectPath, notice.ref.sessionId, undefined, notice.ref.mode);
     }
-  }, [inbox.api, inbox.uid, openInboxItem, setSidebarMode]);
+  }, [inbox.notifications, openNoticeItem, setSidebarMode]);
   const dismissInboxNotice = useCallback((notice: InboxNotification) => {
     setInboxNotice(current => current?.notice === notice ? undefined : current);
   }, []);
@@ -409,16 +434,20 @@ export function App() {
     void openInboxNotification(notice)
       .catch(() => setLocalAppNavigationError(locale.startsWith('zh') ? '会话不可用，请确认设备在线和访问权限。' : 'This conversation is unavailable. Check its device and your access.'));
   }), [inbox.api, inbox.uid, openInboxNotification, locale, setLocalAppNavigationError]);
-  const activeInboxKey = page === 'teams' && teams.snapshot?.selectedConversationId && !botServices
-    ? `team:${teams.snapshot.selectedTeamId}:${teams.snapshot.selectedConversationId}`
-    : page === 'friends' && friends.snapshot?.chat?.workspace
-      ? (() => { const state = friends.snapshot.chat.workspace.getSnapshot(); return `team:${state.selectedTeamId}:${state.selectedConversationId}`; })()
-      : page === 'teams' && botServices && serviceInboxTarget ? `service:${serviceInboxTarget.serviceId}:${serviceInboxTarget.sessionId}` : undefined;
-  const visibleInboxItem = inbox.snapshot.items.find(item => item.key === activeInboxKey);
+  const pair = page === 'friends' && friends.snapshot?.page === 'chat' ? friends.snapshot.chat?.workspace : undefined;
+  const pairSnapshot = useSyncExternalStore(pair?.subscribe ?? noPairSubscription, pair?.getSnapshot ?? noPairSnapshot);
+  const activeTeam = page === 'teams' && !botServices ? teams.snapshot : pairSnapshot;
+  const teamInboxKey = activeTeam?.team && activeTeam.conversation
+    ? `team:${activeTeam.team.id}:${activeTeam.conversation.id}` : undefined;
+  const shownService = page === 'teams' && botServices ? visibleService : undefined;
+  const activeInboxKey = teamInboxKey ?? (shownService && `service:${shownService.serviceId}:${shownService.sessionId}`);
+  const activeInboxGeneration = teamInboxKey ? activeTeam?.team?.generation : shownService?.generation;
   const assistantNoticeTarget = page === 'chat' && inboxSourceTarget?.uid === inbox.uid
     && inboxSourceTarget.key.split(':')[0] === 'assistant'
     && inboxSourceTarget.key.split(':')[2] === bridge.activeSession?.sessionId ? inboxSourceTarget : undefined;
-  const conversationNoticeTarget = inboxSourceTarget?.uid === inbox.uid && inboxSourceTarget.key === activeInboxKey ? inboxSourceTarget : undefined;
+  const noticeRouteKey = page === 'teams' && botServices && serviceInboxTarget
+    ? `service:${serviceInboxTarget.serviceId}:${serviceInboxTarget.sessionId}` : teamInboxKey;
+  const conversationNoticeTarget = inboxSourceTarget?.uid === inbox.uid && inboxSourceTarget.key === noticeRouteKey ? inboxSourceTarget : undefined;
   useEffect(() => {
     if (sharedPost && (page !== 'teams' || (!!teams.snapshot && !teams.snapshot.messagingConnecting &&
       (teams.snapshot.selectedTeamId !== sharedPost.teamId || teams.snapshot.selectedConversationId !== sharedPost.conversationId)))) setSharedPost(undefined);
@@ -430,19 +459,62 @@ export function App() {
   const conversationCovered = bridge.projectCreationOpen || settingsRoute !== null
     || (sessionPicker !== null && !sessionPickerSuspended);
   const activeActivity = bridge.activeSession ? bridge.bootstrap?.projectCatalogs?.[bridge.activeSession.projectPath]?.sessions.find(row => row.uuid === bridge.activeSession!.sessionId)?.activity_json : undefined;
+  const assistantVisible = page === 'chat' && !assistantNoticeTarget && !bridge.sessionLoading && !conversationCovered;
+  const assistantPreview = notificationPreview || Boolean(messageTarget);
   const inboxReading = useAssistantInboxReading(inbox, bridge.activeSession?.sessionId,
-    activeActivity, page === 'chat' && !assistantNoticeTarget && !bridge.sessionLoading && !conversationCovered, notificationPreview || Boolean(messageTarget));
+    activeActivity, assistantVisible, assistantPreview);
+  const assistantPresence = assistantVisible && !assistantPreview;
+  const presenceSession = assistantPresence ? bridge.activeSession?.sessionId : undefined;
+  const presenceKey = activeInboxKey ?? (assistantPresence ? inboxReading.item?.key : undefined);
+  const presenceGeneration = activeInboxKey ? activeInboxGeneration : assistantPresence ? inboxReading.item?.ref.generation : undefined;
+  const sentPresence = useRef<string>();
+  useEffect(() => () => {
+    sentPresence.current = undefined;
+    void inbox.api?.setVisible(null, null).catch(() => {});
+  }, [inbox.api, inbox.uid]);
   useEffect(() => {
-    if (!inbox.api) return;
-    const shown = () => {
-      const foreground = document.visibilityState === 'visible' && document.hasFocus() && !conversationCovered;
-      void inbox.api!.setVisible(foreground && page === 'chat' ? bridge.activeSession?.sessionId ?? null : null,
-        foreground ? activeInboxKey ?? inboxReading.item?.key ?? null : null, visibleInboxItem?.ref.generation ?? inboxReading.item?.ref.generation)
-        .catch(() => {});
+    const api = inbox.api;
+    if (!api) return;
+    const transcriptSelector = presenceSession ? '.desktop-stage' : '.tw-stream[role="log"]';
+    const report = () => {
+      const transcript = document.querySelector(`.desktop-main ${transcriptSelector}`);
+      const foreground = Boolean((presenceSession || presenceKey) && transcript?.getClientRects().length &&
+        document.visibilityState === 'visible' && document.hasFocus() && !conversationCovered && !isTranscriptOccluded(transcript));
+      const session = foreground ? presenceSession ?? null : null;
+      const key = foreground ? presenceKey ?? null : null;
+      const generation = key ? presenceGeneration : undefined;
+      const signature = JSON.stringify([session, key, generation]);
+      if (sentPresence.current === signature) return;
+      sentPresence.current = signature;
+      void api.setVisible(session, key, generation).catch(() => {
+        if (sentPresence.current === signature) sentPresence.current = undefined;
+      });
     };
-    shown(); window.addEventListener('focus', shown); window.addEventListener('blur', shown); document.addEventListener('visibilitychange', shown);
-    return () => { window.removeEventListener('focus', shown); window.removeEventListener('blur', shown); document.removeEventListener('visibilitychange', shown); void inbox.api!.setVisible(null, null).catch(() => {}); };
-  }, [inbox.api, page, bridge.activeSession?.sessionId, activeInboxKey, inboxReading.item?.key, inboxReading.item?.ref.generation, visibleInboxItem?.ref.generation, conversationCovered]);
+    report();
+    window.addEventListener('focus', report);
+    window.addEventListener('blur', report);
+    document.addEventListener('visibilitychange', report);
+    let frame = 0;
+    const containsTranscript = (node: Node) => node instanceof Element &&
+      (node.matches(transcriptSelector) || !!node.querySelector(transcriptSelector));
+    const observer = new MutationObserver(records => {
+      if (!frame && records.some(record => record.type === 'attributes' ||
+        Array.from(record.addedNodes).some(containsTranscript) || Array.from(record.removedNodes).some(containsTranscript)))
+        frame = requestAnimationFrame(() => { frame = 0; report(); });
+    });
+    const stopOcclusion = presenceKey || presenceSession ? watchTranscriptOcclusion(report) : undefined;
+    if (presenceKey || presenceSession) observer.observe(document.body, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden'],
+    });
+    return () => {
+      window.removeEventListener('focus', report);
+      window.removeEventListener('blur', report);
+      document.removeEventListener('visibilitychange', report);
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      stopOcclusion?.();
+    };
+  }, [inbox.api, inbox.uid, presenceSession, presenceKey, presenceGeneration, conversationCovered]);
   /** Likewise Friends. */
   const showFriends = useCallback(() => { if (page !== 'friends') openPage('friends'); }, [openPage, page]);
   // A link to the requests or to a friend's chat is carried out as soon as there is a workspace to carry it out in.
@@ -841,6 +913,7 @@ export function App() {
 
   return (
     <Theme.Provider value={palette}>
+      <NotificationsContext.Provider value={inbox.notifications}>
       <AccountGate>
       <ModUiSurfaceClientIdProvider clientId={bridge.uiSurfaceClientId}>
       <GitWorkspaceProvider scope={gitScope} onOpen={() => openPage('changes')} onTerminal={() => { openPage('chat'); if (!terminal.open) terminal.toggle(); }}>
@@ -864,7 +937,13 @@ export function App() {
             botsAvailable={bots.available}
             teamsUnread={teams.snapshot?.totalUnread ?? 0}
             friendsUnread={friends.snapshot?.badge ?? 0}
-            inboxBadge={inbox.snapshot.badge}
+            inboxBadge={inbox.snapshot.messageBadge}
+            projectReads={projectReads}
+            notifications={inbox.api ? {
+              active: page === 'notifications', count: notificationCount,
+              label: locale.startsWith('zh') ? '通知' : 'Notifications',
+              open: () => leaveBots(() => openPage('notifications')),
+            } : undefined}
             homePanel={inbox.api ? <DesktopInboxPanel inbox={inbox} locale={locale} activeKey={activeInboxKey ?? inboxReading.item?.key} onOpen={openInboxItem} /> : undefined}
             homeView={projectBrowser ? 'projects' : 'chats'}
             onHomeViewChange={view => {
@@ -951,7 +1030,8 @@ export function App() {
           {page === 'messages' && <p style={{ margin: 'auto', color: palette.text3 }}>
             {locale.startsWith('zh') ? '选择一条会话以查看消息' : 'Select a conversation to view messages'}
           </p>}
-          {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}><TeamsMain teams={teams} friends={friends} locale={locale} drawer={teamsDrawer} panel={teamsPanel} services={botServices} inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)} channelInvite={channelInvite} onChannelInviteHandled={() => setChannelInvite(undefined)} onCloseServices={closeBotServices} /></Suspense>}
+          {page === 'notifications' && inbox.notifications ? <NotificationCenter controller={inbox.notifications} locale={locale} onOpen={openNoticeItem} /> : null}
+          {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}><TeamsMain teams={teams} friends={friends} locale={locale} drawer={teamsDrawer} panel={teamsPanel} services={botServices} inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)} channelInvite={channelInvite} onChannelInviteHandled={() => setChannelInvite(undefined)} onCloseServices={closeBotServices} onVisibleService={setVisibleService} /></Suspense>}
           <DesktopInboxToast notice={inboxNotice?.uid === inbox.uid ? inboxNotice.notice : undefined}
             api={inbox.api} uid={inbox.uid} locale={locale} onDismiss={dismissInboxNotice} onOpen={notice => {
               dismissInboxNotice(notice);
@@ -1131,6 +1211,7 @@ export function App() {
       </GitWorkspaceProvider>
       </ModUiSurfaceClientIdProvider>
       </AccountGate>
+      </NotificationsContext.Provider>
     </Theme.Provider>
   );
 }

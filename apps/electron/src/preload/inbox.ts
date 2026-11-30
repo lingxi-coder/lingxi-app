@@ -1,3 +1,4 @@
+import type { NotificationBadgeSnapshot } from '../../../../packages/inbox/contracts.js';
 import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import {
   CH_INBOX,
@@ -17,15 +18,29 @@ export const inboxApi: DesktopInboxApi = {
   activityPreview: (key, through) => call({ type: 'activityPreview', key, through }),
   activityPage: (key, after) => call({ type: 'activityPage', key, after }),
   request: (uid, command) => call({ type: 'request', uid, command }),
-  watch(uid, dirty, badge, error) {
+  watch(uid, dirty, badge, error, messageBadge) {
+    let receivedMessageBadge = false;
     const signal = (_: IpcRendererEvent, event: InboxSignal) => {
       if (event.uid !== uid) return;
       if (event.type === 'badge') badge(event.count ?? 0);
       if (event.type === 'dirty') dirty();
-      if (event.type === 'error') error(new Error(event.error));
+      if (event.type === 'messageBadge') {
+        receivedMessageBadge = true;
+        messageBadge?.(event.count);
+      }
+      if (event.type === 'error') {
+        receivedMessageBadge = true;
+        error(new Error(event.error));
+      }
     };
     let live = true;
     ipcRenderer.on(CH_INBOX_CHANGED, signal);
+    if (messageBadge) {
+      void call<number | undefined>({ type: 'messageBadge', uid }).then(
+        count => { if (live && !receivedMessageBadge) messageBadge(count); },
+        e => { if (live && !receivedMessageBadge) error(e); },
+      );
+    }
     void call<number>({ type: 'badge', uid }).then(
       (n) => {
         if (live) badge(n);
@@ -40,6 +55,21 @@ export const inboxApi: DesktopInboxApi = {
     };
   },
   setVisible: (sessionId, key = null, generation) => call({ type: 'visible', sessionId, key, generation }),
+  localNotificationPage: (uid, after) => call({ type: 'localNotificationPage', uid, after }),
+  watchNotifications(uid, change, error) {
+    let current = true, received = false;
+    const listener = (_: IpcRendererEvent, event: InboxSignal) => {
+      if (event.uid !== uid) return;
+      if (event.type === 'notifications') { received = true; change(event.snapshot); }
+      if (event.type === 'error') { received = true; error?.(new Error(event.error)); }
+    };
+    ipcRenderer.on(CH_INBOX_CHANGED, listener);
+    void call<NotificationBadgeSnapshot>({ type: 'notificationSnapshot', uid }).then(
+      snapshot => { if (current && !received) change(snapshot); },
+      failure => { if (current && !received) error?.(failure); },
+    );
+    return () => { current = false; ipcRenderer.off(CH_INBOX_CHANGED, listener); };
+  },
   onNotification(fn) {
     const listener = (_: IpcRendererEvent, notice: InboxNotification) => fn(notice);
     ipcRenderer.on(CH_INBOX_NOTIFICATION, listener);

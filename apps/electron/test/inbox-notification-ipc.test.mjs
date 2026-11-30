@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import test from 'node:test';
+import { build } from 'esbuild';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+
+test('the notification database starts before an old window closes and then deletes its data', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lingxi-notification-storage-'));
+  try {
+    await mkdir(join(dir, 'profile'));
+    await build({
+      stdin: {
+        contents: `
+          import { browserNotificationStorage } from '../../packages/inbox/notification-storage.ts';
+          window.readNotificationStorage = () => browserNotificationStorage.read('fixture');
+        `,
+        resolveDir: root,
+      },
+      platform: 'browser', bundle: true, outfile: join(dir, 'storage.js'),
+    });
+    await writeFile(join(dir, 'index.html'), '<!doctype html><script src="storage.js"></script>');
+    await writeFile(join(dir, 'main.cjs'), `
+      const assert = require('node:assert/strict');
+      const { join } = require('node:path');
+      const { app, BrowserWindow } = require('electron');
+      app.setPath('userData', join(__dirname, 'profile'));
+      app.whenReady().then(async () => {
+        const oldWindow = new BrowserWindow({ show: false });
+        const newWindow = new BrowserWindow({ show: false });
+        await Promise.all([oldWindow.loadFile(join(__dirname, 'index.html')), newWindow.loadFile(join(__dirname, 'index.html'))]);
+        await oldWindow.webContents.executeJavaScript(\`
+          new Promise((resolve, reject) => {
+            const open = indexedDB.open('lingxi-notifications', 1);
+            open.onupgradeneeded = () => open.result.createObjectStore('accounts');
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+              window.oldConnection = open.result;
+              const transaction = open.result.transaction('accounts', 'readwrite');
+              transaction.objectStore('accounts').put({ cache: { count: 20 }, queue: ['obsolete'] }, 'fixture');
+              transaction.oncomplete = () => resolve(true);
+              transaction.onabort = () => reject(transaction.error);
+            };
+          })
+        \`);
+        const fresh = await newWindow.webContents.executeJavaScript(\`
+          Promise.race([window.readNotificationStorage(), new Promise(resolve => setTimeout(() => resolve('blocked'), 2000))])
+        \`);
+        assert.deepEqual(fresh, { cache: undefined, queue: [] });
+        await oldWindow.webContents.executeJavaScript('window.oldConnection.close(); true;');
+        const databases = await newWindow.webContents.executeJavaScript(\`
+          (async () => {
+            for (let i = 0; i < 100; i++) {
+              const names = (await indexedDB.databases()).map(database => database.name);
+              if (!names.includes('lingxi-notifications')) return names;
+              await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            throw Error('old database still exists');
+          })()
+        \`);
+        assert.deepEqual(databases, ['lingxi-notifications-v2']);
+        oldWindow.destroy();
+        newWindow.destroy();
+        app.exit(0);
+      }).catch(error => { console.error(error); app.exit(1); });
+    `);
+    await promisify(execFile)(process.execPath, [join(root, 'node_modules/electron/cli.js'), join(dir, 'main.cjs')], {
+      timeout: 25_000, cwd: root,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('notification receipts and the independent Messages badge use real Electron IPC', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lingxi-notification-ipc-'));
+  try {
+    const bundle = (contents, name) => build({
+      stdin: { contents, resolveDir: root }, platform: 'node', format: 'cjs', bundle: true,
+      external: ['electron', 'firebase/firestore'], outfile: join(dir, name),
+    });
+    await mkdir(join(dir, 'profile'));
+    await symlink(join(root, 'node_modules'), join(dir, 'node_modules'), 'dir');
+    await writeFile(join(dir, 'index.html'), '<!doctype html><title>Notification IPC</title>');
+    await Promise.all([
+      bundle(`
+        import { contextBridge } from 'electron';
+        import { inboxApi } from './src/preload/inbox.ts';
+        contextBridge.exposeInMainWorld('notificationTestInbox', inboxApi);
+      `, 'preload.cjs'),
+      bundle(`
+        import assert from 'node:assert/strict';
+        import { join } from 'node:path';
+        import { pathToFileURL } from 'node:url';
+        import { app, BrowserWindow, ipcMain } from 'electron';
+        import { bindInboxIpc } from './src/main/inbox/bindIpc.ts';
+        import { InboxService } from './src/main/inbox/service.ts';
+        import { waitForFixture } from './test/fixtures/electron-test-environment.mjs';
+        const userData = join(__dirname, 'profile');
+        app.setPath('userData', userData);
+        app.whenReady().then(async () => {
+          const id = 'a'.repeat(64);
+          const item = { id, key: 'team:team01:channel01', generation: 1, through: 2, kind: 'mention',
+            title: 'Channel', sourceLabel: 'Team', messageId: 'message02', lastActivityAt: 100, seenAt: null };
+          let publishMessagesBadge, publishNotifications;
+          const service = new InboxService({
+            userData, localSessions: async () => [],
+            account: { snapshot: () => ({ user: { uid: 'owner' } }), getIdToken: async () => 'test', onChanged: () => () => {} },
+            teams: { firestore: async () => ({ db: {} }) },
+            sourceCredentials: { persistent: false },
+            watch: (_sdk, _db, _uid, _dirty, _badge, _error, messageBadge) => {
+              publishMessagesBadge = messageBadge;
+              messageBadge(4);
+              return () => {};
+            },
+            watchNotifications: (_sdk, _db, _uid, change) => {
+              publishNotifications = change;
+              change({ count: 1, shards: { '3': { revision: 4 } } });
+              return () => {};
+            },
+            fetcher: async (_url, init) => {
+              const command = JSON.parse(init.body);
+              if (command.action === 'notices') return Response.json({ items: [item], next: null });
+              if (command.action === 'notice' && command.id === id) return Response.json({ item });
+              if (command.action === 'notificationSeen' && command.ids.length === 1 && command.ids[0] === id) {
+                item.seenAt ??= 200;
+                return Response.json({ ok: true });
+              }
+              if (command.action === 'notificationCount') return Response.json({ count: Number(item.seenAt === null) });
+              return Response.json({ error: 'INVALID_INPUT' }, { status: 400 });
+            }
+          });
+          const win = new BrowserWindow({ show: false, webPreferences: {
+            preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true,
+          } });
+          const url = pathToFileURL(join(__dirname, 'index.html')).href;
+          const stop = bindInboxIpc(ipcMain, service, () => [win], url);
+          try {
+            await win.loadURL(url);
+            const outcome = await win.webContents.executeJavaScript(\`
+              (async () => {
+                const request = command => window.notificationTestInbox.request('owner', command);
+                await new Promise((resolve, reject) => {
+                  window.stopBadge = window.notificationTestInbox.watch('owner', () => {}, () => {}, reject, count => {
+                    window.latestMessagesBadge = count;
+                    if (count !== undefined) resolve(count);
+                  });
+                });
+                window.stopNotifications = window.notificationTestInbox.watchNotifications('owner', value => {
+                  window.latestNotifications = value;
+                }, () => {});
+                const page = await request({ action: 'notices' });
+                const id = page.items[0].id;
+                const { item } = await request({ action: 'notice', id });
+                const before = await request({ action: 'notificationCount' });
+                await request({ action: 'notificationSeen', ids: [id] });
+                await request({ action: 'notificationSeen', ids: [id] });
+                const after = await request({ action: 'notificationCount' });
+                let rejected = false;
+                try { await window.notificationTestInbox.request('different', { action: 'notice', id }); }
+                catch (error) { rejected = error.message === 'INVALID_SESSION'; }
+                return [item.messageId, before.count, after.count, rejected, window.latestMessagesBadge];
+              })()
+            \`);
+            assert.deepEqual(outcome, ['message02', 1, 0, true, 4]);
+            await waitForFixture(win.webContents, "window.latestNotifications?.count === 1 && window.latestNotifications.shards['3']?.revision === 4");
+            publishNotifications({ count: 0, shards: { '3': { revision: 5, changes: [{ id, state: 'seen' }] } } });
+            await waitForFixture(win.webContents, "window.latestNotifications?.count === 0 && window.latestNotifications.shards['3']?.changes[0].state === 'seen'");
+            publishMessagesBadge(11);
+            await waitForFixture(win.webContents, 'window.latestMessagesBadge === 11');
+            await win.webContents.executeJavaScript('window.stopBadge(); window.stopNotifications()');
+          } finally {
+            stop();
+            win.destroy();
+          }
+          app.exit(0);
+        }).catch(error => { console.error(error); app.exit(1); });
+      `, 'main.cjs'),
+    ]);
+    await promisify(execFile)(process.execPath, [join(root, 'node_modules/electron/cli.js'), join(dir, 'main.cjs')], {
+      timeout: 25_000, cwd: root,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

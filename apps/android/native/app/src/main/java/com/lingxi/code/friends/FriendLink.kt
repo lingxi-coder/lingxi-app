@@ -13,6 +13,7 @@ sealed interface FriendLink {
 
     /** `friend/requests`: the Friends root, Requests section. */
     data object Requests : FriendLink
+    data class Offer(val teamId: String) : FriendLink
 
     /** `friend/chat?uid=<1-128 URL-safe characters>`: the chat with one friend. */
     data class Chat(val uid: String, val expectedTeam: String? = null, val expectedGeneration: Long? = null, val conversationId: String? = null) : FriendLink

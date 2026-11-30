@@ -176,11 +176,17 @@ internal class InboxStorage(context: Context) :
         writableDatabase.delete("outbox", "owner = ? AND failure IS NOT NULL", arrayOf(owner))
     }
 
-    fun admitDelivery(owner: String, event: String, now: Long): Boolean = write { db ->
+    fun delivered(owner: String, event: String, now: Long): Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM notification_delivery WHERE owner = ? AND event = ? AND expires > ?",
+        arrayOf(owner, event, now.toString()),
+    ).use { it.moveToFirst() }
+
+    fun recordDelivery(owner: String, event: String, now: Long) = write { db ->
         db.delete("notification_delivery", "expires <= ?", arrayOf(now.toString()))
         db.insertWithOnConflict("notification_delivery", null, ContentValues().apply {
             put("owner", owner); put("event", event); put("expires", now + 7L * 24 * 60 * 60 * 1_000)
-        }, SQLiteDatabase.CONFLICT_IGNORE) >= 0
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+        Unit
     }
 
     private fun <T> write(action: (SQLiteDatabase) -> T): T {

@@ -23,6 +23,11 @@ export class LocalNotifications {
         seen INTEGER, result TEXT, payload TEXT NOT NULL, PRIMARY KEY (scope,id)
       );
       CREATE INDEX IF NOT EXISTS notice_page ON notices(scope,time DESC,id);
+      CREATE INDEX IF NOT EXISTS notice_source ON notices(scope,source);
+      CREATE INDEX IF NOT EXISTS notice_expiry ON notices(time);
+      CREATE INDEX IF NOT EXISTS notice_pending ON notices(scope,source,id) WHERE result='pending';
+      CREATE INDEX IF NOT EXISTS notice_unseen ON notices(scope,time) WHERE seen IS NULL;
+      CREATE TABLE IF NOT EXISTS retention (scope TEXT PRIMARY KEY, time INTEGER NOT NULL, id TEXT NOT NULL);
     `);
     this.db.prepare('INSERT OR IGNORE INTO cutover VALUES(1,?)').run(now);
     this.startAt = Number(this.db.prepare('SELECT start FROM cutover WHERE id=1').get()?.start);
@@ -31,25 +36,59 @@ export class LocalNotifications {
   record(scope: string, row: InboxNotice, now: number): boolean {
     if (row.lastActivityAt < Math.max(this.startAt, now - lifetime) || row.lastActivityAt > now + 60_000)
       return false;
-    return Number(this.db.prepare('INSERT OR IGNORE INTO notices VALUES(?,?,?,?,?,?,?)')
-      .run(scope, row.id, row.key, row.lastActivityAt, row.seenAt, row.result ?? null, JSON.stringify(row)).changes) > 0;
+    return Number(this.db.prepare(`INSERT OR IGNORE INTO notices
+      SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM retention
+        WHERE scope=? AND (time>? OR (time=? AND id<=?)))`)
+      .run(scope, row.id, row.key, row.lastActivityAt, row.seenAt, row.result ?? null, JSON.stringify(row),
+        scope, row.lastActivityAt, row.lastActivityAt, row.id).changes) > 0;
   }
 
-  reconcile(scope: string, sources: ReadonlySet<string>, pending: ReadonlySet<string>, now: number): boolean {
-    let changed = Number(this.db.prepare('DELETE FROM notices WHERE time<=?').run(now - lifetime).changes) > 0;
-    const retire = this.db.prepare('DELETE FROM notices WHERE scope=? AND source=?');
-    const resolve = this.db.prepare("UPDATE notices SET seen=COALESCE(seen,?), result='processed' WHERE scope=? AND id=?");
-    for (const { source } of this.db.prepare('SELECT DISTINCT source FROM notices WHERE scope=?').all(scope)) {
-      if (!sources.has(String(source))) changed = Number(retire.run(scope, source).changes) > 0 || changed;
+  sources(scope: string): string[] {
+    return this.db.prepare('SELECT DISTINCT source FROM notices WHERE scope=?').all(scope).map(row => String(row.source));
+  }
+
+  removeSource(scope: string, source: string): string[] {
+    return this.db.prepare('DELETE FROM notices WHERE scope=? AND source=? RETURNING id')
+      .all(scope, source).map(row => String(row.id));
+  }
+
+  resolvePending(scope: string, source: string, current: string, now: number): string[] {
+    return this.db.prepare(`UPDATE notices SET seen=COALESCE(seen,?), result='processed'
+      WHERE scope=? AND source=? AND result='pending' AND id<>? RETURNING id`)
+      .all(now, scope, source, current).map(row => String(row.id));
+  }
+
+  trim(scope: string): string[] {
+    // Persist the newest excluded row in the same transaction as eviction. An unchanged
+    // catalog revision may be replayed after a process restart.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const excluded = this.db.prepare('SELECT time,id FROM notices WHERE scope=? ORDER BY time DESC,id LIMIT 1 OFFSET 1000')
+        .get(scope);
+      let ids: string[] = [];
+      if (excluded) {
+        const at = Number(excluded.time), id = String(excluded.id);
+        this.db.prepare('INSERT OR REPLACE INTO retention VALUES(?,?,?)').run(scope, at, id);
+        ids = this.db.prepare('DELETE FROM notices WHERE scope=? AND (time<? OR (time=? AND id>=?)) RETURNING id')
+          .all(scope, at, at, id).map(row => String(row.id));
+      }
+      this.db.exec('COMMIT');
+      return ids;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
     }
-    for (const { id } of this.db.prepare("SELECT id FROM notices WHERE scope=? AND result='pending'").all(scope)) {
-      if (!pending.has(String(id))) changed = Number(resolve.run(now, scope, id).changes) > 0 || changed;
-    }
-    const capped = this.db.prepare(`DELETE FROM notices WHERE scope=? AND id IN (
-      SELECT id FROM notices WHERE scope=? ORDER BY time DESC,id LIMIT -1 OFFSET 1000
-    )`).run(scope, scope);
-    changed = Number(capped.changes) > 0 || changed;
-    return changed;
+  }
+
+  expire(scope: string, now: number): string[] {
+    return this.db.prepare(`DELETE FROM notices WHERE rowid IN (
+      SELECT rowid FROM notices WHERE time<=? ORDER BY time LIMIT 200
+    ) RETURNING scope,id`).all(now - lifetime).filter(row => row.scope === scope).map(row => String(row.id));
+  }
+
+  nextExpiry(): number {
+    const oldest = this.db.prepare('SELECT time FROM notices ORDER BY time LIMIT 1').get();
+    return oldest ? Number(oldest.time) + lifetime : Infinity;
   }
 
   private row(value: { payload?: unknown; seen?: unknown; result?: unknown }): InboxNotice {
@@ -75,11 +114,9 @@ export class LocalNotifications {
       .get(scope, now - lifetime)?.count ?? 0);
   }
 
-  seen(scope: string, ids: readonly string[], now: number): boolean {
+  seen(scope: string, ids: readonly string[], now: number): string[] {
     const write = this.db.prepare('UPDATE notices SET seen=? WHERE scope=? AND id=? AND seen IS NULL');
-    let changed = false;
-    for (const id of ids) changed = Number(write.run(now, scope, id).changes) > 0 || changed;
-    return changed;
+    return ids.filter(id => Number(write.run(now, scope, id).changes) > 0);
   }
 
   close(): void { this.db.close(); }

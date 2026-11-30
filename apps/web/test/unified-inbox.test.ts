@@ -115,7 +115,7 @@ test('Messages and Projects keep separate lists, cached pages and bulk-read scop
   assert.deepEqual(scopes, ['messages', 'assistant']);
 });
 
-test('visible dwell confirms contiguous content; flush uses the original manual generation', () => {
+test('confirmed exposure only advances contiguous content; flush uses the original manual generation', () => {
   let now = 0;
   const sent: number[][] = [];
   const f = new VisibleReadFrontier(
@@ -124,22 +124,15 @@ test('visible dwell confirms contiguous content; flush uses the original manual 
     (...args) => sent.push(args),
     () => now,
   );
-  f.observe(5, true);
+  f.confirm([5]);
   now = 301;
-  f.observe(5, false);
   assert.deepEqual(sent, []);
-  f.observe(3, true);
-  now += 299;
   f.leave();
   assert.deepEqual(sent, []);
-  f.observe(3, true);
-  f.observe(4, true);
-  now += 300;
-  f.observe(4, false);
+  f.confirm([3, 4]);
   assert.deepEqual(sent, [[5, 3]]);
-  f.observe(6, true);
   now += 350;
-  f.observe(6, false);
+  f.confirm([6]);
   assert.equal(sent.length, 1);
   f.close();
   assert.deepEqual(sent, [
@@ -153,14 +146,71 @@ test('a remote read closes a gap during the write throttle without leaving the t
   const writes: number[] = [];
   const frontier = new VisibleReadFrontier(0, 0, through => writes.push(through));
   try {
-    frontier.observe(1, true);
-    t.mock.timers.tick(300);
-    frontier.observe(3, true);
+    frontier.confirm([1]);
+    frontier.confirm([3]);
     t.mock.timers.tick(400);
     frontier.advance(2);
     t.mock.timers.tick(700);
     assert.deepEqual(writes, [1, 3]);
   } finally { frontier.close(); }
+});
+
+test('browser and cached Firestore disconnects expire cloud previews and preserve independently authorized local items', async context => {
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10_000 });
+  const eventTarget = new EventTarget();
+  const names = ['addEventListener', 'removeEventListener'] as const;
+  const events = names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  for (const name of names) Object.defineProperty(globalThis, name, { configurable: true, value: eventTarget[name].bind(eventTarget) });
+  const cloud = row(1);
+  const local = row(2, { category: 'assistant' });
+  let current: InboxPage = { items: [cloud], next: null };
+  let connected: (available: boolean) => void = () => {};
+  const model = new InboxController({
+    uid: 'alice', storage: memory().storage,
+    request: async <T>(command: InboxCommand) => {
+      assert.equal(command.action, 'list');
+      return current as T;
+    },
+    watch: (_dirty, _badge, _error, _messageBadge, connection) => {
+      connected = connection!;
+      return () => {};
+    },
+  });
+  try {
+    await model.start();
+    assert.equal(model.getSnapshot().offline, false);
+    eventTarget.dispatchEvent(new Event('offline'));
+    assert.equal(model.getSnapshot().offline, true);
+    context.mock.timers.tick(299_999);
+    assert.deepEqual(model.getSnapshot().items, [cloud]);
+    context.mock.timers.tick(2);
+    assert.deepEqual(model.getSnapshot().items, []);
+
+    eventTarget.dispatchEvent(new Event('online'));
+    assert.equal(model.getSnapshot().offline, true, 'the online event still requires an authorized list');
+    await model.refresh();
+    assert.equal(model.getSnapshot().offline, false);
+    assert.deepEqual(model.getSnapshot().items, [cloud]);
+
+    connected(false);
+    current = { items: [local], next: null, partialOffline: true };
+    await model.refresh();
+    assert.deepEqual(model.getSnapshot().items, [cloud, local]);
+    context.mock.timers.tick(300_001);
+    assert.deepEqual(model.getSnapshot().items, [local]);
+
+    connected(true);
+    assert.equal(model.getSnapshot().offline, true);
+    current = { items: [], next: null };
+    await model.refresh();
+    assert.deepEqual(model.getSnapshot().items, []);
+    assert.equal(model.getSnapshot().offline, false);
+  } finally {
+    model.close();
+    for (const [name, descriptor] of events)
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+  }
 });
 
 test('a queue-only entry replays durable reads when reopened without listing the inbox', async () => {

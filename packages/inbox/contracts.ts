@@ -77,12 +77,28 @@ export interface InboxNotice extends InboxNoticeTarget {
   offerId?: string;
   result?: 'pending' | 'accepted' | 'approved' | 'declined' | 'processed' | 'unavailable';
   lastActivityAt: number;
-  deliverAfter: number;
-  deliverable: boolean;
+  deliverAfter?: number;
+  deliverable?: boolean;
 }
-export interface NotificationPage {
+export interface NotificationItems {
   items: InboxNotice[];
+  partialOffline?: boolean;
+  localIds?: string[];
+}
+export interface NotificationPage extends NotificationItems {
   next?: InboxCursor | null;
+}
+export interface NotificationCount {
+  count: number;
+  partialOffline?: boolean;
+  localCount?: number;
+}
+export interface NotificationBadgeChange {
+  id: string;
+  state: 'changed' | 'seen' | 'removed';
+}
+export interface NotificationBadgeSnapshot extends NotificationCount {
+  shards: Record<string, { revision: number; changes?: NotificationBadgeChange[] }>;
 }
 export type NotificationMutation =
   | { action: 'notificationSeen'; ids: string[] }
@@ -130,6 +146,8 @@ export type InboxCommand =
   | InboxMutation
   | NotificationMutation
   | { action: 'notificationCount' }
+  | { action: 'notificationItems'; ids: string[] }
+  | { action: 'notificationCandidates'; after?: InboxCursor; deviceId: string }
   | {
       action: 'markAllReadSnapshot';
       operationId: string;
@@ -200,7 +218,7 @@ export type InboxCommand =
   | { action: 'notice'; id: string; deviceId?: string }
   | { action: 'notices'; after?: InboxCursor; deviceId?: string };
 export interface InboxAccountPreferences { dmReceipts: boolean; dmReceiptsRevision: number }
-export type InboxRequest = <T>(command: InboxCommand) => Promise<T>;
+export type InboxRequest = <T>(command: InboxCommand, options?: { signal?: AbortSignal }) => Promise<T>;
 export function inboxKey(ref: Pick<InboxRef, 'kind' | 'sourceId' | 'conversationId'>): string {
   if (
     !['team', 'assistant', 'service'].includes(ref.kind) ||

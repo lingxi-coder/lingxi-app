@@ -1,14 +1,75 @@
-import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import { useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { InboxNotice } from './contracts.js';
+import { NotificationsContext } from './notification-context.js';
 import { emptyNotifications, groupNotices, type NotificationsController } from './notifications.js';
 
-export const NotificationsContext = createContext<NotificationsController | undefined>(undefined);
 const noop = () => () => {};
 const empty = () => emptyNotifications;
+const zero = () => 0;
+export function useNotificationCount(controller?: NotificationsController) {
+  const current = useContext(NotificationsContext);
+  const model = controller ?? current;
+  return useSyncExternalStore(model?.subscribe ?? noop, model?.getCount ?? zero, zero);
+}
+
 export function useNotificationSnapshot(controller?: NotificationsController) {
   const current = useContext(NotificationsContext);
   const model = controller ?? current;
   return useSyncExternalStore(model?.subscribe ?? noop, model?.getSnapshot ?? empty, empty);
+}
+
+type NoticeGroup = { key: number; items: InboxNotice[] };
+type GroupState = {
+  controller: NotificationsController;
+  items: readonly InboxNotice[];
+  groups: NoticeGroup[];
+  nextKey: number;
+};
+function reconcileGroups(controller: NotificationsController, items: readonly InboxNotice[], previous?: GroupState): GroupState {
+  const oldKeys = new Map<string, number>();
+  if (previous?.controller === controller) {
+    for (const group of previous.groups)
+      for (const notice of group.items) oldKeys.set(notice.id, group.key);
+  }
+  let nextKey = previous?.nextKey ?? 0;
+  const used = new Set<number>();
+  const groups = groupNotices(items).map((items) => {
+    const overlaps = new Map<number, number>();
+    let key: number | undefined;
+    let most = 0;
+    for (const notice of items) {
+      const candidate = oldKeys.get(notice.id);
+      if (candidate === undefined || used.has(candidate)) continue;
+      const count = (overlaps.get(candidate) ?? 0) + 1;
+      overlaps.set(candidate, count);
+      if (count > most) {
+        key = candidate;
+        most = count;
+      }
+    }
+    key ??= nextKey++;
+    used.add(key);
+    return { key, items };
+  });
+  return { controller, items, groups, nextKey };
+}
+
+function NotificationGroup({ items, chinese, row }: {
+  items: InboxNotice[];
+  chinese: boolean;
+  row: (notice: InboxNotice) => ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const first = items[0]!;
+  if (items.length === 1) return row(first);
+  return (
+    <li>
+      <details className="lx-notification-group" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+        <summary><strong>{first.title}</strong> <span>{chinese ? `${items.length} 条消息` : `${items.length} messages`}</span></summary>
+        {expanded ? <ul className="lx-notification-list">{items.map(row)}</ul> : null}
+      </details>
+    </li>
+  );
 }
 
 export function NotificationCenter({ controller, locale, onOpen }: {
@@ -37,7 +98,10 @@ export function NotificationCenter({ controller, locale, onOpen }: {
     catch { setError(true); }
     finally { setOpening(undefined); }
   };
-  const date = new Intl.DateTimeFormat(cn ? 'zh-CN' : locale === 'en' ? 'en' : undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const date = useMemo(
+    () => new Intl.DateTimeFormat(cn ? 'zh-CN' : locale === 'en' ? 'en' : undefined, { dateStyle: 'medium', timeStyle: 'short' }),
+    [cn, locale],
+  );
   const row = (notice: InboxNotice) => (
     <li key={notice.id}>
       <button type="button" className="lx-notification-row" disabled={opening === notice.id} onClick={() => { void open(notice.id); }}>
@@ -50,7 +114,11 @@ export function NotificationCenter({ controller, locale, onOpen }: {
       </button>
     </li>
   );
-  const groups = groupNotices(snapshot.items);
+  const [groupState, setGroups] = useState(() => reconcileGroups(controller, snapshot.items));
+  if (groupState.controller !== controller || groupState.items !== snapshot.items) {
+    setGroups(reconcileGroups(controller, snapshot.items, groupState));
+  }
+  const { groups } = groupState;
   return (
     <section className="lx-notification-center" aria-label={cn ? '通知' : 'Notifications'}>
       <h1>{cn ? '通知' : 'Notifications'}</h1>
@@ -58,14 +126,7 @@ export function NotificationCenter({ controller, locale, onOpen }: {
       {snapshot.offline ? <p role="status">{cn ? '离线' : 'Offline'}</p> : null}
       {!groups.length && !snapshot.offline && !snapshot.busy ? <p>{cn ? '暂无通知' : 'No notifications'}</p> : null}
       <ul className="lx-notification-list">
-        {groups.map(group => group.length === 1 ? row(group[0]!) : (
-          <li key={group[0]!.id}>
-            <details className="lx-notification-group">
-              <summary><strong>{group[0]!.title}</strong> <span>{cn ? `${group.length} 条消息` : `${group.length} messages`}</span></summary>
-              <ul className="lx-notification-list">{group.map(row)}</ul>
-            </details>
-          </li>
-        ))}
+        {groups.map(group => <NotificationGroup key={group.key} items={group.items} chinese={cn} row={row} />)}
       </ul>
       {snapshot.hasMore ? <button type="button" disabled={snapshot.busy} onClick={() => { void controller.more(); }}>
         {cn ? '加载更多' : 'Load more'}

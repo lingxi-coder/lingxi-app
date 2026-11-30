@@ -56,8 +56,8 @@ export function SignedInInbox({ user, locale, focusKey, projects, title }: { use
         controller={controller}
         locale={locale}
         heading={<h1>{title}</h1>}
-        onOpen={(row,target) => {
-          const route = sourceRoute(row,target);
+        onOpen={(row) => {
+          const route = sourceRoute(row);
           if (!route) throw new Error('SOURCE_UNAVAILABLE');
           location.assign(route);
         }}

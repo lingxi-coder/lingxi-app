@@ -3,7 +3,7 @@ import { FieldValue, Filter } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { FRIEND_COPY, sendFriendPush } from './push.mjs';
 import { TEAM_MEMBER_LIMIT, TeamsError, admitMember, createPairTeam, displayName, endTeam, manager } from './teams.mjs';
-import { invitationId, invitationNotice, markNotificationSeen, notifications, prepareNotifications } from './notifications.mjs';
+import { runNotificationTransaction, notificationChanged, invitationId, invitationNotice, markNotificationSeen, notifications, prepareNotifications } from './notifications.mjs';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
 // '|' joins the uids hashed into a pair key and a pair team id, so it cannot occur inside one.
@@ -545,7 +545,7 @@ export class FriendsStore {
     if (peer === me) fail(400, 'INVALID_INPUT');
     await this.take(me, 'request');
     const digest = hash(JSON.stringify(['offerTeam', input.teamId, peer]));
-    return this.run(async tx => {
+    return runNotificationTransaction(this.db, async tx => {
       const receiptRef = this.db.doc(`users/${me}/friendRequests/${input.requestId}`), offerRef = this.db.doc(`users/${peer}/teamOffers/${input.teamId}`);
       const team = this.db.doc(`teams/${input.teamId}`);
       const [receipt, teamDoc, self, member, offer] = await tx.getAll(receiptRef, team, team.collection('members').doc(me), team.collection('members').doc(peer), offerRef);
@@ -579,19 +579,22 @@ export class FriendsStore {
       } else {
         const account = offerRef.parent.parent;
         const notice = await tx.get(notifications(account).doc(invitationId(account, input.teamId, version)));
-        if (notice.data()?.result === 'pending') tx.update(notice.ref, { actionUntil: expiresAt.getTime() });
+        if (notice.data()?.result === 'pending') {
+          tx.update(notice.ref, { actionUntil: expiresAt.getTime() });
+          notificationChanged(tx, account, notice.data().key, notice.id, 'changed');
+        }
       }
       tx.set(offerRef, value);
       tx.create(receiptRef, { digest, otherUid: peer, offerId: input.teamId, expiresAt, at: now });
       return { offerId: input.teamId, expiresAt: expiresAt.toISOString() };
-    });
+    }, { maxAttempts: 20 });
   }
   /** The friend joins through the same core as an invite link (`admitMember`: new generation, team index, both limits). An offer
    * that cannot be honoured any more (expired, the team deleted, the sender no longer a manager or friend) is deleted and
    * answers OFFER_UNAVAILABLE; a refusal the friend can fix (MEMBER_LIMIT, TEAM_LIMIT) keeps the offer. */
   async acceptOffer(user, input) {
     const me = user.uid, now = new Date(this.clock());
-    const outcome = await this.run(async tx => {
+    const outcome = await runNotificationTransaction(this.db, async tx => {
       const offerRef = this.db.doc(`users/${me}/teamOffers/${input.offerId}`), receiptRef = this.db.doc(`users/${me}/teamJoinRequests/${input.requestId}`);
       const [offer, receipt] = await tx.getAll(offerRef, receiptRef);
       if (receipt.exists) {
@@ -619,7 +622,7 @@ export class FriendsStore {
       tx.delete(offerRef);
       tx.create(receiptRef, { teamId: o.teamId, offerId: input.offerId, generation, version: o.version ?? LEGACY_VERSION });
       return { teamId: o.teamId, generation, alreadyMember: false };
-    });
+    }, { maxAttempts: 20 });
     // The deletion above must commit, so the refusal is raised after the transaction instead of inside it.
     if (outcome.gone) fail(404, 'OFFER_UNAVAILABLE');
     return outcome;
@@ -627,7 +630,7 @@ export class FriendsStore {
   /** Declining, or dismissing an expired offer, deletes it; one that is no longer there is a harmless repeat. */
   async declineOffer(user, input) {
     const ref = this.db.doc(`users/${user.uid}/teamOffers/${input.offerId}`);
-    await this.run(async tx => {
+    await runNotificationTransaction(this.db, async tx => {
       const doc = await tx.get(ref);
       if (!doc.exists) return;
       if (!versionMatches(input.expectedVersion, doc.data().version)) fail(404, 'OFFER_UNAVAILABLE');
@@ -637,7 +640,7 @@ export class FriendsStore {
         markNotificationSeen(tx, account, notice, this.clock(), 'declined');
       }
       tx.delete(ref);
-    });
+    }, { maxAttempts: 20 });
     return { ok: true };
   }
 }

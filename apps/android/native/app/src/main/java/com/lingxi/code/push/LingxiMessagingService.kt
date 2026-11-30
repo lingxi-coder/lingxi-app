@@ -18,6 +18,13 @@ import com.lingxi.code.inbox.NotificationEntry
 import com.lingxi.code.inbox.NotificationLaunch
 
 internal object PushMessagePolicy {
+    fun allowsRoute(kind: String?, route: String?): Boolean = when (kind) {
+        "friend_request", "friend_linked", "friend_accepted" -> route == "friend/requests"
+        "permission", "question", "idle", "task" -> route?.startsWith("remote/") == true && PushRoute.link(route) != null
+        null -> route == null
+        else -> false
+    }
+
     fun accepts(data: Map<String, String>, currentUid: String?, enabled: Boolean, now: Long): Boolean =
         enabled && currentUid != null && data["recipientUid"] == currentUid &&
             (data["expiresAt"]?.toLongOrNull() ?: Long.MIN_VALUE) > now &&
@@ -45,13 +52,7 @@ class LingxiMessagingService : FirebaseMessagingService() {
             return
         }
         val route = message.data["route"]
-        val allowed = when (kind) {
-            "friend_request", "friend_linked" -> route == "friend/requests"
-            "permission", "question", "idle", "task" -> route?.startsWith("remote/") == true && PushRoute.link(route) != null
-            null -> route == null
-            else -> false
-        }
-        if (!allowed) return
+        if (!PushMessagePolicy.allowsRoute(kind, route)) return
         PushNotifications.show(this, message)
     }
 }

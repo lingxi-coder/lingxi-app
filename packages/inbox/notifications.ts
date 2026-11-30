@@ -1,42 +1,14 @@
-import type { InboxNotice, InboxRequest, NotificationMutation, NotificationPage } from './contracts.js';
+import { INBOX_PAGE_SIZE } from './contracts.js';
+import type {
+  InboxCommand, InboxCursor, InboxNotice, InboxRequest, NotificationBadgeChange, NotificationBadgeSnapshot,
+  NotificationCount, NotificationItems, NotificationMutation, NotificationPage,
+} from './contracts.js';
+import {
+  browserNotificationStorage, type CachedNotification, type NotificationIntent, type NotificationStorage,
+} from './notification-storage.js';
 
-type Cache = { page: NotificationPage; verifiedAt: number; count: number };
-type Record = { queue: NotificationMutation[]; cache?: Cache };
-export interface NotificationStorage {
-  update<T>(uid: string, change: (state: Record) => T): Promise<T>;
-}
+export type { NotificationStorage } from './notification-storage.js';
 const cacheLease = 5 * 60_000;
-
-let database: Promise<IDBDatabase> | undefined;
-const browserStorage: NotificationStorage = {
-  async update(uid, change) {
-    database ??= new Promise((resolve, reject) => {
-      const open = indexedDB.open('lingxi-notifications', 1);
-      open.onupgradeneeded = () => open.result.createObjectStore('accounts');
-      open.onsuccess = () => resolve(open.result);
-      open.onerror = () => { database = undefined; reject(open.error); };
-    });
-    const db = await database;
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction('accounts', 'readwrite');
-      const store = transaction.objectStore('accounts');
-      const read = store.get(uid);
-      let value: ReturnType<typeof change>;
-      transaction.oncomplete = () => resolve(value);
-      transaction.onabort = () => reject(transaction.error ?? new Error('NOTIFICATION_STORAGE_FAILED'));
-      read.onsuccess = () => {
-        try {
-          const state: Record = read.result ?? { queue: [] };
-          value = change(state);
-          store.put(state, uid);
-        } catch (error) {
-          transaction.abort();
-          reject(error);
-        }
-      };
-    });
-  },
-};
 
 const errCode = (error: unknown) => error instanceof Error ? error.message : 'NOTIFICATION_REQUEST_FAILED';
 const denied = (error: unknown) => [
@@ -45,7 +17,28 @@ const denied = (error: unknown) => [
 const signedOut = (error: unknown) => [
   'INVALID_SESSION', 'NOT_AUTHENTICATED', 'SIGN_IN_REQUIRED', 'permission-denied', 'unauthenticated',
 ].includes(errCode(error));
-const mutationKey = (cmd: NotificationMutation) => JSON.stringify(cmd);
+const seenKey = (id: string) => 'seen/' + id;
+const observedKey = (key: string, generation: number, messageId: string) => `observed/${key}/${generation}/${messageId}`;
+
+function commandFor(items: NotificationIntent[]): NotificationMutation {
+  const first = items[0]!;
+  if (first.action === 'notificationSeen') {
+    return { action: first.action, ids: items.flatMap(item => item.action === first.action ? [item.noticeId] : []) };
+  }
+  return { action: first.action, key: first.key, generation: first.generation,
+    messageIds: items.flatMap(item => item.action === first.action ? [item.messageId] : []) };
+}
+
+function sameCommand(a: NotificationIntent, b: NotificationIntent) {
+  return a.action === 'notificationSeen' ? b.action === a.action :
+    b.action === a.action && a.key === b.key && a.generation === b.generation;
+}
+
+function compare(item: InboxNotice, time: number, id: string) {
+  return time - item.lastActivityAt || (item.id === id ? 0 : item.id < id ? -1 : 1);
+}
+
+type Watch = (change: (snapshot?: NotificationBadgeSnapshot) => void, error: (error: Error) => void) => () => void;
 
 export interface NotificationSnapshot {
   items: InboxNotice[];
@@ -61,217 +54,633 @@ export const emptyNotifications: NotificationSnapshot = {
 
 export class NotificationsController {
   private state = emptyNotifications;
-  private rows: InboxNotice[] = [];
-  private pending: NotificationMutation[] = [];
-  private listeners = new Set<() => void>();
-  private count = 0;
+  private readonly rows = new Map<string, CachedNotification>();
+  private readonly pending = new Set<string>();
+  private readonly confirming = new Set<string>();
+  private readonly countUnverified = new Set<string>();
+  private readonly observations = new Map<string, NotificationIntent>();
+  private projection?: { items: InboxNotice[]; locallySeen: number };
+  private readonly listeners = new Set<() => void>();
+  private readonly owner = crypto.randomUUID();
+  private readonly lifetime = new AbortController();
+  private readonly invalidated = new Map<string, { local: boolean; sequence: number }>();
+  private readonly live = new Map<string, { change: NotificationBadgeChange['state']; sequence: number }>();
+  private sequence = 0;
+  private epoch = 0;
+  private cloudCount = 0;
+  private localCount = 0;
+  private countAt = 0;
+  private revisions?: Record<string, number>;
+  private liveCount = false;
   private next: NotificationPage['next'];
-  private verifiedAt = 0;
+  private localNext: NotificationPage['next'];
+  private paged = false;
+  private ready = false;
   private closed = false;
   private active = false;
-  private requestVersion = 0;
-  private refreshTimer?: ReturnType<typeof setTimeout>;
-  private retry?: ReturnType<typeof setTimeout>;
-  private expiry?: ReturnType<typeof setTimeout>;
-  private sending = false;
+  private headNeeded = false;
+  private countNeeded = false;
   private stopped?: () => void;
+  private reading?: Promise<void>;
+  private refreshTimer?: ReturnType<typeof setTimeout>;
+  private nextReadAt = 0;
+  private countFallback?: ReturnType<typeof setTimeout>;
+  private expiry?: ReturnType<typeof setTimeout>;
+  private savingObservations = false;
+  private observationRetry?: ReturnType<typeof setTimeout>;
+  private draining = false;
+  private drainRequested = false;
+  private drainTimer?: ReturnType<typeof setTimeout>;
   constructor(
     private readonly uid: string,
     private readonly request: InboxRequest,
-    private readonly watch?: (change: () => void) => () => void,
-    private readonly storage: NotificationStorage = browserStorage,
+    private readonly watch?: Watch,
+    private readonly storage: NotificationStorage = browserNotificationStorage,
+    private readonly localPage?: (after?: InboxCursor) => Promise<NotificationPage>,
   ) {}
 
   getSnapshot = () => this.state;
+  getCount = () => this.state.count;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   };
+
+  private awaiting(row: InboxNotice, operations: ReadonlySet<string>) {
+    return operations.has(seenKey(row.id)) ||
+      (row.messageId !== undefined && operations.has(observedKey(row.key, row.generation, row.messageId)));
+  }
+
   private emit(patch: Partial<NotificationSnapshot> = {}) {
     if (this.closed) return;
-    const chosen = new Set(this.pending.flatMap(cmd => cmd.action === 'notificationSeen' ? cmd.ids : []));
-    const observed = new Set(this.pending.flatMap(cmd => cmd.action === 'notificationObserved'
-      ? cmd.messageIds.map(id => `${cmd.key}/${cmd.generation}/${id}`) : []));
-    let locallySeen = 0;
-    const items = this.rows.map(row => {
-      if (row.seenAt !== null || !(chosen.has(row.id) || observed.has(`${row.key}/${row.generation}/${row.messageId}`)))
-        return row;
-      locallySeen++;
-      return { ...row, seenAt: 0 };
-    });
-    this.state = { ...this.state, ...patch, items, count: Math.max(0, this.count - locallySeen) };
+    if (!this.projection) {
+      let locallySeen = 0;
+      const items = [...this.rows.values()].map(({ item }) => {
+        if (item.seenAt !== null || !(this.confirming.has(item.id) || this.awaiting(item, this.pending))) return item;
+        if (!this.countUnverified.has(item.id)) locallySeen++;
+        return { ...item, seenAt: 0 };
+      }).sort((a, b) => compare(a, b.lastActivityAt, b.id));
+      this.projection = { items, locallySeen };
+    }
+    const count = Math.max(0, this.cloudCount + this.localCount - this.projection.locallySeen);
+    const offline = patch.offline ?? this.state.offline;
+    const next = { ...this.state, ...patch, items: this.projection.items, offline, count,
+      hasMore: Boolean(offline ? this.localNext : this.next) };
+    if (next.items === this.state.items && next.count === this.state.count && next.offline === this.state.offline &&
+        next.busy === this.state.busy && next.hasMore === this.state.hasMore && next.error === this.state.error) return;
+    this.state = next;
     this.listeners.forEach(fn => fn());
   }
+
+  private saveCache() {
+    void this.storage.cache(this.uid, {
+      rows: [...this.rows.values()], next: this.next, paged: this.paged,
+      cloudCount: this.cloudCount, localCount: this.localCount, countAt: this.countAt, revisions: this.revisions,
+      countUnverifiedIds: this.countUnverified.size ? [...this.countUnverified] : undefined,
+      invalidated: this.invalidated.size
+        ? [...this.invalidated].map(([id, { local }]) => ({ id, local })) : undefined,
+    }).catch(error => this.emit({ error: errCode(error) }));
+  }
+  private keepUntil() {
+    clearTimeout(this.expiry);
+    if (this.liveCount && !this.state.offline) return;
+    let nextAt = this.countAt || Infinity;
+    for (const row of this.rows.values()) if (!row.local) nextAt = Math.min(nextAt, row.verifiedAt);
+    if (Number.isFinite(nextAt))
+      this.expiry = setTimeout(() => this.expire(), Math.max(0, nextAt + cacheLease - Date.now()));
+  }
+  private expire() {
+    if (this.liveCount && !this.state.offline) return;
+    const stale = Date.now() - cacheLease;
+    for (const [id, row] of this.rows) if (!row.local && row.verifiedAt <= stale) {
+      this.remove(id);
+      this.next = undefined;
+      this.paged = false;
+      this.headNeeded = true;
+      this.projection = undefined;
+    }
+    if (this.countAt && this.countAt <= stale) {
+      this.cloudCount = this.countAt = 0;
+      this.countNeeded ||= !this.liveCount;
+    }
+    this.emit();
+    this.keepUntil();
+    if (!this.state.offline) this.scheduleRefresh();
+  }
+
   async start() {
     try {
-      const { cache, queue } = await this.storage.update(this.uid, state => ({ ...state }));
+      const { cache, queue } = await this.storage.read(this.uid);
       if (this.closed) return;
-      this.pending = queue;
-      if (cache && cache.verifiedAt + cacheLease > Date.now()) {
-        this.rows = cache.page.items;
-        this.next = cache.page.next;
-        this.count = cache.count;
-        this.keepUntil(cache.verifiedAt);
-        this.emit({ hasMore: Boolean(this.next), offline: true });
+      for (const item of queue) this.pending.add(item.id);
+      if (cache) {
+        const time = Date.now();
+        for (const row of cache.rows)
+          if (row.verifiedAt + cacheLease > time) this.rows.set(row.item.id, row);
+        if (this.rows.size === cache.rows.length) {
+          this.next = cache.next;
+          this.paged = cache.paged;
+        }
+        for (const id of cache.countUnverifiedIds ?? []) this.countUnverified.add(id);
+        for (const { id, local } of cache.invalidated ?? [])
+          this.invalidated.set(id, { local, sequence: 0 });
+        this.revisions = cache.revisions;
+        if (cache.countAt + cacheLease > Date.now()) {
+          this.countAt = cache.countAt;
+          this.cloudCount = cache.cloudCount;
+        }
+        this.localCount = cache.localCount;
+        this.projection = undefined;
+        this.emit({ offline: true });
+        this.keepUntil();
       }
     } catch (error) {
       this.emit({ error: errCode(error) });
     }
     if (this.closed) return;
-    this.stopped = this.watch?.(this.changed);
-    globalThis.addEventListener?.('online', this.changed);
-    this.changed();
+    this.ready = true;
+    this.stopped = this.watch?.(this.changed, this.watchFailed);
+    globalThis.addEventListener?.('online', this.reconnect);
+    globalThis.addEventListener?.('offline', this.goOffline);
+    if (!this.watch) this.changed();
+    else this.countFallback = setTimeout(() => { if (!this.liveCount) this.changed(); }, 750);
+    if (this.pending.size) this.scheduleDrain(0);
+    this.scheduleRefresh();
   }
-  private keepUntil(at: number) {
-    this.verifiedAt = at;
-    clearTimeout(this.expiry);
-    this.expiry = setTimeout(() => {
-      if (!this.state.offline) return;
-      this.rows = [];
-      this.next = null;
-      this.emit({ hasMore: false });
-    }, Math.max(0, at + cacheLease - Date.now()));
+
+  private send<T>(command: InboxCommand) {
+    return this.request<T>(command, { signal: this.lifetime.signal });
   }
+  private goOffline = () => {
+    this.liveCount = false;
+    this.emit({ offline: true });
+    this.expire();
+  };
+  private reconnect = () => {
+    clearTimeout(this.countFallback);
+    this.nextReadAt = 0;
+    this.countFallback = setTimeout(() => { if (!this.liveCount) this.changed(); }, 750);
+    if (this.pending.size) this.scheduleDrain(0);
+  };
+  private watchFailed = (error: Error) => {
+    this.liveCount = false;
+    if (signedOut(error)) this.failed(error);
+    else {
+      this.goOffline();
+      this.changed();
+    }
+  };
+  private failed(error: unknown) {
+    if (this.closed) return;
+    if (signedOut(error)) {
+      this.epoch++;
+      this.liveCount = false;
+      this.rows.clear();
+      this.confirming.clear();
+      this.countUnverified.clear();
+      this.invalidated.clear();
+      this.projection = undefined;
+      this.revisions = undefined;
+      this.cloudCount = this.localCount = this.countAt = 0;
+      this.next = this.localNext = undefined;
+      this.paged = false;
+      void this.storage.cache(this.uid).catch(() => {});
+    }
+    this.emit({ offline: !denied(error), busy: false, error: errCode(error) });
+    this.expire();
+  }
+
   setActive(active: boolean) {
     this.active = active;
-    if (active) void this.refresh(true);
+    if (active) {
+      this.headNeeded = true;
+      this.scheduleRefresh();
+    }
   }
-  changed = () => {
-    clearTimeout(this.refreshTimer);
+  changed = (snapshot?: NotificationBadgeSnapshot) => {
     if (this.closed) return;
-    this.refreshTimer = setTimeout(() => {
-      void this.refresh(this.active);
-      void this.drain();
-    }, 125);
-  };
-  private async refresh(loadRows: boolean) {
-    const version = ++this.requestVersion;
-    try {
-      const [value, page] = await Promise.all([
-        this.request<{ count: number }>({ action: 'notificationCount' }),
-        loadRows ? this.loadThroughCurrentPage() : undefined,
-      ]);
-      if (this.closed || this.requestVersion !== version) return;
-      this.count = value.count;
-      if (page) {
-        this.rows = page.items;
-        this.next = page.next;
-        const verifiedAt = Date.now();
-        this.keepUntil(verifiedAt);
-        await this.storage.update(this.uid, state => { state.cache = { page, verifiedAt, count: value.count }; });
+    if (!snapshot) {
+      if (this.nextReadAt) {
+        this.nextReadAt = 0;
+        clearTimeout(this.refreshTimer);
+        this.refreshTimer = undefined;
       }
-      this.emit({ busy: false, offline: false, error: '', hasMore: Boolean(this.next) });
-    } catch (error) {
-      if (this.closed || this.requestVersion !== version) return;
-      if (signedOut(error) || Date.now() >= this.verifiedAt + cacheLease) {
-        this.rows = [];
-        this.next = null;
-        if (signedOut(error)) {
-          this.count = 0;
-          void this.storage.update(this.uid, state => { delete state.cache; }).catch(() => {});
+      this.countNeeded = true;
+      this.headNeeded ||= this.active;
+      this.scheduleRefresh();
+      if (this.pending.size) this.scheduleDrain(0);
+      return;
+    }
+    const previous = this.revisions;
+    const revisions = { ...previous };
+    let cloudGap = !previous && this.rows.size > 0 && !snapshot.partialOffline;
+    let localGap = false;
+    for (const key of Object.keys(revisions)) {
+      if ((key === 'local' || !snapshot.partialOffline) && !snapshot.shards[key]) {
+        if (key === 'local') localGap = true;
+        else cloudGap = true;
+        delete revisions[key];
+      }
+    }
+    for (const [key, shard] of Object.entries(snapshot.shards)) {
+      if (key !== 'local' && snapshot.partialOffline) continue;
+      const prior = revisions[key] ?? 0;
+      revisions[key] = shard.revision;
+      if (prior === shard.revision) continue;
+      if (prior + 1 !== shard.revision || !shard.changes) {
+        if (key === 'local') localGap = true;
+        else cloudGap = true;
+        continue;
+      }
+      for (const change of shard.changes) this.applyChange(change, key === 'local');
+    }
+    if (this.invalidated.size > 200) {
+      // Restart affected pages rather than retaining old rows whose changes we would drop.
+      for (const { local } of this.invalidated.values()) {
+        if (local) localGap = true;
+        else cloudGap = true;
+      }
+    }
+    this.revisions = revisions;
+    if (cloudGap || localGap) {
+      this.epoch++;
+      for (const [id, { local }] of this.invalidated)
+        if (local ? localGap : cloudGap) this.invalidated.delete(id);
+      for (const [id, row] of this.rows)
+        if (row.local ? localGap : cloudGap) this.remove(id);
+      if (cloudGap) { this.next = undefined; this.paged = false; }
+      if (localGap) this.localNext = undefined;
+      this.projection = undefined;
+      this.headNeeded ||= this.active;
+    }
+    const countChanged = this.setCount(snapshot);
+    this.liveCount = !snapshot.partialOffline;
+    if (this.liveCount) {
+      if (this.countUnverified.size) {
+        this.countUnverified.clear();
+        this.projection = undefined;
+      }
+      this.countNeeded = false;
+      clearTimeout(this.countFallback);
+    }
+    if (countChanged || previous === undefined || cloudGap || localGap || this.live.size) this.saveCache();
+    this.emit({ offline: !!snapshot.partialOffline, error: '' });
+    this.expire();
+    this.scheduleRefresh();
+    this.clearLiveWhenIdle();
+  };
+
+  private remove(id: string) {
+    if (this.rows.delete(id)) this.projection = undefined;
+    this.confirming.delete(id);
+    this.countUnverified.delete(id);
+  }
+  private applyChange(change: NotificationBadgeChange, local: boolean) {
+    this.live.set(change.id, { change: change.state, sequence: ++this.sequence });
+    if (change.state === 'removed') {
+      this.remove(change.id);
+      this.invalidated.delete(change.id);
+      return;
+    }
+    const previous = this.rows.get(change.id);
+    if (change.state === 'seen') {
+      this.confirming.delete(change.id);
+      if (previous?.item.seenAt === null) {
+        this.rows.set(change.id, { ...previous, item: { ...previous.item, seenAt: 0 } });
+        this.projection = undefined;
+      }
+    }
+    this.invalidated.set(change.id, { local, sequence: this.sequence });
+  }
+
+  private setCount(value: NotificationCount) {
+    const local = value.localCount ?? 0;
+    const cloud = value.partialOffline ? this.cloudCount : Math.max(0, value.count - local);
+    const changed = local !== this.localCount || cloud !== this.cloudCount;
+    this.localCount = local;
+    this.cloudCount = cloud;
+    if (!value.partialOffline) this.countAt = Date.now();
+    return changed;
+  }
+
+  private canRefreshItem({ local }: { local: boolean }) {
+    return local || !this.localPage || !this.state.offline;
+  }
+
+  private scheduleRefresh() {
+    if (!this.ready || this.closed || this.reading || this.refreshTimer) return;
+    if (!this.countNeeded && !(this.active && (this.headNeeded ||
+        [...this.invalidated.values()].some(item => this.canRefreshItem(item))))) return;
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      if (!this.closed && !this.reading) this.read(this.refresh());
+    }, Math.max(55, this.nextReadAt - Date.now()));
+  }
+  private read(task: Promise<void>) {
+    this.reading = task.finally(() => {
+      this.reading = undefined;
+      this.clearLiveWhenIdle();
+      this.scheduleRefresh();
+    });
+    return this.reading;
+  }
+  private clearLiveWhenIdle() {
+    if (!this.reading && !this.singleReads) this.live.clear();
+  }
+
+  private async refresh() {
+    const head = this.active && this.headNeeded;
+    const ids = this.active || this.countNeeded
+      ? [...this.invalidated].filter(([, item]) => this.canRefreshItem(item)).slice(0, INBOX_PAGE_SIZE).map(([id]) => id)
+      : [];
+    const count = this.countNeeded;
+    const epoch = this.epoch, sequence = this.sequence;
+    if (head) this.headNeeded = false;
+    if (count) this.countNeeded = false;
+    if (head && this.localPage) void this.localPage().then(page => {
+      if (!this.closed && this.epoch === epoch && this.reading) {
+        this.applyPage(page, sequence, false);
+        this.emit();
+      }
+    }).catch(() => {});
+    try {
+      const [tally, page, updates] = await Promise.all([
+        count ? this.send<NotificationCount>({ action: 'notificationCount' }) : undefined,
+        head ? this.send<NotificationPage>({ action: 'notices' }) : undefined,
+        ids.length ? this.send<NotificationItems>({ action: 'notificationItems', ids }) : undefined,
+      ]);
+      if (this.closed || this.epoch !== epoch) return;
+      this.nextReadAt = 0;
+      if (page) this.applyPage(page, sequence, false);
+      if (updates) {
+        this.applyItems(updates, sequence, ids);
+        for (const id of ids) {
+          const item = this.invalidated.get(id);
+          if (item && item.sequence <= sequence && (!updates.partialOffline || item.local)) this.invalidated.delete(id);
         }
       }
-      this.emit({ busy: false, offline: true, error: errCode(error), hasMore: Boolean(this.next) });
-    }
-  }
-  private async loadThroughCurrentPage(): Promise<NotificationPage> {
-    const oldSize = this.rows.length;
-    const items = new Map<string, InboxNotice>();
-    let next: NotificationPage['next'];
-    do {
-      const page: NotificationPage = await this.request({ action: 'notices', ...(next ? { after: next } : {}) });
-      page.items.forEach(row => items.set(row.id, row));
-      next = page.next;
-    } while (!this.closed && next && items.size < oldSize);
-    return { items: [...items.values()], next };
-  }
-  more = async () => {
-    if (this.closed || this.state.busy || !this.next) return;
-    const version = ++this.requestVersion, cursor = this.next;
-    this.emit({ busy: true });
-    try {
-      const page: NotificationPage = await this.request({ action: 'notices', after: cursor });
-      if (this.closed || this.requestVersion !== version) return;
-      const rows = new Map(this.rows.map(row => [row.id, row]));
-      page.items.forEach(row => rows.set(row.id, row));
-      this.rows = [...rows.values()];
-      this.next = page.next;
-      const verifiedAt = Date.now();
-      this.keepUntil(verifiedAt);
-      const merged = { items: this.rows, next: this.next };
-      await this.storage.update(this.uid, state => {
-        state.cache = { page: merged, verifiedAt, count: this.count };
-      });
-      if (this.closed || this.requestVersion !== version) return;
-      this.emit({ busy: false, hasMore: Boolean(page.next), offline: false, error: '' });
+      if (tally && !this.liveCount) {
+        this.setCount(tally);
+        // An unpaired total may already include a read made by another device.
+        // Keep the optimistic row, and suspend its deduction until it can be reconciled.
+        for (const { item, local } of this.rows.values())
+          if (item.seenAt === null && (!tally.partialOffline || local) &&
+              (this.confirming.has(item.id) || this.awaiting(item, this.pending)))
+            this.countUnverified.add(item.id);
+        this.projection = undefined;
+      }
+      if (page || updates || tally) {
+        this.saveCache();
+        this.emit({ offline: !!(page?.partialOffline || updates?.partialOffline || tally?.partialOffline),
+          busy: false, error: '' });
+        this.expire();
+      }
     } catch (error) {
-      if (this.requestVersion === version) this.emit({ busy: false, error: errCode(error) });
-    }
-  };
-  async open(id: string): Promise<InboxNotice> {
-    let item = Date.now() < this.verifiedAt + cacheLease ? this.rows.find(row => row.id === id) : undefined;
-    if (!this.state.offline || !item) {
-      try {
-        item = (await this.request<{ item: InboxNotice }>({ action: 'notice', id })).item;
-      } catch (error) {
-        if (!item || denied(error) || signedOut(error)) throw error;
+      if (!this.closed && this.epoch === epoch) {
+        if (!signedOut(error)) {
+          this.nextReadAt = Date.now() + 5000;
+          this.headNeeded ||= head;
+          this.countNeeded ||= count && !this.liveCount;
+        }
+        this.failed(error);
       }
     }
-    if (this.closed || !item || item.id !== id) throw new Error('NOTICE_MISSING');
-    if (item.seenAt === null) await this.admit({ action: 'notificationSeen', ids: [id] });
-    return item;
+  }
+
+  private insert(item: InboxNotice, local: boolean, sequence: number) {
+    const newer = this.live.get(item.id);
+    if (newer && newer.sequence > sequence) {
+      if (newer.change === 'removed') return;
+      if (newer.change === 'seen' && item.seenAt === null) item = { ...item, seenAt: 0 };
+    }
+    const previous = this.rows.get(item.id)?.item;
+    if (previous?.seenAt != null && item.seenAt === null) item = { ...item, seenAt: previous.seenAt };
+    if (previous?.result && previous.result !== 'pending' && item.result === 'pending')
+      item = { ...item, result: previous.result };
+    this.rows.set(item.id, { item, local, verifiedAt: Date.now() });
+    if (item.seenAt !== null) {
+      this.confirming.delete(item.id);
+      this.countUnverified.delete(item.id);
+    }
+    this.projection = undefined;
+  }
+  private applyItems(result: NotificationItems, sequence: number, ids: readonly string[]) {
+    const returned = new Set(result.items.map(item => item.id));
+    const local = new Set(result.localIds);
+    if (!result.partialOffline) for (const id of ids) {
+      if (!returned.has(id) && (this.live.get(id)?.sequence ?? 0) <= sequence) {
+        this.remove(id);
+      }
+    }
+    for (const item of result.items) {
+      const boundary = local.has(item.id) && result.partialOffline ? this.localNext : this.next;
+      if (this.rows.has(item.id) || !boundary || compare(item, boundary.lastActivityAt, boundary.key) <= 0)
+        this.insert(item, local.has(item.id), sequence);
+    }
+  }
+  private applyPage(page: NotificationPage, sequence: number, append: boolean) {
+    const incoming = new Set(page.items.map(item => item.id)), local = new Set(page.localIds);
+    if (!append) for (const [id, row] of this.rows) {
+      if (incoming.has(id) || (this.live.get(id)?.sequence ?? 0) > sequence || page.partialOffline && !row.local) continue;
+      if (!this.paged || !page.next || compare(row.item, page.next.lastActivityAt, page.next.key) <= 0) this.remove(id);
+    }
+    for (const item of page.items) this.insert(item, local.has(item.id), sequence);
+    if (page.partialOffline) this.localNext = page.next;
+    else if (append || !this.paged || !page.next) this.next = page.next;
+    if (append && !page.partialOffline) this.paged = true;
+  }
+
+  more = async () => {
+    await this.reading;
+    if (this.closed || this.state.busy) return;
+    const local = this.state.offline && !!this.localPage;
+    const cursor = local ? this.localNext : this.next;
+    if (!cursor) return;
+    this.emit({ busy: true });
+    const epoch = this.epoch, sequence = this.sequence;
+    await this.read((async () => {
+      try {
+        const page = local ? await this.localPage!(cursor) : await this.send<NotificationPage>({ action: 'notices', after: cursor });
+        if (this.closed || epoch !== this.epoch) { this.emit({ busy: false }); return; }
+        this.applyPage(page, sequence, true);
+        this.saveCache();
+        this.emit({ busy: false, offline: !!page.partialOffline, error: '' });
+        this.expire();
+      } catch (error) {
+        if (epoch === this.epoch) this.failed(error);
+      }
+    })());
+  };
+
+  private singleReads = 0;
+  private usableItem(id: string) {
+    const cached = this.rows.get(id);
+    return cached && Date.now() < cached.verifiedAt + cacheLease ? cached.item : undefined;
+  }
+  private verifyOpen(id: string, epoch: number) {
+    if (this.closed || this.epoch !== epoch || this.live.get(id)?.change === 'removed')
+      throw new Error('NOTICE_MISSING');
+  }
+  async open(id: string): Promise<InboxNotice> {
+    const epoch = this.epoch, sequence = this.sequence;
+    this.singleReads++;
+    try {
+      const cached = this.rows.get(id);
+      let item = this.usableItem(id);
+      if (!this.state.offline || !item || cached?.local) {
+        try {
+          const result = await this.send<{ item: InboxNotice; local?: boolean }>({ action: 'notice', id });
+          this.verifyOpen(id, epoch);
+          if (result.item?.id !== id) throw new Error('NOTICE_MISSING');
+          this.insert(result.item, result.local ?? cached?.local ?? false, sequence);
+          item = this.usableItem(id);
+        } catch (error) {
+          if (signedOut(error)) this.failed(error);
+          if (denied(error)) {
+            this.remove(id);
+            this.saveCache();
+            this.emit();
+          }
+          this.verifyOpen(id, epoch);
+          item = this.usableItem(id);
+          if (!item || denied(error) || signedOut(error)) throw error;
+        }
+      }
+      if (!item) throw new Error('NOTICE_MISSING');
+      if (item.seenAt === null) await this.admit([{ id: seenKey(id), action: 'notificationSeen', noticeId: id }]);
+      this.verifyOpen(id, epoch);
+      const current = this.usableItem(id);
+      if (!current) throw new Error('NOTICE_MISSING');
+      return current;
+    } finally {
+      this.singleReads--;
+      this.clearLiveWhenIdle();
+    }
   }
   observe(key: string, generation: number, messageIds: string[]) {
-    const ids = [...new Set(messageIds)];
-    for (let i = 0; i < ids.length; i += 50)
-      void this.admit({ action: 'notificationObserved', key, generation, messageIds: ids.slice(i, i + 50) })
-        .catch(error => this.emit({ error: errCode(error) }));
+    if (this.closed) return;
+    for (const messageId of messageIds) {
+      const id = observedKey(key, generation, messageId);
+      if (!this.pending.has(id)) this.observations.set(id, {
+        id, action: 'notificationObserved', key, generation, messageId,
+      });
+    }
+    if (!this.observationRetry) void this.persistObservations();
   }
-  private async admit(command: NotificationMutation) {
-    if (this.closed) throw new Error('INVALID_SESSION');
-    this.pending = await this.storage.update(this.uid, state => {
-      if (!state.queue.some(cmd => mutationKey(cmd) === mutationKey(command))) state.queue.push(command);
-      return state.queue;
-    });
-    this.emit();
-    void this.drain();
-  }
-  private async drain() {
-    if (this.closed || this.sending) return;
-    this.sending = true;
-    clearTimeout(this.retry);
+  private async persistObservations() {
+    if (this.savingObservations || this.closed) return;
+    this.savingObservations = true;
     try {
-      while (!this.closed) {
-        const head = await this.storage.update(this.uid, state => state.queue[0]);
-        if (!head || this.closed) return;
-        try { await this.request(head); }
-        catch (error) {
-          if (!denied(error)) {
-            if (!signedOut(error)) this.retry = setTimeout(() => void this.drain(), 5_000);
-            return;
-          }
+      while (this.observations.size && !this.closed) {
+        const batch = [];
+        for (const item of this.observations.values()) {
+          batch.push(item);
+          if (batch.length === INBOX_PAGE_SIZE) break;
         }
-        if (this.closed) return;
-        this.pending = await this.storage.update(this.uid, state => {
-          state.queue = state.queue.filter(cmd => mutationKey(cmd) !== mutationKey(head));
-          return state.queue;
-        });
-        await this.refresh(this.active);
+        await this.admit(batch);
+        for (const item of batch) this.observations.delete(item.id);
       }
     } catch (error) {
-      this.emit({ error: errCode(error) });
-      if (!this.closed) this.retry = setTimeout(() => void this.drain(), 5_000);
+      if (!this.closed) {
+        this.emit({ error: errCode(error) });
+        this.observationRetry = setTimeout(() => {
+          this.observationRetry = undefined;
+          void this.persistObservations();
+        }, 5000);
+      }
     } finally {
-      this.sending = false;
+      this.savingObservations = false;
+    }
+  }
+  private async admit(intents: NotificationIntent[]) {
+    if (this.closed) throw new Error('INVALID_SESSION');
+    if (!intents.length) return;
+    await this.storage.admit(this.uid, intents);
+    if (this.closed) return;
+    for (const item of intents) this.pending.add(item.id);
+    this.projection = undefined;
+    this.emit();
+    this.scheduleDrain();
+  }
+  private scheduleDrain(wait = 55) {
+    if (!this.ready || this.closed) return;
+    if (this.draining) { this.drainRequested = true; return; }
+    if (this.drainTimer && wait > 0) return;
+    clearTimeout(this.drainTimer);
+    this.drainTimer = setTimeout(() => {
+      this.drainTimer = undefined;
+      void this.drain();
+    }, wait);
+  }
+  private async drain() {
+    if (this.closed || this.draining) return;
+    this.draining = true;
+    this.drainRequested = false;
+    let retry: number | undefined;
+    let completed = false;
+    try {
+      while (!this.closed) {
+        const { items = [], until } = await this.storage.claim(this.uid, this.owner);
+        if (this.closed) break;
+        if (until) { retry = Math.max(1, until - Date.now()); break; }
+        const first = items[0];
+        if (!first) {
+          if (this.pending.size) { this.pending.clear(); this.projection = undefined; }
+          break;
+        }
+        const batch = items.filter(item => sameCommand(first, item));
+        const consumed = new Set(batch.map(item => item.id));
+        let accepted = true;
+        try {
+          await this.send(commandFor(batch));
+        } catch (error) {
+          accepted = false;
+          if (this.closed || !denied(error)) {
+            if (!this.closed) {
+              this.failed(error);
+              if (!signedOut(error)) retry = 5000;
+            }
+            break;
+          }
+        }
+        if (this.closed) break;
+        if (accepted) for (const { item, local } of this.rows.values())
+          if (item.seenAt === null && this.awaiting(item, consumed)) {
+            this.confirming.add(item.id);
+            if (!this.liveCount) this.invalidated.set(item.id, { local: !!local, sequence: this.sequence });
+          }
+        await this.storage.finish(this.uid, this.owner, [...consumed]);
+        for (const id of consumed) this.pending.delete(id);
+        this.projection = undefined;
+        completed = true;
+      }
+    } catch (error) {
+      if (!this.closed) { this.emit({ error: errCode(error) }); retry = 5000; }
+    } finally {
+      try { await this.storage.finish(this.uid, this.owner); }
+      catch (error) { this.emit({ error: errCode(error) }); retry = 5000; }
+      this.draining = false;
+      this.emit();
+      if (retry !== undefined) this.scheduleDrain(retry);
+      else if (this.drainRequested) this.scheduleDrain(0);
+      if (completed && !this.liveCount) {
+        this.countNeeded = true;
+        this.scheduleRefresh();
+      }
     }
   }
   close() {
     this.closed = true;
+    this.lifetime.abort(new Error('INVALID_SESSION'));
     this.stopped?.();
     clearTimeout(this.refreshTimer);
-    clearTimeout(this.retry);
+    clearTimeout(this.countFallback);
     clearTimeout(this.expiry);
-    globalThis.removeEventListener?.('online', this.changed);
+    clearTimeout(this.drainTimer);
+    clearTimeout(this.observationRetry);
+    this.observations.clear();
+    globalThis.removeEventListener?.('online', this.reconnect);
+    globalThis.removeEventListener?.('offline', this.goOffline);
     this.listeners.clear();
   }
 }

@@ -74,6 +74,71 @@ final class InboxContractTests: XCTestCase {
         XCTAssertEqual(state.queue.map(\.through), [14, 16, nil, 18])
     }
 
+    func testDisablingAnAssistantSourceDropsCloudWritesButKeepsLocalReadAndOtherSources() throws {
+        let local = InboxRef(kind: .assistant, sourceId: "device", conversationId: "a", generation: 1)
+        let other = InboxRef(kind: .assistant, sourceId: "other", conversationId: "b", generation: 1)
+        var row = InboxRow(key: local.key, ref: local, category: .assistant, title: "Assistant")
+        row.sourceCursor = 11
+        let localRead = InboxOperation(row.frozenRead())
+        let unrelated = InboxOperation(action: .markUnread, ref: other)
+        let close = InboxOperation(action: .assistantSync, ref: local)
+        var state = InboxAccountState()
+        state.applyLocal(localRead, row: row)
+        try state.enqueue([localRead, unrelated, close, InboxOperation(friendRow().frozenRead())])
+        state.retireAssistantWrites(for: [local.sourceId])
+        let restored = try JSONDecoder().decode(InboxAccountState.self, from: JSONEncoder().encode(state))
+        XCTAssertEqual(restored.personal[local.key]?.readThrough, 11)
+        XCTAssertEqual(restored.queue.map(\.action), [.markUnread, .assistantSync, .markRead])
+    }
+
+    func testReceiptConflictRebasesLaterOptOutAndRequiresFreshOptIn() throws {
+        var state = InboxAccountState()
+        let rejected = InboxOperation(action: .peerReceipts, enabled: true)
+        let team = InboxOperation(friendRow().frozenRead())
+        var later = InboxOperation(action: .peerReceipts, enabled: false)
+        later.precedingDMReceiptsOperationID = rejected.id
+        try state.enqueue([rejected, team, later], inFlight: rejected.id)
+        state.reconcileReceiptConflict(enabled: true, revision: 4)
+        XCTAssertEqual(state.queue.first, team)
+        let retried = try XCTUnwrap(state.queue.last)
+        XCTAssertFalse(try XCTUnwrap(retried.enabled))
+        XCTAssertEqual(retried.expectedDMReceiptsRevision, 4)
+        XCTAssertNil(retried.precedingDMReceiptsOperationID)
+        XCTAssertNotEqual(retried.id, later.id)
+
+        state.queue = [rejected]
+        state.reconcileReceiptConflict(enabled: false, revision: 5)
+        XCTAssertTrue(state.queue.isEmpty)
+        XCTAssertFalse(state.peerReceipts)
+    }
+
+    func testPublicationRestoresLocalReadInItsNewGenerationWithoutConsumingCloudAttention() throws {
+        let ref = InboxRef(kind: .assistant, sourceId: "device", conversationId: "session", generation: 1)
+        var row = InboxRow(key: ref.key, ref: ref, category: .assistant, title: "Assistant")
+        row.sourceCursor = 11
+        var state = InboxAccountState()
+        state.applyLocal(InboxOperation(row.frozenRead(through: 11)), row: row)
+        let activity = InboxAssistantActivity(sourceId: ref.sourceId, cursor: 10, baselineCursor: 7,
+                                              lastMeaningfulAt: 200, previewKind: "reply", pendingActionCount: 0,
+                                              failed: false, sourceRevision: 4)
+        let upload = InboxOperation(action: .assistantSummary, ref: ref, summary: InboxAssistantSummary(activity: activity))
+        XCTAssertNil(state.assistantReadAfterPublication(upload, generation: 3))
+        state.assistantSync = true
+        let read = try XCTUnwrap(state.assistantReadAfterPublication(upload, generation: 3))
+        XCTAssertEqual(read.generation, 3)
+        XCTAssertEqual(read.through, 10)
+        XCTAssertEqual(read.preserveManualUnread, true)
+        XCTAssertNil(read.observedPendingActionRevision)
+        XCTAssertNil(read.observedFailureRevision)
+    }
+
+    func testTallInboxMessageCanMeetDwellGeometry() {
+        XCTAssertTrue(InboxReadVisibility.isExposed(top: -2000, bottom: 8000, viewport: 500))
+        XCTAssertFalse(InboxReadVisibility.isExposed(top: 451, bottom: 8000, viewport: 500))
+        XCTAssertTrue(InboxReadVisibility.isExposed(top: 450, bottom: 8000, viewport: 500))
+        XCTAssertFalse(InboxReadVisibility.isExposed(top: -100, bottom: 0, viewport: 500))
+    }
+
     func testAdmissionBackpressureLeavesDurableQueueUnchanged() throws {
         var state = InboxAccountState()
         try state.enqueue([.init(friendRow().frozenRead())])
@@ -313,6 +378,7 @@ final class InboxContractTests: XCTestCase {
         XCTAssertEqual(failed.state, "failed")
         XCTAssertEqual(failed.frozenRead().observedFailureRevision, 1)
         XCTAssertEqual(InboxOperation(failed.frozenRead()).observedFailureRevision, 1)
+        XCTAssertNil(failed.frozenRead(through: failed.sourceCursor, observesFailure: false).observedFailureRevision)
         XCTAssertTrue(failed.needsAttention)
         XCTAssertFalse(failed.isUnread)
     }
@@ -327,5 +393,319 @@ final class InboxContractTests: XCTestCase {
         let response = #"{"available":true,"messages":[{"role":"assistant","transcript_uuid":"result","blocks":[{"type":"text","text":"Committed answer"},{"type":"tool_use","input_json":"private"}]}]}"#
         XCTAssertEqual(InboxAssistantPreviewBody.text(from: response, verifying: "result"), ["Committed answer"])
         XCTAssertEqual(InboxAssistantPreviewBody.text(from: response, verifying: "other"), [])
+    }
+}
+
+private func fixtureNotice(_ index: Int) -> NotificationRow {
+    NotificationRow(id: String(format: "%064x", index), key: "team:team:room", generation: 1,
+                    through: index + 1, kind: "message", title: "Test", sourceLabel: "Team",
+                    lastActivityAt: Int64(1000 - index), messageId: "m\(index)")
+}
+
+@MainActor
+private final class NotificationAPIFixture: NotificationAPI {
+    private struct Detail: Encodable { let item: NotificationRow }
+    var rows = (0..<500).map(fixtureNotice)
+    var requests: [[String: Any]] = []
+    var serverCount = 9
+    var holdNextPage = false
+    var pageGate: CheckedContinuation<Void, Never>?
+
+    func fetch<T: Decodable>(_ body: [String: Any]) async throws -> T {
+        requests.append(body)
+        let bytes: Data
+        switch body["action"] as? String {
+        case "notices":
+            let after = body["after"] as? [String: Any]
+            let start = after.flatMap { value in rows.firstIndex { $0.id == value["key"] as? String } }.map { $0 + 1 } ?? 0
+            let slice = Array(rows.dropFirst(start).prefix(50))
+            let cursor = start + slice.count < rows.count ? slice.last.map { InboxCursor(lastActivityAt: $0.lastActivityAt, key: $0.id) } : nil
+            bytes = try JSONEncoder().encode(NotificationPage(items: slice, next: cursor))
+            if holdNextPage {
+                holdNextPage = false
+                await withCheckedContinuation { pageGate = $0 }
+            }
+        case "notificationItems":
+            let ids = Set(body["ids"] as? [String] ?? [])
+            bytes = try JSONEncoder().encode(NotificationPage(items: rows.filter { ids.contains($0.id) }, next: nil))
+        case "notice":
+            let row = try XCTUnwrap(rows.first(where: { $0.id == body["id"] as? String }))
+            bytes = try JSONEncoder().encode(Detail(item: row))
+        case "notificationCount": bytes = try JSONEncoder().encode(["count": serverCount])
+        default: bytes = Data(#"{"ok":true}"#.utf8)
+        }
+        return try JSONDecoder().decode(T.self, from: bytes)
+    }
+}
+
+extension InboxContractTests {
+    @MainActor
+    private func awaitNotification(_ predicate: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        while !predicate() && clock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(predicate())
+    }
+
+    private func fixtureNotificationCache(_ root: URL, account: String = "fixture") -> URL {
+        root.appending(path: "v2").appending(path: InboxFiles.accountKey("account:" + account)).appending(path: "rows.json")
+    }
+
+    @MainActor
+    func testNotificationShardsReconcileSameItemAcrossDevicesWithoutReplayingHistory() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        var counts: [Int] = []
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { counts.append($0) })
+        await center.configure("fixture")
+        center.receive(["0": NotificationBadgeShard(data: ["count": 9, "revision": 1, "changes": []])])
+        center.show(true)
+        for page in 1...10 {
+            if page > 1 { center.more() }
+            try await awaitNotification { center.items.count == page * 50 && !center.loading }
+        }
+        let groupID = try XCTUnwrap(center.groups.first?.id)
+        let observed = await center.observe(try XCTUnwrap(api.rows[0].ref), messageID: "m0")
+        XCTAssertTrue(observed)
+        XCTAssertEqual(center.count, 8)
+        api.rows[0].seenAt = 1
+        center.receive(["0": NotificationBadgeShard(data: ["count": 8, "revision": 2, "changes": [["id": api.rows[0].id, "state": "seen"]]])])
+        try await awaitNotification { api.requests.contains { $0["action"] as? String == "notificationItems" } }
+        XCTAssertEqual(center.count, 8)
+        XCTAssertEqual(counts, [9, 8])
+        XCTAssertEqual(center.groups.first?.id, groupID)
+        XCTAssertEqual(api.requests.filter { $0["action"] as? String == "notices" }.count, 10)
+        XCTAssertFalse(api.requests.contains { $0["action"] as? String == "notificationCount" })
+        let targets = api.requests.filter { $0["action"] as? String == "notificationItems" }.compactMap { $0["ids"] as? [String] }
+        XCTAssertEqual(targets, [[api.rows[0].id]])
+        await center.configure(nil)
+    }
+
+    @MainActor
+    func testNotificationDiskQueueSurvivesRestartAndReplaysOnlyExactMessages() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        let offline = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: false, setAppBadge: { _ in })
+        await offline.configure("fixture")
+        let ref = try XCTUnwrap(api.rows[0].ref)
+        for message in ["m3", "m7", "m50"] {
+            let saved = await offline.observe(ref, messageID: message)
+            XCTAssertTrue(saved)
+        }
+        XCTAssertTrue(api.requests.isEmpty)
+        let online = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
+        await online.configure("fixture")
+        online.receive(["0": NotificationBadgeShard(data: ["count": 0, "revision": 1, "changes": []])])
+        try await awaitNotification { api.requests.contains { $0["action"] as? String == "notificationObserved" } }
+        let observed = api.requests.filter { $0["action"] as? String == "notificationObserved" }
+        XCTAssertEqual(observed.count, 1)
+        XCTAssertEqual(observed.first?["messageIds"] as? [String], ["m3", "m7", "m50"])
+        XCTAssertEqual(observed.first?["key"] as? String, ref.key)
+        XCTAssertEqual(observed.first?["generation"] as? Int, ref.generation)
+        await online.configure(nil)
+    }
+
+    @MainActor
+    func testNotificationRevocationFencesAnOutstandingPage() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
+        await center.configure("fixture")
+        center.receive(["0": NotificationBadgeShard(data: ["count": 9, "revision": 1, "changes": []])])
+        api.holdNextPage = true
+        center.show(true)
+        try await awaitNotification { api.pageGate != nil }
+        api.rows = []
+        api.serverCount = 0
+        center.revoke { _ in true }
+        XCTAssertEqual(center.count, 0)
+        center.receive(["0": NotificationBadgeShard(data: ["count": 9, "revision": 1, "changes": []])])
+        XCTAssertEqual(center.count, 0)
+        api.pageGate?.resume()
+        try await awaitNotification { api.requests.filter { $0["action"] as? String == "notices" }.count == 2 && !center.loading }
+        XCTAssertTrue(api.requests.contains { $0["action"] as? String == "notificationCount" })
+        XCTAssertTrue(center.items.isEmpty)
+        await center.configure(nil)
+    }
+
+    @MainActor
+    func testNotificationCloudBadgeExpiresWithoutRowsAndKeepsLocalBadge() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = NotificationRow(id: String(repeating: "f", count: 64), key: "assistant:host:chat", generation: 1,
+                                    through: 1, kind: "completion", title: "Local result", sourceLabel: "", lastActivityAt: InboxPush.now)
+        let cache = NotificationCache(local: [local], count: 8, countAt: InboxPush.now - 299_000)
+        try InboxFiles.write(JSONEncoder().encode(cache), to: fixtureNotificationCache(root))
+        let center = NotificationInboxStore(storageRoot: root, syncEnabled: false, setAppBadge: { _ in })
+        await center.configure("fixture")
+        XCTAssertEqual(center.count, 9)
+        try await awaitNotification { center.count == 1 }
+        XCTAssertEqual(center.items, [local])
+        await center.configure(nil)
+    }
+
+    @MainActor
+    func testColdOpenWaitsForDiskAndOfflineReadSurvivesRestart() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = InboxPush.now
+        let row = fixtureNotice(0), untouched = fixtureNotice(1)
+        let rows = [row.id: row, untouched.id: untouched]
+        let cached = NotificationCache(rows: rows, verified: [row.id: now, untouched.id: now], count: 9, countAt: now)
+        try InboxFiles.write(JSONEncoder().encode(cached), to: fixtureNotificationCache(root))
+        let disk = DispatchQueue(label: "notification-cold-open-test")
+        let release = DispatchSemaphore(value: 0)
+        disk.async { release.wait() }
+        defer { release.signal() }
+        let first = NotificationInboxStore(storageRoot: root, syncEnabled: false, diskQueue: disk, setAppBadge: { _ in })
+        let loading = Task { await first.configure("fixture") }
+        try await awaitNotification { first.offline }
+        var started = false
+        let opening = Task {
+            started = true
+            return await first.open(row.id)
+        }
+        try await awaitNotification { started }
+        release.signal()
+        await loading.value
+        let opened = await opening.value
+        XCTAssertEqual(opened?.id, row.id)
+        XCTAssertEqual(first.count, 8)
+
+        let restarted = NotificationInboxStore(storageRoot: root, syncEnabled: false, diskQueue: disk, setAppBadge: { _ in })
+        await restarted.configure("fixture")
+        XCTAssertEqual(restarted.count, 8)
+        XCTAssertNotNil(restarted.items.first(where: { $0.id == row.id })?.seenAt)
+        XCTAssertNil(restarted.items.first(where: { $0.id == untouched.id })?.seenAt)
+        await restarted.configure(nil)
+    }
+
+    @MainActor
+    func testNoticeRemovedDuringDurableOpenIsNeverReturned() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        let disk = DispatchQueue(label: "notification-open-receipt-test")
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true,
+                                            diskQueue: disk, setAppBadge: { _ in })
+        await center.configure("fixture")
+        center.receive(["0": .init(data: ["count": 9, "revision": 1, "changes": []])])
+        center.show(true)
+        try await awaitNotification { center.items.count == 50 && !center.loading }
+        let row = api.rows[0]
+        let release = DispatchSemaphore(value: 0)
+        disk.async { release.wait() }
+        defer { release.signal() }
+        let opening = Task { await center.open(row.id) }
+        try await awaitNotification { api.requests.contains { $0["action"] as? String == "notice" } }
+        center.receive(["0": .init(data: ["count": 8, "revision": 2, "changes": [["id": row.id, "state": "removed"]]])])
+        release.signal()
+        let opened = await opening.value
+        XCTAssertNil(opened)
+        XCTAssertFalse(center.items.contains { $0.id == row.id })
+        XCTAssertEqual(center.count, 8)
+        await center.configure(nil)
+    }
+
+    @MainActor
+    func testLiveNotificationHistoryKeepsItsPagesUntilCachedAccessExpires() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        var now = InboxPush.now
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true,
+                                            clock: { now }, setAppBadge: { _ in })
+        await center.configure("fixture")
+        let snapshot = ["0": NotificationBadgeShard(data: ["count": 9, "revision": 1, "changes": []])]
+        center.receive(snapshot)
+        center.show(true)
+        try await awaitNotification { center.items.count == 50 && !center.loading }
+        now += 200_000
+        center.more()
+        try await awaitNotification { center.items.count == 100 && !center.loading }
+        now += 100_001
+        center.receive(snapshot)
+        XCTAssertEqual(center.items.count, 100)
+        XCTAssertTrue(center.hasMore)
+        XCTAssertEqual(api.requests.filter { $0["action"] as? String == "notices" }.count, 2)
+        center.listenerUnavailable()
+        XCTAssertEqual(center.items, Array(api.rows[50..<100]))
+        await center.configure(nil)
+    }
+
+    @MainActor
+    func testObsoleteNotificationPartitionsAreDeletedWithoutReadingThem() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let accounts = ["account:one", "account:two", "guest"].map {
+            root.appending(path: InboxFiles.accountKey($0))
+        }
+        for partition in accounts {
+            try InboxFiles.write(Data("old history".utf8), to: partition.appending(path: "state.json"))
+            try InboxFiles.write(Data("old queue".utf8), to: partition.appending(path: "operations/1.json"))
+        }
+        let fresh = fixtureNotificationCache(root)
+        try InboxFiles.write(JSONEncoder().encode(NotificationCache()), to: fresh)
+        let unrelated = root.appending(path: "unrelated/state.json")
+        try InboxFiles.write(Data("preserved".utf8), to: unrelated)
+        let center = NotificationInboxStore(storageRoot: root, syncEnabled: false, setAppBadge: { _ in })
+        await center.configure("fixture")
+        XCTAssertEqual(center.count, 0)
+        XCTAssertTrue(center.items.isEmpty)
+        XCTAssertTrue(accounts.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+    }
+
+    @MainActor
+    func testIndependentDeviceReceiptsConvergeAndRevisionGapOnlyReloadsHead() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
+        await center.configure("fixture")
+        center.receive(["0": .init(data: ["count": 9, "revision": 1, "changes": []])])
+        center.show(true)
+        try await awaitNotification { center.items.count == 50 && !center.loading }
+        center.more()
+        try await awaitNotification { center.items.count == 100 && !center.loading }
+        let saved = await center.observe(try XCTUnwrap(api.rows[0].ref), messageID: "m0")
+        XCTAssertTrue(saved)
+        api.rows[1].seenAt = 1
+        center.receive(["0": .init(data: ["count": 8, "revision": 2, "changes": [["id": api.rows[1].id, "state": "seen"]]])])
+        XCTAssertEqual(center.count, 7)
+        api.rows[0].seenAt = 1
+        center.receive(["0": .init(data: ["count": 7, "revision": 3, "changes": [["id": api.rows[0].id, "state": "seen"]]])])
+        XCTAssertEqual(center.count, 7)
+        center.receive(["0": .init(data: ["count": 6, "revision": 5, "changes": []])])
+        try await awaitNotification { center.items.count == 50 && !center.loading }
+        XCTAssertEqual(api.requests.filter { $0["action"] as? String == "notices" }.count, 3)
+        XCTAssertFalse(api.requests.contains { $0["action"] as? String == "notificationCount" })
+        await center.configure(nil)
+    }
+
+    func testTeamUnreadSignalsIgnoreUnrelatedChangesAndScopeContinuousRevisions() {
+        let old = ["0": TeamUnreadSignal(revision: 5, sourceID: "red")]
+        XCTAssertNil(TeamUnreadSignal.affected(previous: nil, current: old))
+        XCTAssertEqual(TeamUnreadSignal.affected(previous: old, current: old), [])
+        XCTAssertEqual(TeamUnreadSignal.affected(previous: old, current: ["0": .init(revision: 6, sourceID: "blue")]), ["blue"])
+        XCTAssertNil(TeamUnreadSignal.affected(previous: old, current: ["0": .init(revision: 7, sourceID: "blue")]))
+        XCTAssertNil(TeamUnreadSignal.affected(previous: old, current: [:]))
+    }
+
+    func testNotificationLeaseAndGroupIdentitySurviveAdjacentPageAndHeadChanges() {
+        var cache = NotificationCache()
+        let old = fixtureNotice(2), new = fixtureNotice(1), newest = fixtureNotice(0)
+        cache.merge([old], at: 1)
+        cache.merge([new], at: 300_000)
+        cache.expire(at: 300_001)
+        XCTAssertNil(cache.rows[old.id])
+        XCTAssertEqual(cache.rows[new.id], new)
+        let previous = stableNotificationGroups([new, old], previous: [])
+        let updated = stableNotificationGroups([newest, new, old], previous: previous)
+        XCTAssertEqual(previous.first?.id, updated.first?.id)
     }
 }

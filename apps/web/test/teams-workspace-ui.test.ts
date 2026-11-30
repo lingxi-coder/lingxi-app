@@ -503,6 +503,10 @@ test('conversation view: header, stream with day and unread dividers, grouped ru
   assert.equal(count(markup, /data-grouped="true"/g), 2, 'messages 2 and 3 continue message 1');
   assert.equal(count(markup, /class="tw-msg"/g), 7);
   assert.match(markup, /data-message-id="message-1" data-message-seq="1"/);
+  assert.deepEqual(
+    [...markup.matchAll(/data-message-id="([^"]+)"[^>]*data-notification-candidate="true"/g)].map(match => match[1]),
+    ['message-1', 'message-2', 'message-3', 'message-5', 'message-7'],
+  );
   assert.match(markup, /<b class="tw-msg-author">Bob<\/b>/);
   assert.doesNotMatch(markup, /<b class="tw-msg-author">(?:You|Alice)<\/b>/, 'outgoing messages omit the sender line');
   assert.match(markup, /class="tw-msg-delivery" data-state="sent" role="img" aria-label="Sent"/);
@@ -535,6 +539,7 @@ test('conversation view: only a shared Bot\'s messages go through the host\'s Ma
   const calls: string[] = [];
   const renderMarkdown = (text: string) => { calls.push(text); return createElement('div', { className: 'host-md' }, text); };
   const markup = html(view(workspace, snapshot(), { renderMarkdown }));
+  assert.equal(count(markup, /data-notification-candidate="true"/g), 1, 'only the human row can mark a notification seen');
   assert.deepEqual(calls, ['## Plan\n- [ ] one', 'edited **reply**'], 'the person\'s and the recalled message never reach the renderer');
   assert.match(markup, /<p class="tw-msg-body">\*\*typed\*\* by a person<\/p>/, 'a person\'s text is a plain paragraph');
   assert.match(markup, /<div class="tw-msg-body tw-md" data-markdown="true"><div class="host-md">## Plan\n- \[ \] one<\/div><\/div>/);

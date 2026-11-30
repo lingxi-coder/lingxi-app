@@ -1,5 +1,6 @@
 import { OpenLinkPage } from '../pages/OpenLinkPage';
 import { lazy, Suspense, useEffect, useState } from 'react';
+import WorkspaceNotifications from '../inbox/WorkspaceNotifications';
 import { ConsoleLayout } from '../layouts/ConsoleLayout';
 import { PrivacyPage, DataDeletionPage } from '../pages/PrivacyPage';
 import { LoginPage } from '../pages/LoginPage';
@@ -28,7 +29,6 @@ const TeamsPage = lazy(() => import('../pages/TeamsPage'));
 const FriendsPage = lazy(() => import('../pages/FriendsPage'));
 const ServicesPage = lazy(() => import('../pages/ServicesPage'));
 const ChatPage = lazy(() => import('../pages/ChatPage'));
-const WorkspaceNotifications = lazy(() => import('../inbox/WorkspaceNotifications'));
 
 export function App() {
   const route = useRouter();
@@ -89,9 +89,11 @@ export function App() {
   };
 
   const chat = parseChatRoute(route);
-  const workspace = (content: React.ReactNode) => <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>}>
-    <WorkspaceNotifications>{content}</WorkspaceNotifications>
-  </Suspense>;
+  const workspace = (content: React.ReactNode) => <WorkspaceNotifications>
+    <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>}>
+      {content}
+    </Suspense>
+  </WorkspaceNotifications>;
   if (chat) return workspace(<ChatPage locale={locale} target={chat} theme={theme} onLocaleChange={setLocale} onThemeToggle={() => setTheme((current) => (current === 'light' ? 'dark' : 'light'))} />);
   if (route === '/projects') return <Suspense fallback={null}><InboxPage locale={locale} projects /></Suspense>;
   if (route === '/inbox' || route.startsWith('/inbox/')) return <Suspense fallback={null}><InboxPage locale={locale} focusKey={route.startsWith('/inbox/')?decodeURIComponent(route.slice(7)):undefined} /></Suspense>;

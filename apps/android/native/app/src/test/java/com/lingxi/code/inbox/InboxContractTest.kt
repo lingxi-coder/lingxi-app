@@ -98,6 +98,44 @@ class InboxContractTest {
         assertNull(output.pinOrder)
     }
 
+    @Test fun teamBadgeKeepsAConfirmedReadUntilAnAggregateStartedAfterItReturns() {
+        val unread = InboxItem(team, "team", "Channel", sourceCursor = 12, readThrough = 10, unreadCount = 2)
+        val operation = InboxOperation.read(unread)
+        val other = mapOf("other_team" to TeamUnreadCounts(3))
+        val old = other + (team.sourceId to TeamUnreadCounts(2))
+        val baseline = TeamUnreadTotals().refresh(old, null, 0).totals
+        assertEquals(mapOf("other_team" to ConversationUnread(3)), baseline.badges(mapOf(unread.key to unread), listOf(operation)))
+
+        val read = operation.apply(unread)
+        val confirmed = baseline.acknowledge(team, unread, read)
+        assertEquals(mapOf("other_team" to ConversationUnread(3)), confirmed.badges(mapOf(read.key to read), emptyList()))
+        assertEquals(mapOf("other_team" to ConversationUnread(3)), confirmed.badges(emptyMap(), emptyList()))
+        assertEquals(mapOf("other_team" to ConversationUnread(3)), confirmed.badges(mapOf(unread.key to unread), listOf(operation)))
+        val stale = confirmed.refresh(old + ("other_team" to TeamUnreadCounts(4)), null, baseline.revision)
+        assertEquals(setOf(team.sourceId), stale.deferred)
+        assertEquals(mapOf("other_team" to ConversationUnread(4)), stale.totals.badges(mapOf(read.key to read), emptyList()))
+        val fresh = stale.totals.refresh(emptyMap(), setOf(team.sourceId), confirmed.revision)
+        assertTrue(fresh.deferred.isEmpty())
+        assertEquals(mapOf("other_team" to ConversationUnread(4)), fresh.totals.badges(mapOf(read.key to read), emptyList()))
+    }
+
+    @Test fun aFirstAggregateCannotDoubleCountAnInFlightWrite() {
+        val unread = InboxItem(team, "team", "Channel", sourceCursor = 2, readThrough = 1, unreadCount = 1)
+        val other = InboxItem(team.copy(conversationId = "other"), "team", "Other", sourceCursor = 3, unreadCount = 3)
+        val operation = InboxOperation.read(unread)
+        val first = TeamUnreadTotals().refresh(mapOf(team.sourceId to TeamUnreadCounts(3)), null, 0, setOf(team.sourceId))
+        assertEquals(setOf(team.sourceId), first.deferred)
+        assertEquals(ConversationUnread(3), first.totals.badges(mapOf(unread.key to unread, other.key to other), listOf(operation))[team.sourceId])
+    }
+
+    @Test fun teamBadgeKeepsManualRemindersOutOfTheMessageCount() {
+        val unread = InboxItem(team, "team", "Channel", sourceCursor = 6, readThrough = 6, manualUnread = true)
+        val operation = InboxOperation.read(unread)
+        val baseline = TeamUnreadTotals().refresh(mapOf(team.sourceId to TeamUnreadCounts(manualCount = 1)), null, 0).totals
+        assertEquals(ConversationUnread(0, manual = true), baseline.badges(mapOf(team.key to unread), emptyList())[team.sourceId])
+        assertTrue(baseline.badges(mapOf(team.key to unread), listOf(operation)).isEmpty())
+    }
+
     @Test fun sourceCursorSkipsNothingBetweenVisibleMessages() {
         assertEquals(9L, contiguousVisibleRead(9, listOf(12, 13)))
         assertEquals(11L, contiguousVisibleRead(9, listOf(11, 10, 11, 13)))

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { isUnread, type InboxItem } from '../../../../packages/inbox/contracts';
 import { inboxErrorText } from '../../../../packages/inbox/errors';
-import { useNotificationSnapshot } from '../../../../packages/inbox/NotificationCenter';
+import { useNotificationCount } from '../../../../packages/inbox/NotificationCenter';
 import { teamsText } from '../../../../packages/teams/i18n';
 import { formatListTime } from '../../../../packages/teams/stream';
 import type { ChatTarget } from '../app/router';
@@ -52,7 +52,7 @@ function Section({ title, children, empty }: { title: string; children: ReactNod
 const initial = (text: string) => (text.trim()[0] ?? '·').toUpperCase();
 
 export function ChatSidebar(props: ChatSidebarProps) {
-  const { count: notificationCount } = useNotificationSnapshot();
+  const notificationCount = useNotificationCount();
   const { locale, target, rows, agentChats, messageBadge } = props;
   const zh = locale === 'zh';
   const t = (en: string, cn: string) => zh ? cn : en;

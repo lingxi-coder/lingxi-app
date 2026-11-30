@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { InboxList } from '../../../../../packages/inbox/InboxList';
-import type { InboxAccountPreferences, InboxItem, InboxNoticeTarget } from '../../../../../packages/inbox/contracts';
+import type { InboxAccountPreferences, InboxItem } from '../../../../../packages/inbox/contracts';
 import { tr } from '../i18n/locale';
 import type { useDesktopInbox } from '../bridge/useDesktopInbox';
 import './DesktopInboxPanel.css';
@@ -8,7 +8,7 @@ import './DesktopInboxPanel.css';
 export function DesktopInboxPanel({ inbox, locale, activeKey, onOpen }: {
   inbox: ReturnType<typeof useDesktopInbox>; locale: string;
   activeKey?: string;
-  onOpen(item: InboxItem, target?: InboxNoticeTarget): Promise<void>;
+  onOpen(item: InboxItem): Promise<void>;
 }) {
   const cn = locale.startsWith('zh');
   const [preferences, setPreferences] = useState<{ uid: string; sync: boolean; receipts: boolean; receiptRevision: number }>();

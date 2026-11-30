@@ -26,80 +26,342 @@ struct NotificationRow: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
-struct NotificationPage: Codable {
+struct NotificationPage: Codable, Sendable {
     let items: [NotificationRow]
     let next: InboxCursor?
+}
+
+struct NotificationBadgeShard: Equatable, Sendable {
+    let count: Int
+    let revision: Int
+    let changes: [String: String]?
+
+    init(data: [String: Any]) {
+        count = max(0, (data["count"] as? NSNumber)?.intValue ?? 0)
+        revision = (data["revision"] as? NSNumber)?.intValue ?? 0
+        guard let values = data["changes"] as? [[String: String]],
+              values.allSatisfy({ $0["id"].map(NotificationRow.validID) == true &&
+                  ["changed", "seen", "removed"].contains($0["state"] ?? "") }) else {
+            changes = nil
+            return
+        }
+        changes = Dictionary(values.map { ($0["id"]!, $0["state"]!) }, uniquingKeysWith: { _, last in last })
+    }
+}
+
+struct NotificationMutation: Codable, Hashable, Sendable {
+    let key: String?
+    let generation: Int?
+    let target: String
+
+    init(_ target: String, ref: InboxRef? = nil) {
+        self.target = target
+        key = ref?.key
+        generation = ref?.generation
+    }
+
+    func matches(_ row: NotificationRow) -> Bool {
+        guard let key else { return target == row.id }
+        return key == row.key && generation == row.generation && target == row.messageId
+    }
+}
+
+struct NotificationOperation: Codable, Sendable {
+    let id: Int64
+    let mutation: NotificationMutation
+
+    static func batch(_ queue: ArraySlice<Self>, durable: Set<Int64>) -> [Self] {
+        guard let first = queue.first?.mutation else { return [] }
+        return Array(queue.prefix(50).prefix {
+            durable.contains($0.id) && $0.mutation.key == first.key && $0.mutation.generation == first.generation
+        })
+    }
+
+    static func command(_ batch: [Self]) -> [String: Any] {
+        let ids = batch.map(\.mutation.target)
+        if let key = batch.first?.mutation.key, let generation = batch.first?.mutation.generation {
+            return ["action": "notificationObserved", "key": key, "generation": generation, "messageIds": ids]
+        }
+        return ["action": "notificationSeen", "ids": ids]
+    }
+}
+
+struct NotificationCache: Codable, Sendable {
+    var local: [NotificationRow] = []
+    var rows: [String: NotificationRow] = [:]
+    var verified: [String: Int64] = [:]
+    var next: InboxCursor?
+    var count = 0
+    var countAt: Int64?
+    var optimisticReads: Set<String> = []
+    var countIncludesOperationsThrough: Int64 = 0
+
+    mutating func expire(at now: Int64) {
+        for (id, timestamp) in verified where timestamp + 300_000 <= now {
+            verified.removeValue(forKey: id)
+            rows.removeValue(forKey: id)
+            optimisticReads.remove(id)
+        }
+    }
+
+    mutating func merge(_ values: [NotificationRow], at now: Int64) {
+        for var row in values {
+            // A read receipt is permanent, even if an earlier HTTP read completes later.
+            row.seenAt = row.seenAt ?? rows[row.id]?.seenAt
+            rows[row.id] = row
+            verified[row.id] = now
+        }
+    }
+}
+
+// All operations for every account pass through the same FIFO. Switching away
+// and back therefore observes prior enqueues, acknowledgements and cache writes.
+private struct NotificationDisk: Sendable {
+    static let sharedQueue = DispatchQueue(label: "com.lingxi.notification-storage", qos: .utility)
+    let root: URL
+    let accountKey: String
+    let io: DispatchQueue
+    var directory: URL { root.appending(path: "v2", directoryHint: .isDirectory).appending(path: accountKey, directoryHint: .isDirectory) }
+    var cache: URL { directory.appending(path: "rows.json") }
+    var operations: URL { directory.appending(path: "operations", directoryHint: .isDirectory) }
+
+    func file(_ id: Int64) -> URL { operations.appending(path: "\(id).json") }
+
+    func load() throws -> (NotificationCache, [NotificationOperation]) {
+        let fs = FileManager.default
+        if fs.fileExists(atPath: root.path) {
+            let properties: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+            let entries = try fs.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(properties))
+            for entry in entries where NotificationRow.validID(entry.lastPathComponent) {
+                let values = try entry.resourceValues(forKeys: properties)
+                if values.isDirectory == true && values.isSymbolicLink != true {
+                    try fs.removeItem(at: entry)
+                }
+            }
+        }
+        let cache = try fs.fileExists(atPath: cache.path)
+            ? JSONDecoder().decode(NotificationCache.self, from: Data(contentsOf: cache)) : NotificationCache()
+        let files = try fs.fileExists(atPath: operations.path)
+            ? fs.contentsOfDirectory(at: operations, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) : []
+        return (cache, try files.filter { $0.pathExtension == "json" }.map {
+            try JSONDecoder().decode(NotificationOperation.self, from: Data(contentsOf: $0))
+        }.sorted { $0.id < $1.id })
+    }
+
+    func add(_ op: NotificationOperation) throws {
+        try InboxFiles.write(JSONEncoder().encode(op), to: file(op.id))
+    }
+
+    func acknowledge(_ ops: [NotificationOperation]) throws {
+        for op in ops {
+            let url = file(op.id)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    func submit<T: Sendable>(_ work: @escaping @Sendable () throws -> T,
+                             completion: @escaping @MainActor @Sendable (Result<T, Error>) -> Void) {
+        io.async {
+            let result = Result { try work() }
+            Task { @MainActor in completion(result) }
+        }
+    }
+
+    func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            io.async { continuation.resume(with: Result { try work() }) }
+        }
+    }
+}
+
+@MainActor
+protocol NotificationAPI {
+    func fetch<T: Decodable>(_ body: [String: Any]) async throws -> T
+}
+
+extension InboxTransport: NotificationAPI {
+    func fetch<T: Decodable>(_ body: [String: Any]) async throws -> T { try await request(body) }
 }
 
 @MainActor
 @Observable
 final class NotificationInboxStore {
     private(set) var items: [NotificationRow] = []
+    private(set) var groups: [NotificationGroup] = []
     private(set) var count = 0
     private(set) var loading = false
     private(set) var offline = false
     private(set) var hasMore = false
+    private(set) var storageFailed = false
 
-    private struct Change: Codable, Equatable {
-        var ids: [String] = []
-        var key: String?
-        var generation: Int?
-        var messageIds: [String] = []
-
-        var command: [String: Any] {
-            if let key, let generation {
-                return ["action": "notificationObserved", "key": key, "generation": generation, "messageIds": messageIds]
-            }
-            return ["action": "notificationSeen", "ids": ids]
-        }
-    }
-    private struct State: Codable {
-        var queue: [Change] = []
-        var local: [NotificationRow] = []
-        var page: NotificationPage?
-        var verifiedAt: Int64 = 0
-        var count: Int = 0
-    }
     private struct Count: Decodable { let count: Int }
     private struct Item: Decodable { let item: NotificationRow }
+    private struct Items: Decodable { let items: [NotificationRow] }
 
     @ObservationIgnored private var uid: String?
-    @ObservationIgnored private var file: URL?
-    @ObservationIgnored private var state = State()
-    @ObservationIgnored private var version = 0
+    @ObservationIgnored private var disk: NotificationDisk?
+    @ObservationIgnored private var cache = NotificationCache()
+    @ObservationIgnored private var queue: ArraySlice<NotificationOperation> = []
+    @ObservationIgnored private var queued: Set<NotificationMutation> = []
+    @ObservationIgnored private var durable: Set<Int64> = []
+    @ObservationIgnored private var admitted: Set<NotificationMutation> = []
+    @ObservationIgnored private var pendingWrites: [Int64: NotificationOperation] = [:]
+    @ObservationIgnored private var nextID: Int64 = 0
+    @ObservationIgnored private var account = 0
+    @ObservationIgnored private var authority = 0
     @ObservationIgnored private var isShown = false
+    @ObservationIgnored private var ready = false
+    @ObservationIgnored private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     @ObservationIgnored private var readTask: Task<Void, Never>?
     @ObservationIgnored private var writeTask: Task<Void, Never>?
     @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored private var storageRetry: Task<Void, Never>?
     @ObservationIgnored private var expiry: Task<Void, Never>?
-    @ObservationIgnored private var next: InboxCursor?
-    @ObservationIgnored private var cloud: [NotificationRow] = []
+    @ObservationIgnored private var restartPaging = true
+    @ObservationIgnored private var openRequests = 0
+    @ObservationIgnored private var activeSave = false
+    @ObservationIgnored private var dirty = false
+    @ObservationIgnored private var wantsHead = false
+    @ObservationIgnored private var wantsCount = false
+    @ObservationIgnored private var wantsMore = false
+    @ObservationIgnored private var changedIDs: Set<String> = []
+    @ObservationIgnored private var shards: [String: NotificationBadgeShard]?
+    @ObservationIgnored private var revokedShards: [String: NotificationBadgeShard]?
+    @ObservationIgnored private var discardRestoredCloud = false
+    @ObservationIgnored private var accountDenied = false
+    @ObservationIgnored private var deferredShards: [String: NotificationBadgeShard]?
+    @ObservationIgnored private var listenerReady = false
+    @ObservationIgnored private var receiptClock = 0
+    @ObservationIgnored private var revisionsByID: [String: Int] = [:]
+    @ObservationIgnored private var deferredLocal: [LocalUpdate] = []
+    private enum LocalUpdate { case insert(NotificationRow), resolve(String) }
+
+    private let storageRoot: URL
+    private let client: (String) -> any NotificationAPI
+    private let syncEnabled: Bool
+    private let setAppBadge: (Int) -> Void
+    private let diskQueue: DispatchQueue
+    private let clock: () -> Int64
+    @ObservationIgnored private var fallback: Task<Void, Never>?
+    @ObservationIgnored private var fallbackAllowed = false
+
+    init(storageRoot: URL = URL.applicationSupportDirectory.appending(path: "NotificationCenter"),
+         client: @escaping (String) -> any NotificationAPI = { InboxTransport(uid: $0) },
+         syncEnabled: Bool = !IsolatedSimulatorTesting.enabled,
+         diskQueue: DispatchQueue = NotificationDisk.sharedQueue,
+         clock: @escaping () -> Int64 = { InboxPush.now },
+         setAppBadge: @escaping (Int) -> Void = { count in
+             if !IsolatedSimulatorTesting.enabled { Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) } }
+         }) {
+        self.storageRoot = storageRoot
+        self.client = client
+        self.syncEnabled = syncEnabled
+        self.diskQueue = diskQueue
+        self.clock = clock
+        self.setAppBadge = setAppBadge
+    }
 
     var startAt: Int64 {
-        let defaults = UserDefaults.standard, key = "notificationCenter.startedAt"
+        let defaults = UserDefaults.standard, key = "notificationCenter.startedAt.v2"
         if let saved = defaults.object(forKey: key) as? NSNumber { return saved.int64Value }
-        let at = InboxPush.now
+        defaults.removeObject(forKey: "notificationCenter.startedAt")
+        let at = clock()
         defaults.set(at, forKey: key)
         return at
     }
 
-    func configure(_ uid: String?) {
+    func configure(_ uid: String?) async {
         _ = startAt
+        if ready, dirty, let disk {
+            let snapshot = cache
+            disk.submit({ try InboxFiles.write(JSONEncoder().encode(snapshot), to: disk.cache) }) { _ in }
+        }
         self.uid = uid
-        version += 1
-        readTask?.cancel(); writeTask?.cancel(); retry?.cancel(); expiry?.cancel()
-        readTask = nil; writeTask = nil
-        let scope = uid.map { "account:" + $0 } ?? "guest"
-        let path = URL.applicationSupportDirectory.appending(path: "NotificationCenter/" + InboxFiles.accountKey(scope) + "/state.json")
-        file = path
-        state = (try? JSONDecoder().decode(State.self, from: Data(contentsOf: path))) ?? State()
-        state.local = state.local.filter { $0.lastActivityAt >= InboxPush.now - 2_592_000_000 }
-        cloud = cacheValid ? state.page?.items ?? [] : []
-        next = cacheValid ? state.page?.next : nil
-        offline = uid != nil
-        loading = false
+        account += 1
+        authority += 1
+        finishWaitingForStorage(false)
+        readTask?.cancel(); writeTask?.cancel(); retry?.cancel(); expiry?.cancel(); storageRetry?.cancel(); fallback?.cancel(); fallback = nil; fallbackAllowed = false
+        readTask = nil; writeTask = nil; storageRetry = nil
+        cache = NotificationCache()
+        queue = []; queued = []; durable = []; admitted = []; pendingWrites = [:]; nextID = 0
+        changedIDs = []; shards = nil; revokedShards = nil; accountDenied = false; discardRestoredCloud = false
+        deferredShards = nil; revisionsByID = [:]
+        wantsHead = false; wantsMore = false; wantsCount = false; listenerReady = false
+        activeSave = false; dirty = false; ready = false; deferredLocal = []
+        groups = []; restartPaging = true; openRequests = 0; loading = false; offline = uid != nil; storageFailed = false
         publish()
-        if !IsolatedSimulatorTesting.enabled { changed() }
+        let scope = uid.map { "account:" + $0 } ?? "guest"
+        let storage = NotificationDisk(root: storageRoot, accountKey: InboxFiles.accountKey(scope), io: diskQueue)
+        disk = storage
+        await restore(storage, life: account)
+    }
+
+    private func restore(_ storage: NotificationDisk, life: Int) async {
+        let fence = authority
+        do {
+            let (restored, operations) = try await storage.run { try storage.load() }
+            guard life == account else { return }
+            cache = restored
+            if fence != authority || discardRestoredCloud { cache = NotificationCache(local: restored.local) }
+            expireCachedRows()
+            let localCutoff = clock() - 2_592_000_000
+            cache.local.removeAll { $0.lastActivityAt < localCutoff }
+            queue = operations[...]
+            queued = Set(operations.map(\.mutation))
+            durable = Set(operations.map(\.id))
+            admitted = queued
+            restartPaging = cache.next == nil || cache.rows.isEmpty
+            nextID = max(operations.last?.id ?? 0, cache.countIncludesOperationsThrough)
+            ready = true
+            expireBadgeIfNeeded()
+            if cache.countAt != nil {
+                let pending = Set(operations.filter { $0.id > cache.countIncludesOperationsThrough }.map(\.mutation))
+                for row in cache.rows.values where row.seenAt == nil && matches(row, any: pending) {
+                    cache.optimisticReads.insert(row.id)
+                }
+            }
+            storageFailed = false
+            for update in deferredLocal {
+                switch update {
+                case let .insert(row): insertLocal(row)
+                case let .resolve(key): resolveLocal(key)
+                }
+            }
+            deferredLocal = []
+            if let deferredShards { receive(deferredShards); self.deferredShards = nil }
+            publish()
+            scheduleExpiry()
+            if syncEnabled { changed() }
+            finishWaitingForStorage(true)
+        } catch {
+            guard life == account else { return }
+            storageFailed = true
+            storageRetry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                await self?.restore(storage, life: life)
+            }
+        }
+    }
+
+    private func waitForStorage(account life: Int) async -> Bool {
+        guard !Task.isCancelled, life == account, disk != nil else { return false }
+        if ready { return true }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled || life != account { continuation.resume(returning: false) }
+                else if ready { continuation.resume(returning: true) }
+                else { readyWaiters[id] = continuation }
+            }
+        } onCancel: { [weak self] in
+            Task { @MainActor in self?.readyWaiters.removeValue(forKey: id)?.resume(returning: false) }
+        }
+    }
+
+    private func finishWaitingForStorage(_ ready: Bool) {
+        let waiters = readyWaiters
+        readyWaiters = [:]
+        for waiter in waiters.values { waiter.resume(returning: ready) }
     }
 
     func show(_ shown: Bool) {
@@ -108,196 +370,484 @@ final class NotificationInboxStore {
     }
 
     func changed() {
-        refresh(loadRows: isShown)
+        wantsHead = wantsHead || isShown
+        if !listenerReady { listenerUnavailable() }
+        startRead()
         drain()
     }
 
-    func more() {
-        guard let next, !loading else { return }
-        refresh(loadRows: true, after: next)
+    func listenerUnavailable() {
+        listenerReady = false
+        offline = uid != nil
+        let rowsExpired = expireCachedRows()
+        let badgeExpired = expireBadgeIfNeeded()
+        if rowsExpired || badgeExpired { save() }
+        publish(); scheduleExpiry()
+        guard syncEnabled, uid != nil else { return }
+        if fallbackAllowed {
+            wantsCount = true
+            startRead()
+        } else if fallback == nil {
+            fallback = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, !listenerReady else { return }
+                fallback = nil; fallbackAllowed = true
+                wantsCount = true
+                startRead()
+            }
+        }
     }
 
-    private var cacheValid: Bool { state.verifiedAt + 300_000 > InboxPush.now }
+    func more() {
+        guard cache.next != nil, !loading else { return }
+        wantsMore = true
+        startRead()
+    }
 
-    private func refresh(loadRows: Bool, after: InboxCursor? = nil) {
-        guard let uid, !IsolatedSimulatorTesting.enabled else { return }
-        let life = version
-        readTask?.cancel()
+    func receive(_ snapshot: [String: NotificationBadgeShard]) {
+        guard ready else { deferredShards = snapshot; return }
+        if accountDenied {
+            // Firestore listeners can outlive a rejected HTTP session. Require
+            // a successful authenticated request before publishing this count.
+            deferredShards = snapshot
+            wantsCount = true
+            startRead()
+            return
+        }
+        // An unchanged callback can still carry the just-revoked aggregate.
+        if revokedShards == snapshot { return }
+        revokedShards = nil
+        listenerReady = true
+        fallback?.cancel(); fallback = nil; fallbackAllowed = false
+        wantsCount = false
+        cache.countAt = clock()
+        if shards == snapshot {
+            cache.count = snapshot.values.reduce(0) { $0 + $1.count }
+            offline = false
+            save(); publish(); scheduleExpiry()
+            return
+        }
+        if readTask == nil && openRequests == 0 { revisionsByID.removeAll(keepingCapacity: true) }
+        var gap = shards == nil || shards?.keys.contains(where: { snapshot[$0] == nil }) == true
+        var changes: [String: String] = [:]
+        for (id, value) in snapshot where shards?[id] != value {
+            if value.revision == (shards?[id]?.revision ?? 0) + 1, let delta = value.changes {
+                changes.merge(delta) { _, last in last }
+            } else { gap = true }
+        }
+        shards = snapshot
+        receiptClock += 1
+        if gap {
+            // Only a head page is needed after missed revisions. A snapshot may
+            // already include any pending seen operation, so use its count as-is.
+            invalidateReads()
+            cache.rows = [:]; cache.verified = [:]; cache.next = nil; restartPaging = true
+            resetCountDeductions()
+            revisionsByID = [:]; changedIDs.removeAll()
+            wantsHead = isShown
+        } else {
+            for (id, state) in changes {
+                revisionsByID[id] = receiptClock
+                if state == "removed" || state == "seen" { cache.optimisticReads.remove(id) }
+                if state == "removed" {
+                    cache.rows.removeValue(forKey: id)
+                    cache.verified.removeValue(forKey: id)
+                    changedIDs.remove(id)
+                } else {
+                    if state == "seen", cache.rows[id]?.seenAt == nil { cache.rows[id]?.seenAt = clock() }
+                    if isShown || !cache.rows.isEmpty { changedIDs.insert(id) }
+                }
+            }
+        }
+        cache.count = snapshot.values.reduce(0) { $0 + $1.count }
+        offline = false
+        save()
+        publish(); scheduleExpiry()
+        startRead()
+    }
+
+    private func invalidateReads() {
+        authority += 1
+        readTask?.cancel(); readTask = nil
+        loading = false; wantsMore = false
+    }
+
+    func revoke(where rejected: ((InboxRef) -> Bool)?) {
+        if !ready { discardRestoredCloud = true }
+        invalidateReads()
+        let ids = rejected.map { predicate in
+            Set(cache.rows.values.filter { $0.ref.map(predicate) == true }.map(\.id))
+        } ?? Set(cache.rows.keys)
+        for id in ids { cache.rows.removeValue(forKey: id); cache.verified.removeValue(forKey: id) }
+        changedIDs.subtract(ids)
+        invalidateCount()
+        if rejected == nil {
+            accountDenied = true; deferredShards = nil
+            fallback?.cancel(); fallback = nil; fallbackAllowed = false
+            cache.next = nil; shards = nil; revokedShards = nil
+            wantsHead = false; wantsCount = false; changedIDs = []
+            offline = uid != nil
+        } else {
+            revokedShards = shards
+            _ = expireCachedRows()
+            wantsHead = isShown
+            wantsCount = true
+        }
+        publish()
+        save()
+        scheduleExpiry()
+        if rejected != nil { startRead() }
+    }
+
+    private func startRead() {
+        guard ready, let uid, readTask == nil, syncEnabled,
+              wantsCount || wantsMore || (isShown && (wantsHead || !changedIDs.isEmpty)) else { return }
+        let fence = authority
         readTask = Task { [weak self] in
             guard let self else { return }
-            loading = loadRows
-            let transport = InboxTransport(uid: uid)
-            do {
-                let tally: Count = try await transport.request(["action": "notificationCount"])
-                var cursor = after
-                var loaded: [NotificationRow] = []
-                if loadRows {
-                    repeat {
+            let api = client(uid)
+            defer { if fence == authority { readTask = nil; loading = false } }
+            while fence == authority && !Task.isCancelled {
+                let revision = receiptClock
+                var requestedIDs = Set<String>()
+                var requestedHead = false
+                do {
+                    if wantsCount && !listenerReady {
+                        wantsCount = false
+                        let result: Count = try await api.fetch(["action": "notificationCount"])
+                        guard fence == authority else { return }
+                        if !listenerReady && revision == receiptClock {
+                            if accountDenied {
+                                accountDenied = false
+                                if let deferredShards {
+                                    shards = deferredShards
+                                    listenerReady = true
+                                    self.deferredShards = nil
+                                }
+                                wantsHead = isShown
+                            }
+                            cache.count = result.count
+                            cache.countAt = clock()
+                            resetCountDeductions()
+                            revokedShards = nil
+                            save(); publish(); scheduleExpiry()
+                        }
+                        continue
+                    }
+                    guard isShown else { return }
+                    if wantsHead || wantsMore {
+                        requestedHead = wantsHead
+                        let after = requestedHead ? nil : cache.next
+                        if requestedHead { wantsHead = false } else { wantsMore = false }
                         var query: [String: Any] = ["action": "notices"]
-                        if let cursor { query["after"] = ["lastActivityAt": cursor.lastActivityAt, "key": cursor.key] }
-                        let page: NotificationPage = try await transport.request(query)
-                        loaded += page.items
-                        cursor = page.next
-                    } while after == nil && cursor != nil && loaded.count < cloud.count
-                }
-                guard life == version, !Task.isCancelled else { return }
-                state.count = tally.count
-                if loadRows {
-                    var seen = Set<String>()
-                    cloud = ((after == nil ? [] : cloud) + loaded).filter { seen.insert($0.id).inserted }
-                    next = cursor
-                    state.page = NotificationPage(items: cloud, next: cursor)
-                    state.verifiedAt = InboxPush.now
-                }
-                save()
-                loading = false
-                offline = false
-                publish()
-            } catch is CancellationError { return }
-            catch {
-                guard life == version, !Task.isCancelled else { return }
-                loading = false
-                offline = true
-                if case let InboxTransportError.response(failure) = error, failure.status == 401 || failure.status == 403 {
-                    next = nil; cloud = []; state.page = nil; state.count = 0; state.verifiedAt = 0
-                    save()
-                }
-                publish()
-                expiry?.cancel()
-                expiry = Task { [weak self] in
-                    guard let self else { return }
-                    try? await Task.sleep(for: .milliseconds(max(0, state.verifiedAt + 300_000 - InboxPush.now)))
-                    if offline && !Task.isCancelled { publish() }
+                        if let after { query["after"] = ["lastActivityAt": after.lastActivityAt, "key": after.key] }
+                        loading = true
+                        let page: NotificationPage = try await api.fetch(query)
+                        guard fence == authority else { return }
+                        let hadRows = !cache.rows.isEmpty
+                        merge(page.items, since: revision)
+                        if !requestedHead || !hadRows || restartPaging { cache.next = page.next; restartPaging = false }
+                    } else if !changedIDs.isEmpty {
+                        requestedIDs = Set(changedIDs.prefix(50))
+                        changedIDs.subtract(requestedIDs)
+                        let result: Items = try await api.fetch(["action": "notificationItems", "ids": Array(requestedIDs)])
+                        guard fence == authority else { return }
+                        let allowed = Set(result.items.map(\.id))
+                        for id in requestedIDs.subtracting(allowed) where (revisionsByID[id] ?? 0) <= revision {
+                            cache.rows.removeValue(forKey: id); cache.verified.removeValue(forKey: id)
+                            cache.optimisticReads.remove(id)
+                        }
+                        merge(result.items, since: revision)
+                    } else { return }
+                    offline = false
+                    save(); publish(); scheduleExpiry()
+                } catch {
+                    guard fence == authority, !Task.isCancelled else { return }
+                    if case let InboxTransportError.response(failure) = error, [401, 403].contains(failure.status) {
+                        revoke(where: nil)
+                    } else {
+                        offline = true
+                        wantsHead = wantsHead || requestedHead
+                        changedIDs.formUnion(requestedIDs)
+                        publish()
+                        retryRead()
+                    }
+                    return
                 }
             }
         }
     }
 
+    private func retryRead() {
+        retry?.cancel()
+        retry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.changed()
+        }
+    }
+
+    private func merge(_ values: [NotificationRow], since revision: Int) {
+        let current = values.filter { (revisionsByID[$0.id] ?? 0) <= revision }
+        cache.merge(current, at: clock())
+    }
+
+    private func resetCountDeductions() {
+        cache.optimisticReads.removeAll()
+        cache.countIncludesOperationsThrough = nextID
+    }
+
+    private func invalidateCount() {
+        listenerReady = false
+        cache.count = 0
+        cache.countAt = nil
+        resetCountDeductions()
+    }
+
+    @discardableResult private func expireBadgeIfNeeded() -> Bool {
+        guard !listenerReady, let verified = cache.countAt, verified + 300_000 <= clock() else { return false }
+        invalidateCount()
+        return true
+    }
+
+    @discardableResult private func expireCachedRows() -> Bool {
+        guard !listenerReady else { return false }
+        let previous = cache.rows.count
+        cache.expire(at: clock())
+        guard cache.rows.count != previous else { return false }
+        cache.next = nil
+        restartPaging = true
+        wantsHead = isShown
+        return true
+    }
+
+    private func scheduleExpiry() {
+        expiry?.cancel()
+        guard !listenerReady,
+              let first = [cache.verified.values.min(), cache.countAt].compactMap({ $0 }).min() else { return }
+        let life = account
+        let delay = Duration.milliseconds(max(1, first + 300_000 - clock()))
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, account == life else { return }
+            expireCachedRows()
+            expireBadgeIfNeeded()
+            save(); publish(); scheduleExpiry(); startRead()
+        }
+    }
+
     func open(_ id: String) async -> NotificationRow? {
-        guard NotificationRow.validID(id) else { return nil }
-        if let index = state.local.firstIndex(where: { $0.id == id }) {
-            let item = state.local[index]
+        let life = account
+        guard NotificationRow.validID(id), await waitForStorage(account: life),
+              life == account, !Task.isCancelled else { return nil }
+        if let index = cache.local.firstIndex(where: { $0.id == id }) {
+            let item = cache.local[index]
             if item.seenAt == nil {
-                state.local[index].seenAt = InboxPush.now
+                cache.local[index].seenAt = clock()
                 save(); publish()
             }
             return item
         }
         guard let uid else { return nil }
-        let life = version
-        var item = cacheValid ? cloud.first { $0.id == id } : nil
-        if !offline || item == nil {
+        let fence = authority, revision = receiptClock
+        openRequests += 1
+        defer { if life == account { openRequests -= 1 } }
+        var item: NotificationRow?
+        var verifiedAt = clock()
+        if !offline || cache.rows[id] == nil {
             do {
-                let response: Item = try await InboxTransport(uid: uid).request(["action": "notice", "id": id])
+                let response: Item = try await client(uid).fetch(["action": "notice", "id": id])
+                guard response.item.id == id else { return nil }
                 item = response.item
+                verifiedAt = clock()
             } catch is CancellationError { return nil }
             catch let InboxTransportError.response(failure) {
-                if (400..<500).contains(failure.status) && failure.status != 429 { return nil }
+                if (400..<500).contains(failure.status) && failure.status != 429 {
+                    guard fence == authority else { return nil }
+                    if failure.status == 401 { revoke(where: nil) }
+                    else {
+                        cache.rows.removeValue(forKey: id); cache.verified.removeValue(forKey: id)
+                        cache.optimisticReads.remove(id); save(); publish()
+                    }
+                    return nil
+                }
             } catch {}
         }
-        guard life == version, let item, item.id == id else { return nil }
-        if item.seenAt == nil {
-            enqueue(Change(ids: [id]))
-            drain()
+        let fromCache = item == nil
+        if fromCache, let verified = cache.verified[id], verified + 300_000 > clock() {
+            item = cache.rows[id]
+            verifiedAt = verified
         }
+        guard fence == authority, (revisionsByID[id] ?? 0) <= revision, let item else { return nil }
+        if item.seenAt == nil { _ = await enqueue(NotificationMutation(id)) }
+        guard !Task.isCancelled, fence == authority, (revisionsByID[id] ?? 0) <= revision,
+              verifiedAt + 300_000 > clock(), !fromCache || cache.rows[id] != nil else { return nil }
         return item
     }
 
-    func observe(_ ref: InboxRef, messageID: String) {
-        guard uid != nil, ref.generation > 0 else { return }
-        enqueue(Change(key: ref.key, generation: ref.generation, messageIds: [messageID]))
-        drain()
+    @discardableResult
+    func observe(_ ref: InboxRef, messageID: String) async -> Bool {
+        guard ready, uid != nil, ref.valid else { return false }
+        return await enqueue(NotificationMutation(messageID, ref: ref))
     }
 
     func insertLocal(_ row: NotificationRow) {
-        guard row.lastActivityAt >= startAt, !state.local.contains(where: { $0.id == row.id }) else { return }
-        state.local.insert(row, at: 0)
-        state.local = Array(state.local.prefix(1_000))
+        guard ready else { deferredLocal.append(.insert(row)); return }
+        guard row.lastActivityAt >= startAt, !cache.local.contains(where: { $0.id == row.id }) else { return }
+        cache.local.insert(row, at: 0)
+        cache.local = Array(cache.local.prefix(1_000))
         save(); publish()
     }
 
     func resolveLocal(_ key: String) {
+        guard ready else { deferredLocal.append(.resolve(key)); return }
         var changed = false
-        for index in state.local.indices where state.local[index].key == key && state.local[index].result == "pending" {
-            state.local[index].result = "processed"
-            state.local[index].seenAt = state.local[index].seenAt ?? InboxPush.now
+        for index in cache.local.indices where cache.local[index].key == key && cache.local[index].result == "pending" {
+            cache.local[index].result = "processed"
+            cache.local[index].seenAt = cache.local[index].seenAt ?? clock()
             changed = true
         }
         if changed { save(); publish() }
     }
 
-    private func enqueue(_ change: Change) {
-        guard !state.queue.contains(change) else { return }
-        state.queue.append(change)
-        save()
-        publish()
+    private func enqueue(_ mutation: NotificationMutation) async -> Bool {
+        guard queued.insert(mutation).inserted else { return admitted.contains(mutation) }
+        nextID = max(nextID + 1, clock())
+        let op = NotificationOperation(id: nextID, mutation: mutation)
+        queue.append(op)
+        return await persist(op)
     }
 
-    private func drain() {
-        guard let uid, writeTask == nil, !IsolatedSimulatorTesting.enabled else { return }
-        retry?.cancel()
-        let life = version
+    private func persist(_ op: NotificationOperation) async -> Bool {
+        guard let disk else { return false }
+        let life = account, fence = authority, revision = receiptClock
+        let candidates = cache.rows.values.filter { $0.seenAt == nil && op.mutation.matches($0) }.map(\.id)
+        do { try await disk.run { try disk.add(op) } }
+        catch {
+            if life == account { pendingWrites[op.id] = op; retryStorage() }
+            return false
+        }
+        guard life == account else { return false }
+        durable.insert(op.id); admitted.insert(op.mutation); pendingWrites.removeValue(forKey: op.id)
+        if (listenerReady || cache.countAt.map({ $0 + 300_000 > clock() }) == true),
+           fence == authority, revision == receiptClock, op.id > cache.countIncludesOperationsThrough {
+            let before = cache.optimisticReads.count
+            for id in candidates {
+                if let row = cache.rows[id], row.seenAt == nil { cache.optimisticReads.insert(id) }
+            }
+            if before != cache.optimisticReads.count { save() }
+        }
+        publish(); drain()
+        return true
+    }
+
+    private func drain(delay: Duration = .milliseconds(50)) {
+        guard ready, let uid, let disk, writeTask == nil, let head = queue.first, durable.contains(head.id),
+              syncEnabled else { return }
+        let life = account
         writeTask = Task { [weak self] in
-            guard let self else { return }
-            var sent = false
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, life == account else { return }
+            var wait = false
             defer {
-                if life == version {
+                if life == account {
                     writeTask = nil
-                    if sent { refresh(loadRows: isShown) }
+                    drain(delay: wait ? .seconds(5) : .milliseconds(50))
                 }
             }
-            while let head = state.queue.first, life == version && !Task.isCancelled {
+            var sent = false
+            while !Task.isCancelled && life == account {
+                let batch = NotificationOperation.batch(queue, durable: durable)
+                guard !batch.isEmpty else { break }
+                var rejected = false
                 do {
-                    let _: InboxTransport.Ack = try await InboxTransport(uid: uid).request(head.command)
-                } catch is CancellationError { return }
-                catch {
-                    if case let InboxTransportError.response(failure) = error,
-                       [400, 403, 404, 409].contains(failure.status) {
-                        // The original source was removed or its access changed.
-                    } else {
-                        retry = Task { [weak self] in
-                            do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                            self?.drain()
-                        }
-                        return
-                    }
+                    let _: InboxTransport.Ack = try await client(uid).fetch(NotificationOperation.command(batch))
+                } catch {
+                    guard life == account, !Task.isCancelled else { return }
+                    if case let InboxTransportError.response(failure) = error, [400, 403, 404, 409, 410].contains(failure.status) {
+                        rejected = true
+                    } else { wait = true; break }
                 }
-                guard life == version, !Task.isCancelled else { return }
-                state.queue.removeFirst()
-                save()
+                guard life == account, !Task.isCancelled else { return }
+                do { try await disk.run { try disk.acknowledge(batch) } }
+                catch { storageFailed = true; wait = true; break }
+                guard life == account, !Task.isCancelled else { return }
+                queue.removeFirst(batch.count)
+                if queue.isEmpty { queue = [] }
+                for op in batch {
+                    queued.remove(op.mutation); admitted.remove(op.mutation)
+                    durable.remove(op.id)
+                }
+                if rejected {
+                    let targets = Set(batch.map(\.mutation))
+                    for row in cache.rows.values where matches(row, any: targets) {
+                        cache.optimisticReads.remove(row.id); changedIDs.insert(row.id)
+                    }
+                    save()
+                }
                 sent = true
+            }
+            if sent {
+                if !listenerReady { listenerUnavailable(); wantsHead = isShown }
+                publish(); startRead()
             }
         }
     }
 
     private func save() {
-        guard let file, let bytes = try? JSONEncoder().encode(state) else { return }
-        try? InboxFiles.write(bytes, to: file)
+        guard ready, let disk else { return }
+        dirty = true
+        guard !activeSave else { return }
+        dirty = false; activeSave = true
+        let snapshot = cache, life = account
+        disk.submit({ try InboxFiles.write(JSONEncoder().encode(snapshot), to: disk.cache) }) { [weak self] result in
+            guard let self, account == life else { return }
+            activeSave = false
+            if case .failure = result { dirty = true; retryStorage() }
+            else if dirty { save() }
+        }
+    }
+
+    private func retryStorage() {
+        storageFailed = true
+        guard storageRetry == nil else { return }
+        storageRetry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard let self else { return }
+            storageRetry = nil
+            storageFailed = false
+            if dirty { save() }
+            for op in Array(pendingWrites.values) { _ = await persist(op) }
+        }
+    }
+
+    private func matches(_ row: NotificationRow, any operations: Set<NotificationMutation>) -> Bool {
+        operations.contains(NotificationMutation(row.id)) ||
+            row.messageId.map({ operations.contains(NotificationMutation($0, ref: row.ref)) }) == true
     }
 
     private func publish() {
-        let ids = Set(state.queue.flatMap(\.ids))
-        let observed = Set(state.queue.flatMap { change in
-            change.messageIds.map { "\(change.key ?? "")/\(change.generation ?? 0)/\($0)" }
-        })
-        var pending = 0
-        let page = offline && !cacheValid ? [] : cloud
-        items = (page.map { row in
-            guard row.seenAt == nil, ids.contains(row.id) ||
-                row.messageId.map({ observed.contains("\(row.key)/\(row.generation)/\($0)") }) == true else { return row }
+        let now = clock()
+        let visible = cache.rows.values.filter { listenerReady || (cache.verified[$0.id] ?? 0) + 300_000 > now }
+        let visibleItems = (visible.map { row in
             var value = row
-            value.seenAt = 0
-            pending += 1
+            if value.seenAt == nil && (cache.optimisticReads.contains(row.id) || matches(row, any: admitted)) {
+                value.seenAt = 0
+            }
             return value
-        } + state.local).sorted {
+        } + cache.local).sorted {
             $0.lastActivityAt == $1.lastActivityAt ? $0.id < $1.id : $0.lastActivityAt > $1.lastActivityAt
         }
-        let updated = max(0, state.count - pending) + state.local.filter { $0.seenAt == nil }.count
+        if items != visibleItems {
+            items = visibleItems
+            groups = stableNotificationGroups(visibleItems, previous: groups)
+        }
+        let authorizedCount = listenerReady || cache.countAt.map({ $0 + 300_000 > now }) == true ? cache.count : 0
+        let updated = max(0, authorizedCount - cache.optimisticReads.count) + cache.local.filter { $0.seenAt == nil }.count
         if count != updated {
             count = updated
-            if !IsolatedSimulatorTesting.enabled { Task { try? await UNUserNotificationCenter.current().setBadgeCount(updated) } }
+            setAppBadge(updated)
         }
-        hasMore = next != nil && !offline
+        hasMore = cache.next != nil && !offline
     }
 }
 
@@ -310,4 +860,20 @@ func notificationGroups(_ rows: [NotificationRow]) -> [[NotificationRow]] {
         } else { groups.append([row]) }
     }
     return groups
+}
+
+struct NotificationGroup: Identifiable {
+    let id: String
+    let rows: [NotificationRow]
+}
+
+func stableNotificationGroups(_ rows: [NotificationRow], previous: [NotificationGroup]) -> [NotificationGroup] {
+    let owners = Dictionary(uniqueKeysWithValues: previous.flatMap { group in group.rows.map { ($0.id, group.id) } })
+    var used = Set<String>()
+    return notificationGroups(rows).map { group in
+        let match = group.lazy.compactMap { owners[$0.id] }.first { !used.contains($0) }
+        let id = match ?? UUID().uuidString
+        used.insert(id)
+        return NotificationGroup(id: id, rows: group)
+    }
 }

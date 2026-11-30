@@ -14,6 +14,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -66,9 +68,13 @@ internal class InboxController private constructor(
     private var signalEpoch = 0L
     private var lastServerShards: Map<String, Long>? = null
     private val badgeCount = MutableStateFlow(0)
-    private val teamUnreadTotals = MutableStateFlow<Map<String, Int>?>(null)
+    private val teamUnreadTotals = MutableStateFlow(TeamUnreadTotals())
     private var teamUnreadRefresh: Job? = null
-    private var teamUnreadDirty = false
+    private var teamFullRefresh = false
+    private var teamBaselineExpired = false
+    private val dirtyTeams = mutableSetOf<String>()
+    private var writingTeams = emptySet<String>()
+    private var teamSignalRevisions: Map<String, Long>? = null
     private var dmReceiptsRevision: Long? = null
     private val receiptWrites = Mutex()
     private val localAssistant = MutableStateFlow<List<InboxItem>>(emptyList())
@@ -98,6 +104,7 @@ internal class InboxController private constructor(
     private var cloudRenewalJob: Job? = null
     private var lastCloudRenewalAttempt = 0L
     private var authorityEpoch = 0L
+    private var accountEpoch = 0L
     private var accountVerifiedAt = 0L
     private val registrations = mutableListOf<ListenerRegistration>()
     private var assistantConsent = AssistantConsent()
@@ -112,8 +119,8 @@ internal class InboxController private constructor(
     private val pendingReadKeys = mutableSetOf<String>()
     private val _foreground = MutableStateFlow(false)
     private val _activeKey = MutableStateFlow<String?>(null)
-    private val _banner = MutableStateFlow<InboxAlert?>(null)
-    val banner = _banner.asStateFlow()
+    private val _alert = MutableStateFlow<InboxAlertPresentation?>(null)
+    val alert = _alert.asStateFlow()
     private val assistantSources = mutableMapOf<String, AssistantCatalogEntry>()
     private var localOwner: String = ""
     private val assistantPublisher = InboxAssistantPublisher(store, ::request)
@@ -125,23 +132,11 @@ internal class InboxController private constructor(
         }
         (count + localUnread).coerceAtMost(100)
     }.stateIn(scope, SharingStarted.Eagerly, 0)
-    private fun teamUnreadValue(row: InboxItem): Int =
-        if (row.category != "team" || row.archived) 0 else maxOf(row.unreadCount, if (row.manualUnread) 1 else 0)
-
-    val teamUnread = combine(teamUnreadTotals, projection, pending) { totals, confirmed, operations ->
-        val counts = totals?.toMutableMap() ?: mutableMapOf()
-        val byKey = operations.groupBy { it.ref.key }
-        val keys = if (totals == null) confirmed.keys else byKey.keys
-        for (key in keys) {
-            val row = confirmed[key]?.takeIf { it.category == "team" } ?: continue
-            val displayed = byKey[key].orEmpty().fold(row) { item, operation -> operation.apply(item) }
-            val baseline = if (totals == null) 0 else teamUnreadValue(row)
-            val team = row.ref.sourceId
-            counts[team] = (counts[team] ?: 0) + teamUnreadValue(displayed) - baseline
-        }
-        counts.filterValues { it > 0 }.mapValues { it.value.coerceAtMost(100) }
-    }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
-    val teamBadge = teamUnread.map { it.values.sum().coerceAtMost(100) }.stateIn(scope, SharingStarted.Eagerly, 0)
+    val teamUnread = combine(teamUnreadTotals, projection, pending, TeamUnreadTotals::badges)
+        .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+    val teamBadge = teamUnread.map { byTeam ->
+        ConversationUnread(byTeam.values.sumOf { it.count }.coerceAtMost(100), byTeam.values.any { it.manual })
+    }.stateIn(scope, SharingStarted.Eagerly, ConversationUnread(0))
 
     init {
         changeAccount(auth.currentUser?.uid)
@@ -186,6 +181,7 @@ internal class InboxController private constructor(
 
     private fun changeAccount(uid: String?) {
         if (owner == uid && localOwner.isNotEmpty()) return
+        val listenerEpoch = ++accountEpoch
         owner = uid
         localOwner = uid ?: "local:$deviceIdSeed"
         notifications.accountChanged(uid, localOwner)
@@ -210,8 +206,12 @@ internal class InboxController private constructor(
         accountVerifiedAt = 0
         badgeCount.value = 0
         teamUnreadRefresh?.cancel()
-        teamUnreadDirty = false
-        teamUnreadTotals.value = null
+        teamFullRefresh = false
+        teamBaselineExpired = false
+        dirtyTeams.clear()
+        writingTeams = emptySet()
+        teamSignalRevisions = null
+        teamUnreadTotals.value = TeamUnreadTotals()
         publishedAssistants.value = emptySet()
         dmReceiptsRevision = null
         pending.value = emptyList()
@@ -227,7 +227,7 @@ internal class InboxController private constructor(
         consentReady = false
         conversationChoices = emptyMap()
         mutable.value = InboxState(uid = uid, loading = uid != null, online = networkOnline)
-        _banner.value = null
+        _alert.value = null
         _activeKey.value = null
         activeRef = null
         presenceOwner = null
@@ -254,23 +254,43 @@ internal class InboxController private constructor(
             launch { receiptWrites.withLock { refreshReceipts(uid) } }
         }
         val root = db.collection("users").document(uid)
-        registrations += root.collection("notificationBadges").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, _ ->
-            if (valid(uid) && snapshot?.metadata?.isFromCache == false) notifications.changed()
+        registrations += root.collection("notificationBadges").limit(16).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+            if (!valid(uid) || listenerEpoch != accountEpoch) return@addSnapshotListener
+            if (error?.code in firestoreAuthorityErrors) invalidateCloud(uid)
+            else if (error != null) notifications.listenerUnavailable()
+            else if (snapshot?.metadata?.isFromCache == true) notifications.cachedBadges()
+            else if (snapshot?.metadata?.isFromCache == false && !snapshot.metadata.hasPendingWrites()) {
+                notifications.badges(snapshot.documents.associate { doc ->
+                    val changes = (doc.get("changes") as? List<*>)?.mapNotNull { value ->
+                        val change = value as? Map<*, *> ?: return@mapNotNull null
+                        val id = change["id"] as? String ?: return@mapNotNull null
+                        val state = change["state"] as? String ?: return@mapNotNull null
+                        id to state
+                    }?.toMap()
+                    doc.id to NotificationShard(doc.getLong("count") ?: 0, doc.getLong("revision") ?: 0, changes)
+                })
+            }
         }
         registrations += root.collection("inboxSignals").limit(16).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (!valid(uid)) return@addSnapshotListener
+            if (!valid(uid) || listenerEpoch != accountEpoch) return@addSnapshotListener
             if (error != null) {
                 if (error.code in firestoreAuthorityErrors) invalidateCloud(uid)
                 return@addSnapshotListener
             }
             if (snapshot?.metadata?.isFromCache == false) {
+                val teamSignals = snapshot.documents.associate { doc ->
+                    doc.id to TeamUnreadSignal(doc.getLong("teamUnreadRevision") ?: 0, doc.getString("teamSourceId"))
+                }
+                val change = teamUnreadChanges(teamSignalRevisions, teamSignals)
+                teamSignalRevisions = teamSignals.mapValues { it.value.revision }
+                if (change.full || change.teams.isNotEmpty()) refreshTeamUnread(change.full, change.teams)
                 lastServerShards = snapshot.documents.associate { it.id to (it.getLong("revision") ?: 0) }
                 renewSignalAuthority()
                 refreshSoon()
             }
         }
         registrations += root.collection("inboxBadges").limit(16).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (!valid(uid)) return@addSnapshotListener
+            if (!valid(uid) || listenerEpoch != accountEpoch) return@addSnapshotListener
             if (error != null) {
                 if (error.code in firestoreAuthorityErrors) invalidateCloud(uid)
                 return@addSnapshotListener
@@ -370,7 +390,13 @@ internal class InboxController private constructor(
 
     private fun renewSignalAuthority() {
         if (networkOnline && isCloudInboxLeaseFresh(accountVerifiedAt, System.currentTimeMillis())) {
-            lastServerShards?.let { signals.value = InboxSignalRevisions(signalEpoch, it) }
+            lastServerShards?.let {
+                signals.value = InboxSignalRevisions(signalEpoch, it)
+                if (teamBaselineExpired) {
+                    teamBaselineExpired = false
+                    refreshTeamUnread(true, emptySet())
+                }
+            }
         }
     }
 
@@ -383,7 +409,8 @@ internal class InboxController private constructor(
         if (!isCloudInboxLeaseFresh(accountVerifiedAt, now)) {
             clearSignalAuthority()
             badgeCount.value = 0
-            teamUnreadTotals.value = null
+            if (accountVerifiedAt > 0) teamBaselineExpired = true
+            teamUnreadTotals.value = TeamUnreadTotals()
             accountVerifiedAt = 0
         }
     }
@@ -416,16 +443,23 @@ internal class InboxController private constructor(
     private fun invalidateCloud(uid: String, ref: InboxRef? = null) = invalidateCloudRefs(uid, ref?.let(::setOf))
 
     fun invalidateTeamRows(uid: String, teamId: String, generation: Long, ids: Set<String>? = null) {
+        if (!valid(uid) || ids?.isEmpty() == true) return
         val removed = verifiedAt.keys.filterTo(mutableSetOf()) {
             it.kind == "team" && it.sourceId == teamId && it.generation == generation && (ids == null || it.conversationId in ids)
         }
-        if (removed.isNotEmpty()) invalidateCloudRefs(uid, removed)
+        notifications.invalidate { ref -> ref?.kind == "team" && ref.sourceId == teamId && ref.generation == generation &&
+            (ids == null || ref.conversationId in ids) }
+        teamUnreadTotals.update { it.invalidate(setOf(teamId)) }
+        invalidateCloudRefs(uid, removed, notify = false)
+        if (ids != null) refreshTeamUnread(false, setOf(teamId))
     }
 
-    private fun invalidateCloudRefs(uid: String, removed: Set<InboxRef>?) {
+    private fun invalidateCloudRefs(uid: String, removed: Set<InboxRef>?, notify: Boolean = true) {
         if (!valid(uid)) return
         authorityEpoch++
+        if (notify) notifications.invalidate(if (removed == null) null else { ref -> ref in removed })
         if (removed == null) {
+            teamSignalRevisions = null
             verifiedAt.clear()
             lastServerShards = null
             clearSignalAuthority()
@@ -434,18 +468,24 @@ internal class InboxController private constructor(
             projection.value = emptyMap()
             primedRefs.clear()
             badgeCount.value = 0
-            teamUnreadTotals.value = null
+            teamUnreadTotals.value = TeamUnreadTotals()
             accountVerifiedAt = 0
             dmReceiptsRevision = null
             mutable.update { it.copy(loading = false, hasMore = false, cached = false, failed = true, dmReceipts = false) }
         } else {
+            val teams = removed.filter { it.kind == "team" }.mapTo(mutableSetOf()) { it.sourceId }
+            if (notify && teams.isNotEmpty()) {
+                teamUnreadTotals.update { it.invalidate(teams) }
+                refreshTeamUnread(false, teams)
+            }
             verifiedAt.keys.removeAll(removed)
             cloudItems = cloudItems.filterNot { it.ref in removed }
             projection.update { rows -> rows.filterValues { it.ref !in removed } }
             primedRefs.removeAll(removed)
             mutable.update { it.copy(loading = false) }
         }
-        if (_banner.value?.ref.let { it != null && (removed == null || it in removed) }) _banner.value = null
+        val shown = _alert.value
+        if (shown != null && (removed == null || shown.alert.ref in removed)) dismissAlert(shown)
         publishRows()
         scheduleLeaseExpiry()
         scope.launch {
@@ -680,19 +720,7 @@ internal class InboxController private constructor(
                     pending.value.asSequence().takeWhile { it.action == "markRead" }.distinctBy { it.ref.key }.take(50).toList()
                 } else listOf(first)
                 try {
-                    if (batch.size == 1) {
-                        val response = request(uid, first.body).optJSONObject("item")?.let(InboxItem::parse)
-                        acknowledge(uid, first, response)
-                    } else {
-                        val reads = JSONArray(batch.map { JSONObject(it.body.toString()).apply { remove("action") } })
-                        val results = request(uid, JSONObject().put("action", "markAllRead").put("entries", reads)).getJSONArray("results")
-                        val byKey = (0 until results.length()).associate { results.getJSONObject(it).let { item -> item.getString("key") to item } }
-                        for (operation in batch) {
-                            val answer = byKey.getValue(operation.ref.key)
-                            if (answer.optBoolean("ok")) acknowledge(uid, operation, null)
-                            else reject(uid, operation, answer.optString("code"))
-                        }
-                    }
+                    sendOperations(uid, batch)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -719,11 +747,49 @@ internal class InboxController private constructor(
         }
     }
 
-    private suspend fun acknowledge(uid: String, operation: InboxOperation, response: InboxItem?) {
+    private suspend fun sendOperations(uid: String, batch: List<InboxOperation>) {
+        val epoch = accountEpoch
+        val before = projection.value
+        // An aggregate can observe a write while its HTTP response is still in flight.
+        writingTeams = batch.mapNotNullTo(mutableSetOf()) { operation ->
+            val ref = operation.ref
+            val row = before[ref.key]?.takeIf { it.ref == ref }
+            ref.sourceId.takeIf { ref.kind == "team" && (row == null || row.category == "team") }
+        }
+        try {
+            if (batch.size == 1) {
+                val operation = batch.single()
+                val response = request(uid, operation.body).optJSONObject("item")?.let(InboxItem::parse)
+                acknowledge(uid, operation, response, before[operation.ref.key])
+            } else {
+                val reads = JSONArray(batch.map { JSONObject(it.body.toString()).apply { remove("action") } })
+                val results = request(uid, JSONObject().put("action", "markAllRead").put("entries", reads)).getJSONArray("results")
+                val byKey = (0 until results.length()).associate { results.getJSONObject(it).let { item -> item.getString("key") to item } }
+                for (operation in batch) {
+                    val answer = byKey.getValue(operation.ref.key)
+                    if (answer.optBoolean("ok")) acknowledge(uid, operation, null, before[operation.ref.key])
+                    else reject(uid, operation, answer.optString("code"))
+                }
+            }
+        } finally {
+            if (epoch == accountEpoch) writingTeams = emptySet()
+        }
+    }
+
+    private suspend fun acknowledge(uid: String, operation: InboxOperation, response: InboxItem?, before: InboxItem?) {
         if (!valid(uid)) return
-        if (response != null && response.ref == operation.ref) {
+        val ref = operation.ref
+        val current = projection.value[ref.key]
+        val after = response?.takeIf { it.ref == ref }?.mergeTeamSnapshot(current) ?: current?.let(operation::apply)
+        val totals = teamUnreadTotals.value
+        val updated = totals.acknowledge(ref, before?.takeIf { it.ref == ref }, after?.takeIf { it.ref == ref })
+        if (updated !== totals) {
+            teamUnreadTotals.value = updated
+            refreshTeamUnread(false, setOf(ref.sourceId))
+        }
+        if (response != null && response.ref == ref && after != null) {
             verify(response.ref)
-            val row = response.mergeTeamSnapshot(projection.value[response.key])
+            val row = after
             if (row.ref == response.ref) primedRefs.add(row.ref)
             projection.update { it + (row.key to row) }
             cloudItems = cloudItems.map { if (it.key == row.key) row else it }
@@ -747,28 +813,48 @@ internal class InboxController private constructor(
     }
 
     private fun refreshSoon() {
-        refreshTeamUnread()
         refreshActiveAssistant()
         if (refreshJob?.isActive == true) return
         refreshJob = scope.launch { delay(250); load(reset = true, allowCache = false) }
     }
 
-    private fun refreshTeamUnread() {
+    private fun refreshTeamUnread(full: Boolean, teams: Set<String>) {
         val uid = owner ?: return
-        teamUnreadDirty = true
+        teamFullRefresh = teamFullRefresh || full || !teamUnreadTotals.value.hasBaseline
+        dirtyTeams.addAll(teams)
         if (teamUnreadRefresh?.isActive == true) return
         teamUnreadRefresh = scope.launch {
-            while (teamUnreadDirty && valid(uid)) {
+            while ((teamFullRefresh || dirtyTeams.isNotEmpty()) && valid(uid)) {
                 delay(250)
-                teamUnreadDirty = false
+                val all = teamFullRefresh
+                val batch = dirtyTeams.asSequence().filterNot { it in writingTeams }.take(30).toSet()
+                if (!all && batch.isEmpty()) continue
+                teamFullRefresh = false
+                if (all) dirtyTeams.clear() else dirtyTeams.removeAll(batch)
                 try {
-                    val counts = request(uid, JSONObject().put("action", "teamUnread")).getJSONObject("byTeam")
+                    val command = JSONObject().put("action", "teamUnread")
+                    if (!all) command.put("teamIds", JSONArray(batch))
+                    val since = teamUnreadTotals.value.revision
+                    val counts = request(uid, command).getJSONObject("byTeam")
                     if (!valid(uid)) return@launch
-                    teamUnreadTotals.value = counts.keys().asSequence().associateWith { key ->
-                        counts.getJSONObject(key).getInt("badge")
+                    val updates = counts.keys().asSequence().associateWith { key ->
+                        val total = counts.getJSONObject(key)
+                        TeamUnreadCounts(total.getInt("count"), total.getInt("manualCount"))
                     }
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { /* Keep the last authorized counts while reconnecting. */ }
+                    val refreshed = teamUnreadTotals.value.refresh(updates, batch.takeUnless { all }, since, writingTeams)
+                    teamUnreadTotals.value = refreshed.totals
+                    dirtyTeams.addAll(refreshed.deferred)
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    if (!valid(uid) || teamSignalRevisions == null) return@launch
+                    teamFullRefresh = teamFullRefresh || all
+                    dirtyTeams.addAll(batch)
+                } catch (_: Exception) {
+                    if (!valid(uid) || teamSignalRevisions == null) return@launch
+                    teamFullRefresh = teamFullRefresh || all
+                    dirtyTeams.addAll(batch)
+                    delay(5_000)
+                }
             }
         }
     }
@@ -1044,7 +1130,7 @@ internal class InboxController private constructor(
 
     fun setForeground(foreground: Boolean) {
         _foreground.value = foreground
-        if (!foreground) _banner.value = null else {
+        if (!foreground) _alert.value = null else {
             notifications.changed()
             pruneExpired()
             publishRows()
@@ -1058,6 +1144,7 @@ internal class InboxController private constructor(
         presenceOwner = owner
         _activeKey.value = ref.key
         activeRef = ref
+        _alert.value?.takeIf { it.disposition == InboxAlertDisposition.Inline && it.alert.ref != ref }?.let(::dismissAlert)
         refreshActiveAssistant()
         refreshPresence()
     }
@@ -1069,6 +1156,7 @@ internal class InboxController private constructor(
         presenceOwner = null
         _activeKey.value = null
         activeRef = null
+        _alert.value?.takeIf { it.disposition == InboxAlertDisposition.Inline }?.let(::dismissAlert)
         refreshPresence()
     }
 
@@ -1099,8 +1187,17 @@ internal class InboxController private constructor(
         else -> InboxAlertDisposition.Banner
     }
 
-    fun showBanner(alert: InboxAlert) { _banner.value = alert }
-    fun dismissBanner() { _banner.value = null }
+    fun showAlert(presentation: InboxAlertPresentation) { _alert.value = presentation }
+
+    fun dismissAlert(presentation: InboxAlertPresentation) {
+        _alert.compareAndSet(presentation, null)
+    }
+
+    fun confirmAlertDisplayed(presentation: InboxAlertPresentation) {
+        if (_alert.value == presentation && _foreground.value && isNotificationOwner(presentation.uid)) {
+            AssistantInboxAlerts.presented(this, presentation)
+        }
+    }
     fun isRead(ref: InboxRef, through: Long): Boolean {
         if (through <= 0) return false
         val row = snapshot(ref)
@@ -1127,6 +1224,7 @@ internal class InboxController private constructor(
             entry.messageId, entry.taskId)
         if (!target.isValid(now)) return null
         val uid = owner
+        val access = authorityEpoch
         if (target.ref.generation == 0L) {
             val deviceOwner = localOwner
             val row = findCloud(target.ref.key, 0) ?: return null
@@ -1139,7 +1237,7 @@ internal class InboxController private constructor(
         if (row == null || row.sourceCursor < target.through || !valid(uid)) return null
         val bodies = if (row.ref.kind == "assistant") assistantPreview(row, target).orEmpty()
         else if (networkOnline) threadPreview(uid, target).orEmpty() else emptyList()
-        if (!valid(uid)) return null
+        if (!valid(uid) || authorityEpoch != access) return null
         return InboxNoticePreview(target, row, bodies)
     }
 
@@ -1194,7 +1292,7 @@ internal class InboxController private constructor(
         } catch (failure: TeamMessageFailure) {
             if (valid(uid)) {
                 val ref = InboxRef.fromKey(body.optString("key"), body.optLong("generation", -1))
-                if (failure.status == 401 || failure.status == 403 && action in setOf("list", "accountPreferences", "markAllRead")) {
+                if (failure.status == 401 || failure.status == 403 && action in setOf("list", "accountPreferences", "markAllRead", "notices", "notificationItems", "notificationCount", "teamUnread")) {
                     invalidateCloud(uid)
                 } else if (ref != null && (failure.status == 403 || failure.code in sourceAuthorityErrors)) {
                     invalidateCloud(uid, ref)
@@ -1202,7 +1300,7 @@ internal class InboxController private constructor(
             }
             throw failure
         }
-        if (!valid(uid) || action in setOf("get", "list", "teamUnread", "peerReceipt", "notice") && epoch != authorityEpoch) throw CancellationException()
+        if (!valid(uid) || action in setOf("get", "list", "teamUnread", "peerReceipt", "notice", "notices", "notificationCount", "notificationItems") && epoch != authorityEpoch) throw CancellationException()
         return result
     }
 

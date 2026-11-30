@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { observeTranscript, VisibleReadFrontier } from '../../../packages/inbox/visibility';
+
+test('transcript dwell remeasures 16px on scroll and resize, with exact IDs before the read frontier', context => {
+  type Row = { dataset: DOMStringMap; pixels: number; matches(): boolean };
+  let time = 0, nextFrame = 0, inert = false, focused = true, modal = false;
+  const frames = new Map<number, FrameRequestCallback>();
+  const document = new EventTarget();
+  const window = Object.assign(new EventTarget(), {
+    requestAnimationFrame(callback: FrameRequestCallback) {
+      frames.set(++nextFrame, callback);
+      return nextFrame;
+    },
+    cancelAnimationFrame(id: number) { frames.delete(id); },
+  });
+  let resize = () => {};
+  const row = (id: string, seq: number, pixels: number, notificationCandidate: boolean): Row => ({
+    dataset: { messageId: id, messageSeq: String(seq), notificationCandidate: String(notificationCandidate) },
+    pixels,
+    matches: () => true,
+  });
+  const human = row('human', 1, 5, true);
+  const bot = row('bot', 2, 0, false);
+  const reply = row('reply', 3, 0, true);
+  const own = row('own', 4, 0, false);
+  const rows = [human, bot, reply, own];
+  const root = Object.assign(new EventTarget(), {
+    parentElement: null,
+    children: [],
+    contains: (node: Row) => rows.includes(node),
+    querySelectorAll: () => rows,
+    closest: () => inert ? root : null,
+  });
+  const sampled: Row[] = [];
+  let sample = (_nodes?: Row[]) => {};
+  class Observer {
+    private pending = new Set<Row>();
+    constructor(callback: IntersectionObserverCallback) {
+      sample = (nodes = [...this.pending]) => callback(nodes.map(node => {
+        this.pending.delete(node);
+        return {
+          target: node,
+          isIntersecting: node.pixels > 0,
+          intersectionRect: { width: 40, height: node.pixels },
+          boundingClientRect: { height: 400 },
+        } as unknown as IntersectionObserverEntry;
+      }), this as unknown as IntersectionObserver);
+    }
+    observe(node: Row) { this.pending.add(node); sampled.push(node); }
+    unobserve(node: Row) { this.pending.delete(node); }
+    disconnect() { this.pending.clear(); }
+    takeRecords() { return []; }
+  }
+  class Resize {
+    constructor(callback: () => void) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  }
+  let modalChanged = () => {};
+  class Mutations {
+    constructor(private changed: MutationCallback) {}
+    observe(target: EventTarget) {
+      if (target === document) modalChanged = () => this.changed([
+        { type: 'attributes', attributeName: 'open', target: { localName: 'dialog' } } as unknown as MutationRecord,
+      ], this as unknown as MutationObserver);
+    }
+    disconnect() {}
+  }
+  const globals = {
+    document: Object.assign(document, {
+      visibilityState: 'visible', hasFocus: () => focused,
+      querySelectorAll: (selector: string) => selector === 'dialog:modal' && modal ? [{ contains: () => false }] : [],
+    }),
+    window,
+    performance: { now: () => time },
+    IntersectionObserver: Observer,
+    ResizeObserver: Resize,
+    MutationObserver: Mutations,
+  };
+  const descriptors = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+  context.after(() => {
+    for (const [key, desc] of descriptors) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const render = () => {
+    for (const [id, callback] of [...frames]) {
+      frames.delete(id);
+      callback(time);
+    }
+    sample();
+  };
+  const advance = (ms: number) => { time += ms; context.mock.timers.tick(ms); };
+  const events: Array<string | number> = [];
+  const frontier = new VisibleReadFrontier(0, 0, through => events.push(through), () => time);
+  let focusChanged = () => {};
+  const stop = observeTranscript(root as unknown as HTMLElement, frontier, {
+    isNotificationCandidate: node => node.dataset.notificationCandidate === 'true',
+    onViewedMessages: ids => events.push(...ids),
+    onRecheck: callback => { focusChanged = callback; return () => {}; },
+  });
+  try {
+    render();
+    sampled.length = 0;
+    human.pixels = 30;
+    root.dispatchEvent(new Event('scroll'));
+    root.dispatchEvent(new Event('scroll'));
+    assert.equal(frames.size, 1);
+    render();
+    assert.deepEqual(sampled, [human]);
+    advance(200);
+    human.pixels = 5;
+    root.dispatchEvent(new Event('scroll'));
+    render();
+    advance(200);
+    render();
+    assert.deepEqual(events, []);
+
+    human.pixels = 30;
+    resize();
+    render();
+    advance(150);
+    reply.pixels = 30;
+    sample([reply]);
+    advance(150);
+    render();
+    assert.deepEqual(events, ['human', 1]);
+    advance(150);
+    render();
+    assert.deepEqual(events, ['human', 1, 'reply'], 'a seen reply does not advance past an unseen Bot row');
+
+    bot.pixels = own.pixels = 30;
+    sample([bot, own]);
+    advance(200);
+    inert = true;
+    focusChanged();
+    sampled.length = 0;
+    root.dispatchEvent(new Event('scroll'));
+    advance(300);
+    render();
+    assert.deepEqual(sampled, []);
+    assert.deepEqual(events, ['human', 1, 'reply']);
+    inert = false;
+    focused = false;
+    window.dispatchEvent(new Event('blur'));
+    advance(300);
+    render();
+    assert.deepEqual(sampled, []);
+    focused = true;
+    window.dispatchEvent(new Event('focus'));
+    render();
+    advance(200);
+    modal = true;
+    modalChanged();
+    advance(400);
+    render();
+    assert.deepEqual(events, ['human', 1, 'reply'], 'native modal blocks the transcript without explicit inert');
+    modal = false;
+    modalChanged();
+    render();
+    advance(299);
+    render();
+    assert.deepEqual(events, ['human', 1, 'reply']);
+    advance(1);
+    render();
+    assert.deepEqual(events, ['human', 1, 'reply', 4]);
+  } finally { stop(); }
+});
+
+test('an invalid synchronized read cursor cannot emit a Messages write', () => {
+  const commits: number[] = [];
+  const frontier = new VisibleReadFrontier(0, 0, through => commits.push(through));
+  frontier.advance(Number.NaN);
+  frontier.confirm([1]);
+  frontier.close();
+  assert.deepEqual(commits, [1]);
+});

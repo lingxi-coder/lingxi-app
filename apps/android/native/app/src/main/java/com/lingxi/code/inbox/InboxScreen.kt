@@ -33,6 +33,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,6 +51,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -58,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lingxi.code.R
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
@@ -328,6 +332,41 @@ private fun inboxCategoryRes(category: String): Int = when (category) {
     "friend" -> R.string.friends_title
     "team" -> R.string.teams_title
     else -> R.string.inbox_service
+}
+
+@Composable
+internal fun InboxAlertStatus(
+    controller: InboxController,
+    presentation: InboxAlertPresentation,
+    onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val alert = presentation.alert
+    var placed by remember(presentation) { mutableStateOf(false) }
+    LaunchedEffect(controller, presentation, placed) {
+        val remaining = alert.expiresAt - System.currentTimeMillis()
+        if (remaining > 0) {
+            if (placed) controller.confirmAlertDisplayed(presentation)
+            delay(if (placed) minOf(5_000L, remaining) else remaining)
+        }
+        controller.dismissAlert(presentation)
+    }
+    if (alert.expiresAt <= System.currentTimeMillis()) return
+    val label = stringResource(notificationKindLabel(alert.kind))
+    Snackbar(
+        modifier = modifier.testTag("inbox.alert.${presentation.disposition.name.lowercase()}")
+            .onGloballyPositioned { coordinates ->
+                if (coordinates.isAttached && !coordinates.boundsInWindow().isEmpty) placed = true
+            },
+        action = {
+            TextButton(onClick = {
+                controller.dismissAlert(presentation)
+                onOpen(alert.event)
+            }) { Text(stringResource(R.string.notifications_title)) }
+        },
+    ) {
+        Text(if (presentation.disposition == InboxAlertDisposition.Inline || alert.title.isBlank()) label else "${alert.title} · $label")
+    }
 }
 
 @Composable

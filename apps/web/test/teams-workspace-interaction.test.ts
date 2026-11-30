@@ -57,7 +57,9 @@ scenario('a task report is opened by its immutable release and paged within its 
     })]);
     fake.api.datasets = async <T>(request: Record<string, unknown>): Promise<T> => {
       calls.push(request);
-      const command = request.command as { after?: string };
+      if (request.action === 'teamVisualization') return { audience: { alice: 1, bob: 1 }, audienceDigest: 'fixture-audience' } as T;
+      const command = request.command as { action: string; after?: string };
+      assert.equal(command.action, 'openReport');
       return {
         title: 'Morning orders',
         metric: { kind: 'sum', field: 'amount', scale: 2 },
@@ -70,14 +72,48 @@ scenario('a task report is opened by its immutable release and paged within its 
   await until(() => snapshot().messages.length === 1, 'the report message');
   const page = await mount(workspace, conversationView(workspace));
   context.after(() => page.unmount());
+  assert.deepEqual(calls.splice(0), [{
+    action: 'teamVisualization',
+    request: { action: 'audience', teamId: 'team-aaaa', conversationId: 'chan-general', generation: 1 },
+  }]);
   await page.click(page.button('Open fixed data'));
   assert.match(page.text(), /Morning orders.*9007199254740993\.01/);
   await page.click(page.button('Next page'));
   assert.match(page.text(), /south-0\.05/);
-  assert.deepEqual(calls.map(({ dataset, via, command }) => [dataset, via, command]), [
-    ['orders', 'grant', { action: 'openReport', release: 'morning' }],
-    ['orders', 'grant', { action: 'openReport', release: 'morning', after: 'north' }],
+  assert.deepEqual(calls, [
+    { protocol: 2, dataset: 'orders', via: 'grant', command: { action: 'openReport', release: 'morning' } },
+    { protocol: 2, dataset: 'orders', via: 'grant', command: { action: 'openReport', release: 'morning', after: 'north' } },
   ]);
+});
+
+scenario('the unread separator points to the parent post while collapsed and to the actual reply when expanded', async context => {
+  const post = message(1, { text: 'Old parent post', channelPost: true, createdAt: at(1) });
+  const reply = message(2, { text: 'First unread reply', postId: post.id, replyTo: post.id, createdAt: at(2) });
+  const { workspace, snapshot } = await open(context, fake => {
+    fake.threads.set('chan-general', [post, reply, message(3, { text: 'Later top-level message', createdAt: at(3) })]);
+    const original = fake.api.messages;
+    fake.api.messages = async <T>(command: MessageCommand): Promise<T> => command.action === 'postHistory'
+      ? { root: post, replies: [reply], next: null } as T
+      : original<T>(command);
+  });
+  workspace.selectConversation('chan-general');
+  await until(() => snapshot().messages.length === 3, 'the post and its reply');
+  const page = await mount(workspace, conversationView(workspace));
+  try {
+    const separators = () => page.find(node => node.props['data-unread-divider'] !== undefined);
+    assert.equal(separators().length, 1);
+    assert.equal(separators()[0].parent.props.className, 'tw-post-discussion');
+    assert.doesNotMatch(page.text(), /First unread reply/);
+
+    const collapsed = page.find(node => node.type === 'button' && !!node.props['aria-controls'] && node.props['aria-expanded'] === false);
+    assert.equal(collapsed.length, 1);
+    await page.click(collapsed[0]);
+    assert.equal(separators().length, 1);
+    assert.equal(separators()[0].type, 'li');
+    const replyList = separators()[0].parent.parent;
+    assert.match(textOf(replyList), /New messages.*First unread reply/);
+    assert.doesNotMatch(textOf(replyList), /Later top-level message/);
+  } finally { await page.unmount(); }
 });
 
 // ── Composer ──

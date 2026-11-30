@@ -138,6 +138,7 @@ type Personal = Pick<
   | 'preferencesRevision'
   | keyof InboxPreferences
 >;
+type SavedPersonal = Personal & { mirrorGeneration?: number };
 type ScopedMutation = Exclude<InboxMutation, { action: 'markAllRead' }>;
 export function validateTarget(p: ScopedMutation): void {
   if (
@@ -249,7 +250,7 @@ export class LocalInboxStore {
             archived: value,
             stateRevision: row.stateRevision + 1,
             preferencesRevision: expected + 1,
-          });
+          }, this.personal(uid, entry.item.key)?.mirrorGeneration);
       }
       this.db.exec('COMMIT');
     } catch (error) {
@@ -280,7 +281,7 @@ export class LocalInboxStore {
       this.db
         .prepare('SELECT key,state FROM personal WHERE uid=?')
         .all(uid)
-        .map((row) => [String(row.key), JSON.parse(String(row.state)) as Personal]),
+        .map((row) => [String(row.key), JSON.parse(String(row.state)) as SavedPersonal]),
     );
   }
   chatConsent(uid: string, key: string): { enabled: boolean; revision: number } {
@@ -480,22 +481,11 @@ export class LocalInboxStore {
     const personal: Personal = JSON.parse(String(result.state));
     return !personal.archived && personal.notificationMode !== 'none';
   }
-  private personal(uid: string, item: InboxItem): Personal {
-    const saved = this.db.prepare('SELECT state FROM personal WHERE uid=? AND key=?').get(uid, item.key);
-    return saved
-      ? JSON.parse(String(saved.state))
-      : {
-          readThrough: item.readThrough,
-          manualUnread: false,
-          manualUnreadRevision: 0,
-          stateRevision: 0,
-          preferencesRevision: 0,
-          archived: false,
-          notificationMode: 'mentions',
-          pinOrder: null,
-        };
+  private personal(uid: string, key: string): SavedPersonal | undefined {
+    const saved = this.db.prepare('SELECT state FROM personal WHERE uid=? AND key=?').get(uid, key);
+    return saved && JSON.parse(String(saved.state));
   }
-  remember(uid: string, row: InboxItem) {
+  private remember(uid: string, row: InboxItem, mirrorGeneration?: number) {
     const {
       readThrough,
       manualUnread,
@@ -506,7 +496,9 @@ export class LocalInboxStore {
       notificationMode,
       pinOrder,
     } = row;
-    this.db.prepare('INSERT OR REPLACE INTO personal VALUES(?,?,?)').run(
+    this.db.prepare(
+      'INSERT INTO personal VALUES(?,?,?) ON CONFLICT(uid,key) DO UPDATE SET state=excluded.state WHERE personal.state<>excluded.state',
+    ).run(
       uid,
       row.key,
       JSON.stringify({
@@ -518,15 +510,46 @@ export class LocalInboxStore {
         archived,
         notificationMode,
         pinOrder,
+        mirrorGeneration,
       }),
     );
   }
-  row(uid: string, entry: LocalEntry, rows?: Map<string, Personal>): InboxItem {
-    const personal = rows ? (rows.get(entry.item.key) ?? entry.item) : this.personal(uid, entry.item);
+  rememberMirror(uid: string, row: InboxItem): InboxItem | undefined {
+    const generation = row.ref.generation;
+    const saved = this.personal(uid, row.key);
+    if (saved?.mirrorGeneration !== undefined && saved.mirrorGeneration > generation) return;
+    let merged = row;
+    if (saved?.mirrorGeneration === generation) {
+      const readThrough = Math.max(row.readThrough, saved.readThrough);
+      const manual = row.manualUnreadRevision >= saved.manualUnreadRevision ? row : saved;
+      const preferences = (row.preferencesRevision ?? 0) >= (saved.preferencesRevision ?? 0) ? row : saved;
+      merged = {
+        ...row,
+        readThrough,
+        unreadCount: Math.min(100, Math.max(0, row.sourceCursor - readThrough)),
+        manualUnread: manual.manualUnread,
+        manualUnreadRevision: manual.manualUnreadRevision,
+        stateRevision: Math.max(row.stateRevision, saved.stateRevision),
+        preferencesRevision: preferences.preferencesRevision,
+        archived: preferences.archived,
+        notificationMode: preferences.notificationMode,
+        pinOrder: preferences.pinOrder,
+      };
+    }
+    this.remember(uid, merged, generation);
+    return merged;
+  }
+  row(uid: string, entry: LocalEntry, rows?: Map<string, SavedPersonal>, generation?: number): InboxItem {
+    const saved = rows ? rows.get(entry.item.key) : this.personal(uid, entry.item.key);
+    const effective: SavedPersonal = saved &&
+      (generation === undefined || saved.mirrorGeneration === undefined || saved.mirrorGeneration === generation)
+      ? saved : entry.item;
+    const { mirrorGeneration: _, ...personal } = effective;
     const readThrough = Math.max(entry.item.readThrough, personal.readThrough);
     return {
       ...entry.item,
       ...personal,
+      ref: generation === undefined ? entry.item.ref : { ...entry.item.ref, generation },
       readThrough,
       unreadCount: Math.min(100, Math.max(0, entry.item.sourceCursor - readThrough)),
     };

@@ -135,6 +135,18 @@ scenario('A newly created DM retains its example while the directory listener ca
   assert.equal(await workspace.openBotExample(bot, 'New DM example'), true);
   const id = workspace.getSnapshot().selectedConversationId; assert.ok(id);
   assert.equal(workspace.draft(id), 'New DM example'); assert.equal(fake.commands.some(command => command.action === 'submit'), false);
+  const before = fake.conversations.get('team-test')!;
+  const deliver = () => { for (const watch of fake.open('team-test')) fake.deliver(watch); };
+  deliver();
+  assert.equal(workspace.getSnapshot().selectedConversationId, id, 'a stale directory cannot undo the create');
+  fake.conversations.set('team-test', [...before, conversation(id, { kind: 'bot_dm', title: bot.name,
+    participants: ['user:alice', 'shared_bot:assistant-new'] })]);
+  deliver();
+  assert.equal(workspace.getSnapshot().conversation?.id, id);
+  assert.equal(workspace.draft(id), 'New DM example');
+  fake.conversations.set('team-test', before);
+  deliver();
+  assert.equal(workspace.getSnapshot().selectedConversationId, '', 'the confirmed row can later be removed');
 });
 
 scenario('The original wizard blocks shared lists without verified write support and clears the list when switching to a read-only Bot', async context => {

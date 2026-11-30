@@ -39,6 +39,9 @@ internal fun NotificationsScreen(
         notifications.show(true)
         onDispose { notifications.show(false) }
     }
+    val identities = remember(notifications) { NotificationGroupIdentities() }
+    val groups = remember(state.entries) { identities.assign(groupNotifications(state.entries)) }
+    var expanded by rememberSaveable { mutableStateOf(emptyList<String>()) }
     Surface(modifier.fillMaxSize().testTag("notifications.root")) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -50,17 +53,23 @@ internal fun NotificationsScreen(
             if (!state.loading && state.entries.isEmpty() && !state.offline)
                 Text(stringResource(R.string.notifications_empty), Modifier.padding(16.dp))
             LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                items(groupNotifications(state.entries), key = { it.first().id }) { group ->
-                    if (group.size == 1) NotificationRow(group.first(), onOpen)
+                groups.forEach { (key, group) ->
+                    if (group.size == 1) item(key = group.first().id) { NotificationRow(group.first(), onOpen) }
                     else {
-                        var expanded by rememberSaveable { mutableStateOf(false) }
-                        ListItem(
-                            headlineContent = { Text(group.first().title) },
-                            supportingContent = { Text(stringResource(R.string.notifications_message_count, group.size)) },
-                            trailingContent = { Text(if (expanded) "−" else "+") },
-                            modifier = Modifier.clickable { expanded = !expanded }.testTag("notifications.group"),
-                        )
-                        if (expanded) group.forEach { NotificationRow(it, onOpen, Modifier.padding(start = 16.dp)) }
+                        val open = key in expanded
+                        item(key = "group:$key") {
+                            ListItem(
+                                headlineContent = { Text(group.first().title) },
+                                supportingContent = { Text(stringResource(R.string.notifications_message_count, group.size)) },
+                                trailingContent = { Text(if (open) "−" else "+") },
+                                modifier = Modifier.clickable {
+                                    expanded = if (open) expanded - key else expanded + key
+                                }.testTag("notifications.group"),
+                            )
+                        }
+                        if (open) items(group, key = { it.id }) {
+                            NotificationRow(it, onOpen, Modifier.padding(start = 16.dp))
+                        }
                     }
                 }
                 if (state.pendingPage) item {
@@ -73,19 +82,21 @@ internal fun NotificationsScreen(
     }
 }
 
+internal fun notificationKindLabel(kind: String): Int = when (kind) {
+    "invite" -> R.string.notifications_invite
+    "mention" -> R.string.notifications_mention
+    "reply" -> R.string.notifications_reply
+    "dm" -> R.string.notifications_dm
+    "approval" -> R.string.notifications_approval
+    "input" -> R.string.notifications_input
+    "completion" -> R.string.notifications_completion
+    "failure" -> R.string.notifications_failure
+    else -> R.string.notifications_message
+}
+
 @Composable
 private fun NotificationRow(entry: NotificationEntry, onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
-    val kind = stringResource(when (entry.kind) {
-        "invite" -> R.string.notifications_invite
-        "mention" -> R.string.notifications_mention
-        "reply" -> R.string.notifications_reply
-        "dm" -> R.string.notifications_dm
-        "approval" -> R.string.notifications_approval
-        "input" -> R.string.notifications_input
-        "completion" -> R.string.notifications_completion
-        "failure" -> R.string.notifications_failure
-        else -> R.string.notifications_message
-    })
+    val kind = stringResource(notificationKindLabel(entry.kind))
     val result = when (entry.result) {
         "accepted" -> stringResource(R.string.notifications_accepted)
         "approved" -> stringResource(R.string.notifications_approved)

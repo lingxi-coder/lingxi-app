@@ -49,6 +49,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lingxi.code.R
+import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.friends.FriendLink
 import com.lingxi.code.settings.SettingsRoutes
@@ -87,7 +88,7 @@ class TabShellUiTest {
     private lateinit var state: TabShellState
     private val log = mutableListOf<String>()
     private val botsBadge = MutableStateFlow(0)
-    private val teamsBadge = MutableStateFlow(0)
+    private val teamsBadge = MutableStateFlow(ConversationUnread(0))
     private val friendsBadge = MutableStateFlow(0)
     private var widthDp by mutableStateOf(PHONE_WIDTH)
     private var overlayOpen by mutableStateOf(false)
@@ -261,7 +262,7 @@ class TabShellUiTest {
         val teams = rule.activity.getString(R.string.tabs_badge_unread_fmt, 120)
         val friends = rule.activity.getString(R.string.tabs_badge_unread_fmt, 7)
 
-        rule.runOnUiThread { botsBadge.value = 3; teamsBadge.value = 120; friendsBadge.value = 7 }
+        rule.runOnUiThread { botsBadge.value = 3; teamsBadge.value = ConversationUnread(120); friendsBadge.value = 7 }
         rule.waitForIdle()
         rule.onNodeWithTag(UiTags.tab("bots")).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, bots))
         rule.onNodeWithTag(UiTags.tab("teams")).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, teams))
@@ -278,7 +279,14 @@ class TabShellUiTest {
             SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, rule.activity.getString(R.string.tabs_badge_unread_fmt, 105)),
         )
 
-        rule.runOnUiThread { botsBadge.value = 0; teamsBadge.value = 0; friendsBadge.value = 0 }
+        rule.runOnUiThread { teamsBadge.value = ConversationUnread(0, manual = true) }
+        rule.waitForIdle()
+        rule.onNodeWithTag(UiTags.tab("teams")).assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, rule.activity.getString(R.string.inbox_unread)),
+        )
+        rule.onNodeWithText("1").assertDoesNotExist()
+
+        rule.runOnUiThread { botsBadge.value = 0; teamsBadge.value = ConversationUnread(0); friendsBadge.value = 0 }
         rule.waitForIdle()
         for (key in listOf("bots", "teams", "friends")) {
             rule.onNodeWithTag(UiTags.tab(key)).assert(!SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription))

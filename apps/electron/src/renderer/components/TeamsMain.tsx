@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { TeamMember } from '../../../../../packages/teams';
 import { InviteFriendsDialog, InviteNotice, MemberFriendDialog } from '../../../../../packages/teams/friend-dialogs';
-import { HostedServices } from '../../../../../packages/teams/HostedServices';
+import { HostedServices, type HostedServicesProps } from '../../../../../packages/teams/HostedServices';
 import { serviceLink, type HostedServicesApi } from '../../../../../packages/teams/hosted-service';
 import { ChannelJoinDialog } from '../../../../../packages/teams/ChannelManagement';
 import type { ChannelInvite } from '../../../../../packages/teams/channel-settings';
@@ -34,9 +34,10 @@ export const renderTeamMarkdown: RenderMarkdown = text => <MarkdownContent text=
  * A member of the team can be added as a friend (D15) and, by a manager, friends can be invited to it (D26) once the window has a
  * Friends workspace. `locale` orders the friends of the picker as the Friends list is ordered (D5).
  */
-export function TeamsMain({ teams, friends, locale, drawer, panel, services, inboxTarget, notificationTarget, sharedPost, onExitPost, channelInvite, onChannelInviteHandled, onCloseServices }: { teams: UseTeams; friends: UseFriends; locale: string; drawer: TeamsDrawer;
+export function TeamsMain({ teams, friends, locale, drawer, panel, services, inboxTarget, notificationTarget, sharedPost, onExitPost, channelInvite, onChannelInviteHandled, onCloseServices, onVisibleService }: { teams: UseTeams; friends: UseFriends; locale: string; drawer: TeamsDrawer;
   panel: TeamsPanel;
   inboxTarget?: { serviceId: string; sessionId: string };
+  onVisibleService?: HostedServicesProps['onVisibleSession'];
   notificationTarget?: InboxNoticeTarget;
   sharedPost?: ChannelPostTarget; onExitPost?(): void;
   channelInvite?: ChannelInvite; onChannelInviteHandled?(): void;
@@ -59,6 +60,7 @@ export function TeamsMain({ teams, friends, locale, drawer, panel, services, inb
           <HostedServices key={snapshot.uid} api={servicesApi} uid={snapshot.uid} locale={locale}
             notificationTarget={notificationTarget}
             initialServiceId={inboxTarget?.serviceId} initialSessionId={inboxTarget?.sessionId}
+            onVisibleSession={onVisibleService}
             renderMarkdown={renderTeamMarkdown} link={id => serviceLink('https://lingxios.net', id)} onBackToTeams={onCloseServices} />
         </div>
       </div>

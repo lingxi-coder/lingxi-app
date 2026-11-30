@@ -64,11 +64,13 @@ const listScope = {
 export const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('bootstrapMessageUnread') }).strict(),
   z.object({ action: z.literal('list'), ...page, ...listScope }).strict(),
-  z.object({ action: z.literal('teamUnread') }).strict(),
+  z.object({ action: z.literal('teamUnread'), teamIds: z.array(id).max(30).optional() }).strict(),
   z
     .object({ action: z.literal('notice'), id: noticeId, deviceId: id.optional() })
     .strict(),
   z.object({ action: z.literal('notices'), deviceId: id.optional(), ...page }).strict(),
+  z.object({ action: z.literal('notificationCandidates'), deviceId: id, ...page }).strict(),
+  z.object({ action: z.literal('notificationItems'), ids: z.array(noticeId).min(1).max(50) }).strict(),
   z.object({ action: z.literal('notificationCount') }).strict(),
   z.object({ action: z.literal('notificationSeen'), ids: z.array(noticeId).min(1).max(50) }).strict(),
   z.object({
@@ -222,9 +224,9 @@ const visibleHumanKinds = new Set(['text', 'status', 'question', 'task_ref', 'ap
 export function isHumanInboxMessage(message) {
   return message?.author?.kind === 'user' && !message.recalled && visibleHumanKinds.has(message.kind);
 }
-export function messageEvent(m, uid, conversation, reply) {
+export function messageEvent(m, uid, conversation, reply, mentionUids) {
   if (!isHumanInboxMessage(m) || m.author.uid === uid) return null;
-  const mention = messageMentionRecipients(m).includes(uid);
+  const mention = mentionUids ? mentionUids.has(uid) : messageMentionRecipients(m).includes(uid);
   return {
     cursor: m.seq,
     kind: mention

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { DAY, deliveryTime, alertEnabled, digest, emptyRow, millis, splitKey } from './inbox-model.mjs';
-import { taskAllowed } from './inbox-tasks.mjs';
+import { taskAllowed, taskFailureVersion } from './inbox-tasks.mjs';
 import { buildPushMessage } from './push.mjs';
 import { access, captureTiming, owner, pooled } from './inbox-store.mjs';
-import { isNotification, notificationChanged, notificationCount, notifications, notificationVersion, retireNotification } from './notifications.mjs';
+import { runNotificationTransaction, isNotification, notificationChanged, notificationCount, notifications, notificationVersion, retireNotification } from './notifications.mjs';
 import { heldReplyAllowed } from './held-reply-jobs.mjs';
 
 export function eligible(event, row, now) {
@@ -116,6 +116,7 @@ export async function inspectNotice(tx, db, uid, event, now) {
       return task?.state === 'awaiting_approval' && task.deadline > now && await heldReplyAllowed(tx, acl, task, uid);
     if (
       !(await taskAllowed(tx, db, acl, task, uid)) ||
+      (event.kind === 'failure' && (!event.taskFailureVersion || event.taskFailureVersion !== taskFailureVersion(task))) ||
       (['input', 'approval'].includes(event.kind) &&
         (task.state !== 'waiting' || task.currentWaitId !== event.waitId || task.deadline <= now))
     )
@@ -123,6 +124,19 @@ export async function inspectNotice(tx, db, uid, event, now) {
   }
   return true;
 }
+export function notificationPushMessage(device, id, event, now, count) {
+  const message = buildPushMessage(device, {
+    title: 'LingXi',
+    body: event.kind === 'invite' ? 'Team invitation' : 'Conversation update',
+    route: 'notifications/' + id,
+    ttlSeconds: Math.max(1, Math.min(3600, Math.floor((millis(event.deliverUntil) - now) / 1000))),
+    collapseKey: 'notification:' + digest(event.key).slice(0, 32),
+    data: { kind: 'notification', eventKind: event.kind, notificationId: id }
+  }, now);
+  if (count !== undefined) message.apns.payload.aps.badge = count;
+  return message;
+}
+
 export class InboxDelivery {
   constructor({ db, pushStore, messaging, enqueue, clock = Date.now }) {
     Object.assign(this, { db, pushStore, messaging, enqueue, clock });
@@ -134,13 +148,13 @@ export class InboxDelivery {
       notice = history.doc(id);
     // Freeze the fallback for this event. A device going idle or receiving a
     // push before the deadline does not shorten another device's waiting time.
-    const event = await this.db.runTransaction(async tx => {
+    const event = await runNotificationTransaction(this.db, async tx => {
       const initial = (await tx.get(notice)).data();
       if (!isNotification(initial)) return null;
       if (initial.timing) return initial;
       const timing = await captureTiming(tx, account, now);
       tx.update(notice, { timing });
-      notificationChanged(tx, account, initial.key);
+      notificationChanged(tx, account, initial.key, id, 'changed');
       return { ...initial, timing };
     });
     if (!event) return;
@@ -158,21 +172,37 @@ export class InboxDelivery {
         );
       });
     }
-    // A fixed ring bounds the retained history using O(1) reads and writes per
-    // admitted notice. Transactional admission tolerates duplicate trigger delivery.
-    await this.db.runTransaction(async tx => {
-      const ring = account.collection('inboxRetention'),
-        head = ring.doc('notifications');
-      const [notice, counter] = await tx.getAll(history.doc(id), head);
-      if (!isNotification(notice.data()) || notice.data().retained) return;
-      const next = counter.data()?.next ?? 0,
-        slot = ring.doc('notification-' + (next % 1000));
-      const old = (await tx.get(slot)).data();
-      if (old?.id && old.id !== id) retireNotification(tx, account, await tx.get(history.doc(old.id)));
-      tx.set(slot, { id });
-      tx.set(head, { next: next + 1 });
-      tx.update(notice.ref, { retained: true });
+    if (!event.retained) {
+      // All notices visible before this bucket closes can be drained together.
+      const bucket = Math.floor(now / 5000);
+      const delay = Math.max(1, Math.ceil(((bucket + 1) * 5000 - this.clock()) / 1000));
+      await this.enqueue({ type: 'notificationRetention', uid }, digest('retention', uid, bucket), delay);
+    }
+  }
+
+  async retain(uid) {
+    const account = owner(this.db, uid), history = notifications(account);
+    const ring = account.collection('inboxRetention'), head = ring.doc('notifications');
+    const limit = 40;
+    const full = await runNotificationTransaction(this.db, async tx => {
+      const page = await tx.get(history.where('retained', '==', false).limit(limit));
+      if (page.empty) return false;
+      const next = (await tx.get(head)).data()?.next ?? 0;
+      const slots = page.docs.map((_, i) => ring.doc('notification-' + ((next + i) % 1000)));
+      const old = await tx.getAll(...slots);
+      const displaced = old.filter(doc => doc.data()?.id).map(doc => history.doc(doc.data().id));
+      const evictions = displaced.length ? await tx.getAll(...displaced) : [];
+      for (const doc of evictions) retireNotification(tx, account, doc);
+      page.docs.forEach((doc, i) => {
+        tx.set(slots[i], { id: doc.id });
+        tx.update(doc.ref, { retained: true });
+      });
+      tx.set(head, { next: next + page.size });
+      return page.size === limit;
     });
+    // A retried worker can always discover outstanding documents. Duplicate
+    // continuations observe the same committed ring and cannot admit twice.
+    if (full) await this.enqueue({ type: 'notificationRetention', uid });
   }
   async deliver({ uid, id, deviceId, revision }) {
     const account = owner(this.db, uid),
@@ -227,11 +257,11 @@ export class InboxDelivery {
           tx.update(attempt, { state: 'skipped' });
           return null;
         }
-        const count = await notificationCount(tx, account);
+        const count = device.platform === 'android' ? undefined : await notificationCount(tx, account);
         // Only the pre-send claim can be renewed after a worker crash. Once
         // dispatch starts, an unknown FCM outcome must not send twice.
         tx.update(attempt, { state: 'sending' });
-        return count;
+        return { count };
       });
     } catch (error) {
       try {
@@ -246,25 +276,8 @@ export class InboxDelivery {
       throw error;
     }
     if (deliveryBadge === null) return;
-    const key = event.key;
     try {
-      const message = buildPushMessage(
-        device,
-        {
-          title: 'LingXi',
-          body: event.kind === 'invite' ? 'Team invitation' : 'Conversation update',
-          route: 'notifications/' + id,
-          ttlSeconds: Math.max(1, Math.min(3600, Math.floor((millis(event.deliverUntil) - this.clock()) / 1000))),
-          collapseKey: 'notification:' + digest(key).slice(0, 32),
-          data: {
-            kind: 'notification',
-            eventKind: event.kind,
-            notificationId: id
-          }
-        },
-        this.clock()
-      );
-      message.apns.payload.aps.badge = deliveryBadge;
+      const message = notificationPushMessage(device, id, event, this.clock(), deliveryBadge.count);
       await this.messaging.send(message);
     } catch (error) {
       if (

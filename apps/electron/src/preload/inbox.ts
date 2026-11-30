@@ -1,3 +1,4 @@
+import type { NotificationBadgeSnapshot } from '../../../../packages/inbox/contracts.js';
 import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import {
   CH_INBOX,
@@ -54,12 +55,20 @@ export const inboxApi: DesktopInboxApi = {
     };
   },
   setVisible: (sessionId, key = null, generation) => call({ type: 'visible', sessionId, key, generation }),
-  watchNotifications(uid, change) {
+  localNotificationPage: (uid, after) => call({ type: 'localNotificationPage', uid, after }),
+  watchNotifications(uid, change, error) {
+    let current = true, received = false;
     const listener = (_: IpcRendererEvent, event: InboxSignal) => {
-      if (event.uid === uid && event.type === 'notifications') change();
+      if (event.uid !== uid) return;
+      if (event.type === 'notifications') { received = true; change(event.snapshot); }
+      if (event.type === 'error') { received = true; error?.(new Error(event.error)); }
     };
     ipcRenderer.on(CH_INBOX_CHANGED, listener);
-    return () => { ipcRenderer.off(CH_INBOX_CHANGED, listener); };
+    void call<NotificationBadgeSnapshot>({ type: 'notificationSnapshot', uid }).then(
+      snapshot => { if (current && !received) change(snapshot); },
+      failure => { if (current && !received) error?.(failure); },
+    );
+    return () => { current = false; ipcRenderer.off(CH_INBOX_CHANGED, listener); };
   },
   onNotification(fn) {
     const listener = (_: IpcRendererEvent, notice: InboxNotification) => fn(notice);

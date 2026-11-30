@@ -27,6 +27,7 @@ final class InboxStore {
     private(set) var assistantSync = false
     private(set) var dmReceipts = false
     private(set) var dmReceiptsReady = false
+    private(set) var dmReceiptsLoading = false
     private(set) var markingAllRead = false
     var canMarkAllRead: Bool { uid != nil && !offline && storageAvailable && !markingAllRead }
     private(set) var personalRevision = 0
@@ -71,6 +72,8 @@ final class InboxStore {
     @ObservationIgnored private var signals: ListenerRegistration?
     @ObservationIgnored private var badges: ListenerRegistration?
     @ObservationIgnored private var refresh: Task<Void, Never>?
+    @ObservationIgnored private var refreshDirty = false
+    @ObservationIgnored private var loadMorePending = false
     @ObservationIgnored private var flush: Task<Void, Never>?
     @ObservationIgnored private var cacheWrite: Task<Void, Never>?
     @ObservationIgnored private var inFlight: String?
@@ -79,12 +82,21 @@ final class InboxStore {
     @ObservationIgnored private var teamUnreadVerifiedAt: Int64?
     @ObservationIgnored private var teamUnreadRefresh: Task<Void, Never>?
     @ObservationIgnored private var teamUnreadDirty = false
+    @ObservationIgnored private var teamUnreadFull = false
+    @ObservationIgnored private var teamUnreadIDs: Set<String> = []
+    @ObservationIgnored private var teamSignals: [String: TeamUnreadSignal]?
     @ObservationIgnored private var teamUnreadRequest = 0
+    @ObservationIgnored private var teamUnreadAcknowledgement = 0
+    @ObservationIgnored private var teamUnreadInFlight: String?
+    @ObservationIgnored private var confirmedTeamUnread: [String: (revision: Int, count: Int, manualCount: Int)] = [:]
     @ObservationIgnored private var foreground = false
     @ObservationIgnored private var current: InboxRef?
     @ObservationIgnored private var readTask: Task<Void, Never>?
     @ObservationIgnored private var presence: Task<Void, Never>?
     @ObservationIgnored private var activeRefresh: Task<Void, Never>?
+    @ObservationIgnored private var activeRefreshDirty = false
+    @ObservationIgnored private var activeRefreshRevision = 0
+    @ObservationIgnored private var accountPreferencesRefresh: Task<Void, Never>?
     @ObservationIgnored private var notificationBadges: ListenerRegistration?
     @ObservationIgnored private var recentNotifications: [String: Int64] = [:]
     @ObservationIgnored private var verifiedActive: InboxRow?
@@ -115,9 +127,10 @@ final class InboxStore {
         assistantSync = false; dmReceipts = false; dmReceiptsReady = false; markingAllRead = false; stagedRead = nil; issue = nil
         lastCloudRenewal = nil; loadedCloudPages = 0
         badgeFromServer = 0; unreadBadge = 0; offline = true; visible = []
-        notifications.configure(account)
         notificationOffer = nil
         recentNotifications.removeAll()
+        await notifications.configure(account)
+        guard life == epoch else { return }
         let storage = files
         let work = Task.detached(priority: .userInitiated) {
             (Result { try storage.load() }, storage.cached(now: InboxPush.now))
@@ -161,10 +174,10 @@ final class InboxStore {
             flushSoon()
             updatePresence()
             resumeReadBatch()
-            Task { [weak self] in await self?.getAccountPreferences(account, life: life) }
+            refreshAccountPreferences()
             if let pending = pendingNotification, pending.uid == account {
                 pendingNotification = nil
-                Task { [weak self] in await self?.openNotification(pending.id) }
+                Task { [weak self] in await self?.openNotification(pending.id, recipient: pending.uid) }
             }
         }
     }
@@ -172,13 +185,16 @@ final class InboxStore {
     private func closeListeners() {
         signals?.remove(); signals = nil
         badges?.remove(); badges = nil
-        refresh?.cancel(); refresh = nil
+        invalidateListRefresh()
         cancelTeamUnreadRefresh()
+        teamUnreadInFlight = nil
         flush?.cancel(); flush = nil; inFlight = nil
         readTask?.cancel(); readTask = nil
         presence?.cancel(); presence = nil
         cacheWrite?.cancel(); cacheWrite = nil
-        activeRefresh?.cancel(); activeRefresh = nil
+        invalidateActiveRefresh()
+        accountPreferencesRefresh?.cancel(); accountPreferencesRefresh = nil
+        dmReceiptsLoading = false
         notificationBadges?.remove(); notificationBadges = nil
         cloudExpiration?.cancel(); cloudExpiration = nil
         cloudRenewal?.cancel(); cloudRenewal = nil
@@ -188,24 +204,40 @@ final class InboxStore {
     private func installSubscriptions(_ uid: String, life: Int) {
         let account = Firestore.firestore().collection("users").document(uid)
         signals = account.collection("inboxSignals").limit(to: 16).addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
-            let revisions = snapshot.flatMap { snapshot in
-                snapshot.metadata.isFromCache ? nil : Dictionary(uniqueKeysWithValues: snapshot.documents.map {
-                    ($0.documentID, ($0.data()["revision"] as? NSNumber)?.intValue ?? 0)
+            let documents = snapshot.flatMap { $0.metadata.isFromCache || $0.metadata.hasPendingWrites ? nil : $0.documents }
+            let signals = documents?.map { doc in
+                let data = doc.data()
+                return (doc.documentID, (data["revision"] as? NSNumber)?.intValue ?? 0,
+                        (data["teamUnreadRevision"] as? NSNumber)?.intValue ?? 0, data["teamSourceId"] as? String)
+            }
+            Task { @MainActor in
+                guard let self, self.epoch == life, Auth.auth().currentUser?.uid == uid else { return }
+                if self.subscriptionUnauthorized(error) { self.purgeCloud(); return }
+                guard let signals else { return }
+                let revisions = Dictionary(uniqueKeysWithValues: signals.map { ($0.0, $0.1) })
+                let teams = Dictionary(uniqueKeysWithValues: signals.map { ($0.0, TeamUnreadSignal(revision: $0.2, sourceID: $0.3)) })
+                if let affected = TeamUnreadSignal.affected(previous: self.teamSignals, current: teams) {
+                    if !affected.isEmpty { self.refreshTeamUnread(ids: affected) }
+                } else { self.refreshTeamUnread() }
+                self.teamSignals = teams
+                if !self.dmReceiptsReady { self.refreshAccountPreferences() }
+                guard revisions != self.signalRevisions else { return }
+                self.signalRevisions = revisions
+                self.requestRefresh(); self.refreshActive()
+            }
+        }
+        notificationBadges = account.collection("notificationBadges").addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
+            let shards = snapshot.flatMap { snapshot -> [String: NotificationBadgeShard]? in
+                guard !snapshot.metadata.isFromCache, !snapshot.metadata.hasPendingWrites else { return nil }
+                return Dictionary(uniqueKeysWithValues: snapshot.documents.map {
+                    ($0.documentID, NotificationBadgeShard(data: $0.data()))
                 })
             }
             Task { @MainActor in
                 guard let self, self.epoch == life, Auth.auth().currentUser?.uid == uid else { return }
                 if self.subscriptionUnauthorized(error) { self.purgeCloud(); return }
-                guard let revisions, revisions != self.signalRevisions else { return }
-                self.signalRevisions = revisions
-                self.requestRefresh(); self.refreshActive(); self.refreshTeamUnread()
-            }
-        }
-        notificationBadges = account.collection("notificationBadges").addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, _ in
-            let verified = snapshot?.metadata.isFromCache == false
-            Task { @MainActor in
-                guard let self, verified, self.epoch == life, Auth.auth().currentUser?.uid == uid else { return }
-                self.notifications.changed()
+                if let shards { self.notifications.receive(shards) }
+                else { self.notifications.listenerUnavailable() }
             }
         }
         badges = account.collection("inboxBadges").limit(to: 16).addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
@@ -222,8 +254,9 @@ final class InboxStore {
         }
     }
 
-    private func refreshTeamUnread() {
+    private func refreshTeamUnread(ids: Set<String>? = nil) {
         guard let uid else { return }
+        if let ids { teamUnreadIDs.formUnion(ids) } else { teamUnreadFull = true }
         teamUnreadDirty = true
         guard teamUnreadRefresh == nil else { return }
         let life = epoch, authority = cloudAuthorityRevision, request = teamUnreadRequest
@@ -233,14 +266,39 @@ final class InboxStore {
             while self.teamUnreadDirty && self.epoch == life && self.cloudAuthorityRevision == authority {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 self.teamUnreadDirty = false
+                let scoped = !self.teamUnreadFull && self.teamUnreadTotals != nil
+                let ids = Set(self.teamUnreadIDs.prefix(30))
+                self.teamUnreadFull = false
+                if scoped { self.teamUnreadIDs.subtract(ids) } else { self.teamUnreadIDs.removeAll() }
+                self.teamUnreadDirty = !self.teamUnreadIDs.isEmpty
                 do {
-                    let result: InboxTransport.TeamUnread = try await InboxTransport(uid: uid).request(["action": "teamUnread"])
+                    var body: [String: Any] = ["action": "teamUnread"]
+                    if scoped { body["teamIds"] = Array(ids) }
+                    let snapshotFence = self.teamUnreadAcknowledgement
+                    let result: InboxTransport.TeamUnread = try await InboxTransport(uid: uid).request(body)
                     guard self.epoch == life, self.cloudAuthorityRevision == authority, !Task.isCancelled else { return }
-                    self.teamUnreadTotals = result.byTeam
-                    self.teamUnreadVerifiedAt = InboxPush.now
+                    var totals = self.teamUnreadTotals ?? [:]
+                    let covered = scoped ? ids : Set(totals.keys).union(result.byTeam.keys).union(self.confirmedTeamUnread.keys)
+                    for id in covered {
+                        if self.teamUnreadInFlight == id { continue }
+                        if let delta = self.confirmedTeamUnread[id], delta.revision > snapshotFence { continue }
+                        totals[id] = result.byTeam[id]
+                        self.confirmedTeamUnread.removeValue(forKey: id)
+                    }
+                    self.teamUnreadTotals = totals
+                    if !scoped { self.teamUnreadVerifiedAt = InboxPush.now }
                     self.scheduleCloudExpiration()
                     self.updateTeamUnread()
-                } catch { }
+                } catch {
+                    guard self.epoch == life, !Task.isCancelled else { return }
+                    if let failure = (error as? InboxTransportError)?.authority, failure.accountUnauthorized {
+                        self.purgeCloud()
+                        return
+                    }
+                    if scoped { self.teamUnreadIDs.formUnion(ids) } else { self.teamUnreadFull = true }
+                    self.teamUnreadDirty = true
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                }
             }
         }
     }
@@ -248,9 +306,28 @@ final class InboxStore {
     private func cancelTeamUnreadRefresh() {
         teamUnreadRequest &+= 1
         teamUnreadDirty = false
+        teamUnreadFull = false
+        teamUnreadIDs.removeAll()
+        teamSignals = nil
         teamUnreadVerifiedAt = nil
+        confirmedTeamUnread.removeAll()
         teamUnreadRefresh?.cancel()
         teamUnreadRefresh = nil
+    }
+
+    func refreshAccountPreferences() {
+        guard let uid, !IsolatedSimulatorTesting.enabled, accountPreferencesRefresh == nil,
+              !state.queue.contains(where: { $0.action == .peerReceipts }) else { return }
+        let life = epoch
+        dmReceiptsLoading = true
+        accountPreferencesRefresh = Task { [weak self] in
+            guard let self else { return }
+            await self.getAccountPreferences(uid, life: life)
+            if self.epoch == life {
+                self.accountPreferencesRefresh = nil
+                self.dmReceiptsLoading = false
+            }
+        }
     }
 
     private func getAccountPreferences(_ account: String, life: Int) async {
@@ -274,7 +351,7 @@ final class InboxStore {
         updatePresence()
         if value {
             rebuild(); requestRefresh(); refreshActive(); flushSoon()
-            notifications.changed(); resumeReadBatch(); refreshTeamUnread()
+            notifications.changed(); resumeReadBatch(); refreshTeamUnread(); refreshAccountPreferences()
         } else { pauseReadBatch() }
         scheduleCloudExpiration()
     }
@@ -287,6 +364,7 @@ final class InboxStore {
             dismissNotificationPreview()
         }
         current = ref
+        invalidateActiveRefresh()
         verifiedActive = nil
         activeRow = ref.flatMap { row($0) }
         inlineNotice = nil
@@ -307,8 +385,16 @@ final class InboxStore {
 
     private var searchPrefix: String? { InboxTitleSearch.prefix(search) }
 
-    private func resetQuery() {
+    private func invalidateListRefresh() {
+        query &+= 1
+        refresh?.cancel(); refresh = nil
+        refreshDirty = false
+        loadMorePending = false
         loading = false
+    }
+
+    private func resetQuery() {
+        invalidateListRefresh()
         limit = Self.pageSize
         loadedCloudPages = 0
         next = nil
@@ -319,24 +405,39 @@ final class InboxStore {
 
     private func requestRefresh(delay: Duration = .milliseconds(200)) {
         guard uid != nil else { return }
-        refresh?.cancel()
-        query &+= 1
+        guard refresh == nil else { refreshDirty = true; return }
+        startListRefresh(after: nil, delay: delay)
+    }
+
+    private func startListRefresh(after: InboxCursor?, delay: Duration) {
         let currentQuery = query
         refresh = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
             guard let self else { return }
-            await self.fetch(after: nil, query: currentQuery)
+            do { try await Task.sleep(for: delay) } catch { return }
+            await self.fetch(after: after, query: currentQuery)
+            guard self.query == currentQuery else { return }
+            self.refresh = nil
+            if self.loadMorePending {
+                self.loadMorePending = false
+                if let next = self.next {
+                    self.startListRefresh(after: next, delay: .zero)
+                    return
+                }
+            }
+            if self.refreshDirty {
+                self.refreshDirty = false
+                self.requestRefresh()
+            }
         }
     }
 
     func loadMore() {
-        guard !loading else { return }
+        guard !loading, !loadMorePending else { return }
         limit += Self.pageSize
         rebuild()
         guard let next else { return }
-        query &+= 1
-        let currentQuery = query
-        refresh = Task { [weak self] in await self?.fetch(after: next, query: currentQuery) }
+        guard refresh == nil else { loadMorePending = true; return }
+        startListRefresh(after: next, delay: .zero)
     }
 
     private func subscriptionUnauthorized(_ error: Error?) -> Bool {
@@ -433,15 +534,21 @@ final class InboxStore {
     }
 
     func discardDeniedTeamRows(_ refs: Set<InboxRef>) {
-        guard refs.contains(where: { cloudVerification[$0] != nil }) else { return }
+        guard refs.contains(where: { cloudVerification[$0] != nil }) else {
+            notifications.revoke(where: refs.contains)
+            return
+        }
         purgeCloud(where: refs.contains)
     }
 
     private func purgeCloud(where rejected: ((InboxRef) -> Bool)?) {
-        query &+= 1
+        notifications.revoke(where: rejected)
+        if let offer = notificationOffer, rejected == nil || offer.ref.map({ rejected?($0) == true }) == true { notificationOffer = nil }
+        invalidateListRefresh()
+        invalidateActiveRefresh()
         cloudAuthorityRevision &+= 1
-        loading = false
         next = nil
+        teamUnreadInFlight = nil
         cancelTeamUnreadRefresh()
         teamUnreadTotals = nil
         if let rejected {
@@ -585,6 +692,10 @@ final class InboxStore {
             }
             return
         }
+        for (id, delta) in confirmedTeamUnread {
+            totals[id, default: .init(count: 0, manualCount: 0)].count += delta.count
+            totals[id, default: .init(count: 0, manualCount: 0)].manualCount += delta.manualCount
+        }
         for confirmed in confirmedTeamRows().values where confirmed.category == .team {
             guard pendingByKey[confirmed.key] != nil else { continue }
             let visible = applyingPending(confirmed)
@@ -595,6 +706,27 @@ final class InboxStore {
             totals[id, default: .init(count: 0, manualCount: 0)].manualCount += (after.manual ? 1 : 0) - (before.manual ? 1 : 0)
         }
         unreadByTeam = totals.mapValues { InboxUnread(count: max(0, $0.count), manual: $0.manualCount > 0) }
+    }
+
+    private func trackTeamUnreadWrite(_ id: String?) {
+        let previous = teamUnreadInFlight
+        teamUnreadInFlight = id
+        if let previous, previous != id { refreshTeamUnread(ids: [previous]) }
+    }
+
+    private func recordTeamUnreadConfirmation(before: InboxRow, after: InboxRow) {
+        guard before.category == .team, teamUnreadTotals != nil else { return }
+        let previous = before.archived ? InboxUnread() : before.unread
+        let current = after.archived ? InboxUnread() : after.unread
+        guard previous != current else { return }
+        teamUnreadAcknowledgement &+= 1
+        let id = before.ref.sourceId
+        var delta = confirmedTeamUnread[id] ?? (revision: 0, count: 0, manualCount: 0)
+        delta.revision = teamUnreadAcknowledgement
+        delta.count += current.count - previous.count
+        delta.manualCount += (current.manual ? 1 : 0) - (previous.manual ? 1 : 0)
+        confirmedTeamUnread[id] = delta
+        refreshTeamUnread(ids: [id])
     }
 
     private func confirmedTeamRows() -> [InboxRef: InboxRow] {
@@ -650,7 +782,7 @@ final class InboxStore {
                 let through = op.through ?? 0
                 row.readThrough = min(row.sourceCursor, max(row.readThrough, through))
                 if through >= row.sourceCursor { row.unreadCount = 0; row.mentionCount = 0 }
-                if row.manualUnread && op.manualUnreadRevision == row.manualUnreadRevision {
+                if op.preserveManualUnread != true, row.manualUnread && op.manualUnreadRevision == row.manualUnreadRevision {
                     row.manualUnread = false
                     row.manualUnreadRevision += 1
                 }
@@ -834,7 +966,7 @@ final class InboxStore {
         if !enabled {
             let oldSources = candidate.queue.compactMap { $0.summary?.activity.sourceId }
             let sourceIDs = localSourceIDs.union(oldSources).union(candidate.assistantGenerations.keys)
-            candidate.queue.removeAll { $0.action == .assistantSummary && $0.id != inFlight }
+            candidate.retireAssistantWrites(for: sourceIDs)
             do {
                 try candidate.enqueue(sourceIDs.map { source in
                     var op = InboxOperation(action: .assistantSync, ref: InboxRef(kind: .assistant, sourceId: source,
@@ -1063,6 +1195,7 @@ final class InboxStore {
         defer {
             if epoch == life {
                 flush = nil; inFlight = nil
+                trackTeamUnreadWrite(nil)
                 if retry { flushSoon(delay: .seconds(5)) }
                 else if !state.queue.isEmpty { flushSoon() }
                 requestRefresh()
@@ -1073,37 +1206,42 @@ final class InboxStore {
         while epoch == life, !Task.isCancelled, let operation = state.queue.first {
             inFlight = operation.id
             var request = operation
-            if let ref = InboxRef(key: request.key, generation: request.generation),
-               ref.kind == .assistant, local[ref.key] != nil,
+            let ref = InboxRef(key: request.key, generation: request.generation)
+            let previousTeamRow = ref.flatMap { ref in ref.kind == .team ? confirmedTeamRows()[ref] : nil }
+            trackTeamUnreadWrite(previousTeamRow?.category == .team ? previousTeamRow?.ref.sourceId : nil)
+            if let ref, ref.kind == .assistant, local[ref.key] != nil,
                let boundGeneration = state.assistantGenerations[ref.sourceId] {
                 request.generation = boundGeneration
             }
             let authority = cloudAuthorityRevision
             var source: InboxTransport.AssistantSource?
             var accountPreferences: InboxTransport.AccountPreferences?
+            var confirmedRow: InboxRow?
             do {
                 let result = try await api.operation(request)
+                guard epoch == life else { return }
+                guard state.queue.first?.id == operation.id else { continue }
                 accountPreferences = result.accountPreferences
                 if cloudAuthorityRevision == authority { source = result.source }
-                if let row = result.row, epoch == life, cloudAuthorityRevision == authority {
-                    verifyCloud([row])
-                    if let index = remote.firstIndex(where: { $0.ref == row.ref }) { remote[index] = row }
-                    if let index = cached.firstIndex(where: { $0.ref == row.ref }) { cached[index] = row }
-                    else if row.ref.kind == .team { cached.append(row) }
-                    if current == row.ref { verifiedActive = row }
+                if let row = result.row, cloudAuthorityRevision == authority {
+                    confirmedRow = row
                 }
             }
             catch {
                 guard epoch == life, !Task.isCancelled else { return }
+                guard state.queue.first?.id == operation.id else { continue }
                 if let transport = error as? InboxTransportError, case let .response(failure) = transport {
                     if operation.action == .peerReceipts &&
                         ["DM_RECEIPTS_REVISION_REQUIRED", "DM_RECEIPTS_REVISION_CONFLICT"].contains(failure.code ?? "") {
+                        guard let prefs: InboxTransport.AccountPreferences = try? await api.request(["action": "accountPreferences"]),
+                              let revision = prefs.dmReceiptsRevision else { retry = true; return }
+                        guard epoch == life, !Task.isCancelled else { return }
                         var candidate = state
-                        candidate.queue.removeAll { $0.action == .peerReceipts }
+                        candidate.reconcileReceiptConflict(enabled: prefs.dmReceipts, revision: revision)
                         guard commit(candidate) else { retry = true; return }
-                        dmReceipts = candidate.peerReceipts
+                        dmReceipts = candidate.queue.last(where: { $0.action == .peerReceipts })?.enabled ?? candidate.peerReceipts
+                        dmReceiptsReady = true
                         issue = .preferenceConflict
-                        await getAccountPreferences(uid, life: life)
                         continue
                     }
                     let manualConflict = operation.action == .markUnread &&
@@ -1113,7 +1251,8 @@ final class InboxStore {
                     let consentConflict = [.assistantSummary, .assistantRemove, .assistantSync].contains(operation.action) &&
                         ["STALE_CONVERSATION_CONSENT", "STALE_SOURCE_REVISION", "CONSENT_REVISION_CONFLICT", "CONSENT_REVISION_REQUIRED"]
                             .contains(failure.code ?? "")
-                    if manualConflict || preferenceConflict || consentConflict {
+                    let invalidCursor = operation.action == .markRead && failure.code == "INVALID_READ_CURSOR"
+                    if manualConflict || preferenceConflict || consentConflict || invalidCursor {
                         var candidate = state
                         candidate.queue.removeAll { pending in
                             pending.id == operation.id || (preferenceConflict && pending.action == .preferences &&
@@ -1158,8 +1297,23 @@ final class InboxStore {
             }
             if let source, let ref = InboxRef(key: operation.key, generation: operation.generation) {
                 candidate.assistantGenerations[ref.sourceId] = source.enabled ? source.generation : nil
+                if source.enabled, let read = candidate.assistantReadAfterPublication(operation, generation: source.generation) {
+                    do { try candidate.enqueue([read], inFlight: inFlight) }
+                    catch { issue = .backpressure; retry = true; return }
+                }
             }
             guard commit(candidate) else { retry = true; return }
+            if let row = confirmedRow {
+                verifyCloud([row])
+                if let index = remote.firstIndex(where: { $0.ref == row.ref }) { remote[index] = row }
+                if let index = cached.firstIndex(where: { $0.ref == row.ref }) { cached[index] = row }
+                else if row.ref.kind == .team { cached.append(row) }
+                if current == row.ref { verifiedActive = row }
+                if let previousTeamRow, previousTeamRow.ref == row.ref {
+                    recordTeamUnreadConfirmation(before: previousTeamRow, after: row)
+                }
+                rebuild()
+            }
             if accountPreferences != nil {
                 confirmedReceipts = true
                 dmReceipts = candidate.queue.last(where: { $0.action == .peerReceipts })?.enabled ?? candidate.peerReceipts
@@ -1175,7 +1329,7 @@ final class InboxStore {
     /// search previews never call this method.
     func sawContent(_ row: InboxRow, through: Int) {
         guard foreground, notificationPreview == nil, current == row.ref else { return }
-        let read = row.frozenRead(through: through)
+        let read = row.frozenRead(through: through, observesFailure: false)
         guard read.through > row.readThrough else { return }
         if let stagedRead, stagedRead.row.ref == row.ref, stagedRead.read.through >= read.through { return }
         stagedRead = (row, read)
@@ -1230,10 +1384,10 @@ final class InboxStore {
     func receiveNotification(_ id: String, recipient: String) async {
         guard foreground, uid == recipient, NotificationPreferencesStore.load().enabled,
               recentNotifications[id] == nil else { return }
-        let life = epoch
+        let life = epoch, authority = cloudAuthorityRevision
         struct Result: Decodable { let item: NotificationRow }
         guard let response: Result = try? await InboxTransport(uid: recipient).request(["action": "notice", "id": id]),
-              life == epoch, foreground, response.item.deliverable == true else { return }
+              life == epoch, authority == cloudAuthorityRevision, foreground, response.item.deliverable == true else { return }
         let item = response.item
         recentNotifications = recentNotifications.filter { $0.value > InboxPush.now }
         recentNotifications[id] = InboxPush.now + 3_600_000
@@ -1274,24 +1428,38 @@ final class InboxStore {
 
     func clearNotificationOffer() { notificationOffer = nil }
 
+    private func invalidateActiveRefresh() {
+        activeRefreshRevision &+= 1
+        activeRefresh?.cancel(); activeRefresh = nil
+        activeRefreshDirty = false
+    }
+
     private func refreshActive() {
-        activeRefresh?.cancel()
         guard let ref = current, uid != nil else { return }
         if ref.kind == .assistant && local[ref.key] != nil && !allowsAssistantSync(ref.key) { return }
-        let life = epoch
+        guard activeRefresh == nil else { activeRefreshDirty = true; return }
+        let version = activeRefreshRevision
         let remoteHost = local[ref.key] == nil && notificationPreview == nil
             ? availableRemoteRows.first(where: { $0.key == ref.key })?.remoteHostId : nil
         activeRefresh = Task { [weak self] in
-            guard let self, let row = await self.authorized(ref, activeRemoteHost: remoteHost),
-                  self.epoch == life, self.current == ref, !Task.isCancelled else { return }
-            if row.ref != ref {
-                self.leaveReadContext()
-                self.current = row.ref
-                self.updatePresence()
+            guard let self else { return }
+            let row = await self.authorized(ref, activeRemoteHost: remoteHost)
+            guard self.activeRefreshRevision == version, self.current == ref, !Task.isCancelled else { return }
+            self.activeRefresh = nil
+            if let row {
+                if row.ref != ref {
+                    self.leaveReadContext()
+                    self.current = row.ref
+                    self.updatePresence()
+                }
+                self.verifiedActive = row
+                self.scheduleCloudExpiration()
+                self.rebuild()
             }
-            self.verifiedActive = row
-            self.scheduleCloudExpiration()
-            self.rebuild()
+            if self.activeRefreshDirty {
+                self.activeRefreshDirty = false
+                self.refreshActive()
+            }
         }
     }
 

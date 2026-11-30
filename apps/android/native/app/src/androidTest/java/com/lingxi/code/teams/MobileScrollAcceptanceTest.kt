@@ -41,6 +41,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import com.lingxi.code.inbox.ConversationUnread
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -112,7 +113,7 @@ class MobileScrollAcceptanceTest {
                             if (mode.intValue == 2) TeamConversationScreen(workspace, uid, team, teams, messaging, "c1", false, {})
                             else MainTabShell(remember { TabShellState(AppTab.Teams) }, false,
                                 chats = { if (mode.intValue == 1) ChatScreen(hiddenChats, onSend = {}, onNewChat = {}, onSelectModel = {}, isDark = false) else Text("Baseline Chats") },
-                                settings = {}, bots = {}, botsBadge = MutableStateFlow(0), teamsBadge = MutableStateFlow(0),
+                                settings = {}, bots = {}, botsBadge = MutableStateFlow(0), teamsBadge = MutableStateFlow(ConversationUnread(0)),
                                 teams = { TeamsListScreen(uid, teams, messaging, emptySet(), emptyMap(), "", rememberLazyListState(), {}, {}, {}, {}, {}, {}, {}) })
                         }
                     }

@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lingxi.code.R
+import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.theme.LingXiTheme
 import java.io.File
@@ -77,7 +78,7 @@ class MobileAcceptanceUiTest {
                             MainTabShell(rememberTabShellState(), false,
                                 chats = { Text("fixture") }, settings = { Text("fixture") },
                                 bots = { Text("fixture") }, teams = { Text("fixture") },
-                                botsBadge = MutableStateFlow(0), teamsBadge = MutableStateFlow(0))
+                                botsBadge = MutableStateFlow(0), teamsBadge = MutableStateFlow(ConversationUnread(0)))
                         }
                     }
                 }
@@ -136,7 +137,7 @@ class MobileAcceptanceUiTest {
                 MainTabShell(rememberTabShellState(), false,
                     chats = { Text("fixture") }, settings = { Text("fixture") },
                     bots = { Text("fixture") }, teams = { Text("fixture") },
-                    botsBadge = MutableStateFlow(125), teamsBadge = MutableStateFlow(3))
+                    botsBadge = MutableStateFlow(125), teamsBadge = MutableStateFlow(ConversationUnread(3)))
             }
         }
         rule.onNodeWithContentDescription(rule.activity.getString(R.string.tabs_navigation_a11y)).assertExists()

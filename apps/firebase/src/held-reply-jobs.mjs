@@ -1,7 +1,7 @@
 import { digest, emptyRow, makeKey } from './inbox-model.mjs';
 import { expireHeldReply } from './held-replies.mjs';
 import { access, captureTiming, conversationNotice, owner } from './inbox-store.mjs';
-import { markNotificationSeen, notifications, prepareNotifications, retireNotification } from './notifications.mjs';
+import { runNotificationTransaction, markNotificationSeen, notifications, prepareNotifications, retireNotification } from './notifications.mjs';
 import { ownerOf } from './shared-bots.mjs';
 
 export const becameHeld = (before, after) => after?.state === 'awaiting_approval' && before?.state !== 'awaiting_approval';
@@ -26,7 +26,7 @@ export class HeldReplyJobs {
     const { uid, generation } = initial.maintainer;
     const ref = { kind: 'team', sourceId: teamId, conversationId: initial.conversationId, generation };
     const account = owner(db, uid);
-    const deadline = await db.runTransaction(async tx => {
+    const deadline = await runNotificationTransaction(db, async tx => {
       const [taskSnap, acl] = await Promise.all([tx.get(taskDoc), access(tx, db, uid, ref)]);
       const task = taskSnap.data();
       const notice = conversationNotice(account, emptyRow(ref), {

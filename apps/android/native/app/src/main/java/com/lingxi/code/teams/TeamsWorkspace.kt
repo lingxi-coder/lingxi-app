@@ -45,7 +45,7 @@ internal data class PairTeam(val uid: String, val summary: TeamSummary)
 
 /**
  * The app-level Teams workspace (SPEC-mobile-team-bot-ui section 6.6): one per process, started by the Teams tab or by the
- * first read of [TeamsBadge.count], stopped only by sign-out or an account change, never by a page closing.
+ * first read of [TeamsBadge.unread], stopped only by sign-out or an account change, never by a page closing.
  *
  * It composes what already existed and adds the app-level parts:
  * 1. [teamsModel]: the teams list, the selected team's members and invites, and the team commands.
@@ -78,8 +78,7 @@ internal class TeamsWorkspace(
     /** Collapsed list sections of the selected team ([SECTION_CHANNELS], [SECTION_DIRECT], [SECTION_BOTS]). */
     val collapsed: StateFlow<Set<String>> = mutableCollapsed
 
-    val unreadByTeam: StateFlow<Map<String, Int>> = inbox.teamUnread
-    val totalUnread: StateFlow<Int> = inbox.teamBadge
+    val unreadByTeam = inbox.teamUnread
 
     private var started = false
     private var currentUid: String? = null

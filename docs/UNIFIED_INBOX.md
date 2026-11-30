@@ -65,12 +65,12 @@ Harness `crates/session/src/jsonl/activity.rs` 使用成功落盘的外层消息
 
 投递任务重新检查权限、成员代次、静音、已看状态和有效期，再以通知 ID 和设备去重。移动设备用同一通知 ID 打开应用内的来源预览。Assistant 正文留在宿主。账号和会话同意同步摘要后，该会话才可生成跨设备通知。
 
-部署前检查：
+按 [Inbox 云运维手册](operations/INBOX_CLOUD.md) 执行切换。先在指定开发项目验证，再安排生产切换。
 
 1. 发布 `(default)` 数据库规则及收件箱复合索引，等待索引可用，再发布函数及 Hosting 路由。
-2. 配置 Cloud Tasks API、任务队列、服务账号调用权限及 Eventarc 触发权限；沿用已有推送服务账号，不把任务执行端点公开给客户端。
-3. 为 `expiresAt` 字段启用相应 collection group TTL；保留长期水位检查点。确认历史快照读可用及任务延迟未越过快照窗口。
-4. 在计划发布的开发项目配置 `NOTIFICATIONS_START_AT` 为 UTC 切换时间（ISO 8601），部署 Firestore 规则和索引并等待索引就绪。部署新版 Functions 后，用测试账号验证新写入和设备投递，等待旧设备推送的有效期结束。
+2. 配置 Cloud Tasks API、实时 `inboxWork` 队列和限速 `inboxUnreadBackfill` 队列，检查推送服务账号调用权限及 Eventarc 触发权限。通过会话修订触发消息投影，并在新触发器生效后停用消息创建触发器。验证邀请移除触发器和通知到期任务。
+3. 为投递去重和通知凭据启用 `expiresAt` TTL，通知历史由事务退休并扣减角标。保留长期水位检查点。确认历史快照读可用及任务延迟未越过快照窗口。
+4. 在该项目的 `apps/firebase/.env.<project-id>` 配置 `NOTIFICATIONS_START_AT`，使用带秒且以 `Z` 结尾的 ISO 8601 UTC 时间。配置缺省时暂停新通知入库。运行运维手册的发布前与发布后检查，用测试账号验证切换后新写入、历史和设备投递，等待切换前设备推送的有效期结束。
 5. 以明确的开发项目运行 `node apps/firebase/scripts/purge-legacy-notifications.mjs --project <dev-project>` 查看计数，核对后使用 `--development --apply` 删除旧通知数据。发布桌面、Web 与原生客户端，验证新账号角标从 0 开始、较晚升级的设备能读到其他设备已收到的新通知，并在业务页面验证原邀请、审批和消息仍可访问。
 
 ## 验证证据与验收边界

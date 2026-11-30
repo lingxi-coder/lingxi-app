@@ -163,6 +163,22 @@ internal const val CLOUD_INBOX_AUTHORIZATION_MS = 5 * 60 * 1_000L
 internal fun isCloudInboxLeaseFresh(verifiedAt: Long, now: Long): Boolean =
     verifiedAt > 0 && now >= verifiedAt && now - verifiedAt < CLOUD_INBOX_AUTHORIZATION_MS
 
+internal data class TeamUnreadSignal(val revision: Long, val team: String?)
+
+internal data class TeamUnreadRefresh(val full: Boolean, val teams: Set<String>)
+
+internal fun teamUnreadChanges(previous: Map<String, Long>?, current: Map<String, TeamUnreadSignal>): TeamUnreadRefresh {
+    if (previous == null || previous.keys.any { it !in current }) return TeamUnreadRefresh(true, emptySet())
+    val teams = mutableSetOf<String>()
+    for ((shard, signal) in current) {
+        val old = previous[shard] ?: 0
+        if (signal.revision == old) continue
+        if (signal.revision != old + 1 || signal.team.isNullOrEmpty()) return TeamUnreadRefresh(true, emptySet())
+        teams.add(signal.team)
+    }
+    return TeamUnreadRefresh(false, teams)
+}
+
 internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val admission: String = UUID.randomUUID().toString()) {
     val action: String get() = body.getString("action")
     val slot: String get() = "${ref.key}:${ref.generation}:$action"

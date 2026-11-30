@@ -6,10 +6,12 @@ import {
   matchesInboxCategory,
   needsAttention,
   type InboxCommand,
+  type InboxCursor,
   type InboxItem,
   type InboxNotice,
   type InboxPage,
   type NotificationPage,
+  type NotificationBadgeSnapshot,
 } from '../../../../../packages/inbox/contracts.js';
 import type { Account, TeamsService } from '../teams/service.js';
 import type { NotificationKind } from '../../shared/notificationPreferences.js';
@@ -50,6 +52,7 @@ export interface InboxOptions {
   endpoint?: string;
   fetcher?: typeof fetch;
   watch?: typeof watchInbox;
+  watchNotifications?: typeof watchNotifications;
 }
 function transient(error: unknown) {
   return (
@@ -60,12 +63,16 @@ function transient(error: unknown) {
       ))
   );
 }
+type LocalProjection = { entries: Map<string, LocalEntry>; local: Map<string, InboxItem>; mirrored: Map<string, number>; badge: number };
+type BadgeChange = NonNullable<NotificationBadgeSnapshot['shards'][string]['changes']>[number];
+const badgeContribution = (row: InboxItem) => Number(!row.archived && (isUnread(row) || needsAttention(row)));
 const allowed = new Set([
   'list',
   'get',
   'notices',
   'notice',
   'notificationCount',
+  'notificationItems',
   'notificationSeen',
   'notificationObserved',
   'markAllRead',
@@ -111,6 +118,14 @@ export class InboxService {
   private localWakeAt = Infinity;
   private closed = false;
   private cloudBadge = 0;
+  private notificationBadge?: NotificationBadgeSnapshot;
+  // A restarted host has a new local change stream. Cached clients must revalidate its rows.
+  private localShard: NotificationBadgeSnapshot['shards'][string] = { revision: Date.now() };
+  private localSources?: ReadonlyMap<string, InboxItem>;
+  private alertSources?: ReadonlyMap<string, InboxItem>;
+  private alertSignatures = new Map<string, string>();
+  private alertCandidates = new Set<string>();
+  private nextExpiry = 0;
   private cloudMessageBadge?: number;
   private watchRevision = 0;
   private readonly deviceId: string;
@@ -122,7 +137,7 @@ export class InboxService {
   private reconnect?: ReturnType<typeof setTimeout>;
   private invalidation?: ReturnType<typeof setTimeout>;
   private publishUpdate?: ReturnType<typeof setTimeout>;
-  private projection?: Promise<{ local: Map<string, InboxItem>; mirrored: Map<string, number>; badge: number }>;
+  private projection?: Promise<LocalProjection>;
   private catalogValue?: Promise<Map<string, LocalEntry>>;
   private focusedKeys = new Map<
     number,
@@ -221,6 +236,12 @@ export class InboxService {
     this.presenceActive = false;
     this.projection = undefined;
     this.cloudBadge = 0;
+    this.notificationBadge = undefined;
+    this.localShard = { revision: Math.max(Date.now(), this.localShard.revision + 2) };
+    this.localSources = this.alertSources = undefined;
+    this.alertSignatures.clear();
+    this.alertCandidates.clear();
+    this.nextExpiry = 0;
     this.cloudMessageBadge = undefined;
     this.notices.reset();
     if (this.started && !this.closed) {
@@ -242,6 +263,7 @@ export class InboxService {
     const error = (err: Error) => {
       if (this.closed || uid !== this.uid || epoch !== this.epoch || revision !== this.watchRevision) return;
       this.watchRevision++;
+      this.notificationBadge = undefined;
       this.stopWatch?.();
       this.stopWatch = undefined;
       const code = (err as Error & { code?: string }).code;
@@ -291,11 +313,16 @@ export class InboxService {
             }
           },
         );
-        const stopNotices = !this.opts.watch ? watchNotifications(sdk, db, uid, () => {
+        const watchNotices = this.opts.watchNotifications ?? (this.opts.watch ? undefined : watchNotifications);
+        const stopNotices = watchNotices?.(sdk, db, uid, snapshot => {
           if (this.closed || epoch !== this.epoch || revision !== this.watchRevision) return;
-          this.signal('notifications');
-          if (this.opts.notify) this.notices.changed(uid, epoch);
-        }, error) : undefined;
+          this.notificationBadge = snapshot;
+          void this.notificationSnapshot(uid).then(value => {
+            if (!this.closed && epoch === this.epoch && revision === this.watchRevision &&
+                this.notificationBadge === snapshot) this.emitNotificationSnapshot(value);
+          }).catch(() => {});
+          if (this.opts.notify) this.notices.changed(uid, epoch, snapshot);
+        }, error);
         const stop = () => { stopInbox(); stopNotices?.(); };
         if (revision === this.watchRevision) this.stopWatch = stop;
         else stop();
@@ -304,6 +331,42 @@ export class InboxService {
   }
   private signal(type: InboxSignal['type'], error?: string, count?: number) {
     if (!this.closed) this.events.emit('signal', { uid: this.uid, type, error, count } satisfies InboxSignal);
+  }
+  private emitNotificationSnapshot(snapshot: NotificationBadgeSnapshot) {
+    if (!this.closed) this.events.emit('signal', { uid: this.uid, type: 'notifications', snapshot } satisfies InboxSignal);
+  }
+  private localSnapshot(): NotificationBadgeSnapshot {
+    const localCount = this.localNotices.count(JSON.stringify(this.uid), Date.now());
+    const cloud = this.notificationBadge;
+    return { count: (cloud?.count ?? 0) + localCount, localCount,
+      ...(this.uid && !cloud ? { partialOffline: true } : {}),
+      shards: { ...cloud?.shards, local: this.localShard } };
+  }
+  async notificationSnapshot(uid: string | null) {
+    this.check(uid);
+    const epoch = this.epoch;
+    const projection = await this.localProjection();
+    this.check(uid, epoch);
+    this.ensureNoticeSources(JSON.stringify(uid), projection.local);
+    return this.localSnapshot();
+  }
+  private localNoticesChanged(changes: BadgeChange[]) {
+    if (!changes.length) return;
+    this.localShard = { revision: this.localShard.revision + 1, ...(changes.length <= 50 ? { changes } : {}) };
+    this.emitNotificationSnapshot(this.localSnapshot());
+  }
+  private ensureNoticeSources(scope: string, local: Map<string, InboxItem>) {
+    if (this.localSources === local) return;
+    const previous = this.localSources?.keys() ?? this.localNotices.sources(scope);
+    const changes: BadgeChange[] = [];
+    for (const key of previous) {
+      if (local.has(key)) continue;
+      this.alertSignatures.delete(key);
+      this.alertCandidates.delete(key);
+      for (const id of this.localNotices.removeSource(scope, key)) changes.push({ id, state: 'removed' });
+    }
+    this.localSources = local;
+    this.localNoticesChanged(changes);
   }
   private publicationChanged() {
     this.projection = undefined;
@@ -314,8 +377,14 @@ export class InboxService {
     }, 500);
     this.publishUpdate.unref?.();
   }
-  private changed() {
-    this.projection = undefined;
+  private updateLocalRow(projection: LocalProjection, row: InboxItem) {
+    const previous = projection.local.get(row.key);
+    if (previous) projection.badge += badgeContribution(row) - badgeContribution(previous);
+    projection.local.set(row.key, row);
+    this.alertCandidates.add(row.key);
+  }
+  private changed(resetProjection = true) {
+    if (resetProjection) this.projection = undefined;
     this.signal('dirty');
     this.emitBadge();
     this.queueLocalAlerts();
@@ -345,7 +414,8 @@ export class InboxService {
   private async checkLocalAlerts(version: number) {
     const uid = this.uid,
       epoch = this.epoch;
-    const [entries, projection] = await Promise.all([this.catalog(), this.localProjection()]);
+    const projection = await this.localProjection();
+    const { entries } = projection;
     if (
       this.closed ||
       version !== this.alertVersion ||
@@ -355,15 +425,33 @@ export class InboxService {
       return;
     const now = Date.now();
     const scope = JSON.stringify(uid);
-    let due = Infinity, changed = false;
-    const pending = new Set<string>();
-    for (const [key, row] of projection.local) {
-      const entry = entries.get(key);
-      if (!entry) continue;
+    this.ensureNoticeSources(scope, projection.local);
+    const changes: BadgeChange[] = [];
+    let due = Infinity, inserted = false;
+    const candidates = new Set(this.alertCandidates);
+    const updated = new Set<string>();
+    if (this.alertSources !== projection.local) {
+      for (const [key, row] of projection.local) {
+        const signature = JSON.stringify([row.sourceRevision, row.sourceCursor, row.state, row.readThrough,
+          row.archived, row.notificationMode, row.pendingActionRevision, row.failureRevision, row.lastActivityAt]);
+        if (signature !== this.alertSignatures.get(key)) {
+          candidates.add(key);
+          updated.add(key);
+          this.alertSignatures.set(key, signature);
+        }
+      }
+      this.alertSources = projection.local;
+    }
+    this.alertCandidates.clear();
+    for (const key of candidates) {
+      const row = projection.local.get(key), entry = entries.get(key);
+      if (!row || !entry) continue;
       const action = entry.summary.pendingActionCount > 0 && entry.summary.pendingActionRevision
         ? entry.summary.pendingActionRevision : 0;
-      const actionID = localNotificationID(scope, key, 'pending:' + action);
-      if (action) pending.add(actionID);
+      const actionID = action ? localNotificationID(scope, key, 'pending:' + action) : '';
+      if (updated.has(key)) {
+        for (const id of this.localNotices.resolvePending(scope, key, actionID, now)) changes.push({ id, state: 'seen' });
+      }
       const failure =
         entry.item.attentionKind === 'failure' &&
         ordinal(entry.summary.failureAt) &&
@@ -390,17 +478,24 @@ export class InboxService {
           ...event, key, title: row.title, sourceLabel: row.sourceLabel ?? '', generation: row.ref.generation,
           through: row.sourceCursor, seenAt: null, deliverAfter, deliverable: false,
         };
-        changed = this.localNotices.record(scope, item, now) || changed;
+        if (updated.has(key) && this.localNotices.record(scope, item, now)) {
+          inserted = true;
+          changes.push({ id: item.id, state: 'changed' });
+        }
         if (row.archived || row.notificationMode === 'none' || !this.opts.notify ||
             this.opts.notificationsEnabled?.(event.kind) === false || event.lastActivityAt < now - 3600000 ||
             (event.result !== 'pending' && event.kind !== 'failure' && row.readThrough >= item.through) ||
             (event.kind === 'failure' && this.store.failureObserved(scope, key, entry.summary.failureRevision ?? 0)) ||
             this.localNotices.item(scope, event.id)?.seenAt !== null || this.ledger.has(event.id, now)) continue;
         if (deliverAfter > now) {
+          this.alertCandidates.add(key);
           due = Math.min(due, deliverAfter);
           continue;
         }
-        if (this.isKeyVisible(key) || this.isVisible(entry.ref.sessionId)) continue;
+        if (this.isKeyVisible(key) || this.isVisible(entry.ref.sessionId)) {
+          this.alertCandidates.add(key);
+          continue;
+        }
         const notice = { id: event.id, key, generation: row.ref.generation, ref: entry.ref, kind: event.kind,
           through: row.sourceCursor || undefined, title: 'LingXi', body: 'Task update' };
         if (this.opts.isFocused?.()) this.notifyInApp(notice);
@@ -408,9 +503,16 @@ export class InboxService {
         this.ledger.remember([event.id], now);
       }
     }
-    if (this.localNotices.reconcile(scope, new Set(projection.local.keys()), pending, now) || changed)
-      this.signal('notifications');
-    if (Number.isFinite(due)) this.queueLocalAlerts(Math.max(1, due - Date.now()));
+    if (inserted || this.nextExpiry === 0) {
+      for (const id of this.localNotices.trim(scope)) changes.push({ id, state: 'removed' });
+    }
+    if (this.nextExpiry <= now) {
+      for (const id of this.localNotices.expire(scope, now)) changes.push({ id, state: 'removed' });
+    }
+    if (inserted || this.nextExpiry <= now) this.nextExpiry = this.localNotices.nextExpiry();
+    this.localNoticesChanged(changes);
+    due = Math.min(due, this.nextExpiry);
+    if (Number.isFinite(due)) this.queueLocalAlerts(Math.min(2_147_483_647, Math.max(1, due - Date.now())));
   }
   private emitBadge() {
     const uid = this.uid,
@@ -580,7 +682,11 @@ export class InboxService {
   }
   private async post<T>(uid: string, epoch: number, command: object, refreshed = false): Promise<T> {
     this.check(uid, epoch);
-    const token = await this.opts.account.getIdToken(refreshed);
+    const token = await this.opts.account.getIdToken(refreshed).catch((error: unknown) => {
+      if (transient(error) || (error as { code?: string } | null)?.code === 'auth/network-request-failed')
+        throw new Error('INBOX_OFFLINE');
+      throw error;
+    });
     this.check(uid, epoch);
     if ('action' in command && command.action === 'assistantSource') {
       const bind = command as { action: 'assistantSource'; enabled: boolean; consentRevision: number };
@@ -611,6 +717,9 @@ export class InboxService {
       signal: AbortSignal.timeout(30_000),
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: JSON.stringify(command),
+    }).catch((error: unknown) => {
+      if (transient(error)) throw new Error('INBOX_OFFLINE');
+      throw error;
     });
     this.check(uid, epoch);
     if (response.status === 429 || response.status >= 500) throw new Error('INBOX_OFFLINE');
@@ -625,13 +734,15 @@ export class InboxService {
       );
     return value;
   }
-  private localProjection() {
+  private localProjection(): Promise<LocalProjection> {
+    if (this.projection) return this.projection;
     const uid = this.uid,
       scope = JSON.stringify(uid),
       epoch = this.epoch;
-    return (this.projection ??= this.catalog()
+    const pending: Promise<LocalProjection> = this.catalog()
       .then((entries) => {
         this.check(uid, epoch);
+        if (this.projection !== pending) return this.localProjection();
         const bindings = new Map(
           (uid && this.store.enabled(uid) ? this.store.sources(uid) : [])
             .filter((b) => b.enabled)
@@ -652,14 +763,16 @@ export class InboxService {
           }
           const row = this.store.row(scope, entry, personal);
           local.set(key, row);
-          if (!row.archived && (isUnread(row) || needsAttention(row))) badge++;
+          badge += badgeContribution(row);
         }
-        return { local, mirrored, badge };
+        return { entries, local, mirrored, badge };
       })
       .catch((error) => {
-        this.projection = undefined;
+        if (this.projection === pending) this.projection = undefined;
         throw error;
-      }));
+      });
+    this.projection = pending;
+    return pending;
   }
   async badge(uid: string | null) {
     this.check(uid);
@@ -744,42 +857,88 @@ export class InboxService {
       changed: (cloud.changed ?? 0) + batch.changed,
     };
   }
+  async localNotificationPage(uid: string | null, after?: InboxCursor): Promise<NotificationPage> {
+    this.check(uid);
+    if (after && (!validNoticeId(after.key) || !ordinal(after.lastActivityAt))) throw new Error('INVALID_INPUT');
+    const epoch = this.epoch, scope = JSON.stringify(uid);
+    const projection = await this.localProjection();
+    this.check(uid, epoch);
+    this.ensureNoticeSources(scope, projection.local);
+    const page = this.localNotices.page(scope, after, INBOX_PAGE_SIZE + 1, Date.now());
+    const items = page.slice(0, INBOX_PAGE_SIZE);
+    return { items, next: page.length > INBOX_PAGE_SIZE ? noticePosition(items.at(-1)!) : null,
+      localIds: items.map(item => item.id), partialOffline: Boolean(uid) };
+  }
+  private async notificationCloud<T>(uid: string | null, epoch: number, command: object, empty: T) {
+    if (!uid) return { value: empty, offline: false };
+    try { return { value: await this.post<T>(uid, epoch, command), offline: false }; }
+    catch (error) {
+      this.check(uid, epoch);
+      if (!(error instanceof Error && error.message === 'INBOX_OFFLINE')) throw error;
+      return { value: empty, offline: true };
+    }
+  }
   async request<T>(uid: string | null, c: InboxCommand): Promise<T> {
     this.check(uid);
     if (!c || !allowed.has(c.action) || JSON.stringify(c).length > 64000) throw new Error('INVALID_INPUT');
     const epoch = this.epoch;
     const scope = JSON.stringify(uid), now = Date.now();
-    if (c.action === 'notice') {
-      if (!validNoticeId(c.id)) throw new Error('INVALID_INPUT');
-      const item = this.localNotices.item(scope, c.id);
-      if (item && (await this.localProjection()).local.has(item.key)) {
-        this.check(uid, epoch);
-        return { item } as T;
-      }
-    }
-    if (c.action === 'notificationSeen') {
-      if (!Array.isArray(c.ids) || !c.ids.length || c.ids.length > INBOX_PAGE_SIZE || !c.ids.every(validNoticeId))
-        throw new Error('INVALID_INPUT');
-      const remote = c.ids.filter(id => !this.localNotices.item(scope, id));
-      if (this.localNotices.seen(scope, c.ids, now)) this.signal('notifications');
-      if (uid && remote.length) return this.post<T>(uid, epoch, { ...c, ids: remote });
-      return { ok: true } as T;
-    }
-    if (c.action === 'notificationCount') {
-      const cloud = uid ? await this.post<{ count: number }>(uid, epoch, c) : { count: 0 };
-      this.check(uid, epoch);
-      return { count: cloud.count + this.localNotices.count(scope, now) } as T;
-    }
-    if (c.action === 'notices') {
-      if (c.after && (!validNoticeId(c.after.key) || !ordinal(c.after.lastActivityAt))) throw new Error('INVALID_INPUT');
-      const cloud = uid ? await this.post<NotificationPage>(uid, epoch, c) : { items: [], next: null };
+    if (c.action === 'notice' || c.action === 'notificationItems' || c.action === 'notificationSeen' ||
+        c.action === 'notificationCount' || c.action === 'notices') {
       const projection = await this.localProjection();
       this.check(uid, epoch);
-      const local = this.localNotices.page(scope, c.after, INBOX_PAGE_SIZE + 1, now)
-        .filter(row => projection.local.has(row.key) && (!cloud.next || byPosition(noticePosition(row), cloud.next) <= 0));
-      const merged = [...local, ...cloud.items].sort((a, b) => byPosition(noticePosition(a), noticePosition(b)));
-      const items = merged.slice(0, INBOX_PAGE_SIZE);
-      return { items, next: merged.length > INBOX_PAGE_SIZE ? noticePosition(items.at(-1)!) : cloud.next } as T;
+      this.ensureNoticeSources(scope, projection.local);
+      if (c.action === 'notice') {
+        if (!validNoticeId(c.id)) throw new Error('INVALID_INPUT');
+        const item = this.localNotices.item(scope, c.id);
+        if (item) return { item } as T;
+      } else if (c.action === 'notificationSeen' || c.action === 'notificationItems') {
+        if (!Array.isArray(c.ids) || !c.ids.length || c.ids.length > INBOX_PAGE_SIZE || !c.ids.every(validNoticeId))
+          throw new Error('INVALID_INPUT');
+        const local: InboxNotice[] = [], remote: string[] = [];
+        for (const id of new Set(c.ids)) {
+          const item = this.localNotices.item(scope, id);
+          if (item) local.push(item);
+          else remote.push(id);
+        }
+        const localIds = local.map(item => item.id);
+        if (c.action === 'notificationSeen') {
+          const changed = this.localNotices.seen(scope, localIds, now);
+          this.localNoticesChanged(changed.map(id => ({ id, state: 'seen' })));
+          if (uid && remote.length) return this.post<T>(uid, epoch, { ...c, ids: remote });
+          return { ok: true } as T;
+        }
+        const cloud = remote.length ? await this.notificationCloud<{ items: InboxNotice[] }>(
+          uid, epoch, { action: 'notificationItems', ids: remote }, { items: [] },
+        ) : { value: { items: [] }, offline: false };
+        this.check(uid, epoch);
+        const current = (await this.localProjection()).local;
+        this.check(uid, epoch);
+        const items = local.filter(row => current.has(row.key));
+        return { items: [...items, ...cloud.value.items], localIds: items.map(row => row.id),
+          ...(cloud.offline ? { partialOffline: true } : {}) } as T;
+      } else if (c.action === 'notificationCount') {
+        const cloud = await this.notificationCloud(uid, epoch, c, { count: 0 });
+        this.check(uid, epoch);
+        const snapshot = await this.notificationSnapshot(uid);
+        return { count: cloud.value.count + snapshot.localCount!, ...(uid ? { localCount: snapshot.localCount } : {}),
+          ...(cloud.offline ? { partialOffline: true } : {}) } as T;
+      } else {
+        if (c.after && (!validNoticeId(c.after.key) || !ordinal(c.after.lastActivityAt))) throw new Error('INVALID_INPUT');
+        const cloud = await this.notificationCloud<NotificationPage>(uid, epoch, c, { items: [], next: null });
+        this.check(uid, epoch);
+        const current = (await this.localProjection()).local;
+        this.check(uid, epoch);
+        this.ensureNoticeSources(scope, current);
+        const local = this.localNotices.page(scope, c.after, INBOX_PAGE_SIZE + 1, Date.now())
+          .filter(row => !cloud.value.next || byPosition(noticePosition(row), cloud.value.next) <= 0);
+        const merged = [...local, ...cloud.value.items].sort((a, b) => byPosition(noticePosition(a), noticePosition(b)));
+        const items = merged.slice(0, INBOX_PAGE_SIZE);
+        const localIds = new Set(local.map(row => row.id));
+        return { items, next: merged.length > INBOX_PAGE_SIZE ? noticePosition(items.at(-1)!) : cloud.value.next,
+          localIds: items.filter(row => localIds.has(row.id)).map(row => row.id),
+          ...(cloud.offline ? { partialOffline: true } : {}) } as T;
+      }
     }
     if (c.action === 'markAllReadSnapshot' || c.action === 'readBatchStatus')
       return (await this.snapshotBatch(uid, epoch, c)) as T;
@@ -804,7 +963,7 @@ export class InboxService {
         try {
           const entry = entries.get(cmd.key);
           if (!entry) throw new Error('SOURCE_ACCESS_REQUIRED');
-          this.store.mutate(JSON.stringify(uid), entry, cmd);
+          this.updateLocalRow(projection, this.store.mutate(JSON.stringify(uid), entry, cmd));
           results.push({ key: cmd.key, ok: true });
         } catch (e) {
           if (
@@ -815,7 +974,7 @@ export class InboxService {
           results.push({ key: cmd.key, ok: false, code: e.message });
         }
       }
-      if (local.length) this.changed();
+      if (local.length) this.changed(false);
       if (!uid) for (const e of remote) results.push({ key: e.key, ok: false, code: 'SOURCE_ACCESS_REQUIRED' });
       return { results } as T;
     }
@@ -836,7 +995,8 @@ export class InboxService {
           this.check(uid, epoch);
           if (!entry) throw new Error('INBOX_ITEM_MISSING');
           const changed = this.store.mutate(JSON.stringify(uid), entry, c);
-          this.changed();
+          this.updateLocalRow(projection, changed);
+          this.changed(false);
           return { item: changed } as T;
         }
       }
@@ -856,8 +1016,7 @@ export class InboxService {
       this.check(uid, epoch);
       if (!entry || !generation) throw error;
       if (c.generation !== undefined && c.generation !== generation) throw new Error('STALE_MEMBERSHIP');
-      const item = this.store.row(JSON.stringify(uid), entry);
-      return { item: { ...item, ref: { ...item.ref, generation } } } as T;
+      return { item: this.store.row(JSON.stringify(uid), entry, undefined, generation) } as T;
     }
     if (
       'key' in c &&
@@ -869,9 +1028,12 @@ export class InboxService {
     ) {
       const projection = await this.localProjection();
       this.check(uid, epoch);
-      if (projection.mirrored.has(c.key)) {
+      const generation = projection.mirrored.get(c.key);
+      if (generation !== undefined) {
         const item = result.item as InboxItem;
-        this.store.remember(JSON.stringify(uid), item);
+        if (item.key !== c.key || item.ref.generation !== generation) throw new Error('STALE_MEMBERSHIP');
+        const merged = this.store.rememberMirror(JSON.stringify(uid), item);
+        if (!merged) throw new Error('STALE_MEMBERSHIP');
         if (c.action === 'markRead' && c.observedFailureRevision === item.failureRevision &&
             c.observedFailureRevision && c.through >= Math.max(item.sourceCursor, item.readThrough)) {
           const entry = (await this.catalog()).get(c.key);
@@ -879,6 +1041,13 @@ export class InboxService {
           if (entry && c.through >= entry.item.sourceCursor)
             this.store.observeFailure(JSON.stringify(uid), entry, c.observedFailureRevision);
         }
+        return { ...result, item: merged };
+      }
+      const local = projection.local.get(c.key);
+      if (local) {
+        if (c.action === 'get' && (c.generation === undefined || c.generation === local.ref.generation))
+          return { item: local } as T;
+        throw new Error('STALE_MEMBERSHIP');
       }
     }
     return result;
@@ -898,15 +1067,22 @@ export class InboxService {
           return { items: [], next: null };
         })
       : { items: [], next: null };
-    const [projection, cloud, entries] = await Promise.all([this.localProjection(), cloudPage, this.catalog()]);
+    const [, cloud] = await Promise.all([this.localProjection(), cloudPage]);
+    const projection = await this.localProjection();
+    const { entries } = projection;
     this.check(uid, epoch);
     const rows = new Map<string, InboxItem>();
+    const matches = (row: InboxItem) => matchesArchiveView(row.archived, c) &&
+      (!prefix || titleOf(row).startsWith(prefix)) &&
+      matchesInboxCategory(row.category, c.category) &&
+      (c.filter !== 'unread' || isUnread(row)) &&
+      (c.filter !== 'attention' || needsAttention(row));
     for (const item of cloud.items) {
       const entry = entries.get(item.key);
       if (entry) {
-        if (!projection.mirrored.has(item.key)) continue;
-        this.store.remember(JSON.stringify(uid), item);
-        rows.set(item.key, prefix ? item : { ...item, title: entry.item.title });
+        if (projection.mirrored.get(item.key) !== item.ref.generation) continue;
+        const merged = this.store.rememberMirror(JSON.stringify(uid), item);
+        if (merged && matches(merged)) rows.set(item.key, prefix ? merged : { ...merged, title: entry.item.title });
       } else rows.set(item.key, item);
     }
     const localRows = partialOffline ? new Map(projection.local) : projection.local;
@@ -916,19 +1092,11 @@ export class InboxService {
       for (const [key, generation] of projection.mirrored) {
         const entry = entries.get(key);
         if (!entry) continue;
-        const item = this.store.row(scope, entry, personal);
-        localRows.set(key, { ...item, ref: { ...item.ref, generation } });
+        localRows.set(key, this.store.row(scope, entry, personal, generation));
       }
     }
     for (const row of localRows.values()) {
-      if (
-        !matchesArchiveView(row.archived, c) ||
-        (prefix && !titleOf(row).startsWith(prefix)) ||
-        !matchesInboxCategory(row.category, c.category) ||
-        (c.filter === 'unread' && !isUnread(row)) ||
-        (c.filter === 'attention' && !needsAttention(row))
-      )
-        continue;
+      if (!matches(row)) continue;
       if (c.after && compare(row, c.after) <= 0) continue;
       // A cloud page can be sparse after membership validation. Never jump over its scanned boundary.
       if (cloud.next && compare(row, cloud.next) > 0) continue;

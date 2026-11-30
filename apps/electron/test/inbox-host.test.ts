@@ -3,13 +3,15 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { InboxItem, InboxPage } from '../../../packages/inbox/contracts.js';
+import type { InboxItem, InboxPage, InboxNotice, NotificationPage } from '../../../packages/inbox/contracts.js';
 import { InboxController } from '../../../packages/inbox/controller.js';
 import { emptyRecord } from '../../../packages/inbox/storage.js';
 import { InboxService, type DesktopInboxSession, type InboxOptions } from '../src/main/inbox/service.js';
 import { bindInboxIpc } from '../src/main/inbox/bindIpc.js';
 import { DELIVERY_RETENTION_MS, NotificationDeliveryLedger } from '../src/main/inbox/deliveryLedger.js';
+import { LocalNotifications } from '../src/main/inbox/localNotifications.js';
 import { NoticeDelivery } from '../src/main/inbox/notificationDelivery.js';
+import { LocalInboxStore, localEntry } from '../src/main/inbox/local.js';
 import type { AccountSessionStore } from '../src/main/account.js';
 
 const key = 'assistant:source:session';
@@ -346,10 +348,11 @@ test('pending cloud notices re-check server eligibility before delivery and resp
     alerts: string[] = [];
   let canceled = false,
     visible = false;
-  const post = async (_uid: string, _epoch: number, command: { deviceId: string }) => {
+  const actions: string[] = [];
+  const post = async (_uid: string, _epoch: number, command: { action: string; deviceId: string; id?: string }) => {
+    actions.push(command.action);
     assert.equal(command.deviceId, 'device-1');
-    return {
-      items: [
+    const items = [
         {
           id: 'pending',
           key,
@@ -368,8 +371,10 @@ test('pending cloud notices re-check server eligibility before delivery and resp
           deliverAfter: now,
           deliverable: true,
         },
-      ],
-    };
+      ];
+    if (command.action === 'notice') return { item: items.find(row => row.id === command.id) };
+    assert.equal(command.action, 'notificationCandidates');
+    return { items };
   };
   const notices = new NoticeDelivery(
     post as never,
@@ -387,16 +392,17 @@ test('pending cloud notices re-check server eligibility before delivery and resp
   );
   t.after(() => notices.reset());
   visible = true;
-  notices.changed('a', 1);
+  notices.changed('a', 1, { count: 2, shards: { '0': { revision: 1 } } });
   await wait(170);
   assert.deepEqual(alerts, []);
   canceled = true;
   visible = false;
-  notices.changed('a', 1);
+  notices.changed('a', 1, { count: 2, shards: { '0': { revision: 2, changes: [{ id: 'direct', state: 'changed' }] } } });
   await wait(350);
-  notices.changed('a', 1);
+  notices.changed('a', 1, { count: 2, shards: { '0': { revision: 2, changes: [{ id: 'direct', state: 'changed' }] } } });
   await wait(150);
   assert.deepEqual(alerts, ['team:t:c']);
+  assert.deepEqual(actions, ['notificationCandidates', 'notice', 'notice']);
 });
 
 test('one shared remote subscription is closed on account switch and late signals cannot update the new badge', async (t) => {
@@ -506,6 +512,61 @@ test('a signed-in account can open its private Assistant catalog offline, while 
   assert.equal(page.items[0].key, key);
   denied = true;
   await assert.rejects(f.service.request('owner', { action: 'list' }), /SOURCE_ACCESS_REQUIRED/);
+});
+
+test('signed-in local notifications are independently visible while cloud is blocked, offline or denied', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-private-notifications-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now(), store = new LocalNotifications(dir, now);
+  const local: InboxNotice = { id: 'a'.repeat(64), key, kind: 'completion', generation: 1,
+    lastActivityAt: now, seenAt: null, title: 'Private result', sourceLabel: '' };
+  store.record(JSON.stringify('owner'), local, now);
+  store.close();
+  let denied = false, release!: () => void, started!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const fetched = new Promise<void>(resolve => { started = resolve; });
+  const { service } = fixture('owner', [row()], dir, {
+    fetcher: async () => {
+      started(); await blocked;
+      if (denied) return Response.json({ error: 'INVALID_SESSION' }, { status: 403 });
+      throw new TypeError('fetch failed');
+    },
+  });
+  t.after(() => service.close());
+  const request = service.request<NotificationPage>('owner', { action: 'notices' });
+  await fetched;
+  assert.deepEqual((await service.localNotificationPage('owner')).items, [local]);
+  assert.equal((await service.notificationSnapshot('owner')).localCount, 1);
+  assert.deepEqual((await service.request<NotificationPage>('owner', { action: 'notificationItems', ids: [local.id] })).items, [local]);
+  release();
+  assert.deepEqual(await request, { items: [local], next: null, localIds: [local.id], partialOffline: true });
+  assert.deepEqual(await service.request('owner', { action: 'notificationCount' }), { count: 1, localCount: 1, partialOffline: true });
+  denied = true;
+  await assert.rejects(service.request('owner', { action: 'notices' }), /INVALID_SESSION/);
+  await assert.rejects(service.request('owner', { action: 'notificationCount' }), /INVALID_SESSION/);
+  await assert.rejects(service.request('owner', { action: 'notificationItems', ids: [local.id, 'b'.repeat(64)] }), /INVALID_SESSION/);
+  await service.request('owner', { action: 'notificationSeen', ids: [local.id] });
+  assert.equal((await service.notificationSnapshot('owner')).count, 0);
+  await assert.rejects(service.localNotificationPage('another-user'), /INVALID_SESSION/);
+});
+
+test('SQLite retention rejects an evicted event across restart including same-time ordering', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-retention-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now(), scope = JSON.stringify('owner');
+  const event = (i: number): InboxNotice => ({ id: i.toString(16).padStart(64, '0'), key, kind: 'reply',
+    generation: 1, lastActivityAt: now, seenAt: null, sourceLabel: '', title: '' });
+  const first = new LocalNotifications(dir, now);
+  for (let i = 0; i <= 1000; i++) assert.equal(first.record(scope, event(i), now), true);
+  assert.deepEqual(first.trim(scope), [event(1000).id]);
+  first.close();
+  const second = new LocalNotifications(dir, now);
+  t.after(() => second.close());
+  assert.equal(second.record(scope, event(1000), now), false);
+  assert.equal(second.record(scope, event(1002), now), false);
+  assert.equal(second.count(scope, now), 1000);
+  assert.deepEqual(second.trim(scope), []);
+  assert.equal(second.record(JSON.stringify('another-user'), event(1000), now), true);
 });
 
 test('local result notifications fence cutover history, preserve muted records and cancel popups after reading', async (t) => {
@@ -947,6 +1008,61 @@ test('transient Inbox outage preserves signed-in local conversations', async (t)
   assert.equal(page.partialOffline, true);
   assert.equal(page.items[0].key, key);
   await assert.rejects(f.service.request('other', { action: 'list' }), /INVALID_SESSION/);
+});
+
+test('an older Desktop list cannot roll back an acknowledged Assistant read, reminder or preferences', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-inbox-mirror-order-'));
+  const session = row();
+  const entry = localEntry(session)!;
+  const older: InboxItem = { ...entry.item, manualUnread: true, manualUnreadRevision: 1,
+    preferencesRevision: 1, stateRevision: 2, pinOrder: 9 };
+  const confirmed: InboxItem = { ...older, readThrough: 12, unreadCount: 0, manualUnread: false,
+    manualUnreadRevision: 2, preferencesRevision: 3, stateRevision: 5, pinOrder: null, notificationMode: 'none' };
+  let started!: () => void, finish!: () => void, offline = false;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const response = new Promise<void>(resolve => { finish = resolve; });
+  const { service } = fixture('owner', [session], dir, { fetcher: async (_, init) => {
+    const command = JSON.parse(String(init?.body));
+    if (command.action === 'assistantSource') return Response.json({ enabled: true, generation: 1 });
+    if (offline) throw new TypeError('offline');
+    if (command.action === 'list') {
+      started();
+      await response;
+      return Response.json({ items: [older], next: null });
+    }
+    if (command.action === 'markRead') return Response.json({ item: confirmed });
+    return Response.json({ ok: true });
+  } });
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  await service.setSummarySync('owner', true);
+  const late = service.request<InboxPage>('owner', { action: 'list' });
+  await ready;
+  try {
+    await service.request('owner', { action: 'markRead', key, generation: 1, through: 12, manualUnreadRevision: 1 });
+  } finally { finish(); }
+  const state = (row: InboxItem) => [row.readThrough, row.unreadCount, row.manualUnread,
+    row.manualUnreadRevision, row.stateRevision, row.notificationMode, row.preferencesRevision, row.pinOrder];
+  assert.deepEqual(state((await late).items[0]!), state(confirmed));
+  offline = true;
+  assert.deepEqual(state((await service.request<{ item: InboxItem }>('owner', { action: 'get', key })).item), state(confirmed));
+  assert.deepEqual(state((await service.request<InboxPage>('owner', { action: 'list' })).items[0]!), state(confirmed));
+});
+
+test('Desktop Assistant mirrors merge personal versions independently and isolate source generations', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-inbox-mirror-generation-'));
+  const store = new LocalInboxStore(dir);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const entry = localEntry(row())!;
+  const initial: InboxItem = { ...entry.item, ref: { ...entry.item.ref, generation: 2 }, readThrough: 12, unreadCount: 0,
+    manualUnread: true, manualUnreadRevision: 2, preferencesRevision: 4, notificationMode: 'none' };
+  store.rememberMirror('owner', initial);
+  const merged = store.rememberMirror('owner', { ...initial, readThrough: 11, manualUnread: false,
+    manualUnreadRevision: 3, preferencesRevision: 1, notificationMode: 'all' })!;
+  assert.deepEqual([merged.readThrough, merged.manualUnread, merged.manualUnreadRevision,
+    merged.notificationMode, merged.preferencesRevision], [12, false, 3, 'none', 4]);
+  assert.equal(store.rememberMirror('owner', { ...entry.item, readThrough: 12 }), undefined);
+  const newGeneration = store.row('owner', entry, undefined, 3);
+  assert.deepEqual([newGeneration.ref.generation, newGeneration.readThrough, newGeneration.preferencesRevision], [3, 10, 0]);
 });
 
 test('Inbox refreshes a rejected token once while preserving permission denial', async (t) => {

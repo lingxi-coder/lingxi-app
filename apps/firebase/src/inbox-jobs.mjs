@@ -2,8 +2,12 @@ import { runReadBatch } from './inbox-batch.mjs';
 import { projectTask } from './inbox-tasks.mjs';
 import { owner, pooled } from './inbox-store.mjs';
 import { digest } from './inbox-model.mjs';
+import { expirePendingNotifications, notificationExpiry } from './notifications.mjs';
 
 export const inboxBootstrapID = 'bootstrap-v2';
+const sweepPageSize = 200;
+const sweepPageBudget = 20;
+const sweepTimeBudget = 240_000;
 
 export class InboxJobs {
   constructor(store, delivery, enqueue, held, rounds) {
@@ -13,15 +17,37 @@ export class InboxJobs {
     this.held = held;
     this.rounds = rounds;
   }
-  async wake(ref) {
-    const now = this.store.clock(),
-      bucket = Math.floor(now / 1000);
-    return this.enqueue({ type: 'fold', ref }, digest('fold', ref, bucket), 1);
+  async wake(ref, commitSecond) {
+    const now = this.store.clock();
+    const bucket = Number.isInteger(commitSecond) ? commitSecond : Math.floor(now / 1000);
+    // The fold reads the canonical ledger after the bucket closes. A late event
+    // or retry can reuse its task ID because the commit was already visible.
+    const delay = Math.max(1, Math.ceil(((bucket + 1) * 1000 - now) / 1000));
+    return this.enqueue({ type: 'fold', ref }, digest('fold', ref, bucket), delay);
   }
-  async conversation(ref, before, after) {
+  async conversation(ref, before, after, commitSecond) {
     const removed = (before?.memberUids ?? []).filter(uid => !after?.memberUids?.includes(uid));
     await pooled(removed, uid => this.store.fold(uid, ref));
-    await this.wake(ref);
+    await this.wake(ref, commitSecond);
+  }
+  async queueNotificationSweep(sweep, cutoff, continuation = 0) {
+    const payload = { type: 'notificationSweep', sweep, cutoff, continuation };
+    return this.enqueue(payload, digest('notificationSweep', sweep, cutoff, continuation), continuation ? 2 : 0);
+  }
+  async notificationSweep({ sweep, cutoff, continuation }) {
+    const expire = sweep === 'history' ? notificationExpiry : expirePendingNotifications;
+    const deadline = this.store.clock() + sweepTimeBudget;
+    let pages = 0, scanned = 0, processed = 0, oldestAt = null, more;
+    do {
+      const page = await expire(this.store.db, cutoff, sweepPageSize);
+      pages++;
+      scanned += page.scanned;
+      processed += page.processed;
+      oldestAt ??= page.oldestAt;
+      more = page.scanned === sweepPageSize;
+    } while (more && pages < sweepPageBudget && this.store.clock() < deadline);
+    if (more) await this.queueNotificationSweep(sweep, cutoff, continuation + 1);
+    return { sweep, cutoff, continuation, pages, scanned, processed, oldestAt, continued: more };
   }
   async bootstrap(uid) {
     const doc = owner(this.store.db, uid).collection('inboxJobs').doc(inboxBootstrapID);
@@ -61,6 +87,7 @@ export class InboxJobs {
     // A reply round's bids or its winners' time to start are up (`reply-round-jobs.mjs`).
     if (p.type === 'replyRound') return this.rounds.settle(p);
     if (p.type === 'notificationDeliver') return this.delivery.deliver(p);
+    if (p.type === 'notificationRetention') return this.delivery.retain(p.uid);
     if (p.type === 'fold') {
       if (await this.store.fanout(p.ref)) await this.enqueue(p);
       return;

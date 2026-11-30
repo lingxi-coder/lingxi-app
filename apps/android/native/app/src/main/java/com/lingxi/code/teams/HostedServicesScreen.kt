@@ -79,6 +79,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
@@ -225,15 +226,22 @@ private fun ColumnScope.ServiceSession(model: HostedServicesModel, state: Hosted
     val projection by inbox.projectedRows.collectAsStateWithLifecycle()
     val readThrough = ref?.let { candidate -> inboxState.rows.firstOrNull { it.ref == candidate } ?: projection[candidate.key] }?.readThrough ?: 0
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val window = LocalWindowInfo.current
+    fun hasReadFocus() = lifecycle.isAtLeast(Lifecycle.State.RESUMED) && window.isWindowFocused &&
+        !menu && !choosing && !reporting && !leaving
+    val readFocused = hasReadFocus()
     val visible by androidx.compose.runtime.remember(list) {
         androidx.compose.runtime.derivedStateOf { list.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet() }
     }
-    LaunchedEffect(ref, visible, state.messages, readThrough, lifecycle) {
-        if (ref == null || !lifecycle.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+    val confirmed = ref?.let(inbox::snapshot)
+    LaunchedEffect(ref, visible, state.messages, readThrough, readFocused) {
+        if (ref == null || !readFocused) return@LaunchedEffect
         val through = com.lingxi.code.inbox.contiguousVisibleRead(readThrough, state.messages.filter { it.id in visible }.map { it.seq })
         if (through > readThrough) {
             kotlinx.coroutines.delay(300)
-            inbox.mutate(com.lingxi.code.inbox.InboxOperation.read(ref, through, inbox.snapshot(ref)?.manualUnreadRevision ?: 0, inbox.snapshot(ref)?.pendingActionRevision), automatic = true)
+            if (!hasReadFocus()) return@LaunchedEffect
+            inbox.mutate(com.lingxi.code.inbox.InboxOperation.read(ref, through,
+                confirmed?.manualUnreadRevision ?: 0, confirmed?.pendingActionRevision), automatic = true)
         }
     }
     BackHandler(onBack = onClose)

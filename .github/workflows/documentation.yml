@@ -6,6 +6,8 @@ on:
       # The web build compiles the Remote Control core and the Electron reducer chain from source.
       - 'packages/bridge-client/src/**'
       - 'packages/bridge-client/package*.json'
+      - 'packages/inbox/**'
+      - 'packages/teams/**'
       # The Teams web tests import the Firebase backend modules directly.
       - 'apps/firebase/src/**'
       - 'apps/firebase/package*.json'
@@ -22,6 +24,8 @@ on:
       # The web build compiles the Remote Control core and the Electron reducer chain from source.
       - 'packages/bridge-client/src/**'
       - 'packages/bridge-client/package*.json'
+      - 'packages/inbox/**'
+      - 'packages/teams/**'
       - 'apps/firebase/src/**'
       - 'apps/firebase/package*.json'
       - 'apps/electron/src/renderer/**'

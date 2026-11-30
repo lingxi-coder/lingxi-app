@@ -109,6 +109,7 @@ struct InboxTransport {
             body["manualUnreadRevision"] = operation.manualUnreadRevision
             body["observedPendingActionRevision"] = operation.observedPendingActionRevision
             body["observedFailureRevision"] = operation.observedFailureRevision
+            body["preserveManualUnread"] = operation.preserveManualUnread
         case .markUnread:
             body["operationId"] = operation.id
             body["expectedManualUnreadRevision"] = operation.expectedManualUnreadRevision

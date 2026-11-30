@@ -17,7 +17,8 @@ import { InboxStore } from './inbox-store.mjs';
 import { InboxDelivery } from './inbox-delivery.mjs';
 import { InboxJobs, inboxBootstrapID } from './inbox-jobs.mjs';
 import { messageUnreadJobID } from './inbox-model.mjs';
-import { expirePendingNotifications, invitationId, markNotificationSeen, notificationExpiry, notifications } from './notifications.mjs';
+import { invitationId, markNotificationSeen, notifications, runNotificationTransaction } from './notifications.mjs';
+import { notificationStartTime } from './notification-cutover.mjs';
 import { HeldReplyJobs, becameHeld } from './held-reply-jobs.mjs';
 import { ReplyRoundJobs, becameCandidate, becameWinner } from './reply-round-jobs.mjs';
 import { mirrorFriendChat, mirrorFriendRead } from './friend-summary.mjs';
@@ -88,11 +89,7 @@ export const pushApi = onRequest({ region: 'us-central1', minInstances: 0, maxIn
 });
 
 const teamsDb = getFirestore(app);
-const configuredNotificationStart = process.env.NOTIFICATIONS_START_AT;
-const notificationsStartAt = configuredNotificationStart
-  ? Date.parse(configuredNotificationStart)
-  : process.env.FUNCTIONS_EMULATOR === 'true' ? 0 : Infinity;
-if (Number.isNaN(notificationsStartAt)) throw new Error('NOTIFICATIONS_START_AT must be an ISO timestamp');
+const notificationsStartAt = notificationStartTime(process.env.NOTIFICATIONS_START_AT);
 const friendsStore = new FriendsStore(teamsDb, Date.now, { auth: getAuth(app),
   notificationsStartAt,
   notify: friendNotifier({ db: teamsDb, pushStore, messaging: getMessaging(app) }) });
@@ -160,9 +157,10 @@ export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxI
 // The source change receipts are committed with the conversation transaction by
 // both SDK and HTTP writers. Eventarc and Cloud Tasks use the same ordered fold.
 const enqueue = async (payload, id, delay = 0) => {
+  const worker = payload.type === 'messageUnreadBackfill' ? 'inboxUnreadBackfill' : 'inboxWork';
   const opts = { scheduleDelaySeconds: delay, dispatchDeadlineSeconds: 540, ...(id ? { id } : {}) };
   try {
-    await getFunctions(app).taskQueue('locations/us-central1/functions/inboxWork').enqueue(payload, opts);
+    await getFunctions(app).taskQueue(`locations/us-central1/functions/${worker}`).enqueue(payload, opts);
   } catch (e) {
     if (e.code !== 'functions/task-already-exists') throw e;
   }
@@ -181,18 +179,36 @@ const triggerOpts = {
   serviceAccount: pushServiceAccount,
   retry: true
 };
-export const inboxWork = onTaskDispatched(
-  {
-    region: 'us-central1',
-    memory: '512MiB',
-    timeoutSeconds: 540,
-    serviceAccount: pushServiceAccount,
-    invoker: [pushServiceAccount],
-    retryConfig: { maxAttempts: 20, minBackoffSeconds: 2, maxBackoffSeconds: 120 },
-    rateLimits: { maxConcurrentDispatches: 16 }
-  },
-  req => jobs.run(req.data)
-);
+const inboxWorkerOpts = {
+  region: 'us-central1',
+  memory: '512MiB',
+  timeoutSeconds: 540,
+  serviceAccount: pushServiceAccount,
+  invoker: [pushServiceAccount],
+  retryConfig: { maxAttempts: 20, minBackoffSeconds: 2, maxBackoffSeconds: 120 }
+};
+function recordInboxDispatch({ data, scheduledTime, retryCount, queueName }) {
+  const eta = Number(scheduledTime);
+  const scheduledAt = Number.isFinite(eta) && eta > 0 ? eta * 1000 : Date.parse(scheduledTime);
+  if (Number.isFinite(scheduledAt))
+    info('inbox.taskLag', { type: data.type, queue: queueName, lagMs: Math.max(0, Date.now() - scheduledAt), retryCount });
+}
+export const inboxWork = onTaskDispatched({ ...inboxWorkerOpts, rateLimits: { maxConcurrentDispatches: 16 } }, async req => {
+  recordInboxDispatch(req);
+  // Move already queued Messages pages across when the worker is updated.
+  if (req.data.type === 'messageUnreadBackfill') return enqueue(req.data, req.id);
+  if (req.data.type === 'notificationSweep') {
+    info('inbox.notificationSweep', await jobs.notificationSweep(req.data));
+    return;
+  }
+  return jobs.run(req.data);
+});
+export const inboxUnreadBackfill = onTaskDispatched({ ...inboxWorkerOpts,
+  rateLimits: { maxConcurrentDispatches: 2, maxDispatchesPerSecond: 2 }
+}, req => {
+  recordInboxDispatch(req);
+  if (req.data.type === 'messageUnreadBackfill') return jobs.run(req.data);
+});
 const inboxHandler = createTeamsHandler({
   inbox: {
     execute: async (uid, p) => {
@@ -201,13 +217,7 @@ const inboxHandler = createTeamsHandler({
     }
   },
   verifyToken: token => getAuth(app).verifyIdToken(token, true),
-  origins: [
-    'https://lingxios.net',
-    'https://lingxi-5e4b2.web.app',
-    'https://lingxi-5e4b2.firebaseapp.com',
-    'http://localhost:5173',
-    'http://127.0.0.1:5173'
-  ]
+  origins: browserOrigins
 });
 export const inboxApi = onRequest(
   {
@@ -233,23 +243,22 @@ export const inboxApi = onRequest(
     res.status(response.status).send(Buffer.from(await response.arrayBuffer()));
   }
 );
-const refOf = (kind, { sourceId, teamId, conversationId }) => ({
+const refOf = (kind, { sourceId, conversationId }) => ({
   kind,
-  sourceId: sourceId ?? teamId,
+  sourceId,
   conversationId
 });
 export const onDatasetTaskDelivery = onDocumentCreated(
   { ...triggerOpts, document: 'datasetV2Deliveries/{deliveryId}', retry: true },
   event => deliverDatasetTaskOutput(teamsDb, event.params.deliveryId));
 
-export const onTeamMessage = onDocumentCreated(
-  { ...triggerOpts, maxInstances: 2, document: 'teams/{teamId}/conversations/{conversationId}/messages/{messageId}' },
-  e => jobs.wake(refOf('team', e.params))
-);
+// Both SDK rules and server writers advance the conversation ledger with each message commit.
 const conversationTrigger = (collection, kind) =>
-  onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}' }, e =>
-    jobs.conversation(refOf(kind, e.params), e.data.before.data(), e.data.after.data())
-  );
+  onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}' }, e => {
+    const { before, after } = e.data;
+    const commitSecond = after.updateTime?.seconds ?? Math.floor(Date.parse(e.time) / 1000);
+    return jobs.conversation(refOf(kind, e.params), before.data(), after.data(), commitSecond);
+  });
 export const onInboxTeamConversation = conversationTrigger('teams', 'team');
 export const onInboxServiceConversation = conversationTrigger('services', 'service');
 const readTrigger = (collection, kind) =>
@@ -305,7 +314,7 @@ export const onNotificationOfferRemoved = onDocumentWritten({
   const previous = e.data.before.data(), current = e.data.after.data();
   if (!previous?.version || current) return;
   const account = teamsDb.collection('users').doc(e.params.uid);
-  return teamsDb.runTransaction(async tx => {
+  return runNotificationTransaction(teamsDb, async tx => {
     const notice = await tx.get(notifications(account).doc(invitationId(account, e.params.offerId, previous.version)));
     if (notice.data()?.result === 'pending')
       markNotificationSeen(tx, account, notice, Date.now(), 'unavailable');
@@ -313,11 +322,10 @@ export const onNotificationOfferRemoved = onDocumentWritten({
 });
 export const pruneNotifications = onSchedule({
   schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
-  memory: '256MiB', timeoutSeconds: 540, maxInstances: 1, serviceAccount: pushServiceAccount
-}, async () => {
-  const now = Date.now();
-  for (let page = 0; page < 20 && await notificationExpiry(teamsDb, now); page++) {}
-  for (let page = 0; page < 20 && await expirePendingNotifications(teamsDb, now); page++) {}
+  memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3
+}, async e => {
+  const cutoff = Date.parse(e.scheduleTime);
+  await Promise.all(['history', 'pending'].map(sweep => jobs.queueNotificationSweep(sweep, cutoff)));
 });
 export const onInboxReadBatch = onDocumentCreated({...triggerOpts,document:'users/{uid}/inboxReadBatches/{id}'},
   e=>enqueue({type:'readBatch',uid:e.params.uid,id:e.params.id}));

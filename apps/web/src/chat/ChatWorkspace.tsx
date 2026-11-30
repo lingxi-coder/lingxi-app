@@ -3,7 +3,8 @@ import { signOut, type User } from 'firebase/auth';
 import * as sdk from 'firebase/firestore';
 import { InboxController, type InboxSnapshot } from '../../../../packages/inbox/controller';
 import { watchInbox } from '../../../../packages/inbox/firestore';
-import { NotificationCenter, NotificationsContext } from '../../../../packages/inbox/NotificationCenter';
+import { NotificationCenter } from '../../../../packages/inbox/NotificationCenter';
+import { NotificationsContext } from '../../../../packages/inbox/notification-context';
 import type { InboxNotice } from '../../../../packages/inbox/contracts';
 import '../../../../packages/teams/styles';
 import { useFriendsWorkspace } from '../../../../packages/teams/useFriendsWorkspace';
@@ -97,12 +98,12 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
       });
     };
     const inbox = new InboxController({ uid: user.uid, request,
-      watch: (dirty, badge, error, messageBadge) => watchInbox(sdk, db, user.uid, dirty, badge, error, count => {
+      watch: (dirty, badge, error, messageBadge, connection) => watchInbox(sdk, db, user.uid, dirty, badge, error, count => {
         messageBadge?.(count);
         badgeReady = count !== undefined;
         if (badgeReady) clearTimeout(retryBackfill);
         else startBackfill();
-      }),
+      }, connection),
     });
     const current = { uid: user.uid, teams: webTeamsApi(user, db), friends: webFriendsApi(user, db), inbox };
     setApis(current);

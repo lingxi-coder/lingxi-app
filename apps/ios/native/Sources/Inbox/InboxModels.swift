@@ -41,6 +41,26 @@ struct InboxRef: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
+struct TeamUnreadSignal: Equatable, Sendable {
+    let revision: Int
+    let sourceID: String?
+
+    // A nil scope requests a full authorized total. An empty scope means
+    // only unrelated Inbox fields changed.
+    static func affected(previous: [String: TeamUnreadSignal]?, current: [String: TeamUnreadSignal]) -> Set<String>? {
+        guard let previous, !previous.contains(where: { $0.value.revision > 0 && current[$0.key] == nil })
+        else { return nil }
+        var sources = Set<String>()
+        for (shard, signal) in current {
+            let last = previous[shard]?.revision ?? 0
+            guard signal.revision != last else { continue }
+            guard signal.revision == last + 1, let id = signal.sourceID, InboxRef.safe(id) else { return nil }
+            sources.insert(id)
+        }
+        return sources
+    }
+}
+
 struct InboxUnread: Equatable, Sendable {
     var count = 0
     var manual = false
@@ -94,12 +114,12 @@ struct InboxRow: Codable, Equatable, Identifiable, Sendable {
         sourceRevision >= 0 && stateRevision >= 0 && manualUnreadRevision >= 0
     }
 
-    func frozenRead(through: Int? = nil) -> InboxRead {
+    func frozenRead(through: Int? = nil, observesFailure: Bool = true) -> InboxRead {
         InboxRead(key: key, generation: ref.generation,
                   through: min(sourceCursor, max(0, through ?? sourceCursor)),
                   manualUnreadRevision: manualUnreadRevision,
                   observedPendingActionRevision: pendingActionRevision,
-                  observedFailureRevision: failureRevision)
+                  observedFailureRevision: observesFailure ? failureRevision : nil)
     }
 
     /// The list response and the selected conversation can arrive in either order.
@@ -233,6 +253,7 @@ struct InboxOperation: Codable, Equatable, Identifiable, Sendable {
     var precedingDMReceiptsOperationID: String?
     var observedPendingActionRevision: Int?
     var observedFailureRevision: Int?
+    var preserveManualUnread: Bool?
     var preferences: InboxPreferencePatch?
     var summary: InboxAssistantSummary?
     var enabled: Bool?
@@ -288,7 +309,8 @@ struct InboxOperation: Codable, Equatable, Identifiable, Sendable {
         case .markRead:
             guard manualUnreadRevision == newer.manualUnreadRevision,
                   observedPendingActionRevision == newer.observedPendingActionRevision,
-                  observedFailureRevision == newer.observedFailureRevision else { return nil }
+                  observedFailureRevision == newer.observedFailureRevision,
+                  preserveManualUnread == newer.preserveManualUnread else { return nil }
             result.through = max(through ?? 0, newer.through ?? 0)
         case .preferences:
             guard expectedPreferencesRevision == newer.expectedPreferencesRevision else { return nil }
@@ -506,6 +528,38 @@ struct InboxAccountState: Codable, Equatable, Sendable {
         queue = candidate
     }
 
+    mutating func retireAssistantWrites(for sources: Set<String>) {
+        queue.removeAll { operation in
+            guard operation.action != .assistantSync,
+                  let ref = InboxRef(key: operation.key, generation: operation.generation) else { return false }
+            return ref.kind == .assistant && sources.contains(ref.sourceId)
+        }
+    }
+
+    mutating func reconcileReceiptConflict(enabled: Bool, revision: Int) {
+        let last = queue.last { $0.action == .peerReceipts }
+        // A stale opt-in needs fresh consent. The latest explicit opt-out can be rebased.
+        queue.removeAll { $0.action == .peerReceipts && ($0.id != last?.id || $0.enabled != false) }
+        if let index = queue.firstIndex(where: { $0.action == .peerReceipts }) {
+            queue[index].id = UUID().uuidString
+            queue[index].expectedDMReceiptsRevision = revision
+            queue[index].precedingDMReceiptsOperationID = nil
+        }
+        peerReceipts = enabled
+        peerReceiptsRevision = revision
+    }
+
+    func assistantReadAfterPublication(_ operation: InboxOperation, generation: Int) -> InboxOperation? {
+        guard assistantSync, sharesAssistant(operation.key), let activity = operation.summary?.activity,
+              let through = personal[operation.key].map({ min($0.readThrough, activity.cursor) }),
+              through > activity.baselineCursor else { return nil }
+        var restore = InboxOperation(InboxRead(key: operation.key, generation: generation, through: through,
+                                              manualUnreadRevision: 0, observedPendingActionRevision: nil,
+                                              observedFailureRevision: nil))
+        restore.preserveManualUnread = true
+        return restore
+    }
+
     func sharesAssistant(_ key: String) -> Bool { assistantSharing?[key]?.enabled ?? true }
 
     @discardableResult
@@ -535,7 +589,7 @@ struct InboxAccountState: Codable, Equatable, Sendable {
         switch operation.action {
         case .markRead:
             value.readThrough = max(value.readThrough, operation.through ?? 0)
-            if value.manualUnread && value.manualUnreadRevision == operation.manualUnreadRevision {
+            if operation.preserveManualUnread != true, value.manualUnread && value.manualUnreadRevision == operation.manualUnreadRevision {
                 value.manualUnread = false
                 value.manualUnreadRevision += 1
             }
@@ -574,6 +628,12 @@ struct InboxAccountState: Codable, Equatable, Sendable {
 /// A visible message may advance the cumulative cursor only when every
 /// earlier sequence after the current read cursor has also been exposed.
 struct InboxReadVisibility {
+    static func isExposed(top: CGFloat, bottom: CGFloat, viewport: CGFloat) -> Bool {
+        let height = bottom - top
+        let visible = min(viewport, bottom) - max(0, top)
+        return height > 0 && viewport > 0 && visible >= min(height, viewport) * 0.1
+    }
+
     private var seen: Set<Int> = []
     private var through = 0
 

@@ -10,6 +10,73 @@ import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
+test('the notification database starts before an old window closes and then deletes its data', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lingxi-notification-storage-'));
+  try {
+    await mkdir(join(dir, 'profile'));
+    await build({
+      stdin: {
+        contents: `
+          import { browserNotificationStorage } from '../../packages/inbox/notification-storage.ts';
+          window.readNotificationStorage = () => browserNotificationStorage.read('fixture');
+        `,
+        resolveDir: root,
+      },
+      platform: 'browser', bundle: true, outfile: join(dir, 'storage.js'),
+    });
+    await writeFile(join(dir, 'index.html'), '<!doctype html><script src="storage.js"></script>');
+    await writeFile(join(dir, 'main.cjs'), `
+      const assert = require('node:assert/strict');
+      const { join } = require('node:path');
+      const { app, BrowserWindow } = require('electron');
+      app.setPath('userData', join(__dirname, 'profile'));
+      app.whenReady().then(async () => {
+        const oldWindow = new BrowserWindow({ show: false });
+        const newWindow = new BrowserWindow({ show: false });
+        await Promise.all([oldWindow.loadFile(join(__dirname, 'index.html')), newWindow.loadFile(join(__dirname, 'index.html'))]);
+        await oldWindow.webContents.executeJavaScript(\`
+          new Promise((resolve, reject) => {
+            const open = indexedDB.open('lingxi-notifications', 1);
+            open.onupgradeneeded = () => open.result.createObjectStore('accounts');
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+              window.oldConnection = open.result;
+              const transaction = open.result.transaction('accounts', 'readwrite');
+              transaction.objectStore('accounts').put({ cache: { count: 20 }, queue: ['obsolete'] }, 'fixture');
+              transaction.oncomplete = () => resolve(true);
+              transaction.onabort = () => reject(transaction.error);
+            };
+          })
+        \`);
+        const fresh = await newWindow.webContents.executeJavaScript(\`
+          Promise.race([window.readNotificationStorage(), new Promise(resolve => setTimeout(() => resolve('blocked'), 2000))])
+        \`);
+        assert.deepEqual(fresh, { cache: undefined, queue: [] });
+        await oldWindow.webContents.executeJavaScript('window.oldConnection.close(); true;');
+        const databases = await newWindow.webContents.executeJavaScript(\`
+          (async () => {
+            for (let i = 0; i < 100; i++) {
+              const names = (await indexedDB.databases()).map(database => database.name);
+              if (!names.includes('lingxi-notifications')) return names;
+              await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            throw Error('old database still exists');
+          })()
+        \`);
+        assert.deepEqual(databases, ['lingxi-notifications-v2']);
+        oldWindow.destroy();
+        newWindow.destroy();
+        app.exit(0);
+      }).catch(error => { console.error(error); app.exit(1); });
+    `);
+    await promisify(execFile)(process.execPath, [join(root, 'node_modules/electron/cli.js'), join(dir, 'main.cjs')], {
+      timeout: 25_000, cwd: root,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('notification receipts and the independent Messages badge use real Electron IPC', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'lingxi-notification-ipc-'));
   try {
@@ -40,7 +107,7 @@ test('notification receipts and the independent Messages badge use real Electron
           const id = 'a'.repeat(64);
           const item = { id, key: 'team:team01:channel01', generation: 1, through: 2, kind: 'mention',
             title: 'Channel', sourceLabel: 'Team', messageId: 'message02', lastActivityAt: 100, seenAt: null };
-          let publishMessagesBadge;
+          let publishMessagesBadge, publishNotifications;
           const service = new InboxService({
             userData, localSessions: async () => [],
             account: { snapshot: () => ({ user: { uid: 'owner' } }), getIdToken: async () => 'test', onChanged: () => () => {} },
@@ -49,6 +116,11 @@ test('notification receipts and the independent Messages badge use real Electron
             watch: (_sdk, _db, _uid, _dirty, _badge, _error, messageBadge) => {
               publishMessagesBadge = messageBadge;
               messageBadge(4);
+              return () => {};
+            },
+            watchNotifications: (_sdk, _db, _uid, change) => {
+              publishNotifications = change;
+              change({ count: 1, shards: { '3': { revision: 4 } } });
               return () => {};
             },
             fetcher: async (_url, init) => {
@@ -79,6 +151,9 @@ test('notification receipts and the independent Messages badge use real Electron
                     if (count !== undefined) resolve(count);
                   });
                 });
+                window.stopNotifications = window.notificationTestInbox.watchNotifications('owner', value => {
+                  window.latestNotifications = value;
+                }, () => {});
                 const page = await request({ action: 'notices' });
                 const id = page.items[0].id;
                 const { item } = await request({ action: 'notice', id });
@@ -93,9 +168,12 @@ test('notification receipts and the independent Messages badge use real Electron
               })()
             \`);
             assert.deepEqual(outcome, ['message02', 1, 0, true, 4]);
+            await waitForFixture(win.webContents, "window.latestNotifications?.count === 1 && window.latestNotifications.shards['3']?.revision === 4");
+            publishNotifications({ count: 0, shards: { '3': { revision: 5, changes: [{ id, state: 'seen' }] } } });
+            await waitForFixture(win.webContents, "window.latestNotifications?.count === 0 && window.latestNotifications.shards['3']?.changes[0].state === 'seen'");
             publishMessagesBadge(11);
             await waitForFixture(win.webContents, 'window.latestMessagesBadge === 11');
-            await win.webContents.executeJavaScript('window.stopBadge()');
+            await win.webContents.executeJavaScript('window.stopBadge(); window.stopNotifications()');
           } finally {
             stop();
             win.destroy();

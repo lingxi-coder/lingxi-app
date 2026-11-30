@@ -279,11 +279,19 @@ private struct UnifiedInboxSettings: View {
                 Section {
                     Toggle("inbox_receipts", isOn: Binding(get: { inbox.dmReceipts }, set: inbox.setDMReceipts))
                         .disabled(!inbox.dmReceiptsReady)
+                    if !inbox.dmReceiptsReady {
+                        if inbox.dmReceiptsLoading {
+                            ProgressView().accessibilityLabel("inbox_loading")
+                        } else {
+                            Button("common_retry", action: inbox.refreshAccountPreferences)
+                        }
+                    }
                 } footer: {
                     Text("inbox_receipts_footer")
                 }
             }
             .navigationTitle("inbox_settings")
+            .task { inbox.refreshAccountPreferences() }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("common_done") { dismiss() } }
             }

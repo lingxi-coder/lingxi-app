@@ -3,6 +3,7 @@ import {TranscriptBuilder,type Transcript} from './sessionModel';
 import { Files } from './Files';
 import { SendFailureNotice } from '../../../../packages/chat-ui/SendFailureNotice';
 import { ChatTopbarControl } from '../../../../packages/teams/ChatTopbar';
+import { isTranscriptOccluded, watchTranscriptOcclusion } from '../../../../packages/inbox/visibility';
 import type { FileReceipt, ImageGetParams } from '@lingxi/bridge-client/remote';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Locale } from '../utils/locale';
@@ -60,14 +61,32 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
 
   useEffect(() => {
     controller.activate();
-    const report = (): void => controller.setForeground(!preview && document.visibilityState === 'visible');
-    report();
-    document.addEventListener('visibilitychange', report);
-    return () => {
-      document.removeEventListener('visibilitychange', report);
-      controller.deactivate();
+    return () => controller.deactivate();
+  }, [controller]);
+
+  useEffect(() => {
+    let shown: boolean | undefined;
+    const report = (): void => {
+      const next = !preview && !!scroller.current && document.visibilityState === 'visible' &&
+        document.hasFocus() && !isTranscriptOccluded(scroller.current);
+      if (shown === next) return;
+      shown = next;
+      controller.setForeground(next);
     };
-  }, [controller,preview]);
+    report();
+    const stopOcclusion = watchTranscriptOcclusion(report);
+    const window = document.defaultView;
+    document.addEventListener('visibilitychange', report);
+    window?.addEventListener('focus', report);
+    window?.addEventListener('blur', report);
+    return () => {
+      stopOcclusion();
+      document.removeEventListener('visibilitychange', report);
+      window?.removeEventListener('focus', report);
+      window?.removeEventListener('blur', report);
+      if (shown) controller.setForeground(false);
+    };
+  }, [controller, preview]);
 
   // Keeps the chat's title current while it is open: the Bot's list is asked for again as the Bot's activity changes.
   useEffect(() => {

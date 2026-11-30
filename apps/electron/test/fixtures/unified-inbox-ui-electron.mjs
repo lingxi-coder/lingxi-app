@@ -44,6 +44,7 @@ async function main() {
     const rowCount = count => `document.querySelectorAll('.lx-inbox-row').length === ${count}`;
     const rail = view => `document.querySelector('.desktop-rail-${view}')`;
     const messagesBadge = `${rail('chats')}?.querySelector('.desktop-rail-count')`;
+    const projectsBadge = `${rail('projects')}?.querySelector('.desktop-rail-count')`;
     const noticeNav = "document.querySelector('.desktop-nav-rail button[title=\"Notifications\"]')";
     const clickRail = view => run(`${rail(view)}.click()`);
     const selectedView = view => `${rail(view)}?.getAttribute('aria-current') === 'page'`;
@@ -60,6 +61,7 @@ async function main() {
     };
 
     await wait(selectedView('projects'));
+    await wait(`${projectsBadge}?.textContent === '1'`);
     await clickRail('chats');
     await waitChats();
     await wait(rowCount(2));
@@ -93,18 +95,26 @@ async function main() {
       await wait(`!${toast}`);
       assert.equal(await run("window.inboxFixture.opens.includes('assistant-result')"), false, 'dismissing the toast must not open the conversation');
 
+      const advance = ms => run(`window.inboxFixture.advanceToastTime(${ms})`);
       await run('window.inboxFixture.notifyFriend()');
       await wait(`${toast}?.querySelector('p')?.textContent === 'New direct message · The design is ready for your review.'`);
       assert.equal(await run(`${toast}.querySelector('strong').textContent`), 'Bob');
+      await wait('window.inboxFixture.toastRunning()');
+      await advance(1250);
       await run(`${toast}.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))`);
-      await delay(8200);
+      await wait('!window.inboxFixture.toastRunning()');
+      await advance(8200);
       assert.equal(await run(`Boolean(${toast})`), true, 'hover pauses dismissal');
       await run(`${toast}.querySelector('button').focus()`);
       await run(`${toast}.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }))`);
-      await delay(8200);
+      await advance(8200);
       assert.equal(await run(`Boolean(${toast})`), true, 'keyboard focus pauses dismissal');
       await run(`${toast}.querySelector('button').blur()`);
-      await waitForFixture(contents, `!${toast}`, 9000);
+      await wait('window.inboxFixture.toastRunning()');
+      await advance(6749);
+      assert.equal(await run(`Boolean(${toast})`), true, '7999 unpaused milliseconds preserve the toast');
+      await advance(1);
+      await wait(`!${toast}`);
       assert.equal(Boolean(await run(request('markRead', 'friend'))), false, 'auto dismissal preserves unread');
 
       await run('window.inboxFixture.notifyAssistant(false)');
@@ -113,6 +123,7 @@ async function main() {
       await wait(`!${toast}`);
       await wait("window.inboxFixture.selected() === 'assistant-result' && document.querySelector('.desktop-assistant-notice-preview')?.textContent.includes('The compatibility report is ready.')");
       await wait(`${noticeNav}?.getAttribute('aria-label') === 'Notifications (1)'`);
+      await wait("window.inboxFixture.noticeRows[0].seenAt !== null");
       assert.deepEqual(await run("window.inboxFixture.noticeRows.map(item => item.seenAt !== null)"), [true, false]);
       assert.equal(await run(`${messagesBadge}?.textContent`), '4');
       await delay(450);
@@ -227,16 +238,34 @@ async function main() {
     assert.equal(await run(`document.activeElement === ${row('channel')}`), true);
     await screenshot();
 
+    await run('window.inboxFixture.showService()');
+    await wait(row('service'));
+    await clickRow('service');
+    await wait(visible('service', 4));
+    await run(`(() => {
+      const select = document.querySelector('select[aria-label=Session]');
+      select.value = 'second';
+      select.dispatchEvent(new Event('change', {bubbles: true}));
+    })()`);
+    const secondService = "window.inboxFixture.visible.at(-1)?.key === 'service:s_inbox_fixture:second' && window.inboxFixture.visible.at(-1)?.generation === 4";
+    await wait(secondService);
+    await run("(() => { const dialog = document.createElement('dialog'); dialog.id = 'presence-modal'; document.body.append(dialog); dialog.showModal(); })()");
+    await wait("window.inboxFixture.visible.at(-1)?.key === null");
+    await run("document.querySelector('#presence-modal').close(); document.querySelector('#presence-modal').remove()");
+    await wait(secondService);
+
     // Notification activation can show a committed result but is a preview.
     console.error('Checking Assistant route and reading');
     await run('window.inboxFixture.notifyAssistant()');
     await wait("window.inboxFixture.selected() === 'assistant-result' && document.querySelector('.desktop-assistant-notice-preview')?.textContent.includes('The compatibility report is ready.')");
     await delay(450);
     assert.equal(Boolean(await run(request('markRead', 'assistant'))), false, 'notification preview must preserve unread');
+    assert.equal(await run('window.inboxFixture.visible.at(-1)?.key'), null, 'a notification preview is not conversation presence');
 
     await wait(selectedView('projects'));
     const projectRow = "document.querySelector('[data-session-id=assistant-result]')";
     await wait(`${projectRow} && ${projectRow}.offsetWidth > 0`);
+    await wait(`${projectRow}.querySelector('.sidebar-project-unread')?.textContent === '1'`);
     const activatedAt = await run(`(() => { const at = Date.now(); ${projectRow}.click(); return at; })()`);
     await run('window.inboxFixture.resumeAssistant()');
     await wait(visible('assistant', 1));
@@ -244,6 +273,20 @@ async function main() {
     const elapsed = await run(`${request('markRead', 'assistant')}.at - ${activatedAt}`);
     assert.ok(elapsed >= 295, `committed result became read after only ${elapsed}ms`);
 
+    await wait(`!${projectRow}.querySelector('.sidebar-project-unread') && !${projectsBadge}`);
+    const projectContextMenu = () => run(`${projectRow}.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true}))`);
+    await projectContextMenu();
+    await clickButton('Mark as unread');
+    await wait(`${projectRow}.querySelector('.sidebar-project-unread[data-dot=true]') && ${projectsBadge}?.dataset.dot === 'true'`);
+    await projectContextMenu();
+    await clickButton('Mark as read');
+    await wait(`!${projectRow}.querySelector('.sidebar-project-unread') && !${projectsBadge}`);
+    assert.ok(await run(request('markUnread', 'assistant', 'command.expectedManualUnreadRevision === 0')));
+
+    await run("document.querySelector('.desktop-nav-rail button[title=\"Scheduled tasks\"]').click()");
+    await wait("window.inboxFixture.visible.at(-1)?.key === null && window.inboxFixture.visible.at(-1)?.sessionId === null");
+    await clickRail('projects');
+    await wait(selectedView('projects'));
     await run("document.querySelector('.sidebar-new-chat').click()");
     await wait("window.inboxFixture.selected() === 'draft' && document.querySelector('.desktop-stage')");
     await wait(selectedView('projects'));

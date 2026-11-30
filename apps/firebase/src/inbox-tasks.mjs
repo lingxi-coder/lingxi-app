@@ -1,7 +1,7 @@
 import { SharedBotsStore } from './shared-bots.mjs';
-import { capped, digest, emptyRow, makeKey, millis } from './inbox-model.mjs';
-import { access, conversationNotice, captureTiming, owner, writeRow } from './inbox-store.mjs';
-import { markNotificationSeen, notificationId, notifications, prepareNotifications, retireNotification } from './notifications.mjs';
+import { capped, digest, makeKey, millis } from './inbox-model.mjs';
+import { access, conversationNotice, captureTiming, initialChatInboxRow, owner, writeRow } from './inbox-store.mjs';
+import { runNotificationTransaction, markNotificationSeen, notificationId, notifications, prepareNotifications, retireNotification } from './notifications.mjs';
 
 export async function taskAllowed(tx, db, acl, task, uid) {
   if (!task?.maintainer?.uid || task.requester?.uid !== uid || task.requester.generation !== acl.generation)
@@ -27,12 +27,15 @@ export async function taskAllowed(tx, db, acl, task, uid) {
   }
 }
 const failures = new Set(['failed', 'authorization_required', 'needs_reconciliation', 'interrupted']);
+export function taskFailureVersion(task) {
+  return failures.has(task?.state) ? `${task.state}:${task.epoch ?? 0}:${millis(task.finishedAt ?? task.createdAt)}` : null;
+}
 export async function projectTask(store, { uid, ref, taskId }, enqueue) {
   const { db } = store,
     now = store.clock(),
     account = owner(db, uid),
     doc = account.collection('inbox').doc(makeKey(ref));
-  const expires = await db.runTransaction(async tx => {
+  const expires = await runNotificationTransaction(db, async tx => {
     const [acl, beforeDoc] = await Promise.all([access(tx, db, uid, ref), tx.get(doc)]);
     if (!acl || acl.generation !== ref.generation) return null;
     const task = (await tx.get(acl.root.collection('tasks').doc(taskId))).data();
@@ -45,17 +48,17 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
       live && task.state === 'waiting' && task.deadline > now && task.currentWaitKind !== 'delegation'
         ? (await tx.get(acl.root.collection('waits').doc(task.currentWaitId))).data()
         : null;
+    const failureVersion = live ? taskFailureVersion(task) : null;
     let kind;
     if (wait?.state === 'pending') kind = wait.kind === 'tool_approval' ? 'approval' : 'input';
-    else if (live && failures.has(task.state)) kind = 'failure';
+    else if (failureVersion) kind = 'failure';
     else if (live && task.state === 'completed' && task.replyId) kind = 'completion';
-    const revision = kind === 'approval' || kind === 'input' ? task.currentWaitId : (kind ?? 'closed');
+    const revision = kind === 'approval' || kind === 'input' ? task.currentWaitId : (failureVersion ?? kind ?? 'closed');
     if (previous?.revision === revision || (!kind && !previous))
       return wait?.state === 'pending' ? task.deadline : null;
-    const before = beforeDoc.data(),
-      row = {
-        ...(before?.ref.generation === acl.generation ? before : emptyRow({ ...ref, generation: acl.generation }))
-      };
+    const before = beforeDoc.data();
+    const row = before?.ref.generation === acl.generation ? { ...before }
+      : await initialChatInboxRow(tx, doc, { ...ref, generation: acl.generation }, acl.chat);
     const [pending, failed] = await Promise.all([
       tx.get(marks.where('pendingUntil', '>', now).limit(101)),
       tx.get(marks.where('kind', '==', 'failure').limit(2))
@@ -95,12 +98,14 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
       }
     }
     if (kind) {
-      const at = wait?.createdAt ?? task.deliveredAt ?? task.finishedAt ?? task.createdAt;
+      const at = failureVersion ? task.finishedAt ?? task.createdAt
+        : wait?.createdAt ?? task.deliveredAt ?? task.finishedAt ?? task.createdAt;
       const notice = conversationNotice(account, { ...row, title: row.title || acl.chat.title, sourceLabel: row.sourceLabel || acl.scope.name }, {
           kind,
           timing: await captureTiming(tx, account, now),
           cursor,
           taskId,
+          ...(failureVersion ? { taskFailureVersion: failureVersion } : {}),
           ...(mid ? { messageId: mid } : {}),
           waitId: task.currentWaitId ?? null,
           id: 'task:' + taskId + ':' + revision,

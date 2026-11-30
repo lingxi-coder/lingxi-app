@@ -10,6 +10,7 @@ import {
   messageEvent
 } from '../src/inbox-model.mjs';
 import { eligible } from '../src/inbox-delivery.mjs';
+import { notificationChanged, runNotificationTransaction } from '../src/notifications.mjs';
 import { createTeamsHandler } from '../src/teams.mjs';
 
 const ref = { kind: 'team', sourceId: 'team', conversationId: 'chat', generation: 1 };
@@ -59,6 +60,31 @@ test('an exact seen receipt cancels delivery independently of the conversation c
   assert.equal(eligible(event, row, 5000), false);
   assert.equal(eligible(event, { ...row, ref: { ...ref, generation: 2 } }, 1000), false);
 });
+test('a retried multi-notice transaction reports only committed changes and metrics', async () => {
+  const account = { collection: name => ({ doc: id => ({ path: 'users/me/' + name + '/' + id }) }) };
+  const attempts = [], reports = [];
+  const db = { runTransaction: async work => {
+    for (let i = 0; i < 2; i++) {
+      const writes = [];
+      attempts.push(writes);
+      const value = await work({ set: (ref, data) => writes.push({ ref, data }) });
+      if (i === 1) return value;
+    }
+  } };
+  await runNotificationTransaction(db, (tx, metrics) => {
+    const id = attempts.length === 1 ? 'discarded' : 'committed';
+    metrics.notificationWrites++;
+    notificationChanged(tx, account, 'shared', id, 'changed', 1);
+    notificationChanged(tx, account, 'shared', 'other', 'seen', -1);
+  }, undefined, report => reports.push(report));
+  assert.deepEqual(attempts.map(writes => writes.length), [1, 1]);
+  assert.deepEqual(attempts[1][0].data.changes, [{ id: 'committed', state: 'changed' }, { id: 'other', state: 'seen' }]);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].notificationWrites, 1);
+  assert.equal(reports[0].notificationBadgeWrites, 1);
+  assert.equal(reports[0].transactionRetries, 1);
+});
+
 test('strict Assistant publisher rejects private metadata, transcript inputs and filesystem labels', () => {
   const input = {
     action: 'assistantPublish',

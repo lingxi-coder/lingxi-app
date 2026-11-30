@@ -3,25 +3,29 @@ import SwiftUI
 struct NotificationsView: View {
     @Environment(InboxStore.self) private var inbox
     let navigation: AppNavigationModel
+    @State private var expanded: Set<String> = []
 
     var body: some View {
         let notifications = inbox.notifications
         NavigationStack {
             List {
                 if notifications.loading { ProgressView() }
+                if notifications.storageFailed { Label("teams_messages_storage_error", systemImage: "exclamationmark.triangle") }
                 if notifications.offline { Label("chat_offline", systemImage: "wifi.slash") }
                 if notifications.items.isEmpty && !notifications.loading && !notifications.offline {
                     ContentUnavailableView("notifications_empty", systemImage: "bell")
                 }
-                ForEach(notificationGroups(notifications.items), id: \.first!.id) { group in
-                    if group.count == 1, let item = group.first { row(item) }
-                    else if let first = group.first {
-                        DisclosureGroup {
-                            ForEach(group) { row($0) }
+                ForEach(notifications.groups) { group in
+                    if group.rows.count == 1, let item = group.rows.first { row(item) }
+                    else if let first = group.rows.first {
+                        DisclosureGroup(isExpanded: Binding(get: { expanded.contains(group.id) }, set: { open in
+                            if open { expanded.insert(group.id) } else { expanded.remove(group.id) }
+                        })) {
+                            if expanded.contains(group.id) { ForEach(group.rows) { row($0) } }
                         } label: {
                             VStack(alignment: .leading) {
                                 Text(first.title).font(.headline)
-                                Text("notifications_messages \(group.count)").font(.subheadline).foregroundStyle(.secondary)
+                                Text("notifications_messages \(group.rows.count)").font(.subheadline).foregroundStyle(.secondary)
                             }
                         }
                         .accessibilityIdentifier("notifications.group")

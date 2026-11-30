@@ -9,10 +9,6 @@ Release to your Apps library, share an installable copy or use your running desk
 1. In Code mode open the source project on the host you want to use. Ask LingXi to build or update the Local App and publish it into Apps. The local-app skill guides the release through the available LocalApp tool.
 2. Open the released revision from Apps and check that it runs. For an update, open Modify on the existing app so the new release uses the same app ID. If the revision changed elsewhere, review the newer source before publishing.
 
-On Desktop, check the published, current, and running revisions separately. A release that changes `dataSchema.version` can be published, but this version of LingXi cannot run the required data migration. Apps shows the pending release and opens the current one. The LocalApp tool reports the migration requirement and the revision it actually opened.
-
-Use `schema: 2` for the manifest format. Keep `dataSchema.version` tied to the existing retained data contract. A browser-only app can keep that version when it adds an independent store and preserves how earlier releases read and write their existing data. Verify the upgrade and rollback on the same app ID with existing records before publishing. An in-place change to existing data requires a verified host migration. `compatibleFrom` describes a range and never runs a migration.
-
 <a id="share-options"></a>
 
 ## Choose how to share a Local App

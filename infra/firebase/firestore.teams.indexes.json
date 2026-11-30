@@ -25,6 +25,14 @@
       ]
     },
     {
+      "collectionGroup": "messages",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "seq", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "friendHandleSearch",
       "queryScope": "COLLECTION",
       "fields": [
@@ -321,6 +329,16 @@
       ]
     },
     {
+      "collectionGroup": "inbox",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "archived", "order": "ASCENDING" },
+        { "fieldPath": "category", "order": "ASCENDING" },
+        { "fieldPath": "isUnread", "order": "ASCENDING" },
+        { "fieldPath": "ref.sourceId", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "inboxNotices",
       "queryScope": "COLLECTION",
       "fields": [
@@ -336,6 +354,16 @@
           "fieldPath": "__name__",
           "order": "ASCENDING"
         }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "seenAt", "order": "ASCENDING" },
+        { "fieldPath": "lastActivityAt", "order": "DESCENDING" },
+        { "fieldPath": "__name__", "order": "ASCENDING" }
       ]
     },
     {
@@ -866,6 +894,21 @@
     },
     {
       "collectionGroup": "inboxNotices",
+      "fieldPath": "*",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "fieldPath": "key",
+      "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION" }]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "fieldPath": "retained",
+      "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION" }]
+    },
+    {
+      "collectionGroup": "inboxNotices",
       "fieldPath": "expiresAt",
       "ttl": true,
       "indexes": []
@@ -877,6 +920,16 @@
       "indexes": []
     },
     {
+      "collectionGroup": "notificationBadges",
+      "fieldPath": "changes",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "notificationReceipts",
+      "fieldPath": "*",
+      "indexes": []
+    },
+    {
       "collectionGroup": "notificationReceipts",
       "fieldPath": "expiresAt",
       "ttl": true,
@@ -884,6 +937,12 @@
     },
     {
       "collectionGroup": "inboxTombstones",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "inboxOperations",
       "fieldPath": "expiresAt",
       "ttl": true,
       "indexes": []

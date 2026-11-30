@@ -5,7 +5,6 @@ import {
   isUnread,
   type InboxFilter,
   type InboxItem,
-  type InboxNoticeTarget,
 } from './contracts.js';
 import type { InboxController } from './controller.js';
 import { inboxErrorText } from './errors.js';
@@ -13,7 +12,7 @@ import './inbox.css';
 
 export interface InboxListProps {
   controller: InboxController;
-  onOpen: (item: InboxItem, noticeTarget?: InboxNoticeTarget) => void | Promise<void>;
+  onOpen: (item: InboxItem) => void | Promise<void>;
   locale?: string;
   activeKey?: string;
   heading: ReactNode;

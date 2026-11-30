@@ -350,6 +350,7 @@ internal fun RootScreen(
     inboxOpen: Boolean = false,
     inboxProjectsRequest: Int = 0,
     onOpenInbox: (() -> Unit)? = null,
+    onOpenInboxAlert: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val resources by rememberUpdatedState(androidx.compose.ui.platform.LocalResources.current)
@@ -3112,6 +3113,9 @@ internal fun RootScreen(
     val inboxForeground = !inboxOpen && tabState?.selected == AppTab.Chats && pushedPages == 0 &&
         !drawerOpenOrOpening && !voiceActive && requestedDeepLink == null && linkedMessageUuid == null
     com.lingxi.code.inbox.InboxPresence(inbox, currentInboxRef.takeIf { inboxForeground })
+    val inlineAlert = inbox?.alert?.collectAsState()?.value?.takeIf {
+        it.disposition == com.lingxi.code.inbox.InboxAlertDisposition.Inline && it.alert.ref == currentInboxRef
+    }
     val activityHead = inboxRow?.let {
         rawSessionState.rows.firstOrNull { row -> canonicalSessionId(row.uuid) == it.ref.conversationId }
     }?.inboxActivityJson?.let { raw ->
@@ -3470,6 +3474,10 @@ internal fun RootScreen(
                     onToggleToolCall = chatViewModel::toggleToolCall,
                     onTogglePlan = chatViewModel::togglePlanExpanded,
                 )
+                if (inbox != null && inlineAlert != null && inboxForeground && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused) {
+                    com.lingxi.code.inbox.InboxAlertStatus(inbox, inlineAlert, onOpenInboxAlert,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp, start = 12.dp, end = 12.dp))
+                }
             }
         }
 

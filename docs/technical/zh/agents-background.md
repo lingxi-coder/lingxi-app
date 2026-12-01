@@ -56,18 +56,18 @@ cargo test --locked -p harness-runtime --features desktop --test background_outp
 
 [源码仓库](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/agent/src/context.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/agent/src/context.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/agent/src/handle.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/agent/src/handle.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/agent/src/runner.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/agent/src/runner.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/agent/src/pool.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/agent/src/pool.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/agent/src/pool/capacity.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/agent/src/pool/capacity.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/runtime/src/desktop/background_agent.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/runtime/src/desktop/background_agent.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/runtime/src/desktop/session_agents.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/runtime/src/desktop/session_agents.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/tasks/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/tasks/src/lib.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/tasks/src/handlers/local_agent.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/tasks/src/handlers/local_agent.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/coordinator/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/coordinator/src/lib.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/runtime/src/parked_agent_restore.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/runtime/src/parked_agent_restore.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/agent/src/context.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/agent/src/context.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/agent/src/handle.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/agent/src/handle.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/agent/src/runner.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/agent/src/runner.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/agent/src/pool.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/agent/src/pool.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/agent/src/pool/capacity.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/agent/src/pool/capacity.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/runtime/src/desktop/background_agent.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/runtime/src/desktop/background_agent.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/runtime/src/desktop/session_agents.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/runtime/src/desktop/session_agents.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/tasks/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/tasks/src/lib.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/tasks/src/handlers/local_agent.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/tasks/src/handlers/local_agent.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/coordinator/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/coordinator/src/lib.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/runtime/src/parked_agent_restore.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/runtime/src/parked_agent_restore.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
 
-- harness-runtime: HEAD 8787397b13aa2b4006cdc619da1f496053c144e6; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 8787397b13aa2b4006cdc619da1f496053c144e6
+- harness-runtime: HEAD 40707ec6dc1ba0776cc8034dad36966fb96b029d; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 40707ec6dc1ba0776cc8034dad36966fb96b029d
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

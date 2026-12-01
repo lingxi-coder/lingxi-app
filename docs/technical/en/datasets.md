@@ -42,11 +42,13 @@ A shared Dataset appears in the conversation as a card. Choose Open latest data 
 
 ## Connect a database or folder
 
-On Desktop open Datasets → Add provider, choose the Type (PostgreSQL, MySQL, SQLite, MongoDB, Redis or Files), a Name and the connection fields, then Save. Passwords are kept in Keychain on this Mac. On the provider’s page use Test connection, Edit or Remove. Expand the provider in the sidebar to see its tables; a table page shows its columns and a Records preview with Filter and Sort by.
+Open Datasets → Add provider (on Web and on Desktop). On Desktop first choose where the credential is kept: Only this Mac, or LingXi Cloud (works when your Mac is off); Web offers LingXi Cloud only. Then choose the Type, a Name and the connection fields, and Save. Only this Mac covers PostgreSQL, MySQL, SQLite, MongoDB, Redis, Files and Object storage; the passwords and keys are kept in Keychain on this Mac, and reads work while this Mac is on. On the provider’s page use Test connection, Edit or Remove. Expand the provider in the sidebar to see its tables; a table page shows its columns and a Records preview with Filter and Sort by.
 
-On a table page choose New live dataset, pick Columns to show, Key columns and an optional partition column, then Create live dataset. Rows stay in the database and are read through the owner’s Mac, which must be awake with LingXi open. A live dataset is shared for reading only; members on Web and phones see Open on LingXi Desktop.
+LingXi Cloud runs PostgreSQL, MySQL, MongoDB, Redis and Object storage for you. Object storage is any S3-compatible service, such as S3, R2, Google Cloud Storage with HMAC keys, OSS or COS, and its CSV, JSON, JSONL and Excel files are tables. It connects from the internet over TLS, which is always on, and only to public addresses, so the database must accept connections from any IP address; private, local and cloud-metadata addresses are refused. The credential is sent once and stored encrypted: afterwards the provider’s page shows only where it connects (the host and user, or the bucket) and Credential set, never the credential. Use Replace credential for a new password or key, Change connection to edit the connection and keep the credential, Test connection, Turn off or Turn on, and Remove.
 
-To publish a report, the owner opens the live dataset’s Report tab on the Mac that holds the data source, chooses Group by, the partition column, the metric and the conversation, then Publish report. That Mac computes and signs the aggregate; raw rows and connection details never leave it.
+On a table page choose New live dataset, pick Columns to show, Key columns and an optional partition column, then Create live dataset. Rows stay in the database. A dataset of a provider on a Mac is read through the owner’s Mac, which must be awake with LingXi open, and members on Web and phones see Open on LingXi Desktop. A dataset of a LingXi Cloud provider is read by LingXi Cloud itself, so the owner and the members read it on Web, Desktop and phones even when the owner’s Mac is off; a table of a LingXi Cloud provider shows its columns, and its records appear once it is a live dataset. A live dataset is shared for reading only, and a share ends the next time it is read after it is revoked.
+
+To publish a report, the owner opens the live dataset’s Report tab, chooses Group by, the partition column, the metric and the conversation, then Publish report. For a provider on a Mac, do it on the Mac that holds the data source: that Mac computes and signs the aggregate, and raw rows and connection details never leave it. For a LingXi Cloud provider, do it on Web or Desktop: LingXi Cloud computes the aggregate itself, and neither rows nor the credential are in the report.
 
 <a id="bindings"></a>
 
@@ -61,15 +63,15 @@ To publish a report, the owner opens the live dataset’s Report tab on the Mac 
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- lingxi-app/packages/teams/DatasetsWorkspace.tsx — Unpublished source (9b5ef03769fe8dd518111f9d618b11da7c9589a6)
-- lingxi-app/packages/teams/dataset-workspace-model.ts — Unpublished source (9b5ef03769fe8dd518111f9d618b11da7c9589a6)
+- lingxi-app/packages/teams/DatasetsWorkspace.tsx — Unpublished source (2e96cdad4dadff776f5bbd43af65ffc2d304282d)
+- lingxi-app/packages/teams/dataset-workspace-model.ts — Unpublished source (2e96cdad4dadff776f5bbd43af65ffc2d304282d)
 - [lingxi-app/packages/teams/DatasetActivity.tsx](https://github.com/lingxi-coder/lingxi-app/blob/adbee3c9b72211c6b1cceffacbf2e3877ad69c40/packages/teams/DatasetActivity.tsx) — Committed source (adbee3c9b72211c6b1cceffacbf2e3877ad69c40)
-- lingxi-app/packages/teams/DatasetConversation.tsx — Unpublished source (9b5ef03769fe8dd518111f9d618b11da7c9589a6)
+- lingxi-app/packages/teams/DatasetConversation.tsx — Unpublished source (2e96cdad4dadff776f5bbd43af65ffc2d304282d)
 - [lingxi-app/packages/teams/DatasetPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/f782f22fab0f137e1206ef8314a2b25e3a225a34/packages/teams/DatasetPage.tsx) — Committed source (f782f22fab0f137e1206ef8314a2b25e3a225a34)
 - [lingxi-app/packages/teams/BotDatasetTaskSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/7fecdf10d044c94cbebbcbb4511ebede0c3c97ed/packages/teams/BotDatasetTaskSettings.tsx) — Committed source (7fecdf10d044c94cbebbcbb4511ebede0c3c97ed)
-- lingxi-app/apps/electron/src/renderer/components/LocalAppDatasets.tsx — Unpublished source (9b5ef03769fe8dd518111f9d618b11da7c9589a6)
+- [lingxi-app/apps/electron/src/renderer/components/LocalAppDatasets.tsx](https://github.com/lingxi-coder/lingxi-app/blob/9b5ef03769fe8dd518111f9d618b11da7c9589a6/apps/electron/src/renderer/components/LocalAppDatasets.tsx) — Committed source (9b5ef03769fe8dd518111f9d618b11da7c9589a6)
 - [lingxi-app/apps/electron/src/renderer/components/LocalAppDataSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/7fecdf10d044c94cbebbcbb4511ebede0c3c97ed/apps/electron/src/renderer/components/LocalAppDataSettings.tsx) — Committed source (7fecdf10d044c94cbebbcbb4511ebede0c3c97ed)
 
-- lingxi-app: HEAD 9b5ef03769fe8dd518111f9d618b11da7c9589a6; Referenced input fingerprint sha256:d207d61584418c6099e3656372f209acee79cfb832ad563753946aed80131f2a
+- lingxi-app: HEAD 2e96cdad4dadff776f5bbd43af65ffc2d304282d; Referenced input fingerprint sha256:d171aedc7cc5b8587442a8a80c6465db009fba7492aed2db944d581e2eb73c37
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

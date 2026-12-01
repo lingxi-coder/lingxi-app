@@ -211,17 +211,17 @@ pub async fn resolve(&self, request_id: u64, response: PermissionResponseDto, to
 
 [源码仓库](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/client/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/client/src/lib.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/client/Cargo.toml](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/client/Cargo.toml) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/client/src/protocol/version.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/client/src/protocol/version.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/client/src/protocol/commands.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/client/src/protocol/commands.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/client/src/protocol/events.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/client/src/protocol/events.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/client/src/adapter/output_stream.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/client/src/adapter/output_stream.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/client/src/protocol/message.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/client/src/protocol/message.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/client/src/adapter/turn.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/client/src/adapter/turn.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/client/src/adapter/permission_gate.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/client/src/adapter/permission_gate.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
-- [harness-runtime/crates/client/src/protocol/permission.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/client/src/protocol/permission.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/client/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/client/src/lib.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/client/Cargo.toml](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/client/Cargo.toml) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/client/src/protocol/version.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/client/src/protocol/version.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/client/src/protocol/commands.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/client/src/protocol/commands.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/client/src/protocol/events.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/client/src/protocol/events.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/client/src/adapter/output_stream.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/client/src/adapter/output_stream.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/client/src/protocol/message.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/client/src/protocol/message.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/client/src/adapter/turn.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/client/src/adapter/turn.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/client/src/adapter/permission_gate.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/client/src/adapter/permission_gate.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [harness-runtime/crates/client/src/protocol/permission.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/client/src/protocol/permission.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
 
-- harness-runtime: HEAD 8787397b13aa2b4006cdc619da1f496053c144e6; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 8787397b13aa2b4006cdc619da1f496053c144e6
+- harness-runtime: HEAD 40707ec6dc1ba0776cc8034dad36966fb96b029d; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 40707ec6dc1ba0776cc8034dad36966fb96b029d
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

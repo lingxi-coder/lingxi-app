@@ -3,6 +3,9 @@ import { useLocalAppWorkspace } from './bridge/useLocalAppWorkspace';
 import type { AppDevelopmentChat } from './bridge/localAppWorkspace';
 import { tr } from './i18n/locale';
 import { useI18n } from './i18n/useI18n';
+import { teamsText } from '../../../../packages/teams/i18n';
+import { DesktopIcon } from './components/DesktopIcon';
+import './components/DesktopNotifications.css';
 import { LocalApps, LocalAppsTopBar } from './components/LocalApps';
 import { LocalAppDatasets } from './components/LocalAppDatasets';
 import './components/LocalApps.css';
@@ -241,13 +244,6 @@ export function App() {
     const timer = window.setTimeout(() => setVisibleModToast(null), toast.timeoutMs);
     return () => window.clearTimeout(timer);
   }, [bridge.conversation.modToast]);
-  const toggleActivityView = () => {
-    if (sessionNavigationBlocked()) return;
-    cancelLocalAppNavigation();
-    setPage('chat');
-    setActivityView(!activityView);
-    bridge.setRuntimeCenterOverviewOpen(!activityView);
-  };
   useEffect(() => {
     const toggle = (event: KeyboardEvent) => {
       if (sessionNavigationBlocked()) return;
@@ -794,7 +790,7 @@ export function App() {
       // Bots is ignored where Bots cannot run: the menu shows that item dimmed.
       // A key brought the person to Teams, so the keyboard comes along: to the open conversation in the sidebar, unless it is in Teams already.
       selectSidebarMode(action, action === 'teams' ? () => { if (!document.activeElement?.closest('.teams-sidebar, .teams-page')) focusTeamsSidebarSoon(); } : undefined);
-    } else if (action === 'toggle-sidebar' && !settingsRoute) {
+    } else if (action === 'toggle-sidebar' && !settingsRoute && page !== 'notifications') {
       setSidebarCollapsed((collapsed) => !collapsed);
     } else if (action === 'team-details' && !settingsRoute) {
       if (page !== 'teams' || !teams.snapshot?.team || botServices) return;
@@ -969,8 +965,6 @@ export function App() {
           <BetaSidebar
             bridge={bridge}
             pageSidebarRef={setPageSidebar}
-            activityView={activityView}
-            onToggleActivityView={toggleActivityView}
             apps={page === 'apps'}
             datasets={page === 'datasets'}
             changes={page === 'changes'}
@@ -983,7 +977,7 @@ export function App() {
             projectReads={projectReads}
             notifications={inbox.api ? {
               active: page === 'notifications', count: notificationCount,
-              label: locale.startsWith('zh') ? '通知' : 'Notifications',
+              label: teamsText(locale)('settings_notifications'),
               open: () => leaveBots(() => openPage('notifications')),
             } : undefined}
             homePanel={inbox.api ? <DesktopInboxPanel inbox={inbox} locale={locale} activeKey={activeInboxKey ?? inboxReading.item?.key} onOpen={openInboxItem} /> : undefined}
@@ -1065,7 +1059,10 @@ export function App() {
           {page === 'messages' && <p style={{ margin: 'auto', color: palette.text3 }}>
             {locale.startsWith('zh') ? '选择一条会话以查看消息' : 'Select a conversation to view messages'}
           </p>}
-          {page === 'notifications' && inbox.notifications ? <NotificationCenter controller={inbox.notifications} locale={locale} onOpen={openNoticeItem} /> : null}
+          {page === 'notifications' && inbox.notifications ? (
+            <NotificationCenter controller={inbox.notifications} locale={locale} onOpen={openNoticeItem}
+              emptyIcon={<DesktopIcon name="bell" size={26} />} />
+          ) : null}
           {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}><TeamsMain teams={teams} friends={friends} locale={locale} drawer={teamsDrawer} panel={teamsPanel} services={botServices} inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)} channelInvite={channelInvite} onChannelInviteHandled={() => setChannelInvite(undefined)} onCloseServices={closeBotServices} onVisibleService={setVisibleService} /></Suspense>}
           <DesktopInboxToast notice={inboxNotice} onPresented={presentInboxNotice}
             api={inbox.api} uid={inbox.uid} locale={locale} onDismiss={dismissInboxNotice} onOpen={notice => {

@@ -87,13 +87,14 @@ const results: Record<string, ReturnType<typeof tk>> = {
   unavailable: tk('notifications_unavailable'),
 };
 
-export function NotificationCenter({ controller, locale, onOpen, includeRoute, focusId, showCachedPreview }: {
+export function NotificationCenter({ controller, locale, onOpen, includeRoute, focusId, showCachedPreview, emptyIcon }: {
   controller: NotificationsController;
   locale: string;
   onOpen: (item: InboxNotice, replace?: boolean) => void | Promise<void>;
   includeRoute?: boolean;
   focusId?: string;
   showCachedPreview?: boolean;
+  emptyIcon?: ReactNode;
 }) {
   const t = useTeamsText(locale);
   const snapshot = useNotificationSnapshot(controller);
@@ -164,21 +165,26 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
   return (
     <section className="lx-notification-center" aria-label={t('settings_notifications')}>
       <h1>{t('settings_notifications')}</h1>
-      {error ? <p role="alert">{t('tw_notification_open_failed')}</p> : null}
+      {error ? <p className="lx-notification-feedback" role="alert">{t('tw_notification_open_failed')}</p> : null}
       {cachedItem ? <article aria-label={t('inbox_notice')}>
         <h2>{cachedItem.title}</h2><p>{label(cachedItem)}</p>
         <p role="status">{t('tw_notification_cached')}</p>
         <button type="button" disabled={!!opening} onClick={() => void open(cachedItem.id, cached.replace)}>{t('common_retry')}</button>
         <button type="button" onClick={() => { intent.current++; setCached(undefined); setOpening(undefined); }}>{t('common_close')}</button>
       </article> : <>
-        {snapshot.error ? <p role="alert">{t('tw_notifications_load_failed')}</p> : null}
-        {snapshot.offline ? <p role="status">{t('remote_offline')}</p> : null}
-        {!snapshot.loaded && !snapshot.error && !snapshot.offline ? <p role="status">{t('teams_loading')}</p> : null}
-        {!groups.length && snapshot.loaded && !snapshot.busy && !snapshot.error && !snapshot.offline ? <p>{t('notifications_empty')}</p> : null}
-        <ul className="lx-notification-list">
+        {snapshot.error ? <p className="lx-notification-feedback" role="alert">{t('tw_notifications_load_failed')}</p> : null}
+        {snapshot.offline ? <p className="lx-notification-feedback" role="status">{t('remote_offline')}</p> : null}
+        {!snapshot.loaded && !snapshot.error && !snapshot.offline ? <p className="lx-notification-feedback" role="status">{t('teams_loading')}</p> : null}
+        {!groups.length && snapshot.loaded && !snapshot.busy && !snapshot.error && !snapshot.offline ? (
+          <p className="lx-notification-empty">
+            {emptyIcon ? <span className="lx-notification-empty-icon" aria-hidden="true">{emptyIcon}</span> : null}
+            {t('notifications_empty')}
+          </p>
+        ) : null}
+        {groups.length ? <ul className="lx-notification-list">
           {groups.map(group => <NotificationGroup key={group.key} items={group.items} locale={locale} row={row} />)}
-        </ul>
-        {snapshot.hasMore ? <button type="button" disabled={snapshot.busy} onClick={() => { void controller.more(); }}>
+        </ul> : null}
+        {snapshot.hasMore ? <button className="lx-notification-more" type="button" disabled={snapshot.busy} onClick={() => { void controller.more(); }}>
           {t('tw_dsw_activity_more')}
         </button> : null}
       </>}

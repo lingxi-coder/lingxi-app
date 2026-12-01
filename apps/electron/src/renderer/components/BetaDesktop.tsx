@@ -471,10 +471,8 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   );
 }
 
-export function BetaSidebar({ activityView = false, onToggleActivityView, bridge, onOpenSettings, scheduled = false, onOpenScheduled, apps = false, onOpenApps, datasets = false, onOpenDatasets, changes = false, botsAvailable = false, teamsUnread = 0, friendsUnread = 0, sidebarMode = 'home', localAppProjects = [], onSelectSidebarMode, modePanel, homePanel, homeView = 'chats', onHomeViewChange, inboxBadge = 0, projectReads, notifications, sidebarCollapsed: collapsedByParent, onSidebarCollapsedChange, onOpenChat, children, topbar, pageSidebarRef }: {
+export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenScheduled, apps = false, onOpenApps, datasets = false, onOpenDatasets, changes = false, botsAvailable = false, teamsUnread = 0, friendsUnread = 0, sidebarMode = 'home', localAppProjects = [], onSelectSidebarMode, modePanel, homePanel, homeView = 'chats', onHomeViewChange, inboxBadge = 0, projectReads, notifications, sidebarCollapsed: collapsedByParent, onSidebarCollapsedChange, onOpenChat, children, topbar, pageSidebarRef }: {
   bridge: UseBridge;
-  activityView?: boolean;
-  onToggleActivityView?(): void;
   onOpenSettings(): void;
   scheduled?: boolean;
   onOpenScheduled?(): void;
@@ -515,9 +513,9 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
   const projectListVisible = sidebarMode === 'home' && (!homePanel || (splitHome && homeView === 'projects')) && !scheduled;
   const [projectsVisited, setProjectsVisited] = useState(false);
   useEffect(() => { if (projectListVisible) setProjectsVisited(true); }, [projectListVisible]);
-  const homePage = sidebarMode === 'home' && !apps && !scheduled && !changes;
+  const notificationsActive = notifications?.active === true;
   // Every sidebar mode (Home, Bots, Teams, Apps) narrows its list with the sidebar's search box (`modePanel(mode, search)`); a page that replaces the sidebar has none, and Friends has a filter field of its own.
-  const searchable = !apps && !datasets && !scheduled && !changes && sidebarMode !== 'friends' && !(sidebarMode === 'home' && homePanel && !projectListVisible);
+  const searchable = !notificationsActive && !apps && !datasets && !scheduled && !changes && sidebarMode !== 'friends' && !(sidebarMode === 'home' && homePanel && !projectListVisible);
   const asideRef = useRef<HTMLElement>(null);
   const railRef = useRef<HTMLElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -556,7 +554,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
   const [showAllSessions, setShowAllSessions] = useState<Record<string, boolean>>({});
   const [pinnedExpanded, setPinnedExpanded] = useState(true);
   const [ownCollapsed, setOwnCollapsed] = useState(false);
-  const sidebarCollapsed = collapsedByParent ?? ownCollapsed;
+  const sidebarCollapsed = notificationsActive || (collapsedByParent ?? ownCollapsed);
   const setSidebarCollapsed = useCallback((collapsed: boolean) => {
     setOwnCollapsed(collapsed);
     onSidebarCollapsedChange?.(collapsed);
@@ -581,7 +579,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
     else if (mode === 'home') onOpenChat?.();
   };
   // What the rail marks as the page the window is on: data-active draws it (global.css), aria-current tells assistive technology.
-  const railMarked = !scheduled && !changes && !notifications?.active;
+  const railMarked = !scheduled && !changes && !notificationsActive;
   const modeMarked = (mode: SidebarMode) => railMarked && sidebarMode === mode;
   const messagesLabel = tr('tw_messages');
   const chatsMarked = modeMarked('home') && homeView === 'chats';
@@ -992,12 +990,11 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
 
   return (
     <>
-    <div className="desktop-navigation" data-collapsed={sidebarCollapsed || undefined} data-workspace={children ? 'true' : undefined} style={{ '--rail-material': t.sidebarBg, '--sidebar-material': t.sidebarPanelBg, '--desktop-surface': t.stageBg, '--desktop-sidebar-width': `${sidebarWidth}px`, '--sidebar-button-surface': t.surface, '--desktop-accent': t.accent, '--text': t.text, '--text3': t.text3, '--nav-panel-border': t.border } as CSSProperties}>
+    <div className="desktop-navigation" data-notifications={notificationsActive || undefined} data-collapsed={sidebarCollapsed || undefined} data-workspace={children ? 'true' : undefined} style={{ '--rail-material': t.sidebarBg, '--sidebar-material': t.sidebarPanelBg, '--desktop-surface': t.stageBg, '--desktop-sidebar-width': `${sidebarWidth}px`, '--sidebar-button-surface': t.surface, '--desktop-accent': t.accent, '--text': t.text, '--text3': t.text3, '--nav-panel-border': t.border } as CSSProperties}>
       <div ref={toolbarRef} className="drag-region desktop-window-toolbar" aria-disabled={bridge.projectCreationOpen || undefined} onClickCapture={blockNavigation}>
         <div className="desktop-sidebar-brand">
-          <button type="button" className="desktop-rail-button desktop-rail-toggle" aria-label={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} aria-controls="desktop-session-sidebar" aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} onClick={() => setSidebarCollapsed(!sidebarCollapsed)}><DesktopIcon name="sidebar" size={19} /></button>
+          {!notificationsActive && <button type="button" className="desktop-rail-button desktop-rail-toggle" aria-label={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} aria-controls="desktop-session-sidebar" aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} onClick={() => setSidebarCollapsed(!sidebarCollapsed)}><DesktopIcon name="sidebar" size={19} /></button>}
           <strong style={{ color: t.text, fontSize: 17, fontWeight: 650, letterSpacing: '-.035em', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>LingXi</strong>
-          {homePage && <button type="button" className="sidebar-header-icon" aria-label={activityView ? tr('desktop_chat_activity_off') : tr('desktop_chat_activity_on')} title={`${tr(activityView ? 'desktop_chat_activity_off' : 'desktop_chat_activity_on')} (⌥⌘U)`} aria-pressed={activityView} onClick={onToggleActivityView ?? (() => { onOpenChat?.(); bridge.setRuntimeCenterOverviewOpen(true); })} style={{ color: activityView ? t.text : t.text3, background: activityView ? t.surfaceActive : undefined }}><DesktopIcon name="bell" size={18} /></button>}
           {searchable && <button type="button" className="sidebar-header-icon" aria-label={tr('desktop_search_chats')} title={tr('desktop_search_chats')} aria-expanded={searchOpen} onClick={() => { setSidebarCollapsed(false); setSearchOpen(true); window.requestAnimationFrame(() => searchInputRef.current?.focus()); }} style={{ color: t.text3 }}><DesktopIcon name="search" size={18} /></button>}
         </div>
         {topbar}
@@ -1005,7 +1002,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
       <div className="desktop-body">
       <nav ref={railRef} className="desktop-nav-rail no-drag" aria-label={tr('desktop_main_navigation')} aria-disabled={bridge.projectCreationOpen || undefined} onClickCapture={blockNavigation}>
         <button type="button" id={`${homeViewId}-chats`} className="desktop-rail-button desktop-rail-workspace desktop-rail-chats" aria-current={chatsMarked ? 'page' : undefined} aria-label={inboxBadge > 0 ? `${messagesLabel} (${inboxBadge})` : messagesLabel} title={messagesLabel} onClick={() => selectHomeView('chats')}><DesktopIcon name="chat" size={20} />{inboxBadge > 0 ? <span className="desktop-rail-count" aria-hidden="true">{unreadBadgeText(inboxBadge)}</span> : null}</button>
-        {notifications ? <button type="button" className="desktop-rail-button" data-active={notifications.active || undefined}
+        {notifications ? <button type="button" className="desktop-rail-button desktop-rail-notifications" data-active={notifications.active || undefined}
           aria-current={notifications.active ? 'page' : undefined}
           aria-label={notifications.count ? `${notifications.label} (${notifications.count})` : notifications.label}
           title={notifications.label} onClick={notifications.open}>

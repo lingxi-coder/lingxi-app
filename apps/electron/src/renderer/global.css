@@ -105,8 +105,8 @@ body {
   transition: flex-basis 170ms cubic-bezier(.2, 0, 0, 1);
 }
 .desktop-navigation:has(.desktop-sidebar[data-resizing='true']) .desktop-sidebar-brand { transition: none; }
-.desktop-navigation[data-collapsed='true'] .desktop-sidebar-brand { flex-basis: calc(env(titlebar-area-x, 0px) + 56px); }
-.desktop-navigation[data-collapsed='true'] .desktop-sidebar-brand > :not(.desktop-rail-toggle) { display: none; }
+.desktop-navigation[data-collapsed='true']:not([data-notifications='true']) .desktop-sidebar-brand { flex-basis: calc(env(titlebar-area-x, 0px) + 56px); }
+.desktop-navigation[data-collapsed='true']:not([data-notifications='true']) .desktop-sidebar-brand > :not(.desktop-rail-toggle) { display: none; }
 .desktop-surface {
   display: flex;
   flex: 1;

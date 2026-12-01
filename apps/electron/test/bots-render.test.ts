@@ -760,6 +760,22 @@ test('the rail tells assistive technology which page it is on with aria-current,
   assert.equal([...bots.matchAll(/aria-current="page"/g)].length, 1, 'one button of the rail is the current page');
 });
 
+test('Notifications has one rail entry and temporarily takes the full workspace', () => {
+  const sidebar = (active: boolean) => render(React.createElement(BetaSidebar, {
+    bridge: sidebarBridge(), onOpenSettings: noop, sidebarCollapsed: false,
+    notifications: { active, label: 'Notifications', count: 3, open: noop },
+  }));
+  const notifications = sidebar(true);
+  assert.deepEqual(currentLabels(notifications), ['Notifications (3)']);
+  assert.equal(buttonLabels(railOf(notifications)).filter(label => label.startsWith('Notifications')).length, 1);
+  assert.match(notifications, /class="desktop-navigation" data-notifications="true" data-collapsed="true"/);
+  assert.match(notifications, /<aside[^>]*id="desktop-session-sidebar"[^>]*aria-hidden="true"/);
+  assert.doesNotMatch(notifications, /class="desktop-rail-button desktop-rail-toggle"/);
+  const messages = sidebar(false);
+  assert.match(messages, /class="desktop-rail-button desktop-rail-toggle"/);
+  assert.doesNotMatch(messages, /data-collapsed|⌥⌘U/);
+});
+
 test('the rail selects the requested workspace and keeps the chat fallback for a standalone sidebar', () => {
   const source = readFileSync(join(process.cwd(), 'src/renderer/components/BetaDesktop.tsx'), 'utf8');
   for (const mode of ['bots', 'teams', 'friends']) assert.match(source, new RegExp(`onClick=\\{\\(\\) => selectMode\\('${mode}'\\)\\}`), mode);

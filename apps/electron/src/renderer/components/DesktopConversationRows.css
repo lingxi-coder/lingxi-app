@@ -1,0 +1,30 @@
+.desktop-shell :is(.tw-row, .lx-inbox-entry, .lx-inbox-probe) {
+  --row-face: 36px;
+  --row-gap: .5rem;
+  --row-inset: .5rem;
+  --row-height: max(58px, 3.625rem);
+}
+
+.desktop-shell :is(.tw-row-main, .lx-inbox-row) {
+  padding-block: .25rem;
+}
+
+.desktop-shell .tw-row-lead .tw-avatar {
+  max-inline-size: var(--row-face);
+  max-block-size: var(--row-face);
+  /* Avatar sets initials size inline for its other callers. */
+  font-size: 1rem !important;
+}
+
+.desktop-shell .lx-inbox-avatar { font-size: 1rem; }
+.desktop-shell .tw-row-title { font-size: .8125rem; }
+.desktop-shell .tw-row-bottom { font-size: .75rem; }
+.desktop-shell .tw-row-time { font-size: .6875rem; }
+
+@container conversation-list (max-width: 15em) {
+  .desktop-shell :is(.tw-row, .lx-inbox-entry, .lx-inbox-probe) {
+    --row-inset: .25rem;
+    --row-gap: .35rem;
+    --row-height: calc(max(var(--row-face), 2.4rem) + 2.65rem);
+  }
+}

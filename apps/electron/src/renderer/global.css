@@ -17,6 +17,7 @@
 @import './components/ErrorBanner.css';
 @import './components/settings/pages/Notifications.css';
 @import './components/DesktopUpdateReminder.css';
+@import './components/DesktopConversationRows.css';
 
 :root {
   --conversation-width: 820px;

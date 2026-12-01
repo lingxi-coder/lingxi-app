@@ -103,7 +103,7 @@ try {
     assert.equal(await run(`document.querySelectorAll('${groupLead}').length`), 1);
     assert.equal(await run(`document.querySelector('${groupLead}').textContent`), 'DR');
     assert.equal(await run(`getComputedStyle(document.querySelector('${groupLead}')).borderRadius`), '50%');
-    assert.equal(await run(`document.querySelector('${groupLead}').getBoundingClientRect().width`), 40);
+    assert.equal(await run(`document.querySelector('${groupLead}').getBoundingClientRect().width`), 36);
     const sidebarWidth = () => run(`document.querySelector('${sidebar}').clientWidth`);
     const initialWidth = await sidebarWidth();
     await click(homeGear);

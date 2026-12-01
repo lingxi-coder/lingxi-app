@@ -168,6 +168,10 @@ async function main() {
     await wait(`!${search} && document.activeElement === ${searchToggle} && ${rowCount(2)}`);
     assert.deepEqual(await run("[...document.querySelectorAll('.lx-inbox-row strong')].map(node => node.textContent)"),
       ['Bob', 'general']);
+    assert.deepEqual(await run(`[...document.querySelectorAll('.lx-inbox-row')].map(row => ({
+      height: row.offsetHeight,
+      avatar: row.querySelector('.tw-row-lead').offsetWidth,
+    }))`), [{ height: 58, avatar: 36 }, { height: 58, avatar: 36 }]);
     // Larger type moves time below the title; the virtualizer must measure this taller layout too.
     await run("document.documentElement.style.fontSize = '32px'");
     await wait(`(() => {

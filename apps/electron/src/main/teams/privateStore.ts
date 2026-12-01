@@ -50,6 +50,7 @@ export interface SavedExecution { schemaVersion: 2; scope: BotChatScope; teamId:
   /** The Bot's maintainer reads its reply before it is posted. Decided once, when the task started, from the Bot's own setting: a later change of the setting does not reach a task that is running. */ hold?: true;
   /** The files of Chat messages in the batch: the model was given them, and a finished task says so. */ files?: { attachmentId: string; sha256: string }[];
   mediaUnsupported?: true;
+  fileInputLimited?: true;
   skipMediaOnly?: true;
   /** The Bot's shared list, offered to the worker of this task. Its writes go through the operation ledger. */ list?: { title: string; description: string; approval?: 'requester' };
   /** The other Bots of the Chat the worker may hand part of the request to: as the service named them when the attempt was granted, so every recovery of that attempt is offered the same. */

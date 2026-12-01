@@ -3119,8 +3119,8 @@
     <string name="teams_files_read_fmt">已读取 %1$s</string>
     <string name="teams_file_error_type">只能发送 PNG、JPEG 图片、PDF 文档和纯文本文件，且文件内容须与其名称相符。</string>
     <string name="teams_file_error_empty">此文件为空。</string>
+    <string name="teams_bot_file_input_limited">部分附件超出了 Bot 的输入大小上限。</string>
     <string name="teams_bot_media_unsupported">此 Bot 的模型无法处理部分或全部媒体附件。</string>
-    <string name="teams_bot_media_upgrade">请更新 Bot 的 Desktop 主机后再发送语音或视频。</string>
     <string name="teams_media_add_video">选择视频</string>
     <string name="teams_media_camera_denied">允许使用相机后即可拍摄视频。</string>
     <string name="teams_media_mic_denied">允许使用麦克风后即可录制语音。</string>

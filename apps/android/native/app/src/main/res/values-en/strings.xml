@@ -3119,8 +3119,8 @@
     <string name="teams_files_read_fmt">Read %1$s</string>
     <string name="teams_file_error_type">Only PNG and JPEG pictures, PDF documents and plain text files can be sent, and a file must be what its name says.</string>
     <string name="teams_file_error_empty">This file is empty.</string>
+    <string name="teams_bot_file_input_limited">One or more attachments exceeded the Bot’s input size limit.</string>
     <string name="teams_bot_media_unsupported">This Bot’s model could not use one or more media attachments.</string>
-    <string name="teams_bot_media_upgrade">Update the Bot’s Desktop host to send it voice messages or videos.</string>
     <string name="teams_media_add_video">Choose videos</string>
     <string name="teams_media_camera_denied">Allow camera access to record a video.</string>
     <string name="teams_media_mic_denied">Allow microphone access to record a voice message.</string>

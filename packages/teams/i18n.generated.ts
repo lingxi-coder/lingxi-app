@@ -257,8 +257,8 @@ export type TeamsKey =
   | 'teams_bot_delegates_to'
   | 'teams_bot_disabled'
   | 'teams_bot_examples_hint'
+  | 'teams_bot_file_input_limited'
   | 'teams_bot_media_unsupported'
-  | 'teams_bot_media_upgrade'
   | 'teams_bot_message'
   | 'teams_bot_not_permitted'
   | 'teams_bot_not_supported'
@@ -1543,8 +1543,8 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   teams_bot_delegates_to: { en: 'May delegate to', 'zh-Hans': '可委托给', 'zh-Hant': '可委派給', ja: '委任できる相手', ko: '위임할 수 있는 Bot' },
   teams_bot_disabled: { en: 'Sharing stopped', 'zh-Hans': '已停止共享', 'zh-Hant': '已停止共享', ja: '共有停止中', ko: '공유 중지됨' },
   teams_bot_examples_hint: { en: 'Examples add to your draft. Review and send when ready.', 'zh-Hans': '示例会加入草稿，请检查后自行发送。', 'zh-Hant': '範例會加入草稿，請檢查後自行傳送。', ja: '入力例は下書きに追加されます。内容を確認してから送信してください。', ko: '예시는 초안에 추가됩니다. 내용을 확인한 뒤 직접 보내세요.' },
+  teams_bot_file_input_limited: { en: 'One or more attachments exceeded the Bot’s input size limit.', 'zh-Hans': '部分附件超出了 Bot 的输入大小上限。', 'zh-Hant': '部分附件超出了 Bot 的輸入大小上限。', ja: '一部の添付ファイルが Bot の入力サイズ上限を超えました。', ko: '일부 첨부 파일이 Bot의 입력 크기 한도를 초과했습니다.' },
   teams_bot_media_unsupported: { en: 'This Bot’s model could not use one or more media attachments.', 'zh-Hans': '此 Bot 的模型无法处理部分或全部媒体附件。', 'zh-Hant': '此 Bot 的模型無法處理部分或全部媒體附件。', ja: 'この Bot のモデルでは一部またはすべての添付メディアを処理できません。', ko: '이 Bot의 모델은 일부 또는 모든 미디어 첨부 파일을 처리할 수 없습니다.' },
-  teams_bot_media_upgrade: { en: 'Update the Bot’s Desktop host to send it voice messages or videos.', 'zh-Hans': '请更新 Bot 的 Desktop 主机后再发送语音或视频。', 'zh-Hant': '請更新 Bot 的 Desktop 主機後再傳送語音或影片。', ja: '音声や動画を送信するには、Bot の Desktop ホストを更新してください。', ko: '음성이나 동영상을 보내려면 Bot의 Desktop 호스트를 업데이트하세요.' },
   teams_bot_message: { en: 'Message Bot', 'zh-Hans': '与 Bot 对话', 'zh-Hant': '與 Bot 對話', ja: 'Bot とチャット', ko: 'Bot과 대화' },
   teams_bot_not_permitted: { en: 'Not permitted', 'zh-Hans': '无使用权限', 'zh-Hant': '無使用權限', ja: '利用権限がありません', ko: '사용 권한 없음' },
   teams_bot_not_supported: { en: 'Not supported', 'zh-Hans': '不支持', 'zh-Hant': '不支援', ja: '非対応', ko: '지원되지 않음' },

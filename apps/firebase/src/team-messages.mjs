@@ -268,7 +268,7 @@ export class TeamMessagesStore {
             ...(m.visualization ? { visualization: null } : {}) } : {}) });
         // Only the newest message is mirrored. An older edit/recall leaves the pointer alone; a recall never leaves its text behind.
         if (c.lastMessage?.id === input.messageId) {
-          update.lastMessage = { ...c.lastMessage, preview: input.operation === 'recall' ? '' : contentPreview(input.text, m.attachments, m.mediaAttachments),
+          update.lastMessage = { ...c.lastMessage, preview: input.operation === 'recall' ? '' : contentPreview(input.text, m.attachments),
             ...(input.operation === 'recall' ? { recalled: true } : {}) };
         }
       }

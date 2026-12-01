@@ -137,14 +137,13 @@ struct TeamMessage: Decodable, Equatable, Identifiable, Sendable {
     var decision: TeamWaitDecision? = nil
     /// Files the message carries, in the order they were added.
     var attachments: [TeamMessageAttachment]? = nil
-    var mediaAttachments: [TeamMessageAttachment]? = nil
     /// On a Bot's reply: the files of this conversation its model was given.
     var readFiles: [TeamReadFile]? = nil
     var resourceRef: DatasetResourceRef? = nil
     var resourceGrant: String? = nil
     var visualization: TeamVisualizationReference? = nil
     /// The files to show: none on a recalled message.
-    var files: [TeamMessageAttachment] { recalled == true ? [] : (attachments ?? []) + (mediaAttachments ?? []) }
+    var files: [TeamMessageAttachment] { recalled == true ? [] : (attachments ?? []) }
     /// The request to show under this message, if it is one a Bot made and it can be read.
     var approvalRequest: TeamListApproval? {
         guard author.kind != "user", recalled != true, waitId != nil, let approval, approval.readable else { return nil }

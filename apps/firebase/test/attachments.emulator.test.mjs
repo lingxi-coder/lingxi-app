@@ -344,9 +344,12 @@ test('media: accepts mixed attachments, retries idempotently, checks readers and
   const sent = await send(args, { conversationId }, member, id);
   assert.deepEqual(await send(args, { conversationId }, member, id), sent);
   const message = await messageData(sent.messageId, conversationId);
-  assert.deepEqual(message.attachments.map(file => file.name), ['notes.pdf']);
-  assert.deepEqual(message.mediaAttachments.map(file => file.name), ['voice.wav']);
+  assert.deepEqual(message.attachments.map(file => file.name), ['voice.wav', 'notes.pdf']);
   assert.deepEqual(await download(recording.uploadId, owner), voice);
+  const messageRef = db.doc(`teams/${teamId}/conversations/${conversationId}/messages/${sent.messageId}`);
+  await messageRef.update({ attachments: message.attachments.slice(1) });
+  await assert.rejects(download(recording.uploadId, owner), { code: 'ATTACHMENT_REVOKED' });
+  await messageRef.update({ attachments: message.attachments });
   await assert.rejects(download(recording.uploadId, { uid: 'stranger' }), { code: 'MEMBERSHIP_REQUIRED' });
   // Losing conversation access also forbids fetching another part.
   const ref = db.doc(`teams/${teamId}/conversations/${conversationId}`);
@@ -358,29 +361,49 @@ test('media: accepts mixed attachments, retries idempotently, checks readers and
   await assert.rejects(download(recording.uploadId, member), { code: 'ATTACHMENT_REVOKED' });
   assert.equal(await partCount(recording.uploadId), 0);
   assert.equal((await chatData(conversationId)).lastMessage.preview, 'notes.pdf');
-  assert.equal((await messageData(sent.messageId, conversationId)).mediaAttachments[0].revoked, true);
+  assert.equal((await messageData(sent.messageId, conversationId)).attachments[0].revoked, true);
 });
 
-test('media: Bot DM requires a worker capability, and the original verified upload sends after upgrade', options, async () => {
+test('media: a damaged video sample is refused and its upload parts are removed', options, async () => {
+  const conversationId = 'chat_channel_video';
+  await messages.execute(owner, { action: 'create', teamId, generation: 1, conversationId, kind: 'channel', title: 'Video', participantUids: [owner.uid, member.uid] });
+  const { playableVideo } = await import('./support/team-media-fixtures.mjs');
+  const video = playableVideo(), broken = Buffer.from(video);
+  broken.writeUInt32BE(0xffffffff, broken.indexOf('mdat') + 4);
+  const metadata = { conversationId, name: 'clip.mp4', mime: 'video/mp4' };
+  assert.equal((await upload(video, metadata)).result.state, 'verified');
+  const rejected = await upload(broken, metadata);
+  assert.equal(rejected.result.code, 'UPLOAD_TYPE_MISMATCH');
+  assert.equal(await partCount(rejected.uploadId), 0);
+});
+
+test('media: Bot DM follows host readiness and reports distinct input statuses', options, async () => {
   await execute('publishSharedBot', publish(), owner);
   await execute('heartbeatDeployment', { ...host, ready: true }, owner);
   await execute('createConversation', { conversationId: botChat, kind: 'bot_dm', title: 'Bot', participantUids: [member.uid], sharedBotIds: [botId] });
   const { wav } = await import('./support/team-media-fixtures.mjs');
   const recording = await upload(wav(16), { conversationId: botChat, name: 'voice.wav', mime: 'audio/wav' });
   const id = ++serial;
-  await assert.rejects(send([recording.uploadId], { conversationId: botChat, targets: [botId] }, member, id), { code: 'BOT_MEDIA_UPGRADE_REQUIRED' });
   assert.equal((await uploadData(recording.uploadId)).state, 'verified');
-  await execute('heartbeatDeployment', { ...host, ready: true, mediaAttachments: true }, owner);
-  const sent = await send([recording.uploadId], { conversationId: botChat, targets: [botId] }, member, id);
-  assert.equal(sent.tasks.length, 1);
-  assert.equal((await messageData(sent.messageId, botChat)).mediaAttachments[0].mime, 'audio/wav');
-  const { taskId } = sent.tasks[0];
-  const started = await execute('startTask', { ...host, taskId, expectedLastChangeSeq: (await chatData(botChat)).lastChangeSeq }, owner);
-  assert.equal(started.execute, true);
-  const finished = await execute('completeTask', { ...host, taskId, permitId: started.permitId,
-    outcome: 'failed', text: '', finishedAt: now, mediaUnsupported: true,
-    inputGrantIds: started.inputs.map(grant => grant.grantId), outputAudience: { mode: 'published_inputs' }, usage: { status: 'missing' },
-  }, owner);
-  assert.equal(finished.replyId, null);
-  assert.equal((await db.doc(`teams/${teamId}/tasks/${taskId}`).get()).data().mediaUnsupported, true);
+  await execute('heartbeatDeployment', { ...host, ready: false }, owner);
+  await assert.rejects(send([recording.uploadId], { conversationId: botChat, targets: [botId] }, member, id), { code: 'HOST_UNAVAILABLE' });
+  await execute('heartbeatDeployment', { ...host, ready: true }, owner);
+  const second = await upload(wav(16), { conversationId: botChat, name: 'voice.wav', mime: 'audio/wav' });
+  for (const [sourceId, messageNumber, reason] of [
+    [recording.uploadId, id, 'mediaUnsupported'],
+    [second.uploadId, ++serial, 'fileInputLimited'],
+  ]) {
+    const sent = await send([sourceId], { conversationId: botChat, targets: [botId] }, member, messageNumber);
+    assert.equal(sent.tasks.length, 1);
+    assert.equal((await messageData(sent.messageId, botChat)).attachments[0].mime, 'audio/wav');
+    const { taskId } = sent.tasks[0];
+    const started = await execute('startTask', { ...host, taskId, expectedLastChangeSeq: (await chatData(botChat)).lastChangeSeq }, owner);
+    assert.equal(started.execute, true);
+    const finished = await execute('completeTask', { ...host, taskId, permitId: started.permitId,
+      outcome: 'failed', text: '', finishedAt: now, [reason]: true,
+      inputGrantIds: started.inputs.map(grant => grant.grantId), outputAudience: { mode: 'published_inputs' }, usage: { status: 'missing' },
+    }, owner);
+    assert.equal(finished.replyId, null);
+    assert.equal((await db.doc(`teams/${teamId}/tasks/${taskId}`).get()).data()[reason], true);
+  }
 });

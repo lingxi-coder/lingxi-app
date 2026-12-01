@@ -1,4 +1,4 @@
-import { teamModelAcceptsMedia, workerAcceptsTeamMedia } from './mediaInput.js';
+import { teamModelAcceptsMedia } from './mediaInput.js';
 import { teamBotDatasetProgram, type DatasetTaskHooks, type DatasetTaskProgram } from './datasetTasks.js';
 import type { DatasetBotScope } from '../../../../../packages/teams/dataset-run.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -312,7 +312,10 @@ const coMentionedNote = (names: readonly string[]): string => `\n\nThe same mess
 /** Model requests of one task over all its attempts, and how often an interrupted attempt is continued before the task ends. */
 const DISPATCH_LIMIT = 32, MAX_RECOVERIES = 2;
 /** A file of a Chat message as the worker is handed it: what the message says about it, the message, and its bytes in base64. */
-const withoutMedia = ({ mediaAttachments: _media, ...message }: ChatSourceMessage) => message;
+function withoutMedia({ attachments, ...message }: ChatSourceMessage): ChatSourceMessage {
+  const files = attachments?.filter(file => !isMediaAttachment(file));
+  return files?.length ? { ...message, attachments: files } : message;
+}
 
 type InputFile = Omit<MessageAttachment, 'revoked'> & { messageId: string; data: string };
 /** The host process or its worker stopped without a verdict: the attempt can be continued from its checkpoint. */
@@ -785,26 +788,14 @@ export class TeamConnector implements LocalTeamHost {
         // What stands between the Bot and an answer, in the order its maintainer can repair it: the local Bot, this app's runtime, the model account.
         let reason: SharedHostBot['reason'];
         try { this.options.store.get(b.instanceId); } catch { reason = 'bot'; }
-        let media = false;
-        if (!reason) try {
-          const { worker } = this.options.binaries();
-          media = await workerAcceptsTeamMedia(worker);
-        } catch { reason = 'runtime'; }
+        if (!reason) try { this.options.binaries(); } catch { reason = 'runtime'; }
         if (!reason) try { const accounts = await this.options.modelAccounts(snapshot.credential_id,snapshot.model_provider,snapshot.provider_account_profiles); assert(); if (!accounts) reason = 'model'; } catch { reason = 'model'; }
         const ready = !reason;
         if (this.resting) throw new Error('TEAM_HOST_RESTING');
         if ((this.heartbeats.get(scopeKey(b)) ?? 0) + 20000 < this.now() || !ready || this.served.get(scopeKey(b))?.state === 'not_ready') {
           const heartbeat = { ...this.hostFields(b), ready, ...(reason ? { healthReason: reason } : {}) };
           const computer = teamComputer(b.teamId);
-          try {
-            await this.command(c, b, 'heartbeatDeployment', {
-              ...heartbeat, ...(computer ? { computer } : {}), ...(ready && media ? { mediaAttachments: true } : {}),
-            });
-          } catch (error) {
-            // Older servers reject the optional field before processing the heartbeat.
-            if ((!computer && !media) || !(error instanceof TeamsApiError) || error.status !== 400 || error.code !== 'INVALID_INPUT') throw error;
-            await this.command(c, b, 'heartbeatDeployment', heartbeat);
-          }
+          await this.command(c, b, 'heartbeatDeployment', computer ? { ...heartbeat, computer } : heartbeat);
           assert(); this.heartbeats.set(scopeKey(b), this.now());
         }
         this.served.set(scopeKey(b), reason ? { state: 'not_ready', reason } : { state: 'ready' });
@@ -1224,18 +1215,17 @@ export class TeamConnector implements LocalTeamHost {
     if (prepared.deployment.definitionDigest !== b.snapshot || prepared.deployment.accountEpoch !== b.accountEpoch || prepared.inputs.some(g => !snapshot.documents.some(d => d.resourceId === g.resourceId && d.digest === g.digest))
       || prepared.inputs.length !== snapshot.documents.length) throw new Error('INPUT_GRANT_REQUIRED');
     const current = source.messages.find(message => message.messageId === prepared.messageId);
-    const media = !unasked ? (current?.mediaAttachments ?? []).filter(file => !file.revoked) : [];
-    const canUseMedia = media.length > 0 && await workerAcceptsTeamMedia(bins.worker);
-    const candidates = media.filter(file => canUseMedia && teamModelAcceptsMedia(snapshot, file.mime));
-    const files = await this.inputFiles(c,b,source.messages,prepared.messageId,signal,candidates); assert();
+    const media = unasked ? [] : (current?.attachments ?? []).filter(file => isMediaAttachment(file) && !file.revoked);
+    const candidates = media.filter(file => teamModelAcceptsMedia(snapshot, file.mime));
+    const history = source.messages.map(withoutMedia);
+    const { files, fileInputLimited } = await this.inputFiles(c,b,history,prepared.messageId,signal,candidates,snapshot.model_protocol); assert();
     const selectedMedia = files.filter(isMediaAttachment);
-    const mediaUnsupported = media.length > selectedMedia.length;
-    const skipMediaOnly = mediaUnsupported && !current?.text.trim() && !files.some(file => file.messageId === prepared.messageId);
-    const messages = source.messages.map(message => {
-      const clean = withoutMedia(message);
-      if (message !== current || !selectedMedia.length) return clean;
+    const mediaUnsupported = media.length > candidates.length;
+    const skipMediaOnly = media.length > 0 && !current?.text.trim() && !files.some(file => file.messageId === prepared.messageId);
+    const messages = history.map(message => {
+      if (message.messageId !== prepared.messageId || !selectedMedia.length) return message;
       const descriptors = media.filter(file => selectedMedia.some(selected => selected.attachmentId === file.attachmentId));
-      return { ...clean, attachments: [...(clean.attachments ?? []), ...descriptors] };
+      return { ...message, attachments: [...(message.attachments ?? []), ...descriptors] };
     });
     const reference = await this.options.privateStore.dataRef(c.uid,{schemaVersion:1,batchId:task.taskId,...scope,expectedSessionRevision:cursor.sessionRevision,
       fromSeqExclusive:cursor.sessionRevision === 0 ? Math.max(0,prepared.messageSeq-200) : cursor.lastMessageSeq,toSeqInclusive:prepared.messageSeq,lastChangeSeq:source.lastChangeSeq,
@@ -1255,6 +1245,7 @@ export class TeamConnector implements LocalTeamHost {
       // A reply the maintainer approves first is text: the service takes a chart only with a reply that is posted at once (`completeTask`).
       ...(!hold && prepared.visualizations === true && prepared.conversationKind === 'channel' ? { visualizations: true } : {}),
       ...(mediaUnsupported ? { mediaUnsupported: true as const } : {}),
+      ...(fileInputLimited ? { fileInputLimited: true as const } : {}),
       ...(skipMediaOnly ? { skipMediaOnly: true as const } : {}),
       ...(files.length ? { files: files.map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 })) } : {}),
       ...(CONTINUABLE_PROTOCOLS.includes(snapshot.model_protocol) && runList(prepared.sharedList,unasked) ? { list: runList(prepared.sharedList,unasked)! } : {}),
@@ -1271,28 +1262,34 @@ export class TeamConnector implements LocalTeamHost {
    * messages from the newest back; together at most what one message may carry. The host reads them through the service as the Bot's
    * maintainer, who reads the Chat. A file its sender took back, or one that does not arrive whole, is left out; any other failure ends
    * this try before a permit is spent. */
-  private async inputFiles(c: TeamAccountContext, b: SharedBotBinding, source: readonly ChatSourceMessage[], currentId: string, signal: AbortSignal, media: readonly MessageAttachment[]): Promise<InputFile[]> {
-    if (!media.length && !source.some(message => message.attachments?.some(file => !file.revoked))) return [];
+  private async inputFiles(c: TeamAccountContext, b: SharedBotBinding, source: readonly ChatSourceMessage[], currentId: string, signal: AbortSignal, media: readonly MessageAttachment[], protocol: string): Promise<{ files: InputFile[]; fileInputLimited: boolean }> {
+    if (!media.length && !source.some(message => message.attachments?.some(file => !file.revoked))) return { files: [], fileInputLimited: false };
     const current = source.find(message => message.messageId === currentId), answered = current?.replyTo && source.find(message => message.messageId === current.replyTo);
     const api = { messages: <T>(command: object) => { this.assert(c); return this.options.service.hostMessages<T>(c, command as Record<string, unknown>); } };
-    const chosen: InputFile[] = [], seen = new Set<string>(); let total = 0;
+    const chosen: InputFile[] = [], seen = new Set<string>();
+    // Gemini's 20 MB inline request includes base64 and non-attachment content.
+    const inlineBudget = media.length && protocol === 'gemini_generate_content' ? 19_000_000 : Infinity;
+    let total = 0, encodedTotal = 0, fileInputLimited = false;
     const ordered = [current, answered || undefined, ...[...source].reverse()];
     const readOrder = ordered.flatMap((message, index) => message
-      ? (index === 0 ? [...(message.attachments ?? []), ...media] : message.attachments ?? []).map(file => ({ file, message }))
+      ? (index === 0 ? [...media, ...(message.attachments ?? [])] : message.attachments ?? []).map(file => ({ file, message }))
       : []);
     for (const { file, message } of readOrder) {
       if (file.revoked || seen.has(file.attachmentId)) continue;
       seen.add(file.attachmentId);
-      // Keep base64 plus request framing within a 20 MB inline request when media is present.
-      const limit = media.length ? 12 * 1024 * 1024 : ATTACHMENT_MESSAGE_BYTES;
-      if (chosen.length >= ATTACHMENT_MESSAGE_FILES || total + file.byteLength > limit) continue;
+      const encodedSize = 4 * Math.ceil(file.byteLength / 3);
+      if (chosen.length >= ATTACHMENT_MESSAGE_FILES || total + file.byteLength > ATTACHMENT_MESSAGE_BYTES
+        || encodedTotal + encodedSize > inlineBudget) {
+        if (media.length && message.messageId === currentId) fileInputLimited = true;
+        continue;
+      }
       let bytes: Uint8Array;
       try { bytes = await downloadAttachment(api, { teamId: b.teamId, generation: b.generation }, file, signal); }
       catch (error) { if (/^ATTACHMENT_/u.test(errorCode(error))) { this.log('team_task_file_skipped', { code: errorCode(error) }); continue; } throw error; }
       const { revoked: _revoked, ...facts } = file;
-      chosen.push({ ...facts, messageId: message.messageId, data: Buffer.from(bytes).toString('base64') }); total += file.byteLength;
+      chosen.push({ ...facts, messageId: message.messageId, data: Buffer.from(bytes).toString('base64') }); total += file.byteLength; encodedTotal += encodedSize;
     }
-    return chosen;
+    return { files: chosen, fileInputLimited };
   }
   /** One worker attempt under the record's current permit, and what it ends in: a delivered result, a question, or an interruption left for recovery. */
   private async resultScope(c: TeamAccountContext, record: SavedExecution, sharedRoot: string): Promise<{ storageRoot: string; scope: BotChatScope }> {
@@ -1702,10 +1699,11 @@ export class TeamConnector implements LocalTeamHost {
   private async saveResult(c: TeamAccountContext, record: SavedExecution, result: TeamRunResult, synthesized = false) {
     // A Bot that chose silence has nothing to post: no text, no document, no files.
     const declined = !record.privateData && result.status === 'declined' && record.mayDecline === true;
-    const text = record.privateData || declined || record.skipMediaOnly ? '' : result.text || 'The assistant could not complete this request.';
+    const text = record.privateData || declined || (record.skipMediaOnly && (record.mediaUnsupported || record.fileInputLimited)) ? '' : result.text || 'The assistant could not complete this request.';
     const document = !record.privateData && result.document && !declined ? { title: result.document.title, body: result.document.markdown } : undefined;
     const payload = {...record.payload,outcome:declined?'declined':result.status==='completed'?'completed':'failed',text,finishedAt:result.finishedAt,
       ...(record.mediaUnsupported && !declined && !record.privateData ? { mediaUnsupported: true as const } : {}),
+      ...(record.fileInputLimited && !declined && !record.privateData ? { fileInputLimited: true as const } : {}),
       outputAudience:{mode:'published_inputs'},usage:totalUsage(record.usage,result.usage,record.recoveries>0),
       // A finished run was given these files as model input: the worker refuses a batch whose files it cannot show the model.
       ...(!record.privateData && result.status==='completed' && record.files?.length ? { readFiles: record.files } : {}),

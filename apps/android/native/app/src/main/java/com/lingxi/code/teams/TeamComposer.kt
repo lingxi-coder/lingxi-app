@@ -197,8 +197,6 @@ internal fun TeamComposer(
     val validFormats = TeamMessageFormat.valid(formats, text)
     val allowMedia = onChooseFiles != null && TeamAttachments.supportsMedia(conversation.kind)
     var voiceBusy by remember(conversation.id) { mutableStateOf(false) }
-    var voicePreviews by remember(conversation.id) { mutableStateOf<Map<String, ByteArray>>(emptyMap()) }
-    LaunchedEffect(files) { voicePreviews = voicePreviews.filterKeys { name -> files.any { it.name == name } } }
     val canSend = !voiceBusy && validFormats && TeamAttachments.canSend(text, files) && !messaging.submitting && blockedBots.isEmpty() && (editing != null || (staleTargets.isEmpty() && !staleBotDm))
     val hasAskableBots = askable && bots.any { it.selectable && "shared_bot:${it.sharedBotId}" in conversation.participants }
     fun update(value: String, caret: TextRange = TextRange(value.length), targets: Set<String> = draft.targets,
@@ -316,7 +314,7 @@ internal fun TeamComposer(
                     }
                 }
             }
-            TeamDraftFiles(files, refusals, onRemoveFile, onDismissRefusals, voicePreviews)
+            TeamDraftFiles(files, refusals, onRemoveFile, onDismissRefusals)
             blockedBots.forEach { bot ->
                 Text(bot.name + " · " + botAvailabilityText(bot), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
@@ -400,7 +398,6 @@ internal fun TeamComposer(
                     androidx.compose.runtime.key(conversation.id) {
                         TeamVoiceMessageButton(enabled = !messaging.submitting && files.size < TeamAttachments.MESSAGE_FILES,
                             onBusy = { voiceBusy = it }) { voiceFile ->
-                            voicePreviews = voicePreviews + (voiceFile.name to voiceFile.bytes)
                             onChooseFiles?.invoke(listOf(voiceFile))
                         }
                     }

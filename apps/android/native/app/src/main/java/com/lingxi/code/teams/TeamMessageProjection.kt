@@ -169,9 +169,8 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
             v.stringOrNull("editedAt"), v.getString("kind"), if (authorKind == "shared_bot") author.getString("sharedBotId") else null,
             v.stringOrNull("taskId"), v.stringOrNull("artifactId"), v.optJSONArray("targets")?.strings() ?: emptyList(), v.stringOrNull("createdAt"), v.optJSONArray("taskIds")?.strings() ?: emptyList(), author.stringOrNull("displayName"), v.stringOrNull("waitId"),
             TeamListApproval.parse(v.opt("approval")), when (v.opt("decision")) { "approve" -> true; "deny" -> false; else -> null },
-            listOf("attachments", "mediaAttachments").flatMap { field ->
-                if (v.has(field) && !v.isNull(field)) TeamMessageAttachment.list(v.optJSONArray(field) ?: throw TeamMessageFailure("INVALID_DATA")) else emptyList()
-            },
+            if (v.has("attachments") && !v.isNull("attachments"))
+                TeamMessageAttachment.list(v.optJSONArray("attachments") ?: throw TeamMessageFailure("INVALID_DATA")) else emptyList(),
             TeamReadFile.list(v.optJSONArray("readFiles")),
             if (v.isNull("resourceRef")) null else DatasetResourceRef.parse(v.getJSONObject("resourceRef")) ?: throw TeamMessageFailure("INVALID_DATA"),
             v.stringOrNull("resourceGrant"), TeamMentionEntity.parse(v.optJSONArray("mentionEntities"), v.getString("text")),

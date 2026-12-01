@@ -74,8 +74,6 @@ export function messageErrorText(code: string, locale: string): string {
       return t('teams_error_invalid_data');
     case 'REQUEST_QUOTA_EXCEEDED':
       return t('tw_error_quota');
-    case 'BOT_MEDIA_UPGRADE_REQUIRED':
-      return t('teams_bot_media_upgrade');
     case 'ATTACHMENT_TYPE':
     case 'UPLOAD_TYPE_MISMATCH':
       return t('teams_file_error_type');

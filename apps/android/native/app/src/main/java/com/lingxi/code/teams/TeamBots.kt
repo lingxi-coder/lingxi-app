@@ -112,7 +112,7 @@ internal data class TeamTask(val taskId: String, val conversationId: String, val
     val hostWait: Boolean = false,
     /** Another Bot asked for this task (Bot v3 B8). */
     val delegation: TeamTaskDelegation? = null,
-    val mediaUnsupported: Boolean = false) {
+    val mediaUnsupported: Boolean = false, val fileInputLimited: Boolean = false) {
     val terminal get() = state !in setOf("queued", "running", "waiting", "awaiting_approval")
     /** A worker has it or is about to: its state changes within seconds. A waiting task changes only with its answer or its expiry, and one whose reply awaits approval with the maintainer's decision or the end of their time. */
     val busy get() = state == "queued" || state == "running"
@@ -123,7 +123,7 @@ internal data class TeamTask(val taskId: String, val conversationId: String, val
     companion object { fun parse(v: JSONObject) = TeamTask(v.getString("taskId"), v.getString("conversationId"), v.getString("sharedBotId"),
         TeamMemberRef.parse(v.getJSONObject("requester")), v.getString("state"), v.getLong("createdAt"), v.getLong("deadline"), v.stringOrNull("replyId"), v.stringOrNull("artifactId"), v.optJSONObject("usage")?.let(TeamTaskUsage::parse),
         if (v.has("cancelRequestedAt") && !v.isNull("cancelRequestedAt")) v.getLong("cancelRequestedAt") else null, v.optJSONObject("wait")?.let(TeamTaskWait::parse),
-        v.optBoolean("hostWait", false), TeamTaskDelegation.parse(v.optJSONObject("delegation")), v.optBoolean("mediaUnsupported")) }
+        v.optBoolean("hostWait", false), TeamTaskDelegation.parse(v.optJSONObject("delegation")), v.optBoolean("mediaUnsupported"), v.optBoolean("fileInputLimited")) }
 }
 /** The identity of one decision on a request. Made once and sent again unchanged on a retry, so a lost answer cannot post the reply twice. */
 internal data class TeamDecisionIds(val commandId: String = java.util.UUID.randomUUID().toString(), val messageId: String = java.util.UUID.randomUUID().toString(),

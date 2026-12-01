@@ -263,7 +263,8 @@ internal class TeamsWorkspace(
         mutableFileRefusals.update { if (refused.isEmpty()) it - key else it + (key to refused) }
         for (accepted in admission.accepted) {
             val bytes = readable[accepted.index].bytes
-            val file = TeamDraftFile(java.util.UUID.randomUUID().toString(), accepted.name, accepted.mime, bytes.size)
+            val file = TeamDraftFile(java.util.UUID.randomUUID().toString(), accepted.name, accepted.mime, bytes.size,
+                voicePreview = bytes.takeIf { accepted.mime == "audio/wav" })
             mutableDraftFiles.update { it + (key to it[key].orEmpty() + file) }
             lateinit var job: Job
             job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {

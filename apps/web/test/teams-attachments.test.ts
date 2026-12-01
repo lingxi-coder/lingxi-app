@@ -233,6 +233,22 @@ scenario('A file belongs to the conversation it was added in: switching while it
   workspace.close();
 });
 
+scenario('A voice draft can still be previewed after switching conversations', async context => {
+  const { workspace, page } = await openGroup(context, []);
+  const voice = new File([new ArrayBuffer(96)], 'voice.wav', { type: 'audio/wav' });
+  await page.during(() => { workspace.addFiles('test-chat', [voice]); });
+  await page.during(() => workspace.selectConversation('other-chat'));
+  await until(() => workspace.getSnapshot().selectedConversationId === 'other-chat', 'the other chat');
+  assert.deepEqual(workspace.getSnapshot().draftFiles, []);
+  await page.during(() => workspace.selectConversation('test-chat'));
+  await until(() => workspace.getSnapshot().selectedConversationId === 'test-chat', 'back');
+  const draft = workspace.getSnapshot().draftFiles[0]!;
+  assert.equal(draft.voicePreview, voice);
+  await page.during(() => workspace.removeFile('test-chat', draft.uploadId));
+  assert.deepEqual(workspace.getSnapshot().draftFiles, []);
+  workspace.close();
+});
+
 scenario('A message shows its files: a picture in place, a document to open and save, a file that was taken back, and nothing of a recalled message (L2, L4)', async context => {
   const photo = bytesOf(4000, 5), notes = new TextEncoder().encode('Flight CA 981\nGate 12'), stored = new Map<string, Uint8Array>(), calls: string[] = [];
   const picture = attachment('photo.png', 'image/png', photo), text = attachment('notes.txt', 'text/plain', notes), gone = attachment('old.pdf', 'application/pdf', bytesOf(30), { revoked: true });
@@ -299,7 +315,7 @@ test('a Bot reply names the files it read, and a stored message reads them back'
   assert.equal('readFiles' in firestoreMessage('message_0002', { ...stored, readFiles: 'ticket.png' }), false);
 });
 
-test('media: size details and scope admission, mixed legacy reads, and 60-second WAV output', async () => {
+test('media: size details and scope admission, unified attachment reads, and 60-second WAV output', async () => {
   const { limitTeamVoiceWav, voiceWav } = await import('../../../packages/teams/voice-capture.js');
   const { firestoreMessage } = await import('../../../packages/teams/firestore.js');
   const pcm = new Float32Array(16_000 * 61).fill(0.5);
@@ -319,11 +335,11 @@ test('media: size details and scope admission, mixed legacy reads, and 60-second
   assert.deepEqual(admitFiles([], files).refused, [{ name: 'movie.mp4', code: 'ATTACHMENT_TOO_LARGE', byteLength: ATTACHMENT_FILE_BYTES + 1 }]);
   assert.equal(admitFiles([], files, false).accepted.length, 0);
   const sound = attachment('voice.wav', 'audio/wav', voice);
-  const legacy = attachment('old.pdf', 'application/pdf', bytesOf(4));
-  const data = { seq: 1, changeSeq: 1, changeId: 'change_01', kind: 'text', text: '', author: { kind: 'user', uid: 'me' }, attachments: [legacy] };
-  assert.deepEqual(firestoreMessage('message_01', { ...data, mediaAttachments: [sound] }).attachments, [legacy, sound]);
-  assert.deepEqual(firestoreMessage('message_01', data).attachments, [legacy]);
-  assert.equal(firestoreMessage('message_01', { ...data, mediaAttachments: [sound], recalled: true }).attachments, undefined);
+  const document = attachment('notes.pdf', 'application/pdf', bytesOf(4));
+  const data = { seq: 1, changeSeq: 1, changeId: 'change_01', kind: 'text', text: '', author: { kind: 'user', uid: 'me' }, attachments: [document] };
+  assert.deepEqual(firestoreMessage('message_01', { ...data, attachments: [document, sound] }).attachments, [document, sound]);
+  assert.deepEqual(firestoreMessage('message_01', data).attachments, [document]);
+  assert.equal(firestoreMessage('message_01', { ...data, attachments: [document, sound], recalled: true }).attachments, undefined);
 });
 
 scenario('Media downloads when opened and releases the player source when recalled', async context => {

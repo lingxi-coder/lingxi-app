@@ -508,7 +508,8 @@ final class TeamsWorkspace {
         if refused.isEmpty { fileRefusals.removeValue(forKey: key) } else { fileRefusals[key] = refused }
         for accepted in admission.accepted {
             let data = readable[accepted.index].data
-            let file = TeamDraftFile(uploadId: UUID().uuidString, name: accepted.name, mime: accepted.mime, byteLength: data.count)
+            let file = TeamDraftFile(uploadId: UUID().uuidString, name: accepted.name, mime: accepted.mime, byteLength: data.count,
+                                     voicePreview: accepted.mime == "audio/wav" ? data : nil)
             draftFiles[key, default: []].append(file)
             uploads[file.uploadId] = Task { [weak self] in
                 do {

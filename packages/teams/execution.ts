@@ -68,7 +68,7 @@ export interface TeamTaskView {
   state: TaskState; createdAt: number; deadline: number; epoch: number; activeSpentMs: number; cancelRequestedAt?: number;
   /** Outside actions whose outcome nobody has confirmed yet; absent when there are none. */
   unverifiedOperations?: number;
-  wait?: TaskWait; replyId?: string; artifactId?: string; usage?: TaskUsage; mediaUnsupported?: true;
+  wait?: TaskWait; replyId?: string; artifactId?: string; usage?: TaskUsage; mediaUnsupported?: true; fileInputLimited?: true;
   /** Nobody asked the Bot: it was given the message because auto-reply is on, and may leave it unanswered. */
   optional?: true;
   /** Present only while `queued`: the message was sent while the Bot's Desktop was off, so the task waits up to a day for it to come back instead of five minutes. */

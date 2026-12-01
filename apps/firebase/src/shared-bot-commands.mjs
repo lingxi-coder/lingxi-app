@@ -92,6 +92,7 @@ export const approvalOutcomes = ['held', 'approved', 'rejected', 'timeout', 'sup
 /** What a host sends of a run's result: `completeTask` and, for a run that completed, `holdReply`. */
 const result = { ...host, ...task, permitId: executionId, text: replyText, finishedAt: cursor, inputGrantIds: grantIds, outputAudience,
   mediaUnsupported: z.literal(true).optional(),
+  fileInputLimited: z.literal(true).optional(),
   document: artifactDocument.optional(),
   // The files of Chat messages the model was given as input. Kept only where each is a checked file of the task's conversation.
   readFiles: z.array(z.object({ attachmentId: executionId, sha256: digest }).strict()).min(1).max(5).optional(),
@@ -148,7 +149,7 @@ const payloads = {
   listSharedBots: z.object({}).strict(),
   pauseSharedBot: z.object({ sharedBotId: executionId, expectedRevision: positive }).strict(),
   deleteSharedBot: z.object({ sharedBotId: executionId, expectedRevision: positive }).strict(),
-  heartbeatDeployment: z.object({ ...host, ready: z.boolean(), healthReason: z.enum(['bot', 'runtime', 'model']).optional(), computer: botComputer.optional(), mediaAttachments: z.literal(true).optional() }).strict()
+  heartbeatDeployment: z.object({ ...host, ready: z.boolean(), healthReason: z.enum(['bot', 'runtime', 'model']).optional(), computer: botComputer.optional() }).strict()
     .refine(value => !value.ready || value.healthReason === undefined, 'Only an unhealthy deployment has a health reason'),
   activateDeployment: z.object({ deploymentId: executionId, hostId: executionId,
     expectedAccountEpoch: positive, newAccountEpoch: positive }).strict()
@@ -180,8 +181,8 @@ const payloads = {
     outcome: z.enum(['completed', 'failed', 'declined']),
   }).strict().refine(value => !value.revises || value.document, 'A revision needs its document')
     .refine(value => value.privateData || value.outcome === 'declined'
-      ? value.text === '' && !value.document && !value.readFiles && !value.mediaUnsupported
-      : value.text.length > 0 || (value.outcome === 'failed' && value.mediaUnsupported === true && !value.document && !value.readFiles),
+      ? value.text === '' && !value.document && !value.readFiles && !value.mediaUnsupported && !value.fileInputLimited
+      : value.text.length > 0 || (value.outcome === 'failed' && (value.mediaUnsupported === true || value.fileInputLimited === true) && !value.document && !value.readFiles),
       'Only a private or declined run has no reply'),
   // A run's finished reply that its maintainer wants to approve before it is posted (the Bot's `approval` setting): exactly what `completeTask` carries for a
   // run that completed, kept by the service instead of posted. Never a private-data run, a failure or a decline: those end as they do without it.

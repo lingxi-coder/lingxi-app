@@ -20,7 +20,7 @@ export const ATTACHMENT_ACCEPT = `${PHOTO_ATTACHMENT_ACCEPT},application/pdf,tex
 export interface MessageAttachment { attachmentId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string; revoked?: boolean }
 export interface UploadView { uploadId: string; state: 'uploading' | 'verified' | 'attached' | 'failed' | 'revoked'; parts: number; partBytes: number; expiresAt?: number; code?: string }
 /** A file in an unsent message. `sent` is how many of its bytes the service has. */
-export interface DraftFile { uploadId: string; name: string; mime: AttachmentType; byteLength: number; state: 'uploading' | 'ready' | 'failed'; sent: number; error?: string }
+export interface DraftFile { uploadId: string; name: string; mime: AttachmentType; byteLength: number; state: 'uploading' | 'ready' | 'failed'; sent: number; error?: string; voicePreview?: Blob }
 export type FileRefusal = 'ATTACHMENT_TYPE' | 'ATTACHMENT_EMPTY' | 'ATTACHMENT_TOO_LARGE' | 'ATTACHMENT_COUNT' | 'ATTACHMENT_TOTAL';
 
 const TEXT_NAMES = /\.(txt|md|markdown|csv|log)$/iu;

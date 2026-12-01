@@ -3119,8 +3119,8 @@
     <string name="teams_files_read_fmt">읽음: %1$s</string>
     <string name="teams_file_error_type">PNG·JPEG 사진, PDF 문서, 일반 텍스트 파일만 보낼 수 있으며 파일 내용이 이름과 일치해야 합니다.</string>
     <string name="teams_file_error_empty">이 파일은 비어 있습니다.</string>
+    <string name="teams_bot_file_input_limited">일부 첨부 파일이 Bot의 입력 크기 한도를 초과했습니다.</string>
     <string name="teams_bot_media_unsupported">이 Bot의 모델은 일부 또는 모든 미디어 첨부 파일을 처리할 수 없습니다.</string>
-    <string name="teams_bot_media_upgrade">음성이나 동영상을 보내려면 Bot의 Desktop 호스트를 업데이트하세요.</string>
     <string name="teams_media_add_video">동영상 선택</string>
     <string name="teams_media_camera_denied">동영상을 촬영하려면 카메라 접근을 허용하세요.</string>
     <string name="teams_media_mic_denied">음성 메시지를 녹음하려면 마이크 접근을 허용하세요.</string>

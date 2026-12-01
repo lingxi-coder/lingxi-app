@@ -286,7 +286,7 @@ internal fun TeamAttachButton(
  * that were not taken, each with the reason.
  */
 @Composable
-internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileRefusal>, onRemove: (String) -> Unit, onDismissRefusals: () -> Unit, previews: Map<String, ByteArray> = emptyMap()) {
+internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileRefusal>, onRemove: (String) -> Unit, onDismissRefusals: () -> Unit) {
     if (files.isEmpty() && refusals.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag(TeamsTags.DRAFT_FILES), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         files.forEach { file ->
@@ -309,7 +309,7 @@ internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileR
                 }
                 IconButton(onClick = { onRemove(file.uploadId) }) { Icon(Icons.Outlined.Close, remove, Modifier.size(18.dp)) }
             }
-            previews[file.name]?.let { TeamMediaPlayback(it, video = false) }
+            file.voicePreview?.let { TeamMediaPlayback(it, video = false) }
         }
         if (refusals.isNotEmpty()) Row(Modifier.fillMaxWidth().testTag(TeamsTags.REFUSED_FILES), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f).padding(vertical = 6.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -383,7 +383,7 @@ internal fun TeamMessageFiles(message: TeamMessage, own: Boolean, workspace: Tea
             }
             if (file.isMedia) {
                 androidx.compose.runtime.key(file.attachmentId) {
-                    TeamReceivedMedia(file, model, if (own) ({ takingBack = file }) else null)
+                    TeamReceivedMedia(file, model, failures[file.attachmentId], if (own) ({ takingBack = file }) else null)
                 }
                 return@forEach
             }
@@ -426,6 +426,7 @@ internal fun TeamMessageFiles(message: TeamMessage, own: Boolean, workspace: Tea
             confirm = takeBack, destructive = true, onDismiss = { takingBack = null },
             onConfirm = {
                 takingBack = null
+                failures = failures - file.attachmentId
                 scope.launch {
                     try { model.revokeAttachment(file.attachmentId) }
                     catch (error: CancellationException) { throw error }
@@ -463,7 +464,7 @@ private fun InlinePicture(file: TeamMessageAttachment, model: TeamMessagingModel
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingModel, revoke: (() -> Unit)?) {
+private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingModel, revokeError: String?, revoke: (() -> Unit)?) {
     var request by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var loaded by remember { mutableStateOf<ByteArray?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -493,7 +494,7 @@ private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingM
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(stringResource(R.string.teams_file_take_back)) }, onClick = { menu = false; revoke?.invoke() })
         }
-        failed?.let { Text(stringResource(teamsErrorRes(it)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
+        (revokeError ?: failed)?.let { Text(stringResource(teamsErrorRes(it)), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
     }
     LaunchedEffect(request) {
         if (request == 0) return@LaunchedEffect

@@ -33,7 +33,6 @@ struct TeamComposerView: View {
     let onCancelReply: () -> Void
 
     @State private var voiceBusy = false
-    @State private var voicePreviews: [String: Data] = [:]
     private var canSendMedia: Bool { onChooseFiles != nil && !answeringWait && editing == nil && TeamAttachments.supportsMedia(conversation.kind) }
 
     @State private var selection: NSRange?
@@ -131,7 +130,7 @@ struct TeamComposerView: View {
                     ComposerInputSurface(focused: focused) {
                         contextBars
                         chips
-                        TeamDraftFilesView(files: files, refusals: refusals, onRemove: onRemoveFile, onDismissRefusals: onDismissRefusals, voicePreviews: voicePreviews)
+                        TeamDraftFilesView(files: files, refusals: refusals, onRemove: onRemoveFile, onDismissRefusals: onDismissRefusals)
                         editor
                         toolbar
                     }
@@ -423,13 +422,9 @@ struct TeamComposerView: View {
             Spacer(minLength: 4)
             if canSendMedia && !listening {
                 TeamVoiceButton(disabled: busy || files.count >= TeamAttachments.messageFiles, onBusy: { voiceBusy = $0 }) { voice in
-                    voicePreviews[voice.name] = voice.data
                     onChooseFiles?([voice])
                 }
                 .id(conversation.id)
-                .onChange(of: files.map(\.name)) { _, names in
-                    voicePreviews = voicePreviews.filter { names.contains($0.key) }
-                }
             } else {
             Button(action: onVoice) {
                 Image(systemName: listening ? "stop.fill" : "mic").font(.system(size: 18)).foregroundStyle(theme.text2)

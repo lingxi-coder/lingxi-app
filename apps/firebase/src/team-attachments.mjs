@@ -138,7 +138,8 @@ export async function readAttachmentPart(store, { tx, team, identity, command: {
   const chat = await store.conversation(tx, team, upload.conversationId, identity);
   const message = (await tx.get(chat.ref.collection('messages').doc(upload.messageId))).data();
   // A recalled message takes its files with it, however it was recalled.
-  if (upload.state === 'revoked' || !message || message.recalled) deny(410, 'ATTACHMENT_REVOKED');
+  if (upload.state === 'revoked' || !message || message.recalled
+      || !message.attachments?.some(file => file.attachmentId === p.attachmentId && !file.revoked)) deny(410, 'ATTACHMENT_REVOKED');
   if (p.index >= upload.parts) deny(400, 'UPLOAD_PART_INVALID');
   const part = (await tx.get(ref.collection('parts').doc(String(p.index)))).data();
   if (!part) deny(410, 'ATTACHMENT_REVOKED');
@@ -163,14 +164,12 @@ export async function revokeAttachment(store, { tx, team, identity, command: { p
   if (message && !message.recalled) {
     const changeSeq = chat.value.lastChangeSeq + 1, at = new Date(now);
     if (!Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
-    const field = isMediaType(upload.mime) ? 'mediaAttachments' : 'attachments';
-    const files = (message[field] ?? []).map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
-    const changed = { ...message, [field]: files };
-    tx.update(messageRef, { [field]: files, changeSeq, changeId: p.changeId });
+    const attachments = (message.attachments ?? []).map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
+    tx.update(messageRef, { attachments, changeSeq, changeId: p.changeId });
     tx.create(changeRef, { seq: changeSeq, messageId: upload.messageId, operation: 'edit', actorUid: identity.uid, generation: identity.generation,
       textDigest: createHash('sha256').update(message.text, 'utf8').digest('hex'), at });
     const update = { lastChangeSeq: changeSeq, lastChange: { id: p.changeId, seq: changeSeq } };
-    if (chat.value.lastMessage?.id === upload.messageId) update['lastMessage.preview'] = contentPreview(message.text, changed.attachments, changed.mediaAttachments);
+    if (chat.value.lastMessage?.id === upload.messageId) update['lastMessage.preview'] = contentPreview(message.text, attachments);
     tx.update(chat.ref, update);
   }
   return { attachmentId: p.attachmentId, state: 'revoked' };
@@ -191,7 +190,7 @@ export async function taskFiles(tx, team, task, claimed = []) {
 
 /** A message recalled through the service gives up its files at once. Reads first; the returned function writes. */
 export async function recallAttachments(tx, team, message, now) {
-  const live = [...(message.attachments ?? []), ...(message.mediaAttachments ?? [])].filter(a => !a.revoked);
+  const live = (message.attachments ?? []).filter(a => !a.revoked);
   if (!live.length) return () => {};
   const refs = live.map(a => team.collection('uploads').doc(a.attachmentId)), uploads = (await tx.getAll(...refs)).map(doc => doc.data());
   return () => { for (const [index, upload] of uploads.entries()) if (upload?.state === 'attached') {

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { validTeamMedia } from '../src/team-media-format.mjs';
 import { contentPreview } from '../src/team-message-preview.mjs';
 
-import { wav } from './support/team-media-fixtures.mjs';
+import { wav, playableVideo, fragmentedVideo } from './support/team-media-fixtures.mjs';
 
 const box = (kind, ...payload) => {
   const body = Buffer.concat(payload), prefix = Buffer.alloc(8);
@@ -30,7 +30,14 @@ test('Teams voice accepts exactly 60 seconds and rejects empty, forged and trunc
 });
 
 test('Teams video needs a complete MP4 container and H.264 sample description', () => {
-  assert.equal(validTeamMedia('video/mp4', video()), true);
+  assert.equal(validTeamMedia('video/mp4', playableVideo()), true);
+  assert.equal(validTeamMedia('video/mp4', fragmentedVideo()), true);
+  assert.equal(validTeamMedia('video/mp4', video()), false);
+  for (const bytes of [playableVideo(), fragmentedVideo()]) {
+    const media = bytes.indexOf('mdat') + 4;
+    bytes.writeUInt32BE(0xffffffff, media);
+    assert.equal(validTeamMedia('video/mp4', bytes), false);
+  }
   assert.equal(validTeamMedia('video/mp4', video('hvc1')), false);
   assert.equal(validTeamMedia('video/mp4', video('avc1', false)), false);
   assert.equal(validTeamMedia('video/mp4', video('avc1', true, [1, 66, 0, 30, 255, 225, 0, 9, 103])), false);
@@ -38,7 +45,7 @@ test('Teams video needs a complete MP4 container and H.264 sample description', 
   assert.equal(validTeamMedia('video/mp4', wav(48)), false);
 });
 
-test('mixed message previews keep legacy files and skip recalled media', () => {
-  assert.equal(contentPreview('', [{ name: 'legacy.pdf' }], [{ name: 'voice.wav' }, { name: 'video.mp4', revoked: true }]), 'legacy.pdf, voice.wav');
-  assert.equal(contentPreview(' caption ', undefined, [{ name: 'voice.wav' }]), 'caption');
+test('mixed message previews use one list and skip recalled media', () => {
+  assert.equal(contentPreview('', [{ name: 'notes.pdf' }, { name: 'voice.wav' }, { name: 'video.mp4', revoked: true }]), 'notes.pdf, voice.wav');
+  assert.equal(contentPreview(' caption ', [{ name: 'voice.wav' }]), 'caption');
 });

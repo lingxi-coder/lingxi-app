@@ -99,7 +99,6 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
   const [caret, setCaret] = useState(0), [active, setActive] = useState(0), [dismissed, setDismissed] = useState(-1);
   const picker = useRef<HTMLInputElement>(null), photoPicker = useRef<HTMLInputElement>(null), videoPicker = useRef<HTMLInputElement>(null);
   const [voiceBusy, setVoiceBusy] = useState(false);
-  const [voicePreviews, setVoicePreviews] = useState<Record<string, File>>({});
   const allowMedia = supportsMediaAttachments(conversation.kind);
   const [refused, setRefused] = useState<{ name: string; code: FileRefusal; byteLength?: number }[]>([]);
   // Files belong to a new message: an edit and an answer to a Bot's question carry none.
@@ -380,7 +379,6 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
     else {
       setTargets(current => current === targets ? [] : current); setRefused([]);
       workspace.sentFiles(conversation.id, carried);
-      setVoicePreviews(current => Object.fromEntries(Object.entries(current).filter(([id]) => !carried.includes(id))));
       // Changes made while the message was being queued stay.
       if (latest.current.text === body && latest.current.entities === entities && latest.current.formats === formats) update('', [], []);
     }
@@ -417,11 +415,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
           {targets.map(key => <li key={key} className="tw-target">@{botName(key)}
             <button type="button" className="tw-icon-btn" aria-label={t('teams_composer_remove_bot_fmt', botName(key))} onClick={() => setTargets(old => old.filter(value => value !== key))}><Icon name="x" size={12} /></button></li>)}
         </ul> : null}
-        <DraftFiles files={files} locale={locale} voicePreviews={voicePreviews}
-          onRemove={uploadId => {
-            setVoicePreviews(current => Object.fromEntries(Object.entries(current).filter(([id]) => id !== uploadId)));
-            workspace.removeFile(conversation.id, uploadId);
-          }} />
+        <DraftFiles files={files} locale={locale} onRemove={uploadId => workspace.removeFile(conversation.id, uploadId)} />
         {refused.length ? <ul className="tw-file-refusals" role="alert">
           {refused.map((item, index) => <li key={`${item.name}:${index}`}><b>{item.name}</b>: {messageErrorText(item.code, locale)}{item.byteLength !== undefined ?
             ` (${fileSize(item.byteLength, locale)} / ${fileSize(item.code === 'ATTACHMENT_TOTAL' ? ATTACHMENT_MESSAGE_BYTES : ATTACHMENT_FILE_BYTES, locale)})` : ''}</li>)}
@@ -474,7 +468,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
         </div>
         {allowMedia && !editing && !answering && <VoiceComposer locale={locale} onBusy={setVoiceBusy}
           disabled={snapshot.messageBusy || unavailable || files.length >= ATTACHMENT_MESSAGE_FILES}
-          onFile={file => setRefused(workspace.addFiles(conversation.id, [file], true, id => setVoicePreviews(current => ({ ...current, [id]: file }))))} />}
+          onFile={file => setRefused(workspace.addFiles(conversation.id, [file], true))} />}
         {bytes > MESSAGE_BYTES * 0.9 ? <span className="tw-count" data-over={bytes > MESSAGE_BYTES} role="status">{bytes.toLocaleString(intlTag(locale))} / {MESSAGE_BYTES.toLocaleString(intlTag(locale))}</span> : null}
         {editing ? <button type="button" onClick={onClearEditing}>{t('common_cancel')}</button> : null}
         <button type="submit" className="tw-primary tw-send" data-post={newPost || undefined} disabled={snapshot.messageBusy || unavailable || !sendable} aria-label={editing ? t('teams_message_save') : newPost ? postLabel : t('teams_message_send')}>

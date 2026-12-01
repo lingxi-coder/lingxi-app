@@ -20,10 +20,10 @@ export function messagePreview(text) {
 }
 
 /** Text wins over files. When the message consists of files, only available files supply a preview. */
-export function contentPreview(text, attachments, mediaAttachments) {
+export function contentPreview(text, attachments) {
   const preview = messagePreview(text);
   if (preview) return preview;
-  const files = [attachments, mediaAttachments].flatMap(value => Array.isArray(value) ? value : []);
+  const files = Array.isArray(attachments) ? attachments : [];
   const available = files.filter(file => file && !file.revoked && typeof file.name === 'string');
   return messagePreview(available.map(file => file.name).join(', '));
 }

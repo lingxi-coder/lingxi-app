@@ -33,6 +33,7 @@ struct TeamDraftFile: Equatable, Sendable, Identifiable {
     var sent = 0
     /// The service's code, or a local one, when `state` is `failed`.
     var error: String?
+    var voicePreview: Data? = nil
     var id: String { uploadId }
 }
 

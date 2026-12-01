@@ -237,14 +237,13 @@ struct TeamDraftFilesView: View {
     let refusals: [TeamFileRefusal]
     let onRemove: (String) -> Void
     let onDismissRefusals: () -> Void
-    var voicePreviews: [String: Data] = [:]
 
     var body: some View {
         if !files.isEmpty || !refusals.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(files) { file in
                     row(file)
-                    if let voice = voicePreviews[file.name] { TeamDraftVoicePreview(data: voice) }
+                    if let voice = file.voicePreview { TeamDraftVoicePreview(data: voice) }
                 }
                 if !refusals.isEmpty {
                     HStack(alignment: .top, spacing: 8) {

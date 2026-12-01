@@ -88,7 +88,7 @@ export function firestoreMessage(id: string, value: DocumentData): TeamMessage {
   const mentionEntities = value.recalled ? [] : parseMentionEntities(value.text, value.mentionEntities);
   const resourceRef = !value.recalled && isResourceRef(value.resourceRef) ? value.resourceRef : undefined;
   const visualization = value.kind === 'visualization' && !value.recalled ? parseVisualization(value.visualization, id) : undefined;
-  const attachments = value.recalled ? [] : [...attachmentsOf(value.attachments), ...attachmentsOf(value.mediaAttachments)];
+  const attachments = value.recalled ? [] : attachmentsOf(value.attachments);
   const postStats = value.channelPost === true ? decodePostStats(value.postStats) : undefined;
   return { id, seq: value.seq, author: pointerAuthor(value.author), kind: value.kind, text: value.text, changeSeq: value.changeSeq, changeId: value.changeId,
     createdAt: timestamp(value.createdAt), editedAt: timestamp(value.editedAt), ...(value.replyTo ? { replyTo: value.replyTo } : {}),

@@ -27,6 +27,13 @@ internal object TeamHttp {
     private val closing = ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, ArrayBlockingQueue(32), threads)
     private val deadlines = ScheduledThreadPoolExecutor(1, threads).apply { removeOnCancelPolicy = true }
 
+    internal fun requestBody(body: JSONObject): ByteArray {
+        val json = body.toString()
+        // Android's JSON writer escapes '/' even in base64. Send attachment
+        // batches with canonical slashes so they fit the upload request limit.
+        return (if (body.optString("action") == "putUploadParts") json.replace("\\/", "/") else json).toByteArray(Charsets.UTF_8)
+    }
+
     /** [seconds] bounds the whole request; a part of a file gets longer than a command does. */
     suspend fun request(url: String, token: String, body: JSONObject?, seconds: Long = 20): JSONObject = suspendCancellableCoroutine { continuation ->
         val finished = AtomicBoolean(false)
@@ -58,7 +65,9 @@ internal object TeamHttp {
                     socket.setRequestProperty("Authorization", "Bearer $token")
                     if (body != null) {
                         socket.requestMethod = "POST"; socket.doOutput = true; socket.setRequestProperty("Content-Type", "application/json")
-                        socket.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                        val bytes = requestBody(body)
+                        if (body.optString("action") == "putUploadParts") socket.setFixedLengthStreamingMode(bytes.size)
+                        socket.outputStream.use { it.write(bytes) }
                     }
                     val status = socket.responseCode
                     val success = status in 200..299

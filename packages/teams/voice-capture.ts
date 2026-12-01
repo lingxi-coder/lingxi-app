@@ -18,15 +18,24 @@ export function voiceWav(samples: readonly Float32Array[], sampleRate: number): 
   wav.setUint16(20, 1, true); wav.setUint16(22, 1, true); wav.setUint32(24, WAV_RATE, true);
   wav.setUint32(28, WAV_RATE * 2, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true);
   wav.setUint32(36, 0x64617461); wav.setUint32(40, frames * 2, true);
-  const captured = new Float32Array(total);
-  let offset = 0;
-  for (const chunk of samples) { captured.set(chunk, offset); offset += chunk.length; }
-  const ratio = sampleRate / WAV_RATE;
-  for (let i = 0; i < frames; i++) {
-    const position = i * ratio, left = Math.floor(position), fraction = position - left;
-    const first = captured[left]!, second = captured[left + 1] ?? first;
-    const sample = Math.min(1, Math.max(-1, first + (second - first) * fraction));
+  const captured = samples.length === 1 ? samples[0]! : new Float32Array(total);
+  if (samples.length !== 1) {
+    let offset = 0;
+    for (const chunk of samples) { captured.set(chunk, offset); offset += chunk.length; }
+  }
+  const write = (i: number, value: number) => {
+    const sample = Math.min(1, Math.max(-1, value));
     wav.setInt16(WAV_HEADER_BYTES + i * 2, sample < 0 ? sample * 32768 : sample * 32767, true);
+  };
+  if (sampleRate === WAV_RATE) {
+    for (let i = 0; i < frames; i++) write(i, captured[i]!);
+  } else {
+    const ratio = sampleRate / WAV_RATE;
+    for (let i = 0; i < frames; i++) {
+      const position = i * ratio, left = Math.floor(position), fraction = position - left;
+      const first = captured[left]!, second = captured[left + 1] ?? first;
+      write(i, first + (second - first) * fraction);
+    }
   }
   return new Blob([wav.buffer], { type: 'audio/wav' });
 }
@@ -56,19 +65,27 @@ export const startBrowserTeamVoice: StartTeamVoice = async signal => {
   let source: MediaStreamAudioSourceNode | undefined;
   let processor: AudioWorkletNode | undefined;
   let detached = false;
-  const chunks: Float32Array[] = [];
-  let frames = 0;
-  const close = () => {
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  let recording: Promise<Blob> | undefined;
+  let finish!: (samples: Float32Array) => void;
+  let fail!: (reason: unknown) => void;
+  const captured = new Promise<Float32Array>((resolve, reject) => { finish = resolve; fail = reject; });
+  // A permission failure or a cancellation can happen before the composer asks to stop.
+  void captured.catch(() => {});
+  const abort = () => close(signal.reason);
+  const close = (reason?: unknown) => {
     if (detached) return;
     detached = true;
-    signal.removeEventListener('abort', close);
+    clearTimeout(flushTimer);
+    signal.removeEventListener('abort', abort);
     processor?.port.close();
     processor?.disconnect();
     source?.disconnect();
     stream?.getTracks().forEach(track => track.stop());
     void context.close().catch(() => {});
+    if (reason !== undefined) fail(reason);
   };
-  signal.addEventListener('abort', close, { once: true });
+  signal.addEventListener('abort', abort, { once: true });
   try {
     signal.throwIfAborted();
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
@@ -77,21 +94,36 @@ export const startBrowserTeamVoice: StartTeamVoice = async signal => {
     await context.audioWorklet.addModule(new URL('./team-voice-worklet.js?no-inline', import.meta.url).href);
     signal.throwIfAborted();
     source = context.createMediaStreamSource(stream);
-    processor = new AudioWorkletNode(context, 'lingxi-team-voice', { outputChannelCount: [1] });
+    processor = new AudioWorkletNode(context, 'lingxi-team-voice', {
+      outputChannelCount: [1], processorOptions: { maxFrames: Math.floor(VOICE_SECONDS * context.sampleRate) },
+    });
     processor.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
-      if (detached || !data.length || frames >= VOICE_SECONDS * context.sampleRate) return;
-      chunks.push(data);
-      frames += data.length;
+      if (detached) return;
+      finish(data);
+      close();
     };
+    processor.onprocessorerror = () => close(new Error('Recording failed'));
     source.connect(processor).connect(context.destination);
     await context.resume();
     signal.throwIfAborted();
     return {
-      stop: async () => { close(); return voiceWav(chunks, context.sampleRate); },
-      cancel: close,
+      stop: () => {
+        if (!recording) {
+          recording = captured.then(samples => {
+            signal.throwIfAborted();
+            return voiceWav([samples], context.sampleRate);
+          });
+          if (!detached) {
+            flushTimer = setTimeout(() => close(new Error('Recording could not finish')), 3_000);
+            try { processor!.port.postMessage('stop'); } catch (error) { close(error); }
+          }
+        }
+        return recording;
+      },
+      cancel: () => close(new DOMException('Recording cancelled', 'AbortError')),
     };
   } catch (error) {
-    close();
+    close(error);
     throw error;
   }
 };

@@ -302,8 +302,7 @@ internal object TeamExecutionContract {
             }
             if (TeamMentionEntity.valid(entities, text) != entities) fail()
         }
-        val lastPart = (TeamAttachments.FILE_BYTES - 1) / TeamAttachments.PART_BYTES
-        fun partIndex(value: Any?) = integer(value, 0) && (value as Number).toLong() <= lastPart
+        fun partIndex(value: Any?) = TeamAttachments.boundedInt(value, 0 until TeamAttachments.MAX_PARTS)
         when (v.opt("action")) {
             "listSharedBots" -> shape(emptySet())
             "getTask" -> { shape(setOf("taskId")); requireId("taskId") }
@@ -400,13 +399,19 @@ internal object TeamExecutionContract {
                 if (name != TeamAttachments.name(name) || p.opt("mime") !in TeamAttachments.TYPES || !integer(p.opt("byteLength"), 1) ||
                     (p.opt("byteLength") as Number).toLong() > TeamAttachments.FILE_BYTES || !Regex("^[a-f0-9]{64}$").matches(digest)) fail()
             }
-            "putUploadPart" -> {
+            "putUploadParts" -> {
                 shape(setOf("uploadId", "index", "data")); requireId("uploadId")
-                val data = p.opt("data") as? String ?: fail()
-                if (!partIndex(p.opt("index")) || data.length !in 4..4 * ((TeamAttachments.PART_BYTES + 2) / 3) || !Regex("^[A-Za-z0-9+/]+={0,2}$").matches(data)) fail()
+                val index = partIndex(p.opt("index")) ?: fail()
+                val data = p.optJSONArray("data") ?: fail()
+                if (data.length() !in 1..TeamAttachments.UPLOAD_BATCH_PARTS || index + data.length() > TeamAttachments.MAX_PARTS) fail()
+                val base64 = Regex("^[A-Za-z0-9+/]+={0,2}$")
+                for (partIndex in 0 until data.length()) {
+                    val part = data.opt(partIndex) as? String ?: fail()
+                    if (part.length !in 4..TeamAttachments.ENCODED_PART_BYTES || !base64.matches(part)) fail()
+                }
             }
             "finalizeUpload", "cancelUpload" -> { shape(setOf("uploadId")); requireId("uploadId") }
-            "readAttachmentPart" -> { shape(setOf("attachmentId", "index")); requireId("attachmentId"); if (!partIndex(p.opt("index"))) fail() }
+            "readAttachmentParts" -> { shape(setOf("attachmentId", "index")); requireId("attachmentId"); if (partIndex(p.opt("index")) == null) fail() }
             "revokeAttachment" -> { shape(setOf("attachmentId", "changeId")); requireId("attachmentId"); requireId("changeId") }
             "createConversation" -> {
                 shape(setOf("conversationId", "kind", "title", "participantUids", "sharedBotIds")); requireId("conversationId"); ids("sharedBotIds")

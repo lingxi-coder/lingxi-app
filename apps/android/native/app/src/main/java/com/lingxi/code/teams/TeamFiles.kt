@@ -81,19 +81,23 @@ import com.lingxi.code.R
 import com.lingxi.code.theme.ConfirmDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.File
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.UUID
 
 // Files in a Team message (M3-4): choosing them, the unsent files above the message box, and the files of a message in the stream.
 // The rules are in `TeamAttachments`; the uploads belong to `TeamsWorkspace`.
 
-/** Reads chosen files into memory, off the main thread. Nothing is written to disk. */
+/** Prepares chosen files off the main thread and stages large media inputs in the app cache. */
 internal object TeamFileReader {
     /** A picture that has to be made into a JPEG is read up to this size; a larger one is refused as too large. */
     private const val PICTURE_BYTES = 64 * 1024 * 1024
@@ -123,45 +127,72 @@ internal object TeamFileReader {
             type = resolver.getType(uri).orEmpty().let { if (it == "application/octet-stream") "" else it }
             val picture = photo || type.startsWith("image/")
             val movie = video || type.startsWith("video/") || name.substringAfterLast('.').lowercase() in setOf("mp4", "mov")
-            // A file over the limit is refused before it is read.
-            if (!picture && size > TeamAttachments.FILE_BYTES) return refused("ATTACHMENT_TOO_LARGE")
-            val limit = if (picture) PICTURE_BYTES else TeamAttachments.FILE_BYTES
-            val bytes = resolver.openInputStream(uri)?.use { stream ->
-                val out = ByteArrayOutputStream(); val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    coroutineContext.ensureActive()
-                    val count = stream.read(buffer)
-                    if (count < 0) break
-                    out.write(buffer, 0, count)
-                    if (out.size() > limit) return refused("ATTACHMENT_TOO_LARGE", size.takeIf { it > 0 } ?: out.size().toLong())
+            val limit = if (picture && !movie) PICTURE_BYTES else TeamAttachments.FILE_BYTES
+            if (size > limit) return refused("ATTACHMENT_TOO_LARGE")
+
+            if (!picture && !movie) {
+                val output = ByteArrayOutputStream()
+                val copied = copySource(resolver, uri, output, limit) ?: return refused("ATTACHMENT_UNREADABLE")
+                if (copied > limit) return refused("ATTACHMENT_TOO_LARGE", copied)
+                return TeamChosenFile(name, type, output.toByteArray())
+            }
+
+            val suffix = when {
+                !movie -> ".img"
+                name.endsWith(".mov", ignoreCase = true) -> ".mov"
+                else -> ".mp4"
+            }
+            val source = File.createTempFile("team-import-", suffix, context.cacheDir)
+            try {
+                val copied = source.outputStream().use { copySource(resolver, uri, it, limit) } ?: return refused("ATTACHMENT_UNREADABLE")
+                if (copied > limit) return refused("ATTACHMENT_TOO_LARGE", copied)
+                if (movie) return normalizeTeamVideo(context, name, source)
+
+                // A PNG or JPEG within the attachment limit keeps its original bytes.
+                if (copied <= TeamAttachments.FILE_BYTES) {
+                    val prefix = ByteArray(minOf(copied, 8).toInt())
+                    DataInputStream(source.inputStream()).use { it.readFully(prefix) }
+                    val kind = TeamAttachments.pictureType(prefix)
+                    if (kind != null) return TeamChosenFile(name, kind, source.readBytes())
                 }
-                out.toByteArray()
-            } ?: return refused("ATTACHMENT_UNREADABLE")
-            if (movie) return normalizeTeamVideo(context, name, bytes)
-            if (!picture) return TeamChosenFile(name, type, bytes)
-            // A PNG or JPEG within the limit is sent as it is; any other picture (HEIC, WebP, a very large photo) is made into a JPEG.
-            val kind = TeamAttachments.pictureType(bytes)
-            if (kind != null && bytes.size <= TeamAttachments.FILE_BYTES) return TeamChosenFile(name, kind, bytes)
-            val jpeg = TeamPictures.jpeg(bytes, 4096) ?: return refused("ATTACHMENT_TYPE")
-            TeamChosenFile((if ('.' in name) name.substringBeforeLast('.') else name) + ".jpg", "image/jpeg", jpeg)
+                val jpeg = TeamPictures.jpeg(source, 4096) ?: return refused("ATTACHMENT_TYPE")
+                TeamChosenFile(name.substringBeforeLast('.') + ".jpg", "image/jpeg", jpeg)
+            } finally { source.delete() }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { refused("ATTACHMENT_UNREADABLE") }
     }
+
+    private suspend fun copySource(resolver: ContentResolver, uri: Uri, output: OutputStream, limit: Int): Long? =
+        resolver.openInputStream(uri)?.use { input ->
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                coroutineContext.ensureActive()
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                if (total > limit) break
+                output.write(buffer, 0, count)
+            }
+            total
+        }
 }
 
 /** Picture work with `ImageDecoder`, which applies the photo's orientation and never holds a whole large photo decoded. */
 internal object TeamPictures {
     /** The picture no larger than [side] pixels a side, upright; null when the bytes are not a picture this device reads. */
-    fun small(bytes: ByteArray, side: Int): Bitmap? = try {
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+    fun small(bytes: ByteArray, side: Int): Bitmap? = small(ImageDecoder.createSource(ByteBuffer.wrap(bytes)), side)
+
+    private fun small(source: ImageDecoder.Source, side: Int): Bitmap? = try {
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             val largest = maxOf(info.size.width, info.size.height)
             if (largest > side) { val scale = side.toDouble() / largest; decoder.setTargetSize(maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt())) }
         }
     } catch (_: Exception) { null }
 
-    fun jpeg(bytes: ByteArray, side: Int): ByteArray? {
-        val bitmap = small(bytes, side) ?: return null
+    fun jpeg(file: File, side: Int): ByteArray? {
+        val bitmap = small(ImageDecoder.createSource(file), side) ?: return null
         return try { ByteArrayOutputStream().also { if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it)) return null }.toByteArray() } finally { bitmap.recycle() }
     }
 }
@@ -334,7 +365,7 @@ internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileR
                 if (file.retryable) TextButton(onClick = { onRetry(file.uploadId) }) { Text(stringResource(R.string.common_retry)) }
                 IconButton(onClick = { onRemove(file.uploadId) }) { Icon(Icons.Outlined.Close, remove, Modifier.size(18.dp)) }
             }
-            file.voicePreview?.let { TeamMediaPlayback(it, video = false) }
+            file.voicePreview?.let { TeamDraftVoicePlayback(it) }
         }
         if (refusals.isNotEmpty()) Row(Modifier.fillMaxWidth().testTag(TeamsTags.REFUSED_FILES), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f).padding(vertical = 6.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -491,15 +522,16 @@ private fun InlinePicture(file: TeamMessageAttachment, model: TeamMessagingModel
 @Composable
 private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingModel, revokeError: String?, revoke: (() -> Unit)?) {
     var request by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    var loaded by remember { mutableStateOf<ByteArray?>(null) }
+    val context = LocalContext.current
+    var loaded by remember { mutableStateOf<File?>(null) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     val video = file.mime == "video/mp4"
     val label = stringResource(R.string.teams_file_open_fmt, file.name)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val bytes = loaded
-        if (bytes != null) TeamMediaPlayback(bytes, video)
+        val target = loaded
+        if (target != null) TeamMediaPlayback(target, video)
         else Row(
             Modifier.widthIn(max = 320.dp).then(if (video) Modifier.fillMaxWidth().aspectRatio(16f / 9f).heightIn(max = 180.dp) else Modifier.heightIn(min = 48.dp))
                 .clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceVariant)
@@ -514,7 +546,7 @@ private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingM
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(TeamAttachments.size(file.byteLength), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (revoke != null && bytes != null) TextButton(onClick = revoke) { Text(stringResource(R.string.teams_file_take_back)) }
+            if (revoke != null && target != null) TextButton(onClick = revoke) { Text(stringResource(R.string.teams_file_take_back)) }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(stringResource(R.string.teams_file_take_back)) }, onClick = { menu = false; revoke?.invoke() })
@@ -523,10 +555,19 @@ private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingM
     }
     LaunchedEffect(request) {
         if (request == 0) return@LaunchedEffect
+        val target = teamPlaybackFile(context, video)
         busy = true; failed = null
-        try { loaded = model.download(file) }
+        try {
+            withContext(Dispatchers.IO) { target.writeBytes(model.download(file)) }
+            loaded = target
+            busy = false
+            awaitCancellation()
+        }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { failed = (error as? TeamMessageFailure)?.code ?: "ATTACHMENT_UNREADABLE" }
-        finally { busy = false }
+        finally {
+            busy = false
+            withContext(Dispatchers.IO + NonCancellable) { target.delete() }
+        }
     }
 }

@@ -24,6 +24,22 @@ class TeamAttachmentsTest {
     private fun accepted(action: String, payload: JSONObject) = TeamExecutionContract.validate(command(action, payload))
     private fun JSONObject.with(key: String, value: Any?) = JSONObject(toString()).put(key, value)
 
+    @Test
+    fun androidSlashEscapesDoNotExpandTheUploadBatch() {
+        val part = Base64.getEncoder().encodeToString(ByteArray(TeamAttachments.PART_BYTES) { -1 })
+        val batch = JSONObject().put("action", "putUploadParts")
+            .put("payload", JSONObject().put("data", JSONArray(listOf(part, part, part))))
+        val escaped = batch.toString().replace("/", "\\/")
+        val android = object : JSONObject() {
+            override fun toString() = escaped
+        }.put("action", "putUploadParts")
+
+        val encoded = TeamHttp.requestBody(android).toString(Charsets.UTF_8)
+        assertTrue(escaped.length > part.length * 3 + 4096)
+        assertTrue(encoded.length <= part.length * 3 + 4096)
+        assertEquals(part, JSONObject(encoded).getJSONObject("payload").getJSONArray("data").getString(2))
+    }
+
     @Test fun aFileIsSentAsOneOfFourTypesOrNotAtAll() {
         assertEquals("image/png", TeamAttachments.type("a.bin", "image/png"))
         assertEquals("image/jpeg", TeamAttachments.type("a", "IMAGE/JPG"))
@@ -86,15 +102,39 @@ class TeamAttachmentsTest {
     }
 
     @Test fun aFileIsPutTogetherOnlyWhenItIsWhatTheMessageSays() {
-        val bytes = ByteArray(2500) { (it % 251).toByte() }
+        val bytes = ByteArray(5250) { (it % 251).toByte() }
         assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", TeamAttachments.sha256Hex("abc".toByteArray()))
         val file = TeamMessageAttachment("upload_0001", "a.txt", "text/plain", bytes.size, TeamAttachments.sha256Hex(bytes))
-        val parts = listOf(bytes.copyOfRange(0, 1000), bytes.copyOfRange(1000, 2000), bytes.copyOfRange(2000, 2500)).map { Base64.getEncoder().encodeToString(it) }
-        assertArrayEquals(bytes, TeamAttachments.assemble(parts, file))
-        for (wrong in listOf(parts.dropLast(1), listOf(parts[1], parts[0], parts[2]), parts + "!")) {
-            assertEquals("ATTACHMENT_DAMAGED", assertThrows(TeamMessageFailure::class.java) { TeamAttachments.assemble(wrong, file) }.code)
+        val parts = (bytes.indices step 1000).map { start ->
+            Base64.getEncoder().encodeToString(bytes.copyOfRange(start, minOf(start + 1000, bytes.size)))
         }
-        assertThrows(TeamMessageFailure::class.java) { TeamAttachments.assemble(parts, file.copy(sha256 = "0".repeat(64))) }
+        fun page(index: Int, data: List<String>, count: Int = parts.size, id: String = file.attachmentId) =
+            JSONObject().put("attachmentId", id).put("index", index).put("parts", count).put("data", JSONArray(data))
+        fun damaged(block: () -> Unit) =
+            assertEquals("ATTACHMENT_DAMAGED", assertThrows(TeamMessageFailure::class.java) { block() }.code)
+
+        val download = TeamAttachments.Download(file)
+        assertFalse(download.complete)
+        download.append(page(0, parts.take(5)))
+        assertEquals(5, download.nextIndex)
+        assertFalse(download.complete)
+        damaged { download.finish() }
+        download.append(page(5, parts.drop(5)))
+        assertTrue(download.complete)
+        assertArrayEquals(bytes, download.finish())
+
+        for (wrong in listOf(page(0, emptyList()), page(0, parts), page(1, parts.take(5)),
+            page(0, parts.take(5), id = "upload_other"), page(0, listOf("????")))) {
+            damaged { TeamAttachments.Download(file).append(wrong) }
+        }
+        damaged { TeamAttachments.Download(file).apply { append(page(0, parts.take(5))); append(page(5, parts.drop(5), 7)) } }
+        damaged { TeamAttachments.Download(file).apply { append(page(0, parts.take(5), 5)) }.finish() }
+        damaged { TeamAttachments.Download(file).apply { append(page(0, parts.take(5))); append(page(5, listOf(parts[0]))) }.finish() }
+        damaged {
+            TeamAttachments.Download(file.copy(sha256 = "0".repeat(64))).apply {
+                append(page(0, parts.take(5))); append(page(5, parts.drop(5)))
+            }.finish()
+        }
     }
 
     @Test fun onlyAnswersThatMayChangeAreAskedAgain() {
@@ -181,18 +221,24 @@ class TeamAttachmentsTest {
         for ((key, value) in listOf("name" to "dir/a.png", "name" to " a.png", "name" to "", "mime" to "image/gif", "byteLength" to 0, "byteLength" to 10 * mib + 1, "sha256" to "A".repeat(64), "uploadId" to "short")) {
             refused("createUpload", create.with(key, value))
         }
-        accepted("putUploadPart", JSONObject().put("uploadId", "upload_0001").put("index", 14).put("data", "QUJD"))
-        refused("putUploadPart", JSONObject().put("uploadId", "upload_0001").put("index", 15).put("data", "QUJD"))
-        refused("putUploadPart", JSONObject().put("uploadId", "upload_0001").put("index", 0).put("data", "A B="))
-        refused("putUploadPart", JSONObject().put("uploadId", "upload_0001").put("index", 0).put("data", "A".repeat(4 * ((700 * 1024 + 2) / 3) + 4)))
-        accepted("putUploadPart", JSONObject().put("uploadId", "upload_0001").put("index", 0).put("data", Base64.getEncoder().encodeToString(ByteArray(700 * 1024))))
+        fun batch(index: Int, vararg data: String) =
+            JSONObject().put("uploadId", "upload_0001").put("index", index).put("data", JSONArray(data.toList()))
+        accepted("putUploadParts", batch(14, "QUJD"))
+        accepted("putUploadParts", batch(0, "QUJD", "QUJD", Base64.getEncoder().encodeToString(ByteArray(700 * 1024))))
+        refused("putUploadParts", batch(15, "QUJD"))
+        refused("putUploadParts", batch(14, "QUJD", "QUJD"))
+        refused("putUploadParts", batch(0))
+        refused("putUploadParts", batch(0, "QUJD", "QUJD", "QUJD", "QUJD"))
+        refused("putUploadParts", batch(0, "A B="))
+        refused("putUploadParts", batch(0, "A".repeat(4 * ((700 * 1024 + 2) / 3) + 4)))
+        refused("putUploadParts", batch(0, "QUJD").put("data", "QUJD"))
         for (action in listOf("finalizeUpload", "cancelUpload")) {
             accepted(action, JSONObject().put("uploadId", "upload_0001"))
             refused(action, JSONObject().put("uploadId", "upload_0001").put("index", 0))
         }
-        accepted("readAttachmentPart", JSONObject().put("attachmentId", "upload_0001").put("index", 0))
-        refused("readAttachmentPart", JSONObject().put("attachmentId", "upload_0001").put("index", -1))
-        refused("readAttachmentPart", JSONObject().put("attachmentId", "upload_0001"))
+        accepted("readAttachmentParts", JSONObject().put("attachmentId", "upload_0001").put("index", 0))
+        refused("readAttachmentParts", JSONObject().put("attachmentId", "upload_0001").put("index", -1))
+        refused("readAttachmentParts", JSONObject().put("attachmentId", "upload_0001"))
         accepted("revokeAttachment", JSONObject().put("attachmentId", "upload_0001").put("changeId", "change_0001"))
         refused("revokeAttachment", JSONObject().put("attachmentId", "upload_0001"))
     }

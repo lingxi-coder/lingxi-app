@@ -35,7 +35,7 @@ export interface TeamHostApi {
   hostDataOffers?(context: TeamAccountContext, proof: TeamDataProof): Promise<TeamDatasetOffer[]>;
   hostDataOperation?(context: TeamAccountContext, proof: TeamDataProof, accessVersion: number,
     operation: Record<string, unknown>, stepId?: string): Promise<Record<string, unknown>>;
-  hostMessages<T>(context: TeamAccountContext, command: Record<string, unknown>, openVisualization?: OpenBotVisualization): Promise<T>;
+  hostMessages<T>(context: TeamAccountContext, command: Record<string, unknown>, openVisualization?: OpenBotVisualization, signal?: AbortSignal): Promise<T>;
   hostReadChat(context: TeamAccountContext, request: ChatReadRequest): Promise<ChatReadResult>;
   list(uid: string): Promise<{ teams: TeamSummary[] }>;
   onChanged(callback: (event: { invalidated?: boolean }) => void): () => void;
@@ -1265,11 +1265,15 @@ export class TeamConnector implements LocalTeamHost {
   private async inputFiles(c: TeamAccountContext, b: SharedBotBinding, source: readonly ChatSourceMessage[], currentId: string, signal: AbortSignal, media: readonly MessageAttachment[], protocol: string): Promise<{ files: InputFile[]; fileInputLimited: boolean }> {
     if (!media.length && !source.some(message => message.attachments?.some(file => !file.revoked))) return { files: [], fileInputLimited: false };
     const current = source.find(message => message.messageId === currentId), answered = current?.replyTo && source.find(message => message.messageId === current.replyTo);
-    const api = { messages: <T>(command: object) => { this.assert(c); return this.options.service.hostMessages<T>(c, command as Record<string, unknown>); } };
+    const api = { messages: <T>(command: object, downloadSignal?: AbortSignal) => {
+      this.assert(c);
+      return this.options.service.hostMessages<T>(c, command as Record<string, unknown>, undefined, downloadSignal);
+    } };
     const chosen: InputFile[] = [], seen = new Set<string>();
     // Gemini's 20 MB inline request includes base64 and non-attachment content.
     const inlineBudget = media.length && protocol === 'gemini_generate_content' ? 19_000_000 : Infinity;
     let total = 0, encodedTotal = 0, fileInputLimited = false;
+    let attemptedFiles = 0, attemptedBytes = 0;
     const ordered = [current, answered || undefined, ...[...source].reverse()];
     const readOrder = ordered.flatMap((message, index) => message
       ? (index === 0 ? [...media, ...(message.attachments ?? [])] : message.attachments ?? []).map(file => ({ file, message }))
@@ -1283,6 +1287,14 @@ export class TeamConnector implements LocalTeamHost {
         if (media.length && message.messageId === currentId) fileInputLimited = true;
         continue;
       }
+      // Failed or discarded files also spend download capacity. Reserve one
+      // additional message's worth for fallback after the primary selection.
+      if (attemptedFiles >= ATTACHMENT_MESSAGE_FILES * 2 || attemptedBytes + file.byteLength > ATTACHMENT_MESSAGE_BYTES * 2) {
+        if (media.length && message.messageId === currentId) fileInputLimited = true;
+        continue;
+      }
+      attemptedFiles++;
+      attemptedBytes += file.byteLength;
       let bytes: Uint8Array;
       try { bytes = await downloadAttachment(api, { teamId: b.teamId, generation: b.generation }, file, signal); }
       catch (error) { if (/^ATTACHMENT_/u.test(errorCode(error))) { this.log('team_task_file_skipped', { code: errorCode(error) }); continue; } throw error; }
@@ -1292,7 +1304,7 @@ export class TeamConnector implements LocalTeamHost {
         continue;
       }
       const { revoked: _revoked, ...facts } = file;
-      chosen.push({ ...facts, messageId: message.messageId, data: Buffer.from(bytes).toString('base64') }); total += file.byteLength; encodedTotal += encodedSize;
+      chosen.push({ ...facts, messageId: message.messageId, data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64') }); total += file.byteLength; encodedTotal += encodedSize;
     }
     return { files: chosen, fileInputLimited };
   }

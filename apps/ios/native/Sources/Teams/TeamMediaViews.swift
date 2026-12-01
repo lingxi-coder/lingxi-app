@@ -341,7 +341,11 @@ struct TeamDraftVoicePreview: View {
         Group {
             if let url { TeamMediaPlayback(url: url, video: false) }
         }
-        .onAppear { url = try? TeamFileStore.write(data, name: "voice.wav") }
+        .task {
+            guard let preview = try? await TeamFileStore.write(data, name: "voice.wav") else { return }
+            if Task.isCancelled { TeamFileStore.remove(preview); return }
+            url = preview
+        }
         .onDisappear { if let url { TeamFileStore.remove(url) }; url = nil }
     }
 }
@@ -387,8 +391,9 @@ struct TeamReceivedMedia: View {
             defer { loading = false }
             do {
                 let data = try await model.download(file)
-                try Task.checkCancellation()
-                url = try TeamFileStore.write(data, name: file.name)
+                let preview = try await TeamFileStore.write(data, name: file.name)
+                if Task.isCancelled { TeamFileStore.remove(preview); return }
+                url = preview
             } catch where Task.isCancelled {
             } catch {
                 problem = (error as? TeamMessageFailure)?.code ?? "ATTACHMENT_UNREADABLE"

@@ -158,7 +158,7 @@ export class TeamsService {
     try { return await opening; } finally { if (this.dataOpening === opening) this.dataOpening = undefined; }
   }
   /** `keepAfterReset` is only for a request whose answer is spent authority that cannot be asked for again (a start permit): the caller already holds the sending account's context and keeps the answer under that account. */
-  private async request<T>(path = '', body?: unknown, keepAfterReset = false): Promise<T> {
+  private async request<T>(path = '', body?: unknown, keepAfterReset = false, signal?: AbortSignal): Promise<T> {
     this.syncAccount();
     if (!this.uid) throw new Error('SIGN_IN_REQUIRED');
     const uid = this.uid, epoch = this.epoch;
@@ -170,18 +170,18 @@ export class TeamsService {
       if (epoch !== this.epoch || this.account.snapshot().user?.uid !== uid) throw new Error('INVALID_SESSION');
       return token;
     });
-    const result = await transport<T>(path, body);
+    const result = await transport<T>(path, body, signal);
     this.syncAccount();
     if (!keepAfterReset && (epoch !== this.epoch || this.account.snapshot().user?.uid !== uid)) throw new Error('INVALID_SESSION');
     return result;
   }
-  private async checked<T>(expectedUid: string, path = '', body?: unknown): Promise<T> {
+  private async checked<T>(expectedUid: string, path = '', body?: unknown, signal?: AbortSignal): Promise<T> {
     this.syncAccount();
     const currentUid = this.account.snapshot().user?.uid;
     if (currentUid !== expectedUid) throw new Error('INVALID_SESSION');
     const epoch = this.epoch;
     if (!this.uid) throw new Error('SIGN_IN_REQUIRED');
-    const result = await this.request<T>(path, body);
+    const result = await this.request<T>(path, body, false, signal);
     if (epoch !== this.epoch) throw new Error('INVALID_SESSION');
     return result;
   }
@@ -220,7 +220,7 @@ export class TeamsService {
     if (!command || !/^[A-Za-z0-9_-]{8,64}$/u.test(command.teamId) || !Number.isSafeInteger(command.generation) || command.generation < 1) throw new Error('INVALID_INPUT');
     if ('schemaVersion' in command) {
       if (command.schemaVersion !== 1 || !['listSharedBots', 'createConversation', 'submit', 'pauseSharedBot', 'deleteSharedBot', 'answerWait', 'cancelTask', 'getTask', 'listTasks', 'listTriage', 'listHeldReplies', 'approveReply', 'rejectReply', 'readArtifact', 'listArtifactRevisions', 'reviseArtifact', 'listOperations', 'resolveOperation', 'readList', 'writeList', 'listHistory', 'decideWait', 'setConversationPolicy', 'setConversationAutoReply', 'setConversationBotScope', 'endTransfer',
-        'createUpload', 'putUploadPart', 'finalizeUpload', 'cancelUpload', 'readAttachmentPart', 'revokeAttachment'].includes(command.action)) throw new Error('INVALID_INPUT');
+        'createUpload', 'putUploadParts', 'finalizeUpload', 'cancelUpload', 'readAttachmentParts', 'revokeAttachment'].includes(command.action)) throw new Error('INVALID_INPUT');
       if (command.action === 'pauseSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
     } else if (!['create', 'read', 'readStates', 'mutate', 'channelSettings', 'postHistory', 'postInteraction'].includes(command.action)) throw new Error('INVALID_INPUT');
     await this.connect(expectedUid);
@@ -351,12 +351,12 @@ export class TeamsService {
     return result;
   }
 
-  async hostMessages<T>(context: TeamAccountContext, command: Record<string, unknown>, openVisualization?: OpenBotVisualization): Promise<T> {
+  async hostMessages<T>(context: TeamAccountContext, command: Record<string, unknown>, openVisualization?: OpenBotVisualization, signal?: AbortSignal): Promise<T> {
     this.assertHostContext(context);
     if (command.schemaVersion !== 1 || ![
       'listSharedBots', 'publishSharedBot', 'heartbeatDeployment', 'activateDeployment', 'listHostTasks', 'publishChannelMessage',
       'prepareTask', 'validateTask', 'startTask', 'completeTask', 'holdReply', 'pauseTask', 'continueTask', 'getTask',
-      'readTaskList', 'recordOperation', 'writeTaskList', 'readAttachmentPart',
+      'readTaskList', 'recordOperation', 'writeTaskList', 'readAttachmentParts',
       'putTransferPart', 'offerTransfer', 'acceptTransfer', 'readTransferPart', 'completeTransfer', 'declineTask', 'recordTriage', 'listTriage', 'bidReply', 'delegateTask', 'detachDelegation',
     ].includes(command.action as string)) throw new Error('INVALID_INPUT');
     const session = await this.connect(context.uid); this.assertHostContext(context);
@@ -407,7 +407,7 @@ export class TeamsService {
         return finished.result;
       } finally { await file.close(); }
     }
-    const result = await this.checked<T>(context.uid, '/messages', command); this.assertHostContext(context); return result;
+    const result = await this.checked<T>(context.uid, '/messages', command, signal); this.assertHostContext(context); return result;
   }
   /** UI and every Bot read through the same UID/project message service and SDK cache. */
   async hostReadChat(context: TeamAccountContext, request: ChatReadRequest): Promise<ChatReadResult> {

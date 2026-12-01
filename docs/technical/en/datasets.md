@@ -38,11 +38,15 @@ Revoking access or leaving the team affects later reads only. What people alread
 
 A shared Dataset appears in the conversation as a card. Choose Open latest data or Open fixed data, move between Next page and Previous page, Refresh, and Show activity to read its recent changes. With Edit together, Edit record changes the editable fields and Save record stores them; if a save reports that the record changed, load the latest revision and save again.
 
-<a id="data-sources"></a>
+<a id="data-providers"></a>
 
-## Connect a database or file
+## Connect a database or folder
 
-On Desktop open Datasets → Data sources (or New dataset → Databases or Files → Set up data source), choose the host configuration and Test and preview. Set Private preview permissions for who may request a preview and which fields, then Prepare report to publish a reviewed, versioned report into a conversation. MySQL, PostgreSQL, SQLite, MongoDB, Redis, CSV and JSON are read on the owner’s Mac with read-only credentials from Keychain; raw rows and connection details stay there. Disable and revoke ends later reads.
+On Desktop open Datasets → Add provider, choose the Type (PostgreSQL, MySQL, SQLite, MongoDB, Redis or Files), a Name and the connection fields, then Save. Passwords are kept in Keychain on this Mac. On the provider’s page use Test connection, Edit or Remove. Expand the provider in the sidebar to see its tables; a table page shows its columns and a Records preview with Filter and Sort by.
+
+On a table page choose New live dataset, pick Columns to show, Key columns and an optional partition column, then Create live dataset. Rows stay in the database and are read through the owner’s Mac, which must be awake with LingXi open. A live dataset is shared for reading only; members on Web and phones see Open on LingXi Desktop.
+
+To publish a report, the owner opens the live dataset’s Report tab on the Mac that holds the data source, chooses Group by, the partition column, the metric and the conversation, then Publish report. That Mac computes and signs the aggregate; raw rows and connection details never leave it.
 
 <a id="bindings"></a>
 
@@ -57,16 +61,15 @@ On Desktop open Datasets → Data sources (or New dataset → Databases or Files
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- lingxi-app/packages/teams/DatasetsWorkspace.tsx — Unpublished source (4bc8d642fcc2deaa66c762b4163d063b0896b09c)
-- lingxi-app/packages/teams/dataset-workspace-model.ts — Unpublished source (4bc8d642fcc2deaa66c762b4163d063b0896b09c)
-- lingxi-app/packages/teams/DatasetActivity.tsx — Unpublished source (4bc8d642fcc2deaa66c762b4163d063b0896b09c)
-- lingxi-app/packages/teams/DatasetConversation.tsx — Unpublished source (4bc8d642fcc2deaa66c762b4163d063b0896b09c)
+- lingxi-app/packages/teams/DatasetsWorkspace.tsx — Unpublished source (9b5ef03769fe8dd518111f9d618b11da7c9589a6)
+- lingxi-app/packages/teams/dataset-workspace-model.ts — Unpublished source (9b5ef03769fe8dd518111f9d618b11da7c9589a6)
+- [lingxi-app/packages/teams/DatasetActivity.tsx](https://github.com/lingxi-coder/lingxi-app/blob/adbee3c9b72211c6b1cceffacbf2e3877ad69c40/packages/teams/DatasetActivity.tsx) — Committed source (adbee3c9b72211c6b1cceffacbf2e3877ad69c40)
+- lingxi-app/packages/teams/DatasetConversation.tsx — Unpublished source (9b5ef03769fe8dd518111f9d618b11da7c9589a6)
 - [lingxi-app/packages/teams/DatasetPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/f782f22fab0f137e1206ef8314a2b25e3a225a34/packages/teams/DatasetPage.tsx) — Committed source (f782f22fab0f137e1206ef8314a2b25e3a225a34)
 - [lingxi-app/packages/teams/BotDatasetTaskSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/7fecdf10d044c94cbebbcbb4511ebede0c3c97ed/packages/teams/BotDatasetTaskSettings.tsx) — Committed source (7fecdf10d044c94cbebbcbb4511ebede0c3c97ed)
-- lingxi-app/apps/electron/src/renderer/components/LocalAppDatasets.tsx — Unpublished source (4bc8d642fcc2deaa66c762b4163d063b0896b09c)
-- [lingxi-app/apps/electron/src/renderer/components/DesktopDataSources.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0cc2502e48437c626d912745c5d913976fd42eea/apps/electron/src/renderer/components/DesktopDataSources.tsx) — Committed source (0cc2502e48437c626d912745c5d913976fd42eea)
+- lingxi-app/apps/electron/src/renderer/components/LocalAppDatasets.tsx — Unpublished source (9b5ef03769fe8dd518111f9d618b11da7c9589a6)
 - [lingxi-app/apps/electron/src/renderer/components/LocalAppDataSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/7fecdf10d044c94cbebbcbb4511ebede0c3c97ed/apps/electron/src/renderer/components/LocalAppDataSettings.tsx) — Committed source (7fecdf10d044c94cbebbcbb4511ebede0c3c97ed)
 
-- lingxi-app: HEAD 4bc8d642fcc2deaa66c762b4163d063b0896b09c; Referenced input fingerprint sha256:8712b07fbe3f49f3c345222696c9652f0839a9af34f5f4b48fc36619138b8fcf
+- lingxi-app: HEAD 9b5ef03769fe8dd518111f9d618b11da7c9589a6; Referenced input fingerprint sha256:d207d61584418c6099e3656372f209acee79cfb832ad563753946aed80131f2a
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

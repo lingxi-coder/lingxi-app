@@ -70,18 +70,18 @@ These tests validate merge, watcher and startup contracts. Packaged macOS broker
 
 [Source repository](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/core/src/settings/mod.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/core/src/settings/mod.rs) — Committed source (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/core/src/settings/loader.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/core/src/settings/loader.rs) — Committed source (16cded0d03f9cd83b2e69436ee2367200268e088)
-- harness-runtime/crates/core/src/settings/merger.rs — Uncommitted source (16cded0d03f9cd83b2e69436ee2367200268e088)
-- harness-runtime/crates/core/src/settings/schema.rs — Uncommitted source (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/runtime/src/desktop/settings_watch.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/runtime/src/desktop/settings_watch.rs) — Committed source (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/runtime/src/desktop/credentials.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/runtime/src/desktop/credentials.rs) — Committed source (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/platforms/posix/src/secure_storage/factory.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/platforms/posix/src/secure_storage/factory.rs) — Committed source (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/platforms/posix/src/secure_storage/plaintext.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/platforms/posix/src/secure_storage/plaintext.rs) — Committed source (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/permission/src/mode.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/permission/src/mode.rs) — Committed source (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/permission/src/policy_gate.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/permission/src/policy_gate.rs) — Committed source (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/sandbox/src/decision.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/sandbox/src/decision.rs) — Committed source (16cded0d03f9cd83b2e69436ee2367200268e088)
+- [harness-runtime/crates/core/src/settings/mod.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/core/src/settings/mod.rs) — Committed source (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/core/src/settings/loader.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/core/src/settings/loader.rs) — Committed source (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/core/src/settings/merger.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/core/src/settings/merger.rs) — Committed source (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/core/src/settings/schema.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/core/src/settings/schema.rs) — Committed source (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/runtime/src/desktop/settings_watch.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/runtime/src/desktop/settings_watch.rs) — Committed source (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/runtime/src/desktop/credentials.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/runtime/src/desktop/credentials.rs) — Committed source (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/platforms/posix/src/secure_storage/factory.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/platforms/posix/src/secure_storage/factory.rs) — Committed source (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/platforms/posix/src/secure_storage/plaintext.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/platforms/posix/src/secure_storage/plaintext.rs) — Committed source (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/permission/src/mode.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/permission/src/mode.rs) — Committed source (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/permission/src/policy_gate.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/permission/src/policy_gate.rs) — Committed source (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/sandbox/src/decision.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/sandbox/src/decision.rs) — Committed source (8787397b13aa2b4006cdc619da1f496053c144e6)
 
-- harness-runtime: HEAD 16cded0d03f9cd83b2e69436ee2367200268e088; Referenced input fingerprint sha256:7b01bb46bc99ff7073ca8154d1f89da683705b6ea84f93a667bc6fcaa87529e9; Product pin 701adce626a4398453848af3eb03d154f0293c2d
+- harness-runtime: HEAD 8787397b13aa2b4006cdc619da1f496053c144e6; Referenced input fingerprint sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; Product pin 8787397b13aa2b4006cdc619da1f496053c144e6
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

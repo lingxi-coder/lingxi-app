@@ -223,17 +223,17 @@ HookDefinition 包含 blocking、timeout、priority 与 source。阻塞 hook 会
 
 [源码仓库](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/tool-api/src/tool_trait.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/tool-api/src/tool_trait.rs) — 已提交源码 (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/tool-api/src/context.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/tool-api/src/context.rs) — 已提交源码 (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/tool-api/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/tool-api/src/registry.rs) — 已提交源码 (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/tool-api/src/progress.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/tool-api/src/progress.rs) — 已提交源码 (16cded0d03f9cd83b2e69436ee2367200268e088)
-- harness-runtime/crates/orchestrator/src/turn_loop/tool_dispatch.rs — 未提交源码 (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/core/src/host/permission_gate.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/core/src/host/permission_gate.rs) — 已提交源码 (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/hooks/src/definition.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/hooks/src/definition.rs) — 已提交源码 (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/hooks/src/events.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/hooks/src/events.rs) — 已提交源码 (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/hooks/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/hooks/src/registry.rs) — 已提交源码 (16cded0d03f9cd83b2e69436ee2367200268e088)
-- [harness-runtime/crates/mcp/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/16cded0d03f9cd83b2e69436ee2367200268e088/crates/mcp/src/registry.rs) — 已提交源码 (16cded0d03f9cd83b2e69436ee2367200268e088)
+- [harness-runtime/crates/tool-api/src/tool_trait.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/tool-api/src/tool_trait.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/tool-api/src/context.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/tool-api/src/context.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/tool-api/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/tool-api/src/registry.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/tool-api/src/progress.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/tool-api/src/progress.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/orchestrator/src/turn_loop/tool_dispatch.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/orchestrator/src/turn_loop/tool_dispatch.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/core/src/host/permission_gate.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/core/src/host/permission_gate.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/hooks/src/definition.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/hooks/src/definition.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/hooks/src/events.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/hooks/src/events.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/hooks/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/hooks/src/registry.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
+- [harness-runtime/crates/mcp/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/8787397b13aa2b4006cdc619da1f496053c144e6/crates/mcp/src/registry.rs) — 已提交源码 (8787397b13aa2b4006cdc619da1f496053c144e6)
 
-- harness-runtime: HEAD 16cded0d03f9cd83b2e69436ee2367200268e088; 所据文件指纹 sha256:7b01bb46bc99ff7073ca8154d1f89da683705b6ea84f93a667bc6fcaa87529e9; 产品固定版本 701adce626a4398453848af3eb03d154f0293c2d
+- harness-runtime: HEAD 8787397b13aa2b4006cdc619da1f496053c144e6; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 8787397b13aa2b4006cdc619da1f496053c144e6
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

@@ -125,19 +125,19 @@ Implementation evidence: provider_files, provider_file_clients, file_stream_uplo
 
 [Source repository](https://github.com/lingxi-coder/llm-client)
 
-- [llm-client/src/client/mod.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/mod.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/builder.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/builder.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/attachments/resolve.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/attachments/resolve.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/attachments/prepare.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/attachments/prepare.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/client/attachments/cache.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/client/attachments/cache.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/files/service.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/files/service.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/files/policy.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/files/policy.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/files/types.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/files/types.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/src/providers/file_resources.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/providers/file_resources.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/tests/provider_files.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/tests/provider_files.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/tests/file_stream_upload.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/tests/file_stream_upload.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
-- [llm-client/tests/file_deadlines.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/tests/file_deadlines.rs) — Committed source (63c8f7663b7cba7466538213f86c6df4a30442a9)
+- [llm-client/src/client/mod.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/src/client/mod.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
+- [llm-client/src/client/builder.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/src/client/builder.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
+- [llm-client/src/client/attachments/resolve.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/src/client/attachments/resolve.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
+- [llm-client/src/client/attachments/prepare.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/src/client/attachments/prepare.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
+- [llm-client/src/client/attachments/cache.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/src/client/attachments/cache.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
+- [llm-client/src/files/service.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/src/files/service.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
+- [llm-client/src/files/policy.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/src/files/policy.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
+- [llm-client/src/files/types.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/src/files/types.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
+- [llm-client/src/providers/file_resources.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/src/providers/file_resources.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
+- [llm-client/tests/provider_files.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/tests/provider_files.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
+- [llm-client/tests/file_stream_upload.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/tests/file_stream_upload.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
+- [llm-client/tests/file_deadlines.rs](https://github.com/lingxi-coder/llm-client/blob/ad1d8375640129acb7f4e03207170e5159732af0/tests/file_deadlines.rs) — Committed source (ad1d8375640129acb7f4e03207170e5159732af0)
 
-- llm-client: HEAD 63c8f7663b7cba7466538213f86c6df4a30442a9; Referenced input fingerprint sha256:2d8d308d351d3f94a029886f11db1bf931d3b28dd76d93e0f64e50665160e636; Product pin ad1d8375640129acb7f4e03207170e5159732af0
+- llm-client: HEAD ad1d8375640129acb7f4e03207170e5159732af0; Referenced input fingerprint sha256:2a8eee19a86d23cf2f502ac223aacfe2b81d93624dcdda1eb692f6f025e9cf4d; Product pin ad1d8375640129acb7f4e03207170e5159732af0
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

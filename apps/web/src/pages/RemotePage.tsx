@@ -155,6 +155,7 @@ function SignedIn({ uid, locale, route }: { uid: string; locale: Locale; route: 
         hostId={hostId}
         connection={state}
         deviceName={deviceName}
+        onOpenSession={(sessionId) => navigateTo(remoteSessionRoute(hostId, sessionId))}
         onBack={() => {
           // A Bot's chat goes back to its Bot, when this browser knows which; one opened by its address goes to the computer.
           const botId = remote.client.botOfThread(target.sessionId);

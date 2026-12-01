@@ -1,5 +1,5 @@
 import { fileTypeIcon, transcriptRowUuids } from './reuse';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { SessionAgentSummaryDto, StructuredDiffDto } from '@lingxi/bridge-client';
 import { SessionThumbnail } from '../../../../packages/chat-ui/SessionThumbnail';
@@ -39,7 +39,7 @@ function originLabel(locale: Locale, meta: PromptMeta, thisDevice: string): stri
 }
 
 /** The conversation as rows: the reducer's items, grouped the way the desktop groups them. */
-export function TranscriptView({ locale, transcript, running, deviceName, fetchImage }: TranscriptViewProps) {
+export const TranscriptView = memo(function TranscriptView({ locale, transcript, running, deviceName, fetchImage }: TranscriptViewProps) {
   const rows = useMemo(
     () => {
       const items = itemsWithExtras(transcript.conversation.items, transcript.extras, (extra) => describeExtra(locale, extra));
@@ -55,7 +55,7 @@ export function TranscriptView({ locale, transcript, running, deviceName, fetchI
       ))}
     </div>
   );
-}
+});
 
 function Row({ locale, row, transcript, deviceName, fetchImage }: { locale: Locale; row: AgentTranscriptRow; transcript: Transcript; deviceName: string; fetchImage: FetchImage }) {
   switch (row.type) {

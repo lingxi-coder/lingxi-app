@@ -94,11 +94,52 @@
 .rc-badge-direct { color: var(--accent); border-color: var(--accent); }
 
 /* One session */
+.rc-page:has(.rc-chat-workspace) {
+  block-size: 100vh;
+  block-size: 100dvh;
+  min-block-size: 0;
+}
+.rc-page:has(.rc-chat-workspace) > .rc-main {
+  max-inline-size: none;
+  padding: 0;
+}
+.rc-chat-workspace {
+  --conversation-width: 52rem;
+  --chat-gutter: clamp(12px, 3vw, 32px);
+  display: flex;
+  flex: 1;
+  min-block-size: 0;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.rc-chat-sidebar {
+  display: none;
+  flex: 0 0 clamp(14rem, 21vw, 18rem);
+  min-inline-size: 0;
+  padding: 12px;
+  border-inline-end: 1px solid var(--line);
+  background: var(--surface-2);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.rc-chat-sidebar h2 { margin: 8px 8px 12px; color: var(--ink-3); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.rc-chat-sidebar .rc-list { gap: 2px; }
+.rc-chat-sidebar .rc-row { padding: 8px; gap: 6px; border: 0; background: transparent; }
+.rc-chat-sidebar .rc-row:is(:hover, :focus-visible) { outline: none; background: var(--bg-strong); }
+.rc-chat-sidebar .rc-row[aria-current="page"] { background: var(--accent-soft); }
+.rc-chat-sidebar .rc-row[aria-current="page"]:focus-visible { background: var(--bg-strong); color: var(--accent-strong); }
+.rc-chat-sidebar .rc-row-sub:empty { display: none; }
+.rc-chat-sidebar .rc-row-main :is(strong, .rc-row-sub) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rc-chat-sidebar .rc-row-main strong { font-size: 13px; }
+.rc-chat-sidebar .rc-row-sub { font-size: 11px; }
+@media (min-width: 960px) {
+  .rc-chat-sidebar { display: block; }
+}
 .rc-session {
   --send-failure-border: var(--line-strong);
   --send-failure-surface: var(--surface);
   --send-failure-text: var(--ink);
   flex: 1;
+  min-inline-size: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -109,19 +150,47 @@
 .rc-session-title { flex: 1; min-width: 0; }
 .rc-session-title :is(h1, h2) { margin: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc-session-title p { margin: 0; color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rc-scroll { flex: 1; min-height: 40vh; max-height: calc(100dvh - 300px); overflow-y: auto; padding: 4px 0; overscroll-behavior: contain; }
-.rc-older { width: 100%; margin-bottom: 8px; }
-.rc-transcript { display: flex; flex-direction: column; gap: 10px; }
+.rc-stage { position: relative; display: flex; flex: 1; min-block-size: 0; }
+.rc-scroll { flex: 1; min-inline-size: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable both-edges; }
+.rc-scroll[data-following="true"] { overflow-anchor: none; }
+.rc-scroll:focus-visible { outline: none; background: color-mix(in srgb, var(--bg) 86%, var(--surface-2)); }
+.rc-chat-column {
+  box-sizing: border-box;
+  inline-size: min(100%, calc(var(--conversation-width) + 2 * var(--chat-gutter)));
+  margin-inline: auto;
+  padding-inline: var(--chat-gutter);
+}
+.rc-feed { display: flex; flex-direction: column; gap: 14px; min-block-size: 100%; padding-block: clamp(16px, 4vh, 36px) 44px; }
+.rc-older { align-self: center; min-block-size: 36px; }
+.rc-welcome { margin: auto; text-align: center; }
+.rc-welcome h2 { margin: 0; font-size: clamp(1.35rem, 3vw, 2rem); font-weight: 600; letter-spacing: -.025em; text-wrap: balance; }
+.rc-jump-position { position: absolute; inset-inline: 0; inset-block-end: 4px; display: flex; justify-content: center; pointer-events: none; }
+.rc-jump-position .rc-jump { pointer-events: auto; background: var(--surface); color: var(--ink); box-shadow: 0 2px 12px rgb(0 0 0 / 15%); }
+.rc-dock {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding-block-end: max(12px, env(safe-area-inset-bottom));
+  max-block-size: 70vh;
+  max-block-size: 70dvh;
+  overflow-y: auto;
+}
+.rc-dock:empty { display: none; }
+.rc-dock > .rc-pending, .rc-dock > .rc-files[open] { max-block-size: 28vh; max-block-size: 28dvh; overflow-y: auto; }
+.rc-transcript { display: flex; flex-direction: column; gap: 12px; }
 
 .rc-user, .rc-assistant, .rc-bubble, .rc-plain, .rc-code, .rc-note { unicode-bidi: isolate; }
-.rc-user { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.rc-user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.rc-transcript > .rc-user:not(:first-child) { margin-block-start: 12px; }
 .rc-origin { color: var(--ink-3); font-size: 11px; }
-.rc-bubble { max-width: 92%; padding: 8px 12px; border-radius: 12px; background: var(--accent-soft); overflow-wrap: anywhere; }
+.rc-bubble { min-inline-size: 0; max-inline-size: min(88%, 40rem); padding: 9px 14px; border-radius: 16px; background: var(--surface-2); overflow-wrap: anywhere; }
 .rc-outgoing { opacity: .8; }
 .rc-failed { outline: 1px solid var(--danger); }
 .rc-plain { margin: 0; white-space: pre-wrap; font-size: 14px; line-height: 1.55; }
-.rc-assistant { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.rc-assistant { min-inline-size: 0; font-size: 0.9375rem; line-height: 1.65; overflow-wrap: anywhere; }
 .rc-assistant p { margin: 0 0 8px; }
+.rc-assistant > :last-child, .rc-assistant > .rc-md > :last-child { margin-block-end: 0; }
 .rc-assistant ul, .rc-assistant ol { margin: 0 0 8px; padding-left: 22px; }
 /* Nested lists, task items (the checkbox takes the bullet's place) and tables from the Markdown renderer. */
 .rc-md li > ul, .rc-md li > ol { margin: 2px 0 0; }
@@ -179,22 +248,88 @@
 .rc-card legend { padding: 0; margin-bottom: 4px; font-size: 13px; }
 .rc-choice { padding: 4px 0; display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
 .rc-choice small { display: block; color: var(--ink-3); }
-.rc-other, .rc-form input, .rc-controls select { width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 16px; }
+.rc-other, .rc-form input, .rc-form select { width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 16px; }
 
 /* Controls and composer */
-.rc-controls { display: flex; flex-wrap: wrap; gap: 8px; }
-.rc-controls label { flex: 1 1 130px; min-width: 0; display: flex; flex-direction: column; gap: 2px; color: var(--ink-3); font-size: 11px; }
+.rc-controls { display: flex; flex: 1 1 12rem; min-inline-size: 0; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+.rc-controls label { min-inline-size: 0; max-inline-size: 100%; display: grid; padding-inline: 3px; color: var(--ink-3); font-size: 10px; }
+.rc-controls select {
+  max-inline-size: 100%;
+  min-block-size: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 500 12px/1.4 system-ui, sans-serif;
+  text-overflow: ellipsis;
+}
+.rc-controls .rc-model-select { max-inline-size: min(14rem, 100%); }
+.rc-controls select:disabled { color: var(--ink-3); }
+.rc-controls select:is(:hover, :focus-visible) { outline: none; background: var(--surface-2); }
+.rc-controls .rc-note { flex-basis: 100%; }
 .rc-composer {
   --composer-border: var(--line);
   --composer-surface: var(--surface);
   --composer-attachment-text: var(--ink-2);
   --composer-attachment-fill: var(--bg);
-  padding-top: 6px;
+  min-inline-size: 0;
 }
-.rc-composer .composer-editor-control { color: var(--ink); font-size: 16px; resize: vertical; }
+
+.rc-composer .composer-editor-control { color: var(--ink); font-size: 16px; resize: vertical; max-block-size: min(144px, 24dvh); }
+@supports (field-sizing: content) {
+  .rc-composer .composer-editor-control { field-sizing: content; resize: none; }
+}
+.rc-composer .composer-editor-control:focus-visible { background: var(--surface-2); }
+.rc-composer .composer-editor-control::placeholder { color: var(--ink-3); }
 .rc-composer .rc-note { margin-inline: 12px; }
-.rc-composer .composer-toolbar .rc-icon-button { margin-inline-end: auto; }
-.rc-composer .button { min-height: 44px; }
+.rc-composer .composer-toolbar { flex-wrap: wrap; align-items: end; }
+.rc-composer-actions { display: flex; flex: none; gap: 4px; margin-inline-start: auto; }
+.rc-chat-action {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+.rc-chat-action:is(:hover, :focus-visible):not(:disabled) { outline: none; background: var(--accent-soft); color: var(--ink); }
+.rc-chat-action:disabled { opacity: .52; cursor: default; }
+.rc-composer .rc-composer-send { background: var(--accent); color: var(--on-accent); }
+.rc-composer .rc-composer-send:is(:hover, :focus-visible):not(:disabled) { background: var(--accent-strong); color: var(--on-accent); }
+.rc-composer .rc-composer-send:disabled { background: var(--surface-2); color: var(--ink-3); opacity: 1; }
+.rc-composer .rc-composer-stop { background: var(--surface-2); color: var(--ink); }
+.rc-file-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 8px 10px 0; list-style: none; }
+.rc-file-attachments > li { display: flex; align-items: center; min-inline-size: 0; max-inline-size: 100%; gap: 4px; padding-inline-start: 10px; border-radius: 10px; background: var(--surface-2); font-size: 12px; }
+.rc-file-attachments span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rc-file-attachments .rc-chat-action { inline-size: 28px; block-size: 28px; }
+.rc-dock > .rc-files { min-inline-size: 0; color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
+.rc-dock > .rc-files > summary { inline-size: fit-content; padding: 4px 8px; border-radius: 8px; cursor: pointer; }
+.rc-dock > .rc-files > summary:is(:hover, :focus-visible) { outline: none; background: var(--surface-2); }
+.rc-dock > .rc-files[open] { padding: 4px 8px; border-radius: 12px; background: var(--surface-2); }
+.rc-dock > .rc-files ul:empty { display: none; }
+@media (pointer: coarse) {
+  .rc-chat-workspace .rc-chat-action, .rc-composer .rc-chat-action { inline-size: 44px; block-size: 44px; }
+  .rc-controls select { min-block-size: 34px; }
+  .rc-dock > .rc-files > summary { min-block-size: 36px; display: list-item; align-content: center; }
+}
+@media (max-width: 600px) {
+  .rc-composer .rc-controls { display: grid; flex-basis: 100%; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); }
+  .rc-controls .rc-note { grid-column: 1 / -1; }
+  .rc-controls select { inline-size: 100%; }
+}
+@media (max-width: 420px) {
+  .rc-page:has(.rc-chat-workspace) .rc-account { display: none; }
+  .rc-page:has(.rc-chat-workspace) .rc-shell-actions { gap: 5px; }
+  .rc-page:has(.rc-chat-workspace) .rc-shell-actions .control-chip { padding-inline: 7px; }
+  .rc-page:has(.rc-chat-workspace) .rc-shell-head { gap: 6px; }
+}
 @media (hover: none) {
   .rc-composer .composer-image-remove {
     inline-size: 44px;
@@ -203,8 +338,6 @@
     pointer-events: auto;
   }
 }
-.rc-icon-button { width: 44px; height: 44px; flex: none; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); font-size: 20px; cursor: pointer; }
-.rc-icon-button:disabled, .rc-composer .button:disabled { opacity: .5; cursor: default; }
 .rc-image-preview {
   position: fixed;
   inset: 0;
@@ -251,10 +384,6 @@
 .rc-google { width: 100%; }
 .rc-divider { margin: 14px 0 !important; text-align: center; font-size: 12px !important; color: var(--ink-3) !important; }
 
-@media (min-width: 720px) {
-  .rc-scroll { max-height: calc(100dvh - 260px); }
-}
-
 /* Transcript activity follows Desktop: one quiet line, locally anchored disclosure. */
 .rc-tool { border: 0; background: transparent; }
 .rc-tool-head, .rc-inline-row, .rc-agent-member > summary {
@@ -272,6 +401,7 @@
 .rc-agent-member > summary { list-style: none; }
 .rc-agent-member > summary::-webkit-details-marker { display: none; }
 .rc-inline-row:focus-visible, .rc-tool-head:focus-visible, .rc-agent-member > summary:focus-visible { outline: none; border-radius: 5px; }
+.rc-inline-row:is(:hover, :focus-visible), .rc-tool-head:is(:hover, :focus-visible):not(:disabled), .rc-agent-member > summary:is(:hover, :focus-visible) { color: var(--ink); background: var(--surface-2); border-radius: 5px; }
 .rc-inline-row:active, .rc-tool-head:active { opacity: .65; }
 @media (pointer: coarse) { .rc-tool-head, .rc-inline-row, .rc-agent-member > summary { min-height: 44px; } }
 @media (prefers-contrast: more) { .rc-inline-arrow { opacity: 1; } }

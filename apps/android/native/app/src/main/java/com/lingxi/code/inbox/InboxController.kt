@@ -9,7 +9,10 @@ import com.google.firebase.firestore.MetadataChanges
 import com.lingxi.code.teams.TEAMS_API_ROOT
 import com.lingxi.code.teams.TeamHttp
 import com.lingxi.code.teams.TeamMessageFailure
+import com.lingxi.code.settings.NotificationPrefsStore
+import com.lingxi.code.settings.allowsInboxKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +32,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -116,6 +120,8 @@ internal class InboxController private constructor(
     private var lastCloudRenewalAttempt = 0L
     private var authorityEpoch = 0L
     private var accountEpoch = 0L
+    private val noticeAccess = MutableStateFlow(0L)
+    val noticeAccessChanges = noticeAccess.asStateFlow()
     private var accountVerifiedAt = 0L
     private val registrations = mutableListOf<ListenerRegistration>()
     private var assistantConsent = AssistantConsent()
@@ -134,7 +140,7 @@ internal class InboxController private constructor(
     val alert = _alert.asStateFlow()
     private val assistantSources = mutableMapOf<String, AssistantCatalogEntry>()
     private var localOwner: String = ""
-    private val assistantPublisher = InboxAssistantPublisher(store, ::request)
+    private val assistantPublisher = InboxAssistantPublisher(store, ::request, notifications::privateNoticeVersions)
 
     val badge = combine(badgeCount, localAssistant, projection, publishedAssistants) { count, local, confirmed, published ->
         val localUnread = local.count { row ->
@@ -224,6 +230,7 @@ internal class InboxController private constructor(
         lastCloudRenewalAttempt = 0
         verifiedAt.clear()
         authorityEpoch++
+        noticeAccess.value++
         accountVerifiedAt = 0
         badgeCount.value = 0
         teamUnreadRefresh?.cancel()
@@ -268,6 +275,7 @@ internal class InboxController private constructor(
             conversationChoices = choices + conversationChoices
             consentReady = true
             mutable.update { it.copy(syncAssistant = remoteEnabled, rejected = rejected) }
+            assistantSources.values.filter { it.route.local != null }.forEach(::reconcileAssistantActions)
             publishRows()
             launch { restoreReadBatch(uid) }
             publishAssistant()
@@ -474,7 +482,7 @@ internal class InboxController private constructor(
 
     private fun pruneExpired() {
         val now = System.currentTimeMillis()
-        verifiedAt.keys.removeAll { !cloudFresh(it, now) }
+        if (verifiedAt.keys.removeAll { !cloudFresh(it, now) }) noticeAccess.value++
         cloudItems = cloudItems.filter { cloudFresh(it.ref, now) }
         projection.update { rows -> rows.filterValues { cloudFresh(it.ref, now) } }
         primedRefs.removeAll { !cloudFresh(it, now) }
@@ -529,6 +537,7 @@ internal class InboxController private constructor(
     private fun invalidateCloudRefs(uid: String, removed: Set<InboxRef>?, notify: Boolean = true) {
         if (!valid(uid)) return
         authorityEpoch++
+        noticeAccess.value++
         resetRowSync()
         if (removed == null) listSignals = null
         if (notify) notifications.invalidate(if (removed == null) null else { ref -> ref in removed })
@@ -959,7 +968,7 @@ internal class InboxController private constructor(
                     mutable.update { it.copy(failed = true) }
                 }
             } finally {
-                if (valid(uid) && authorityEpoch == epoch && cloudQuery == query) {
+                if (valid(uid) && cloudQuery == query && rowPatchJob == currentCoroutineContext()[Job]) {
                     rowPatchJob = null
                     scheduleRowPatch()
                 }
@@ -997,6 +1006,8 @@ internal class InboxController private constructor(
         scheduleLeaseExpiry()
         scheduleCloudRenewal()
         if (missing.isNotEmpty()) {
+            authorityEpoch++
+            noticeAccess.value++
             notifications.invalidate { ref -> ref?.key in missing }
             cacheWrites.withLock { withContext(Dispatchers.IO) { store.purgePages(uid) } }
         }
@@ -1103,6 +1114,11 @@ internal class InboxController private constructor(
         val saved = withContext(Dispatchers.IO) { store.changeConsent(uid, enabled) }
         if (!valid(uid)) return@changeAssistantConsent
         assistantConsent = saved
+        if (!saved.enabled) {
+            val localKeys = assistantSources.values.filter { it.route.local != null }.mapTo(mutableSetOf()) { it.item.key }
+            invalidateCloudRefs(uid, verifiedAt.keys.filterTo(mutableSetOf()) { it.key in localKeys && it.kind == "assistant" })
+            notifications.invalidate { it?.kind == "assistant" && it.key in localKeys }
+        }
         mutable.update { it.copy(syncAssistant = saved.enabled, writeError = null) }
     }
 
@@ -1130,6 +1146,7 @@ internal class InboxController private constructor(
                     syncJob = null
                     if (!valid(uid)) return@withLock
                     change(uid)
+                    assistantSources.values.filter { it.route.local != null }.forEach(::reconcileAssistantActions)
                     publishRows()
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) {
@@ -1150,42 +1167,93 @@ internal class InboxController private constructor(
             else previous.copy(route = current.route, item = previous.item.copy(title = current.item.title, context = current.item.context))
         } + remote.takeIf { remoteUid != null && remoteUid == owner }.orEmpty()
         val next = entries.sortedByDescending { it.route.hostId != null }.associateBy { it.item.key }
-        for (entry in local) {
+        for (entry in entries) {
+            if (entry.route.local == null) continue
             val item = entry.item
             val previous = assistantSources[item.key]?.item
+            reconcileAssistantActions(entry)
             val cloudEnabled = remoteEnabled && conversationChoices[item.key]?.consent?.enabled != false
-            if (!entry.publishable || cloudEnabled || item.sourceRevision <= (previous?.sourceRevision ?: -1)) continue
-            val actionChanged = item.pendingActionRevision != previous?.pendingActionRevision || item.state != previous?.state
-            if (actionChanged) AssistantInboxAlerts.cancelPending(item.ref)
-            if (previous != null && previous.pendingActionCount > item.pendingActionCount) notifications.resolveLocal(item.key)
+            if (!entry.publishable || cloudEnabled || owner != null && !consentReady ||
+                item.sourceRevision <= (previous?.sourceRevision ?: -1)) continue
             val newFailure = item.state == "failed" && (item.failureRevision ?: 0) > (previous?.failureRevision ?: 0)
             val kind = when {
-                item.pendingActionCount > 0 && actionChanged -> if (item.state == "waiting_for_approval") "approval" else "input"
                 newFailure -> "failure"
                 previous == null || item.sourceCursor <= previous.sourceCursor -> continue
+                item.pendingActionCount > 0 -> continue
                 item.attentionKind == "failure" -> "failure"
                 else -> "completion"
             }
-            val action = kind in setOf("input", "approval")
-            val eventTime = if (action) item.pendingActionAt ?: 0 else if (newFailure) item.failureAt ?: 0 else item.lastActivityAt
-            if (eventTime < notifications.startedAt) continue
-            val personal = localAssistant.value.firstOrNull { it.key == item.key }
-            val revision = if (action) item.pendingActionRevision ?: item.sourceRevision else if (newFailure) item.failureRevision ?: item.sourceRevision else item.sourceRevision
-            val id = java.security.MessageDigest.getInstance("SHA-256").digest("${item.key}:$revision:$kind".toByteArray())
-                .joinToString("") { "%02x".format(it) }
-            notifications.addLocal(NotificationEntry(id, item.key, item.ref.generation, item.sourceCursor, kind, item.title,
-                "Assistant", eventTime, false, null, null, null, "pending".takeIf { action }))
-            if (personal?.archived == true || personal?.notificationMode == "none") continue
-            AssistantInboxAlerts.local(context, localOwner, InboxAlert(item.ref, id,
-                kind, item.sourceCursor, item.title, "", eventTime + 3_600_000, if (action) item.pendingActionRevision else null,
-                deliverAfter = eventTime + if (action) 6_000 else if (kind == "completion") 5_000 else 0,
-                failureRevision = item.failureRevision.takeIf { newFailure }))
+            val eventTime = if (newFailure) item.failureAt ?: 0 else item.lastActivityAt
+            val id = if (newFailure) localAssistantFailureId(item) else localAssistantResultId(item, kind)
+            addAssistantNotice(item, id, kind, eventTime)
         }
         if (next == assistantSources) return
         assistantSources.clear()
         assistantSources.putAll(next)
+        noticeAccess.value++
         refreshAssistantLocal()
         publishAssistant()
+    }
+
+    private fun reconcileAssistantActions(entry: AssistantCatalogEntry) {
+        val item = entry.item
+        val actions = entry.actions ?: return
+        val identities = actions.associateBy { localAssistantNoticeId(item.key, it.key, it.kind) }
+        notifications.reconcileLocalActions(item.key, identities.keys)
+        AssistantInboxAlerts.cancelPending(item.ref, identities.keys)
+        if (owner != null && !consentReady || remoteEnabled && conversationChoices[item.key]?.consent?.enabled != false) return
+        for ((id, action) in identities) addAssistantNotice(item, id, action.kind, item.pendingActionAt ?: 0)
+    }
+
+    private fun addAssistantNotice(item: InboxItem, id: String, kind: String, eventTime: Long, delayMs: Long? = null) {
+        if (eventTime < notifications.startedAt) return
+        val action = kind == "input" || kind == "approval"
+        notifications.addLocal(NotificationEntry(id, item.key, item.ref.generation, item.sourceCursor, kind, item.title,
+            "Assistant", eventTime, false, null, null, null, "pending".takeIf { action }))
+        val personal = localAssistant.value.firstOrNull { it.key == item.key }
+        if (personal?.archived == true || personal?.notificationMode == "none") return
+        AssistantInboxAlerts.local(context, localOwner, InboxAlert(item.ref, id,
+            kind, item.sourceCursor, item.title, "", eventTime + 3_600_000,
+            deliverAfter = eventTime + (delayMs ?: if (action) 6_000 else if (kind == "completion") 5_000 else 0),
+            failureRevision = item.failureRevision.takeIf { kind == "failure" }))
+    }
+
+    fun captureBackgroundAssistant(session: String, spec: com.lingxi.code.conversation.ConversationRecoverySpec, kind: String, delayMs: Long?) {
+        val capturedOwner = localOwner
+        scope.launch {
+            val entry = withContext(Dispatchers.IO) {
+                val home = java.io.File(com.lingxi.code.project.MobileUserStorage.directories(context).configHome)
+                val json = LocalAssistantActivity.summary(home, session)
+                val activity = AssistantActivity.parse(json) ?: return@withContext null
+                val route = InboxAssistantRoute(local = com.lingxi.code.conversation.ConversationLaunchRequest(
+                    session, null, spec.workspaceKey, spec.sessionMode, transcriptPath = spec.transcriptPath), sessionId = session)
+                assistantEntry(route, "", "", localSourceId, activity.at, json, false)
+                    ?.copy(actions = LocalAssistantActivity.actions(home, session, activity))
+            } ?: return@launch
+            if (!isNotificationOwner(capturedOwner)) return@launch
+            val item = entry.item
+            entry.actions?.let { actions ->
+                val ids = actions.mapTo(mutableSetOf()) { localAssistantNoticeId(item.key, it.key, it.kind) }
+                notifications.reconcileLocalActions(item.key, ids)
+                AssistantInboxAlerts.cancelPending(item.ref, ids)
+            }
+            if (owner != null && !consentReady) {
+                val authorized = withContext(Dispatchers.IO) { store.consent(capturedOwner) to store.conversationConsents(capturedOwner) }
+                if (!isNotificationOwner(capturedOwner) ||
+                    authorized.first.enabled && authorized.second[item.key]?.consent?.enabled != false) return@launch
+            } else if (remoteEnabled && conversationChoices[item.key]?.consent?.enabled != false) return@launch
+            if (kind == "input" || kind == "approval") {
+                for (action in entry.actions.orEmpty()) {
+                    if (action.kind == kind) addAssistantNotice(item, localAssistantNoticeId(item.key, action.key, kind),
+                        kind, item.pendingActionAt ?: 0, delayMs)
+                }
+            } else {
+                if (kind == "failure" && item.state != "failed" || kind == "completion" && item.sourceCursor == 0L) return@launch
+                val id = if (kind == "failure") localAssistantFailureId(item) else localAssistantResultId(item, kind)
+                addAssistantNotice(item, id, kind,
+                    if (kind == "failure") item.failureAt ?: 0 else item.lastActivityAt, delayMs)
+            }
+        }
     }
 
     private fun refreshAssistantLocal() {
@@ -1396,9 +1464,44 @@ internal class InboxController private constructor(
     }
 
     fun confirmAlertDisplayed(presentation: InboxAlertPresentation) {
-        if (_alert.value == presentation && _foreground.value && isNotificationOwner(presentation.uid)) {
+        if (_alert.value == presentation && _foreground.value && isNotificationOwner(presentation.uid) &&
+            !notifications.hasSeen(presentation.alert.event) &&
+            NotificationPrefsStore(context).load().allowsInboxKind(presentation.alert.kind)) {
+            if (presentation.disposition == InboxAlertDisposition.Inline && activeRef != presentation.alert.ref) return
+            presentation.displayed?.complete(Unit)
             AssistantInboxAlerts.presented(this, presentation)
+        } else {
+            dismissAlert(presentation)
         }
+    }
+
+    suspend fun interceptCloudAlert(uid: String, id: String, kind: String, expiresAt: Long): Boolean {
+        if (!isNotificationOwner(uid) || notifications.awaitSeen(id)) return true
+        val intended = activeRef?.takeIf { _foreground.value && it.generation > 0 } ?: return false
+        if (withContext(Dispatchers.IO) { runCatching { store.delivered(uid, id, System.currentTimeMillis()) }.getOrDefault(false) }) return true
+        if (!isNotificationOwner(uid) || notifications.hasSeen(id)) return true
+        val entry = try { notifications.peekAuthorized(uid, id) }
+        catch (failure: TeamMessageFailure) {
+            if (failure.status in 400..499 && failure.status != 429) return true
+            return false
+        }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return false }
+        if (!isNotificationOwner(uid) || entry == null || entry.seen || notifications.hasSeen(id)) return true
+        if (entry.kind != kind) return true
+        if (entry.ref != intended || alertDisposition(intended) != InboxAlertDisposition.Inline) return false
+        if (expiresAt <= System.currentTimeMillis() || !NotificationPrefsStore(context).load().allowsInboxKind(kind)) return true
+        val shown = CompletableDeferred<Unit>()
+        val presentation = InboxAlertPresentation(uid, InboxAlert(intended, id, kind, entry.through, entry.title, "",
+            expiresAt, messageId = entry.messageId, taskId = entry.taskId), InboxAlertDisposition.Inline, shown)
+        showAlert(presentation)
+        var displayed = false
+        try {
+            displayed = withTimeoutOrNull(750) { shown.await(); true } ?: false
+        } finally {
+            if (!displayed) dismissAlert(presentation)
+        }
+        return displayed || !isNotificationOwner(uid) || notifications.hasSeen(id)
     }
     fun isRead(ref: InboxRef, through: Long): Boolean {
         if (through <= 0) return false
@@ -1408,10 +1511,10 @@ internal class InboxController private constructor(
     }
 
     fun isNotificationOwner(uid: String): Boolean =
-        localOwner == uid && (owner == null || valid(uid))
+        localOwner == uid && (if (owner == null) auth.currentUser == null else valid(uid))
 
     suspend fun findCloud(key: String, generation: Long): InboxItem? {
-        if (generation == 0L) return state.value.rows.firstOrNull { it.key == key && it.ref.generation == 0L && it.localOnly }
+        if (generation == 0L) return localAssistantSource(key)
 
         val uid = owner ?: return null
         if (InboxRef.fromKey(key, generation) == null) return null
@@ -1419,28 +1522,66 @@ internal class InboxController private constructor(
             .optJSONObject("item")?.let(InboxItem::parse)?.takeIf { it.ref.generation == generation }
     }
 
+    private fun localAssistantSource(key: String): InboxItem? =
+        assistantSources[key]?.takeIf { it.route.local != null && it.item.ref.generation == 0L }
+            ?.let { entry -> localAssistant.value.firstOrNull { it.ref == entry.item.ref } ?: entry.item }
+
+    private fun assistantPreviewRouteAvailable(row: InboxItem): Boolean {
+        if (localAssistantSource(row.key) != null) return assistantCloudAllowed(row.key)
+        val host = assistantSources[row.key]?.route?.hostId ?: row.remoteHostId ?: row.ref.sourceId
+        return com.lingxi.code.remote.RemoteControl.manager(context).hosts.value.hosts.any { it.hostId == host && it.paired }
+    }
+
+    fun isNoticeAuthorized(preview: InboxNoticePreview): Boolean {
+        val now = System.currentTimeMillis()
+        val target = preview.target
+        if (preview.accountEpoch != accountEpoch || !target.isValid(now)) return false
+        if (target.ref.generation == 0L) return localAssistantSource(target.ref.key)?.ref == target.ref
+        val uid = owner ?: return false
+        val grant = notifications.previewLease.value ?: return false
+        if (target.ref.kind == "assistant" && !assistantPreviewRouteAvailable(preview.row)) return false
+        return valid(uid) && grant.id == target.id && grant.ref == target.ref && now < grant.expiresAt && cloudFresh(target.ref, now)
+    }
+
     suspend fun openNotice(entry: NotificationEntry, assistantPreview: suspend (InboxItem, InboxNoticeTarget) -> List<String>?): InboxNoticePreview? {
         val now = System.currentTimeMillis()
         val ref = entry.ref ?: return null
-        val target = InboxNoticeTarget(ref, entry.id, entry.kind, entry.through, entry.lastActivityAt + 30 * 86_400_000L,
+        val target = InboxNoticeTarget(ref, entry.id, entry.kind, entry.through, entry.lastActivityAt + NOTIFICATION_HISTORY_MS,
             entry.messageId, entry.taskId)
         if (!target.isValid(now)) return null
         val uid = owner
         val access = authorityEpoch
+        val account = accountEpoch
         if (target.ref.generation == 0L) {
-            val deviceOwner = localOwner
-            val row = findCloud(target.ref.key, 0) ?: return null
-            val bodies = assistantPreview(row, target) ?: return null
-            if (localOwner != deviceOwner || !target.isValid(System.currentTimeMillis())) return null
-            return InboxNoticePreview(target, row, bodies)
+            val row = localAssistantSource(target.ref.key) ?: return null
+            if (row.sourceCursor < target.through) return null
+            val bodies = assistantPreview(row, target).orEmpty()
+            return InboxNoticePreview(target, row, bodies, account).takeIf(::isNoticeAuthorized)
         }
         if (uid == null || !valid(uid)) return null
-        val row = if (networkOnline) findCloud(ref.key, ref.generation) else snapshot(ref)
-        if (row == null || row.sourceCursor < target.through || !valid(uid)) return null
-        val bodies = if (row.ref.kind == "assistant") assistantPreview(row, target).orEmpty()
-        else if (networkOnline) threadPreview(uid, target).orEmpty() else emptyList()
+        val online = networkOnline
+        val row = if (online) findCloud(ref.key, ref.generation) else snapshot(ref)
+        if (row == null) {
+            if (online && valid(uid) && authorityEpoch == access) invalidateCloud(uid, ref)
+            return null
+        }
+        if (row.sourceCursor < target.through || !valid(uid)) return null
+        val bodies = try {
+            if (row.ref.kind == "assistant") {
+                if (!assistantPreviewRouteAvailable(row)) return null
+                assistantPreview(row, target) ?: return null
+            }
+            else if (online) threadPreview(uid, target) ?: return null else emptyList()
+        } catch (failure: TeamMessageFailure) {
+            if (failure.status == 403 || failure.code in sourceAuthorityErrors) invalidateCloud(uid, ref)
+            throw failure
+        }
         if (!valid(uid) || authorityEpoch != access) return null
-        return InboxNoticePreview(target, row, bodies)
+        if (online && isCloudInboxLeaseFresh(now, System.currentTimeMillis())) {
+            verify(ref, now)
+            scheduleLeaseExpiry()
+        }
+        return InboxNoticePreview(target, row, bodies, account).takeIf(::isNoticeAuthorized)
     }
 
     private suspend fun threadPreview(uid: String, target: InboxNoticeTarget): List<String>? {

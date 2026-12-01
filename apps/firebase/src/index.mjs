@@ -16,8 +16,8 @@ import { info } from 'firebase-functions/logger';
 import { InboxStore } from './inbox-store.mjs';
 import { InboxDelivery } from './inbox-delivery.mjs';
 import { InboxJobs, inboxBootstrapID } from './inbox-jobs.mjs';
-import { messageUnreadJobID } from './inbox-model.mjs';
-import { invitationId, markNotificationSeen, notifications, runNotificationTransaction } from './notifications.mjs';
+import { digest, messageUnreadJobID } from './inbox-model.mjs';
+import { enqueueInvitationSweep, manager, reconcileInvitationOfferPage, retireRemovedInvitation } from './invitation-offers.mjs';
 import { notificationStartTime } from './notification-cutover.mjs';
 import { HeldReplyJobs, becameHeld } from './held-reply-jobs.mjs';
 import { ReplyRoundJobs, becameCandidate, becameWinner } from './reply-round-jobs.mjs';
@@ -201,6 +201,7 @@ export const inboxWork = onTaskDispatched({ ...inboxWorkerOpts, rateLimits: { ma
   recordInboxDispatch(req);
   // Move already queued Messages pages across when the worker is updated.
   if (req.data.type === 'messageUnreadBackfill') return enqueue(req.data, req.id);
+  if (req.data.type === 'invitationAuthoritySweep') return reconcileInvitationOfferPage(teamsDb, enqueue, req.data, Date.now());
   if (req.data.type === 'notificationSweep') {
     info('inbox.notificationSweep', await jobs.notificationSweep(req.data));
     return;
@@ -278,9 +279,16 @@ export const onInboxServiceRead = readTrigger('services', 'service');
 const membershipTrigger = (collection, kind) =>
   onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/members/{uid}' }, async e => {
     const { uid, sourceId } = e.params;
-    if (e.data.before.data()?.generation === e.data.after.data()?.generation) return;
-    await enqueue({type:'reconcile',uid,kind,sourceId});
-    if (e.data.after.exists) await enqueue({type:'scanConversations',uid,kind,sourceId});
+    const before = e.data.before.data(), after = e.data.after.data();
+    const generationChanged = before?.generation !== after?.generation;
+    const work = [];
+    if (kind === 'team' && manager(before) && (!manager(after) || generationChanged))
+      work.push(enqueueInvitationSweep(enqueue, { teamId: sourceId, senderUid: uid, eventId: e.id }));
+    if (generationChanged) {
+      work.push(enqueue({type:'reconcile',uid,kind,sourceId}));
+      if (e.data.after.exists) work.push(enqueue({type:'scanConversations',uid,kind,sourceId}));
+    }
+    await Promise.all(work);
   });
 export const onInboxTeamMember = membershipTrigger('teams', 'team');
 export const onInboxServiceMember = membershipTrigger('services', 'service');
@@ -307,6 +315,15 @@ const taskTrigger = (collection, kind) =>
   });
 export const onInboxTeamTask = taskTrigger('teams', 'team');
 export const onInboxServiceTask = taskTrigger('services', 'service');
+const botNotificationPolicyTrigger = (collection, kind) =>
+  onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/sharedBots/{botId}' }, e => {
+    const before = e.data.before.data()?.identity, after = e.data.after.data()?.identity;
+    if (!before || (before.revision === after?.revision && before.state === after?.state)) return;
+    return enqueue({ type: 'botNotificationPolicy', kind, eventId: e.id, ...e.params },
+      digest('botNotificationPolicy', e.id));
+  });
+export const onInboxTeamBotPolicy = botNotificationPolicyTrigger('teams', 'team');
+export const onInboxServiceBotPolicy = botNotificationPolicyTrigger('services', 'service');
 export const onInboxNotice = onDocumentCreated({ ...triggerOpts, document: 'users/{uid}/inboxNotices/{id}' }, e =>
   delivery.onNotice(e.params.uid, e.params.id)
 );
@@ -314,13 +331,8 @@ export const onNotificationOfferRemoved = onDocumentWritten({
   ...triggerOpts, document: 'users/{uid}/teamOffers/{offerId}'
 }, async e => {
   const previous = e.data.before.data(), current = e.data.after.data();
-  if (!previous?.version || current) return;
-  const account = teamsDb.collection('users').doc(e.params.uid);
-  return runNotificationTransaction(teamsDb, async tx => {
-    const notice = await tx.get(notifications(account).doc(invitationId(account, e.params.offerId, previous.version)));
-    if (notice.data()?.result === 'pending')
-      markNotificationSeen(tx, account, notice, Date.now(), 'unavailable');
-  });
+  if (!previous?.version || current?.version === previous.version) return;
+  return retireRemovedInvitation(teamsDb, e.params.uid, e.params.offerId, previous.version, Date.now());
 });
 export const pruneNotifications = onSchedule({
   schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
@@ -342,9 +354,23 @@ export const onInboxBootstrap = onDocumentCreated(
 export const onInboxSourceBinding = onDocumentWritten(
   { ...triggerOpts, document: 'users/{uid}/inboxSources/{sourceId}' },
   e => {
-    if (!e.data.after.data()?.enabled) return enqueue({type:'reconcile',uid:e.params.uid,kind:'assistant',sourceId:e.params.sourceId});
+    const before = e.data.before.data(), after = e.data.after.data();
+    if (!after?.enabled && (before?.enabled !== false || !after))
+      return enqueue({ type: 'reconcile', uid: e.params.uid, kind: 'assistant', sourceId: e.params.sourceId },
+        digest('assistantSourceReconcile', e.id));
   }
 );
+export const onInboxAssistantConsent = onDocumentWritten({
+  ...triggerOpts, document: 'users/{uid}/inboxSources/{sourceId}/checkpoints/{conversationId}'
+}, e => {
+  const before = e.data.before.data(), after = e.data.after.data();
+  const revision = after?.notificationPruneConsentRevision;
+  if (revision === undefined || (before?.generation === after.generation &&
+      before?.notificationPruneConsentRevision === revision)) return;
+  return inbox.pruneAssistantConsent(e.params.uid, {
+    ...refOf('assistant', e.params), generation: after.generation
+  }, revision);
+});
 const scopePolicyTrigger = (collection, kind) =>
   onDocumentUpdated(
     {
@@ -355,7 +381,11 @@ const scopePolicyTrigger = (collection, kind) =>
       const before = e.data.before.data(),
         after = e.data.after.data();
       if (before.state === after.state && JSON.stringify(before.audience) === JSON.stringify(after.audience)) return;
-      await enqueue({type:'scanMembers',kind,sourceId:e.params.sourceId});
+      const sourceId = e.params.sourceId;
+      const work = [enqueue({type:'scanMembers',kind,sourceId})];
+      if (kind === 'team' && before.state === 'active' && after.state !== 'active' && before.kind !== 'pair')
+        work.push(enqueueInvitationSweep(enqueue, { teamId: sourceId, eventId: e.id }));
+      await Promise.all(work);
     }
   );
 export const onInboxServicePolicy = scopePolicyTrigger('services', 'service');

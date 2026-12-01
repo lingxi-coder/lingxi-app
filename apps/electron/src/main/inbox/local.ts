@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants, mkdirSync } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -7,6 +8,7 @@ import {
   type InboxItem,
   type InboxPreferences,
   type InboxMutation,
+  type InboxRef,
 } from '../../../../../packages/inbox/contracts.js';
 import type { SessionRef } from '../../shared/settings.js';
 import type { SessionCatalogRow } from '../../shared/sessionWorkspace.js';
@@ -19,6 +21,42 @@ export interface DesktopInboxSession {
   archived?: boolean;
   cloudTitle?: string;
   sourceLabel?: string;
+}
+
+export type AssistantPendingAction = { id: string; kind: 'approval' | 'input' };
+
+async function readActivityFile(path: string, maxBytes: number): Promise<string | undefined> {
+  if (!(await lstat(path)).isFile()) return;
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const buffer = Buffer.alloc(maxBytes + 1);
+    const { bytesRead } = await file.read(buffer);
+    if (bytesRead <= maxBytes) return buffer.toString('utf8', 0, bytesRead);
+  } finally { await file.close(); }
+}
+
+export async function readPendingAssistantActions(configHome: string, ref: InboxRef, revision: number, count: number) {
+  const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+  const uuid = ref.conversationId.toLowerCase();
+  if (!uuidPattern.test(uuid) || count > 100) return;
+  try {
+    const root = join(configHome, 'inbox-activity'), session = join(root, uuid);
+    if (!(await lstat(root)).isDirectory() || !(await lstat(session)).isDirectory()) return;
+    const source = await readActivityFile(join(root, 'source-id'), 64);
+    if (source?.trim() !== ref.sourceId) return;
+    const text = await readActivityFile(join(session, 'actions.json'), 16_384);
+    if (!text) return;
+    const snapshot = JSON.parse(text);
+    if (snapshot?.revision !== revision || !Array.isArray(snapshot.leases) || snapshot.leases.length !== count) return;
+    const actions = new Map<string, AssistantPendingAction>();
+    for (const lease of snapshot.leases) {
+      const key = typeof lease?.key === 'string' ? lease.key.toLowerCase() : '';
+      if (!uuidPattern.test(key) || (lease.kind !== 'approval' && lease.kind !== 'input')) return;
+      const id = createHash('sha256').update(key).digest('hex');
+      actions.set(id, { id, kind: lease.kind });
+    }
+    if (actions.size === count) return [...actions.values()];
+  } catch { /* A missing or mismatched sidecar cannot settle an action. */ }
 }
 
 export const ordinal = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
@@ -120,6 +158,7 @@ export function localEntry(input: DesktopInboxSession) {
     lastActivityAt: activity.lastMeaningfulAt ?? 0,
     state,
     pendingActionCount,
+    pendingActions: pendingActionCount === 0 ? [] as AssistantPendingAction[] : undefined,
     ...eventMetadata,
     previewKind: activity.previewKind ?? null,
     title: label(input.cloudTitle, 120),
@@ -136,6 +175,7 @@ type Personal = Pick<
   | 'manualUnreadRevision'
   | 'stateRevision'
   | 'preferencesRevision'
+  | 'notificationModeBeforeMute'
   | keyof InboxPreferences
 >;
 type SavedPersonal = Personal & { mirrorGeneration?: number };
@@ -494,6 +534,7 @@ export class LocalInboxStore {
       preferencesRevision,
       archived,
       notificationMode,
+      notificationModeBeforeMute,
       pinOrder,
     } = row;
     this.db.prepare(
@@ -509,6 +550,7 @@ export class LocalInboxStore {
         preferencesRevision: preferencesRevision ?? 0,
         archived,
         notificationMode,
+        notificationModeBeforeMute,
         pinOrder,
         mirrorGeneration,
       }),
@@ -533,6 +575,7 @@ export class LocalInboxStore {
         preferencesRevision: preferences.preferencesRevision,
         archived: preferences.archived,
         notificationMode: preferences.notificationMode,
+        notificationModeBeforeMute: preferences.notificationModeBeforeMute,
         pinOrder: preferences.pinOrder,
       };
     }
@@ -573,6 +616,8 @@ export class LocalInboxStore {
           return row;
         }
         row.preferencesRevision = (row.preferencesRevision ?? 0) + 1;
+        if (cmd.patch.notificationMode === 'none' && row.notificationMode !== 'none')
+          row.notificationModeBeforeMute = row.notificationMode;
         Object.assign(row, cmd.patch);
         if (cmd.patch.archived !== undefined)
           this.db.prepare('UPDATE legacy_archive SET pending=0 WHERE uid=? AND key=?').run(uid, row.key);

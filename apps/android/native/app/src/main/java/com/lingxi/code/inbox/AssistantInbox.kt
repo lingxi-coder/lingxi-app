@@ -4,6 +4,7 @@ import com.lingxi.code.conversation.ConversationLaunchRequest
 import com.lingxi.code.remote.KeystoreRemoteCipher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
 import java.util.Base64
@@ -13,7 +14,37 @@ internal data class InboxAssistantRoute(val local: ConversationLaunchRequest? = 
 
 internal data class AssistantCatalogEntry(
     val item: InboxItem, val route: InboxAssistantRoute, val publishable: Boolean, val previewKind: String? = null,
-)
+    val actions: Set<LocalAssistantAction>? = null,
+) {
+    fun publicationActions(): Set<LocalAssistantAction>? {
+        if (item.pendingActionCount == 0) return emptySet()
+        return actions?.takeIf { pending ->
+            pending.size == item.pendingActionCount && pending.size <= 100 &&
+                pending.distinctBy { it.key }.size == pending.size
+        }
+    }
+}
+
+internal fun AssistantCatalogEntry.publicationCommand(
+    source: String, secret: String, generation: Long, consentRevision: Long, pending: Set<LocalAssistantAction>?,
+    privateVersions: JSONObject,
+): JSONObject {
+    val command = JSONObject().put("action", "assistantPublish").put("sourceId", source)
+        .put("sourceSecret", secret).put("conversationId", item.ref.conversationId)
+        .put("generation", generation).put("sourceRevision", item.sourceRevision).put("sourceCursor", item.sourceCursor)
+        .put("baseline", item.baselineCursor).put("lastActivityAt", item.lastActivityAt)
+        .put("state", item.state).put("pendingActionCount", item.pendingActionCount)
+        .put("conversationConsentRevision", consentRevision)
+        .put("previewKind", previewKind ?: JSONObject.NULL).put("sourceLabel", "Android")
+        .putOpt("pendingActionRevision", item.pendingActionRevision).putOpt("pendingActionAt", item.pendingActionAt)
+        .putOpt("failureAt", item.failureAt).putOpt("failureRevision", item.failureRevision)
+    if (pending != null) {
+        val actions = pending.sortedBy { it.key }.map { JSONObject().put("id", it.publishedId).put("kind", it.kind) }
+        command.put("pendingActions", JSONArray(actions))
+    }
+    if (privateVersions.length() > 0) command.put("privateNoticeVersions", privateVersions)
+    return command
+}
 
 /** Typed catalog descriptors are optional on legacy native SDKs. The JSON payload is the stable wire boundary. */
 internal object AssistantActivityBinding {
@@ -65,6 +96,7 @@ internal fun assistantEntry(
 internal class InboxAssistantPublisher(
     private val storage: InboxStorage,
     private val send: suspend (String, JSONObject) -> JSONObject,
+    private val privateNoticeVersions: suspend (String, AssistantCatalogEntry) -> JSONObject,
 ) {
     private val cipher = KeystoreRemoteCipher()
     private data class Registration(val consentRevision: Long, val generation: Long)
@@ -117,21 +149,16 @@ internal class InboxAssistantPublisher(
                 val choice = choices[item.key]?.consent ?: AssistantConsent(enabled = true)
                 if (!choice.enabled) continue
                 val checkpoint = "published:$generation:${choice.revision}:${item.key}"
-                val saved = withContext(Dispatchers.IO) { storage.value(owner, checkpoint)?.toLongOrNull() }
-                if (saved == null || saved < item.sourceRevision) {
-                    val command = JSONObject().put("action", "assistantPublish").put("sourceId", source)
-                        .put("sourceSecret", secret).put("conversationId", item.ref.conversationId)
-                        .put("generation", generation).put("sourceRevision", item.sourceRevision).put("sourceCursor", item.sourceCursor)
-                        .put("baseline", item.baselineCursor).put("lastActivityAt", item.lastActivityAt)
-                        .put("state", item.state).put("pendingActionCount", item.pendingActionCount)
-                        .put("conversationConsentRevision", choice.revision)
-                        .put("previewKind", entry.previewKind ?: JSONObject.NULL).put("sourceLabel", "Android")
-                    item.pendingActionRevision?.let { command.put("pendingActionRevision", it) }
-                    item.pendingActionAt?.let { command.put("pendingActionAt", it) }
-                    item.failureAt?.let { command.put("failureAt", it) }
-                    item.failureRevision?.let { command.put("failureRevision", it) }
+                val saved = withContext(Dispatchers.IO) { storage.value(owner, checkpoint) }
+                val savedRevision = saved?.substringBefore(':')?.toLongOrNull()
+                val pending = entry.publicationActions()
+                if (savedRevision == null || savedRevision < item.sourceRevision ||
+                    savedRevision == item.sourceRevision && pending != null && !saved.endsWith(":actions")) {
+                    val command = entry.publicationCommand(source, secret, generation, choice.revision, pending,
+                        privateNoticeVersions(owner, entry))
                     sendScoped(owner, sourceKey, command)
-                    withContext(Dispatchers.IO) { storage.setValue(owner, checkpoint, item.sourceRevision.toString()) }
+                    val updated = item.sourceRevision.toString() + if (pending == null) "" else ":actions"
+                    withContext(Dispatchers.IO) { storage.setValue(owner, checkpoint, updated) }
                     changed = true
                 }
                 publishedKeys += item.key

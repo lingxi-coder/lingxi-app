@@ -76,8 +76,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lingxi.code.R
 import com.lingxi.code.conversation.AIText
 import com.lingxi.code.theme.BotAvatar
@@ -126,9 +124,9 @@ internal class FriendChatHeader(
 internal fun TeamConversationScreen(
     workspace: TeamsWorkspace, uid: String, team: TeamSummary, teams: TeamsState, messaging: TeamMessagingState,
     conversationId: String, showBack: Boolean, onBack: () -> Unit, modifier: Modifier = Modifier, friend: FriendChatHeader? = null,
+    covered: Boolean = false,
 ) {
     val inboxRef = remember(team.id, conversationId, team.generation) { com.lingxi.code.inbox.InboxRef("team", team.id, conversationId, team.generation) }
-    com.lingxi.code.inbox.InboxPresence(workspace.inbox, inboxRef)
     DisposableEffect(workspace, team.id, conversationId, team.generation) {
         workspace.openConversation(conversationId)
         onDispose {
@@ -152,7 +150,15 @@ internal fun TeamConversationScreen(
     val label = friend?.name ?: conversation?.let { TeamsListLogic.conversationLabel(it, members, uid, bots, strings) }.orEmpty()
     var showDetails by rememberSaveable(conversationId) { mutableStateOf(false) }
     var recalling by remember(conversationId) { mutableStateOf<TeamMessage?>(null) }
+    var showBotScope by remember(conversationId) { mutableStateOf(false) }
+    var triageBot by remember(conversationId, team.generation) { mutableStateOf<TeamBotCard?>(null) }
     val online = !messaging.offline
+    val visible = com.lingxi.code.inbox.inboxSurfaceVisible(covered || showDetails || showBotScope || triageBot != null ||
+        recalling != null || messaging.artifact != null)
+    com.lingxi.code.inbox.InboxPresence(workspace.inbox, inboxRef.takeIf { visible && conversation != null && !messaging.revoked })
+    LaunchedEffect(inboxRef, conversation?.kind) {
+        if (conversation?.kind == "channel") workspace.inbox.prime(inboxRef)
+    }
 
     // A conversation that is neither listed nor being created is gone (left, removed, deleted): leave once the directory is sure.
     LaunchedEffect(conversation == null, creation == null, messaging.directoryReady) {
@@ -207,18 +213,19 @@ internal fun TeamConversationScreen(
             )
         }
 
+        com.lingxi.code.inbox.InboxInlineAlert(workspace.inbox, inboxRef, visible && conversation != null)
         when {
             conversation == null && creation != null -> PendingConversation(creation, onDiscard = { workspace.messagingModel.discardCreation(); onBack() }, modifier = Modifier.weight(1f))
             conversation == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
-            else -> ConversationBody(workspace, uid, team, teams, messaging, conversation, label, members, strings, online, inboxRow, directoryRead, inboxRows.dmReceipts, onRecall = { recalling = it }, modifier = Modifier.weight(1f), disclosure = friend == null)
+            else -> ConversationBody(workspace, uid, team, teams, messaging, conversation, label, members, strings, online,
+                inboxRow, directoryRead, inboxRows.dmReceipts, onRecall = { recalling = it }, modifier = Modifier.weight(1f),
+                disclosure = friend == null, foreground = visible && !messaging.revoked)
         }
     }
 
     // The auto-reply switches wait for their own change: until the listener brings the next revision, another toggle would send the old one and conflict.
     var autoReplySent by remember(conversation?.id) { mutableStateOf<Long?>(null) }
-    var showBotScope by remember(conversation?.id) { mutableStateOf(false) }
     // The auto-reply log of one Bot of this Chat, and the Bots the service said this person does not maintain after all: their entry is not offered again.
-    var triageBot by remember(conversation?.id, team.generation) { mutableStateOf<TeamBotCard?>(null) }
     var triageDenied by remember(conversation?.id, team.generation) { mutableStateOf(emptySet<String>()) }
     // A friendship has no log of its own to open from its chat.
     val logBots = if (conversation == null || friend != null || team.id.startsWith("f_")) emptyList()
@@ -234,6 +241,13 @@ internal fun TeamConversationScreen(
         onBotScope = if (friend == null) ({ showDetails = false; showBotScope = true }) else null,
         triageBots = logBots, onTriageLog = if (logBots.isEmpty()) null else ({ card -> showDetails = false; triageBot = card }),
         visualization = { workspace.messagingModel.visualization(conversation.id, it) },
+        notificationMode = inboxRow?.notificationMode ?: "mentions",
+        restoredNotificationMode = inboxRow?.restoredNotificationMode,
+        onNotificationMode = { mode ->
+            val row = inboxRow ?: com.lingxi.code.inbox.InboxItem(inboxRef, "team", label)
+            workspace.inbox.mutate(com.lingxi.code.inbox.InboxOperation.preferences(row,
+                org.json.JSONObject().put("notificationMode", mode)), row)
+        },
     )
     triageBot?.let { card ->
         if (conversation != null) TeamTriageLogDialog(card, TeamTriageChat(conversation.id, label), workspace.messagingModel, onDenied = { triageDenied = triageDenied + it }) { triageBot = null }
@@ -308,7 +322,7 @@ private fun ConversationBody(
     workspace: TeamsWorkspace, uid: String, team: TeamSummary, teams: TeamsState, messaging: TeamMessagingState, conversation: TeamMessageConversation,
     label: String, members: List<TeamMember>, strings: TeamsListStrings, online: Boolean,
     inboxRow: com.lingxi.code.inbox.InboxItem?, directoryRead: TeamDirectoryRead?, dmReceipts: Boolean, onRecall: (TeamMessage) -> Unit, modifier: Modifier,
-    disclosure: Boolean = true,
+    disclosure: Boolean = true, foreground: Boolean,
 ) {
     val conversationId = conversation.id
     val cache = messaging.cache
@@ -316,9 +330,6 @@ private fun ConversationBody(
     val viewer = TeamMemberRef(uid, team.generation)
     val thread = cache?.threads?.get(conversationId)
     val messages = thread?.messages.orEmpty()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
-    val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED) && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val inboxRef = remember(team.id, conversationId, team.generation) { com.lingxi.code.inbox.InboxRef("team", team.id, conversationId, team.generation) }
     val readThrough = maxOf(inboxRow?.readThrough ?: 0, directoryRead?.lastReadSeq ?: 0, conversation.lastReadSeq)
     val readReady = inboxRow != null || directoryRead != null || messaging.readsReady
@@ -445,7 +456,7 @@ private fun ConversationBody(
     val notificationMessages = remember(byId, visibleKeys, uid) {
         visibleKeys.mapNotNull { key ->
             if (!key.startsWith("message:")) null
-            else byId[key.removePrefix("message:")]?.takeIf { !it.recalled && it.authorKind == "user" && it.authorUid != uid }?.id
+            else byId[key.removePrefix("message:")]?.notificationObservationId(uid)
         }.toSet()
     }
     val reportedNotifications = remember(uid, inboxRef) { mutableSetOf<String>() }

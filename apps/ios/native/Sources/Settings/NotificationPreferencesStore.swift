@@ -58,3 +58,17 @@ enum NotificationPreferencesStore {
         }
     }
 }
+
+
+extension NotifConfig {
+    var disabledCloudNotificationKinds: [String] {
+        var kinds: [String] = []
+        if !inputNeededNotifEnabled { kinds += ["input", "approval"] }
+        if !taskCompleteNotifEnabled { kinds += ["completion", "failure"] }
+        return kinds
+    }
+
+    func allowsCloudNotification(_ kind: String?) -> Bool {
+        enabled && kind.map { !disabledCloudNotificationKinds.contains($0) } != false
+    }
+}

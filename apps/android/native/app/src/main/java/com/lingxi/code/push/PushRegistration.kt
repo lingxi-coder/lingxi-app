@@ -25,6 +25,7 @@ import com.google.firebase.installations.FirebaseInstallations
 import com.lingxi.code.BuildConfig
 import com.lingxi.code.conversation.ChatThumbnailInterceptor
 import com.lingxi.code.settings.NotificationPrefsStore
+import com.lingxi.code.settings.disabledInboxKinds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
@@ -45,6 +46,7 @@ class LingxiApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        com.lingxi.code.inbox.NotificationLaunch.cleanLegacyData(this)
         com.lingxi.code.diagnostics.CrashReporting.initialize()
         val firestore = com.google.firebase.firestore.FirebaseFirestore.getInstance()
         firestore.firestoreSettings = com.google.firebase.firestore.FirebaseFirestoreSettings.Builder(firestore.firestoreSettings)
@@ -68,9 +70,15 @@ object PushRegistration {
 
     fun initialize(context: Context) {
         if (listener != null) return
-        listener = FirebaseAuth.AuthStateListener {
-            PushNotifications.clear(context)
-            com.lingxi.code.inbox.AssistantInboxAlerts.clear(context)
+        var observedSignedInOwner = false
+        listener = FirebaseAuth.AuthStateListener { auth ->
+            val uid = auth.currentUser?.uid
+            if ((uid != null || observedSignedInOwner) &&
+                com.lingxi.code.inbox.NotificationLaunch.changeDeliveryOwner(context, uid)) {
+                PushNotifications.clear(context)
+                com.lingxi.code.inbox.AssistantInboxAlerts.clear(context)
+            }
+            if (uid != null) observedSignedInOwner = true
             enqueue(context)
         }.also { FirebaseAuth.getInstance().addAuthStateListener(it) }
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
@@ -176,8 +184,10 @@ class PushRegistrationWorker(context: Context, params: WorkerParameters) : Corou
                 body.put("fcmInstallationId", fid).put("platform", "android").put("appId", BuildConfig.APPLICATION_ID)
                     .put("appVersion", BuildConfig.VERSION_NAME).put("osVersion", Build.VERSION.RELEASE)
                     .put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}").put("locale", Locale.getDefault().toLanguageTag())
-                    .put("notificationsEnabled", NotificationPrefsStore(applicationContext).load().enabled &&
-                        NotificationManagerCompat.from(applicationContext).areNotificationsEnabled())
+                val notificationPrefs = NotificationPrefsStore(applicationContext).load()
+                body.put("notificationsEnabled", notificationPrefs.enabled &&
+                    NotificationManagerCompat.from(applicationContext).areNotificationsEnabled())
+                    .put("disabledNotificationKinds", org.json.JSONArray(notificationPrefs.disabledInboxKinds()))
                 idToken
             } else null
             if (PushRegistration.identity(applicationContext).revision != identity.revision) return Result.success()

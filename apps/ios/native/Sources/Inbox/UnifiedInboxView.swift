@@ -172,8 +172,11 @@ struct UnifiedInboxView: View {
             Button("inbox_pin_move_down", systemImage: "arrow.down") { inbox.movePin(row, by: 1) }
                 .disabled(!inbox.canMovePin(row, by: 1))
         }
-        Button(row.notificationMode == .none ? "inbox_unmute" : "inbox_mute") {
-            inbox.preferences([row], patch: .init(notificationMode: row.notificationMode == .none ? .mentions : InboxNotificationMode.none))
+        if row.category == .team { InboxChannelNotificationMenu(row: row) }
+        else {
+            Button(row.notificationMode == .none ? "inbox_unmute" : "inbox_mute") {
+                inbox.preferences([row], patch: .init(notificationMode: row.notificationMode == .none ? row.unmutedNotificationMode : InboxNotificationMode.none))
+            }
         }
         Button(row.archived ? "inbox_unarchive" : "inbox_archive") {
             inbox.preferences([row], patch: .init(archived: !row.archived))
@@ -294,6 +297,29 @@ private struct UnifiedInboxSettings: View {
             .task { inbox.refreshAccountPreferences() }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("common_done") { dismiss() } }
+            }
+        }
+    }
+}
+
+
+struct InboxChannelNotificationMenu: View {
+    @Environment(InboxStore.self) private var inbox
+    let row: InboxRow
+
+    var body: some View {
+        Menu("notifications_title", systemImage: row.notificationMode == .none ? "bell.slash" : "bell") {
+            Picker("notifications_title", selection: Binding(get: { row.notificationMode }, set: { mode in
+                inbox.preferences([row], patch: .init(notificationMode: mode))
+            })) {
+                Text("inbox_notifications_all").tag(InboxNotificationMode.all)
+                Text("inbox_notifications_mentions").tag(InboxNotificationMode.mentions)
+                Text("inbox_muted").tag(InboxNotificationMode.none)
+            }
+            if row.notificationMode == .none {
+                Button("inbox_unmute") {
+                    inbox.preferences([row], patch: .init(notificationMode: row.unmutedNotificationMode))
+                }
             }
         }
     }

@@ -5,7 +5,7 @@ import { InboxController, type InboxSnapshot } from '../../../../packages/inbox/
 import { shareInboxWatch, watchInbox } from '../../../../packages/inbox/firestore';
 import { NotificationCenter } from '../../../../packages/inbox/NotificationCenter';
 import { NotificationsContext } from '../../../../packages/inbox/notification-context';
-import { inboxKey, orderItems, type InboxNotice, type InboxNoticeTarget } from '../../../../packages/inbox/contracts';
+import { orderItems, type InboxNotice, type InboxNoticeTarget } from '../../../../packages/inbox/contracts';
 import '../../../../packages/teams/styles';
 import { useFriendsWorkspace } from '../../../../packages/teams/useFriendsWorkspace';
 import { useTeamsWorkspace } from '../../../../packages/teams/useTeamsWorkspace';
@@ -13,7 +13,8 @@ import { auth } from '../app/firebase';
 import { chatRoute, navigateTo, resolveRoute, type ChatTarget } from '../app/router';
 import { webFriendsApi } from '../friends/api';
 import { webInboxRequest } from '../inbox/session';
-import { sourceRoute } from '../inbox/route';
+import { noticeRoute, sourceRoute } from '../inbox/route';
+import { useTeamsText } from '../../../../packages/teams/i18n';
 import { SignedInInbox, type SharedMessages } from '../pages/InboxPage';
 import { webTeamsApi } from '../teams/api';
 import { teamsDatabase } from '../teams/firestore';
@@ -57,6 +58,7 @@ export function openChat(target: ChatTarget, replace = false): void {
 
 export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onThemeToggle, listAgentChats, renderAgent }: ChatWorkspaceProps) {
   const zh = locale === 'zh';
+  const t = useTeamsText(locale);
   const [startedApis, setApis] = useState<{
     uid: string; teams: ReturnType<typeof webTeamsApi>; friends: ReturnType<typeof webFriendsApi>;
     messages: SharedMessages; assistant: InboxController;
@@ -125,19 +127,18 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
   const assistant = useSyncExternalStore(apis?.assistant.subscribe ?? noInbox, apis?.assistant.getSnapshot ?? noSnapshot);
   const sidebarRows = useMemo(() => [...(inbox?.items ?? []), ...(assistant?.items ?? [])].sort(orderItems), [inbox?.items, assistant?.items]);
   const notifications = useContext(NotificationsContext);
-  const [openError, setOpenError] = useState(false);
   const openNotice = useCallback(async (notice: InboxNotice, replace = false) => {
+    if (auth.currentUser?.uid !== user.uid) throw new Error('INVALID_SESSION');
     const navigate = (path: string) => replace ? window.location.replace(path) : window.location.assign(path);
     if (notice.offerId) {
       if (notice.result === 'pending') navigate('/friends?offer=' + encodeURIComponent(notice.offerId));
       else if (notice.result === 'accepted') navigate('/teams?team=' + encodeURIComponent(notice.offerId));
       return;
     }
-    const route = notice.route;
-    if (!route || route.key !== notice.key || inboxKey(route.ref) !== notice.key || route.ref.generation !== notice.generation)
-      throw new Error('SOURCE_UNAVAILABLE');
+    const route = noticeRoute(notice);
+    if (!route) throw new Error('SOURCE_UNAVAILABLE');
     const preview: InboxNoticeTarget = { key: notice.key, generation: notice.generation, through: notice.through,
-      messageId: notice.messageId, taskId: notice.taskId };
+      messageId: notice.messageId, taskId: notice.taskId, kind: notice.kind, noticeId: notice.id };
     if (route.ref.kind === 'team') {
       setDrawer(false);
       const destination: ChatTarget = route.category === 'friend' && route.peerUid
@@ -149,18 +150,7 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
     const path = sourceRoute(route, preview);
     if (!path) throw new Error('SOURCE_UNAVAILABLE');
     navigate(path);
-  }, []);
-  const noticeId = target.kind === 'notifications' ? target.id : undefined;
-  useEffect(() => {
-    if (!noticeId || !notifications || !apis) return;
-    let active = true;
-    void notifications.open(noticeId, true).then(async notice => {
-      if (active) await openNotice(notice, true);
-    }).catch(() => {
-      if (active) setOpenError(true);
-    });
-    return () => { active = false; };
-  }, [noticeId, notifications, apis, openNotice]);
+  }, [user.uid]);
 
   // The Teams and Friends workspaces open the first time a pane needs them, and stay open while the page lives.
   // A friendship's pair team (`f_…`) opens in Friends, whether the link names its chat or a Bot (as on every client).
@@ -179,10 +169,10 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
   if (target.kind === 'messages') pane = apis
     ? <SignedInInbox key={user.uid} shared={apis.messages} user={user} locale={locale} title={zh ? '消息' : 'Messages'} projects={false} />
     : null;
-  else if (target.kind === 'notifications') pane = notifications ? <>
-    {openError ? <p role="alert">{zh ? '无法打开这条通知' : 'Could not open this notification'}</p> : null}
-    <NotificationCenter controller={notifications} locale={locale} onOpen={openNotice} includeRoute />
-  </> : null;
+  else if (target.kind === 'notifications') pane = notifications
+    ? <NotificationCenter controller={notifications} locale={locale} onOpen={openNotice}
+      includeRoute focusId={target.id} showCachedPreview />
+    : <p role="status">{t('teams_loading')}</p>;
   else if (pair) pane = <FriendPane friends={friends} pairTeamId={target.teamId} notificationTarget={target.kind === "team" ? target.preview : undefined} locale={locale} covered={drawer} />;
   else if (target.kind === 'team') pane = <TeamPane teams={teams} teamId={target.teamId} conversationId={target.conversationId} postId={target.postId} notificationTarget={target.preview} locale={locale} friends={apis?.friends} covered={drawer} onFollow={follow} />;
   else if (target.kind === 'friend') pane = <FriendPane friends={friends} uid={target.uid} notificationTarget={target.preview} locale={locale} covered={drawer} />;

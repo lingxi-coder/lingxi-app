@@ -52,6 +52,7 @@ function statusText(row: InboxItem, cn: boolean) {
 }
 
 export function InboxList({ controller, onOpen, activeKey, locale = 'en', heading: title, settings, onFilter }: InboxListProps) {
+  const t = teamsText(locale);
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const setFilter = useCallback<InboxController['setFilter']>((...args) =>
     onFilter ? onFilter(...args) : controller.setFilter(...args), [controller, onFilter]);
@@ -483,19 +484,22 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
             </>
           ) : null}
           <label>
-            {cn ? '通知' : 'Notifications'}{' '}
+            {t('settings_notifications')}{' '}
             <select
-              value={current.notificationMode}
+              value={current.notificationMode === 'none' ? current.notificationModeBeforeMute ?? 'mentions' : current.notificationMode}
+              disabled={current.notificationMode === 'none'}
               onChange={(e) => {
                 const notificationMode = e.target.value as InboxItem['notificationMode'];
                 run(() => controller.preferences(current, { notificationMode }));
               }}
             >
-              <option value="all">{labels.all}</option>
-              <option value="mentions">{cn ? '提及' : 'Mentions'}</option>
-              <option value="none">{cn ? '静音' : 'Mute'}</option>
+              <option value="all">{t('inbox_all')}</option>
+              <option value="mentions">{t('inbox_notification_mentions')}</option>
             </select>
           </label>
+          <button type="button" onClick={() => run(() => controller.preferences(current, {
+            notificationMode: current.notificationMode === 'none' ? current.notificationModeBeforeMute ?? 'mentions' : 'none',
+          }))}>{current.notificationMode === 'none' ? t('inbox_unmute') : t('inbox_mute')}</button>
         </div>
       ) : null}
     </section>

@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 struct InboxNoticePreviewView: View {
@@ -72,5 +73,47 @@ struct InboxNoticePreviewView: View {
             self.task = task?.0
             if let text = task?.1 { assistantText = [text] }
         }
+    }
+}
+
+@MainActor
+@Observable
+final class InboxSourceCoverage {
+    private var covers: Set<UUID> = []
+    var isCovered: Bool { !covers.isEmpty }
+
+    func setCovered(_ covered: Bool, token: UUID) {
+        if covered { covers.insert(token) }
+        else { covers.remove(token) }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var inboxSourceCoverage: InboxSourceCoverage?
+}
+
+private struct InboxReadCover: ViewModifier {
+    @Environment(\.inboxSourceCoverage) private var coverage
+    @State private var token = UUID()
+    let covered: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: covered, initial: true) { _, value in coverage?.setCovered(value, token: token) }
+            .onDisappear { coverage?.setCovered(false, token: token) }
+    }
+}
+
+extension View {
+    func inboxReadCovered(_ covered: Bool) -> some View {
+        modifier(InboxReadCover(covered: covered))
+    }
+
+    func onInboxExposure(_ action: @escaping (Bool) -> Void) -> some View {
+        onGeometryChange(for: Bool.self) { proxy in
+            let frame = proxy.frame(in: .scrollView(axis: .vertical))
+            let viewport = proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? 0
+            return InboxReadVisibility.isExposed(top: frame.minY, bottom: frame.maxY, viewport: viewport)
+        } action: { action($0) }
     }
 }

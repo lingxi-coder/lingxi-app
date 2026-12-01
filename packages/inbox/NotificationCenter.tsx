@@ -1,7 +1,9 @@
-import { useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { intlTag, tk, useTeamsText } from '../teams/i18n.js';
+import { useIsoLayoutEffect } from '../teams/ui.js';
 import type { InboxNotice } from './contracts.js';
 import { NotificationsContext } from './notification-context.js';
-import { emptyNotifications, groupNotices, type NotificationsController } from './notifications.js';
+import { emptyNotifications, groupNotices, type NotificationsController, type OpenedNotification } from './notifications.js';
 
 const noop = () => () => {};
 const empty = () => emptyNotifications;
@@ -54,64 +56,101 @@ function reconcileGroups(controller: NotificationsController, items: readonly In
   return { controller, items, groups, nextKey };
 }
 
-function NotificationGroup({ items, chinese, row }: {
+function NotificationGroup({ items, locale, row }: {
   items: InboxNotice[];
-  chinese: boolean;
+  locale: string;
   row: (notice: InboxNotice) => ReactNode;
 }) {
+  const t = useTeamsText(locale);
   const [expanded, setExpanded] = useState(false);
   const first = items[0]!;
   if (items.length === 1) return row(first);
   return (
     <li>
       <details className="lx-notification-group" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
-        <summary><strong>{first.title}</strong> <span>{chinese ? `${items.length} 条消息` : `${items.length} messages`}</span></summary>
+        <summary><strong>{first.title}</strong> <span>{t('notifications_message_count', items.length)}</span></summary>
         {expanded ? <ul className="lx-notification-list">{items.map(row)}</ul> : null}
       </details>
     </li>
   );
 }
 
-export function NotificationCenter({ controller, locale, onOpen, includeRoute }: {
+const kinds: Record<string, ReturnType<typeof tk>> = {
+  invite: tk('notifications_invite'), mention: tk('notifications_mention'),
+  reply: tk('notifications_reply'), dm: tk('teams_label_direct'), message: tk('notifications_message'),
+  approval: tk('teams_task_waiting_approval'), input: tk('teams_task_waiting'),
+  completion: tk('inbox_preview_task_completed'), failure: tk('inbox_preview_task_failed'),
+};
+const results: Record<string, ReturnType<typeof tk>> = {
+  accepted: tk('notifications_accepted'), approved: tk('teams_approval_reply_approved'),
+  declined: tk('teams_approval_reply_declined'), processed: tk('notifications_processed'),
+  unavailable: tk('notifications_unavailable'),
+};
+
+export function NotificationCenter({ controller, locale, onOpen, includeRoute, focusId, showCachedPreview }: {
   controller: NotificationsController;
   locale: string;
-  onOpen: (item: InboxNotice) => void | Promise<void>;
+  onOpen: (item: InboxNotice, replace?: boolean) => void | Promise<void>;
   includeRoute?: boolean;
+  focusId?: string;
+  showCachedPreview?: boolean;
 }) {
+  const t = useTeamsText(locale);
   const snapshot = useNotificationSnapshot(controller);
   const [error, setError] = useState(false);
   const [opening, setOpening] = useState<string>();
-  const cn = locale.startsWith('zh');
+  const [cached, setCached] = useState<{ item: OpenedNotification; replace: boolean }>();
+  const intent = useRef(0);
   useEffect(() => {
     controller.setActive(true);
     return () => controller.setActive(false);
   }, [controller]);
-  const kinds: Record<string, string> = cn
-    ? { invite: '团队邀请', mention: '@你', reply: '回复了你', dm: '私聊', message: '频道消息', approval: '待审批', input: '待回复', completion: '任务完成', failure: '任务失败' }
-    : { invite: 'Team invitation', mention: 'Mentioned you', reply: 'Replied to you', dm: 'Direct message', message: 'Channel message', approval: 'Approval needed', input: 'Input needed', completion: 'Task completed', failure: 'Task failed' };
-  const results: Record<string, string> = cn
-    ? { accepted: '已接受', approved: '已批准', declined: '已拒绝', processed: '已处理', unavailable: '已失效' }
-    : { accepted: 'Accepted', approved: 'Approved', declined: 'Declined', processed: 'Resolved', unavailable: 'Unavailable' };
-  const open = async (id: string) => {
+  useIsoLayoutEffect(() => {
+    setError(false);
+    setOpening(undefined);
+    setCached(undefined);
+    return () => { intent.current++; };
+  }, [controller, focusId]);
+  const open = useCallback(async (id: string, replace = false) => {
+    const current = ++intent.current;
+    const href = showCachedPreview ? globalThis.location?.href : undefined;
+    const stillCurrent = () => current === intent.current &&
+      (href === undefined || globalThis.location?.href === href);
     setError(false);
     setOpening(id);
-    try { await onOpen(await controller.open(id, includeRoute)); }
-    catch { setError(true); }
-    finally { setOpening(undefined); }
-  };
+    setCached(previous => previous?.item.id === id ? previous : undefined);
+    try {
+      const item = await controller.open(id, includeRoute, stillCurrent);
+      if (!stillCurrent()) return;
+      if (showCachedPreview && item.cached) setCached({ item, replace });
+      else {
+        setCached(undefined);
+        await onOpen(item, replace);
+      }
+    } catch {
+      if (stillCurrent()) setError(true);
+    } finally {
+      if (stillCurrent()) setOpening(undefined);
+    }
+  }, [controller, includeRoute, onOpen, showCachedPreview]);
+  useEffect(() => {
+    if (focusId) void open(focusId, true);
+  }, [focusId, open]);
   const date = useMemo(
-    () => new Intl.DateTimeFormat(cn ? 'zh-CN' : locale === 'en' ? 'en' : undefined, { dateStyle: 'medium', timeStyle: 'short' }),
-    [cn, locale],
+    () => new Intl.DateTimeFormat(intlTag(locale), { dateStyle: 'medium', timeStyle: 'short' }),
+    [locale],
   );
+  const label = (notice: InboxNotice) => [notice.sourceLabel, kinds[notice.kind] ? t(kinds[notice.kind]!) : '',
+    notice.result && results[notice.result] ? t(results[notice.result]!) : ''].filter(Boolean).join(' · ');
   const row = (notice: InboxNotice) => (
     <li key={notice.id}>
       <button type="button" className="lx-notification-row" disabled={opening === notice.id} onClick={() => { void open(notice.id); }}>
         <span className="lx-notification-text">
           <strong>{notice.title}</strong>
-          <span>{[notice.sourceLabel, kinds[notice.kind], results[notice.result ?? '']].filter(Boolean).join(' · ')}</span>
+          <span>{label(notice)}</span>
         </span>
         <time dateTime={new Date(notice.lastActivityAt).toISOString()}>{date.format(notice.lastActivityAt)}</time>
-        {notice.seenAt === null ? <span className="lx-notification-dot" role="img" aria-label={cn ? '未看' : 'Unseen'} /> : null}
+        {notice.seenAt === null ? <span className="lx-notification-dot" role="img" aria-label={t('notifications_unseen')} /> : null}
       </button>
     </li>
   );
@@ -120,18 +159,29 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute }:
     setGroups(reconcileGroups(controller, snapshot.items, groupState));
   }
   const { groups } = groupState;
+  const cachedItem = cached && snapshot.items.find(notice => notice.id === cached.item.id &&
+    notice.key === cached.item.key && notice.generation === cached.item.generation);
   return (
-    <section className="lx-notification-center" aria-label={cn ? '通知' : 'Notifications'}>
-      <h1>{cn ? '通知' : 'Notifications'}</h1>
-      {error ? <p role="alert">{cn ? '无法打开这条通知' : 'Could not open this notification'}</p> : null}
-      {snapshot.offline ? <p role="status">{cn ? '离线' : 'Offline'}</p> : null}
-      {!groups.length && !snapshot.offline && !snapshot.busy ? <p>{cn ? '暂无通知' : 'No notifications'}</p> : null}
-      <ul className="lx-notification-list">
-        {groups.map(group => <NotificationGroup key={group.key} items={group.items} chinese={cn} row={row} />)}
-      </ul>
-      {snapshot.hasMore ? <button type="button" disabled={snapshot.busy} onClick={() => { void controller.more(); }}>
-        {cn ? '加载更多' : 'Load more'}
-      </button> : null}
+    <section className="lx-notification-center" aria-label={t('settings_notifications')}>
+      <h1>{t('settings_notifications')}</h1>
+      {error ? <p role="alert">{t('tw_notification_open_failed')}</p> : null}
+      {cachedItem ? <article aria-label={t('inbox_notice')}>
+        <h2>{cachedItem.title}</h2><p>{label(cachedItem)}</p>
+        <p role="status">{t('tw_notification_cached')}</p>
+        <button type="button" disabled={!!opening} onClick={() => void open(cachedItem.id, cached.replace)}>{t('common_retry')}</button>
+        <button type="button" onClick={() => { intent.current++; setCached(undefined); setOpening(undefined); }}>{t('common_close')}</button>
+      </article> : <>
+        {snapshot.error ? <p role="alert">{t('tw_notifications_load_failed')}</p> : null}
+        {snapshot.offline ? <p role="status">{t('remote_offline')}</p> : null}
+        {!snapshot.loaded && !snapshot.error && !snapshot.offline ? <p role="status">{t('teams_loading')}</p> : null}
+        {!groups.length && snapshot.loaded && !snapshot.busy && !snapshot.error && !snapshot.offline ? <p>{t('notifications_empty')}</p> : null}
+        <ul className="lx-notification-list">
+          {groups.map(group => <NotificationGroup key={group.key} items={group.items} locale={locale} row={row} />)}
+        </ul>
+        {snapshot.hasMore ? <button type="button" disabled={snapshot.busy} onClick={() => { void controller.more(); }}>
+          {t('tw_dsw_activity_more')}
+        </button> : null}
+      </>}
     </section>
   );
 }

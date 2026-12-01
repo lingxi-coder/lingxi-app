@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { InboxItem, InboxPage, InboxNotice, NotificationPage } from '../../../packages/inbox/contracts.js';
@@ -9,7 +10,7 @@ import { emptyRecord } from '../../../packages/inbox/storage.js';
 import { InboxService, type DesktopInboxSession, type InboxOptions } from '../src/main/inbox/service.js';
 import { bindInboxIpc } from '../src/main/inbox/bindIpc.js';
 import { DELIVERY_RETENTION_MS, NotificationDeliveryLedger } from '../src/main/inbox/deliveryLedger.js';
-import { LocalNotifications } from '../src/main/inbox/localNotifications.js';
+import { LocalNotifications, localNotificationID } from '../src/main/inbox/localNotifications.js';
 import { NoticeDelivery } from '../src/main/inbox/notificationDelivery.js';
 import { LocalInboxStore, localEntry } from '../src/main/inbox/local.js';
 import type { AccountSessionStore } from '../src/main/account.js';
@@ -341,6 +342,82 @@ test('persistent delivery ledger is account and device scoped and expires after 
   assert.equal(b.has('event', clock + DELIVERY_RETENTION_MS), false);
 });
 
+test('a system notification click waits for a renderer acknowledgement and stays with its account session', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-activation-'));
+  const { service, setUid } = fixture('owner', [], dir);
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  const click = service.notificationActivation({ id: 'a'.repeat(64), title: 'LingXi', body: 'Conversation update' });
+  click();
+  click();
+  const pending = service.pendingNotificationActivations('owner');
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].recipient, 'owner');
+  assert.equal(pending[0].activate, true);
+  assert.equal(service.pendingNotificationActivations('owner')[0].activationId, pending[0].activationId);
+  service.acknowledgeNotificationActivation('owner', pending[0].activationId!);
+  assert.deepEqual(service.pendingNotificationActivations('owner'), []);
+  click();
+  setUid('other');
+  click();
+  assert.deepEqual(service.pendingNotificationActivations('other'), []);
+  setUid('owner');
+  click();
+  assert.deepEqual(service.pendingNotificationActivations('owner'), []);
+});
+
+test('a foreground alert survives renderer reload and records delivery only for its claimed presentation', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-presentation-'));
+  const session = row('session', Date.now() - 6000);
+  const { service, setUid } = fixture(null, [session], dir, {
+    isFocused: () => true, notify: () => assert.fail('foreground should use the presentation queue'),
+  });
+  const ledger = new NotificationDeliveryLedger(dir, () => null);
+  t.after(() => { service.close(); ledger.close(); rmSync(dir, { recursive: true, force: true }); });
+  const queued = new Promise<void>(resolve => service.onSignal(signal => {
+    if (signal.type === 'presentation') resolve();
+  }));
+  service.start();
+  await service.notificationSnapshot(null);
+  const activity = JSON.parse(session.row.activity_json!);
+  session.row.activity_json = JSON.stringify({
+    ...activity, cursor: 13, sourceRevision: 13, lastMeaningfulAt: Date.now(),
+  });
+  service.invalidateLocal();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([queued, new Promise((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('foreground alert did not queue')), 8000);
+    })]);
+  } finally {
+    clearTimeout(timeout);
+  }
+  const id = localNotificationID(JSON.stringify(null), key, 'result:13');
+  assert.equal(ledger.has(id, Date.now()), false);
+  assert.equal(await service.pendingNotificationPresentation(null, 1, () => false), null);
+  const first = await service.pendingNotificationPresentation(null, 1, () => true);
+  assert.equal(first?.id, id);
+  assert.ok(first?.presentationId);
+  assert.equal(service.acknowledgeNotificationPresentation(null, 2, first.presentationId), false);
+  service.release(1);
+  const reloaded = await service.pendingNotificationPresentation(null, 1, () => true);
+  assert.equal(reloaded?.id, id);
+  assert.ok(reloaded?.presentationId && reloaded.presentationId !== first.presentationId);
+  assert.equal(service.acknowledgeNotificationPresentation(null, 1, first.presentationId), false);
+  assert.equal(ledger.has(id, Date.now()), false);
+  assert.equal(service.acknowledgeNotificationPresentation(null, 1, reloaded.presentationId), true);
+  assert.equal(ledger.has(id, Date.now()), true);
+  assert.equal(await service.pendingNotificationPresentation(null, 1, () => true), null);
+
+  service.notifyInApp({ title: 'Session change', body: 'Account-scoped alert' }, {
+    key: 'same-account-new-session', expiresAt: Date.now() + 5000, eligible: () => true,
+    acknowledge: () => assert.fail('an old account session cannot record delivery'),
+  });
+  const stale = await service.pendingNotificationPresentation(null, 1, () => true);
+  assert.ok(stale?.presentationId);
+  setUid(null);
+  assert.equal(service.acknowledgeNotificationPresentation(null, 1, stale.presentationId), false);
+});
+
 test('pending cloud notices re-check server eligibility before delivery and respect per-event dedupe', async (t) => {
   const now = Date.now(),
     wait = (ms: number) => new Promise((r) => setTimeout(r, ms)),
@@ -387,7 +464,7 @@ test('pending cloud notices re-check server eligibility before delivery and resp
     () => true,
     () => visible,
     () => true,
-    (n) => alerts.push(n.key),
+    (n) => { alerts.push(n.key); return true; },
     'device-1',
   );
   t.after(() => notices.reset());
@@ -403,6 +480,29 @@ test('pending cloud notices re-check server eligibility before delivery and resp
   await wait(150);
   assert.deepEqual(alerts, ['team:t:c']);
   assert.deepEqual(actions, ['notificationCandidates', 'notice', 'notice']);
+});
+
+test('an active but unobserved conversation still delivers after the exact-read grace period', async t => {
+  const at = Date.now();
+  const notices = ['shown', 'below-fold'].map(id => ({
+    id, key, kind: 'reply', generation: 1, lastActivityAt: at, deliverAfter: at, deliverable: true,
+  }));
+  const checked: string[] = [], sent: string[] = [];
+  const ledger = new Set<string>();
+  const delivery = new NoticeDelivery(async (_uid, _epoch, command) => {
+    if (command.action === 'notificationCandidates') return { items: notices } as never;
+    assert.equal(command.action, 'notice');
+    checked.push(command.id);
+    return { item: { ...notices.find(item => item.id === command.id), deliverable: command.id === 'below-fold' } } as never;
+  }, {
+    has: id => ledger.has(id),
+    remember: ids => { for (const id of ids) ledger.add(id); },
+  }, () => true, () => true, () => true, notice => { sent.push(notice.id!); return true; }, 'device-1');
+  t.after(() => delivery.reset());
+  delivery.changed('owner', 1, { count: 2, shards: { '0': { revision: 1 } } });
+  for (let i = 0; i < 100 && sent.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(checked, ['shown', 'below-fold']);
+  assert.deepEqual(sent, ['below-fold']);
 });
 
 test('one shared remote subscription is closed on account switch and late signals cannot update the new badge', async (t) => {
@@ -569,12 +669,92 @@ test('SQLite retention rejects an evicted event across restart including same-ti
   assert.equal(second.record(JSON.stringify('another-user'), event(1000), now), true);
 });
 
+test('enabling Assistant summary sync retains local notice history and its exact routing', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-private-notice-promotion-'));
+  const now = Date.now(), uid = 'owner', scope = JSON.stringify(uid);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const history = new LocalNotifications(dir, now);
+  const prior = [11, 12].map(through => ({
+    id: localNotificationID(scope, key, 'result:' + through),
+    key, generation: 1, kind: 'reply', through, title: 'Assistant', sourceLabel: '',
+    lastActivityAt: now + through - 10, seenAt: through === 11 ? now : null,
+  }));
+  try {
+    for (const notice of prior) assert.ok(history.record(scope, notice, now));
+  } finally { history.close(); }
+  const { service, calls } = fixture(uid, [row('session', now + 2)], dir);
+  t.after(() => service.close());
+
+  assert.equal((await service.notificationSnapshot(uid)).localCount, 1);
+  await service.setSummarySync(uid, true);
+  assert.deepEqual(calls.find(command => command.action === 'assistantPublish')?.privateNoticeVersions, { through: 12 });
+  assert.equal((await service.notificationSnapshot(uid)).localCount, 1);
+  const page = await service.localNotificationPage(uid);
+  assert.deepEqual(page.items.map(item => [item.id, item.seenAt]), prior.toReversed().map(item => [item.id, item.seenAt]));
+  const opened = await service.request<{ item: InboxNotice; local: boolean }>(uid, { action: 'notice', id: prior[1].id });
+  assert.equal(opened.local, true);
+  assert.deepEqual(opened.item.route?.ref, { kind: 'assistant', sourceId: 'source', conversationId: 'session', generation: 1 });
+});
+
+test('Assistant keeps separate pending notices and sends only the retained private action IDs', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-pending-actions-'));
+  const uid = 'owner', sessionId = '11111111-1111-4111-8111-111111111111';
+  const a = { key: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'approval' };
+  const b = { key: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', kind: 'input' };
+  const source = row(sessionId, 0);
+  const root = join(dir, 'inbox-activity'), session = join(root, sessionId);
+  mkdirSync(session, { recursive: true });
+  writeFileSync(join(root, 'source-id'), 'source');
+  const { service, calls } = fixture(uid, [source], dir, { configHome: dir });
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  const at = Date.now();
+  const publish = (revision: number, actions: typeof a[]) => {
+    writeFileSync(join(session, 'actions.json'), JSON.stringify({ revision, at: at + revision, leases: actions }));
+    source.row.activity_json = JSON.stringify({
+      sourceId: 'source', cursor: 12, baselineCursor: 12, lastMeaningfulAt: 0, previewKind: null,
+      pendingActionCount: actions.length, pendingActionAt: at + revision, pendingActionRevision: revision,
+      pendingActionKind: actions.some(action => action.kind === 'approval') ? 'approval' : 'input',
+      failed: false, sourceRevision: revision,
+    });
+    service.invalidateLocal();
+  };
+  const until = async (condition: (rows: InboxNotice[]) => boolean) => {
+    for (let i = 0; i < 80; i++) {
+      const { items } = await service.localNotificationPage(uid);
+      if (condition(items)) return items;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw new Error('Expected pending-action notifications were not projected');
+  };
+  service.start();
+  publish(1, [a]);
+  const [first] = await until(rows => rows.length === 1);
+  publish(2, [a, b]);
+  const both = await until(rows => rows.length === 2);
+  const second = both.find(item => item.kind === 'input')!;
+  assert.equal(both.find(item => item.id === first.id)?.seenAt, null);
+  assert.ok(second.id !== first.id);
+  assert.equal((await service.notificationSnapshot(uid)).localCount, 2);
+  publish(3, [b]);
+  const remaining = await until(rows => rows.find(item => item.id === first.id)?.result === 'processed');
+  assert.equal(remaining.find(item => item.id === second.id)?.seenAt, null);
+  assert.equal((await service.notificationSnapshot(uid)).localCount, 1);
+  await service.setSummarySync(uid, true);
+  const upload = calls.find(command => command.action === 'assistantPublish');
+  const bID = createHash('sha256').update(b.key).digest('hex');
+  assert.deepEqual(upload?.pendingActions, [{ id: bID, kind: 'input' }]);
+  assert.deepEqual(upload?.privateNoticeVersions, { pendingActionIds: [bID] });
+  publish(4, []);
+  await until(rows => rows.every(item => item.result === 'processed') && rows.length === 2);
+  assert.equal((await service.notificationSnapshot(uid)).localCount, 0);
+});
+
 test('local result notifications fence cutover history, preserve muted records and cancel popups after reading', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-result-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = row('session', Date.now() - 5100),
     received: string[] = [];
-  const f = fixture(null, [r], dir, { notify: (n) => received.push(n.key) });
+  const f = fixture(null, [r], dir, { notify: (n) => { received.push(n.key); } });
   t.after(() => f.service.close());
   f.service.start();
   await new Promise((resolve) => setTimeout(resolve, 220));
@@ -642,7 +822,7 @@ test('first-turn failures with zero results alert immediately, keep zero unread 
     failureRevision: 1,
   };
   r.row.activity_json = JSON.stringify(activity);
-  const create = () => fixture(null, [r], dir, { notify: (notice) => notices.push(notice) });
+  const create = () => fixture(null, [r], dir, { notify: (notice) => { notices.push(notice); } });
   const a = create();
   activity.failureAt = Date.now();
   r.row.activity_json = JSON.stringify(activity);
@@ -893,11 +1073,11 @@ test('acknowledging exactly the observed failure suppresses its reminder and nev
     failureRevision: 2,
   };
   r.row.activity_json = JSON.stringify(a);
-  const f = fixture(null, [r], dir, { notify: (n) => notices.push(n.key) });
+  const f = fixture(null, [r], dir, { notify: (n) => { notices.push(n.key); } });
   const read = { action: 'markRead' as const, key, generation: 1, through: 0, manualUnreadRevision: 0 };
   await f.service.request(null, { ...read, observedFailureRevision: 2 });
   f.service.close();
-  const g = fixture(null, [r], dir, { notify: (n) => notices.push(n.key) });
+  const g = fixture(null, [r], dir, { notify: (n) => { notices.push(n.key); } });
   t.after(() => g.service.close());
   g.service.start();
   await new Promise((r) => setTimeout(r, 220));

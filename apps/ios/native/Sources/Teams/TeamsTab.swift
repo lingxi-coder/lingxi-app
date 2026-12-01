@@ -158,7 +158,8 @@ struct TeamsTab: View {
                 } else {
                     TeamConversationView(
                         conversationID: paneConversation, onGone: { paneConversation = "" },
-                        onShowDetails: { paneDetails = .conversation(paneConversation) })
+                        onShowDetails: { paneDetails = .conversation(paneConversation) },
+                        sourceCovered: sheet != nil || inboxService != nil)
                         .id(team.id + ":" + paneConversation)
                 }
             }
@@ -190,7 +191,7 @@ struct TeamsTab: View {
     private func destination(_ route: TeamsRoute) -> some View {
         switch route {
         case let .conversation(id):
-            TeamConversationView(conversationID: id).id(id)
+            TeamConversationView(conversationID: id, sourceCovered: sheet != nil || inboxService != nil).id(id)
         case .details:
             TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { path = [] })
         }

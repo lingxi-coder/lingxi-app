@@ -5,6 +5,7 @@ import type { CloudRequest } from './publisher.js';
 
 type Alert = InboxNotification & { key: string; generation: number };
 const recentMs = 60 * 60_000;
+const foregroundGraceMs = 500;
 
 export class NoticeDelivery {
   private timer?: ReturnType<typeof setTimeout>;
@@ -14,6 +15,7 @@ export class NoticeDelivery {
   private scan = false;
   private previous?: NotificationBadgeSnapshot;
   private pending = new Map<string, number>();
+  private foregroundUntil = new Map<string, number>();
   private changedDuringRead = new Set<string>();
   constructor(
     private readonly post: CloudRequest,
@@ -21,7 +23,7 @@ export class NoticeDelivery {
     private readonly live: (uid: string, epoch: number) => boolean,
     private readonly visible: (key: string) => boolean,
     private readonly enabled: (kind?: string) => boolean,
-    private readonly deliver: (notice: Alert) => void,
+    private readonly deliver: (notice: Alert, expiresAt: number) => boolean,
     private readonly deviceId: string,
   ) {}
   changed(uid: string, epoch: number, snapshot: NotificationBadgeSnapshot) {
@@ -37,7 +39,10 @@ export class NoticeDelivery {
         for (const { id, state } of shard.changes) {
           if (this.running) this.changedDuringRead.add(id);
           if (state === 'changed' && !this.ledger.has('notification:' + id, now)) this.pending.set(id, now);
-          else this.pending.delete(id);
+          else {
+            this.pending.delete(id);
+            this.foregroundUntil.delete(id);
+          }
         }
       }
     }
@@ -58,13 +63,24 @@ export class NoticeDelivery {
   private accept(notice: InboxNotice) {
     const now = Date.now(), event = 'notification:' + notice.id;
     if (!notice.deliverable || !this.enabled(notice.kind) || typeof notice.deliverAfter !== 'number' || !Number.isSafeInteger(notice.deliverAfter) ||
-      notice.lastActivityAt < now - recentMs || this.ledger.has(event, now)) return;
+      notice.lastActivityAt < now - recentMs || this.ledger.has(event, now)) {
+      this.foregroundUntil.delete(notice.id);
+      return;
+    }
     if (notice.deliverAfter > now) {
       this.pending.set(notice.id, notice.deliverAfter);
       return;
     }
-    if (this.visible(notice.key)) return;
-    this.deliver({
+    if (this.visible(notice.key)) {
+      const until = this.foregroundUntil.get(notice.id) ?? now + foregroundGraceMs;
+      if (until > now) {
+        this.foregroundUntil.set(notice.id, until);
+        this.pending.set(notice.id, until);
+        return;
+      }
+    }
+    this.foregroundUntil.delete(notice.id);
+    const accepted = this.deliver({
       id: notice.id, key: notice.key, generation: notice.generation, kind: notice.kind,
       ...(typeof notice.through === 'number' && Number.isSafeInteger(notice.through) && notice.through >= 0
         ? { through: notice.through } : {}),
@@ -73,8 +89,8 @@ export class NoticeDelivery {
       ...(typeof notice.taskId === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(notice.taskId)
         ? { taskId: notice.taskId } : {}),
       title: 'LingXi', body: notice.kind === 'invite' ? 'Team invitation' : 'Conversation update',
-    });
-    this.ledger.remember([event], now);
+    }, notice.lastActivityAt + recentMs);
+    if (accepted) this.ledger.remember([event], now);
   }
   private async read(uid: string, epoch: number) {
     if (!this.live(uid, epoch) || !this.enabled()) return;
@@ -112,8 +128,11 @@ export class NoticeDelivery {
           if (!this.scan && !this.changedDuringRead.has(id)) this.accept(item);
         } catch (error) {
           if (!current()) return;
-          if (!this.changedDuringRead.has(id) && !(error instanceof Error && ['NOTICE_MISSING', 'SOURCE_ACCESS_REQUIRED', 'STALE_MEMBERSHIP'].includes(error.message)))
-            this.pending.set(id, Date.now() + 30_000);
+          if (!this.changedDuringRead.has(id)) {
+            if (error instanceof Error && ['NOTICE_MISSING', 'SOURCE_ACCESS_REQUIRED', 'STALE_MEMBERSHIP'].includes(error.message))
+              this.foregroundUntil.delete(id);
+            else this.pending.set(id, Date.now() + 30_000);
+          }
         }
       }
     } catch {
@@ -138,6 +157,7 @@ export class NoticeDelivery {
     this.scan = false;
     this.previous = undefined;
     this.pending.clear();
+    this.foregroundUntil.clear();
     this.changedDuringRead.clear();
   }
 }

@@ -12,7 +12,7 @@ import { InboxDelivery } from '../src/inbox-delivery.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { InboxJobs, inboxBootstrapID } from '../src/inbox-jobs.mjs';
 import { shard } from '../src/inbox-model.mjs';
-import { notificationExpiry } from '../src/notifications.mjs';
+import { notificationExpiry, notificationId } from '../src/notifications.mjs';
 import { purgeLegacyNotifications } from '../scripts/purge-legacy-notifications.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 90000 };
@@ -114,6 +114,7 @@ const candidates = async (deviceId = 'phone') =>
   (await store.execute('me', { action: 'notificationCandidates', deviceId })).items;
 const unseen = async () => (await store.execute('me', { action: 'notificationCount' })).count;
 const observed = (...messageIds) => ({ action: 'notificationObserved', key, generation: 1, messageIds });
+const assistantActionNoticeId = (key, id) => notificationId(db.doc('users/me'), key, 1, 0, 'action:' + id);
 
 function traceInboxReads() {
   const batches = [], queries = [];
@@ -290,6 +291,109 @@ test('observations after a mode change clear only existing exact notices and bat
   await store.execute('me', observed('message_0041'));
   assert.equal((await db.collection('users/me/notificationReceipts').get()).size, 40);
   assert.equal((await get()).unreadCount, 40);
+});
+
+test('pre-observation survives a later all-messages opt-in and mute preserves the previous mode', options, async () => {
+  await db.doc(thread).update({ kind: 'channel' });
+  await seed(2, false);
+  const before = await store.execute('me', observed('message_0001'));
+  assert.equal(before.seen.length, 1);
+  assert.equal(before.seen[0].seenAt, now);
+  const preference = (revision, value) => store.execute('me', { action: 'preferences', key, generation: 1,
+    expectedPreferencesRevision: revision, patch: { notificationMode: value } });
+  await preference(0, 'all');
+  const muted = (await preference(1, 'none')).item;
+  assert.equal(muted.notificationModeBeforeMute, 'all');
+  await store.fold('me', ref);
+  const history = await inspected();
+  assert.equal(history.find(item => item.messageId === 'message_0001').id, before.seen[0].id);
+  assert.equal(history.find(item => item.messageId === 'message_0001').seenAt, now);
+  assert.deepEqual(history.map(item => item.deliverable), [false, false]);
+  assert.equal(await unseen(), 1);
+  await preference(2, muted.notificationModeBeforeMute);
+  assert.deepEqual((await candidates()).map(item => item.messageId), ['message_0002']);
+});
+
+test('rapid channel rejoin fences history, direct lookup, and old exact observations before the remove job', options, async () => {
+  await db.doc(team + '/members/peer').update({ role: 'owner' });
+  await db.doc(thread).update({ kind: 'channel', memberUids: ['peer'], participants: ['user:peer'] });
+  const messages = new TeamMessagesStore(db, () => now);
+  const channel = (uid, op, args = {}) => messages.execute({ uid }, {
+    action: 'channelSettings', teamId: tid, generation: 1, request: { op, conversationId: cid, ...args }
+  });
+  const { code } = await channel('peer', 'createInvite');
+  await channel('me', 'redeem', { code });
+  await seed(1, true, () => ({ mentionRecipientUids: ['me'] }));
+  const [old] = await inspected();
+  assert.equal(old.deliverable, true);
+  const previousChannel = (await db.doc(thread).get()).data();
+  await channel('peer', 'remove', { uid: 'me' });
+  const removedChannel = (await db.doc(thread).get()).data();
+  await channel('me', 'redeem', { code });
+  assert.deepEqual(await notices(), []);
+  await assert.rejects(store.execute('me', { action: 'notice', id: old.id }), { code: 'NOTICE_MISSING' });
+  assert.deepEqual((await store.execute('me', { action: 'notificationSeen', ids: [old.id] })).seen, []);
+  assert.deepEqual((await store.execute('me', observed('message_0001'))).seen, []);
+
+  await seed(2, true, () => ({ mentionRecipientUids: ['me'] }));
+  const [fresh] = await inspected();
+  assert.equal(fresh.messageId, 'message_0002');
+  assert.equal(fresh.deliverable, true);
+  const runner = new InboxJobs(store, null, async () => {});
+  await runner.conversation(ref, previousChannel, removedChannel);
+  assert.deepEqual((await notices()).map(item => item.id), [fresh.id]);
+  assert.equal(await unseen(), 1);
+});
+
+test('exact Bot message observations are durable before projection and leave the pending decision unchanged', options, async () => {
+  const botId = 'bot_notice', taskId = 'task_notice', waitId = 'wait_for_approval';
+  const maintainer = { uid: 'peer', generation: 1 }, requester = { uid: 'me', generation: 1 };
+  await seed(3, false, i => i === 1 ? {} : {
+    author: { kind: 'shared_bot', sharedBotId: botId },
+    taskId, ...(i === 2 ? { waitId } : {})
+  });
+  const bot = db.doc(team + '/sharedBots/' + botId), task = db.doc(team + '/tasks/' + taskId);
+  await db.doc(thread).update({ participants: ['user:me', 'user:peer', 'shared_bot:' + botId] });
+  await bot.set({ identity: { schemaVersion: 1, sharedBotId: botId, teamId: tid, maintainer,
+    revision: 1, state: 'published', usePolicy: { mode: 'all' }, activeDeploymentId: 'deployment_notice' }, grants: [] });
+  await task.set({ requester, maintainer, sharedBotId: botId, taskId, botRevision: 1,
+    conversationId: cid, messageSeq: 1, messageId: 'message_0001', changeId: 'change_0001',
+    state: 'waiting', currentWaitId: waitId, currentWaitKind: 'tool_approval', deadline: now + 30_000, createdAt: now });
+  const wait = db.doc(team + '/waits/' + waitId);
+  await wait.set({ taskId, conversationId: cid, recipient: requester, kind: 'tool_approval',
+    state: 'pending', messageId: 'message_0002', createdAt: now });
+  const runner = new InboxJobs(store, null, async () => {});
+  const job = { type: 'task', uid: 'me', ref: { ...ref, generation: 1 }, taskId };
+  assert.deepEqual((await store.execute('me', observed('message_0003'))).seen, []);
+  const [confirmed] = (await store.execute('me', observed('message_0002'))).seen;
+  assert.equal(confirmed.seenAt, now);
+  assert.equal((await db.collection('users/me/inboxNotices').get()).size, 0);
+  await runner.run(job);
+  const [pending] = await notices();
+  assert.equal(pending.id, confirmed.id);
+  assert.equal(pending.seenAt, confirmed.seenAt);
+  assert.equal(pending.result, 'pending');
+  assert.equal(await unseen(), 0);
+
+  now += 500;
+  assert.deepEqual((await store.execute('me', observed('message_0002'))).seen, [confirmed]);
+  await wait.update({ state: 'resolved', decision: 'approve' });
+  await task.update({ state: 'completed', replyId: 'message_0003', deliveredAt: now });
+  await runner.run(job);
+  const history = await notices();
+  assert.equal(history.find(item => item.id === confirmed.id).result, 'approved');
+  const completion = history.find(item => item.kind === 'completion');
+  assert.equal(completion.seenAt, null);
+  assert.equal(await unseen(), 1);
+  assert.deepEqual((await store.execute('me', observed('message_0003'))).seen, [{ id: completion.id, seenAt: now }]);
+  assert.equal(await unseen(), 0);
+  await task.update({ state: 'failed', replyId: null, epoch: 2, finishedAt: now });
+  await runner.run(job);
+  assert.equal(await unseen(), 1);
+  await bot.update({ 'identity.state': 'paused', 'identity.revision': 2 });
+  assert.deepEqual(await notices(), []);
+  await runner.run({ type: 'botNotificationPolicy', kind: 'team', sourceId: tid, botId });
+  assert.equal(await unseen(), 0);
 });
 
 test('Inbox head versions and exact rows share authority across member changes', options, async () => {
@@ -480,6 +584,11 @@ test('cutover drops old notification projections and keeps other accounts, recei
     batch.set(db.doc('users/' + uid + '/inboxNotices/' + 'a'.repeat(64)), { lastActivityAt: older });
     batch.set(db.doc('users/' + uid + '/inboxDeliveryKeys/key'), { state: 'sent' });
     batch.set(db.doc('users/' + uid + '/inboxRetention/head'), { next: 1 });
+    batch.set(db.doc('users/' + uid + '/inboxRetention/3'), { id: 'old' });
+    batch.set(db.doc('users/' + uid + '/inboxRetention/notifications'), { next: 1 });
+    batch.set(db.doc('users/' + uid + '/inboxRetention/notification-0'), { id: 'old' });
+    batch.set(db.doc('users/' + uid + '/inboxRetention/notification-999'), { id: 'old' });
+    batch.set(db.doc('users/' + uid + '/inboxRetention/notification-1000'), { sentinel: true });
     batch.set(db.doc('users/' + uid + '/teamOffers/source'), { version: 1 });
   }
   batch.set(db.doc(thread + '/pushAttempts/old'), { state: 'finished' });
@@ -489,12 +598,28 @@ test('cutover drops old notification projections and keeps other accounts, recei
   await seed(2, true, i => i === 1 ? { createdAt: new Date(older) } : {});
   assert.equal(await unseen(), 1);
   assert.deepEqual((await notices()).map(n => n.messageId), ['message_0002']);
-  const expected = { inboxNotices: 2, inboxDeliveryKeys: 2, inboxRetention: 2, pushAttempts: 1 };
+  const obsoleteAction = db.doc('users/me/inboxNotices/' + 'b'.repeat(64));
+  const obsoleteActionKey = 'assistant:historical:session';
+  const currentAction = db.doc('users/me/inboxNotices/' + 'c'.repeat(64));
+  await obsoleteAction.set({ notificationVersion: 2, key: obsoleteActionKey, kind: 'approval',
+    sourceEventId: 'action:7', result: 'pending', seenAt: null, retainUntil: new Date(now + 60_000) });
+  await currentAction.set({ notificationVersion: 2, key: obsoleteActionKey, kind: 'approval',
+    sourceEventId: 'action:' + '1'.repeat(64), assistantActionId: '1'.repeat(64),
+    result: 'processed', seenAt: now, retainUntil: new Date(now + 60_000) });
+  await db.doc('users/me/notificationBadges/' + shard(obsoleteActionKey)).set({
+    count: FieldValue.increment(1), revision: FieldValue.increment(1),
+  }, { merge: true });
+  assert.equal(await unseen(), 2);
+  const expected = { inboxNotices: 3, inboxDeliveryKeys: 2, inboxRetention: 10, pushAttempts: 1 };
   assert.deepEqual(await purgeLegacyNotifications(db), expected);
+  assert.equal(await unseen(), 2);
   assert.deepEqual(await purgeLegacyNotifications(db, true), expected);
   assert.deepEqual(await purgeLegacyNotifications(db, true),
     { inboxNotices: 0, inboxDeliveryKeys: 0, inboxRetention: 0, pushAttempts: 0 });
   assert.equal(await unseen(), 1);
+  assert.equal((await obsoleteAction.get()).exists, false);
+  assert.equal((await currentAction.get()).exists, true);
+  assert.equal((await db.doc('users/me/inboxRetention/notification-1000').get()).exists, true);
   assert.equal((await db.doc('users/peer/teamOffers/source').get()).exists, true);
   assert.equal((await db.doc(thread + '/tasks/source').get()).exists, true);
   assert.equal((await db.doc(thread + '/messages/message_0001').get()).exists, true);
@@ -820,6 +945,11 @@ test('Assistant opt-in, baseline, stale publishing, source secrecy and highwater
   assert.equal(restored.readThrough, 14);
   assert.equal(restored.unreadCount, 0);
   assert.equal(restored.pinOrder, 1);
+  await store.execute('me', {
+    ...publish, generation: 3, sourceRevision: 2, sourceCursor: 14,
+    state: 'waiting_for_approval', pendingActionCount: 1,
+    pendingActions: [{ id: 'a'.repeat(64), kind: 'approval' }]
+  });
   assert.deepEqual(await notices(), []);
   assert.equal((await db.collection('users/me/inboxNotices').get()).size, 0);
   assert.equal(await unseen(), 0);
@@ -868,6 +998,147 @@ test('assistant removal preserves an older generation read cursor when source cl
     release();
     await disable;
   }
+});
+
+test('Assistant revoke retries retire history after the Messages row was deleted', options, async () => {
+  const source = { sourceId: 'revoke_retry', sourceSecret: 'r'.repeat(40) };
+  const key = 'assistant:revoke_retry:session';
+  const bind = { action: 'assistantSource', ...source, enabled: true, consentRevision: 1 };
+  const publish = {
+    action: 'assistantPublish', ...source, conversationId: 'session', generation: 1,
+    baseline: 0, sourceCursor: 2, sourceRevision: 1, lastActivityAt: now, state: 'completed',
+    pendingActionCount: 0, previewKind: 'reply', conversationConsentRevision: 1
+  };
+  await store.execute('me', bind);
+  await store.execute('me', publish);
+  const prune = store.pruneNotificationSource.bind(store);
+  let interrupted = false;
+  store.pruneNotificationSource = async (...args) => {
+    if (!interrupted) {
+      interrupted = true;
+      throw new Error('prune interrupted');
+    }
+    return prune(...args);
+  };
+  const disable = { ...bind, enabled: false, consentRevision: 2 };
+  await assert.rejects(store.execute('me', disable), /prune interrupted/u);
+  assert.equal((await db.doc('users/me/inbox/' + key).get()).exists, false);
+  assert.equal(await unseen(), 1);
+  await store.execute('me', disable);
+  assert.deepEqual(await notices(), []);
+  assert.equal(await unseen(), 0);
+});
+
+test('retrying an accepted Assistant consent update prunes the old version after rapid reenable', options, async () => {
+  const source = { sourceId: 'consent_retry', sourceSecret: 'c'.repeat(40) };
+  const bind = { action: 'assistantSource', ...source, enabled: true, consentRevision: 1 };
+  const publish = {
+    action: 'assistantPublish', ...source, conversationId: 'session', generation: 1,
+    baseline: 0, sourceCursor: 2, sourceRevision: 1, lastActivityAt: now, state: 'completed',
+    pendingActionCount: 0, previewKind: 'reply', conversationConsentRevision: 1
+  };
+  await store.execute('me', bind);
+  await store.execute('me', publish);
+  const prune = store.pruneNotificationSource.bind(store);
+  let interrupted = false;
+  store.pruneNotificationSource = async (...args) => {
+    if (!interrupted) {
+      interrupted = true;
+      throw new Error('prune interrupted');
+    }
+    return prune(...args);
+  };
+  const reenable = { ...publish, conversationConsentRevision: 3 };
+  await assert.rejects(store.execute('me', reenable), /prune interrupted/u);
+  assert.deepEqual(await notices(), []);
+  assert.equal(await unseen(), 1);
+  await store.execute('me', reenable);
+  assert.equal(await unseen(), 0);
+});
+
+test('overlapping Assistant actions keep exact pending history and process only identities that leave', options, async () => {
+  const source = { sourceId: 'action_revisions', sourceSecret: 'a'.repeat(40) };
+  const publish = { action: 'assistantPublish', ...source, conversationId: 'session', generation: 1,
+    baseline: 0, sourceCursor: 0, previewKind: null };
+  await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
+  const a = { id: 'a'.repeat(64), kind: 'approval' }, b = { id: 'b'.repeat(64), kind: 'input' };
+  const key = 'assistant:action_revisions:session';
+  const first = assistantActionNoticeId(key, a.id), second = assistantActionNoticeId(key, b.id);
+  const initialTime = now;
+  const inspect = async () => Object.fromEntries((await inspected()).map(item => [item.id, item]));
+  const counts = [];
+  for (const [i, pendingActions] of [[a], [a, b], [b], []].entries()) {
+    now += 1000;
+    await store.execute('me', { ...publish, sourceRevision: i + 1, pendingActionRevision: i + 1,
+      pendingActionCount: pendingActions.length, pendingActions, pendingActionAt: now, lastActivityAt: now,
+      state: pendingActions.length ? 'waiting_for_approval' : 'idle' });
+    counts.push(await unseen());
+    const history = await inspect();
+    if (i === 1) {
+      assert.notEqual(first, second);
+      assert.equal(history[first].deliverable, true);
+      assert.equal(history[second].deliverable, true);
+    }
+    assert.equal(history[first].lastActivityAt, initialTime + 1000);
+    assert.equal(history[first].result, i < 2 ? 'pending' : 'processed');
+    if (i > 0) {
+      assert.equal(history[second].lastActivityAt, initialTime + 2000);
+      assert.equal(history[second].result, i < 3 ? 'pending' : 'processed');
+    }
+  }
+  assert.deepEqual(counts, [1, 2, 1, 0]);
+  await store.execute('me', { ...publish, state: 'completed', previewKind: 'taskResult', pendingActionCount: 0,
+    sourceRevision: 5, sourceCursor: 1, lastActivityAt: now, privateNoticeVersions: { through: 1 } });
+  assert.equal(await unseen(), 0);
+  await store.execute('me', { ...publish, state: 'completed', previewKind: 'taskResult', pendingActionCount: 0,
+    sourceRevision: 6, sourceCursor: 2, lastActivityAt: now, privateNoticeVersions: { through: 1 } });
+  assert.equal(await unseen(), 1);
+});
+
+test('an incomplete Assistant action sidecar preserves pending history, and an exact replay repairs only an unconfirmed revision', options, async () => {
+  const source = { sourceId: 'action_sidecar', sourceSecret: 'a'.repeat(40) };
+  const key = 'assistant:action_sidecar:session';
+  const p = { action: 'assistantPublish', ...source, conversationId: 'session', generation: 1,
+    baseline: 0, sourceCursor: 0, previewKind: null, state: 'waiting_for_input', lastActivityAt: now };
+  const a = { id: 'a'.repeat(64), kind: 'input' }, b = { id: 'b'.repeat(64), kind: 'approval' },
+    c = { id: 'c'.repeat(64), kind: 'input' }, d = { id: 'd'.repeat(64), kind: 'approval' };
+  const aNotice = assistantActionNoticeId(key, a.id), cNotice = assistantActionNoticeId(key, c.id);
+  const expectedHistory = [aNotice, cNotice].sort();
+  const publish = (revision, count, extra) => store.execute('me', {
+    ...p, sourceRevision: revision, pendingActionRevision: revision, pendingActionCount: count, ...extra
+  });
+  const row = async () => (await store.execute('me', { action: 'get', key })).item;
+  await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
+  await publish(1, 1);
+  assert.equal((await row()).pendingActionCount, 1);
+  assert.deepEqual(await notices(), []);
+  await publish(1, 1, { pendingActions: [a] });
+  assert.equal((await notices())[0].id, aNotice);
+  assert.equal((await notices())[0].assistantActionId, undefined);
+
+  await publish(2, 3, { pendingActions: [b] });
+  assert.equal((await row()).pendingActionCount, 3);
+  assert.equal((await notices())[0].result, 'pending');
+  await publish(2, 3, { pendingActions: [b, b, c] });
+  assert.deepEqual((await notices()).map(item => item.id), [aNotice]);
+  await publish(2, 3, { pendingActions: [a, b, c], privateNoticeVersions: { pendingActionIds: [b.id] } });
+  await publish(2, 3, { pendingActions: [a, b, d] });
+  assert.deepEqual((await notices()).map(item => item.id).sort(), expectedHistory);
+
+  await publish(3, 1);
+  assert.equal((await row()).pendingActionCount, 1);
+  assert.equal(await unseen(), 2);
+  await publish(3, 1, { pendingActions: [c] });
+  assert.equal((await notices()).find(item => item.id === aNotice).result, 'processed');
+  assert.equal(await unseen(), 1);
+  await assert.rejects(publish(4, 0, { state: 'idle', pendingActions: [c] }), { code: 'INVALID_PENDING_ACTIONS' });
+  assert.equal((await row()).pendingActionCount, 1);
+  assert.equal(await unseen(), 1);
+  await publish(4, 0, { state: 'idle' });
+  assert.equal(await unseen(), 0);
+  await publish(5, 1, { pendingActions: [b] });
+  assert.deepEqual((await notices()).map(item => item.id).sort(), expectedHistory);
+  assert.equal((await row()).assistantPendingActions, undefined);
 });
 
 test(
@@ -1243,11 +1514,18 @@ test(
     await store.execute('me', p);
     const first = { ...read(1), key: k, operationId: 'actual-first' };
     await store.execute('me', first);
-    await store.execute('me', { ...p, sourceRevision: 2, state: 'waiting_for_approval', pendingActionCount: 1 });
+    await store.execute('me', { ...p, sourceRevision: 2, state: 'waiting_for_approval', pendingActionCount: 1,
+      pendingActions: [{ id: 'a'.repeat(64), kind: 'approval' }] });
     await store.execute('me', first);
     assert.equal((await inspected())[0].deliverable, true);
     await store.execute('me', { ...first, operationId: 'actual-next', observedPendingActionRevision: 1 });
     assert.equal((await inspected())[0].deliverable, false);
+    now += 500;
+    await store.execute('me', { ...p, sourceRevision: 3, state: 'waiting_for_approval', pendingActionCount: 1,
+      pendingActions: [{ id: 'b'.repeat(64), kind: 'approval' }] });
+    const replacement = await inspected();
+    assert.equal(replacement.length, 2);
+    assert.equal(replacement.find(item => item.result === 'pending').deliverable, true);
   }
 );
 test('a new Hosted Service entitlement counts activity from enteredAt', options, async () => {
@@ -1313,6 +1591,7 @@ test(
       lastActivityAt: 0,
       state: 'waiting_for_input',
       pendingActionCount: 1,
+      pendingActions: [{ id: 'a'.repeat(64), kind: 'input' }],
       previewKind: null,
       pendingActionAt: now,
       pendingActionRevision: 1
@@ -1345,6 +1624,7 @@ test(
       sourceRevision: 3,
       sourceCursor: 10,
       pendingActionAt: now,
+      pendingActions: [{ id: 'b'.repeat(64), kind: 'input' }],
       pendingActionRevision: 3
     });
     const active = (await history()).find(n => n.kind === 'input' && n.id !== first.id);
@@ -1452,6 +1732,7 @@ test('other-device notice polling and Cloud Tasks keep the same delay until actu
     lastActivityAt: 0,
     state: 'waiting_for_input',
     pendingActionCount: 1,
+    pendingActions: [{ id: 'a'.repeat(64), kind: 'input' }],
     previewKind: null
   };
   await store.execute('me', pub);
@@ -1481,7 +1762,7 @@ test('a transient device lookup can retry before dispatch without sending twice'
   await assert.rejects(delivery.deliver(work), /transient read/);
   await delivery.deliver(work);
   await delivery.deliver(work);
-  assert.equal(lookups, 2);
+  assert.equal(lookups, 3);
   assert.equal(sent, 1);
 });
 
@@ -1813,20 +2094,15 @@ test(
   }
 );
 test(
-  'notice retention evicts one old slot, ignores duplicate admissions and enforces expiry at read time',
+  'notice retention preserves history below the cap and enforces expiry at read time',
   options,
   async () => {
     await seed(1);
     const account = db.doc('users/me'),
       rows = account.collection('inboxNotices');
     const fresh = (await rows.get()).docs[0];
-    const old = 'f'.repeat(64),
-      batch = db.batch(),
-      ring = account.collection('inboxRetention');
-    batch.set(ring.doc('notifications'), { next: 1000 });
-    batch.set(ring.doc('notification-0'), { id: old });
-    batch.set(rows.doc(old), { ...fresh.data(), id: old, seenAt: now, retained: true });
-    await batch.commit();
+    const old = 'f'.repeat(64);
+    await rows.doc(old).set({ ...fresh.data(), id: old, seenAt: now, lastActivityAt: now - 1 });
     const delivery = new InboxDelivery({
       db,
       pushStore: { active: async () => [] },
@@ -1838,8 +2114,7 @@ test(
     await delivery.onNotice('me', fresh.id);
     await delivery.retain('me');
     await delivery.retain('me');
-    assert.equal((await ring.doc('notifications').get()).data().next, 1001);
-    assert.equal((await rows.doc(old).get()).exists, false);
+    assert.equal((await rows.doc(old).get()).exists, true);
     now += 31 * 86400000;
     assert.equal((await store.execute('me', { action: 'notices' })).items.length, 0);
     await assert.rejects(store.execute('me', { action: 'notice', id: fresh.id }), { code: 'NOTICE_MISSING' });
@@ -1848,20 +2123,21 @@ test(
   }
 );
 
-test('a burst schedules one retention key and batched admissions subtract displaced unseen items', options, async t => {
+test('burst retention caps live history by activity and exact ID, subtracting unseen evictions', options, async t => {
   await seed(41);
   const account = db.doc('users/me'), rows = account.collection('inboxNotices');
-  const ring = account.collection('inboxRetention'), batch = db.batch(), oldIds = [];
   const fresh = (await rows.get()).docs;
-  for (let i = 0; i < 41; i++) {
-    const id = (i + 1).toString(16).padStart(64, '0');
-    oldIds.push(id);
-    batch.set(ring.doc('notification-' + i), { id });
-    batch.set(rows.doc(id), { ...fresh[0].data(), retained: true, id });
+  const oldIds = Array.from({ length: 1000 }, (_, i) => (1000 - i).toString(16).padStart(64, '0'));
+  for (let offset = 0; offset < oldIds.length; offset += 250) {
+    const batch = db.batch();
+    for (const [i, id] of oldIds.slice(offset, offset + 250).entries()) {
+      batch.set(rows.doc(id), { ...fresh[0].data(), id, lastActivityAt: offset + i < 42 ? now - 1 : now + 1 });
+    }
+    await batch.commit();
   }
-  batch.set(ring.doc('notifications'), { next: 1000 });
-  batch.update(account.collection('notificationBadges').doc(shard(key)), { count: FieldValue.increment(41) });
-  await batch.commit();
+  const expired = rows.doc('z'.repeat(64));
+  await expired.set({ ...fresh[0].data(), id: expired.id, lastActivityAt: now - 10, retainUntil: new Date(now - 1) });
+  await account.collection('notificationBadges').doc(shard(key)).update({ count: FieldValue.increment(1001) });
   let attempts = 0, transactions = 0;
   const measured = {
     collection: path => db.collection(path),
@@ -1875,17 +2151,18 @@ test('a burst schedules one retention key and batched admissions subtract displa
   await Promise.all(fresh.slice(0, 4).map(doc => delivery.onNotice('me', doc.id)));
   assert.equal(new Set(jobs.map(entry => entry.id)).size, 1);
   assert.ok(jobs.every(entry => entry.job.type === 'notificationRetention'));
-  // Concurrent and repeated task execution must not allocate a slot twice.
+  // Concurrent and repeated workers must remove only the exact live overflow.
   attempts = 0;
   transactions = 0;
   await Promise.all([delivery.retain('me'), delivery.retain('me')]);
   await delivery.retain('me');
-  t.diagnostic('41 admissions: 2 committed ring-head updates, transaction retries: ' + (attempts - transactions));
-  const head = (await ring.doc('notifications').get()).data();
-  assert.equal(head.next, 1041);
-  assert.equal((await rows.get()).size, 41);
-  assert.equal(await unseen(), 41);
-  assert.ok((await db.getAll(...oldIds.map(id => rows.doc(id)))).every(doc => !doc.exists));
+  t.diagnostic('41 live evictions, transaction retries: ' + (attempts - transactions));
+  const survivors = await db.getAll(...oldIds.slice(0, 42).map(id => rows.doc(id)));
+  assert.equal(survivors[0].exists, true, 'highest ID survives the same-time tie');
+  assert.ok(survivors.slice(1).every(doc => !doc.exists));
+  assert.equal((await expired.get()).exists, false);
+  assert.equal((await rows.count().get()).data().count, 1000);
+  assert.equal(await unseen(), 1000);
   assert.ok(jobs.some(entry => !entry.id), 'page budget enqueues continuation');
 });
 

@@ -26,7 +26,7 @@ import { parseReportLink } from './reports.js';
 import { MessageFiles } from './MessageFiles';
 import { PostActions } from './PostActions';
 import type { MessageAttachment } from './attachments.js';
-import { executionCommand } from './execution.js';
+import { executionCommand, visibleTaskMessageIds } from './execution.js';
 import { createsMessage, pendingPayload, type TeamConversation, type TeamMessage, type VisiblePendingMessage } from './messages.js';
 import { ArtifactButton, BotRun } from './BotRunCards';
 import { VisualizationComposer } from './VisualizationComposer.js';
@@ -113,8 +113,10 @@ function emptyState(snapshot: TeamsSnapshot, locale: string): { title: string; b
  */
 export function TeamConversationView(props: TeamConversationViewProps): ReactElement {
   const { snapshot, locale,notificationTarget } = props;
-  const [dismissed,setDismissed]=useState('');
-  const token=notificationTarget?JSON.stringify([notificationTarget.key,notificationTarget.generation,notificationTarget.through,notificationTarget.messageId,notificationTarget.taskId]):'';
+  const [dismissed, setDismissed] = useState('');
+  const token = notificationTarget ? JSON.stringify([snapshot.uid, notificationTarget.key,
+    notificationTarget.generation, notificationTarget.through, notificationTarget.messageId,
+    notificationTarget.taskId, notificationTarget.kind]) : '';
   const t = useTeamsText(locale);
   const conversation = snapshot.conversation, model = snapshot.messaging, team = snapshot.team;
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
@@ -137,7 +139,12 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
       {snapshot.creation ? <CreationBanner workspace={props.workspace} snapshot={snapshot} locale={locale} /> : null}
     </section></>;
   }
-  if(notificationTarget && token!==dismissed)return <SourceNoticePreview api={props.workspace.api} kind="team" sourceId={team.id} generation={team.generation} conversationId={conversation.id} locale={locale} target={notificationTarget} onReturn={()=>setDismissed(token)} />;
+  if (notificationTarget && token !== dismissed &&
+    (!notificationTarget.key || notificationTarget.key === `team:${team.id}:${conversation.id}`)) {
+    return <SourceNoticePreview key={token} api={props.workspace.api} kind="team" sourceId={team.id}
+      generation={team.generation} conversationId={conversation.id} locale={locale} target={notificationTarget}
+      renderMarkdown={props.renderMarkdown} onReturn={() => setDismissed(token)} />;
+  }
   return <ConversationPane key={`${snapshot.uid}:${team.id}:${team.generation}:${conversation.id}:${props.sharedPostId ?? ''}`} {...props} conversation={conversation} model={model} team={team} />;
 }
 
@@ -350,6 +357,8 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     }
     return { tasksByReply, waitingById, withoutReply: withoutReply.reverse() };
   }, [runs.tasks]);
+  const taskNoticeMessages = useMemo(() => new Set(runs.tasks.flatMap(task =>
+    visibleTaskMessageIds(task, uid, team.generation))), [runs.tasks, uid, team.generation]);
   const decisionsByWait = useMemo(() => {
     const decisions = new Map<string, TeamMessage>();
     for (const message of messages) {
@@ -690,7 +699,24 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
             const canReply = !pending && !lock && !message.recalled && canChannelSend(conversation, uid, message);
             const placed = unanswered.after.get(message.id), grouped = row.grouped && !afterTask && !question && !message.channelPost && !message.postId;
             afterTask = !!placed;
-            return <Fragment key={row.key}><MessageItem message={localized(message)} grouped={grouped} author={author} mine={mine} owner={message.author.kind === 'shared_bot' ? nameOf(botsById.get(message.author.sharedBotId)?.maintainer.uid ?? '') : ''}
+            const discussion = message.channelPost && !pending ? <PostActions api={workspace.api} scope={scope} conversationId={conversation.id} post={message} locale={tag}
+                online={!snapshot.offline && !covered} participant={participant} knownReplies={thread?.filter(row => !row.message.recalled).length ?? 0}
+                threadComplete={page?.next === null}
+                unreadReplies={thread?.some(({ message: reply }) => reply.seq > conversation.lastReadSeq && !reply.recalled && !isMine(reply)) ?? false}
+                unreadAnchor={unreadReply?.postId === message.id}
+                openForReply={sharedPostId === message.id || reply?.id === message.id || reply?.postId === message.id}
+                needsThread={!page && !threadLoading.has(message.id) && !threadErrors.has(message.id)}
+                loadThread={() => void loadPost(message.id)} onReply={canReply ? () => answering ? startAnswer(answering) : answer(message) : undefined}>
+                  {page?.next || threadErrors.has(message.id) ? <button type="button" className="tw-link" disabled={threadLoading.has(message.id) || snapshot.offline}
+                    onClick={() => void loadPost(message.id, Boolean(page?.next))}>{threadErrors.has(message.id) ? t('common_retry') : t('teams_messages_earlier')}</button> : null}
+                  {threadLoading.has(message.id) ? <p role="status">{t('teams_loading_messages')}</p> : null}
+                  {thread?.length ? <ol className="tw-messages">{thread.map(reply => <Fragment key={reply.key}>
+                    {reply.message.id === unreadReply?.id ? <li className="tw-unread" data-unread-divider=""><span>{t('teams_new_messages_divider')}</span></li> : null}
+                    {renderRow(reply)}
+                  </Fragment>)}</ol> : page && !threadLoading.has(message.id)
+                    ? <p>{t('tw_channel_replies_empty')}</p> : null}
+              </PostActions> : null;
+            return <Fragment key={row.key}><MessageItem discussion={discussion} taskNotice={taskNoticeMessages.has(message.id)} message={localized(message)} grouped={grouped} author={author} mine={mine} owner={message.author.kind === 'shared_bot' ? nameOf(botsById.get(message.author.sharedBotId)?.maintainer.uid ?? '') : ''}
               quote={message.postId && message.replyTo === message.postId ? undefined : quoteOf(message)} locale={tag} now={minute * 60000} renderAvatar={renderAvatar} renderMarkdown={renderMarkdown} question={question && !approval} approval={!!approval} pending={delivery}
               read={showReceipt && message === tail && peerRead !== null && peerRead >= message.seq}
               onReply={!canReply || message.channelPost ? undefined : answering ? () => startAnswer(answering) : answer} onEdit={!pending && mine && participant && !message.decision && message.kind !== 'visualization' ? edit : undefined} onRecall={!pending && mine && participant && !message.decision ? setRecall : undefined}>
@@ -720,23 +746,6 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
                 ? <div className="tw-embed"><div className="teams-row-actions"><button type="button" aria-label={t('tw_run_reply')} onClick={() => startAnswer(answering)}>{t('teams_message_reply')}</button></div></div> : null}
               {message.artifactId && !tasks?.some(task => task.artifactId === message.artifactId) ? <ArtifactButton key={message.artifactId} api={workspace.api} scope={scope} artifactId={message.artifactId} locale={locale} renderMarkdown={renderMarkdown} people={snapshot} replyText={replyText} /> : null}
               {tasks?.map(task => <div className="tw-embed" key={task.taskId}>{botRun(task, replyText)}</div>)}
-              {message.channelPost && !pending ? <PostActions api={workspace.api} scope={scope} conversationId={conversation.id} post={message} locale={tag}
-                online={!snapshot.offline && !covered} participant={participant} knownReplies={thread?.filter(row => !row.message.recalled).length ?? 0}
-                threadComplete={page?.next === null}
-                unreadReplies={thread?.some(({ message: reply }) => reply.seq > conversation.lastReadSeq && !reply.recalled && !isMine(reply)) ?? false}
-                unreadAnchor={unreadReply?.postId === message.id}
-                openForReply={sharedPostId === message.id || reply?.id === message.id || reply?.postId === message.id}
-                needsThread={!page && !threadLoading.has(message.id) && !threadErrors.has(message.id)}
-                loadThread={() => void loadPost(message.id)} onReply={canReply ? () => answering ? startAnswer(answering) : answer(message) : undefined}>
-                  {page?.next || threadErrors.has(message.id) ? <button type="button" className="tw-link" disabled={threadLoading.has(message.id) || snapshot.offline}
-                    onClick={() => void loadPost(message.id, Boolean(page?.next))}>{threadErrors.has(message.id) ? t('common_retry') : t('teams_messages_earlier')}</button> : null}
-                  {threadLoading.has(message.id) ? <p role="status">{t('teams_loading_messages')}</p> : null}
-                  {thread?.length ? <ol className="tw-messages">{thread.map(reply => <Fragment key={reply.key}>
-                    {reply.message.id === unreadReply?.id ? <li className="tw-unread" data-unread-divider=""><span>{t('teams_new_messages_divider')}</span></li> : null}
-                    {renderRow(reply)}
-                  </Fragment>)}</ol> : page && !threadLoading.has(message.id)
-                    ? <p>{t('tw_channel_replies_empty')}</p> : null}
-              </PostActions> : null}
             </MessageItem>{!sharedPostId && placed?.map(taskRow)}</Fragment>;
           })}
           {!sharedPostId && unanswered.tail.map(taskRow)}
@@ -874,10 +883,10 @@ function messageInlineText(text: string, formats: MessageFormat[], mentions: Tea
 // Match the Teams message kinds eligible for Inbox notifications.
 const notificationMessageKinds = new Set(['text', 'status', 'question', 'task_ref', 'app_ref', 'visualization']);
 
-function MessageItem({ message, grouped, author, mine, owner, quote, question, approval, locale, now, renderAvatar, renderMarkdown, onReply, onEdit, onRecall, pending, read, children }: {
+function MessageItem({ message, grouped, author, mine, owner, quote, question, approval, locale, now, renderAvatar, renderMarkdown, onReply, onEdit, onRecall, pending, read, children, discussion, taskNotice }: {
   message: TeamMessage; grouped: boolean; author: Identity; mine: boolean; owner: string; quote?: { author: string; text: string }; question?: boolean; /** A request to approve a change; the card under it says what. */ approval?: boolean; locale: string; renderAvatar?: RenderAvatar; renderMarkdown?: RenderMarkdown;
   onReply?(message: TeamMessage): void; onEdit?(message: TeamMessage): void; onRecall?(message: TeamMessage): void; children?: ReactNode;
-  pending?: PendingDelivery; now: number;
+  pending?: PendingDelivery; now: number; discussion?: ReactNode; taskNotice?: boolean;
   read: boolean;
 }): ReactElement {
   const t = useTeamsText(locale);
@@ -931,21 +940,25 @@ function MessageItem({ message, grouped, author, mine, owner, quote, question, a
     'data-message-id': message.id,
     'data-message-seq': pending ? undefined : message.seq,
     'data-notification-candidate': !mine && !pending && !message.recalled &&
-      message.author.kind === 'user' && notificationMessageKinds.has(message.kind) ? 'true' : undefined,
+      (message.author.kind === 'user' && notificationMessageKinds.has(message.kind) ||
+        message.author.kind === 'shared_bot' && taskNotice) ? 'true' : undefined,
   };
 
   if (postEntry) {
     const items: MenuItem[] = [];
     if (!message.recalled && onEdit) items.push({ id: 'edit', label: t('teams_message_edit'), icon: 'edit', onSelect: () => onEdit(message) });
     if (!message.recalled && onRecall) items.push({ id: 'recall', label: t('teams_message_recall'), icon: 'trash', danger: true, onSelect: () => onRecall(message) });
-    return <li className={message.channelPost ? 'tw-post' : 'tw-post-comment'} data-channel-post={message.channelPost} {...messageAttributes}>
+    return <li className={message.channelPost ? 'tw-post' : 'tw-post-comment'} data-channel-post={message.channelPost}>
       <Avatar identity={author} size={message.channelPost ? 40 : 32} render={renderAvatar} />
       <div className="tw-post-main">
-        <div className="tw-post-header">{authorHeader}{items.length > 0 && <PostMenu items={items} label={t('teams_message_actions')} />}</div>
-        {quoteContent}{body}{pendingFiles}
-        {children}
-        {onReply && !message.recalled && <button type="button" className="tw-post-write" onClick={() => onReply(message)}><Icon name="reply" size={14} />{t('teams_message_reply')}</button>}
-        {deliveryError}{pending?.actions}
+        <div className="tw-post-content" {...messageAttributes}>
+          <div className="tw-post-header">{authorHeader}{items.length > 0 && <PostMenu items={items} label={t('teams_message_actions')} />}</div>
+          {quoteContent}{body}{pendingFiles}
+          {children}
+          {onReply && !message.recalled && <button type="button" className="tw-post-write" onClick={() => onReply(message)}><Icon name="reply" size={14} />{t('teams_message_reply')}</button>}
+          {deliveryError}{pending?.actions}
+        </div>
+        {discussion}
       </div>
     </li>;
   }

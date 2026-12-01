@@ -22,6 +22,7 @@ struct TeamConversationView: View {
     /// The wide layout opens the conversation details as a side pane; by default they are a sheet.
     var onShowDetails: (() -> Void)?
     var onShowProfile: (() -> Void)?
+    var sourceCovered = false
 
     /// `lastReadSeq` as it was when the conversation opened: the "new messages" divider stays where it was
     /// even though reading moves the mark. `Int.max` = no divider (the mark never arrived).
@@ -30,6 +31,7 @@ struct TeamConversationView: View {
     @State private var viewedNotificationMessages: Set<String> = []
     @State private var seenMessages = InboxReadVisibility()
     @State private var seenRef: InboxRef?
+    @State private var sourceCoverage = InboxSourceCoverage()
     @State private var peerRead: Int?
     /// The oldest message the reader asked for with "show earlier messages".
     @State private var startID: String?
@@ -80,6 +82,7 @@ struct TeamConversationView: View {
                     }
             }
         }
+        .environment(\.inboxSourceCoverage, sourceCoverage)
         .navigationBarTitleDisplayMode(.inline)
         .hidesTabBarWhenPushed(in: workspace.pair == nil ? .teams : .friends)
         // The model is replaced when the team or its membership generation changes; the new one must open this thread.
@@ -101,6 +104,7 @@ struct TeamConversationView: View {
             seenMessages = InboxReadVisibility()
             seenRef = next
         }
+        .onChange(of: inboxRef) { _, _ in viewedNotificationMessages.removeAll() }
         .onDisappear {
             if let ref = inboxRef { inbox.setCurrent(nil, replacing: ref) }
             if draftLoaded, editing == nil, ownedDraftKey == workspace.draftKey(conversationID) { workspace.setDraft(draft, for: conversationID) }
@@ -134,7 +138,9 @@ struct TeamConversationView: View {
     private var selectedTabIsVisible: Bool { navigation.tabs.selected == (workspace.pair == nil ? .teams : .friends) }
 
     private var activeInboxRef: InboxRef? {
-        guard selectedTabIsVisible,
+        guard selectedTabIsVisible, !sourceCovered, !sourceCoverage.isCovered,
+              !showDetails, !showDataset, !showVisualization, recalling == nil,
+              workspace.messaging?.artifact == nil, workspace.messaging?.revoked == false,
               scenePhase == .active, workspace.messaging?.selected == conversationID else { return nil }
         return inboxRef
     }
@@ -189,10 +195,13 @@ struct TeamConversationView: View {
         let unread = model.unread(of: conversation)
         let messages = model.cache?.threads[conversation.id]?.messages ?? []
         let selectedReadReady = model.selected == conversation.id && model.readsReady
-        let readRef = placed && selectedReadReady && !model.offline && inbox.notificationPreview == nil
-            && !showDetails && !showDataset && !showVisualization
-            ? activeInboxRef : nil
-        let readRow = readRef == nil ? nil : model.inboxRow(for: conversation)
+        let sourceRow = model.inboxRow(for: conversation)
+        let preferenceRow = inboxRef.flatMap { inbox.row($0) }
+        let observationRef = activeInboxRef.flatMap { ref in
+            placed && authorizesExposure(ref, context: context) && inbox.canObserveSource(ref) ? ref : nil
+        }
+        let readRef = selectedReadReady && !model.offline ? observationRef : nil
+        let readRow = readRef == nil ? nil : sourceRow
         let readBaseline = max(conversation.lastReadSeq, readRow?.readThrough ?? 0)
         let participants = TeamsListLogic.conversationParticipants(conversation, members: context.members, bots: context.bots, uid: context.uid, strings: context.strings)
         let carrying = carriesFiles(context)
@@ -214,7 +223,7 @@ struct TeamConversationView: View {
             if conversation.kind == "bot_dm", let bot = context.bots.first(where: { conversation.participants.contains("shared_bot:\($0.sharedBotId)") }) {
                 TeamBotMemberInfo(bot: bot, cards: context.bots, conversation: conversation, unverified: model.botsUnverified).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 6)
             }
-            stream(context, messages: messages, readRef: readRef)
+            stream(context, messages: messages, readRef: readRef, observationRef: observationRef)
             voicePanel
             if context.participant && !connectionOffline && editing == nil {
                 HStack {
@@ -289,9 +298,12 @@ struct TeamConversationView: View {
             }
             // A friendship's chats read themselves, but connection recovery still belongs in the top bar.
             let canMarkRead = unread.isUnread && context.pair == nil
-            if canMarkRead || connectionError || connectionOffline {
+            if canMarkRead || connectionError || connectionOffline || (conversation.kind == "channel" && preferenceRow != nil) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        if conversation.kind == "channel", let preferenceRow {
+                            InboxChannelNotificationMenu(row: preferenceRow)
+                        }
                         if connectionError || connectionOffline {
                             Text(connectionError ? LocalizedStringKey(TeamsErrors.key(model.error)) : "teams_messages_offline")
                             Button("teams_reconnect", systemImage: "arrow.clockwise") { workspace.reconnect() }
@@ -375,6 +387,12 @@ struct TeamConversationView: View {
         let enabled: Bool
     }
 
+    private func authorizesExposure(_ ref: InboxRef, context: TeamConversationContext) -> Bool {
+        let model = context.model
+        if model.offline { return inbox.row(ref) != nil }
+        return model.inboxRow(for: context.conversation)?.ref == ref
+    }
+
     private func observeVisible(_ sequences: [Int], context: TeamConversationContext) {
         guard let ref = activeInboxRef else { return }
         if seenRef != ref {
@@ -409,7 +427,7 @@ struct TeamConversationView: View {
         let container: CGFloat
     }
 
-    private func stream(_ context: TeamConversationContext, messages: [TeamMessage], readRef: InboxRef?) -> some View {
+    private func stream(_ context: TeamConversationContext, messages: [TeamMessage], readRef: InboxRef?, observationRef: InboxRef?) -> some View {
         let conversation = context.conversation
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let streamMessages = messages.map(StreamMessage.init)
@@ -469,17 +487,15 @@ struct TeamConversationView: View {
                         StreamUnreadDivider().id(row.key)
                     case let .message(item, grouped):
                         if let message = byID[item.id] {
-                            let reading = visibleMessageIDs.contains(row.key) ? readRef : nil
+                            let exposed = visibleMessageIDs.contains(row.key)
+                            let reading = exposed ? readRef : nil
+                            let observing = exposed ? observationRef : nil
                             TeamMessageCell(
                                 message: message, grouped: grouped, context: context, quote: quote(of: message, byID: byID, context: context),
                                 onReply: locked ? nil : { startReply($0) },
                                 onEdit: context.isMine(message) && context.participant && message.decision == nil && message.kind != "visualization" ? { beginEdit($0) } : nil,
                                 onRecall: context.isMine(message) && context.participant && message.decision == nil ? { recalling = $0 } : nil)
-                            .onGeometryChange(for: Bool.self) { proxy in
-                                let frame = proxy.frame(in: .scrollView(axis: .vertical))
-                                let viewport = proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? 0
-                                return InboxReadVisibility.isExposed(top: frame.minY, bottom: frame.maxY, viewport: viewport)
-                            } action: { exposed in
+                            .onInboxExposure { exposed in
                                 if exposed { visibleMessageIDs.insert(row.key) }
                                 else { visibleMessageIDs.remove(row.key) }
                             }
@@ -488,13 +504,17 @@ struct TeamConversationView: View {
                                 guard let reading else { return }
                                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
                                 guard !Task.isCancelled, reading == activeInboxRef, visibleMessageIDs.contains(row.key),
-                                      !context.model.offline, inbox.notificationPreview == nil else { return }
+                                      !context.model.offline, inbox.canObserveSource(reading) else { return }
                                 observeVisible([message.seq], context: context)
-                                if message.author.kind == "user", !context.isMine(message), message.recalled != true,
-                                   ["text", "status", "question", "task_ref", "app_ref", "visualization"].contains(message.kind),
-                                   !viewedNotificationMessages.contains(message.id),
-                                   await inbox.notifications.observe(reading, messageID: message.id) {
-                                    viewedNotificationMessages.insert(message.id)
+                            }
+                            .task(id: observing) {
+                                guard let observing, let messageID = message.notificationObservationID(viewer: context.uid),
+                                      !viewedNotificationMessages.contains(messageID) else { return }
+                                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                                guard !Task.isCancelled, observing == activeInboxRef, visibleMessageIDs.contains(row.key),
+                                      authorizesExposure(observing, context: context) else { return }
+                                if await inbox.observeSourceNotification(observing, messageID: messageID), observing == inboxRef {
+                                    viewedNotificationMessages.insert(messageID)
                                 }
                             }
                             .id(row.key)

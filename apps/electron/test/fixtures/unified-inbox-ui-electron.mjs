@@ -69,6 +69,8 @@ async function main() {
     assert.equal(await run("Boolean(document.querySelector('.desktop-stage')?.offsetHeight)"), false);
     if (process.argv.includes('--inbox-toast')) {
       const toast = "document.querySelector('.desktop-inbox-toast')";
+      const shown = id => wait(`window.inboxFixture.presentationShown(${JSON.stringify(id)})`);
+      const show = async expression => shown(await run(expression));
       await wait(`${noticeNav}?.getAttribute('aria-label') === 'Notifications (2)'`);
       await run(`${noticeNav}.click()`);
       await wait("document.querySelectorAll('.lx-notification-row').length === 2");
@@ -78,7 +80,7 @@ async function main() {
       });
       await clickRail('chats');
       await waitChats();
-      await run('window.inboxFixture.notifyAssistant(false)');
+      await show('window.inboxFixture.notifyAssistant(false)');
       await wait(`${toast}?.querySelector('p')?.textContent === 'Task completed · The compatibility report is ready.'`);
       assert.equal(await run("document.querySelector('.desktop-inbox-toast-announcement[role=status]')?.textContent"),
         'Release checklist. Task completed · The compatibility report is ready.');
@@ -96,7 +98,7 @@ async function main() {
       assert.equal(await run("window.inboxFixture.opens.includes('assistant-result')"), false, 'dismissing the toast must not open the conversation');
 
       const advance = ms => run(`window.inboxFixture.advanceToastTime(${ms})`);
-      await run('window.inboxFixture.notifyFriend()');
+      await show('window.inboxFixture.notifyFriend()');
       await wait(`${toast}?.querySelector('p')?.textContent === 'New direct message · The design is ready for your review.'`);
       assert.equal(await run(`${toast}.querySelector('strong').textContent`), 'Bob');
       await wait('window.inboxFixture.toastRunning()');
@@ -117,7 +119,7 @@ async function main() {
       await wait(`!${toast}`);
       assert.equal(Boolean(await run(request('markRead', 'friend'))), false, 'auto dismissal preserves unread');
 
-      await run('window.inboxFixture.notifyAssistant(false)');
+      await show('window.inboxFixture.notifyAssistant(false)');
       await wait(toast);
       await run(`${toast}.querySelector('.desktop-inbox-toast-view').click()`);
       await wait(`!${toast}`);
@@ -128,6 +130,28 @@ async function main() {
       assert.equal(await run(`${messagesBadge}?.textContent`), '4');
       await delay(450);
       assert.equal(Boolean(await run(request('markRead', 'assistant'))), false, 'notification preview must preserve unread');
+      const [firstPresentation, secondPresentation] = await run('[window.inboxFixture.notifyFriend(), window.inboxFixture.notifyAssistant(false)]');
+      await shown(firstPresentation);
+      assert.equal(await run(`window.inboxFixture.presentationPending(${JSON.stringify(secondPresentation)})`), true);
+      await wait(`${toast}?.querySelector('strong')?.textContent === 'Bob'`);
+      await run(`${toast}.querySelector('button[aria-label="Dismiss notification"]').click()`);
+      await shown(secondPresentation);
+      await wait(`${toast}?.querySelector('strong')?.textContent === 'Release checklist'`);
+      await run(`${toast}.querySelector('button[aria-label="Dismiss notification"]').click()`);
+      await wait(`!${toast}`);
+      await show('window.inboxFixture.notifyFailure()');
+      await wait(toast);
+      await run(`${toast}.querySelector('.desktop-inbox-toast-view').click()`);
+      const preview = "document.querySelector('.desktop-assistant-notice-preview')";
+      await wait(`${preview}?.querySelector('[role=status]')?.textContent === 'Task failed'`);
+      assert.equal(await run(`${preview}.textContent.includes('The compatibility report is ready.')`), false);
+      const activationId = await run('window.inboxFixture.clickAcceptedInvitation()');
+      const pending = `window.inboxFixture.activationPending(${JSON.stringify(activationId)})`;
+      await wait('window.inboxFixture.invitationDirectoryRequested()');
+      assert.equal(await run(pending), true);
+      await run('window.inboxFixture.loadInvitedTeam()');
+      await wait("document.querySelector('.tw-switcher-name')?.textContent === 'Invited team'");
+      await wait(`!${pending}`);
       return;
     }
     console.error('Checking filters and row actions');

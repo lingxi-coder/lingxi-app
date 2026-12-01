@@ -28,8 +28,16 @@
       "collectionGroup": "messages",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "seq", "order": "ASCENDING" },
-        { "fieldPath": "createdAt", "order": "ASCENDING" }
+        { "fieldPath": "createdAt", "order": "ASCENDING" },
+        { "fieldPath": "seq", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "teamOffers",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "teamId", "order": "ASCENDING" },
+        { "fieldPath": "fromUid", "order": "ASCENDING" }
       ]
     },
     {
@@ -381,6 +389,22 @@
         { "fieldPath": "notificationVersion", "order": "ASCENDING" },
         { "fieldPath": "result", "order": "ASCENDING" },
         { "fieldPath": "actionUntil", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "retainUntil", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "lastActivityAt", "order": "ASCENDING" }
       ]
     },
     {
@@ -854,6 +878,11 @@
       ]
     },
     {
+      "collectionGroup": "teamOffers",
+      "fieldPath": "teamId",
+      "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }]
+    },
+    {
       "collectionGroup": "transferParts",
       "fieldPath": "data",
       "indexes": []
@@ -900,11 +929,6 @@
     {
       "collectionGroup": "inboxNotices",
       "fieldPath": "key",
-      "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION" }]
-    },
-    {
-      "collectionGroup": "inboxNotices",
-      "fieldPath": "retained",
       "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION" }]
     },
     {

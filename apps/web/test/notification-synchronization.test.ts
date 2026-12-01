@@ -223,7 +223,7 @@ test('offline exact reads batch by conversation and a remote ack for the same ID
     calls.push(command);
     if (command.action === 'notificationObserved') {
       await sending;
-      return { ok: true } as T;
+      return { seen: items.slice(0, 2).map(row => ({ id: row.id, seenAt: 123 })) } as T;
     }
     if (command.action === 'notices') return { items: structuredClone(items) } as T;
     if (command.action === 'notificationItems') return { items: items.filter(item => command.ids.includes(item.id)) } as T;
@@ -345,7 +345,7 @@ test('a fallback count never reapplies the same cached decrement', async () => {
   const pending = new Promise<void>(resolve => { release = resolve; });
   const request: InboxRequest = async <T>(command: InboxCommand) => {
     if (command.action === 'notificationCount') return { count: 8 } as T;
-    if (command.action === 'notificationSeen') { await pending; return { ok: true } as T; }
+    if (command.action === 'notificationSeen') { await pending; return { seen: [{ id: item!.id, seenAt: 123 }] } as T; }
     assert.fail(command.action);
   };
   const model = new NotificationsController('uid', request, undefined, store);
@@ -373,7 +373,7 @@ test('an observed exact ID is retried after a transient durable admission failur
   const writes: InboxCommand[] = [];
   const request: InboxRequest = async <T>(command: InboxCommand) => {
     writes.push(command);
-    return { ok: true } as T;
+    return { seen: [] } as T;
   };
   const model = new NotificationsController('uid', request, receive => {
     receive({ count: 0, shards: {} });
@@ -424,6 +424,192 @@ test('an available HTTP tally cannot extend a cloud row lease after the live sou
     await flush();
     assert.equal(model.getSnapshot().items.length, 0);
     assert.equal(model.getCount(), 1);
+  } finally {
+    model.close();
+  }
+});
+
+test('a terminal listener error refreshes fallback counts and resubscribes without applying late callbacks', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  let count = 1, reads = 0, stops = 0;
+  const sessions: { receive(snapshot: NotificationBadgeSnapshot): void; fail(error: Error): void }[] = [];
+  const request: InboxRequest = async <T>(command: InboxCommand) => {
+    assert.equal(command.action, 'notificationCount');
+    reads++;
+    return { count } as T;
+  };
+  const model = new NotificationsController('uid', request, (receive, fail) => {
+    sessions.push({ receive, fail });
+    return () => { stops++; };
+  }, accounts());
+  const tick = async (value: number) => { context.mock.timers.tick(value); await flush(); };
+  try {
+    await model.start();
+    sessions[0]!.receive({ count, shards: {} });
+    sessions[0]!.fail(new Error('unavailable'));
+    assert.equal(stops, 1);
+    count = 0;
+    await tick(55);
+    assert.equal(model.getCount(), 0);
+    await tick(5000);
+    assert.equal(sessions.length, 2);
+    sessions[0]!.receive({ count: 50, shards: {} });
+    assert.equal(model.getCount(), 0);
+    count = 2;
+    await tick(5000);
+    await tick(55);
+    assert.equal(model.getCount(), 2);
+    sessions[1]!.receive({ count: 3, shards: {} });
+    assert.equal(model.getCount(), 3);
+    await tick(10_000);
+    assert.equal(reads, 2);
+  } finally {
+    model.close();
+  }
+});
+
+test('a receipt survives a full document navigation and drains in an HTTP-only controller', async () => {
+  const [item] = rows(1);
+  const storage = accounts();
+  await storage.seed({ rows: [{ item: item!, verifiedAt: Date.now() }], cloudCount: 1, localCount: 0,
+    countAt: Date.now(), paged: false });
+  const writes: InboxCommand[] = [];
+  const request: InboxRequest = async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationSeen') { writes.push(command); return { seen: [{ id: item!.id, seenAt: 123 }] } as T; }
+    if (command.action === 'notificationCount') return { count: writes.length ? 0 : 1 } as T;
+    if (command.action === 'notificationItems') return { items: [{ ...item, seenAt: Date.now() }] } as T;
+    assert.fail(command.action);
+  };
+  const workspace = new NotificationsController('uid', request, () => () => {}, storage);
+  await workspace.start();
+  const opened = await workspace.open(item!.id, true);
+  assert.equal(opened.cached, true);
+  assert.equal(workspace.getCount(), 0);
+  assert.deepEqual(writes, []);
+  workspace.close();
+  const remote = new NotificationsController('uid', request, undefined, storage);
+  try {
+    await remote.start();
+    await settled(() => writes.length > 0);
+    assert.deepEqual(writes, [{ action: 'notificationSeen', ids: [item!.id] }]);
+    await settled(() => storage.patches.some(patch => patch.upsert.some(cached => cached.item.seenAt !== null)));
+    assert.deepEqual((await storage.read()).queue, []);
+  } finally {
+    remote.close();
+  }
+});
+
+test('an authorized online notice uses an exact receipt when IndexedDB is unavailable', async () => {
+  const [item, untouched] = rows(2);
+  const writes: InboxCommand[] = [];
+  const disabled = async () => { throw new Error('NOTIFICATION_STORAGE_FAILED'); };
+  const storage = { read: disabled, cache: disabled, admit: disabled, claim: disabled, finish: disabled };
+  let online = true;
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    if (!online) throw new TypeError('Failed to fetch');
+    if (command.action === 'notice') return { item: command.id === item!.id ? item : untouched } as T;
+    if (command.action === 'notificationSeen') { writes.push(command); return { seen: [{ id: item!.id, seenAt: 123 }] } as T; }
+    if (command.action === 'notificationCount') return { count: 2 } as T;
+    assert.fail(command.action);
+  }, receive => { receive({ count: 2, shards: {} }); return () => {}; }, storage);
+  try {
+    assert.equal((await model.open(item!.id, true)).cached, undefined);
+    assert.equal(model.getCount(), 1);
+    online = false;
+    await assert.rejects(model.open(untouched!.id, true), /Failed to fetch/);
+    assert.deepEqual(writes, [{ action: 'notificationSeen', ids: [item!.id] }]);
+  } finally {
+    model.close();
+  }
+});
+
+test('superseded open and withdrawn details neither navigate nor queue a seen receipt', async () => {
+  const [older, latest] = rows(2);
+  let sendOld!: (value: { item: InboxNotice }) => void;
+  let sendLatest!: (value: { item: InboxNotice }) => void;
+  let receive!: (value: NotificationBadgeSnapshot) => void;
+  const oldResult = new Promise(resolve => { sendOld = resolve; });
+  const latestResult = new Promise(resolve => { sendLatest = resolve; });
+  const storage = accounts();
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    assert.equal(command.action, 'notice');
+    return await (command.id === older!.id ? oldResult : latestResult) as T;
+  }, change => { receive = change; return () => {}; }, storage);
+  try {
+    await model.start();
+    receive({ count: 2, shards: { a: { revision: 1, changes: [] } } });
+    let current = true;
+    const previous = model.open(older!.id, true, () => current);
+    await flush();
+    current = false;
+    const next = model.open(latest!.id, true);
+    await flush();
+    receive({ count: 1, shards: { a: { revision: 2, changes: [{ id: latest!.id, state: 'removed' }] } } });
+    sendOld({ item: older! });
+    sendLatest({ item: latest! });
+    await assert.rejects(previous, /NOTICE_OPEN_CANCELLED/);
+    await assert.rejects(next, /NOTICE_MISSING/);
+    assert.deepEqual((await storage.read()).queue, []);
+    assert.equal(model.getSnapshot().items.length, 0);
+  } finally {
+    model.close();
+  }
+});
+
+test('partial receipts persist exact timestamps and reconcile omitted IDs without a second badge deduction', async () => {
+  const [accepted, omitted, untouched] = rows(3);
+  const storage = accounts();
+  await storage.seed({ rows: [accepted!, omitted!, untouched!].map(item => ({ item, verifiedAt: Date.now() })),
+    cloudCount: 3, localCount: 0, countAt: Date.now(), paged: false, revisions: { a: 1 } });
+  const calls: InboxCommand[] = [];
+  const request: InboxRequest = async <T>(command: InboxCommand) => {
+    calls.push(command);
+    if (command.action === 'notificationObserved') return {
+      seen: [{ id: accepted!.id, seenAt: 123 }, { id: omitted!.id, seenAt: -1 }, { id: untouched!.id, seenAt: 124 }],
+    } as T;
+    if (command.action === 'notificationItems') return { items: [omitted] } as T;
+    if (command.action === 'notificationCount') return { count: 2 } as T;
+    assert.fail(command.action);
+  };
+  let receive!: (snapshot: NotificationBadgeSnapshot) => void;
+  const model = new NotificationsController('uid', request, change => { receive = change; return () => {}; }, storage);
+  const restarted = new NotificationsController('uid', request, () => () => {}, storage);
+  try {
+    await model.start();
+    receive({ count: 3, shards: { a: { revision: 1, changes: [] } } });
+    model.observe(key, 1, [accepted!.messageId!, omitted!.messageId!]);
+    await settled(() => model.getCount() === 1);
+    await settled(() => model.getCount() === 2);
+    assert.deepEqual(model.getSnapshot().items.map(item => item.seenAt), [123, null, null]);
+    await settled(() => calls.some(command => command.action === 'notificationItems'));
+    assert.deepEqual(calls.find(command => command.action === 'notificationItems'), { action: 'notificationItems', ids: [omitted!.id] });
+    assert.deepEqual((await storage.read()).queue, []);
+    await restarted.start();
+    assert.equal(restarted.getCount(), 2);
+    assert.deepEqual(restarted.getSnapshot().items.map(item => item.seenAt), [123, null, null]);
+    receive({ count: 2, shards: { a: { revision: 2, changes: [{ id: accepted!.id, state: 'seen', seenAt: 123 }] } } });
+    assert.equal(model.getCount(), 2);
+  } finally {
+    model.close();
+    restarted.close();
+  }
+});
+
+test('an empty online receipt cannot mark an unavailable notice as seen', async () => {
+  const [item] = rows(1);
+  const disabled = async () => { throw new Error('NOTIFICATION_STORAGE_FAILED'); };
+  const model = new NotificationsController('uid', async <T>(command: InboxCommand) => {
+    if (command.action === 'notice') return { item } as T;
+    if (command.action === 'notificationSeen') return { seen: [] } as T;
+    if (command.action === 'notificationItems') return { items: [] } as T;
+    if (command.action === 'notificationCount') return { count: 0 } as T;
+    assert.fail(command.action);
+  }, receive => { receive({ count: 1, shards: {} }); return () => {}; },
+    { read: disabled, cache: disabled, admit: disabled, claim: disabled, finish: disabled });
+  try {
+    await assert.rejects(model.open(item!.id, true), /NOTICE_MISSING/);
+    assert.equal(model.getSnapshot().items[0]?.seenAt, null);
+    await settled(() => model.getSnapshot().items.length === 0);
   } finally {
     model.close();
   }

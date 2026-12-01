@@ -57,9 +57,11 @@ export function DraftFiles({ files, locale, onRemove, onRetry }: {
  * The files a message carries. A picture is shown in place; any file can be saved; plain text can be read here. Every look at a
  * file asks the service, which answers only while the viewer reads the conversation. The sender can take a file back.
  */
-export function MessageFiles({ api, scope, files, locale, layout, save = saveFile, onRevoke }: {
+export function MessageFiles({ api, scope, files, locale, layout, save = saveFile, onRevoke, reauthorize = false }: {
   api: Api; scope: ExecutionScope; files: readonly MessageAttachment[]; locale: string;
   layout?: 'gallery';
+  /** Notice previews require a fresh attachment authorization before displaying or saving bytes. */
+  reauthorize?: boolean;
   /** Test seam: where a saved file goes. */ save?(file: MessageAttachment, bytes: Uint8Array): void;
   /** Present for the sender while they may still change the conversation. */ onRevoke?(file: MessageAttachment): void;
 }): ReactElement {
@@ -68,7 +70,7 @@ export function MessageFiles({ api, scope, files, locale, layout, save = saveFil
     const key = `${scope.teamId}:${scope.generation}:${file.attachmentId}`;
     return isMediaAttachment(file) && !file.revoked
       ? <MessageMedia key={key} api={api} scope={scope} file={file} locale={locale} save={save} onRevoke={onRevoke} />
-      : <MessageFile key={key} api={api} scope={scope} file={file} locale={locale} save={save} onRevoke={onRevoke} tile={tile} />;
+      : <MessageFile key={key} api={api} scope={scope} file={file} locale={locale} save={save} onRevoke={onRevoke} tile={tile} reauthorize={reauthorize} />;
   };
   if (layout !== 'gallery') return <ul className="tw-files" aria-label={t('remote_files')}>{files.map(file => renderFile(file, false))}</ul>;
   const groups: { pictures: boolean; files: MessageAttachment[] }[] = [];
@@ -84,7 +86,7 @@ export function MessageFiles({ api, scope, files, locale, layout, save = saveFil
   </ul>)}</div>;
 }
 
-function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: Api; scope: ExecutionScope; file: MessageAttachment; locale: string; tile: boolean; save(file: MessageAttachment, bytes: Uint8Array): void; onRevoke?(file: MessageAttachment): void }): ReactElement {
+function MessageFile({ api, scope, file, locale, save, onRevoke, tile, reauthorize }: { api: Api; scope: ExecutionScope; file: MessageAttachment; locale: string; tile: boolean; reauthorize: boolean; save(file: MessageAttachment, bytes: Uint8Array): void; onRevoke?(file: MessageAttachment): void }): ReactElement {
   const t = useTeamsText(locale);
   const picture = isImage(file) && !file.revoked;
   const [url, setUrl] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(''), [open, setOpen] = useState(false), [text, setText] = useState<string>();
@@ -105,7 +107,7 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const read = async <T,>(use: (bytes: Uint8Array) => T): Promise<T | undefined> => {
     setBusy(true); setError('');
-    try { const bytes = await bytesOf(api, scope, file); return alive.current ? use(bytes) : undefined; }
+    try { const bytes = await (reauthorize ? downloadAttachment(api, scope, file) : bytesOf(api, scope, file)); return alive.current ? use(bytes) : undefined; }
     catch (failure) { if (alive.current) setError(failure instanceof Error ? failure.message : 'SERVICE_UNAVAILABLE'); return undefined; }
     finally { if (alive.current) setBusy(false); }
   };

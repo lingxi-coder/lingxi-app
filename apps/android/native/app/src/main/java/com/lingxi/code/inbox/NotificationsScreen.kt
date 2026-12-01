@@ -106,7 +106,7 @@ private fun NotificationRow(entry: NotificationEntry, onOpen: (String) -> Unit, 
         else -> ""
     }
     ListItem(
-        headlineContent = { Text(entry.title) },
+        headlineContent = { Text(entry.title.ifBlank { stringResource(R.string.inbox_notification_title) }) },
         supportingContent = { Text(listOf(entry.sourceLabel, kind, result).filter(String::isNotBlank).joinToString(" · ")) },
         trailingContent = {
             if (!entry.seen) Badge { Text(stringResource(R.string.notifications_unseen_count, 1)) }

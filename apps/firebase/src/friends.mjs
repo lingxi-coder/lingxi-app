@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { FRIEND_COPY, sendFriendPush } from './push.mjs';
 import { TEAM_MEMBER_LIMIT, TeamsError, admitMember, createPairTeam, displayName, endTeam, manager } from './teams.mjs';
 import { runNotificationTransaction, notificationChanged, invitationId, invitationNotice, markNotificationSeen, notifications, prepareNotifications } from './notifications.mjs';
+import { offerHasAuthority, pairKey, prepareOfferResolution } from './invitation-offers.mjs';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
 // '|' joins the uids hashed into a pair key and a pair team id, so it cannot occur inside one.
@@ -73,7 +74,7 @@ function handleParts(value) {
 export const OFFER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const OFFER_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 export const OFFER_LIMIT = 20;
-export const pairKey = (a, b) => hash(sorted(a, b).join('|'));
+export { pairKey };
 /** A new id for every friendship of the pair (`epoch` counts them), so a deleted pair team is never reused. */
 export const pairTeamId = (a, b, epoch) => `f_${hash([...sorted(a, b), epoch].join('|')).slice(0, 40)}`;
 export const friendLink = value => `https://lingxios.net/open/friend/add?code=${value}`;
@@ -564,9 +565,13 @@ export class FriendsStore {
       const live = offer.exists && millis(offer.data().expiresAt) > now.getTime();
       if (!live && (await this.liveOffers(tx, peer, now)) >= OFFER_LIMIT) fail(409, 'OFFER_LIMIT');
       const expiresAt = new Date(now.getTime() + OFFER_TTL_MS);
-      const version = live && offer.data().fromUid === me ? offer.data().version ?? LEGACY_VERSION : newVersion;
+      const previous = offer.data();
+      const sameAuthority = live && previous.fromUid === me &&
+        (previous.fromGeneration === undefined || previous.fromGeneration === self.data().generation) &&
+        (previous.friendshipTeamId === undefined || previous.friendshipTeamId === c.friendship.teamId);
+      const version = sameAuthority ? previous.version ?? LEGACY_VERSION : newVersion;
       const value = { teamId: input.teamId, teamName: teamDoc.data().name, fromUid: me, fromName: c.mine.displayName,
-        role: 'member', expiresAt, version };
+        fromGeneration: self.data().generation, friendshipTeamId: c.friendship.teamId, role: 'member', expiresAt, version };
       if (offer.data()?.version !== version || !live) {
         const account = offerRef.parent.parent;
         const superseded = offer.data()?.version ? await tx.get(notifications(account)
@@ -607,19 +612,14 @@ export class FriendsStore {
       if (!offer.exists) fail(404, 'OFFER_UNAVAILABLE');
       const o = offer.data(), team = this.db.doc(`teams/${o.teamId}`);
       if (!versionMatches(input.expectedVersion, o.version)) fail(404, 'OFFER_UNAVAILABLE');
-      const [teamDoc, sender, epoch, friendship] = await tx.getAll(team, team.collection('members').doc(o.fromUid), team.collection('membershipEpochs').doc(me), this.pairRef(me, o.fromUid));
-      const honoured = millis(o.expiresAt) > now.getTime() && teamDoc.data()?.state === 'active' && teamDoc.data().kind !== 'pair'
-        && manager(sender.data()) && friendship.data()?.state === 'friends';
-      const account = offerRef.parent.parent;
-      const notice = o.version ? await tx.get(notifications(account).doc(invitationId(account, input.offerId, o.version))) : null;
+      const honoured = millis(o.expiresAt) > now.getTime() && await offerHasAuthority(tx, this.db, me, input.offerId, o);
       if (!honoured) {
-        if (notice) markNotificationSeen(tx, account, notice, now.getTime(), 'unavailable');
-        tx.delete(offerRef);
+        const resolve = await prepareOfferResolution(tx, offer, now.getTime(), 'unavailable');
+        resolve();
         return { gone: true };
       }
-      const generation = await admitMember(tx, this.db, { team: teamDoc, epoch, user, role: o.role, now });
-      if (notice) markNotificationSeen(tx, account, notice, now.getTime(), 'accepted');
-      tx.delete(offerRef);
+      const [teamDoc, epoch] = await tx.getAll(team, team.collection('membershipEpochs').doc(me));
+      const generation = await admitMember(tx, this.db, { team: teamDoc, epoch, user, role: o.role, now, offer, offerAccepted: true });
       tx.create(receiptRef, { teamId: o.teamId, offerId: input.offerId, generation, version: o.version ?? LEGACY_VERSION });
       return { teamId: o.teamId, generation, alreadyMember: false };
     }, { maxAttempts: 20 });
@@ -634,12 +634,8 @@ export class FriendsStore {
       const doc = await tx.get(ref);
       if (!doc.exists) return;
       if (!versionMatches(input.expectedVersion, doc.data().version)) fail(404, 'OFFER_UNAVAILABLE');
-      const account = ref.parent.parent, version = doc.data().version;
-      if (version) {
-        const notice = await tx.get(notifications(account).doc(invitationId(account, input.offerId, version)));
-        markNotificationSeen(tx, account, notice, this.clock(), 'declined');
-      }
-      tx.delete(ref);
+      const resolve = await prepareOfferResolution(tx, doc, this.clock(), 'declined');
+      resolve();
     }, { maxAttempts: 20 });
     return { ok: true };
   }

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { requireNotificationFieldIndexes } from '../scripts/check-notification-cutover.mjs';
+import {
+  requireNotificationCompositeIndexes, requireNotificationFieldIndexes, requireNotificationFunctions
+} from '../scripts/check-notification-cutover.mjs';
 import { InboxJobs } from '../src/inbox-jobs.mjs';
 import * as functions from '../src/index.mjs';
 import { notificationStartTime } from '../src/notification-cutover.mjs';
@@ -136,26 +138,62 @@ test('a failing worker releases the same pass for its retry', async () => {
   assert.equal(attempts, 2);
 });
 
-test('cutover requires explicit, ready collection indexes for retention and source cleanup', async () => {
+test('cutover requires explicit, ready field indexes for source and invitation cleanup', async () => {
   const { fieldOverrides } = JSON.parse(await readFile(new URL('../../../infra/firebase/firestore.teams.indexes.json',
     import.meta.url), 'utf8'));
-  const field = (fieldPath, state = 'READY', queryScope = 'COLLECTION') => ({
-    name: `projects/demo-fixture/databases/(default)/collectionGroups/inboxNotices/fields/${fieldPath}`,
+  const field = (fieldPath, state = 'READY', queryScope = 'COLLECTION', group = 'inboxNotices') => ({
+    name: `projects/demo-fixture/databases/(default)/collectionGroups/${group}/fields/${fieldPath}`,
     indexConfig: { indexes: [{ state, queryScope, fields: [{ fieldPath, order: 'ASCENDING' }] }] }
   });
-  const key = field('key'), retained = field('retained');
-  assert.doesNotThrow(() => requireNotificationFieldIndexes(fieldOverrides, [key, retained]));
-  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [key]), /retained/u);
-  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [field('key', 'CREATING'), retained]), /key/u);
-  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [field('key', 'READY', 'COLLECTION_GROUP'), retained]), /key/u);
+  const key = field('key'), teamId = field('teamId', 'READY', 'COLLECTION_GROUP', 'teamOffers');
+  assert.doesNotThrow(() => requireNotificationFieldIndexes(fieldOverrides, [key, teamId]));
+  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [key]), /teamId/u);
+  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [field('key', 'CREATING'), teamId]), /key/u);
+  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [field('key', 'READY', 'COLLECTION_GROUP'), teamId]), /key/u);
   assert.throws(() => requireNotificationFieldIndexes(fieldOverrides,
-    [{ ...key, indexConfig: { ...key.indexConfig, reverting: true } }, retained]), /key/u);
+    [{ ...key, indexConfig: { ...key.indexConfig, reverting: true } }, teamId]), /key/u);
+});
+
+test('cutover requires the exact ready timestamp-first membership baseline composite', async () => {
+  const { indexes } = JSON.parse(await readFile(new URL('../../../infra/firebase/firestore.teams.indexes.json',
+    import.meta.url), 'utf8'));
+  const baseline = index => index.collectionGroup === 'messages' && index.fields[0].fieldPath === 'createdAt';
+  const deploy = index => ({ ...index, state: 'READY',
+    name: `projects/demo-fixture/databases/(default)/collectionGroups/${index.collectionGroup}/indexes/index` });
+  const ready = indexes.map(deploy);
+  assert.doesNotThrow(() => requireNotificationCompositeIndexes(indexes, ready));
+  assert.throws(() => requireNotificationCompositeIndexes(indexes.filter(index => !baseline(index)), ready),
+    /definition is missing: messages COLLECTION createdAt, seq/u);
+  const required = /missing or building: messages COLLECTION createdAt, seq/u;
+  assert.throws(() => requireNotificationCompositeIndexes(indexes, ready.map(index =>
+    baseline(index) ? { ...index, queryScope: 'COLLECTION_GROUP' } : index)), required);
+  assert.throws(() => requireNotificationCompositeIndexes(indexes, ready.map(index =>
+    baseline(index) ? { ...index, fields: [...index.fields].reverse() } : index)), required);
+  assert.throws(() => requireNotificationCompositeIndexes(indexes, ready.map(index =>
+    baseline(index) ? { ...index, state: 'CREATING' } : index)), required);
 });
 
 test('Messages backfill has its own rate-limited worker', () => {
   assert.equal(functions.inboxWork.__endpoint.taskQueueTrigger.rateLimits.maxConcurrentDispatches, 16);
   assert.deepEqual(functions.inboxUnreadBackfill.__endpoint.taskQueueTrigger.rateLimits,
     { maxConcurrentDispatches: 2, maxDispatchesPerSecond: 2 });
+});
+
+test('cutover requires all notification authority triggers with the same cutoff', () => {
+  const cutoff = '2026-11-30T00:00:00Z';
+  const deployed = Object.keys(functions).map(key => ({
+    state: 'ACTIVE',
+    name: `projects/demo-fixture/locations/us-central1/functions/${key}`,
+    serviceConfig: { environmentVariables: { NOTIFICATIONS_START_AT: cutoff } }
+  }));
+  assert.doesNotThrow(() => requireNotificationFunctions(deployed, cutoff));
+  for (const trigger of ['onInboxAssistantConsent', 'onInboxTeamBotPolicy', 'onInboxServiceBotPolicy']) {
+    assert.throws(() => requireNotificationFunctions(deployed.filter(fn => !fn.name.endsWith('/' + trigger)), cutoff),
+      error => error.message.includes('Missing active function ' + trigger));
+  }
+  assert.throws(() => requireNotificationFunctions(deployed.map(fn => fn.name.endsWith('/onInboxAssistantConsent')
+    ? { ...fn, serviceConfig: { environmentVariables: {} } } : fn), cutoff),
+  /onInboxAssistantConsent has a mismatched NOTIFICATIONS_START_AT/u);
 });
 
 test('notification expiry queues an immediate continuation when it reaches its page budget', async () => {

@@ -25,7 +25,7 @@ class InboxSearchUiTest {
         val ref = InboxRef("team", "qa", "channel", 1)
         val target = InboxNoticeTarget(ref, "a".repeat(64), "mention", 10, Long.MAX_VALUE, messageId = "earlier")
         val newerSummary = InboxItem(ref, "team", "Channel", sourceCursor = 11, readThrough = 9, unreadCount = 2)
-        val preview = InboxNoticePreview(target, newerSummary, listOf("Mentioned at ten"))
+        val preview = InboxNoticePreview(target, newerSummary, listOf("Mentioned at ten"), 0)
         var opened: InboxNoticeTarget? = null
         compose.setContent {
             LingXiTheme(darkTheme = false) {

@@ -77,6 +77,10 @@ const noticeRows: InboxNotice[] = [assistant, friend].map((item, i) => ({
 
 const teams = new FakeTeams();
 teams.teams = [team(teamId, { name: 'Studio', generation: 3 })];
+const invitedTeam = team('team-invited', { name: 'Invited team', generation: 1 });
+let invitationDirectory: Promise<void> | undefined;
+let releaseInvitationDirectory: (() => void) | undefined;
+let directoryRequested = false;
 const dm = conversation(dmId, { kind: 'dm', lastSeq: friend.sourceCursor });
 const chat = conversation(channelId, { title: 'general', lastSeq: 1, lastReadSeq: 1 });
 teams.conversations.set(pairId, [dm]);
@@ -173,12 +177,14 @@ function serve(uid: string | null, command: InboxCommand): unknown {
   }
   if (command.action === 'notificationSeen') {
     if (uid !== 'alice') throw new Error('INVALID_SESSION');
-    for (const item of noticeRows) if (command.ids.includes(item.id)) item.seenAt ??= Date.now();
+    const seen = noticeRows.filter(item => command.ids.includes(item.id)).map(item => ({
+      id: item.id, seenAt: item.seenAt ??= Date.now(),
+    }));
     noticeRevision++;
     for (const change of watchNotices) change(noticeBadge(command.ids));
-    return { ok: true };
+    return { ok: true, seen };
   }
-  if (command.action === 'notificationObserved') return { ok: true };
+  if (command.action === 'notificationObserved') return { ok: true, seen: [] };
   if (command.action === 'peerReceipt') return { readThrough: null };
   if (!('key' in command)) throw new Error(`Unsupported fixture action: ${command.action}`);
   const row = items.find(item => item.key === command.key);
@@ -201,6 +207,17 @@ function serve(uid: string | null, command: InboxCommand): unknown {
   refresh();
   return { item: row };
 }
+const pendingActivations = new Map<string, import('../../src/shared/inbox').InboxNotification>();
+const pendingPresentations = new Map<string, InboxNotification>();
+const presentationListeners = new Set<(reset: boolean) => void>();
+const presentedNotices: string[] = [];
+function queuePresentation(notice: InboxNotification) {
+  const presentationId = crypto.randomUUID();
+  const queued = { ...notice, presentationId, recipient: 'alice' };
+  pendingPresentations.set(presentationId, queued);
+  for (const callback of presentationListeners) callback(false);
+  return presentationId;
+}
 const inbox: DesktopInboxApi = {
   request: async <T,>(uid: string | null, command: InboxCommand) => structuredClone(serve(uid, command)) as T,
   watch: (uid, dirty, badge, _error, messageBadge) => {
@@ -212,6 +229,18 @@ const inbox: DesktopInboxApi = {
   localNotificationPage: async () => ({ items: [], next: null, localIds: [], partialOffline: true }),
   watchNotifications: (_uid, change) => { watchNotices.add(change); change(noticeBadge([])); return () => { watchNotices.delete(change); }; },
   onNotification: callback => { notifications.add(callback); return () => { notifications.delete(callback); }; },
+  pendingNotificationActivations: async () => [...pendingActivations.values()],
+  acknowledgeNotificationActivation: async (_uid, id) => { pendingActivations.delete(id); },
+  watchNotificationPresentations: (_uid, change) => {
+    presentationListeners.add(change);
+    return () => { presentationListeners.delete(change); };
+  },
+  pendingNotificationPresentation: async () => pendingPresentations.values().next().value ?? null,
+  acknowledgeNotificationPresentation: async (_uid, id) => {
+    if (!pendingPresentations.delete(id)) return false;
+    presentedNotices.push(id);
+    return true;
+  },
   setVisible: async (sessionId, key, generation) => { visible.push({ sessionId, key, generation }); },
   localRef: async key => key === assistant.key ? target : null,
   activityPage: async (key, after) => ({
@@ -261,10 +290,50 @@ Object.assign(window, {
       }
     },
     notifyAssistant: (activate = true) => {
-      for (const callback of notifications) callback({ id: noticeRows[0]!.id, key: assistant.key, generation: 1, title: 'LingXi', body: 'Conversation update', kind: 'completion', through: 1, activate });
+      const activationId = activate ? crypto.randomUUID() : undefined;
+      const notice = { id: noticeRows[0]!.id, key: assistant.key, generation: 1, title: 'LingXi', body: 'Conversation update',
+        kind: 'completion', through: 1, activate, activationId, recipient: 'alice' };
+      if (activationId) {
+        pendingActivations.set(activationId, notice);
+        for (const callback of notifications) callback(notice);
+      } else return queuePresentation(notice);
     },
     notifyFriend: () => {
-      for (const callback of notifications) callback({ id: noticeRows[1]!.id, key: friend.key, generation: 1, title: 'LingXi', body: 'Conversation update', kind: 'dm', through: friend.sourceCursor });
+      return queuePresentation({ id: noticeRows[1]!.id, key: friend.key, generation: 1, title: 'LingXi', body: 'Conversation update', kind: 'dm', through: friend.sourceCursor });
+    },
+    notifyFailure: () => {
+      const failure: InboxNotice = { ...noticeRows[0]!, id: 'f'.repeat(64), kind: 'failure', seenAt: null };
+      noticeRows.push(failure);
+      return queuePresentation({
+        id: failure.id, key: failure.key, generation: failure.generation, title: 'LingXi',
+        body: 'Conversation update', kind: failure.kind, through: failure.through, recipient: 'alice',
+      });
+    },
+    clickAcceptedInvitation: () => {
+      invitationDirectory = new Promise(resolve => { releaseInvitationDirectory = resolve; });
+      const invitation: InboxNotice = {
+        id: 'e'.repeat(64), key: 'invite:' + invitedTeam.id, kind: 'invite', generation: 1,
+        offerId: invitedTeam.id, result: 'accepted', title: invitedTeam.name, sourceLabel: '',
+        lastActivityAt: now, seenAt: now,
+      };
+      noticeRows.push(invitation);
+      const activationId = crypto.randomUUID();
+      const activation: InboxNotification = {
+        id: invitation.id, title: invitation.title, body: 'Team invitation', kind: 'invite',
+        activate: true, activationId, recipient: 'alice',
+      };
+      pendingActivations.set(activationId, activation);
+      for (const callback of notifications) callback(activation);
+      return activationId;
+    },
+    invitationDirectoryRequested: () => directoryRequested,
+    activationPending: (id: string) => pendingActivations.has(id),
+    presentationPending: (id: string) => pendingPresentations.has(id),
+    presentationShown: (id: string) => presentedNotices.includes(id),
+    loadInvitedTeam: () => {
+      teams.teams.push(invitedTeam);
+      invitationDirectory = undefined;
+      releaseInvitationDirectory?.();
     },
   },
   lingxi: {
@@ -281,7 +350,13 @@ Object.assign(window, {
     listProjectSessions: async () => ({ projectPath, sessions: [catalog] }),
     teams: {
       localBots: async () => [],
-      list: async () => teams.api.list(),
+      list: async () => {
+        if (invitationDirectory) {
+          directoryRequested = true;
+          await invitationDirectory;
+        }
+        return teams.api.list();
+      },
       detail: async (_uid: string, id: string) => teams.api.detail(id),
       execute: async (_uid: string, command: Parameters<typeof teams.api.execute>[0]) => teams.api.execute(command),
       messages: async (_uid: string, command: Parameters<typeof teams.api.messages>[0]) => teams.api.messages(command),

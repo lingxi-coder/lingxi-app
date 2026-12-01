@@ -24,11 +24,193 @@ class NotificationsPerformanceTest {
 
     private class Disk : NotificationStorage {
         val reads = linkedSetOf<NotificationRead>()
-        override fun load(owner: String, now: Long) = SavedNotifications(emptyList(), emptyList(), reads.toList(), 0, 0)
-        override fun reads(owner: String, commands: List<NotificationRead>, add: Boolean) {
-            if (add) reads.addAll(commands) else reads.removeAll(commands.toSet())
+        private val seen = mutableMapOf<String, Long>()
+        private val cloud = mutableMapOf<String, LeasedNotification>()
+        private val local = mutableMapOf<String, LeasedNotification>()
+        private var badge = NotificationCountLease(0, 0)
+        override fun load(owner: String, now: Long) = SavedNotifications(cloud.values.toList(), local.values.map { it.entry },
+            reads.toList(), badge.count, badge.at, seen.toMap())
+        override fun localEntries(owner: String, ids: Set<String>, now: Long) =
+            ids.mapNotNull { local[it]?.entry }.filter { it.lastActivityAt > now - NOTIFICATION_HISTORY_MS }
+        override fun admit(owner: String, commands: List<NotificationRead>, now: Long): Set<NotificationRead> {
+            reads.addAll(commands)
+            return emptySet()
         }
-        override fun entries(owner: String, rows: List<LeasedNotification>, removed: Set<String>, local: Boolean, reset: Boolean, badge: NotificationCountLease?) = Unit
+        override fun acknowledge(owner: String, commands: List<NotificationRead>, seen: Map<String, Long>, now: Long, badge: NotificationCountLease?) {
+            reads.removeAll(commands.toSet())
+            this.seen.putAll(seen)
+            if (badge != null) this.badge = badge
+        }
+        override fun entries(owner: String, rows: List<LeasedNotification>, removed: Set<String>, local: Boolean, reset: Boolean, badge: NotificationCountLease?) {
+            if (reset) cloud.clear()
+            val target = if (local) this.local else cloud
+            target.keys.removeAll(removed)
+            rows.associateByTo(target) { it.entry.id }
+            if (badge != null) this.badge = badge
+        }
+    }
+
+    @Test fun pendingReadSurvivesOrdinaryRowChangeAndFallbackAndReceiptSurvivesRestart() = runTest {
+        val item = entry(5)
+        val ack = CompletableDeferred<JSONObject>()
+        val disk = Disk()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val model = NotificationsModel(disk, 1, backgroundScope, { _, cmd ->
+            when (cmd.getString("action")) {
+                "notices", "notificationItems" -> result(item)
+                "notificationObserved" -> ack.await()
+                "notificationCount" -> JSONObject().put("count", 9)
+                else -> error(cmd.toString())
+            }
+        }, dispatcher) { 1_000 + testScheduler.currentTime }
+        model.accountChanged("alice", "device")
+        model.badges(mapOf("a" to NotificationShard(9, 1, emptyMap())))
+        model.show(true)
+        runCurrent()
+        model.observe(team, listOf(checkNotNull(item.messageId)))
+        runCurrent()
+        assertEquals(8, model.count.value)
+        model.badges(mapOf("a" to NotificationShard(9, 2, mapOf(item.id to "changed"))))
+        runCurrent()
+        assertTrue(model.state.value.entries.single().seen)
+        assertEquals(8, model.count.value)
+        model.listenerUnavailable()
+        runCurrent()
+        assertEquals(8, model.count.value)
+        model.badges(mapOf("a" to NotificationShard(9, 2, emptyMap())))
+        ack.complete(JSONObject().put("seen", JSONArray(listOf(JSONObject().put("id", item.id).put("seenAt", 1_000)))))
+        runCurrent()
+        assertTrue(disk.reads.isEmpty())
+
+        val restored = NotificationsModel(disk, 1, backgroundScope, { _, _ -> error("offline") }, dispatcher) {
+            1_000 + testScheduler.currentTime
+        }
+        restored.networkChanged(false)
+        restored.accountChanged("alice", "device")
+        runCurrent()
+        assertEquals(8, restored.count.value)
+        assertTrue(restored.state.value.entries.single().seen)
+    }
+
+    @Test fun openPreviewIsPurgedOnRemovalAndExpiresEvenWithLiveBadges() = runTest {
+        val item = entry(8).copy(seen = true)
+        val model = NotificationsModel(Disk(), 1, backgroundScope, { _, cmd ->
+            when (cmd.getString("action")) {
+                "notice" -> JSONObject().put("item", item.json())
+                "notices" -> result(item)
+                "notificationCount" -> JSONObject().put("count", 0)
+                else -> error(cmd.toString())
+            }
+        }, StandardTestDispatcher(testScheduler)) { 1_000 + testScheduler.currentTime }
+        model.accountChanged("alice", "device")
+        model.badges(mapOf("a" to NotificationShard(0, 1, emptyMap())))
+        runCurrent()
+        assertEquals(item, model.open(item.id))
+        assertEquals(item.id, model.previewLease.value?.id)
+        model.badges(mapOf("a" to NotificationShard(0, 2, mapOf(item.id to "removed"))))
+        assertNull(model.previewLease.value)
+        assertEquals(item, model.open(item.id))
+        advanceTimeBy(CLOUD_INBOX_AUTHORIZATION_MS + 1)
+        runCurrent()
+        assertNull(model.previewLease.value)
+    }
+
+    @Test fun localActionsReconcileByIdentityWithRestoredHistory() = runTest {
+        val first = entry(1).copy(key = "assistant:device:session", generation = 0, result = "pending", kind = "input")
+        val second = first.copy(id = entry(2).id, kind = "approval")
+        val disk = Disk()
+        disk.entries("device:device", listOf(LeasedNotification(first, 1_000), LeasedNotification(second, 1_000)), emptySet(), local = true)
+        val model = NotificationsModel(disk, 1, backgroundScope, { _, _ -> error("local only") },
+            StandardTestDispatcher(testScheduler)) { 1_000 + testScheduler.currentTime }
+        model.accountChanged(null, "device")
+        model.reconcileLocalActions(first.key, setOf(second.id))
+        runCurrent()
+        assertEquals("processed", model.state.value.entries.first { it.id == first.id }.result)
+        assertEquals("pending", model.state.value.entries.first { it.id == second.id }.result)
+        assertEquals(1, model.count.value)
+    }
+
+    @Test fun publishingSuppressesOnlyTheDurableSubsetOfExactPrivateActions() = runTest {
+        val row = InboxItem(InboxRef("assistant", "source", "session", 0), "assistant", "Session",
+            sourceCursor = 6, sourceRevision = 10, pendingActionCount = 2, pendingActionRevision = 4, failureRevision = 2)
+        val input = checkNotNull(LocalAssistantAction.parse("F47AC10B-58CC-4372-A567-0E02B2C3D479", "input"))
+        val approval = checkNotNull(LocalAssistantAction.parse("f47ac10b-58cc-4372-a567-0e02b2c3d478", "approval"))
+        val newApproval = checkNotNull(LocalAssistantAction.parse("f47ac10b-58cc-4372-a567-0e02b2c3d477", "approval"))
+        val catalog = AssistantCatalogEntry(row, InboxAssistantRoute(sessionId = "session"), publishable = true, actions = setOf(input, approval))
+        val disk = Disk()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val model = NotificationsModel(disk, 1, backgroundScope, { _, _ -> error("local test") }, dispatcher) { 1_000 }
+        model.networkChanged(false)
+        model.accountChanged("alice", "device")
+        val template = entry(5).copy(key = row.key, generation = 0, lastActivityAt = 1_000)
+        model.addLocal(template.copy(id = localAssistantResultId(row, "completion"), kind = "completion"))
+        model.addLocal(template.copy(id = localAssistantFailureId(row), kind = "failure"))
+        fun actionCard(action: LocalAssistantAction) = template.copy(id = localAssistantNoticeId(row.key, action.key, action.kind),
+            kind = action.kind, result = "pending")
+        model.addLocal(actionCard(input))
+        runCurrent()
+        val partial = model.privateNoticeVersions("alice", catalog)
+        assertEquals(6, partial.getInt("through"))
+        assertEquals(2, partial.getInt("failureRevision"))
+        assertEquals(listOf(input.publishedId), partial.getJSONArray("pendingActionIds").strings())
+        val command = catalog.publicationCommand("source", "secret", 1, 1, catalog.publicationActions(), partial)
+        assertEquals(listOf(input.publishedId), command.getJSONObject("privateNoticeVersions").getJSONArray("pendingActionIds").strings())
+        assertEquals(2, command.getJSONArray("pendingActions").length())
+        model.addLocal(actionCard(approval))
+        runCurrent()
+        assertEquals(setOf(input.publishedId, approval.publishedId),
+            model.privateNoticeVersions("alice", catalog).getJSONArray("pendingActionIds").strings().toSet())
+        val later = catalog.copy(item = row.copy(sourceCursor = 7, sourceRevision = 11, pendingActionRevision = 5, failureRevision = 3),
+            actions = setOf(input, newApproval))
+        model.reconcileLocalActions(row.key, setOf(actionCard(input).id, actionCard(newApproval).id))
+        runCurrent()
+        val newer = model.privateNoticeVersions("alice", later)
+        assertEquals(listOf(input.publishedId), newer.getJSONArray("pendingActionIds").strings())
+        assertFalse(newer.has("through"))
+        assertFalse(newer.has("failureRevision"))
+    }
+
+    @Test fun publicationCarriesNormalizedActionIdentitiesAndOnlyACompleteProof() {
+        val row = InboxItem(InboxRef("assistant", "source", "session", 0), "assistant", "Session", pendingActionCount = 1)
+        val input = checkNotNull(LocalAssistantAction.parse("F47AC10B-58CC-4372-A567-0E02B2C3D479", "input"))
+        val catalog = AssistantCatalogEntry(row, InboxAssistantRoute(sessionId = "session"), publishable = true, actions = setOf(input))
+        fun command(entry: AssistantCatalogEntry) = entry.publicationCommand("source", "secret", 1, 1, entry.publicationActions(), JSONObject())
+        val action = command(catalog).getJSONArray("pendingActions").getJSONObject(0)
+        assertEquals("8f400c257611ed5d30c0e6607ac61074307dfa24cf70a8e92c3e8147d67d2c70", action.getString("id"))
+        assertEquals("input", action.getString("kind"))
+        assertFalse(command(catalog.copy(actions = null)).has("pendingActions"))
+        assertFalse(command(catalog.copy(item = row.copy(pendingActionCount = 2))).has("pendingActions"))
+        assertEquals(0, command(catalog.copy(item = row.copy(pendingActionCount = 0), actions = null)).getJSONArray("pendingActions").length())
+        val duplicate = checkNotNull(LocalAssistantAction.parse(input.key, "approval"))
+        assertFalse(command(catalog.copy(item = row.copy(pendingActionCount = 2), actions = setOf(input, duplicate))).has("pendingActions"))
+        val overCapacity = (0L..100L).mapTo(mutableSetOf()) {
+            checkNotNull(LocalAssistantAction.parse(java.util.UUID(0, it).toString(), "input"))
+        }
+        assertFalse(command(catalog.copy(item = row.copy(pendingActionCount = overCapacity.size), actions = overCapacity)).has("pendingActions"))
+        assertNull(LocalAssistantAction.parse("1-1-1-1-1", "input"))
+        assertNull(LocalAssistantAction.parse(input.key, "custom"))
+    }
+
+    private fun JSONArray.strings(): List<String> = (0 until length()).map(::getString)
+
+    @Test fun exactOpenHasPriorityOverOriginObservationsAfterReconnect() = runTest {
+        val item = entry(8)
+        val disk = Disk()
+        disk.entries("account:alice", listOf(LeasedNotification(item, 1_000)), emptySet())
+        val calls = mutableListOf<String>()
+        val model = NotificationsModel(disk, 1, backgroundScope, { _, cmd ->
+            cmd.getString("action").also(calls::add)
+            JSONObject().put("count", 0)
+        }, StandardTestDispatcher(testScheduler)) { 1_000 + testScheduler.currentTime }
+        model.networkChanged(false)
+        model.accountChanged("alice", "device")
+        model.observe(team, listOf("elsewhere"))
+        runCurrent()
+        assertEquals(item, model.open(item.id))
+        assertTrue(model.hasSeen(item.id))
+        model.networkChanged(true)
+        runCurrent()
+        assertEquals(listOf("notificationSeen", "notificationObserved", "notificationCount"), calls)
     }
 
     @Test fun remoteReceiptAndQueuedReceiptOnlyDeductOnce() = runTest {

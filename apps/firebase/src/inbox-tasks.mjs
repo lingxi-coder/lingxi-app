@@ -1,7 +1,8 @@
 import { SharedBotsStore } from './shared-bots.mjs';
 import { capped, digest, makeKey, millis } from './inbox-model.mjs';
-import { access, conversationNotice, captureTiming, initialChatInboxRow, owner, prepareInboxRow } from './inbox-store.mjs';
-import { runNotificationTransaction, markNotificationSeen, notificationId, notifications, prepareNotifications, retireNotification } from './notifications.mjs';
+import { access, channelNotificationAdmission, conversationNotice, captureTiming, initialChatInboxRow, owner, prepareInboxRow } from './inbox-store.mjs';
+import { runNotificationTransaction, markNotificationSeen, notificationId, notifications, prepareNotifications, retireNotification,
+  taskNotificationEvent } from './notifications.mjs';
 
 export async function taskAllowed(tx, db, acl, task, uid) {
   if (!task?.maintainer?.uid || task.requester?.uid !== uid || task.requester.generation !== acl.generation)
@@ -38,8 +39,14 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
   const expires = await runNotificationTransaction(db, async tx => {
     const [acl, beforeDoc] = await Promise.all([access(tx, db, uid, ref), tx.get(doc)]);
     if (!acl || acl.generation !== ref.generation) return null;
-    const task = (await tx.get(acl.root.collection('tasks').doc(taskId))).data();
-    const marks = doc.collection('epochs').doc(String(acl.generation)).collection('inboxTaskMarks');
+    const [taskDoc, admission] = await Promise.all([
+      tx.get(acl.root.collection('tasks').doc(taskId)),
+      channelNotificationAdmission(tx, account, doc.id, acl)
+    ]);
+    const task = taskDoc.data();
+    if (task && (task.conversationId !== acl.thread.id || (admission && task.messageSeq <= admission.baseline))) return null;
+    const epoch = admission?.floor ? `${acl.generation}-${admission.floor}` : String(acl.generation);
+    const marks = doc.collection('epochs').doc(epoch).collection('inboxTaskMarks');
     const marker = marks.doc(taskId),
       previous = (await tx.get(marker)).data();
     const live = await taskAllowed(tx, db, acl, task, uid);
@@ -86,7 +93,7 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
     let writeNotice, handled, result;
     const revoked = !live && previous
       ? await tx.get(notifications(account).doc(notificationId(account, row.key, acl.generation, 0,
-        'task:' + taskId + ':' + previous.revision)))
+        taskNotificationEvent(taskId, previous.revision), admission?.floor)))
       : null;
     if (live && ['approval', 'input'].includes(previous?.kind)) {
       const closedWait = (await tx.get(acl.root.collection('waits').doc(previous.revision))).data();
@@ -94,7 +101,7 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
         result = { approve: 'approved', deny: 'declined' }[closedWait.decision] ??
           (closedWait.state === 'resolved' ? 'processed' : 'unavailable');
         if (result) handled = await tx.get(notifications(account).doc(notificationId(account, row.key,
-          acl.generation, 0, 'task:' + taskId + ':' + previous.revision)));
+          acl.generation, 0, taskNotificationEvent(taskId, previous.revision), admission?.floor)));
       }
     }
     if (kind) {
@@ -108,9 +115,9 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
           ...(failureVersion ? { taskFailureVersion: failureVersion } : {}),
           ...(mid ? { messageId: mid } : {}),
           waitId: task.currentWaitId ?? null,
-          id: 'task:' + taskId + ':' + revision,
+          id: taskNotificationEvent(taskId, revision),
           at: millis(at)
-        });
+        }, admission);
       if (notice.kind === 'completion') {
         row.completionId = notice.id;
         row.completionAt = notice.lastActivityAt;

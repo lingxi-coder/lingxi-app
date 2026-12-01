@@ -76,6 +76,16 @@ export interface TeamTaskView {
   /** Another Bot asked for this task (Bot v3 B8). */
   delegation?: TaskDelegation;
 }
+/** The exact transcript messages associated with this requesting member's notice. */
+export function visibleTaskMessageIds(task: TeamTaskView, uid: string, generation: number): string[] {
+  if (task.requester?.uid !== uid || task.requester.generation !== generation) return [];
+  if (task.state === 'completed' && task.replyId) return [task.replyId];
+  const wait = task.wait;
+  if (task.state === 'waiting' && wait && wait.kind !== 'delegation' &&
+    wait.recipient.uid === uid && wait.recipient.generation === generation) return [wait.messageId];
+  return [];
+}
+
 /**
  * What a Bot's host decided about a message nobody asked the Bot about, which step of its judgement decided it, and why. Codes only: the
  * Bot's maintainer reads them in the auto-reply log, and nothing the model said is kept. `quiet` and `cooldown` are the maintainer's quiet

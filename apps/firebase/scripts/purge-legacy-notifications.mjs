@@ -2,7 +2,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { FieldPath, getFirestore } from 'firebase-admin/firestore';
-import { isNotification } from '../src/notifications.mjs';
+import { isNotification, retireNotification, runNotificationTransaction } from '../src/notifications.mjs';
 
 const oldCollections = ['inboxNotices', 'inboxDeliveryKeys', 'inboxRetention', 'pushAttempts'];
 
@@ -12,8 +12,13 @@ function obsolete(doc) {
   if (collection === 'pushAttempts')
     return segments.length === 6 && segments[0] === 'teams' && segments[2] === 'conversations';
   if (segments.length !== 4 || segments[0] !== 'users') return false;
-  if (collection === 'inboxRetention') return /^(head|[0-9]+)$/u.test(doc.id);
-  return !isNotification(doc.data());
+  if (collection === 'inboxRetention')
+    return /^(?:head|[0-9]+|notifications|notification-(?:0|[1-9][0-9]{0,2}))$/u.test(doc.id);
+  const data = doc.data();
+  if (!isNotification(data)) return true;
+  return collection === 'inboxNotices' && typeof data.key === 'string' && data.key.startsWith('assistant:') &&
+    (data.kind === 'approval' || data.kind === 'input') && data.assistantActionId === undefined &&
+    /^action:[0-9]{1,16}$/u.test(data.sourceEventId);
 }
 
 export async function purgeLegacyNotifications(db, apply = false) {
@@ -24,12 +29,15 @@ export async function purgeLegacyNotifications(db, apply = false) {
     for (;;) {
       const page = (await (after ? query.startAfter(after) : query).get()).docs;
       const old = page.filter(obsolete);
-      if (apply && old.length) {
-        const batch = db.batch();
-        for (const doc of old) batch.delete(doc.ref, { lastUpdateTime: doc.updateTime });
-        await batch.commit();
-      }
-      count += old.length;
+      count += apply && old.length ? await runNotificationTransaction(db, async tx => {
+        const current = (await tx.getAll(...old.map(doc => doc.ref))).filter(doc => doc.exists && obsolete(doc));
+        for (const doc of current) {
+          if (collection === 'inboxNotices' && isNotification(doc.data()))
+            retireNotification(tx, doc.ref.parent.parent, doc);
+          else tx.delete(doc.ref);
+        }
+        return current.length;
+      }) : old.length;
       if (page.length < 100) break;
       after = page.at(-1);
     }

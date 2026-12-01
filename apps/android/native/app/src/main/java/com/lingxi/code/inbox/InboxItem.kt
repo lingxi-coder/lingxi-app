@@ -72,8 +72,10 @@ internal data class InboxItem(
     val remoteHostId: String? = null,
     val baselineCursor: Long = 0,
     val previewRecalled: Boolean = false,
+    val notificationModeBeforeMute: String? = null,
 ) {
     val key get() = ref.key
+    val restoredNotificationMode get() = notificationModeBeforeMute ?: "mentions"
     val unread get() = manualUnread || unreadCount > 0
     val unreadBadge get() = ConversationUnread(unreadCount, manualUnread)
 
@@ -120,7 +122,8 @@ internal data class InboxItem(
         .put("failureRevision", failureRevision ?: JSONObject.NULL).put("attentionKind", attentionKind ?: JSONObject.NULL)
         .put("state", state).put("manualUnread", manualUnread).put("manualUnreadRevision", manualUnreadRevision)
         .put("stateRevision", stateRevision).put("preferencesRevision", preferencesRevision).put("pinOrder", pinOrder ?: JSONObject.NULL)
-        .put("notificationMode", notificationMode).put("archived", archived).put("offline", offline)
+        .put("notificationMode", notificationMode).putOpt("notificationModeBeforeMute", notificationModeBeforeMute)
+        .put("archived", archived).put("offline", offline)
         .put("peerUid", peerUid ?: JSONObject.NULL).put("remoteHostId", remoteHostId ?: JSONObject.NULL).put("localOnly", localOnly).put("context", context).put("baselineCursor", baselineCursor)
 
     companion object {
@@ -149,6 +152,7 @@ internal data class InboxItem(
                 preferencesRevision = json.optLong("preferencesRevision"),
                 pinOrder = json.optLong("pinOrder").takeIf { !json.isNull("pinOrder") },
                 notificationMode = json.optString("notificationMode", "mentions"), archived = json.optBoolean("archived"),
+                notificationModeBeforeMute = json.nullableString("notificationModeBeforeMute")?.takeIf { it == "all" || it == "mentions" },
                 offline = json.optBoolean("offline"), localOnly = json.optBoolean("localOnly"), context = json.optString("context").ifBlank { json.optString("sourceLabel") },
                 baselineCursor = json.optLong("baselineCursor"), peerUid = json.nullableString("peerUid"), remoteHostId = json.nullableString("remoteHostId"),
             )
@@ -234,9 +238,12 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
                 val expected = body.nullableLong("expectedPreferencesRevision")
                 if (expected != null && expected != item.preferencesRevision) return item
                 val patch = body.getJSONObject("patch")
+                val mode = patch.optString("notificationMode", item.notificationMode)
                 item.copy(
                     pinOrder = if (patch.has("pinOrder")) patch.optLong("pinOrder").takeUnless { patch.isNull("pinOrder") } else item.pinOrder,
-                    notificationMode = patch.optString("notificationMode", item.notificationMode),
+                    notificationMode = mode,
+                    notificationModeBeforeMute = if (mode == "none" && item.notificationMode != "none") item.notificationMode
+                        else item.notificationModeBeforeMute,
                     archived = patch.optBoolean("archived", item.archived),
                     preferencesRevision = item.preferencesRevision + 1,
                 )
@@ -304,5 +311,6 @@ internal data class InboxNoticeTarget(
 internal data class InboxNoticePreview(
     val target: InboxNoticeTarget,
     val row: InboxItem,
-    val messages: List<String> = emptyList(),
+    val messages: List<String>,
+    val accountEpoch: Long,
 )

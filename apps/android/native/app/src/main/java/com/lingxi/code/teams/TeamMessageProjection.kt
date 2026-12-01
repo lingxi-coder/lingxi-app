@@ -159,6 +159,9 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
     val files: List<TeamMessageAttachment> get() = if (recalled) emptyList() else attachments
     /** The request to show under this message, if it is one a Bot made. */
     val approvalRequest: TeamListApproval? get() = approval.takeIf { authorKind != "user" && !recalled && waitId != null }
+    fun notificationObservationId(viewerUid: String): String? = id.takeIf {
+        !recalled && (authorKind == "user" && authorUid != viewerUid || authorKind == "shared_bot" && taskId != null)
+    }
     val createdAtMs: Long? get() = createdAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
     companion object { fun parse(v: JSONObject): TeamMessage {
         val author = v.getJSONObject("author"); val authorKind = author.getString("kind")

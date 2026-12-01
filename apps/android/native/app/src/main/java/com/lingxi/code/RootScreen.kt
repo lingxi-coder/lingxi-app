@@ -877,11 +877,16 @@ internal fun RootScreen(
         for (batch in initialInboxEntries.chunked(50)) {
             val entries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 batch.map { entry ->
-                    if (entry.publishable) entry else {
-                        val json = com.lingxi.code.inbox.LocalAssistantActivity.summary(home, entry.route.sessionId)
-                        com.lingxi.code.inbox.assistantEntry(entry.route, entry.item.title, entry.item.context, entry.item.ref.sourceId,
-                            entry.item.lastActivityAt, json, offline = false) ?: entry
-                    }
+                    val json = com.lingxi.code.inbox.LocalAssistantActivity.summary(home, entry.route.sessionId)
+                    val activity = com.lingxi.code.inbox.AssistantActivity.parse(json)
+                    val refreshed = if (activity != null && activity.revision >= entry.item.sourceRevision) {
+                        com.lingxi.code.inbox.assistantEntry(entry.route, entry.item.title, entry.item.context,
+                            entry.item.ref.sourceId, entry.item.lastActivityAt, json, offline = false) ?: entry
+                    } else entry
+                    refreshed.copy(actions = activity?.takeIf { it.revision == refreshed.item.sourceRevision &&
+                        it.sourceId == refreshed.item.ref.sourceId }?.let {
+                        com.lingxi.code.inbox.LocalAssistantActivity.actions(home, entry.route.sessionId, it)
+                    })
                 }
             }
             collected += entries
@@ -3110,8 +3115,12 @@ internal fun RootScreen(
     val localInboxEntry = inboxLocalEntries.firstOrNull { it.route.sessionId == canonicalSessionId(state.session.id) }
     val inboxRow = inboxState?.value?.rows?.firstOrNull { it.key == localInboxEntry?.item?.key }
     val currentInboxRef = inboxRow?.ref ?: localInboxEntry?.item?.ref
+    val sideChatVisible by chatViewModel.sideChats.visible.collectAsState()
+    val inboxSurfaceVisible = com.lingxi.code.inbox.inboxSurfaceVisible()
     val inboxForeground = !inboxOpen && tabState?.selected == AppTab.Chats && pushedPages == 0 &&
-        !drawerOpenOrOpening && !voiceActive && requestedDeepLink == null && linkedMessageUuid == null
+        !drawerOpenOrOpening && !voiceActive && requestedDeepLink == null && linkedMessageUuid == null &&
+        !filesBrowserOpen && !workspacePickerOpen && !sessionPanelOpen && !showCreateProject && !sideChatVisible &&
+        pendingPermission == null && state.pendingQuestions.isEmpty() && draftLinkReview == null && inboxSurfaceVisible
     com.lingxi.code.inbox.InboxPresence(inbox, currentInboxRef.takeIf { inboxForeground })
     val inlineAlert = inbox?.alert?.collectAsState()?.value?.takeIf {
         it.disposition == com.lingxi.code.inbox.InboxAlertDisposition.Inline && it.alert.ref == currentInboxRef

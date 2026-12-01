@@ -130,6 +130,8 @@ def test_stale_gate_clean(tmp_path):
     locales, ios_out, android_out = _gate_sandbox(tmp_path)
     write_ios(locales, ios_out)
     write_android(locales, android_out)
+    catalog = ios_out / "Localizable.xcstrings"
+    catalog.write_text(json.dumps(json.loads(catalog.read_text()), sort_keys=True), encoding="utf-8")
     assert stale_problems(locales, ios_out, android_out) == []
 
 def test_stale_gate_out_of_date(tmp_path):

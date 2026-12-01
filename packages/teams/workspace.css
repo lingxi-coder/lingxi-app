@@ -1301,8 +1301,8 @@ button.tw-lookup-who { text-align: start; }
 .tw-post-header .tw-msg-meta { align-items: baseline; margin: 0; line-height: inherit; }
 .tw-post-header .tw-msg-meta, .tw-post-header .tw-msg-time, .tw-post-dot { font-size: .8125rem; color: var(--tw-muted); }
 .tw-post-header small { overflow-wrap: anywhere; }
-.tw-post-main > .tw-msg-body { margin-block-start: .1875rem; color: var(--tw-fg); font-size: .96875rem; line-height: 1.45; }
-.tw-post[data-recalled='true'] > .tw-post-main > .tw-msg-body, .tw-post-comment[data-recalled='true'] .tw-msg-body { color: var(--tw-muted); }
+.tw-post-content > .tw-msg-body { margin-block-start: .1875rem; color: var(--tw-fg); font-size: .96875rem; line-height: 1.45; }
+.tw-post-content[data-recalled='true'] > .tw-msg-body { color: var(--tw-muted); }
 .tw-post-menu { margin-inline-start: auto; position: relative; flex: none; }
 .tw-scope .tw-post-menu > .tw-icon-btn { min-block-size: 1.75rem; min-inline-size: 2rem; margin-block: -.25rem; color: var(--tw-muted); border: 0; }
 .tw-post-files { display: grid; gap: .5rem; margin-block-start: .625rem; }
@@ -1355,7 +1355,7 @@ button.tw-lookup-who { text-align: start; }
 .tw-scope .tw-chat-thread .tw-post-replies .tw-messages { margin: 0; padding: 0; }
 .tw-post-comment { gap: .5rem; padding-block: .5rem; }
 .tw-post-comment .tw-post-header .tw-msg-author { font-size: .875rem; }
-.tw-post-comment .tw-post-main > .tw-msg-body { font-size: .875rem; }
+.tw-post-comment .tw-post-content > .tw-msg-body { font-size: .875rem; }
 .tw-post-thread-end { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .tw-scope .tw-post-write { min-block-size: 1.875rem; color: var(--tw-accent-text); }
 @container chat-thread (max-width: 28rem) {

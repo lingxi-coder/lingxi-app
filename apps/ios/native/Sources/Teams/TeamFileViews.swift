@@ -210,6 +210,7 @@ struct TeamAttachButton: View {
                 }
             }.ignoresSafeArea()
         }
+        .inboxReadCovered(showPhotos || showVideos || showDocuments || camera || cameraProblem)
         .alert("teams_media_camera_denied", isPresented: $cameraProblem) { Button("common_close", role: .cancel) {} }
         .onChange(of: scene) { _, phase in
             if phase == .background {
@@ -384,6 +385,7 @@ struct TeamMessageFilesView: View {
             }
         }
         .quickLookPreview($preview)
+        .inboxReadCovered(preview != nil || takingBack != nil)
         .onChange(of: preview) { old, new in if new == nil, let old { TeamFileStore.remove(old) } }
         .confirmationDialog(Text("teams_file_take_back_confirm \(takingBack?.name ?? "")"), isPresented: Binding(get: { takingBack != nil }, set: { if !$0 { takingBack = nil } }),
                             titleVisibility: .visible, presenting: takingBack) { file in

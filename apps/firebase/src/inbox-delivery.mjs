@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { DAY, deliveryTime, alertEnabled, digest, emptyRow, millis, splitKey } from './inbox-model.mjs';
 import { taskAllowed, taskFailureVersion } from './inbox-tasks.mjs';
 import { buildPushMessage } from './push.mjs';
-import { access, captureTiming, owner, pooled } from './inbox-store.mjs';
+import { access, captureTiming, noticeAdmissionMatches, owner, pooled } from './inbox-store.mjs';
 import { runNotificationTransaction, isNotification, notificationChanged, notificationCount, notifications, notificationVersion, retireNotification } from './notifications.mjs';
 import { heldReplyAllowed } from './held-reply-jobs.mjs';
+import { pendingInvitationOffer } from './invitation-offers.mjs';
 
 export function eligible(event, row, now) {
   if (
@@ -24,13 +25,9 @@ export function eligible(event, row, now) {
       (row.pendingReadRevision ?? 0) >= event.pendingActionRevision &&
       (row.pendingReadThrough ?? -1) >= event.through;
     if (observed || row.pendingActionCount === 0) return false;
-    // A Team wait has its own authoritative task/wait ID checked below. The
-    // Assistant descriptor carries the source action-set revision instead.
-    return (
-      Boolean(event.taskId) ||
-      (row.pendingActionRevision === event.pendingActionRevision &&
-        row.state === (event.kind === 'input' ? 'waiting_for_input' : 'waiting_for_approval'))
-    );
+    if (event.taskId) return true; // The current Team wait is checked below.
+    return event.result === 'pending' && Boolean(event.assistantActionId &&
+      row.assistantPendingActions?.some(action => action.id === event.assistantActionId && action.kind === event.kind));
   }
   if (
     event.failureRevision !== undefined &&
@@ -49,7 +46,23 @@ export function eligible(event, row, now) {
   return true;
 }
 const deliveryLeaseMs = 60_000;
+const foregroundGraceMs = 15_000;
+const historyLimit = 1000;
+const retentionPageSize = 40;
 const safeTarget = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(id);
+
+function foregroundDeliveryTime(event, presence, now) {
+  if (presence?.foreground && presence.key === event.key && presence.generation === event.generation &&
+      millis(presence.expiresAt) > now)
+    return event.lastActivityAt + foregroundGraceMs;
+  return 0;
+}
+
+function eligibleDevice(device, uid, revision, kind, now) {
+  return device?.uid === uid && device.notificationsEnabled && device.fcmInstallationId &&
+    (device.notificationBindingRevision ?? device.revision) <= revision && revision <= device.revision &&
+    millis(device.expiresAt) > now && !device.disabledNotificationKinds?.includes(kind);
+}
 export async function authorizedTargets(tx, db, uid, acl, event) {
   const target = {};
   if (!acl.thread) return target;
@@ -75,8 +88,7 @@ export async function inspectNotice(tx, db, uid, event, now) {
     return false;
   const account = owner(db, uid);
   if (event.kind === 'invite') {
-    const offer = (await tx.get(account.collection('teamOffers').doc(event.offerId))).data();
-    return event.result === 'pending' && offer?.version === event.offerVersion && millis(offer.expiresAt) > now;
+    return Boolean(await pendingInvitationOffer(tx, db, uid, event, now));
   }
   const ref = splitKey(event.key);
   const [acl, doc] = await Promise.all([
@@ -91,6 +103,7 @@ export async function inspectNotice(tx, db, uid, event, now) {
   )
     return false;
   if (!acl.thread) return true;
+  if (!await noticeAdmissionMatches(tx, account, acl, event)) return false;
   if (event.messageId) {
     const message = (await tx.get(acl.thread.collection('messages').doc(event.messageId))).data();
     if (!message || message.recalled || message.author?.uid === uid) return false;
@@ -172,37 +185,36 @@ export class InboxDelivery {
         );
       });
     }
-    if (!event.retained) {
-      // All notices visible before this bucket closes can be drained together.
-      const bucket = Math.floor(now / 5000);
-      const delay = Math.max(1, Math.ceil(((bucket + 1) * 5000 - this.clock()) / 1000));
-      await this.enqueue({ type: 'notificationRetention', uid }, digest('retention', uid, bucket), delay);
-    }
+    // All notices visible before this bucket closes can be drained together.
+    const bucket = Math.floor(now / 5000);
+    const delay = Math.max(1, Math.ceil(((bucket + 1) * 5000 - this.clock()) / 1000));
+    await this.enqueue({ type: 'notificationRetention', uid }, digest('retention', uid, bucket), delay);
   }
 
   async retain(uid) {
-    const account = owner(this.db, uid), history = notifications(account);
-    const ring = account.collection('inboxRetention'), head = ring.doc('notifications');
-    const limit = 40;
-    const full = await runNotificationTransaction(this.db, async tx => {
-      const page = await tx.get(history.where('retained', '==', false).limit(limit));
-      if (page.empty) return false;
-      const next = (await tx.get(head)).data()?.next ?? 0;
-      const slots = page.docs.map((_, i) => ring.doc('notification-' + ((next + i) % 1000)));
-      const old = await tx.getAll(...slots);
-      const displaced = old.filter(doc => doc.data()?.id).map(doc => history.doc(doc.data().id));
-      const evictions = displaced.length ? await tx.getAll(...displaced) : [];
-      for (const doc of evictions) retireNotification(tx, account, doc);
-      page.docs.forEach((doc, i) => {
-        tx.set(slots[i], { id: doc.id });
-        tx.update(doc.ref, { retained: true });
-      });
-      tx.set(head, { next: next + page.size });
-      return page.size === limit;
+    const account = owner(this.db, uid);
+    const history = notifications(account).where('notificationVersion', '==', notificationVersion);
+    const more = await runNotificationTransaction(this.db, async tx => {
+      const now = this.clock();
+      const live = await tx.get(history.where('retainUntil', '>', new Date(now))
+        .limit(historyLimit + retentionPageSize).count());
+      let excess = live.data().count - historyLimit;
+      if (excess <= 0) return false;
+      const page = await tx.get(history.orderBy('lastActivityAt').limit(retentionPageSize)
+        .select('notificationVersion', 'key', 'seenAt', 'retainUntil'));
+      for (const doc of page.docs) {
+        if (millis(doc.data().retainUntil) > now) {
+          if (excess === 0) break;
+          excess--;
+        }
+        retireNotification(tx, account, doc);
+      }
+      // A page can also drain already-expired rows. The capped count leaves a
+      // continuation when it may have omitted a larger overflow.
+      return page.size === retentionPageSize &&
+        (excess > 0 || live.data().count === historyLimit + retentionPageSize);
     });
-    // A retried worker can always discover outstanding documents. Duplicate
-    // continuations observe the same committed ring and cannot admit twice.
-    if (full) await this.enqueue({ type: 'notificationRetention', uid });
+    if (more) await this.enqueue({ type: 'notificationRetention', uid });
   }
   async deliver({ uid, id, deviceId, revision }) {
     const account = owner(this.db, uid),
@@ -220,11 +232,10 @@ export class InboxDelivery {
       if (previous && previous.state !== 'retry' && !(previous.state === 'claimed' && previous.claimId))
         return null;
       if (!(await inspectNotice(tx, this.db, uid, e.data(), now))) return null;
-      const p = presence.data(),
-        v = e.data();
-      const due = Math.max(deliveryTime(v, deviceId), previous?.state === 'claimed' ? previous.leaseUntil : 0);
+      const v = e.data();
+      const due = Math.max(deliveryTime(v, deviceId), foregroundDeliveryTime(v, presence.data(), now),
+        previous?.state === 'claimed' ? previous.leaseUntil : 0);
       if (due > now) return { deferredUntil: due };
-      if (p?.foreground && p.key === v.key && p.generation === v.generation && millis(p.expiresAt) > now) return null;
       tx.set(attempt, {
         notificationVersion, state: 'claimed', claimId, at: now,
         leaseUntil: now + deliveryLeaseMs, expiresAt: new Date(now + 7 * DAY)
@@ -232,37 +243,43 @@ export class InboxDelivery {
       return v;
     });
     if (!event) return;
-    if (event.deferredUntil) {
-      await this.enqueue(
-        { type: 'notificationDeliver', uid, id, deviceId, revision },
-        digest('deferred', id, deviceId, event.deferredUntil),
-        Math.max(1, Math.ceil((event.deferredUntil - now) / 1000))
-      );
-      return;
-    }
-    let device, deliveryBadge;
+    const defer = due => this.enqueue(
+      { type: 'notificationDeliver', uid, id, deviceId, revision },
+      digest('deferred', id, deviceId, due),
+      Math.max(1, Math.ceil((due - this.clock()) / 1000))
+    );
+    if (event.deferredUntil) return defer(event.deferredUntil);
+    const registration = this.pushStore.device(deviceId);
+    let device, dispatch;
     try {
-      device = (await this.pushStore.device(deviceId).get()).data();
-      const eligibleDevice = device?.uid === uid && device.revision === revision &&
-        device.notificationsEnabled && millis(device.expiresAt) > this.clock();
-      deliveryBadge = await this.db.runTransaction(async tx => {
+      device = (await registration.get()).data();
+      dispatch = await this.db.runTransaction(async tx => {
         const [claimDoc, liveDoc, current] = await tx.getAll(attempt, account.collection('inboxPresence').doc(deviceId), notice);
-        const claim = claimDoc.data(), live = liveDoc.data();
+        const claim = claimDoc.data(), latest = current.data();
         const time = this.clock();
         if (claim?.claimId !== claimId || claim.state !== 'claimed') return null;
         if (claim.leaseUntil <= time) throw new Error('DELIVERY_LEASE_EXPIRED');
-        if (!eligibleDevice ||
-            (live?.foreground && live.key === event.key && live.generation === event.generation && millis(live.expiresAt) > time) ||
-            !(await inspectNotice(tx, this.db, uid, current.data(), time))) {
+        if (!eligibleDevice(device, uid, revision, event.kind, time) ||
+            !(await inspectNotice(tx, this.db, uid, latest, time))) {
           tx.update(attempt, { state: 'skipped' });
           return null;
+        }
+        const deferredUntil = foregroundDeliveryTime(latest, liveDoc.data(), time);
+        if (deferredUntil > time) {
+          tx.update(attempt, { state: 'retry' });
+          return { deferredUntil };
         }
         const count = device.platform === 'android' ? undefined : await notificationCount(tx, account);
         // Only the pre-send claim can be renewed after a worker crash. Once
         // dispatch starts, an unknown FCM outcome must not send twice.
         tx.update(attempt, { state: 'sending' });
-        return { count };
+        return { count, event: latest };
       });
+      if (dispatch?.event) {
+        // The registration lives in a separate Firestore database. Re-read it
+        // after the notice transaction before calling the provider.
+        device = (await registration.get()).data();
+      }
     } catch (error) {
       try {
         await this.db.runTransaction(async tx => {
@@ -275,9 +292,17 @@ export class InboxDelivery {
       }
       throw error;
     }
-    if (deliveryBadge === null) return;
+    if (dispatch === null) return;
+    if (dispatch.deferredUntil) return defer(dispatch.deferredUntil);
+    const time = this.clock();
+    if (!eligibleDevice(device, uid, revision, dispatch.event.kind, time) ||
+        millis(dispatch.event.deliverUntil) <= time || millis(dispatch.event.retainUntil) <= time) {
+      await attempt.update({ state: 'skipped' });
+      return;
+    }
     try {
-      const message = notificationPushMessage(device, id, event, this.clock(), deliveryBadge.count);
+      const count = device.platform === 'android' ? undefined : dispatch.count;
+      const message = notificationPushMessage(device, id, dispatch.event, time, count);
       await this.messaging.send(message);
     } catch (error) {
       if (
@@ -290,8 +315,22 @@ export class InboxDelivery {
       }
       if (
         ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'].includes(error.code)
-      )
-        await this.pushStore.invalidate({ id: deviceId, ...device });
+      ) {
+        let rotated;
+        try {
+          const latest = (await registration.get()).data();
+          rotated = eligibleDevice(latest, uid, revision, dispatch.event.kind, this.clock()) &&
+            latest.fcmInstallationId !== device.fcmInstallationId;
+          if (!rotated) await this.pushStore.invalidate({ id: deviceId, ...device });
+        } catch (registrationError) {
+          await attempt.update({ state: 'retry' });
+          throw registrationError;
+        }
+        if (rotated) {
+          await attempt.update({ state: 'retry' });
+          throw error;
+        }
+      }
       await attempt.update({ state: 'failed' });
       return;
     }

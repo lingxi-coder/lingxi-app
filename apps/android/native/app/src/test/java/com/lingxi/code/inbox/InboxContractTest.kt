@@ -15,6 +15,26 @@ class InboxContractTest {
     private val team = InboxRef("team", "pair_42", "chat", 4)
     private val assistant = InboxRef("assistant", "host", "session", 0)
 
+    @Test fun pushTapWaitsForItsAuthenticatedRecipient() {
+        val id = "8".repeat(64)
+        val cloud = NotificationLaunch.Request(id, "alice")
+        assertEquals(NotificationLaunch.Decision.WaitForAccount, cloud.decision(null))
+        assertEquals(NotificationLaunch.Decision.Open, cloud.decision("alice"))
+        assertEquals(NotificationLaunch.Decision.Discard, cloud.decision("bob"))
+        val guest = NotificationLaunch.Request(id, null)
+        assertEquals(NotificationLaunch.Decision.Open, guest.decision(null))
+        assertEquals(NotificationLaunch.Decision.Discard, guest.decision("alice"))
+    }
+
+    @Test fun muteRestoreUsesTheConfirmedPreviousChannelMode() {
+        val all = InboxItem(team, "team", "General", notificationMode = "all")
+        val muted = InboxOperation.preferences(all, JSONObject().put("notificationMode", "none")).apply(all)
+        assertEquals("none", muted.notificationMode)
+        val restored = checkNotNull(InboxItem.parse(muted.json()))
+        assertEquals("all", restored.restoredNotificationMode)
+        assertEquals("mentions", muted.copy(notificationModeBeforeMute = null).restoredNotificationMode)
+    }
+
     @Test fun friendUsesTeamKeyAndCanonicalParserRejectsMismatchedProjection() {
         val row = InboxItem(team, "friend", "Friend", peerUid = "peer")
         assertEquals(row, InboxItem.parse(row.json()))

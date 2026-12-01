@@ -12,6 +12,9 @@ import { PAIR_CONVERSATION_ID, TEAM_MEMBER_LIMIT, TeamsStore, USER_TEAM_LIMIT, c
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { SharedBotsStore } from '../src/shared-bots.mjs';
 import { createTeamConversation } from '../src/team-conversations.mjs';
+import { InboxStore } from '../src/inbox-store.mjs';
+import { inspectNotice } from '../src/inbox-delivery.mjs';
+import { reconcileInvitationOfferPage, retireRemovedInvitation } from '../src/invitation-offers.mjs';
 
 const projectId = 'demo-lingxi-teams-t0', options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 120000 };
 const alice = { uid: 'alice', name: 'Alice' }, bob = { uid: 'bob', name: 'Bob' }, carol = { uid: 'carol', name: 'Carol' }, dave = { uid: 'dave' };
@@ -978,14 +981,82 @@ async function admit(owner, member, teamId, role = 'member') {
   return teams.execute(member, { action: 'join', code, requestId: rid() });
 }
 
+test('an invite-code admission settles the exact pending directed offer and retains accepted history on trigger retry', options, async () => {
+  await befriend(bob, alice);
+  for (const teamId of ['team-alpha', 'team-beta']) {
+    await makeTeam(alice, teamId);
+    await offerOf(alice, teamId, bob);
+  }
+  const original = (await offerNotifications()).find(notice => notice.offerId === 'team-alpha');
+  const { code } = await teams.execute(alice, { action: 'invite', teamId: original.offerId, requestId: rid(),
+    role: 'member', maxUses: 1, ttlSeconds: 3600 });
+  const join = { action: 'join', code, requestId: rid() };
+  assert.equal((await teams.execute(bob, join)).alreadyMember, false);
+  assert.equal((await teams.execute(bob, join)).alreadyMember, true);
+  await retireRemovedInvitation(db, bob.uid, original.offerId, original.offerVersion, now + 1);
+  const inbox = new InboxStore(db, () => now);
+  const { items } = await inbox.execute(bob.uid, { action: 'notificationItems', ids: [original.id] });
+  assert.deepEqual(items.map(item => [item.id, item.result, item.seenAt]), [[original.id, 'accepted', now]]);
+  assert.deepEqual(await offersOf(bob.uid), ['team-beta']);
+  assert.equal((await inbox.execute(bob.uid, { action: 'notificationCount' })).count, 1);
+});
+
+test('notification reads and push reject offers once sender authority changes, and a retried sweep clears the badge', options, async () => {
+  await befriend(bob, alice);
+  await linked(carol, bob);
+  const teamId = 'team-alpha', survivor = 'team-beta';
+  await makeTeam(alice, teamId);
+  await makeTeam(alice, survivor);
+  await admit(alice, carol, teamId, 'admin');
+  await offerOf(carol, teamId, bob);
+  await offerOf(alice, survivor, bob);
+  const original = (await offerNotifications()).find(notice => notice.offerId === teamId);
+  const inbox = new InboxStore(db, () => now);
+  const items = () => inbox.execute(bob.uid, { action: 'notificationItems', ids: [original.id] });
+  const deliverable = () => db.runTransaction(tx => inspectNotice(tx, db, bob.uid, original, now), { readOnly: true });
+  assert.equal((await items()).items.length, 1);
+  assert.equal(await deliverable(), true);
+  await teams.execute(alice, { action: 'role', teamId, uid: carol.uid, generation: 1, role: 'member' });
+  assert.deepEqual(await items(), { items: [] });
+  assert.equal(await deliverable(), false);
+  const sweep = { teamId, senderUid: carol.uid, eventId: 'demote' };
+  const enqueue = async () => assert.fail('one offer does not need a continuation');
+  await reconcileInvitationOfferPage(db, enqueue, sweep, now);
+  await reconcileInvitationOfferPage(db, enqueue, sweep, now + 1);
+  assert.deepEqual(await offersOf(bob.uid), [survivor]);
+  assert.equal((await inbox.execute(bob.uid, { action: 'notificationCount' })).count, 1);
+  assert.deepEqual((await items()).items.map(item => [item.id, item.result, item.seenAt]),
+    [[original.id, 'unavailable', now]]);
+  await teams.execute(alice, { action: 'delete', teamId: survivor });
+  await reconcileInvitationOfferPage(db, enqueue, { teamId: survivor, eventId: 'delete' }, now);
+  assert.deepEqual(await offersOf(bob.uid), []);
+  assert.equal((await inbox.execute(bob.uid, { action: 'notificationCount' })).count, 0);
+});
+
+test('an invitation authority sweep resumes after a bounded page even when its cursor document was deleted', options, async () => {
+  const teamId = 'team-alpha', batch = db.batch(), queue = new Map();
+  for (let i = 0; i < 18; i++) batch.set(db.doc(`users/user-${String(i).padStart(2, '0')}/teamOffers/${teamId}`),
+    { teamId, fromUid: alice.uid, version: 'source-version', expiresAt: new Date(now + OFFER_TTL_MS) });
+  await batch.commit();
+  const enqueue = async (task, id) => queue.set(id, task);
+  const sweep = { teamId, eventId: 'delete' };
+  await reconcileInvitationOfferPage(db, enqueue, sweep, now);
+  assert.equal(queue.size, 1);
+  assert.equal((await db.collectionGroup('teamOffers').get()).size, 2);
+  await reconcileInvitationOfferPage(db, enqueue, queue.values().next().value, now);
+  assert.equal((await db.collectionGroup('teamOffers').get()).size, 0);
+});
+
 test('offerTeam: a manager offers a team as one document in the friend\'s own collection — one notification, a replay-safe receipt, and a repeat refreshes instead of adding', options, async () => {
   await befriend(bob, alice); await makeTeam(alice, 'team-alpha');
   const requestId = rid(), command = { action: 'offerTeam', teamId: 'team-alpha', friendUid: 'bob', requestId };
   const first = await act(alice, command);
   assert.deepEqual(first, { offerId: 'team-alpha', expiresAt: new Date(now + OFFER_TTL_MS).toISOString() });
   const stored = await data('users/bob/teamOffers/team-alpha');
-  assert.deepEqual(Object.keys(stored).sort(), ['expiresAt', 'fromName', 'fromUid', 'role', 'teamId', 'teamName', 'version']);
+  assert.deepEqual(Object.keys(stored).sort(), ['expiresAt', 'friendshipTeamId', 'fromGeneration', 'fromName', 'fromUid',
+    'role', 'teamId', 'teamName', 'version']);
   assert.deepEqual([stored.teamId, stored.teamName, stored.fromUid, stored.fromName, stored.role, stored.expiresAt.toMillis()], ['team-alpha', 'Alpha', 'alice', 'Alice', 'member', now + OFFER_TTL_MS]);
+  assert.deepEqual([stored.fromGeneration, stored.friendshipTeamId], [1, pairTeamId(alice.uid, bob.uid, 1)]);
   assert.deepEqual(await offersOf('alice'), [], 'the sender holds nothing');
   const [notification] = await offerNotifications();
   assert.deepEqual([notification.kind, notification.offerId, notification.offerVersion, notification.seenAt], ['invite', 'team-alpha', stored.version, null]);

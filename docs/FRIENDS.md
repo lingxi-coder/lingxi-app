@@ -23,7 +23,7 @@ Rules grant no write anywhere below.
 | `friendships/{pairKey}` | `{uids, state: pending\|friends\|ended, requester, epoch, teamId?, source, note?, createdAt, updatedAt, endedAt?}`; `pairKey = sha256(a\|b)` with `a < b` | none |
 | `users/{uid}/friends/{other}` | the owner's index: `state: friends\|incoming\|outgoing`, `displayName`, `handle?`, `note?`, and for `friends` also `teamId`, `generation: 1`, `since`, and the chat summary `lastSeq`, `lastMessage`, `lastChangeSeq`, `lastReadSeq` (absent until the first message or read mark; see [Friend list summaries](#friend-list-summaries)); deleted when the relation ends | owner `get`/`list` |
 | `users/{uid}/blocks/{other}` | `{at, displayName, handle?}`: the blocked person's name when the block was made | owner `get`/`list` |
-| `users/{uid}/teamOffers/{teamId}` | a friend's offer of a team to the owner: `{teamId, teamName, fromUid, fromName, role: 'member', expiresAt}` (names are snapshots); the document id is the team id, so there is one offer per (team, friend); see [Team offers](#team-offers-f4) | owner `get`/`list` |
+| `users/{uid}/teamOffers/{teamId}` | a friend's offer of a team to the owner, keyed by team ID. Names are snapshots. See [Team offers](#team-offers-f4). | owner `get`/`list` |
 | `users/{uid}/friendRequests/{requestId}` | idempotency receipt `{digest, otherUid, at}` of `request`, `redeem` and `offerTeam` (an offer's receipt also holds `offerId` and `expiresAt`) | none |
 | `users/{uid}/teamJoinRequests/{requestId}` | the Teams receipt of a join: `{teamId, inviteId, generation}` for an invite link, `{teamId, offerId, generation}` for `acceptOffer` | none |
 | `friendLimits/{sha256(bucket:uid)}` | sliding window `{sentAt[], expiresAt}`; pruned by the daily scheduled function | none |
@@ -214,9 +214,8 @@ none ──request──▶ pending(requester) ──accept (receiver)──▶ 
 A manager of an ordinary team invites a friend without a link. `offerTeam` writes an **offer** into the friend's own
 `users/{friendUid}/teamOffers/{teamId}`; the friend sees it in Friends and accepts or declines. An offer holds no secret
 and grants nothing: until `acceptOffer`, the friend is not a member, cannot read the team, and the team does not know of
-them. The document is `{teamId, teamName, fromUid, fromName, role: 'member', expiresAt}`: the team's and the sender's
-names as they were when the offer was made, and the role the friend will join with (always `member`; promoting stays a
-Team action).
+them. The offer stores the team and sender IDs, their display names when the offer was made, the `member` role, an
+expiry and a version. New offers also record the sender's membership generation and the friendship's pair team ID.
 
 | Action | Rules |
 | --- | --- |
@@ -239,12 +238,12 @@ Life cycle:
   sent each other (offers whose `fromUid` is one and whose owner is the other). An offer another manager refreshed belongs to
   that manager's friendship and stays. Because `offerTeam` reads the friendship document, an offer and an unfriend
   serialize.
-- **Gone with the join.** Whichever way a friend joins a team (`acceptOffer` or an invite link), `admitMember` deletes
-  their offer of it.
-- **Stale offers.** Deleting or restructuring a team does not scan offers. An offer whose team was deleted, or whose
-  sender was demoted, removed or left, stays listed until the friend accepts (the attempt deletes it and answers 404
-  `OFFER_UNAVAILABLE`, uniform for every such cause), declines it, or the prune removes it. A refusal the friend can
-  fix keeps the offer: 409 `MEMBER_LIMIT` (the team is full), 409 `TEAM_LIMIT` (the friend is in 20 teams).
+- **Gone with the join.** Joining via `acceptOffer` or an invite link deletes the recipient's open offer. The admission
+  transaction marks a valid offer's original notification seen and accepted, and keeps the record in history.
+- **Stale offers.** Pending notification reads and delivery check the offer against the current team, the sender's
+  manager role and the friendship. After a team deletion or a manager's departure or demotion, retryable paged work
+  removes affected offers and clears their unread badges. Accepting a stale offer before that work runs answers
+  `OFFER_UNAVAILABLE` and clears it. The offer stays pending when accepting returns `MEMBER_LIMIT` or `TEAM_LIMIT`.
 - **Idempotency.** `offerTeam` stores a receipt in `users/{caller}/friendRequests/{requestId}` bound to the payload
   digest: the same id and payload replays the first result (even if the offer has since been answered), another payload
   is `REQUEST_ID_CONFLICT`. `acceptOffer` uses `users/{caller}/teamJoinRequests/{requestId}` as a link join does: a replay

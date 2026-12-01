@@ -14,12 +14,14 @@ const appIds = {
   ios: new Set(['com.lingxi.code', 'com.lingxi.code.full']),
 };
 const shortText = (max) => z.string().trim().min(1).max(max);
+const notificationKinds = z.array(z.enum(['input', 'approval', 'completion', 'failure']))
+  .max(4).transform(kinds => [...new Set(kinds)].sort()).default([]);
 const registration = z.object({
   installationSecret: secret, revision,
   fcmInstallationId: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
   platform: z.enum(['android', 'ios']), appId: shortText(160),
   appVersion: shortText(80), osVersion: shortText(80), deviceModel: shortText(160),
-  locale: shortText(80), notificationsEnabled: z.boolean(),
+  locale: shortText(80), notificationsEnabled: z.boolean(), disabledNotificationKinds: notificationKinds,
 }).strict().refine((v) => appIds[v.platform].has(v.appId), 'Unknown application');
 const revocation = z.object({ installationSecret: secret, revision }).strict();
 const notification = z.object({
@@ -88,8 +90,11 @@ export class PushStore {
       if (previous && previous.secretHash !== secretHash) throw new ApiError(403, 'INSTALLATION_SECRET_MISMATCH');
       if (previous && value.revision < previous.revision) throw new ApiError(409, 'STALE_REGISTRATION');
       if (previous && value.revision === previous.revision) {
-        const { installationSecret: _, ...fields } = value;
-        if (previous.uid !== uid || (uid && Object.entries(fields).some(([key, entry]) => previous[key] !== entry))) {
+        const { installationSecret: _, disabledNotificationKinds, ...fields } = value;
+        if (previous.uid !== uid || (uid && (
+          Object.entries(fields).some(([key, entry]) => previous[key] !== entry) ||
+          JSON.stringify(previous.disabledNotificationKinds ?? []) !== JSON.stringify(disabledNotificationKinds)
+        ))) {
           throw new ApiError(409, 'STALE_REGISTRATION');
         }
         return { revision: previous.revision, expiresAt: previous.expiresAt.toDate().toISOString() };
@@ -108,7 +113,13 @@ export class PushStore {
       const common = { secretHash, revision: value.revision, updatedAt: new Date(now), expiresAt };
       if (uid) {
         const { installationSecret: _, ...device } = value;
-        tx.set(ref, { ...device, ...common, uid, registrationHash,
+        // A queued revision stays valid across refreshes within the same
+        // enabled account binding. A logout, disable or expired lease ends it.
+        const sameBinding = previous.uid === uid && previous.notificationsEnabled && value.notificationsEnabled &&
+          millis(previous.expiresAt) > now;
+        const notificationBindingRevision = sameBinding ?
+          previous.notificationBindingRevision ?? previous.revision : value.revision;
+        tx.set(ref, { ...device, ...common, uid, registrationHash, notificationBindingRevision,
           createdAt: previous?.createdAt ?? new Date(now), lastSeenAt: new Date(now) });
       } else {
         // Retain a tombstone so a delayed authenticated PUT cannot resurrect a

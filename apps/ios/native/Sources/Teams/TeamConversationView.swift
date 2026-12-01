@@ -14,6 +14,7 @@ struct TeamConversationView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(AppNavigationModel.self) private var navigation
     let conversationID: String
     /// Called when the conversation is gone (the viewer is not in it any more). By default the screen pops itself;
@@ -205,6 +206,7 @@ struct TeamConversationView: View {
         let readBaseline = max(conversation.lastReadSeq, readRow?.readThrough ?? 0)
         let participants = TeamsListLogic.conversationParticipants(conversation, members: context.members, bots: context.bots, uid: context.uid, strings: context.strings)
         let carrying = carriesFiles(context)
+        let canShareResources = context.participant && !model.offline && editing == nil
         let connectionError = !model.error.isEmpty
         let connectionOffline = model.directoryReady && model.offline
         let reasonBot = TeamTriageRules.reasonBot(conversation, cards: context.bots, viewer: context.viewer)
@@ -217,34 +219,26 @@ struct TeamConversationView: View {
             if let notice = inbox.inlineNotice, notice.ref == activeInboxRef {
                 Label("inbox_notice", systemImage: "bell").font(.caption).padding(5)
             }
-            if let peerRead, let lastSent = messages.last(where: context.isMine), peerRead >= lastSent.seq {
-                Text("inbox_read_receipt").font(.caption).foregroundStyle(.secondary)
-            }
             if conversation.kind == "bot_dm", let bot = context.bots.first(where: { conversation.participants.contains("shared_bot:\($0.sharedBotId)") }) {
                 TeamBotMemberInfo(bot: bot, cards: context.bots, conversation: conversation, unverified: model.botsUnverified).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 6)
             }
             stream(context, messages: messages, readRef: readRef, observationRef: observationRef)
             voicePanel
-            if context.participant && !connectionOffline && editing == nil {
-                HStack {
-                    Button("teams_dataset_title") { showDataset = true }
-                    if conversation.kind == "channel" && canPublishVisualization {
-                        Button("teams_visualization_add") { showVisualization = true }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal)
-            }
             TeamComposerView(
                 context: context, draft: $draft, editing: editing, answeringWait: answering(context) != nil, replying: replying(context, messages: messages), busy: workspace.messageBusy,
                 files: carrying ? workspace.files(for: conversationID) : [], refusals: carrying ? workspace.refusals(for: conversationID) : [],
                 onChooseFiles: carrying ? { workspace.addFiles($0, to: conversationID) } : nil,
                 onRemoveFile: { workspace.removeFile($0, from: conversationID) },
                 onRetryFile: { workspace.retryFile($0, in: conversationID) }, onDismissRefusals: { workspace.dismissRefusals(for: conversationID) },
+                onAddData: canShareResources ? { showDataset = true } : nil,
+                onAddVisualization: canShareResources && conversation.kind == "channel" && canPublishVisualization ? { showVisualization = true } : nil,
                 listening: voice?.capturePhase == .listening, onVoice: toggleVoice,
                 focused: $composerFocused, onSend: { Task { await send(context) } },
                 onCancelEdit: endEdit, onCancelReply: { draft.replyToID = nil })
         }
+        .frame(maxWidth: 832)
+        .frame(maxWidth: .infinity)
+        .background(Color(uiColor: .systemGroupedBackground))
         .sheet(isPresented: $showDataset) { TeamDatasetShareSheet(context: context) }
         .task(id: "\(conversation.id):\(model.directoryReady):\(model.offline)") {
             canPublishVisualization = false
@@ -257,22 +251,26 @@ struct TeamConversationView: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
+                let action: (() -> Void)? = context.pair == nil ? openDetails : onShowProfile
                 let identity = HStack(spacing: 8) {
                     ConversationLead(conversation: conversation, label: context.label, participants: participants, size: 32)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(context.label).font(.headline).lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text(context.label).font(.headline).foregroundStyle(.primary).lineLimit(1)
+                            if action != nil {
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
+                            }
+                        }
                         if let subtitle = context.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                     }
                 }
                 Group {
-                    if context.pair == nil {
-                        Button(action: openDetails) { identity }
-                            .buttonStyle(.plain)
-                            .accessibilityHint(Text("teams_conversation_details"))
-                    } else if let onShowProfile {
-                        Button(action: onShowProfile) { identity }
-                            .buttonStyle(.plain)
-                            .accessibilityHint(Text("friends_menu_view_profile"))
+                    if let action {
+                        Button(action: action) { identity.padding(.horizontal, 5).minimumHitTarget(minWidth: 0) }
+                            .buttonStyle(ConversationRowButtonStyle())
+                            .clipShape(.rect(cornerRadius: 12))
+                            .accessibilityHint(Text(LocalizedStringKey(context.pair == nil ? "teams_conversation_details" : "friends_menu_view_profile")))
                     } else {
                         identity
                     }
@@ -287,13 +285,6 @@ struct TeamConversationView: View {
                     }
                     .accessibilityLabel(Text("teams_share_link"))
                     .accessibilityIdentifier("teams.conversation.share")
-                }
-            }
-            if context.pair == nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: openDetails) { Image(systemName: "info.circle") }
-                        .accessibilityLabel(Text("teams_conversation_details"))
-                        .accessibilityIdentifier("teams.conversation.info")
                 }
             }
             // A friendship's chats read themselves, but connection recovery still belongs in the top bar.
@@ -437,6 +428,11 @@ struct TeamConversationView: View {
         let byID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let thread = context.model.cache?.threads[conversation.id]
         let newest = messages.last?.seq ?? 0
+        let receiptID = peerRead.flatMap { through in
+            messages.last(where: context.isMine).flatMap { message in
+                message.recalled != true && message.seq <= through ? message.id : nil
+            }
+        }
         let unseen = messages.filter { $0.seq > seenSeq && !context.isMine($0) }.count
         let locked = TeamsComposeLogic.composerLock(
             uid: context.uid, kind: conversation.kind, participants: conversation.participants, readers: conversation.readers,
@@ -494,7 +490,8 @@ struct TeamConversationView: View {
                                 message: message, grouped: grouped, context: context, quote: quote(of: message, byID: byID, context: context),
                                 onReply: locked ? nil : { startReply($0) },
                                 onEdit: context.isMine(message) && context.participant && message.decision == nil && message.kind != "visualization" ? { beginEdit($0) } : nil,
-                                onRecall: context.isMine(message) && context.participant && message.decision == nil ? { recalling = $0 } : nil)
+                                onRecall: context.isMine(message) && context.participant && message.decision == nil ? { recalling = $0 } : nil,
+                                showsReadReceipt: message.id == receiptID)
                             .onInboxExposure { exposed in
                                 if exposed { visibleMessageIDs.insert(row.key) }
                                 else { visibleMessageIDs.remove(row.key) }
@@ -586,18 +583,26 @@ struct TeamConversationView: View {
         .overlay(alignment: .bottomTrailing) {
             if placed && !atBottom {
                 Button {
-                    withAnimation(.lxMotion(reduceMotion)) { position.scrollTo(edge: .bottom) }
+                    withAnimation(.lxMotion(reduceMotion, .spring(response: 0.3, dampingFraction: 1))) { position.scrollTo(edge: .bottom) }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "arrow.down")
+                        Image(systemName: "arrow.down").font(.body.weight(.semibold))
                         if unseen > 0 { Text("teams_new_messages_pill \(unseen)").font(.footnote.weight(.semibold)) }
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(Color.primary.opacity(0.1)))
+                    .padding(.horizontal, 12)
                     .minimumHitTarget()
+                    .background {
+                        if unseen > 0 {
+                            Capsule().fill(Color.accentColor.opacity(0.16)).background(.background, in: Capsule())
+                        } else if reduceTransparency {
+                            Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground))
+                        } else {
+                            Capsule().fill(.regularMaterial)
+                        }
+                    }
+                    .shadow(color: .black.opacity(0.14), radius: 7, y: 3)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ComposerActionButtonStyle())
                 .padding(12)
                 .accessibilityLabel(Text(LocalizedStringKey(unseen > 0 ? "teams_new_messages_pill \(unseen)" : "teams_jump_latest")))
                 .accessibilityIdentifier("teams.stream.jump")

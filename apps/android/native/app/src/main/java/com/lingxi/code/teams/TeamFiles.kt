@@ -31,7 +31,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PlayCircleOutline
@@ -219,6 +221,8 @@ internal fun TeamAttachButton(
     onFormat: (TeamTextStyle) -> Unit,
     allowMedia: Boolean = false,
     onDictate: (() -> Unit)? = null,
+    onAddData: (() -> Unit)? = null,
+    onAddVisualization: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -325,6 +329,16 @@ internal fun TeamAttachButton(
                         onClick = { expanded = false; onMention() },
                     )
                 }
+                if (onAddData != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.teams_dataset_title)) },
+                    leadingIcon = { Icon(Icons.Outlined.Dns, null) },
+                    onClick = { expanded = false; onAddData() },
+                )
+                if (onAddVisualization != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.teams_visualization_add)) },
+                    leadingIcon = { Icon(Icons.Outlined.BarChart, null) },
+                    onClick = { expanded = false; onAddVisualization() },
+                )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.teams_composer_format)) },
                     leadingIcon = { Text("Aa") },

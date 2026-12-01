@@ -820,6 +820,7 @@ scenario('channel settings change Bot behavior for the active channel and stay s
 
 scenario('channel panel preserves the chat draft and saves independent post and reply settings', async context => {
   const { workspace, snapshot } = await open(context, fake => {
+    fake.api.datasets = async <T>() => ({ audience: { alice: 1, bob: 1 }, audienceDigest: 'fixture-audience' }) as T;
     const old = fake.messages;
     fake.messages = async <T>(command: MessageCommand) => {
       if (command.action === 'channelSettings' && command.request.op === 'posting') {
@@ -865,5 +866,6 @@ scenario('channel panel preserves the chat draft and saves independent post and 
   });
   await page.click(page.oneByLabel('Back to conversation'));
   assert.match(page.text(), /You do not have permission to post here/);
+  assert.equal(page.button('Add visualization').props['aria-haspopup'], 'dialog');
   assert.equal(workspace.draft('chan-general'), 'Keep this draft');
 });

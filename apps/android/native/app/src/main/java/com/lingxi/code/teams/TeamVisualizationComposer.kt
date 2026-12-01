@@ -43,20 +43,6 @@ import com.lingxi.code.theme.lingxiOutlinedColors
 private val wireAlias = Regex("[A-Za-z0-9_-]{1,64}")
 
 @Composable
-internal fun TeamVisualizationComposerButton(conversation: String, model: TeamMessagingModel, person: (String) -> String) {
-    var audience by remember(conversation) { mutableStateOf<JSONObject?>(null) }
-    var open by remember(conversation) { mutableStateOf(false) }
-    LaunchedEffect(conversation, model) {
-        audience = try { model.visualization(conversation, objectOf("action" to "audience")) }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { null }
-    }
-    val confirmation = audience ?: return
-    TextButton(onClick = { open = true }) { Text(stringResource(R.string.teams_visualization_add)) }
-    if (open) TeamVisualizationComposer(conversation, model, person, confirmation, close = { open = false })
-}
-
-@Composable
 internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagingModel, person: (String) -> String,
     initialAudience: JSONObject, source: JSONObject? = null, from: String = conversation, close: () -> Unit,
 ) {

@@ -24,6 +24,8 @@ struct TeamComposerView: View {
     var onRemoveFile: (String) -> Void = { _ in }
     var onRetryFile: (String) -> Void = { _ in }
     var onDismissRefusals: () -> Void = {}
+    var onAddData: (() -> Void)?
+    var onAddVisualization: (() -> Void)?
     /// Whether the microphone is taking words for this box now.
     var listening = false
     /// Starts taking spoken words for the box, or ends it. The words are put in the box and never sent.
@@ -119,14 +121,21 @@ struct TeamComposerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Divider()
             if lock != .none {
-                Text(LocalizedStringKey(Self.lockKey(lock)))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
-                    .accessibilityIdentifier("teams.composer.lock")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(LocalizedStringKey(Self.lockKey(lock)))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("teams.composer.lock")
+                    if let onAddData {
+                        Button(action: onAddData) { Text("teams_dataset_title").minimumHitTarget(minWidth: 0) }
+                            .font(.footnote.weight(.semibold))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(.background, in: .rect(cornerRadius: 12))
+                .padding(.horizontal, 12).padding(.vertical, 8)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     picker
@@ -143,7 +152,6 @@ struct TeamComposerView: View {
                 .padding(.vertical, 8)
             }
         }
-        .background(.bar)
         .onChange(of: rosterSource, initial: true) { _, source in indexRoster(source) }
         .onChange(of: editing?.id) { _, _ in
             selection = nil
@@ -174,7 +182,8 @@ struct TeamComposerView: View {
                     Text("teams_edit_no_notify_hint").font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("teams.composer.editnotify")
                 }
             } trailing: {
-                Button(action: onCancelEdit) { Text("common_cancel").font(.footnote).minimumHitTarget(minWidth: 0) }
+                Button(action: onCancelEdit) { Image(systemName: "xmark").foregroundStyle(.secondary).minimumHitTarget() }
+                    .accessibilityLabel(Text("common_cancel"))
             }
         }
         if let replying {
@@ -182,7 +191,7 @@ struct TeamComposerView: View {
                 Text("teams_replying_to \(replying.author)").font(.footnote.weight(.semibold))
                 Text(replying.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             } trailing: {
-                Button(action: onCancelReply) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).minimumHitTarget() }
+                Button(action: onCancelReply) { Image(systemName: "xmark").foregroundStyle(.secondary).minimumHitTarget() }
                     .accessibilityLabel(Text("teams_cancel_reply"))
             }
         }
@@ -190,11 +199,13 @@ struct TeamComposerView: View {
 
     private func bar<Content: View, Trailing: View>(systemImage: String, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: systemImage).font(.footnote).foregroundStyle(.secondary).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) { content() }
+            Image(systemName: systemImage).font(.footnote).foregroundStyle(theme.accent).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) { content() }.padding(.vertical, 4)
             Spacer(minLength: 8)
             trailing()
         }
+        .padding(.leading, 10)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 12))
     }
 
     @ViewBuilder
@@ -429,7 +440,8 @@ struct TeamComposerView: View {
             )
             TeamAttachButton(disabled: busy || voiceBusy, canAttach: files.count < TeamAttachments.messageFiles,
                              draftSizes: files.map(\.byteLength), preparing: preparing, media: canSendMedia, onDictate: canSendMedia ? onVoice : nil,
-                             onChosen: onChooseFiles, onMention: canInsertMention ? insertAt : nil, onFormat: applyFormat)
+                             onChosen: onChooseFiles, onMention: canInsertMention ? insertAt : nil, onFormat: applyFormat,
+                             onAddData: onAddData, onAddVisualization: onAddVisualization)
                 .id(conversationID)
             Spacer(minLength: 4)
             if canSendMedia && !listening {

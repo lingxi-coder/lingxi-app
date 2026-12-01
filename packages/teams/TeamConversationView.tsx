@@ -4,7 +4,7 @@ import {SourceNoticePreview} from '../inbox/SourceNoticePreview';
 import type {InboxNoticeTarget} from '../inbox/contracts';
 import { NotificationsContext } from '../inbox/notification-context.js';
 import { durableReadFrontier,observeTranscript,type VisibleReadFrontier } from '../inbox/visibility.js';
-import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { canChannelSend } from './channel-settings';
 import { ChatTopbarHeader, ChatTopbarTarget, TopbarConnection } from './ChatTopbar';
 import { useTeamTasks } from './bot-runs.js';
@@ -161,6 +161,7 @@ type Pane = TeamConversationViewProps & { conversation: TeamConversation; model:
 function ConversationPane({ workspace, snapshot, conversation, model, team, detailsOpen, onToggleDetails, panelId, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
   const notifications = useContext(NotificationsContext);
   const t = useTeamsText(locale);
+  const titleId = useId();
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
   const uid = snapshot.uid, messages = snapshot.messages, tag = intlTag(locale);
   const channel = conversation.kind === 'channel';
@@ -483,6 +484,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   }, [rows.length]);
   const hasLater = tail !== undefined && tail.seq < conversation.lastSeq;
   const jumpToLatest = () => {
+    scroller.current?.focus({ preventScroll: true });
     pinnedRef.current = true;
     setPinned(true);
     if (hasLater) model.select(conversation.id);
@@ -598,21 +600,47 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const link = !(onBack && conversation.kind === 'bot_dm') ? conversationShareLink(team.id, conversation) : null;
 
   const canAddData = !channel && participant && !lock && !snapshot.offline && !!workspace.api.datasets;
+  const canAddVisualization = participant && !lock && !snapshot.offline && !!workspace.api.datasets;
+  const openIdentity = friend?.onOpenProfile ?? (!friend ? onToggleDetails : undefined);
+  const jumpLabel = unseen > 0 ? t('teams_new_messages_pill_fmt', unseen) : t('tw_conv_latest');
+  const renderComposer = (onAddVisualization?: () => void) => {
+    if (sharedPostId && !reply && !editing && !answerTask) {
+      return onAddVisualization ? <div className="tw-composer">
+        <button type="button" className="tw-link" aria-haspopup="dialog" onClick={onAddVisualization}>{t('teams_visualization_add')}</button>
+      </div> : null;
+    }
+    return <Composer workspace={workspace} snapshot={snapshot} conversation={conversation} label={label} locale={locale} renderAvatar={renderAvatar}
+      onAddData={canAddData ? () => setDatasetPickerOpen(true) : undefined} onAddVisualization={onAddVisualization}
+      editing={editing} reply={reply ? { message: reply, author: authorOf(reply).name } : undefined} focusToken={focusToken}
+      answering={answerTask ? { waitId: answerTask.wait!.waitId, author: botIdentity(answerTask.sharedBotId).name, question: byId.get(answerTask.wait!.messageId) } : undefined}
+      onClearAnswering={() => setAnswerWait(undefined)} onAnswered={runs.refresh}
+      onClearEditing={() => setEditing(undefined)} onClearReply={() => setReply(undefined)} onEditLast={() => {
+        if (!participant) return;
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const message = messages[i];
+          if (isMine(message) && !message.recalled) { edit(message); break; }
+        }
+      }} />;
+  };
   return <>
-    <section className="tw-scope tw-conv" aria-label={label}>
+    <section className="tw-scope tw-conv" data-conversation-kind={conversation.kind} aria-label={label}>
     <ChatTopbarHeader><header className="tw-conv-head">
       {onBack ? <button type="button" className="tw-icon-btn" aria-label={t('remote_back')} title={t('remote_back')} onClick={onBack}><Icon name="chevronLeft" /></button> : null}
       <div className="tw-conv-identity">
         {friend ? <Avatar identity={{ kind: 'user', id: friend.uid, name: friend.name }} size={hasTopbar ? 32 : 40} render={renderAvatar} />
           : <ConversationLead conversation={conversation} label={label} snapshot={snapshot} locale={locale} size={hasTopbar ? 32 : 40} render={renderAvatar} />}
         <div className="tw-conv-title">
-          <h2>{label}</h2>
+          <div className="tw-conv-title-line">
+            <h2 id={titleId}>{label}</h2>
+            {openIdentity ? <Icon name="chevronDown" size={12} /> : null}
+          </div>
           {friend ? friend.handle ? <p>@{friend.handle}</p> : null : subtitle ? <p>{subtitle}</p> : null}
         </div>
-        {friend?.onOpenProfile || (!friend && onToggleDetails) ? <button type="button" className="tw-conv-identity-button"
+        {openIdentity ? <button type="button" className="tw-conv-identity-button" title={label}
+          aria-describedby={titleId}
           aria-label={t(friend ? 'friends_menu_view_profile' : channel ? 'tw_channel_details_settings' : 'teams_conversation_details')}
           aria-expanded={friend ? undefined : !!detailsOpen} aria-controls={friend || !detailsOpen ? undefined : panelId} aria-haspopup={friend ? 'dialog' : undefined}
-          onClick={friend ? friend.onOpenProfile : event => onToggleDetails?.(event.currentTarget)} /> : null}
+          onClick={event => openIdentity(event.currentTarget)} /> : null}
       </div>
       <div className="tw-head-actions">
         {hasTopbar ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} friend={!!friend} /> : null}
@@ -620,9 +648,6 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
           disabled={snapshot.messageBusy || snapshot.offline} onClick={() => void workspace.markRead()}><Icon name="check" /><span>{t('tw_mark_as_read')}</span></button> : null}
         {link ? <ShareLinkButton link={link} title={label} locale={locale} note={conversation.kind === 'bot_dm' ? t('teams_share_bot_note') : undefined} /> : null}
         {friend?.actions}
-        {participant && !lock && !snapshot.offline && conversation.kind === 'channel' &&
-          <VisualizationComposer api={workspace.api} scope={{ ...scope, conversationId: conversation.id }} locale={locale}
-            participantName={uid => snapshot.directory.find(member => member.uid === uid)?.displayName ?? uid} />}
         {participant && !snapshot.offline && maintainedBot && <BotDatasetTaskSettings
           key={conversation.id + ':' + maintainedBot.revision} api={workspace.api} locale={locale} name={maintainedBot.name}
           scope={{ team: team.id, conversation: conversation.id, bot: maintainedBot.sharedBotId }} />}
@@ -755,23 +780,17 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
           })}
         </ol>
       </div>
-      {!sharedPostId && (!pinned || hasLater) ? <button type="button" className="tw-jump" onClick={jumpToLatest}>
-        <Icon name="arrowDown" />{unseen > 0 ? t('teams_new_messages_pill_fmt', unseen) : t('tw_conv_latest')}
+      {!sharedPostId && (!pinned || hasLater) ? <button type="button" className="tw-jump" data-unseen={unseen > 0 || undefined}
+        aria-label={jumpLabel} title={jumpLabel} onClick={jumpToLatest}>
+        <Icon name="arrowDown" />{unseen > 0 ? jumpLabel : null}
       </button> : null}
     </div>
 
-    {(!sharedPostId || reply || editing || answerTask) && <Composer workspace={workspace} snapshot={snapshot} conversation={conversation} label={label} locale={locale} renderAvatar={renderAvatar}
-      onAddData={canAddData ? () => setDatasetPickerOpen(true) : undefined}
-      editing={editing} reply={reply ? { message: reply, author: authorOf(reply).name } : undefined} focusToken={focusToken}
-      answering={answerTask ? { waitId: answerTask.wait!.waitId, author: botIdentity(answerTask.sharedBotId).name, question: byId.get(answerTask.wait!.messageId) } : undefined}
-      onClearAnswering={() => setAnswerWait(undefined)} onAnswered={runs.refresh}
-      onClearEditing={() => setEditing(undefined)} onClearReply={() => setReply(undefined)} onEditLast={() => {
-        if (!participant) return;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          const message = messages[i];
-          if (isMine(message) && !message.recalled) { edit(message); break; }
-        }
-      }} />}
+    {channel ? <VisualizationComposer api={workspace.api} scope={{ ...scope, conversationId: conversation.id }} locale={locale}
+      enabled={canAddVisualization}
+      participantName={uid => snapshot.directory.find(member => member.uid === uid)?.displayName ?? uid}>
+      {renderComposer}
+    </VisualizationComposer> : renderComposer()}
 
     {datasetPickerOpen && <DatasetConversationPicker
       api={workspace.api} destination={{ team: team.id, conversation: conversation.id }} generation={team.generation}

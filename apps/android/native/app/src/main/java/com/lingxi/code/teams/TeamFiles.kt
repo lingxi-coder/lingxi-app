@@ -81,6 +81,8 @@ import com.lingxi.code.R
 import com.lingxi.code.theme.ConfirmDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -96,10 +98,17 @@ internal object TeamFileReader {
     /** A picture that has to be made into a JPEG is read up to this size; a larger one is refused as too large. */
     private const val PICTURE_BYTES = 64 * 1024 * 1024
 
-    suspend fun read(context: Context, uris: List<Uri>, photos: Boolean = false, videos: Boolean = false): List<TeamChosenFile> =
-        withContext(Dispatchers.IO) { uris.map { read(context, context.contentResolver, it, photos, videos) } }
+    suspend fun read(context: Context, uris: List<Uri>, photos: Boolean, videos: Boolean, draft: List<Int>): List<TeamChosenFile> =
+        withContext(Dispatchers.IO) {
+            val prepared = TeamAttachments.Preparation(draft)
+            for (uri in uris) {
+                ensureActive()
+                prepared.add(read(context, context.contentResolver, uri, photos, videos, prepared.full))
+            }
+            prepared.files
+        }
 
-    private suspend fun read(context: Context, resolver: ContentResolver, uri: Uri, photo: Boolean, video: Boolean): TeamChosenFile {
+    private suspend fun read(context: Context, resolver: ContentResolver, uri: Uri, photo: Boolean, video: Boolean, full: Boolean): TeamChosenFile {
         var name = uri.lastPathSegment ?: "file"; var size = -1L
         runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { row ->
@@ -107,17 +116,25 @@ internal object TeamFileReader {
             }
         }
         // A provider that does not know a file's kind says "octet-stream": the name decides then.
-        val type = resolver.getType(uri).orEmpty().let { if (it == "application/octet-stream") "" else it }
-        val picture = photo || type.startsWith("image/")
-        val movie = video || type.startsWith("video/") || name.substringAfterLast('.').lowercase() in setOf("mp4", "mov")
+        var type = ""
         fun refused(code: String, actualSize: Long? = size.takeIf { it >= 0 }) = TeamChosenFile(name, type, ByteArray(0), code, actualSize)
         return try {
+            if (full) return refused("ATTACHMENT_COUNT")
+            type = resolver.getType(uri).orEmpty().let { if (it == "application/octet-stream") "" else it }
+            val picture = photo || type.startsWith("image/")
+            val movie = video || type.startsWith("video/") || name.substringAfterLast('.').lowercase() in setOf("mp4", "mov")
             // A file over the limit is refused before it is read.
             if (!picture && size > TeamAttachments.FILE_BYTES) return refused("ATTACHMENT_TOO_LARGE")
             val limit = if (picture) PICTURE_BYTES else TeamAttachments.FILE_BYTES
             val bytes = resolver.openInputStream(uri)?.use { stream ->
                 val out = ByteArrayOutputStream(); val buffer = ByteArray(64 * 1024)
-                while (true) { val count = stream.read(buffer); if (count < 0) break; out.write(buffer, 0, count); if (out.size() > limit) return refused("ATTACHMENT_TOO_LARGE", size.takeIf { it > 0 } ?: out.size().toLong()) }
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val count = stream.read(buffer)
+                    if (count < 0) break
+                    out.write(buffer, 0, count)
+                    if (out.size() > limit) return refused("ATTACHMENT_TOO_LARGE", size.takeIf { it > 0 } ?: out.size().toLong())
+                }
                 out.toByteArray()
             } ?: return refused("ATTACHMENT_UNREADABLE")
             if (movie) return normalizeTeamVideo(context, name, bytes)
@@ -165,6 +182,8 @@ internal fun TeamAttachButton(
     enabled: Boolean,
     onChosen: ((List<TeamChosenFile>) -> Unit)?,
     canAttach: Boolean,
+    draftSizes: List<Int>,
+    onPreparing: (Boolean) -> Unit,
     onMention: (() -> Unit)?,
     onFormat: (TeamTextStyle) -> Unit,
     allowMedia: Boolean = false,
@@ -185,11 +204,15 @@ internal fun TeamAttachButton(
     if (cameraDenied) Text(stringResource(R.string.teams_media_camera_denied), style = MaterialTheme.typography.labelSmall)
 
     fun read(uris: List<Uri>, photos: Boolean = false, videos: Boolean = false) {
-        if (uris.isEmpty()) return
+        if (uris.isEmpty() || reading || onChosen == null) return
         reading = true
+        onPreparing(true)
         scope.launch {
-            try { onChosen?.invoke(TeamFileReader.read(context.applicationContext, uris, photos, videos)) }
-            finally { reading = false }
+            try { onChosen(TeamFileReader.read(context.applicationContext, uris, photos, videos, draftSizes)) }
+            finally {
+                reading = false
+                onPreparing(false)
+            }
         }
     }
 
@@ -286,7 +309,8 @@ internal fun TeamAttachButton(
  * that were not taken, each with the reason.
  */
 @Composable
-internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileRefusal>, onRemove: (String) -> Unit, onDismissRefusals: () -> Unit) {
+internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileRefusal>, onRemove: (String) -> Unit,
+                            onRetry: (String) -> Unit, onDismissRefusals: () -> Unit) {
     if (files.isEmpty() && refusals.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag(TeamsTags.DRAFT_FILES), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         files.forEach { file ->
@@ -307,6 +331,7 @@ internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileR
                         TeamDraftFile.State.Failed -> Text(stringResource(teamsErrorRes(file.error ?: "UPLOAD_FAILED")), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                     }
                 }
+                if (file.retryable) TextButton(onClick = { onRetry(file.uploadId) }) { Text(stringResource(R.string.common_retry)) }
                 IconButton(onClick = { onRemove(file.uploadId) }) { Icon(Icons.Outlined.Close, remove, Modifier.size(18.dp)) }
             }
             file.voicePreview?.let { TeamMediaPlayback(it, video = false) }

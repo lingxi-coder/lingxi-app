@@ -131,6 +131,7 @@ final class TeamsWorkspace {
     private var fileRefusals: [String: [TeamFileRefusal]] = [:]
     /// The uploads in progress, by upload id.
     @ObservationIgnored private var uploads: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var uploadSources: [String: Data] = [:]
     /// The team to open first when it is in the list (the persisted selection).
     @ObservationIgnored private var initialTeamID = ""
 
@@ -424,6 +425,7 @@ final class TeamsWorkspace {
         // An upload belongs to the team it was started in: closing the team ends it, and the file leaves its draft. Checked files stay.
         for task in uploads.values { task.cancel() }
         uploads = [:]
+        uploadSources.removeAll()
         draftFiles = draftFiles.compactMapValues { files in let kept = files.filter { $0.state == .ready }; return kept.isEmpty ? nil : kept }
         if let model = messaging, let team = messagingTeam {
             if !model.selected.isEmpty { conversationByTeam[team.id] = model.selected }
@@ -499,28 +501,55 @@ final class TeamsWorkspace {
     /// refusals with the reason for each. An upload reports to the draft it was started for and to no other: one of another
     /// conversation, team or account never sees it.
     func addFiles(_ chosen: [TeamChosenFile], to conversationID: String) {
-        guard started, let model = messaging, !conversationID.isEmpty else { return }
+        guard started, let model = messaging, model.selected == conversationID else { return }
         let key = draftKey(conversationID)
-        let readable = chosen.filter { $0.error == nil }
-        let admission = TeamAttachments.admit(draft: (draftFiles[key] ?? []).map(\.byteLength), files: readable.map { .init(name: $0.name, type: $0.type, size: $0.data.count) })
-        let refused = chosen.compactMap { file in file.error.map { TeamFileRefusal(name: TeamAttachments.name(file.name), code: $0, byteLength: file.sourceSize) } }
-            + admission.refused
-        if refused.isEmpty { fileRefusals.removeValue(forKey: key) } else { fileRefusals[key] = refused }
-        for accepted in admission.accepted {
-            let data = readable[accepted.index].data
-            let file = TeamDraftFile(uploadId: UUID().uuidString, name: accepted.name, mime: accepted.mime, byteLength: data.count,
-                                     voicePreview: accepted.mime == "audio/wav" ? data : nil)
+        var prepared = TeamAttachments.Preparation(draft: (draftFiles[key] ?? []).map(\.byteLength))
+        for file in chosen { prepared.append(file) }
+        var refused: [TeamFileRefusal] = []
+        for item in prepared.files {
+            let name = TeamAttachments.name(item.name)
+            if let error = item.error {
+                refused.append(.init(name: name, code: error, byteLength: item.sourceSize))
+                continue
+            }
+            guard let mime = TeamAttachments.type(name: item.name, declared: item.type) else { continue }
+            let file = TeamDraftFile(uploadId: UUID().uuidString, name: name, mime: mime, byteLength: item.data.count,
+                                     voicePreview: mime == "audio/wav" ? item.data : nil)
             draftFiles[key, default: []].append(file)
-            uploads[file.uploadId] = Task { [weak self] in
-                do {
-                    try await model.upload(conversationId: conversationID, uploadId: file.uploadId, name: file.name, mime: file.mime, data: data) { sent in
-                        self?.updateFile(file.uploadId, in: key) { $0.sent = sent }
-                    }
-                    self?.updateFile(file.uploadId, in: key) { $0.state = .ready; $0.sent = $0.byteLength }
-                } catch {
-                    self?.updateFile(file.uploadId, in: key) { $0.state = .failed; $0.error = Self.code(error, fallback: "UPLOAD_FAILED") }
+            uploadSources[file.uploadId] = item.data
+            startUpload(file, data: item.data, in: key, conversationID: conversationID, model: model)
+        }
+        fileRefusals[key] = refused.isEmpty ? nil : refused
+    }
+
+    func retryFile(_ uploadId: String, in conversationID: String) {
+        let key = draftKey(conversationID)
+        guard let model = messaging, let data = uploadSources[uploadId], uploads[uploadId] == nil,
+              let file = draftFiles[key]?.first(where: { $0.uploadId == uploadId && $0.retryable }) else { return }
+        updateFile(uploadId, in: key) { $0.state = .uploading; $0.error = nil; $0.retryable = false }
+        startUpload(file, data: data, in: key, conversationID: conversationID, model: model)
+    }
+
+    private func startUpload(_ file: TeamDraftFile, data: Data, in key: String, conversationID: String, model: TeamMessagingModel) {
+        let id = file.uploadId
+        uploads[id] = Task { [weak self] in
+            defer { self?.uploads[id] = nil }
+            do {
+                try await model.upload(conversationId: conversationID, uploadId: id, name: file.name, mime: file.mime, data: data) { sent in
+                    self?.updateFile(id, in: key) { $0.sent = sent }
                 }
-                self?.uploads[file.uploadId] = nil
+                guard !Task.isCancelled else { return }
+                self?.uploadSources[id] = nil
+                self?.updateFile(id, in: key) { $0.state = .ready; $0.sent = $0.byteLength }
+            } catch {
+                guard !Task.isCancelled else { return }
+                let code = Self.code(error), retryable = !TeamAttachments.isFinal(code)
+                if !retryable { self?.uploadSources[id] = nil }
+                self?.updateFile(id, in: key) {
+                    $0.state = .failed
+                    $0.error = Self.code(error, fallback: "UPLOAD_FAILED")
+                    $0.retryable = retryable
+                }
             }
         }
     }
@@ -536,6 +565,7 @@ final class TeamsWorkspace {
         guard let index = draftFiles[key]?.firstIndex(where: { $0.uploadId == uploadId }) else { return }
         draftFiles[key]?.remove(at: index)
         if draftFiles[key]?.isEmpty == true { draftFiles.removeValue(forKey: key) }
+        uploadSources.removeValue(forKey: uploadId)
         let running = uploads.removeValue(forKey: uploadId)
         running?.cancel()
         if let model = messaging { Task { _ = await running?.value; await model.cancelUpload(uploadId) } }

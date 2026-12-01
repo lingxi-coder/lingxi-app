@@ -5,7 +5,7 @@ import { botDmHandedOver } from './compose.js';
 import { indexedDbCommandStorage } from './command-storage.js';
 import { inviteLink, type TeamCommand, type TeamDetail, type TeamMember, type TeamSummary, type TeamsApi } from './index.js';
 import { mergeConversation, mergeConversationRead, TeamMessaging, type CommandStorage, type MessageScope, type PendingCommands, type TeamConversation, type TeamMessage, type VisiblePendingMessage } from './messages.js';
-import { admitFiles, uploadAttachment, type AttachmentType, type DraftFile, type FileRefusal } from './attachments.js';
+import { admitFiles, isFinalUploadError, uploadAttachment, type AttachmentType, type DraftFile, type FileRefusal } from './attachments.js';
 import { teamsText } from './i18n.js';
 
 // ─── Pure helpers ───────────────────────────────────────────────────────────
@@ -284,6 +284,8 @@ const EMPTY_MEMBERS: TeamMember[] = [], EMPTY_BOTS: SharedBotCard[] = [], EMPTY_
 const EMPTY_FILES: DraftFile[] = [];
 /** A chosen file, as the browser's `File` is. */
 export interface PickedFile { name: string; type: string; size: number; arrayBuffer(): Promise<ArrayBuffer> }
+type UploadSource = { uploadId: string; file: PickedFile; name: string; mime: AttachmentType };
+type ActiveUpload = { controller: AbortController; created: boolean; done?: Promise<void> };
 const EMPTY_OUTBOX: PendingCommands['outbox'] = [];
 
 const codeOf = (error: unknown, fallback = 'SERVICE_UNAVAILABLE'): string => error instanceof Error ? error.message : fallback;
@@ -393,7 +395,8 @@ export class TeamsWorkspace {
   private draftFillRevision = 0;
   // Files of unsent messages, kept like the text drafts. Each upload is for one conversation of one membership and ends there.
   private readonly draftFileLists = new Map<string, DraftFile[]>();
-  private readonly uploads = new Map<string, AbortController>();
+  private readonly uploads = new Map<string, ActiveUpload>();
+  private readonly uploadSources = new Map<string, UploadSource>();
   // Unread of the other teams: one directory-only listener each (`watchMessages` with no conversation).
   private readonly watchers = new Map<string, { generation: number; stop(): void }>();
   private readonly unread = new Map<string, number>();
@@ -511,10 +514,9 @@ export class TeamsWorkspace {
     if (started.length) {
       this.draftFileLists.set(key, [...old, ...started.map(item => ({ uploadId: item.uploadId, name: item.name, mime: item.mime, byteLength: item.file.size, state: 'uploading' as const, sent: 0,
         ...(item.mime === 'audio/wav' && item.file instanceof Blob ? { voicePreview: item.file } : {}) }))]);
+      for (const item of started) this.uploadSources.set(item.uploadId, item);
       this.publish();
-      for (const item of started) {
-        void this.upload(key, scope, conversationId, item);
-      }
+      for (const item of started) this.startUpload(key, scope, conversationId, item);
     }
     return refused;
   };
@@ -523,9 +525,22 @@ export class TeamsWorkspace {
     const key = this.draftKey(conversationId), old = this.draftFileLists.get(key);
     if (!old?.some(file => file.uploadId === uploadId)) return;
     this.setDraftFiles(key, old.filter(file => file.uploadId !== uploadId));
-    this.uploads.get(uploadId)?.abort();
+    this.uploadSources.delete(uploadId);
+    const running = this.uploads.get(uploadId);
+    running?.controller.abort();
     const scope = this.messaging?.scope;
-    if (scope) void this.api.messages(executionCommand(scope, 'cancelUpload', { uploadId })).catch(() => {});
+    // Wait only if the server might still be creating the upload. Part writes are
+    // serialized against cancellation by its upload record.
+    if (scope) void Promise.resolve(running?.created ? undefined : running?.done)
+      .then(() => this.api.messages(executionCommand(scope, 'cancelUpload', { uploadId }))).catch(() => {});
+  };
+  retryFile = (conversationId: string, uploadId: string): void => {
+    const key = this.draftKey(conversationId), scope = this.messaging?.scope, item = this.uploadSources.get(uploadId);
+    const files = this.draftFileLists.get(key);
+    if (!scope || !item || !files?.some(file => file.uploadId === uploadId && file.retryable) || this.uploads.has(uploadId)) return;
+    this.setDraftFiles(key, files.map(file => file.uploadId === uploadId
+      ? { ...file, state: 'uploading', error: undefined, retryable: false } : file));
+    this.startUpload(key, scope, conversationId, item);
   };
   /** The files went out with a message: they leave the draft and stay with the service. */
   sentFiles = (conversationId: string, uploadIds: readonly string[]): void => {
@@ -536,9 +551,13 @@ export class TeamsWorkspace {
     if (files.length) this.draftFileLists.set(key, files); else this.draftFileLists.delete(key);
     this.publish();
   }
-  private async upload(key: string, scope: MessageScope, conversationId: string, item: { uploadId: string; file: PickedFile; name: string; mime: AttachmentType }): Promise<void> {
-    const controller = new AbortController(), { uploadId } = item;
-    this.uploads.set(uploadId, controller);
+  private startUpload(key: string, scope: MessageScope, conversationId: string, item: UploadSource): void {
+    const job: ActiveUpload = { controller: new AbortController(), created: false };
+    this.uploads.set(item.uploadId, job);
+    job.done = this.upload(key, scope, conversationId, item, job);
+  }
+  private async upload(key: string, scope: MessageScope, conversationId: string, item: UploadSource, job: ActiveUpload): Promise<void> {
+    const { uploadId } = item, { signal } = job.controller;
     // The file may have been taken out of the draft meanwhile; then there is nothing to report.
     const patch = (change: Partial<DraftFile>) => {
       const old = this.draftFileLists.get(key);
@@ -546,10 +565,15 @@ export class TeamsWorkspace {
     };
     try {
       const bytes = new Uint8Array(await item.file.arrayBuffer());
-      await uploadAttachment(this.api, scope, conversationId, uploadId, { name: item.name, mime: item.mime, bytes }, { signal: controller.signal, onProgress: sent => patch({ sent }) });
+      await uploadAttachment(this.api, scope, conversationId, uploadId, { name: item.name, mime: item.mime, bytes },
+        { signal, onCreated: () => { job.created = true; }, onProgress: sent => patch({ sent }) });
+      this.uploadSources.delete(uploadId);
       patch({ state: 'ready', sent: bytes.length });
     } catch (error) {
-      if (!controller.signal.aborted) patch({ state: 'failed', error: codeOf(error, 'UPLOAD_FAILED') });
+      if (signal.aborted) return;
+      const retryable = !isFinalUploadError(error);
+      if (!retryable) this.uploadSources.delete(uploadId);
+      patch({ state: 'failed', error: codeOf(error, 'UPLOAD_FAILED'), retryable });
     } finally { this.uploads.delete(uploadId); }
   }
 
@@ -713,8 +737,8 @@ export class TeamsWorkspace {
     if (this.closed) return;
     this.closed = true; this.epoch++; this.authority++;
     clearTimeout(this.timer);
-    for (const upload of this.uploads.values()) upload.abort();
-    this.uploads.clear(); this.draftFileLists.clear();
+    for (const upload of this.uploads.values()) upload.controller.abort();
+    this.uploads.clear(); this.uploadSources.clear(); this.draftFileLists.clear();
     this.closeMessaging();
     for (const watcher of this.watchers.values()) watcher.stop();
     this.watchers.clear(); this.unread.clear();

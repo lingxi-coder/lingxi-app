@@ -96,7 +96,11 @@ const friendsStore = new FriendsStore(teamsDb, Date.now, { auth: getAuth(app),
 
 export const prunePushRegistrations = onSchedule({ schedule: 'every 24 hours', timeZone: 'Etc/UTC',
   region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1,
-  serviceAccount: pushServiceAccount }, async () => { await pushStore.prune(); await friendsStore.prune(); await sweepUploads(teamsDb); });
+  serviceAccount: pushServiceAccount }, async () => { await pushStore.prune(); await friendsStore.prune(); });
+
+export const pruneTeamUploads = onSchedule({ schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
+  region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1,
+  serviceAccount: pushServiceAccount }, async () => { await sweepUploads(teamsDb); });
 
 const datasetOrigin = process.env.LINGXI_DATASET_ORIGIN;
 const datasetGateway = createDatasetGateway(datasetOrigin,

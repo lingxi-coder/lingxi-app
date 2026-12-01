@@ -1561,7 +1561,7 @@ test('Team media is read only for the requesting message and unsupported media c
  }
 });
 test('Team media prioritizes the current video and uses the selected provider input budget', async t => {
- for (const protocol of ['open_ai_chat', 'gemini_generate_content'] as const) {
+ for (const [protocol, textFile] of [['open_ai_chat', false], ['gemini_generate_content', false], ['gemini_generate_content', true]] as const) {
   let batch: { files: Array<{ name: string }> } | undefined;
   const model: TeamModelRoute = {
    ...route(), model_protocol: protocol, model_id: 'MiniMax-M3',
@@ -1575,14 +1575,15 @@ test('Team media prioritizes the current video and uses the selected provider in
    modelRoute: async () => ({ route: model, profiles: [model.model_profile], assertCurrent: async () => {} }),
   });
   await f.connector.publishLocalBot('owner', f.input);
-  const pdf = { id: 'attachment_a', name: 'notes.pdf', mime: 'application/pdf', bytes: Buffer.alloc(9 * 1024 * 1024, 1) };
+  const notes = { id: 'attachment_a', name: textFile ? 'notes.txt' : 'notes.pdf',
+   mime: textFile ? 'text/plain' : 'application/pdf', bytes: Buffer.alloc(9 * 1024 * 1024, textFile ? 65 : 1) };
   const video = { id: 'attachment_b', name: 'clip.mp4', mime: 'video/mp4', bytes: Buffer.alloc(9 * 1024 * 1024, 2) };
-  withFiles(f, { 1: [pdf, video] });
+  withFiles(f, { 1: [notes, video] });
   f.mock.tasks.push(fileTask(1));
   f.mock.wake();
   await settle(() => f.mock.tasks[0].state === 'completed');
-  const limited = protocol === 'gemini_generate_content';
-  assert.deepEqual(batch?.files.map(file => file.name), limited ? ['clip.mp4'] : ['clip.mp4', 'notes.pdf']);
+  const limited = protocol === 'gemini_generate_content' && !textFile;
+  assert.deepEqual(batch?.files.map(file => file.name), limited ? ['clip.mp4'] : ['clip.mp4', notes.name]);
   const payload = f.mock.commands.find(command => command.action === 'completeTask')!.payload;
   assert.equal(payload.fileInputLimited, limited ? true : undefined);
   assert.equal(payload.mediaUnsupported, undefined);

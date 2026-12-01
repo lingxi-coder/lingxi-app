@@ -151,6 +151,48 @@ final class TeamAttachmentsTests: XCTestCase {
         XCTAssertEqual(recalled.files, [])
     }
 
+    @MainActor
+    func testFirestoreSnapshotKeepsMediaAndBotReadFiles() throws {
+        let message = try TeamMessagingModel.decodeMessage(documentID: "message_001", data: [
+            "seq": 1, "author": ["kind": "user", "uid": "owner"], "kind": "text", "text": "",
+            "changeSeq": 1, "changeId": "change_001",
+            "attachments": [["attachmentId": "upload_001", "name": "clip.mp4", "mime": "video/mp4", "byteLength": 64,
+                             "sha256": String(repeating: "a", count: 64)]],
+            "readFiles": [["attachmentId": "upload_002", "name": "voice.wav"]],
+        ])
+        XCTAssertEqual(message.files.map(\.mime), ["video/mp4"])
+        XCTAssertEqual(message.readFiles, [TeamReadFile(attachmentId: "upload_002", name: "voice.wav")])
+    }
+
+    func testAttachmentSubmitAcceptsFormatsAndMentions() throws {
+        let text = "@Ada play this"
+        let intent = TeamMessageIntent(teamId: "team_0001", generation: 7, conversationId: "chat_0001",
+                                       messageId: "message_0001", changeId: "change_0001", operation: "create", text: text,
+                                       replyTo: nil, attachments: ["upload_0001"],
+                                       mentionEntities: [.init(userId: "member_1", offset: 0, length: 4)],
+                                       formats: [.init(offset: 5, length: 4, style: 1)])
+        XCTAssertNoThrow(try TeamExecutionContract.validate(intent.body))
+        var payload = try XCTUnwrap(intent.body["payload"] as? [String: Any])
+        payload["formats"] = [["offset": 5, "length": 4, "style": true]]
+        refused("submit", payload)
+        payload["formats"] = nil
+        payload["mentionEntities"] = [["userId": "member_1", "offset": 5, "length": 4]]
+        refused("submit", payload)
+    }
+
+    func testPreparationKeepsOnlyValidVoiceAndFilesWithinTheRemainingDraftBudget() throws {
+        let voice = try XCTUnwrap(Data(base64Encoded: "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA=="))
+        XCTAssertTrue(TeamAttachments.isVoiceWav(voice))
+        var stereo = voice; stereo[22] = 2
+        var input = TeamAttachments.Preparation(draft: [10 * mib, 10 * mib - voice.count])
+        input.append(.init(name: "stereo.wav", type: "audio/wav", data: stereo))
+        input.append(.init(name: "voice.wav", type: "audio/wav", data: voice))
+        input.append(.init(name: "notes.txt", type: "text/plain", data: Data([65])))
+        XCTAssertEqual(input.files.map(\.error), ["ATTACHMENT_VOICE_FORMAT", nil, "ATTACHMENT_TOTAL"])
+        XCTAssertEqual(input.files.map { $0.data.count }, [0, voice.count, 0])
+        XCTAssertEqual(input.files.last?.sourceSize, 20 * mib + 1)
+    }
+
     func testAMessageWithFilesIsSubmittedAndMayHaveNoTextAndAskNoBot() throws {
         let intent = TeamMessageIntent(teamId: "team_0001", generation: 7, conversationId: "chat_0001", messageId: "message_0001", changeId: "change_0001",
                                        operation: "create", text: "", replyTo: nil, attachments: ["upload_0001", "upload_0002"], attachmentNames: ["a.png", "b.pdf"])

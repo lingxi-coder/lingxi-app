@@ -2,12 +2,14 @@ package com.lingxi.code.teams
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Base64
 
 /**
  * A file as a Team message carries it (Desktop `packages/teams/attachments.ts`). [revoked]: its sender took it back and its bytes
- * are gone. The bytes are read through the service every time, so they are only ever shown to someone who reads that conversation now.
+ * are inaccessible. The bytes are read through the service every time, so they are only ever shown to someone who reads that conversation now.
  */
 internal data class TeamMessageAttachment(val attachmentId: String, val name: String, val mime: String, val byteLength: Int, val sha256: String, val revoked: Boolean = false) {
     val isMedia get() = mime == "audio/wav" || mime == "video/mp4"
@@ -45,7 +47,7 @@ internal data class TeamReadFile(val attachmentId: String, val name: String) {
 }
 
 /** A file in an unsent message. [sent] is how many of its bytes the service has; [error] is the service's code, or a local one, when it failed. */
-internal data class TeamDraftFile(val uploadId: String, val name: String, val mime: String, val byteLength: Int, val state: State = State.Uploading, val sent: Int = 0, val error: String? = null, val voicePreview: ByteArray? = null) {
+internal data class TeamDraftFile(val uploadId: String, val name: String, val mime: String, val byteLength: Int, val state: State = State.Uploading, val sent: Int = 0, val error: String? = null, val voicePreview: ByteArray? = null, val retryable: Boolean = false) {
     enum class State { Uploading, Ready, Failed }
 }
 
@@ -148,6 +150,62 @@ internal object TeamAttachments {
             else { accepted += Accepted(index, sendName, mime!!); count += 1; total += file.size }
         }
         return Admission(accepted, refused)
+    }
+
+    class Preparation(draft: List<Int>) {
+        private val sizes = draft.toMutableList()
+        private val prepared = mutableListOf<TeamChosenFile>()
+        val files: List<TeamChosenFile> get() = prepared
+        val full: Boolean get() = sizes.size >= MESSAGE_FILES
+
+        fun add(file: TeamChosenFile) {
+            if (file.error != null) {
+                prepared += file
+                return
+            }
+            val admission = admit(sizes, listOf(Picked(file.name, file.type, file.bytes.size)))
+            val refusal = admission.refused.firstOrNull()
+            if (refusal != null) {
+                prepared += TeamChosenFile(file.name, file.type, ByteArray(0), refusal.code, refusal.byteLength)
+            } else if (admission.accepted.first().mime == "audio/wav" && !isVoiceWav(file.bytes)) {
+                prepared += TeamChosenFile(file.name, file.type, ByteArray(0), "ATTACHMENT_VOICE_FORMAT")
+            } else {
+                sizes += file.bytes.size
+                prepared += file
+            }
+        }
+    }
+
+    /** The PCM format shared by the recorder and the upload validator. */
+    fun isVoiceWav(bytes: ByteArray): Boolean {
+        if (bytes.size < 46) return false
+        val view = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        fun u16(at: Int) = view.getShort(at).toInt() and 0xffff
+        fun u32(at: Int) = view.getInt(at).toLong() and 0xffffffffL
+        if (view.getInt(0) != 0x46464952 || view.getInt(8) != 0x45564157 || u32(4) != (bytes.size - 8).toLong()) return false
+        var at = 12
+        var format = false
+        var samples = false
+        while (at < bytes.size) {
+            if (at + 8 > bytes.size) return false
+            val size = u32(at + 4)
+            val start = at + 8
+            val end = start + size + size % 2
+            if (end > bytes.size) return false
+            when (view.getInt(at)) {
+                0x20746d66 -> { // fmt
+                    if (format || size < 16 || u16(start) != 1 || u16(start + 2) != 1 || u32(start + 4) != 16_000L ||
+                        u32(start + 8) != 32_000L || u16(start + 12) != 2 || u16(start + 14) != 16) return false
+                    format = true
+                }
+                0x61746164 -> { // data
+                    if (samples || !format || size == 0L || size % 2 != 0L || size > 60 * 32_000L) return false
+                    samples = true
+                }
+            }
+            at = end.toInt()
+        }
+        return format && samples
     }
 
     fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

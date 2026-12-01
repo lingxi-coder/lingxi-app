@@ -180,6 +180,22 @@ class TeamMessagingQueueTest {
         }
     }
 
+    @Test fun terminalChannelAndAttachmentErrorsDoNotBlockLaterMessages() = runBlocking {
+        val codes = listOf("CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "ATTACHMENT_TYPE")
+        for (code in codes) Harness().use { h ->
+            h.start()
+            h.fail["submit"] = code
+            val clip = TeamDraftFile(UPLOAD, "clip.mp4", "video/mp4", 100, TeamDraftFile.State.Ready, 100)
+            withContext(h.dispatcher) { h.model.queue("create", "Video", files = listOf(clip), conversationId = CHAT) }
+            eventually { h.model.state.value.cache?.outbox?.singleOrNull()?.optString("error") == code }
+            h.fail.remove("submit")
+            withContext(h.dispatcher) { h.model.queue("create", "Next", conversationId = CHAT) }
+            eventually { h.sent.size == 1 && h.model.state.value.cache?.outbox?.size == 1 }
+            assertEquals(code, h.model.state.value.cache?.outbox?.single()?.optString("error"))
+            assertEquals(1, h.refused.count { it.getString("action") == "submit" })
+        }
+    }
+
     @Test fun aFileIsUploadedInPartsCheckedSentWithItsMessageAndReadBackWhole() = runBlocking {
         Harness().use { h ->
             h.start()

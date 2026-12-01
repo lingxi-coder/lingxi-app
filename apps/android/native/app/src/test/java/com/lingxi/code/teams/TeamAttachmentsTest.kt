@@ -142,6 +142,30 @@ class TeamAttachmentsTest {
         assertThrows(Exception::class.java) { TeamMessage.parse(base.with("attachments", "none")) }
     }
 
+    @Test fun attachmentSubmitChecksFormatsAndMentions() {
+        val caption = JSONObject().put("conversationId", "chat_0001").put("messageId", "message_0001")
+            .put("changeId", "change_0001").put("text", "@Ada play this").put("targets", JSONArray())
+            .put("attachments", JSONArray(listOf("upload_0001")))
+            .put("formats", JSONArray().put(TeamMessageFormat(5, 4, 1).json()))
+            .put("mentionEntities", JSONArray().put(TeamMentionEntity("member_1", 0, 4).json()))
+        accepted("submit", caption)
+        refused("submit", caption.with("formats", JSONArray().put(TeamMessageFormat(5, 4, 16).json())))
+        refused("submit", caption.with("mentionEntities", JSONArray().put(TeamMentionEntity("member_1", 5, 4).json())))
+    }
+
+    @Test fun preparationRetainsOnlyValidVoiceAndFilesWithinTheRemainingBudget() {
+        val voice = Base64.getDecoder().decode("UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==")
+        assertTrue(TeamAttachments.isVoiceWav(voice))
+        val stereo = voice.copyOf().also { it[22] = 2 }
+        val input = TeamAttachments.Preparation(listOf(10 * mib, 10 * mib - voice.size))
+        input.add(TeamChosenFile("stereo.wav", "audio/wav", stereo))
+        input.add(TeamChosenFile("voice.wav", "audio/wav", voice))
+        input.add(TeamChosenFile("notes.txt", "text/plain", byteArrayOf(65)))
+        assertEquals(listOf("ATTACHMENT_VOICE_FORMAT", null, "ATTACHMENT_TOTAL"), input.files.map { it.error })
+        assertEquals(listOf(0, voice.size, 0), input.files.map { it.bytes.size })
+        assertEquals(20L * mib + 1L, input.files.last().sourceSize)
+    }
+
     @Test fun theFileCommandsAreCheckedBeforeTheyAreSent() {
         val submit = JSONObject().put("conversationId", "chat_0001").put("messageId", "message_0001").put("changeId", "change_0001").put("text", "").put("targets", JSONArray())
         refused("submit", submit)

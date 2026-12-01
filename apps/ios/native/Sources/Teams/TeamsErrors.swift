@@ -9,6 +9,7 @@ enum TeamsErrors {
         // Files in a message: why one was not taken, could not be uploaded or cannot be opened.
         case "ATTACHMENT_TYPE", "UPLOAD_TYPE_MISMATCH": "teams_file_error_type"
         case "ATTACHMENT_EMPTY": "teams_file_error_empty"
+        case "ATTACHMENT_VOICE_FORMAT": "teams_file_error_voice_format"
         case "ATTACHMENT_TOO_LARGE": "teams_file_error_too_large"
         case "ATTACHMENT_COUNT": "teams_file_error_count"
         case "ATTACHMENT_TOTAL", "ATTACHMENT_LIMIT": "teams_file_error_total"

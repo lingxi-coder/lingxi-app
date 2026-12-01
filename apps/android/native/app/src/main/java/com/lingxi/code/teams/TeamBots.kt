@@ -268,6 +268,40 @@ internal object TeamExecutionContract {
             val a = p.optJSONArray(key) ?: fail(); val values = (0 until a.length()).map { a.get(it) }
             if (values.size !in minimum..maximum || values.distinct().size != values.size || values.any { !id(it) }) fail()
         }
+        fun boundedInt(row: JSONObject, key: String, min: Int, max: Int): Int {
+            val value = row.opt(key)
+            if (!integer(value, min.toLong()) || (value as Number).toDouble() > max) fail()
+            return (value as Number).toInt()
+        }
+        fun formats(text: String) {
+            if (!p.has("formats")) return
+            val rows = p.optJSONArray("formats") ?: fail()
+            if (rows.length() > TeamMessageFormat.LIMIT) fail()
+            val runs = (0 until rows.length()).map { index ->
+                val row = rows.optJSONObject(index) ?: fail()
+                if (row.keysSet() != setOf("offset", "length", "style")) fail()
+                TeamMessageFormat(boundedInt(row, "offset", 0, text.length),
+                    boundedInt(row, "length", 1, text.length), boundedInt(row, "style", 1, 15))
+            }
+            if (!TeamMessageFormat.valid(runs, text)) fail()
+        }
+        fun mentions(text: String) {
+            if (!p.has("mentionEntities")) return
+            val rows = p.optJSONArray("mentionEntities") ?: fail()
+            if (rows.length() > TeamMentionEntity.LIMIT) fail()
+            val entities = (0 until rows.length()).map { index ->
+                val row = rows.optJSONObject(index) ?: fail()
+                val uid = row.opt("userId") as? String ?: fail()
+                if (row.keysSet() != setOf("userId", "offset", "length") || uid.length !in 1..128 ||
+                    uid.any { it == '/' || it.code < 32 || it.code == 127 }) fail()
+                val offset = boundedInt(row, "offset", 0, text.length)
+                val length = boundedInt(row, "length", 2, text.length - offset)
+                val label = text.substring(offset + 1, offset + length)
+                if (label != label.trim() || '\r' in label || '\n' in label) fail()
+                TeamMentionEntity(uid, offset, length)
+            }
+            if (TeamMentionEntity.valid(entities, text) != entities) fail()
+        }
         val lastPart = (TeamAttachments.FILE_BYTES - 1) / TeamAttachments.PART_BYTES
         fun partIndex(value: Any?) = integer(value, 0) && (value as Number).toLong() <= lastPart
         when (v.opt("action")) {
@@ -309,9 +343,10 @@ internal object TeamExecutionContract {
             }
             "cancelTask" -> { shape(setOf("taskId")); requireId("taskId") }
             "answerWait" -> {
-                shape(setOf("conversationId", "waitId", "messageId", "changeId", "text"))
+                shape(setOf("conversationId", "waitId", "messageId", "changeId", "text"), setOf("formats"))
                 listOf("conversationId", "waitId", "messageId", "changeId").forEach(::requireId)
                 val text = p.opt("text") as? String ?: fail(); if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > 8192) fail()
+                formats(text)
             }
             "decideWait" -> {
                 shape(setOf("conversationId", "waitId", "messageId", "changeId", "decision"))
@@ -349,13 +384,15 @@ internal object TeamExecutionContract {
             }
             "submit" -> {
                 // A message that asks Bots, carries files, or both.
-                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments"))
+                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities"))
                 listOf("conversationId", "messageId", "changeId").forEach(::requireId)
                 val files = p.has("attachments")
                 ids("targets", if (files) 0 else 1)
                 if (files) ids("attachments", maximum = TeamAttachments.MESSAGE_FILES)
                 if (p.has("replyTo")) requireId("replyTo")
                 val text = p.opt("text") as? String ?: fail(); if ((text.isEmpty() && !files) || text.toByteArray(Charsets.UTF_8).size > 8192) fail()
+                formats(text)
+                mentions(text)
             }
             "createUpload" -> {
                 shape(setOf("conversationId", "uploadId", "name", "mime", "byteLength", "sha256")); requireId("conversationId"); requireId("uploadId")

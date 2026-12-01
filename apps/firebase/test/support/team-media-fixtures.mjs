@@ -1,3 +1,5 @@
+import { inflateSync } from 'node:zlib';
+
 export const wav = frames => {
   const bytes = Buffer.alloc(44 + frames * 2);
   bytes.write('RIFF'); bytes.writeUInt32LE(bytes.length - 8, 4);
@@ -60,3 +62,31 @@ export const fragmentedVideo = () => Buffer.from(
   'AQEBAAAAEG1mcm8AAAAAAAAAQw==',
   'base64',
 );
+
+// FFmpeg put the AAC track ahead of H.264 and used omit_tfhd_offset.
+export const audioFirstVideo = () => inflateSync(Buffer.from(
+  'eJytVM+L00AUftOmVaS4FbtsD8JmZQVBXLa1Fg8rdNFDEW/iIihi2kls2KQJmWnY9SA9eCh497B48CaI/4EH9+DJ/gWC' +
+  'B0U8KXgR3Ytb30wSOv3JCg55efPefJP35n1vAgCrFt/1bea5ACkQGqWKUjbCZsn1KyUA7aXreSEAOG7YojAylmtSEfkM' +
+  'BxlFjds1mDtSuOEtD4xtnN/j2zJmes7XpY/8c1xy16W2gRPdpdPPdfudNC62qBMkK8zrtFXkLbRp3WhTxxQYknXttoWT' +
+  'PHNHPrpKI/8ZGpiWkl6uEzh6PH/PeMNB/ZhxRhVMG4kwJo5EID9MFaomo0xM0t1u9xwuaqiXaoty8U1XSAY9mcXe1lfI' +
+  '4oxgmaHQ4AEHBSMz55wpmaPNmopdQPvRaLkEpukNTfJjDn0pmDWOQl8+FiBPZ9MnkVPpC21qqsgttD2FvmpMXyGM6FNT' +
+  'OAqFv2IKX41RuCfu04xjigPloY66niByNxGvO3Zjp1ytTMBxFAcDfFcQdY1QODH4DEsPUb/+cH//uii3Jl76Rv3ZHQLZ' +
+  '1rcv/bP7fw4OZCzfYH6chZD/QDfU3dDcQa3zQOrklOMnVddTU9avdigXlF52TZ40/IpKH1IeGL7vqJuO2w4TPfwdf1Py' +
+  '5rlWSy09x16UtPHIfyXya2L9dNyMBW5RPpbNBg/EVU8LdwblZ7In1tqkTr+INDyYEhNDFctif/SvmhrzfBwzExcovizR' +
+  'vrjxcyg3XGrwjyC6pHpprbRWWi9Dar12khT1Y6ogdMHsPYFTg8PfveVy33u+Kyq2ubfibC4cfgLxb7ECUeoLHDUZVk3V' +
+  '8dD6RKauQlPzochFkDRK+y9A8tB9',
+  'base64',
+));
+
+// FFmpeg wrote an initial H.264 sample table followed by movie fragments.
+export const hybridVideo = () => inflateSync(Buffer.from(
+  'eJydUzFv00AUfmcnokIVjUqQqtLBiAxIFNRWpRJDpQiWDDAwFDF0cXI2seqLrbuLlbLQog6V+CMdygBLkRgYYGRk6IbY' +
+  'mLK2qkTDu7NdX1oSKp5899699+697713BoCaLzfjQEQMwALFca3gWnKT1iKLlxdR32dRlABAyJI2hSGyf+F2AgTUVxAZ' +
+  '9jp/rsNYsvC7Ibm7gfK63NA57b9EO7lw8zJ5K9kC8p7RwEXBYfR8XXXttPZVH+61achzSxJQz/R8jueo4XZo6Ckfss6C' +
+  'jo9CNWE6qAmhRlPbHOWeb0Cc7PLQSWUyJ2QzRPmjkIIaPntqICPKVFgr0EDeyD0mn6C/EwbN3tLK8gV3pJnBAPf76PWY' +
+  '0MrVwU+Yfol8/9PhxJZqN24li0C53Z+af/v7+FhniV0RZ/nVqjYll2k4q57HFVIKAyfJuo11idawvoiDtleZbbrQtaLC' +
+  '355FfoclXg+5I7nmZiyTVrtUqsE+YJ7mim6ZQ8TBczeOQ/PSRBAKVcwso67i17zdndLn06N3P7affrm7ipoY/wM1tgrz' +
+  '2+ZoXuBbVfqaTPUPC0j2fFb+dZJqqtKnssCrbTOSdzvIy9m9npUab2ZIprzdN+T16dH3g28f+ldub42AYv0DysF4KM4l' +
+  'oeyUB2dQtkdAscdDKT0aD2XhP7sSMJ+reT+TyEkxoBxS3nA9GJLlTgvXDTpTLUAONFVhbTx/jMEfqeS5EQ==',
+  'base64',
+));

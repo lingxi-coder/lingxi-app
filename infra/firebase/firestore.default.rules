@@ -82,6 +82,7 @@ service cloud.firestore {
       let m = request.resource.data;
       return resource.data.get('recalled', false) == false
         && !('postId' in resource.data)
+        && !('attachments' in resource.data)
         && m.diff(resource.data).affectedKeys().hasOnly(['recalled', 'text', 'editedAt', 'changeSeq', 'changeId'])
         && m.recalled == true && m.text == '' && m.editedAt == request.time
         && hasChange(tid, cid, mid, m, 'recall');

@@ -1,4 +1,4 @@
-import { teamModelAcceptsMedia } from './mediaInput.js';
+import { geminiTeamTextFileBytes, teamModelAcceptsMedia } from './mediaInput.js';
 import { teamBotDatasetProgram, type DatasetTaskHooks, type DatasetTaskProgram } from './datasetTasks.js';
 import type { DatasetBotScope } from '../../../../../packages/teams/dataset-run.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -1277,15 +1277,20 @@ export class TeamConnector implements LocalTeamHost {
     for (const { file, message } of readOrder) {
       if (file.revoked || seen.has(file.attachmentId)) continue;
       seen.add(file.attachmentId);
-      const encodedSize = 4 * Math.ceil(file.byteLength / 3);
+      const binarySize = file.mime === 'text/plain' ? 0 : 4 * Math.ceil(file.byteLength / 3);
       if (chosen.length >= ATTACHMENT_MESSAGE_FILES || total + file.byteLength > ATTACHMENT_MESSAGE_BYTES
-        || encodedTotal + encodedSize > inlineBudget) {
+        || encodedTotal + binarySize > inlineBudget) {
         if (media.length && message.messageId === currentId) fileInputLimited = true;
         continue;
       }
       let bytes: Uint8Array;
       try { bytes = await downloadAttachment(api, { teamId: b.teamId, generation: b.generation }, file, signal); }
       catch (error) { if (/^ATTACHMENT_/u.test(errorCode(error))) { this.log('team_task_file_skipped', { code: errorCode(error) }); continue; } throw error; }
+      const encodedSize = file.mime === 'text/plain' && inlineBudget !== Infinity ? geminiTeamTextFileBytes(bytes) : binarySize;
+      if (encodedTotal + encodedSize > inlineBudget) {
+        if (message.messageId === currentId) fileInputLimited = true;
+        continue;
+      }
       const { revoked: _revoked, ...facts } = file;
       chosen.push({ ...facts, messageId: message.messageId, data: Buffer.from(bytes).toString('base64') }); total += file.byteLength; encodedTotal += encodedSize;
     }

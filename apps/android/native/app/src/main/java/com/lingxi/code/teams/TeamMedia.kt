@@ -166,9 +166,10 @@ internal fun TeamVoiceMessageButton(
 internal suspend fun normalizeTeamVideo(context: Context, name: String, input: ByteArray): TeamChosenFile = withContext(Dispatchers.IO) {
     val outputName = name.substringBeforeLast('.') + ".mp4"
     val suffix = if (name.endsWith(".mov", ignoreCase = true)) ".mov" else ".mp4"
-    val source = File.createTempFile("team-video-source-", suffix, context.cacheDir)
     val destination = File(context.cacheDir, "team-video-${UUID.randomUUID()}.mp4")
+    var temporarySource: File? = null
     try {
+        val source = File.createTempFile("team-video-source-", suffix, context.cacheDir).also { temporarySource = it }
         source.writeBytes(input)
         if (name.endsWith(".mp4", ignoreCase = true) && compatibleVideo(source)) {
             return@withContext TeamChosenFile(outputName, "video/mp4", input)
@@ -195,7 +196,7 @@ internal suspend fun normalizeTeamVideo(context: Context, name: String, input: B
         else TeamChosenFile(outputName, "video/mp4", destination.readBytes())
     } catch (cancelled: CancellationException) { throw cancelled }
     catch (_: Exception) { TeamChosenFile(outputName, "video/mp4", ByteArray(0), "ATTACHMENT_TYPE") }
-    finally { source.delete(); destination.delete() }
+    finally { temporarySource?.delete(); destination.delete() }
 }
 
 private fun compatibleVideo(file: File): Boolean {
@@ -266,24 +267,33 @@ internal fun TeamVideoCamera(onDismiss: () -> Unit, onFile: (TeamChosenFile) -> 
                     is VideoRecordEvent.Start -> started = true
                     is VideoRecordEvent.Finalize -> {
                         active = null; started = false
+                        current = null
                         if (!live) { output.delete(); return@onEvent }
                         if (event.hasError() && event.error !in setOf(VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED, VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED)) {
                             output.delete(); problem = true; return@onEvent
                         }
                         bound = false
-                        scope.launch {
-                            val size = output.length()
-                            val name = "${context.getString(R.string.teams_media_shoot)} ${UUID.randomUUID().toString().take(8)}.mp4"
-                            val chosen = withContext(Dispatchers.IO) {
-                                if (size > TeamAttachments.FILE_BYTES) TeamChosenFile(name, "video/mp4", ByteArray(0), "ATTACHMENT_TOO_LARGE", size)
-                                else normalizeTeamVideo(context, name, output.readBytes())
+                        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                            try {
+                                val name = "${context.getString(R.string.teams_media_shoot)} ${UUID.randomUUID().toString().take(8)}.mp4"
+                                val chosen = withContext(Dispatchers.IO) {
+                                    val size = output.length()
+                                    if (size > TeamAttachments.FILE_BYTES) TeamChosenFile(name, "video/mp4", ByteArray(0), "ATTACHMENT_TOO_LARGE", size)
+                                    else normalizeTeamVideo(context, name, output.readBytes())
+                                }
+                                if (live) { receive(chosen); dismiss() }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                if (live) { problem = true; bound = true }
+                            } finally {
+                                withContext(Dispatchers.IO + NonCancellable) { output.delete() }
                             }
-                            if (live) { receive(chosen); dismiss() }
                         }
                     }
                 }
             }
-        } catch (_: Exception) { output.delete(); problem = true }
+        } catch (_: Exception) { current = null; output.delete(); problem = true }
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {

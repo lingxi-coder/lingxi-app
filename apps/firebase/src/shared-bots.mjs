@@ -664,7 +664,8 @@ export class SharedBotsStore {
     for (const [i, snapshot] of quotas.entries()) if ((snapshot.data()?.used ?? 0) + increments[i] > limits[i]) deny(429, 'REQUEST_QUOTA_EXCEEDED');
     // In a Bot DM every message asks the Bot; with auto-reply on there, the Bot may still decide that one needs no answer.
     const dmOptional = !hasMedia && !p.privateDataSource && !delegation && !datasetShare && c.kind === 'bot_dm' && !!c.autoReply?.targets.includes(c.sharedBotId) && !!bots[0]?.data().autoReply;
-    const unaskedTasks = p.privateDataSource || delegation || fromPage || (hasMedia && !p.text.trim() && attachments.every(file => isMediaType(file.mime))) ? null : await this.optionalTasks(tx, team, c, p, identity, p.targets, now, replied);
+    const mediaOnly = hasMedia && !p.text.trim() && attachments.every(file => isMediaType(file.mime));
+    const unaskedTasks = p.privateDataSource || delegation || fromPage ? null : await this.optionalTasks(tx, team, c, p, identity, p.targets, now, replied, mediaOnly);
     const seq = c.lastSeq + 1, changeSeq = c.lastChangeSeq + 1;
     if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
     const tasks = p.targets.map(sharedBotId => ({ sharedBotId, taskId: admissionId(p.messageId, sharedBotId) }));
@@ -713,11 +714,11 @@ export class SharedBotsStore {
    * A new message also ends what the Chat's Bots were still doing about the earlier ones: the replies held for their maintainers that nobody asked for
    * (`held-replies.mjs`) and the rounds that have not been settled. Reads only, so it runs before the message is written; `write` creates the tasks in the same transaction.
    */
-  async optionalTasks(tx, team, c, { conversationId, messageId, changeId, text, mentionEntities }, identity, asked, now, replied) {
+  async optionalTasks(tx, team, c, { conversationId, messageId, changeId, text, mentionEntities }, identity, asked, now, replied, mediaOnly = false) {
     const held = await supersedable(tx, team, c, conversationId), open = await openRounds(tx, team, c, conversationId);
     const end = () => { endSuperseded(tx, team, held, now); voidRounds(tx, team, open, now); };
     const settings = c.autoReply, forPeople = !asked.length && mentionEntities?.length && (settings?.humanMentions ?? 'quiet') === 'quiet';
-    const ids = !asked.length && !forPeople && ['group', 'channel'].includes(c.kind) ? (settings?.targets ?? []).filter(id => c.participants.includes(`shared_bot:${id}`)
+    const ids = !mediaOnly && !asked.length && !forPeople && ['group', 'channel'].includes(c.kind) ? (settings?.targets ?? []).filter(id => c.participants.includes(`shared_bot:${id}`)
       && (!c.executionPolicy || c.executionPolicy.targets.includes(id))) : [];
     if (!ids.length) return { write() { end(); } };
     const all = refs => tx.getAll(...refs);
@@ -1147,7 +1148,7 @@ export class SharedBotsStore {
       teamId: team.id, conversationId: task.conversationId, messageId: replyId,
     }, identity.uid, rich, now, task.taskId);
     // Shown on the reply as its sources, and kept on the task as the record of what the model was given.
-    const read = allowed && p.outcome === 'completed' ? await taskFiles(tx, team, task, p.readFiles) : [];
+    const read = allowed && p.outcome === 'completed' ? await taskFiles(tx, team, task, p.readFiles, !unasked(task, gate.c)) : [];
     const artifactId = silent || !allowed || !p.document ? null : p.revises ? p.revises.artifactId : hash([p.taskId, 'document']);
     if (!silent) this.botMessage(tx, gate, task, bot, identity, now, { messageId: replyId, changeId,
       text: allowed ? p.text : stale ? '文档已被修改或不可用，本次修改未保存。请重新提问。' : gate.refusal,

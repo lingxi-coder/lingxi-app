@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { validTeamMedia } from '../src/team-media-format.mjs';
 import { contentPreview } from '../src/team-message-preview.mjs';
 
-import { wav, playableVideo, fragmentedVideo } from './support/team-media-fixtures.mjs';
+import { wav, playableVideo, fragmentedVideo, audioFirstVideo, hybridVideo } from './support/team-media-fixtures.mjs';
 
 const box = (kind, ...payload) => {
   const body = Buffer.concat(payload), prefix = Buffer.alloc(8);
@@ -43,6 +43,24 @@ test('Teams video needs a complete MP4 container and H.264 sample description', 
   assert.equal(validTeamMedia('video/mp4', video('avc1', true, [1, 66, 0, 30, 255, 225, 0, 9, 103])), false);
   assert.equal(validTeamMedia('video/mp4', video().subarray(0, -1)), false);
   assert.equal(validTeamMedia('video/mp4', wav(48)), false);
+});
+
+test('Teams video checks AAC descriptors and reads fragment offsets after the first track', () => {
+  const audioFirst = audioFirstVideo();
+  assert.equal(validTeamMedia('video/mp4', audioFirst), true);
+  const codec = audioFirst.indexOf(Buffer.from([0x40, 0x15]), audioFirst.indexOf('esds'));
+  assert.ok(codec > 0);
+  audioFirst[codec] = 0x6b; // MPEG-1 audio with the same mp4a box type.
+  assert.equal(validTeamMedia('video/mp4', audioFirst), false);
+});
+
+test('Teams video checks samples in later fragments even when the movie has an initial sample table', () => {
+  const hybrid = hybridVideo();
+  assert.equal(validTeamMedia('video/mp4', hybrid), true);
+  const fragmentData = hybrid.indexOf('mdat', hybrid.indexOf('moof')) + 4;
+  assert.ok(fragmentData > 4);
+  hybrid.writeUInt32BE(0xffffffff, fragmentData);
+  assert.equal(validTeamMedia('video/mp4', hybrid), false);
 });
 
 test('mixed message previews use one list and skip recalled media', () => {

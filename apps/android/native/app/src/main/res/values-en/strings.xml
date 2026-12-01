@@ -3117,7 +3117,8 @@
     <string name="teams_file_take_back_detail">Nobody will be able to open or save it from this conversation any more, and a Bot will not read it again. Copies people already saved stay with them. This cannot be undone.</string>
     <string name="teams_file_taken_back">Taken back by its sender</string>
     <string name="teams_files_read_fmt">Read %1$s</string>
-    <string name="teams_file_error_type">Only PNG and JPEG pictures, PDF documents and plain text files can be sent, and a file must be what its name says.</string>
+    <string name="teams_file_error_type">This file format is unsupported here, or the file contents do not match its format.</string>
+    <string name="teams_file_error_voice_format">Use a WAV file with 16 kHz mono 16-bit PCM audio, up to 60 seconds.</string>
     <string name="teams_file_error_empty">This file is empty.</string>
     <string name="teams_bot_file_input_limited">One or more attachments exceeded the Bot’s input size limit.</string>
     <string name="teams_bot_media_unsupported">This Bot’s model could not use one or more media attachments.</string>

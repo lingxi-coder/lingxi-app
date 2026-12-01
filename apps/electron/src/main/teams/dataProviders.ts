@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { homedir, hostname, tmpdir } from 'node:os';
@@ -967,7 +968,8 @@ export class DataProviders {
     const chosen = await (this.options.pickCertificatePath ?? pickCertificateWithDialog)(parent);
     if (!chosen) return null;
     const path = await realpath(chosen);
-    const handle = await open(path, 'r');
+    // Non-blocking, so a FIFO or a device cannot hold the open; the handle's own stat refuses anything but a file.
+    const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
     try {
       const entry = await handle.stat();
       if (!entry.isFile() || entry.size > CA_MAX_CHARACTERS) throw invalid();

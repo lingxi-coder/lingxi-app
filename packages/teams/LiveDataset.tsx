@@ -176,6 +176,9 @@ export function PublishReportTab({ api, uid, teams, locale, dataset, described, 
     if (bad) { setProblem(d(PROBLEM_KEYS[bad])); return; }
     if (!target) { setProblem(d('rp_choose')); return; }
     const request = api.datasets;
+    // A plan names one provider version. Once the provider has changed, a retry of an unpublished attempt would be refused forever.
+    const version = cloudPlane ? hosted?.version : provider?.version;
+    if (attempt.current?.plan && attempt.current.release === undefined && attempt.current.plan.providerVersion !== version) attempt.current = undefined;
     const a = attempt.current ??= { operation: randomId('op'), shareOperation: randomId('op'), spec: reportSpecOf(draft, columns), partitions: partitionList(partitions), target };
     setBusy(true); setError(''); setProblem(''); setDone(false);
     try {

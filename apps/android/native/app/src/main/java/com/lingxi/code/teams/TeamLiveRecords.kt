@@ -43,20 +43,23 @@ internal fun TeamLiveRecords(table: LiveTable, read: suspend (JSONObject) -> JSO
     var failure by remember(table) { mutableStateOf<LiveFailure?>(null) }
     var attempt by remember(table) { mutableStateOf(0) }
     val coroutine = rememberCoroutineScope()
+    // Every first page starts a new run. A "load more" is not cancelled by a newer sort, filter or retry, and
+    // a page or failure of an older run is not part of these rows, even when the query is the same again.
+    val runs = remember(table) { intArrayOf(0) }
 
-    suspend fun page(base: LiveRecords, after: JSONArray?) {
+    suspend fun page(base: LiveRecords, after: JSONArray?, run: Int) {
+        if (run != runs[0]) return
         loading = true
         failure = null
-        val asked = query
         try {
-            val reply = read(asked.command(table, after))
-            // A page that was asked for under an older sort or filter is not part of these rows.
-            if (asked != query) return
+            val reply = read(query.command(table, after))
+            if (run != runs[0]) return
             records = base.append(reply, table)
             loading = false
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
+            if (run != runs[0]) return
             failure = LiveFailure.of(error)
             loading = false
         }
@@ -65,7 +68,7 @@ internal fun TeamLiveRecords(table: LiveTable, read: suspend (JSONObject) -> JSO
     // A new sort, filter or retry starts again from the first page; a newer one cancels the read in flight.
     LaunchedEffect(table, query, attempt) {
         records = LiveRecords()
-        page(LiveRecords(), null)
+        page(LiveRecords(), null, ++runs[0])
     }
 
     val draft = query.copy(filterColumn = filterColumn, filterText = filterText)
@@ -118,7 +121,7 @@ internal fun TeamLiveRecords(table: LiveTable, read: suspend (JSONObject) -> JSO
         if (loading) CircularProgressIndicator()
         else if (records.rows.isEmpty() && failure == null) Text(stringResource(R.string.teams_live_no_rows), color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (records.hasMore && !loading) {
-            TextButton(onClick = { coroutine.launch { page(records, records.after) } }) { Text(stringResource(R.string.teams_live_load_more)) }
+            TextButton(onClick = { val run = runs[0]; coroutine.launch { page(records, records.after, run) } }) { Text(stringResource(R.string.teams_live_load_more)) }
         }
     }
 }

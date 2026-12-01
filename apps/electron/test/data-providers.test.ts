@@ -192,6 +192,39 @@ test('the registry connection of every kind is what the host reads, with a crede
   assert.deepEqual(registryPlan('p1', { kind: 'files', location: { pick: 'x' } }, '/data/csv'), { connection: { root: '/data/csv' }, secrets: [] });
 });
 
+test('an object storage provider is core\'s ObjectsConnection, with both keys in the keychain and only references in the file', () => {
+  const service = 'com.lingxi.data.p1';
+  const ref = (account: string) => ({ keychain: { service, account } });
+  const plan = registryPlan('p1', { kind: 'objects', endpoint: 'https://storage.googleapis.com/', region: 'auto', bucket: 'my-bucket', prefix: 'reports/2026', style: 'virtual',
+    accessKeyId: 'GOOGKEYID', secretAccessKey: 'hmac/secret+value' });
+  assert.deepEqual(plan.connection, { endpoint: 'https://storage.googleapis.com', region: 'auto', bucket: 'my-bucket', prefix: 'reports/2026', style: 'virtual',
+    accessKeyId: ref('accessKeyId'), secretAccessKey: ref('secretAccessKey') });
+  assert.deepEqual(plan.secrets, [{ account: 'accessKeyId', value: 'GOOGKEYID' }, { account: 'secretAccessKey', value: 'hmac/secret+value' }]);
+  assert.ok(!JSON.stringify(plan.connection).includes('hmac/secret'), 'the registry file holds no key');
+  // A port stays, an empty prefix is the whole bucket, and a server on this computer may use plain http in the path style.
+  assert.deepEqual(registryPlan('p1', { kind: 'objects', endpoint: 'https://minio.lan:9000', region: 'us-east-1', bucket: 'data', style: 'path', accessKeyId: 'a', secretAccessKey: 'b' }).connection,
+    { endpoint: 'https://minio.lan:9000', region: 'us-east-1', bucket: 'data', prefix: '', style: 'path', accessKeyId: ref('accessKeyId'), secretAccessKey: ref('secretAccessKey') });
+  assert.deepEqual(registryPlan('p1', { kind: 'objects', endpoint: 'http://127.0.0.1:9000', region: 'us-east-1', bucket: 'data', style: 'path', accessKeyId: 'a', secretAccessKey: 'b', tls: 'local' }).connection,
+    { endpoint: 'http://127.0.0.1:9000', region: 'us-east-1', bucket: 'data', prefix: '', style: 'path', accessKeyId: ref('accessKeyId'), secretAccessKey: ref('secretAccessKey'), isolatedLoopback: true });
+});
+
+test('an object storage endpoint, bucket, region or prefix that core would refuse never reaches the host', () => {
+  const base = { kind: 'objects', endpoint: 'https://s3.example.com', region: 'eu-west-1', bucket: 'bucket-1', style: 'virtual', accessKeyId: 'a', secretAccessKey: 'b' } as const;
+  const bad = (patch: Record<string, unknown>) => assert.throws(() => registryPlan('p1', { ...base, ...patch } as Parameters<typeof registryPlan>[1]), /INVALID_INPUT/u, JSON.stringify(patch));
+  bad({ endpoint: 'http://s3.example.com' });
+  bad({ endpoint: 'https://s3.example.com/bucket' });
+  bad({ endpoint: 'https://user:pw@s3.example.com' });
+  bad({ endpoint: 'https://s3.example.com/?x=1' });
+  bad({ endpoint: 'not a url' });
+  bad({ endpoint: 'http://s3.example.com', tls: 'local' });
+  bad({ endpoint: 'http://127.0.0.1:9000', tls: 'local', style: 'virtual' });
+  bad({ region: 'eu west' });
+  bad({ bucket: 'ab' });
+  bad({ bucket: '-bucket' });
+  bad({ prefix: '/abs' });
+  bad({ prefix: 'a/../b' });
+});
+
 test('plain TCP is only for this computer, and a Redis URL that is not TLS needs the local mode', () => {
   const bad = (input: Parameters<typeof registryPlan>[1]) => assert.throws(() => registryPlan('p1', input), /INVALID_INPUT/u);
   bad({ kind: 'postgres', host: 'db.example.com', database: 'd', user: 'u', password: 'p', tls: 'local' });
@@ -245,6 +278,26 @@ test('a credential is in no argument list, no registry file, no request to the s
   const token = r.spawned[0]![r.spawned[0]!.indexOf('--auth-file') + 1]!;
   assert.equal(readFileSync(token, 'utf8'), 'id-token-value');
   assert.equal(statSync(token).mode & 0o777, 0o600);
+});
+
+test('adding object storage writes both keys to the keychain and none of them to the registry file, the request or the answer', async t => {
+  const r = rig(t);
+  const KEY = 'AKIAEXAMPLEKEYID', SECRET = 'wJalr/XUtnFEMI+K7MDENG\\bPxRfiCY';
+  const row = await r.providers.execute(UID, { action: 'add', name: 'Reports', connection: { kind: 'objects', endpoint: 'https://s3.eu-west-1.amazonaws.com', region: 'eu-west-1',
+    bucket: 'reports', prefix: 'csv', style: 'virtual', accessKeyId: KEY, secretAccessKey: SECRET } }) as Record<string, unknown>;
+  const [file] = readdirSync(r.registry());
+  const provider = file!.replace(/\.json$/u, '');
+  assert.deepEqual(r.keychain.writes.map(write => write.slice(0, 3)), [[`com.lingxi.data.${provider}`, 'accessKeyId', KEY], [`com.lingxi.data.${provider}`, 'secretAccessKey', SECRET]]);
+  const registry = readFileSync(join(r.registry(), file!), 'utf8');
+  assert.deepEqual(JSON.parse(registry).connection.accessKeyId, { keychain: { service: `com.lingxi.data.${provider}`, account: 'accessKeyId' } });
+  for (const needle of [KEY, SECRET]) for (const place of [registry, everything(r), JSON.stringify(row)]) assert.ok(!place.includes(needle), `${needle} leaked`);
+  assert.equal(row.kind, 'objects');
+  assert.equal(row.secretSet, true);
+  const register = r.gateway.find(request => (request.command as { action: string }).action === 'registerProvider')!;
+  assert.equal((register.command as { plane: string }).plane, 'desktop');
+  // Removing it takes both keychain items with it.
+  await r.providers.execute(UID, { action: 'remove', provider });
+  assert.equal(r.keychain.items.size, 0);
 });
 
 test('a cloud provider the service lists is not here: no row, no registry file, no keychain item', async t => {
@@ -603,6 +656,8 @@ test('every input is checked: unknown fields, ids that are not ids, secrets of t
   bad({ action: 'add', name: 'n', connection: { kind: 'sqlite', location: '/etc/passwd' } });
   bad({ action: 'add', name: 'n', connection: { kind: 'postgres', host: 'h', database: 'd', user: 'u', password: 'p', tls: 'off' } });
   bad({ action: 'add', name: 'n', connection: { kind: 'postgres', host: 'h', database: 'd', user: 'u', password: 'p', dsn: 'postgres://x' } });
+  bad({ action: 'add', name: 'n', connection: { kind: 'objects', endpoint: 'https://s3.example.com', region: 'r', bucket: 'bucket', style: 'sideways', accessKeyId: 'a', secretAccessKey: 'b' } });
+  bad({ action: 'add', name: 'n', connection: { kind: 'objects', endpoint: 'https://s3.example.com', region: 'r', bucket: 'bucket', style: 'path', accessKeyId: 'a' } });
   bad({ action: 'update', provider: 'p1', expectedVersion: 0, name: 'x' });
   bad({ action: 'query', target: 'dataset', dataset: 'd', query: { limit: 100000 } });
   bad({ action: 'query', target: 'table', provider: 'p', namespace: 'n', table: 't', query: { where: { field: 'a b', op: 'eq', value: 1 } } });

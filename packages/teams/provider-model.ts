@@ -1,6 +1,6 @@
 import type {
-  CatalogColumn, CatalogTable, DataQuery, PickedPath, ProviderConnectionInput, ProviderForm, ProviderKind, ProviderRow, QueryCapabilities,
-  QueryScalar, ProviderPlane, ProviderTls, RegisterDatasetInput, ReportSpec,
+  CatalogColumn, CatalogTable, CloudProviderRow, DataQuery, ObjectsStyle, PickedPath, ProviderConnectionInput, ProviderForm, ProviderKind, ProviderRow,
+  QueryCapabilities, QueryScalar, ProviderPlane, ProviderTls, RegisterDatasetInput, ReportSpec,
 } from './data-providers.js';
 
 /**
@@ -20,12 +20,17 @@ export interface LiveProvider { id: string; name: string; plane: ProviderPlane; 
 export interface ProviderNode {
   id: string;
   name: string;
+  /** `cloud`: the Data service runs it, so it is always available. `desktop`: its owner's computer runs it. */
+  plane: ProviderPlane;
   /** Only a provider this account lists with its configuration knows its kind. */
   kind?: ProviderKind;
   state: ProviderState;
-  /** Its tables can be read here: it is configured on this computer, registered and on. */
+  /** Its tables can be read here: a cloud provider that is on, or one configured on this computer, registered and on. */
   browsable: boolean;
+  /** A provider of the desktop plane that this computer lists. */
   row?: ProviderRow;
+  /** A provider of the cloud plane. */
+  cloud?: CloudProviderRow;
 }
 
 export function providerState(row: ProviderRow): ProviderState {
@@ -35,17 +40,23 @@ export function providerState(row: ProviderRow): ProviderState {
   return row.online ? 'online' : 'offline';
 }
 
+/** A cloud provider is on or off; it has no computer to be offline. */
+export function cloudState(row: Pick<CloudProviderRow, 'enabled'>): ProviderState { return row.enabled ? 'online' : 'disabled'; }
+
 /**
- * The provider groups under LingXi Cloud: every provider the Desktop lists, by name, then the providers only live datasets name (on
- * Web, where nothing is listed, or a provider the account no longer lists). Those cannot be browsed here.
+ * The provider groups under LingXi Cloud: every provider this account lists, of either plane, by name, then the providers only live
+ * datasets name (a desktop provider of another account's share, or one the account no longer lists). Those cannot be browsed here.
+ * `rows` are the desktop providers this computer lists (none on Web); `cloud` are the ones the Data service runs.
  */
-export function providerNodes(rows: readonly ProviderRow[] | undefined, seen: ReadonlyMap<string, LiveProvider>): ProviderNode[] {
-  const nodes: ProviderNode[] = [...(rows ?? [])]
-    .sort((left, right) => left.name.localeCompare(right.name) || left.provider.localeCompare(right.provider))
-    .map(row => ({ id: row.provider, name: row.name, kind: row.kind, state: providerState(row), browsable: row.mine && row.registered && row.enabled, row }));
+export function providerNodes(rows: readonly ProviderRow[] | undefined, cloud: readonly CloudProviderRow[] | undefined, seen: ReadonlyMap<string, LiveProvider>): ProviderNode[] {
+  const nodes: ProviderNode[] = [
+    ...(rows ?? []).map((row): ProviderNode => ({ id: row.provider, name: row.name, plane: 'desktop', kind: row.kind, state: providerState(row),
+      browsable: row.mine && row.registered && row.enabled, row })),
+    ...(cloud ?? []).map((row): ProviderNode => ({ id: row.provider, name: row.name, plane: 'cloud', kind: row.kind, state: cloudState(row), browsable: row.enabled, cloud: row })),
+  ].sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   const known = new Set(nodes.map(node => node.id));
   const rest = [...seen.values()].filter(provider => !known.has(provider.id)).sort((left, right) => left.name.localeCompare(right.name));
-  for (const provider of rest) nodes.push({ id: provider.id, name: provider.name, state: provider.online ? 'online' : 'offline', browsable: false });
+  for (const provider of rest) nodes.push({ id: provider.id, name: provider.name, plane: provider.plane, state: provider.online ? 'online' : 'offline', browsable: false });
   return nodes;
 }
 
@@ -234,29 +245,45 @@ export function partitionsOffered(input: { live: boolean; backing?: { partition?
 // ------------------------------------------------------------------------------------------------------ errors
 
 /** How a failed live read or provider call reads to a person. */
-export type LiveFailure = 'offline' | 'host' | 'access' | 'query' | 'gone' | 'other';
+export type LiveFailure = 'offline' | 'host' | 'access' | 'query' | 'gone' | 'busy' | 'disabled' | 'credential' | 'address' | 'other';
 
+/**
+ * The service names a query's refusal in lower case (`invalid_query`, `provider_unavailable`), and the Desktop's own errors in upper case:
+ * both read the same. `USE_*` says the client asked a provider of the other plane the wrong way, which a person cannot fix, so it reads
+ * as any other failure.
+ */
 export function liveFailure(code: string): LiveFailure {
-  switch (code) {
+  switch (code.toUpperCase()) {
     case 'OWNER_OFFLINE': case 'PROVIDER_OFFLINE': return 'offline';
     case 'DATA_HOST_UNAVAILABLE': case 'PROVIDER_UNAVAILABLE': case 'CREDENTIAL_STORE_UNAVAILABLE': return 'host';
     case 'DATA_ACCESS_REQUIRED': case 'PROVIDER_DENIED': case 'LIVE_GRANT_CHANGED': case 'INVALID_SESSION': case 'SIGN_IN_REQUIRED': return 'access';
-    case 'INVALID_QUERY': case 'LIMIT_EXCEEDED': case 'PROJECTION_EXCEEDS_GRANT': return 'query';
+    case 'INVALID_QUERY': case 'LIMIT_EXCEEDED': case 'PROJECTION_EXCEEDS_GRANT': case 'UNSUPPORTED_BY_PROVIDER': case 'PARTITION_EMPTY': case 'SCAN_BUDGET_EXCEEDED': return 'query';
     case 'PROVIDER_NOT_FOUND': case 'DATA_NOT_FOUND': case 'NOT_LIVE_DATASET': return 'gone';
+    case 'PROVIDER_BUSY': case 'DATA_QUOTA': return 'busy';
+    case 'PROVIDER_DISABLED': return 'disabled';
+    case 'PROVIDER_CREDENTIAL': return 'credential';
+    case 'PROVIDER_ADDRESS': return 'address';
+    case 'PROVIDER_PLANE': case 'USE_OPEN_LIVE': case 'USE_QUERY_LIVE': case 'USE_PREPARE_CAPTURE': case 'USE_CAPTURE_REPORT': return 'other';
     default: return 'other';
   }
 }
 
-export type ProviderFailure = 'inUse' | 'host' | 'keychain' | 'invalid' | 'conflict' | 'gone' | 'other';
+export type ProviderFailure = 'inUse' | 'host' | 'keychain' | 'invalid' | 'conflict' | 'gone' | 'busy' | 'disabled' | 'address' | 'credential' | 'plane' | 'other';
 
 export function providerFailure(code: string): ProviderFailure {
-  switch (code) {
+  switch (code.toUpperCase()) {
     case 'PROVIDER_IN_USE': return 'inUse';
     case 'DATA_HOST_UNAVAILABLE': case 'PROVIDER_UNAVAILABLE': return 'host';
     case 'CREDENTIAL_STORE_UNAVAILABLE': return 'keychain';
     case 'INVALID_INPUT': case 'INVALID_DATA_REQUEST': return 'invalid';
     case 'DATA_CONFLICT': return 'conflict';
     case 'PROVIDER_NOT_FOUND': case 'DATA_NOT_FOUND': return 'gone';
+    case 'PROVIDER_BUSY': case 'DATA_QUOTA': return 'busy';
+    case 'PROVIDER_DISABLED': return 'disabled';
+    case 'PROVIDER_ADDRESS': return 'address';
+    case 'PROVIDER_CREDENTIAL': return 'credential';
+    case 'PROVIDER_PLANE': return 'plane';
+    case 'USE_OPEN_LIVE': case 'USE_QUERY_LIVE': case 'USE_PREPARE_CAPTURE': case 'USE_CAPTURE_REPORT': return 'other';
     default: return 'other';
   }
 }
@@ -268,6 +295,12 @@ export type FormValues = Record<string, string | PickedPath | undefined>;
 
 export function formDefaults(form: ProviderForm): FormValues {
   return Object.fromEntries(form.fields.map(field => [field.name, field.default === undefined ? '' : String(field.default)]));
+}
+
+/** The values with every credential field emptied: what stays of a form once the service has the credential. */
+export function withoutSecrets(form: ProviderForm, values: FormValues): FormValues {
+  const secrets = new Set(form.fields.filter(field => field.secret).map(field => field.name));
+  return Object.fromEntries(Object.entries(values).map(([name, value]) => [name, secrets.has(name) ? '' : value]));
 }
 
 /** The names of the required fields still empty. */
@@ -293,6 +326,12 @@ export function connectionOf(kind: ProviderKind, values: FormValues): ProviderCo
         password: secret(values, 'password'), ...tlsPart };
     }
     case 'sqlite': case 'files': return { kind, location: { pick: (values.location as PickedPath).pick } };
+    case 'objects': {
+      const prefix = text(values, 'prefix');
+      return { kind, endpoint: text(values, 'endpoint'), region: text(values, 'region'), bucket: text(values, 'bucket'), ...(prefix ? { prefix } : {}),
+        style: text(values, 'style') === 'path' ? 'path' as ObjectsStyle : 'virtual' as ObjectsStyle, accessKeyId: text(values, 'accessKeyId'),
+        secretAccessKey: secret(values, 'secretAccessKey'), ...tlsPart };
+    }
     case 'mongodb': {
       const database = text(values, 'database');
       return { kind, uri: secret(values, 'uri').trim(), ...(database ? { database } : {}), ...tlsPart };

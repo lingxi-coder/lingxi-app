@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { createCloudProvidersApi, type CloudProvidersApi, type DatasetTransport } from './cloud-providers.js';
 import { DestinationPicker, type Target } from './DatasetDestination.js';
-import { QueryGrid, providerStateText, type GridColumn } from './DatasetProviders.js';
+import { QueryGrid, nodeStateText, providerErrorText, type GridColumn } from './DatasetProviders.js';
 import { datasetErrorText } from './dataset-errors.js';
 import { codeOf, datasetRequest, labelOf, randomId, type Described } from './dataset-workspace-model.js';
 import type { DataProvidersApi, ProviderRow, QueryPage } from './data-providers.js';
@@ -8,7 +9,7 @@ import { dataText, type DataKey, type DataText } from './data-text.js';
 import { useTeamsText } from './i18n.js';
 import type { TeamSummary, TeamsApi } from './index.js';
 import {
-  columnKind, partitionList, providerState, reportColumns, reportProblem, reportSpecOf, type ReportDraft, type ReportProblem,
+  columnKind, partitionList, reportColumns, reportProblem, reportSpecOf, type ProviderNode, type ReportDraft, type ReportProblem,
 } from './provider-model.js';
 
 const PROBLEM_KEYS = {
@@ -39,17 +40,46 @@ export function DesktopOnly({ locale, provider }: { locale: string; provider?: s
 }
 
 /**
- * The records of a live dataset, read through the owner's host: locally for the owner, through the owner's Mac for a member who
- * was shared it (`via`). The owner can filter and sort; a member pages through what the share allows.
+ * The records of a live dataset. A dataset of a cloud provider is read by the Data service itself (`queryLive`), for its owner and for a
+ * member who holds a share, on Web and Desktop alike. A dataset of a provider on a Mac is read through that Mac's host: locally for the
+ * owner, through the owner's Mac for a member (`via`), and only on a Desktop. The owner can filter and sort; a member pages through what
+ * the share allows.
  */
-export function LiveRecords({ providers, locale, dataset, via, described, capabilities, owner }: {
-  providers: DataProvidersApi; locale: string; dataset: string; via?: string; described: LiveView; capabilities?: ProviderRow['capabilities']['query']; owner: boolean;
+export function LiveRecords({ api, locale, dataset, via, described, capabilities, owner }: {
+  api: Pick<TeamsApi, 'datasets' | 'providers'>; locale: string; dataset: string; via?: string; described: LiveView;
+  capabilities?: ProviderRow['capabilities']['query']; owner: boolean;
 }): ReactElement {
+  if (described.provider?.plane === 'cloud') {
+    return api.datasets
+      ? <CloudRecords request={api.datasets} locale={locale} dataset={dataset} via={via} described={described} capabilities={capabilities} owner={owner} />
+      : <DesktopOnly locale={locale} provider={described.provider.name} />;
+  }
+  return api.providers
+    ? <DesktopRecords providers={api.providers} locale={locale} dataset={dataset} via={via} described={described} capabilities={capabilities} owner={owner} />
+    : <DesktopOnly locale={locale} provider={described.provider?.name} />;
+}
+
+type RecordsProps = { locale: string; dataset: string; via?: string; described: LiveView; capabilities?: ProviderRow['capabilities']['query']; owner: boolean };
+
+function DesktopRecords({ providers, ...rest }: RecordsProps & { providers: DataProvidersApi }): ReactElement {
+  const { dataset, via } = rest;
+  const run = useCallback((query: Parameters<DataProvidersApi['query']>[0]['query']): Promise<QueryPage> =>
+    providers.query({ target: 'dataset', dataset, ...(via ? { via } : {}), query }), [providers, dataset, via]);
+  return <LiveGrid {...rest} run={run} />;
+}
+
+function CloudRecords({ request, ...rest }: RecordsProps & { request: DatasetTransport }): ReactElement {
+  const { dataset, via } = rest;
+  const cloud = useMemo(() => createCloudProvidersApi(request), [request]);
+  const run = useCallback((query: Parameters<CloudProvidersApi['queryLive']>[0]['query']): Promise<QueryPage> =>
+    cloud.queryLive({ dataset, ...(via ? { via } : {}), query }), [cloud, dataset, via]);
+  return <LiveGrid {...rest} run={run} />;
+}
+
+function LiveGrid({ locale, dataset, via, described, capabilities, owner, run }: RecordsProps & { run(query: Parameters<DataProvidersApi['query']>[0]['query']): Promise<QueryPage> }): ReactElement {
   const d = dataText(locale);
   const columns = useMemo(() => liveColumns(described), [described]);
   const keys = useMemo(() => owner && described.backing?.kind === 'table' ? described.backing.key ?? [] : [], [owner, described.backing]);
-  const run = useCallback((query: Parameters<DataProvidersApi['query']>[0]['query']): Promise<QueryPage> =>
-    providers.query({ target: 'dataset', dataset, ...(via ? { via } : {}), query }), [providers, dataset, via]);
   return <div className="tw-dp-live">
     <p className="tw-hint">{described.provider ? d('v_source_fmt', described.provider.name) : ''}</p>
     <QueryGrid key={`${dataset}/${via ?? ''}/${described.schemaVersion}`} locale={locale} columns={columns} keys={keys} capabilities={capabilities}
@@ -58,13 +88,13 @@ export function LiveRecords({ providers, locale, dataset, via, described, capabi
 }
 
 /** The fields of a live dataset, its source table and its key and partition columns. */
-export function LiveStructure({ locale, described, provider }: { locale: string; described: Described; provider?: ProviderRow }): ReactElement {
+export function LiveStructure({ locale, described, node }: { locale: string; described: Described; node?: ProviderNode }): ReactElement {
   const t = useTeamsText(locale), d = dataText(locale);
   const table = described.backing?.kind === 'table' ? described.backing : undefined;
   const required = new Set(described.schema.required ?? []);
   return <div className="tw-dsw-structure tw-dp-structure">
     {described.provider && <dl className="tw-dp-facts">
-      <div><dt>{d('v_source_fmt', described.provider.name)}</dt><dd>{provider ? providerStateText(providerState(provider), d) : described.provider.online ? d('state_online') : d('state_offline')}</dd></div>
+      <div><dt>{d('v_source_fmt', described.provider.name)}</dt><dd>{node ? nodeStateText(node, d) : described.provider.plane === 'cloud' ? d('state_always') : described.provider.online ? d('state_online') : d('state_offline')}</dd></div>
       {table?.table && <div><dt>{d('v_table')}</dt><dd>{[table.namespace, table.table].filter(Boolean).join('.')}</dd></div>}
       {table?.partition && <div><dt>{d('v_partition')}</dt><dd>{table.partition}</dd></div>}
     </dl>}
@@ -96,12 +126,13 @@ type Attempt = {
 };
 
 /**
- * Publish a report of a live dataset into a conversation (owner only, on the Mac that holds the provider): the Data service
- * prepares the capture, this Mac's host computes and signs it, the service publishes it, and the report is shared as a fixed
- * message. Each step is kept, so a retry continues from the step that failed.
+ * Publish a report of a live dataset into a conversation (owner only). For a provider on a Mac, that Mac does it: the Data service
+ * prepares the capture, the host computes and signs it, the service publishes it. For a cloud provider the service captures the report
+ * itself (`captureReport`) from the dataset's own table. Either way the report is then shared as a fixed message. Each step is kept, so
+ * a retry continues from the step that failed.
  */
-export function PublishReportTab({ api, uid, teams, locale, dataset, described, provider }: {
-  api: TeamsApi; uid: string; teams: TeamSummary[]; locale: string; dataset: string; described: Described; provider?: ProviderRow;
+export function PublishReportTab({ api, uid, teams, locale, dataset, described, node }: {
+  api: TeamsApi; uid: string; teams: TeamSummary[]; locale: string; dataset: string; described: Described; node?: ProviderNode;
 }): ReactElement {
   const t = useTeamsText(locale), d = dataText(locale);
   const id = useId();
@@ -122,6 +153,10 @@ export function PublishReportTab({ api, uid, teams, locale, dataset, described, 
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
   const providers = api.providers;
+  const cloudPlane = described.provider?.plane === 'cloud';
+  const hosted = node?.cloud;
+  const provider = node?.row;
+  const cloud = useMemo(() => api.datasets ? createCloudProvidersApi(api.datasets) : undefined, [api.datasets]);
 
   useEffect(() => {
     setReaders(undefined);
@@ -136,7 +171,7 @@ export function PublishReportTab({ api, uid, teams, locale, dataset, described, 
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (busy || !providers || !api.datasets || !provider || !table?.table || !table.namespace) return;
+    if (busy || !api.datasets || !table?.table || !(cloudPlane ? cloud && hosted && typeof table.namespace === 'string' : providers && provider && table.namespace)) return;
     const bad = reportProblem(draft, columns);
     if (bad) { setProblem(d(PROBLEM_KEYS[bad])); return; }
     if (!target) { setProblem(d('rp_choose')); return; }
@@ -146,16 +181,27 @@ export function PublishReportTab({ api, uid, teams, locale, dataset, described, 
     try {
       const { destination, generation } = a.target;
       a.audience ??= await request<{ audienceDigest: string }>(datasetRequest(dataset, 'audience', { destination }));
-      if (!a.prepared) {
-        // The newest published release is the parent of the next one, wherever it was published from.
-        const parent = (await request<{ reportHead?: string | null }>(datasetRequest(dataset, 'describe', {}))).reportHead ?? undefined;
-        a.plan = { provider: provider.provider, providerVersion: provider.version, dataset, spec: a.spec, destination, audienceDigest: a.audience.audienceDigest,
-          ...(a.partitions.length ? { partitions: a.partitions } : {}), ...(parent ? { parent } : {}) };
-        a.prepared = await request<{ binding: string; spec: typeof a.spec }>(datasetRequest(dataset, 'prepareCapture', { plan: a.plan }));
+      if (cloud && hosted) {
+        if (!a.plan) {
+          // The newest published release is the parent of the next one, wherever it was published from.
+          const parent = (await request<{ reportHead?: string | null }>(datasetRequest(dataset, 'describe', {}))).reportHead ?? undefined;
+          a.plan = { provider: hosted.provider, providerVersion: hosted.version, dataset, spec: a.spec, destination, audienceDigest: a.audience.audienceDigest,
+            ...(a.partitions.length ? { partitions: a.partitions } : {}), ...(parent ? { parent } : {}) };
+        }
+        // The service runs the report's query and writes the release itself; the operation ID makes a retry the same release.
+        a.release ??= (await cloud.captureReport({ dataset, operation: a.operation, plan: a.plan })).reference;
+      } else if (providers && provider && table.namespace) {
+        if (!a.prepared) {
+          // The newest published release is the parent of the next one, wherever it was published from.
+          const parent = (await request<{ reportHead?: string | null }>(datasetRequest(dataset, 'describe', {}))).reportHead ?? undefined;
+          a.plan = { provider: provider.provider, providerVersion: provider.version, dataset, spec: a.spec, destination, audienceDigest: a.audience.audienceDigest,
+            ...(a.partitions.length ? { partitions: a.partitions } : {}), ...(parent ? { parent } : {}) };
+          a.prepared = await request<{ binding: string; spec: typeof a.spec }>(datasetRequest(dataset, 'prepareCapture', { plan: a.plan }));
+        }
+        a.signed ??= await providers.capture({ provider: provider.provider, dataset, binding: a.prepared.binding, spec: a.prepared.spec,
+          relation: { namespace: table.namespace, table: table.table, key: table.key } });
+        a.release ??= (await request<{ reference: unknown }>(datasetRequest(dataset, 'publishCapture', { plan: a.plan, capture: a.signed }, a.operation))).reference;
       }
-      a.signed ??= await providers.capture({ provider: provider.provider, dataset, binding: a.prepared.binding, spec: a.prepared.spec,
-        relation: { namespace: table.namespace, table: table.table, key: table.key } });
-      a.release ??= (await request<{ reference: unknown }>(datasetRequest(dataset, 'publishCapture', { plan: a.plan, capture: a.signed }, a.operation))).reference;
       if (!a.shared) {
         await request({ action: 'share', dataset, operation: a.shareOperation, destination, generation, audienceDigest: a.audience.audienceDigest, mode: 'pinned',
           projection: a.partitions.length ? { partitions: a.partitions } : {}, reference: a.release, text: a.spec.title });
@@ -172,12 +218,13 @@ export function PublishReportTab({ api, uid, teams, locale, dataset, described, 
     finally { if (mounted.current) setBusy(false); }
   }
 
-  if (!providers) return <DesktopOnly locale={locale} provider={described.provider?.name} />;
-  if (!provider?.mine) return <p className="tw-hint">{d('rp_other_mac')}</p>;
+  if (cloudPlane ? !hosted : !providers) return cloudPlane ? <p className="tw-hint">{d('e_gone')}</p> : <DesktopOnly locale={locale} provider={described.provider?.name} />;
+  if (!cloudPlane && !provider?.mine) return <p className="tw-hint">{d('rp_other_mac')}</p>;
+  if (hosted && !hosted.enabled) return <p className="tw-hint">{d('e_disabled')}</p>;
   if (columns.texts.length < 2) return <p className="tw-hint">{d('rp_no_text')}</p>;
   const textColumn = (name: string) => liveColumns(described).find(column => column.name === name)?.label ?? name;
   return <form className="tw-form tw-dp-report" onSubmit={event => void submit(event)} noValidate aria-labelledby={`${id}-intro`}>
-    <p id={`${id}-intro`} className="tw-hint">{d('rp_intro')}</p>
+    <p id={`${id}-intro`} className="tw-hint">{d(cloudPlane ? 'rp_intro_cloud' : 'rp_intro')}</p>
     <label>{d('rp_title')}<input value={draft.title} maxLength={160} disabled={busy} onChange={event => edit(setDraft)({ ...draft, title: event.currentTarget.value })} /></label>
     <label>{d('rp_group')}<select value={draft.group} disabled={busy} onChange={event => edit(setDraft)({ ...draft, group: event.currentTarget.value })}>
       <option value="" />{columns.texts.map(name => <option key={name} value={name}>{textColumn(name)}</option>)}
@@ -215,5 +262,6 @@ export function PublishReportTab({ api, uid, teams, locale, dataset, described, 
 function reportErrorText(code: string, d: DataText, locale: string): string {
   if (code === 'DATA_CONFLICT') return d('rp_changed');
   if (code === 'DATA_HOST_UNAVAILABLE' || code === 'PROVIDER_NOT_FOUND') return d(code === 'DATA_HOST_UNAVAILABLE' ? 'e_host' : 'e_gone');
+  if (code.startsWith('PROVIDER_') || code.startsWith('USE_')) return providerErrorText(code, d);
   return datasetErrorText(code, locale);
 }

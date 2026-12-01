@@ -13,7 +13,7 @@ internal sealed interface DatasetResourceRef {
 
     companion object {
         const val PROTOCOL_VERSION = 4
-        const val CONTRACT_SHA256 = "9762a9b2bf5dfd159fdb8067dcde86e017ebb7b6733a386a4f5263ef2f3dc6d5"
+        const val CONTRACT_SHA256 = "74ad39152d5156ca13e3706e6a76cb89cf94f64bc5515073a3006b3aaa32873b"
         private val idPattern = Regex("[A-Za-z0-9_-]{1,64}")
         private val digestPattern = Regex("[a-f0-9]{64}")
 

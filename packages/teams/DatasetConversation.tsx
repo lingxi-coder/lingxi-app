@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { DATA_PROTOCOL_VERSION, type ResourceRef } from './dataset-resource.js';
 import { messageErrorText } from './errors.js';
+import type { ProviderPlane } from './data-providers.js';
 import type { TeamsApi } from './index.js';
 import { useTeamsText } from './i18n.js';
 import { DatasetActivity } from './DatasetActivity.js';
-import { DesktopOnly, LiveRecords } from './LiveDataset.js';
+import { LiveRecords } from './LiveDataset.js';
 import { dataText } from './data-text.js';
 import { partitionsOffered, shareModes } from './provider-model.js';
 
@@ -19,7 +20,7 @@ type Description = {
   /** A live dataset is read from the owner's provider, not stored. */
   mode?: 'stored' | 'live';
   backing?: { kind: string; partition?: string } | null;
-  provider?: { id: string; name: string; online: boolean };
+  provider?: { id: string; name: string; plane: ProviderPlane; online: boolean };
 };
 type Row = { reference: Extract<ResourceRef, { kind: 'record' }>; value: Record<string, unknown>; partition: string; archived: boolean };
 type Page = { records: Row[]; cursor?: string | null; nextBlock?: number | null };
@@ -334,9 +335,7 @@ export function SharedDatasetCard({ api, reference, via, locale }: {
       <div className="tw-dialog-panel">
         <h3 id={heading}>{report?.title ?? (desc?.schema.title || reference.dataset)}</h3>
         {error && <p role="alert">{messageErrorText(error, locale)}</p>}
-        {reference.kind === 'dataset' && desc?.mode === 'live' && (api.providers
-          ? <LiveRecords providers={api.providers} locale={locale} dataset={reference.dataset} via={via} described={desc} owner={false} />
-          : <DesktopOnly locale={locale} provider={desc.provider?.name} />)}
+        {reference.kind === 'dataset' && desc?.mode === 'live' && <LiveRecords api={api} locale={locale} dataset={reference.dataset} via={via} described={desc} owner={false} />}
         {page && <DatasetRows page={page} fields={tableFields} title={desc?.schema.title || reference.dataset}
           editLabel={t('tw_dataset_edit_record')} onEdit={reference.kind === 'dataset' && desc?.access === 'edit' && !busy
             ? editRow : undefined} />}

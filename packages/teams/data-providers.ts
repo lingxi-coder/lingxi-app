@@ -4,11 +4,16 @@
  * with `secretSet` only.
  */
 
-export const PROVIDER_KINDS = ['postgres', 'mysql', 'sqlite', 'mongodb', 'redis', 'files'] as const;
+export const PROVIDER_KINDS = ['postgres', 'mysql', 'sqlite', 'mongodb', 'redis', 'files', 'objects'] as const;
 export type ProviderKind = typeof PROVIDER_KINDS[number];
 export const PROVIDER_KIND_NAMES: Record<ProviderKind, string> = {
-  postgres: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite', mongodb: 'MongoDB', redis: 'Redis', files: 'Files',
+  postgres: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite', mongodb: 'MongoDB', redis: 'Redis', files: 'Files', objects: 'Object storage',
 };
+
+/** The kinds the Data service can run itself. SQLite and a local folder only exist on a computer. */
+export const CLOUD_KINDS = ['postgres', 'mysql', 'mongodb', 'redis', 'objects'] as const;
+export type CloudKind = typeof CLOUD_KINDS[number];
+
 
 /** `verify` checks the server's certificate. `local` is plain TCP to this computer only, and the host refuses it for any other address. */
 export type ProviderTls = 'verify' | 'local';
@@ -38,6 +43,16 @@ const sql = (port: number): ProviderFormField[] => [
   { name: 'password', type: 'password', required: false, secret: true },
   tls,
 ];
+/** The bucket and the two keys of S3-compatible object storage, on either plane. */
+export const objectsFields: readonly ProviderFormField[] = [
+  { name: 'endpoint', type: 'text', required: true, secret: false },
+  { name: 'region', type: 'text', required: true, secret: false },
+  { name: 'bucket', type: 'text', required: true, secret: false },
+  { name: 'prefix', type: 'text', required: false, secret: false },
+  { name: 'style', type: 'select', required: false, secret: false, options: ['virtual', 'path'], default: 'virtual' },
+  { name: 'accessKeyId', type: 'password', required: true, secret: true },
+  { name: 'secretAccessKey', type: 'password', required: true, secret: true },
+];
 /** The connection form of each kind, as data. */
 export const PROVIDER_FORMS: readonly ProviderForm[] = [
   { kind: 'postgres', name: PROVIDER_KIND_NAMES.postgres, fields: sql(5432) },
@@ -51,13 +66,18 @@ export const PROVIDER_FORMS: readonly ProviderForm[] = [
     { name: 'prefix', type: 'text', required: true, secret: false },
     { name: 'value', type: 'select', required: false, secret: false, options: ['json', 'hash'], default: 'json' }, tls] },
   { kind: 'files', name: PROVIDER_KIND_NAMES.files, fields: [{ name: 'location', type: 'folder', required: true, secret: false }] },
+  { kind: 'objects', name: PROVIDER_KIND_NAMES.objects, fields: [...objectsFields, tls] },
 ];
 
 export type ProviderConnectionInput =
   | { kind: 'postgres' | 'mysql'; host: string; port?: number; database: string; user: string; password: string; tls?: ProviderTls }
   | { kind: 'sqlite' | 'files'; location: PickedLocation }
   | { kind: 'mongodb'; uri: string; database?: string; tls?: ProviderTls }
-  | { kind: 'redis'; url: string; prefix: string; value?: 'json' | 'hash'; tls?: ProviderTls };
+  | { kind: 'redis'; url: string; prefix: string; value?: 'json' | 'hash'; tls?: ProviderTls }
+  | { kind: 'objects'; endpoint: string; region: string; bucket: string; prefix?: string; style: ObjectsStyle; accessKeyId: string; secretAccessKey: string; tls?: ProviderTls };
+
+/** `virtual`: `https://<bucket>.<endpoint host>/<key>`. `path`: `https://<endpoint host>/<bucket>/<key>`. */
+export type ObjectsStyle = 'virtual' | 'path';
 
 export interface QueryCapabilities { aggregate: boolean; or: boolean; startsWith: boolean; keyset: boolean }
 export interface ProviderCapabilities { catalog: boolean; query: QueryCapabilities; snapshot: boolean; write: boolean | null }
@@ -96,7 +116,7 @@ export interface ProviderRow {
 export interface CloudProviderRow {
   provider: string;
   plane: 'cloud';
-  kind: ProviderKind;
+  kind: CloudKind;
   name: string;
   version: number;
   enabled: boolean;
@@ -190,7 +210,8 @@ export interface SignedCapture { payload: string; signature: string }
 export interface CaptureInput { provider: string; dataset: string; binding: string; spec: ReportSpec; relation: CaptureRelation }
 
 /** The errors the renderer tells apart, besides the Data service's own codes. */
-export const DATA_PROVIDER_ERRORS = ['OWNER_OFFLINE', 'DATA_HOST_UNAVAILABLE', 'PROVIDER_IN_USE', 'PROVIDER_NOT_FOUND', 'PROVIDER_DENIED', 'PROVIDER_UNAVAILABLE', 'NOT_LIVE_DATASET', 'INVALID_QUERY', 'LIMIT_EXCEEDED', 'CREDENTIAL_STORE_UNAVAILABLE'] as const;
+export const DATA_PROVIDER_ERRORS = ['OWNER_OFFLINE', 'DATA_HOST_UNAVAILABLE', 'PROVIDER_IN_USE', 'PROVIDER_NOT_FOUND', 'PROVIDER_DENIED', 'PROVIDER_UNAVAILABLE', 'NOT_LIVE_DATASET', 'INVALID_QUERY', 'LIMIT_EXCEEDED', 'CREDENTIAL_STORE_UNAVAILABLE',
+  'PROVIDER_BUSY', 'PROVIDER_DISABLED', 'PROVIDER_ADDRESS', 'PROVIDER_CREDENTIAL', 'PROVIDER_PLANE', 'USE_OPEN_LIVE', 'USE_QUERY_LIVE', 'USE_PREPARE_CAPTURE', 'USE_CAPTURE_REPORT'] as const;
 
 export type DataProviderCommand =
   | { action: 'forms' }

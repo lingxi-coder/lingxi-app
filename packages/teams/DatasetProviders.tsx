@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Confirm, Modal } from './DatasetDialog.js';
-import { codeOf, cellText } from './dataset-workspace-model.js';
 import {
-  PROVIDER_KIND_NAMES, type CatalogTable, type DataProvidersApi, type ProviderCheck, type ProviderForm, type ProviderForms, type ProviderKind,
-  type ProviderRow, type QueryCapabilities, type QueryPage, type QueryScalar,
+  CLOUD_FORMS, cloudConnectionOf, cloudForm, cloudSecretOf, connectionFields, connectionValues, isCloudKind, sameConnection, secretFields,
+  type CloudProvidersApi,
+} from './cloud-providers.js';
+import { codeOf, cellText, randomId } from './dataset-workspace-model.js';
+import {
+  PROVIDER_KIND_NAMES, type CatalogTable, type CloudProviderRow, type DataProvidersApi, type ProviderCheck, type ProviderForm, type ProviderFormField,
+  type ProviderForms, type ProviderKind, type ProviderPlane, type ProviderRow, type QueryCapabilities, type QueryPage, type QueryScalar,
 } from './data-providers.js';
 import { dataText, type DataKey, type DataText } from './data-text.js';
 import { useTeamsText } from './i18n.js';
 import {
   canPage, columnKind, connectionOf, filterOps, filterValue, formDefaults, gridQuery, isSupported, keyCandidates, liveFailure, missingFields,
-  partitionCandidates, providerFailure, registerDraftOf, registerInput, registerProblem, supportedColumns, withColumns,
+  partitionCandidates, providerFailure, registerDraftOf, registerInput, registerProblem, supportedColumns, withColumns, withoutSecrets,
   type ColumnKind, type FilterOp, type FormValues, type GridFilter, type GridSort, type ProviderNode, type RegisterDraft,
 } from './provider-model.js';
 
@@ -17,30 +21,42 @@ const STATE_KEYS = {
   online: 'state_online', offline: 'state_offline', disabled: 'state_disabled', elsewhere: 'state_elsewhere', unregistered: 'state_unregistered',
 } as const satisfies Record<ProviderNode['state'], DataKey>;
 const FAILURE_KEYS = {
-  inUse: 'e_in_use', host: 'e_host', keychain: 'e_keychain', invalid: 'e_invalid', conflict: 'e_conflict', gone: 'e_gone', other: 'e_other',
+  inUse: 'e_in_use', host: 'e_host', keychain: 'e_keychain', invalid: 'e_invalid', conflict: 'e_conflict', gone: 'e_gone', busy: 'e_busy', disabled: 'e_disabled',
+  address: 'e_address', credential: 'e_credential', plane: 'e_plane', other: 'e_other',
 } as const satisfies Record<ReturnType<typeof providerFailure>, DataKey>;
 const LIVE_KEYS = {
-  offline: 'l_offline', host: 'l_host', access: 'l_access', query: 'l_query', gone: 'l_gone', other: 'l_other',
+  offline: 'l_offline', host: 'l_host', access: 'l_access', query: 'l_query', gone: 'l_gone', busy: 'l_busy', disabled: 'l_disabled', credential: 'l_credential',
+  address: 'l_address', other: 'l_other',
 } as const satisfies Record<ReturnType<typeof liveFailure>, DataKey>;
 const TABLE_KIND_KEYS = {
   table: 't_kind_table', view: 't_kind_view', collection: 't_kind_collection', prefix: 't_kind_prefix', file: 't_kind_file', sheet: 't_kind_sheet',
 } as const satisfies Record<CatalogTable['kind'], DataKey>;
 const FIELD_KEYS: Record<string, DataKey> = {
   host: 'f_host', port: 'f_port', database: 'f_database', user: 'f_user', password: 'f_password', tls: 'f_tls', uri: 'f_uri', url: 'f_url',
-  prefix: 'f_prefix', value: 'f_value',
+  prefix: 'f_prefix', value: 'f_value', endpoint: 'f_endpoint', region: 'f_region', bucket: 'f_bucket', style: 'f_style', accessKeyId: 'f_access_key',
+  secretAccessKey: 'f_secret_key',
 };
-const OPTION_KEYS: Record<string, DataKey> = { verify: 'o_verify', local: 'o_local', json: 'o_json', hash: 'o_hash' };
+const OPTION_KEYS: Record<string, DataKey> = { verify: 'o_verify', local: 'o_local', json: 'o_json', hash: 'o_hash', virtual: 'o_virtual', path: 'o_path' };
 
 export function providerStateText(state: ProviderNode['state'], d: DataText): string { return d(STATE_KEYS[state]); }
+
+/** What a provider's state reads as. A cloud provider is always available while it is on. */
+export function nodeStateText(node: Pick<ProviderNode, 'plane' | 'state'>, d: DataText): string {
+  return node.plane === 'cloud' && node.state === 'online' ? d('state_always') : providerStateText(node.state, d);
+}
+
+/** The line under a provider's name: its kind, `Cloud` for a provider the service runs, and its state (`PostgreSQL · Cloud · Off`). */
+export function providerLine(node: Pick<ProviderNode, 'kind' | 'plane' | 'state'>, d: DataText): string {
+  return [node.kind ? PROVIDER_KIND_NAMES[node.kind] : undefined, node.plane === 'cloud' ? d('badge_cloud') : undefined,
+    node.plane === 'cloud' && node.state === 'online' ? undefined : providerStateText(node.state, d)].filter(Boolean).join(' · ');
+}
 export function providerErrorText(code: string, d: DataText): string { return d(FAILURE_KEYS[providerFailure(code)]); }
 export function liveErrorText(code: string, d: DataText): string { return d(LIVE_KEYS[liveFailure(code)]); }
 
-/** The kind and state of a provider as one line: `PostgreSQL · Online`. */
+/** The kind and state of a provider as one line: `PostgreSQL · Online`, or `PostgreSQL · Cloud` for a provider the service runs. */
 export function ProviderBadge({ node, locale }: { node: ProviderNode; locale: string }): ReactElement {
   const d = dataText(locale);
-  return <span className="tw-dp-badge" data-state={node.state}>
-    {node.kind ? `${PROVIDER_KIND_NAMES[node.kind]} · ` : ''}{providerStateText(node.state, d)}
-  </span>;
+  return <span className="tw-dp-badge" data-state={node.state} data-plane={node.plane}>{providerLine(node, d)}</span>;
 }
 
 // ------------------------------------------------------------------------------------------------ a failed live read
@@ -165,16 +181,66 @@ export function QueryGrid({ locale, columns, keys, capabilities, filterable, cap
 
 function fieldLabel(form: ProviderForm, name: string, d: DataText): string {
   if (name === 'location') return d(form.kind === 'files' ? 'f_folder' : 'f_file');
+  if (form.kind === 'objects' && name === 'prefix') return d('f_folder_prefix');
   return FIELD_KEYS[name] ? d(FIELD_KEYS[name]!) : name;
 }
 
-/** Add a provider, or (with `row`) rename, turn on or off, or replace the connection of one. The form comes from `providers.forms()`. */
-export function ProviderDialog({ providers, locale, row, onClose, onSaved }: {
-  providers: DataProvidersApi; locale: string; row?: ProviderRow; onClose(): void; onSaved(row: ProviderRow): void;
+/** The hints under a field: examples of what to enter, and what becomes of a credential on each plane. */
+function fieldHints(form: ProviderForm, field: ProviderFormField, plane: ProviderPlane, d: DataText): string[] {
+  const hints: string[] = [];
+  if (form.kind === 'objects' && field.name === 'endpoint') hints.push(d('h_endpoint'));
+  if (form.kind === 'objects' && field.name === 'region') hints.push(d('h_region'));
+  if (plane === 'cloud' && form.kind === 'mongodb' && field.name === 'uri') hints.push(d('h_cloud_mongo'));
+  if (plane === 'cloud' && form.kind === 'redis' && field.name === 'url') hints.push(d('h_cloud_redis'));
+  if (plane === 'desktop' && field.name === 'password') hints.push(d('secret_blank_hint'));
+  if (plane === 'cloud' && field.secret) hints.push(d('secret_once'));
+  return hints;
+}
+
+/** The inputs of a form's fields. A credential is a password input that is never pre-filled. */
+function ProviderFields({ form, fields, values, plane, busy, d, onChange, onPick }: {
+  form: ProviderForm; fields: readonly ProviderFormField[]; values: FormValues; plane: ProviderPlane; busy: boolean; d: DataText;
+  onChange(name: string, value: string): void; onPick?(name: string, type: 'file' | 'folder'): void;
+}): ReactElement {
+  const id = useId();
+  return <>{fields.map(field => {
+    const label = fieldLabel(form, field.name, d);
+    const value = values[field.name];
+    const fieldId = `${id}-${field.name}`;
+    if (field.type === 'file' || field.type === 'folder') {
+      const picked = typeof value === 'object' ? value : undefined;
+      return <div key={field.name} className="tw-dp-pick">
+        <span id={fieldId}>{label}{field.required && <span aria-hidden="true"> *</span>}</span>
+        <button type="button" disabled={busy} aria-describedby={fieldId} onClick={() => onPick?.(field.name, field.type as 'file' | 'folder')}>
+          {picked ? d('pick_change') : d(field.type === 'file' ? 'pick_file' : 'pick_folder')}
+        </button>
+        <span className="tw-hint tw-dp-path" title={picked?.path}>{picked?.path ?? d('pick_none')}</span>
+      </div>;
+    }
+    if (field.type === 'select') return <label key={field.name}>{label}
+      <select value={typeof value === 'string' ? value : ''} disabled={busy} onChange={event => onChange(field.name, event.currentTarget.value)}>
+        {(field.options ?? []).map(option => <option key={option} value={option}>{OPTION_KEYS[option] ? d(OPTION_KEYS[option]!) : option}</option>)}
+      </select></label>;
+    return <label key={field.name}>{label}{field.required && <span aria-hidden="true"> *</span>}
+      <input type={field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text'} autoComplete="off" spellCheck={false}
+        value={typeof value === 'string' ? value : ''} disabled={busy} onChange={event => onChange(field.name, event.currentTarget.value)} />
+      {fieldHints(form, field, plane, d).map(hint => <span key={hint} className="tw-hint">{hint}</span>)}
+    </label>;
+  })}</>;
+}
+
+/**
+ * Add a provider, or (with `row`) rename, turn on or off, or replace the connection of one on this computer. A person adding one first
+ * chooses where its credential lives: on this Mac (Desktop only; the form comes from `providers.forms()`), or sealed in the Data service
+ * (`cloud`; the form is `CLOUD_FORMS`). A credential is sent once and its fields are cleared as soon as the request succeeded.
+ */
+export function ProviderDialog({ providers, cloud, locale, row, onClose, onSaved }: {
+  providers?: DataProvidersApi; cloud?: CloudProvidersApi; locale: string; row?: ProviderRow; onClose(): void; onSaved(provider: string): void;
 }): ReactElement {
   const t = useTeamsText(locale), d = dataText(locale);
   const id = useId();
   const [catalog, setCatalog] = useState<ProviderForms>();
+  const [chosen, setChosen] = useState<ProviderPlane>();
   const [kind, setKind] = useState<ProviderKind>(row?.kind ?? 'postgres');
   const [name, setName] = useState(row?.name ?? '');
   const [enabled, setEnabled] = useState(row?.enabled ?? true);
@@ -184,22 +250,36 @@ export function ProviderDialog({ providers, locale, row, onClose, onSaved }: {
   const [error, setError] = useState('');
   const [problem, setProblem] = useState('');
   const mounted = useRef(true);
+  /** What one add sends is the same registration until a field changes, so a retry after a lost answer does not add twice. */
+  const attempt = useRef<{ provider: string; operation: string }>();
   useEffect(() => () => { mounted.current = false; }, []);
 
   useEffect(() => {
+    if (!providers) return;
     let current = true;
     void providers.forms().then(next => { if (current) { setCatalog(next); } }, failure => { if (current) setError(codeOf(failure)); });
     return () => { current = false; };
   }, [providers]);
 
-  const form = catalog?.forms.find(entry => entry.kind === kind);
-  useEffect(() => { if (form) setValues(formDefaults(form)); }, [form]);
+  // A Mac that cannot run the host (or the Web) can only add providers the service runs.
+  const desktopUsable = !!providers && catalog?.available !== false;
+  const plane: ProviderPlane = row || !cloud ? 'desktop' : chosen ?? (desktopUsable ? 'desktop' : 'cloud');
+  const forms = plane === 'cloud' ? CLOUD_FORMS : catalog?.forms;
+  const form = forms?.find(entry => entry.kind === kind);
+  useEffect(() => { attempt.current = undefined; if (form) setValues(formDefaults(form)); }, [form]);
+
+  const choosePlane = (next: ProviderPlane): void => {
+    setChosen(next); setProblem(''); setError('');
+    if (next === 'cloud' && !isCloudKind(kind)) setKind('postgres');
+  };
+  const set = (field: string, value: string): void => { attempt.current = undefined; setValues(previous => ({ ...previous, [field]: value })); };
 
   async function pick(field: string, type: 'file' | 'folder'): Promise<void> {
+    if (!providers) return;
     setError('');
     try {
-      const chosen = await providers.pick(type === 'file' ? 'sqlite' : 'files');
-      if (chosen && mounted.current) setValues(previous => ({ ...previous, [field]: chosen }));
+      const chosenPath = await providers.pick(type === 'file' ? 'sqlite' : 'files');
+      if (chosenPath && mounted.current) setValues(previous => ({ ...previous, [field]: chosenPath }));
     } catch (failure) { if (mounted.current) setError(codeOf(failure)); }
   }
 
@@ -214,53 +294,44 @@ export function ProviderDialog({ providers, locale, row, onClose, onSaved }: {
     }
     setBusy(true); setError(''); setProblem('');
     try {
-      let saved: ProviderRow;
+      let saved: string;
       if (row) {
-        saved = await providers.update({ provider: row.provider, expectedVersion: row.version,
+        if (!providers) return;
+        saved = (await providers.update({ provider: row.provider, expectedVersion: row.version,
           ...(label === row.name ? {} : { name: label }), ...(enabled === row.enabled ? {} : { enabled }),
-          ...(change ? { connection: connectionOf(row.kind, values) } : {}) });
-      } else saved = await providers.add({ name: label, connection: connectionOf(kind, values) });
+          ...(change ? { connection: connectionOf(row.kind, values) } : {}) })).provider;
+      } else if (plane === 'cloud' && cloud && isCloudKind(kind)) {
+        const same = attempt.current ??= { provider: randomId('p'), operation: randomId('op') };
+        saved = (await cloud.add({ ...same, name: label, kind, connection: cloudConnectionOf(kind, values), secret: cloudSecretOf(kind, values) })).provider;
+        // The credential is in the service now: nothing of it stays in this form.
+        if (mounted.current) setValues(previous => withoutSecrets(form, previous));
+      } else if (providers) saved = (await providers.add({ name: label, connection: connectionOf(kind, values) })).provider;
+      else return;
       onSaved(saved);
     } catch (failure) { if (mounted.current) setError(codeOf(failure)); }
     finally { if (mounted.current) setBusy(false); }
   }
 
-  const available = catalog?.available !== false;
+  const available = plane === 'cloud' || catalog?.available !== false;
   return <Modal title={row ? d('form_edit_title') : d('form_add_title')} locked={busy} onClose={onClose}>
     <form className="tw-form tw-dp-form" onSubmit={event => void submit(event)} noValidate>
       {!available && <p role="alert" className="tw-error">{d('form_unavailable')}</p>}
-      {!row && <label>{d('form_kind')}<select value={kind} disabled={busy || !catalog} onChange={event => { setKind(event.currentTarget.value as ProviderKind); setProblem(''); }}>
-        {(catalog?.forms ?? []).map(entry => <option key={entry.kind} value={entry.kind}>{entry.name}</option>)}
+      {!row && providers && cloud && <fieldset className="tw-dp-plane" disabled={busy}>
+        <legend>{d('plane_legend')}</legend>
+        <label className="tw-check"><input type="radio" name={`${id}-plane`} checked={plane === 'desktop'} disabled={catalog?.available === false}
+          onChange={() => choosePlane('desktop')} /> {d('plane_desktop')}</label>
+        <label className="tw-check"><input type="radio" name={`${id}-plane`} checked={plane === 'cloud'} onChange={() => choosePlane('cloud')} /> {d('plane_cloud')}</label>
+        <p className="tw-hint">{d(plane === 'cloud' ? 'plane_cloud_note' : 'plane_desktop_note')}</p>
+      </fieldset>}
+      {!row && !providers && <p className="tw-hint">{d('plane_cloud_note')}</p>}
+      {!row && <label>{d('form_kind')}<select value={kind} disabled={busy || !forms} onChange={event => { setKind(event.currentTarget.value as ProviderKind); setProblem(''); }}>
+        {(forms ?? []).map(entry => <option key={entry.kind} value={entry.kind}>{entry.name}</option>)}
       </select></label>}
-      <label>{d('form_name')}<input value={name} maxLength={80} disabled={busy} autoFocus onChange={event => setName(event.currentTarget.value)} /></label>
+      <label>{d('form_name')}<input value={name} maxLength={80} disabled={busy} autoFocus onChange={event => { attempt.current = undefined; setName(event.currentTarget.value); }} /></label>
       {row && <label className="tw-check"><input type="checkbox" checked={enabled} disabled={busy} onChange={event => setEnabled(event.target.checked)} /> {d('form_enabled')}</label>}
       {row && <label className="tw-check"><input type="checkbox" checked={change} disabled={busy} onChange={event => setChange(event.target.checked)} /> {d('form_change_connection')}</label>}
       {row?.secretSet !== undefined && <p className="tw-hint">{row.secretSet ? d('secret_saved') : d('secret_none')}. {change && d('form_change_hint')}</p>}
-      {change && form?.fields.map(field => {
-        const label = fieldLabel(form, field.name, d);
-        const value = values[field.name];
-        const fieldId = `${id}-${field.name}`;
-        const set = (next: string) => setValues(previous => ({ ...previous, [field.name]: next }));
-        if (field.type === 'file' || field.type === 'folder') {
-          const picked = typeof value === 'object' ? value : undefined;
-          return <div key={field.name} className="tw-dp-pick">
-            <span id={fieldId}>{label}{field.required && <span aria-hidden="true"> *</span>}</span>
-            <button type="button" disabled={busy} aria-describedby={fieldId} onClick={() => void pick(field.name, field.type as 'file' | 'folder')}>
-              {picked ? d('pick_change') : d(field.type === 'file' ? 'pick_file' : 'pick_folder')}
-            </button>
-            <span className="tw-hint tw-dp-path" title={picked?.path}>{picked?.path ?? d('pick_none')}</span>
-          </div>;
-        }
-        if (field.type === 'select') return <label key={field.name}>{label}
-          <select value={typeof value === 'string' ? value : ''} disabled={busy} onChange={event => set(event.currentTarget.value)}>
-            {(field.options ?? []).map(option => <option key={option} value={option}>{OPTION_KEYS[option] ? d(OPTION_KEYS[option]!) : option}</option>)}
-          </select></label>;
-        return <label key={field.name}>{label}{field.required && <span aria-hidden="true"> *</span>}
-          <input type={field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text'} autoComplete="off" spellCheck={false}
-            value={typeof value === 'string' ? value : ''} disabled={busy} onChange={event => set(event.currentTarget.value)} />
-          {field.name === 'password' && <span className="tw-hint">{d('secret_blank_hint')}</span>}
-        </label>;
-      })}
+      {change && form && <ProviderFields form={form} fields={form.fields} values={values} plane={plane} busy={busy} d={d} onChange={set} onPick={(field, type) => void pick(field, type)} />}
       {problem && <p role="alert" className="tw-error">{problem}</p>}
       {error && <p role="alert" className="tw-error">{providerErrorText(error, d)}</p>}
       <div className="tw-dialog-actions">
@@ -271,31 +342,98 @@ export function ProviderDialog({ providers, locale, row, onClose, onSaved }: {
   </Modal>;
 }
 
+/**
+ * Replace the credential of a cloud provider, or change its connection (the stored credential stays). The credential is sent once;
+ * its fields are cleared as soon as the service has it.
+ */
+export function CloudEditDialog({ cloud, locale, row, mode, onClose, onSaved }: {
+  cloud: CloudProvidersApi; locale: string; row: CloudProviderRow; mode: 'credential' | 'connection'; onClose(): void; onSaved(): void;
+}): ReactElement {
+  const t = useTeamsText(locale), d = dataText(locale);
+  const full = cloudForm(row.kind);
+  const form = useMemo((): ProviderForm => ({ ...full, fields: mode === 'credential' ? secretFields(full) : connectionFields(full) }), [full, mode]);
+  const [name, setName] = useState(row.name);
+  const [values, setValues] = useState<FormValues>(() => mode === 'credential' ? formDefaults(form) : connectionValues(row));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [problem, setProblem] = useState('');
+  const mounted = useRef(true);
+  const operation = useRef<string>();
+  useEffect(() => () => { mounted.current = false; }, []);
+
+  const edit = (): void => { operation.current = undefined; };
+  async function submit(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (busy) return;
+    const missing = missingFields(form, values);
+    if (missing.length) { setProblem(d('form_missing_fmt', missing.map(field => fieldLabel(form, field, d)).join(', '))); return; }
+    const label = name.trim();
+    if (mode === 'connection' && !label) { setProblem(d('form_missing_fmt', d('form_name'))); return; }
+    const connection = mode === 'connection' ? cloudConnectionOf(row.kind, values) : undefined;
+    const changed = connection && !sameConnection(connection, row.connection);
+    if (mode === 'connection' && !changed && label === row.name) { onClose(); return; }
+    setBusy(true); setError(''); setProblem('');
+    try {
+      const same = operation.current ??= randomId('op');
+      await cloud.update({ provider: row.provider, operation: same, expectedVersion: row.version,
+        ...(mode === 'credential' ? { secret: cloudSecretOf(row.kind, values) } : { ...(label === row.name ? {} : { name: label }), ...(changed ? { connection } : {}) }) });
+      // The credential is in the service now: nothing of it stays in this form.
+      if (mounted.current) setValues(previous => withoutSecrets(form, previous));
+      onSaved();
+    } catch (failure) { if (mounted.current) setError(codeOf(failure)); }
+    finally { if (mounted.current) setBusy(false); }
+  }
+
+  return <Modal title={d(mode === 'credential' ? 'cf_replace_title_fmt' : 'cf_change_title_fmt', row.name)} locked={busy} onClose={onClose}>
+    <form className="tw-form tw-dp-form" onSubmit={event => void submit(event)} noValidate>
+      <p className="tw-hint">{d(mode === 'credential' ? 'cf_replace_hint' : 'cf_change_hint')}</p>
+      {mode === 'connection' && <label>{d('form_name')}<input value={name} maxLength={80} disabled={busy} onChange={event => { edit(); setName(event.currentTarget.value); }} /></label>}
+      <ProviderFields form={form} fields={form.fields} values={values} plane="cloud" busy={busy} d={d}
+        onChange={(field, value) => { edit(); setValues(previous => ({ ...previous, [field]: value })); }} />
+      {problem && <p role="alert" className="tw-error">{problem}</p>}
+      {error && <p role="alert" className="tw-error">{providerErrorText(error, d)}</p>}
+      <div className="tw-dialog-actions">
+        <button type="button" disabled={busy} onClick={onClose}>{t('common_cancel')}</button>
+        <button type="submit" className="tw-primary" disabled={busy}>{d('form_save')}</button>
+      </div>
+    </form>
+  </Modal>;
+}
+
 // ------------------------------------------------------------------------------------------------ the provider page
 
-export function ProviderPage({ providers, locale, node, autoTest, onChanged, onRemoved }: {
-  providers: DataProvidersApi | undefined; locale: string; node: ProviderNode; autoTest?: boolean; onChanged(): void; onRemoved(): void;
+/**
+ * One provider. A provider on this Mac can be tested, edited and removed here. A cloud provider shows what the service says of it (the
+ * hint and that a credential is set, never the credential) and can be tested, have its credential replaced or its connection changed,
+ * be turned on or off, and be removed.
+ */
+export function ProviderPage({ providers, cloud, locale, node, autoTest, onChanged, onRemoved }: {
+  providers: DataProvidersApi | undefined; cloud?: CloudProvidersApi; locale: string; node: ProviderNode; autoTest?: boolean; onChanged(): void; onRemoved(): void;
 }): ReactElement {
   const d = dataText(locale);
   const id = useId();
-  const { row } = node;
+  const { row, cloud: hosted } = node;
   const [check, setCheck] = useState<ProviderCheck>();
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [editing, setEditing] = useState(false);
+  const [cloudEdit, setCloudEdit] = useState<'credential' | 'connection'>();
+  const [toggling, setToggling] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState('');
   const life = useRef(0);
 
   const test = useCallback(async (): Promise<void> => {
-    if (!providers || !row) return;
+    const run = hosted ? cloud && (() => cloud.check(hosted.provider)) : providers && row && (() => providers.test(row.provider));
+    if (!run) return;
     const mark = ++life.current;
-    setTesting(true); setError(''); setCheck(undefined);
-    try { const result = await providers.test(row.provider); if (life.current === mark) setCheck(result); }
+    setTesting(true); setError(''); setCheck(undefined); setNotice('');
+    try { const result = await run(); if (life.current === mark) setCheck(result); }
     catch (failure) { if (life.current === mark) setError(codeOf(failure)); }
     finally { if (life.current === mark) setTesting(false); }
-  }, [providers, row]);
+  }, [providers, cloud, row, hosted]);
 
   useEffect(() => {
     if (autoTest && node.browsable) void test();
@@ -305,13 +443,29 @@ export function ProviderPage({ providers, locale, node, autoTest, onChanged, onR
   }, []);
 
   async function remove(): Promise<void> {
-    if (!providers) return;
     setRemoving(true); setRemoveError('');
-    try { await providers.remove(node.id); onRemoved(); }
-    catch (failure) { setRemoveError(codeOf(failure)); setRemoving(false); }
+    try {
+      if (hosted) await cloud?.remove(node.id); else await providers?.remove(node.id);
+      onRemoved();
+    } catch (failure) { setRemoveError(codeOf(failure)); setRemoving(false); }
   }
 
-  const rows: [string, string][] = row ? [
+  async function toggle(): Promise<void> {
+    if (!cloud || !hosted) return;
+    setToggling(true); setError(''); setNotice('');
+    try {
+      await cloud.update({ provider: hosted.provider, operation: randomId('op'), expectedVersion: hosted.version, enabled: !hosted.enabled });
+      setCheck(undefined); onChanged();
+    } catch (failure) { setError(codeOf(failure)); }
+    finally { setToggling(false); }
+  }
+
+  const rows: [string, string][] = hosted ? [
+    [d('form_kind'), PROVIDER_KIND_NAMES[hosted.kind]],
+    [d('p_status'), nodeStateText(node, d)],
+    [d('p_hint'), hosted.hint],
+    [d('p_credential'), hosted.secretSet ? d('secret_set') : d('secret_unset')],
+  ] : row ? [
     [d('form_kind'), PROVIDER_KIND_NAMES[row.kind]],
     [d('p_status'), providerStateText(node.state, d)],
     [d('p_computer'), row.device],
@@ -324,6 +478,13 @@ export function ProviderPage({ providers, locale, node, autoTest, onChanged, onR
         <h2 id={`${id}-title`}>{node.name}</h2>
         <p className="tw-hint"><ProviderBadge node={node} locale={locale} /></p>
       </div>
+      {cloud && hosted && <div className="tw-dp-actions">
+        {node.browsable && <button type="button" disabled={testing} onClick={() => void test()}>{testing ? d('p_testing') : d('p_test')}</button>}
+        <button type="button" onClick={() => { setNotice(''); setCloudEdit('credential'); }}>{d('p_replace')}</button>
+        <button type="button" onClick={() => { setNotice(''); setCloudEdit('connection'); }}>{d('p_change')}</button>
+        <button type="button" disabled={toggling} onClick={() => void toggle()}>{hosted.enabled ? d('p_turn_off') : d('p_turn_on')}</button>
+        <button type="button" className="tw-danger-btn" onClick={() => { setRemoveError(''); setConfirm(true); }}>{d('p_remove')}</button>
+      </div>}
       {providers && row && <div className="tw-dp-actions">
         {node.browsable && <button type="button" disabled={testing} onClick={() => void test()}>{testing ? d('p_testing') : d('p_test')}</button>}
         {row.mine && <button type="button" onClick={() => setEditing(true)}>{d('p_edit')}</button>}
@@ -332,23 +493,30 @@ export function ProviderPage({ providers, locale, node, autoTest, onChanged, onR
     </header>
     {node.state === 'elsewhere' && row && <p>{d('p_elsewhere_fmt', row.device)}</p>}
     {node.state === 'unregistered' && <p role="status">{d('p_unregistered')}</p>}
-    {node.state === 'disabled' && <p>{d('p_disabled')}</p>}
+    {node.state === 'disabled' && <p>{d(hosted ? 'e_disabled' : 'p_disabled')}</p>}
+    {hosted?.enabled && <p className="tw-hint">{d('p_cloud_always')}</p>}
     {row?.host && !row.host.connected && node.browsable && <p role="status">{d('p_not_connected')}</p>}
     {rows.length > 0 && <dl className="tw-dp-facts">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
     {check && <p role="status">{d('p_test_ok_fmt', check.version)} {check.readOnly === true ? d('p_test_readonly') : check.readOnly === false ? d('p_test_writable') : ''}</p>}
+    {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="tw-error">{providerErrorText(error, d)}</p>}
     {editing && providers && row && <ProviderDialog providers={providers} locale={locale} row={row} onClose={() => setEditing(false)}
       onSaved={() => { setEditing(false); setCheck(undefined); onChanged(); }} />}
-    {confirm && <Confirm title={d('p_remove_title_fmt', node.name)} body={d('p_remove_body')} action={d('p_remove')} danger busy={removing} locale={locale}
+    {cloudEdit && cloud && hosted && <CloudEditDialog cloud={cloud} locale={locale} row={hosted} mode={cloudEdit} onClose={() => setCloudEdit(undefined)}
+      onSaved={() => { setCloudEdit(undefined); setCheck(undefined); setNotice(d(cloudEdit === 'credential' ? 'p_replaced' : 'p_changed')); onChanged(); }} />}
+    {confirm && <Confirm title={d('p_remove_title_fmt', node.name)} body={d(hosted ? 'p_remove_body_cloud' : 'p_remove_body')} action={d('p_remove')} danger busy={removing} locale={locale}
       message={removeError ? providerErrorText(removeError, d) : undefined} onConfirm={() => void remove()} onClose={() => setConfirm(false)} />}
   </section>;
 }
 
 // ------------------------------------------------------------------------------------------------ a table
 
-/** The columns of a table and a preview of its rows, and the way to make it a live dataset. */
-export function TableBrowser({ providers, locale, node, namespace, table, onRegistered }: {
-  providers: DataProvidersApi; locale: string; node: ProviderNode; namespace: string; table: string; onRegistered(dataset: string): void;
+/**
+ * The columns of a table and the way to make it a live dataset. A table on this Mac also shows a preview of its rows; a table of a cloud
+ * provider has none until it is a dataset, because the service runs queries only for a dataset's own readers (`queryLive`).
+ */
+export function TableBrowser({ providers, cloud, locale, node, namespace, table, onRegistered }: {
+  providers?: DataProvidersApi; cloud?: CloudProvidersApi; locale: string; node: ProviderNode; namespace: string; table: string; onRegistered(dataset: string): void;
 }): ReactElement {
   const t = useTeamsText(locale), d = dataText(locale);
   const id = useId();
@@ -360,15 +528,19 @@ export function TableBrowser({ providers, locale, node, namespace, table, onRegi
   const load = useCallback(async (): Promise<void> => {
     const mark = ++life.current;
     setError(''); setDescribed(undefined);
-    try { const result = await providers.describeTable({ provider: node.id, namespace, table }); if (life.current === mark) setDescribed(result.table); }
-    catch (failure) { if (life.current === mark) setError(codeOf(failure)); }
-  }, [providers, node.id, namespace, table]);
+    try {
+      const input = { provider: node.id, namespace, table };
+      const result = await (node.plane === 'cloud' ? cloud?.describeTable(input) : providers?.describeTable(input));
+      if (result && life.current === mark) setDescribed(result.table);
+    } catch (failure) { if (life.current === mark) setError(codeOf(failure)); }
+  }, [providers, cloud, node.id, node.plane, namespace, table]);
   useEffect(() => { void load(); return () => { life.current++; }; }, [load]);
 
   const columns = useMemo((): GridColumn[] => described ? supportedColumns(described).map(column => ({ name: column.name, label: column.name, kind: columnKind(column.shape) })) : [], [described]);
   const keys = useMemo(() => described?.key ?? [], [described]);
-  const run = useCallback((query: Parameters<typeof providers.query>[0]['query']) =>
-    providers.query({ target: 'table', provider: node.id, namespace, table, ...(keys.length ? { key: keys } : {}), query }), [providers, node.id, namespace, table, keys]);
+  const run = useCallback((query: Parameters<DataProvidersApi['query']>[0]['query']) =>
+    providers!.query({ target: 'table', provider: node.id, namespace, table, ...(keys.length ? { key: keys } : {}), query }), [providers, node.id, namespace, table, keys]);
+  const preview = node.plane === 'desktop' && providers;
 
   return <section className="tw-dsw-detail tw-dp-table" aria-labelledby={`${id}-title`}>
     <header className="tw-dsw-detail-head">
@@ -393,19 +565,25 @@ export function TableBrowser({ providers, locale, node, namespace, table, onRegi
         </table>
       </div>
       <h3>{d('t_preview')}</h3>
-      <QueryGrid key={`${node.id}/${namespace}/${table}`} locale={locale} columns={columns} keys={keys} capabilities={node.row?.capabilities.query}
-        filterable caption={d('t_preview')} run={run} />
+      {preview
+        ? <QueryGrid key={`${node.id}/${namespace}/${table}`} locale={locale} columns={columns} keys={keys} capabilities={node.row?.capabilities.query}
+          filterable caption={d('t_preview')} run={run} />
+        : <p className="tw-hint">{d('t_cloud_no_preview')}</p>}
     </>}
-    {creating && described && <RegisterDialog providers={providers} locale={locale} provider={node.id} namespace={namespace} table={described}
+    {creating && described && <RegisterDialog providers={providers} cloud={cloud} locale={locale} node={node} namespace={namespace} table={described}
       onClose={() => setCreating(false)} onRegistered={dataset => { setCreating(false); onRegistered(dataset); }} />}
   </section>;
 }
 
-function RegisterDialog({ providers, locale, provider, namespace, table, onClose, onRegistered }: {
-  providers: DataProvidersApi; locale: string; provider: string; namespace: string; table: CatalogTable; onClose(): void; onRegistered(dataset: string): void;
+function RegisterDialog({ providers, cloud, locale, node, namespace, table, onClose, onRegistered }: {
+  providers?: DataProvidersApi; cloud?: CloudProvidersApi; locale: string; node: ProviderNode; namespace: string; table: CatalogTable; onClose(): void; onRegistered(dataset: string): void;
 }): ReactElement {
   const t = useTeamsText(locale), d = dataText(locale);
+  const provider = node.id;
   const [draft, setDraft] = useState<RegisterDraft>(() => registerDraftOf(table));
+  /** A cloud dataset is created with an operation ID, so a retry after a lost answer is the same creation until the choices change. */
+  const attempt = useRef<{ dataset: string; operation: string }>();
+  const change = (next: RegisterDraft): void => { attempt.current = undefined; setDraft(next); };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [problem, setProblem] = useState('');
@@ -422,7 +600,16 @@ function RegisterDialog({ providers, locale, provider, namespace, table, onClose
     const bad = registerProblem(table, draft);
     if (bad) { setProblem(d(bad === 'columns' ? 'r_problem_columns' : bad === 'key' ? 'r_problem_key' : 'r_problem_partition')); return; }
     setBusy(true); setError(''); setProblem('');
-    try { const result = await providers.registerDataset(registerInput(provider, namespace, table, draft)); onRegistered(result.dataset); }
+    try {
+      if (node.plane === 'cloud' && cloud) {
+        const same = attempt.current ??= { dataset: randomId('ds'), operation: randomId('op') };
+        const { schema } = await cloud.describeTable({ provider, namespace, table: table.name, key: draft.key, columns: draft.columns });
+        if (!schema) throw new Error('INVALID_DATA');
+        await cloud.createLive({ ...same, schema,
+          backing: { provider, namespace, table: table.name, key: draft.key, ...(draft.partition ? { partition: draft.partition } : {}) } });
+        onRegistered(same.dataset);
+      } else if (providers) onRegistered((await providers.registerDataset(registerInput(provider, namespace, table, draft))).dataset);
+    }
     catch (failure) { if (mounted.current) setError(codeOf(failure)); }
     finally { if (mounted.current) setBusy(false); }
   }
@@ -433,15 +620,15 @@ function RegisterDialog({ providers, locale, provider, namespace, table, onClose
       <fieldset disabled={busy}>
         <legend>{d('r_columns')}</legend>
         {shown.map(column => <label key={column.name} className="tw-check"><input type="checkbox" checked={draft.columns.includes(column.name)}
-          onChange={event => setDraft(withColumns(table, draft, toggle(draft.columns, column.name, event.target.checked)))} /> {column.name}</label>)}
+          onChange={event => change(withColumns(table, draft, toggle(draft.columns, column.name, event.target.checked)))} /> {column.name}</label>)}
       </fieldset>
       <fieldset disabled={busy}>
         <legend>{d('r_key')}</legend>
         <p className="tw-hint">{d('r_key_hint')}</p>
         {keys.map(name => <label key={name} className="tw-check"><input type="checkbox" checked={draft.key.includes(name)}
-          onChange={event => setDraft({ ...draft, key: toggle(draft.key, name, event.target.checked) })} /> {name}</label>)}
+          onChange={event => change({ ...draft, key: toggle(draft.key, name, event.target.checked) })} /> {name}</label>)}
       </fieldset>
-      <label>{d('r_partition')}<select value={draft.partition} disabled={busy} onChange={event => setDraft({ ...draft, partition: event.currentTarget.value })}>
+      <label>{d('r_partition')}<select value={draft.partition} disabled={busy} onChange={event => change({ ...draft, partition: event.currentTarget.value })}>
         <option value="">{d('r_partition_none')}</option>
         {partitions.map(name => <option key={name} value={name}>{name}</option>)}
       </select><span className="tw-hint">{d('r_partition_hint')}</span></label>

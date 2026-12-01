@@ -173,7 +173,9 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
       return { value };
     } catch (error) {
       // Electron's invoke error serialization discards custom error fields.
-      const code = error instanceof Error && /^[A-Z_]{3,60}$/u.test(error.message) ? error.message : 'SERVICE_UNAVAILABLE';
+      // The Data service names a query's refusal in lower case (`invalid_query`); the renderer knows every code in capitals.
+      const code = error instanceof Error && /^[A-Z_]{3,60}$/u.test(error.message) ? error.message
+        : error instanceof Error && /^[a-z]+(?:_[a-z]+)+$/u.test(error.message) && error.message.length <= 60 ? error.message.toUpperCase() : 'SERVICE_UNAVAILABLE';
       return { error: code };
     }
   });

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { CatalogColumn, CatalogTable, ProviderForm, ProviderRow, QueryCapabilities } from '../../../packages/teams/data-providers.js';
+import type { CatalogColumn, CatalogTable, CloudProviderRow, ProviderForm, ProviderRow, QueryCapabilities } from '../../../packages/teams/data-providers.js';
 import { PROVIDER_FORMS } from '../../../packages/teams/data-providers.js';
 import { DATA_KEYS, DATA_ROWS, dataText } from '../../../packages/teams/data-text.js';
 import {
   canPage, columnKind, connectionOf, discoveredDataset, filterOps, filterValue, formDefaults, gridQuery, keyCandidates, liveFailure, missingFields,
   parseSelection, partitionCandidates, partitionList, partitionsOffered, providerFailure, providerNodes, providerState, registerDraftOf, registerInput,
-  registerProblem, reportColumns, reportProblem, reportSpecOf, selectionKey, shareModes, withColumns, type ReportDraft,
+  registerProblem, reportColumns, reportProblem, reportSpecOf, selectionKey, shareModes, withColumns, withoutSecrets, cloudState, type ReportDraft,
 } from '../../../packages/teams/provider-model.js';
 
 const caps = (query: Partial<QueryCapabilities> = {}): ProviderRow['capabilities'] => ({
@@ -16,6 +16,10 @@ const row = (provider: string, patch: Partial<ProviderRow> = {}): ProviderRow =>
   provider, plane: 'desktop', kind: 'postgres', name: provider, device: 'Mac A', version: 1, registered: true, enabled: true, online: true, capabilities: caps(), mine: true, ...patch,
 });
 const column = (name: string, shape: Record<string, unknown>, patch: Partial<CatalogColumn> = {}): CatalogColumn => ({ name, shape, nullable: false, native: 'x', ...patch });
+const cloudRow = (provider: string, patch: Partial<CloudProviderRow> = {}): CloudProviderRow => ({
+  provider, plane: 'cloud', kind: 'postgres', name: provider, version: 2, enabled: true, online: true, capabilities: caps(),
+  connection: { host: 'db.example.com', port: 5432, database: 'app', user: 'reader' }, secretSet: true, hint: 'reader@db.example.com', ...patch,
+});
 const orders: CatalogTable = {
   name: 'orders', kind: 'table', key: ['id'],
   columns: [column('id', { type: 'integer' }), column('region', { type: 'string' }), column('status', { type: ['string', 'null'] }, { nullable: true }),
@@ -34,7 +38,7 @@ test('a provider is online, offline, off, on another computer or never registere
 
 test('provider groups are listed by name; only one configured here, registered and on can be browsed; providers only live datasets name come last', () => {
   const nodes = providerNodes(
-    [row('p2', { name: 'Warehouse' }), row('p1', { name: 'Analytics', mine: false }), row('p3', { name: 'Archive', enabled: false })],
+    [row('p2', { name: 'Warehouse' }), row('p1', { name: 'Analytics', mine: false }), row('p3', { name: 'Archive', enabled: false })], [],
     new Map([['p9', { id: 'p9', name: 'Friend DB', plane: 'desktop', online: true }], ['p2', { id: 'p2', name: 'Warehouse', plane: 'desktop', online: true }]]),
   );
   assert.deepEqual(nodes.map(node => [node.name, node.state, node.browsable]), [
@@ -42,7 +46,20 @@ test('provider groups are listed by name; only one configured here, registered a
   ]);
   assert.equal(nodes.at(-1)!.kind, undefined, 'a provider known only from a live dataset has no configuration to show');
   // Web lists no providers: the live datasets still name theirs.
-  assert.deepEqual(providerNodes(undefined, new Map([['p9', { id: 'p9', name: 'Friend DB', plane: 'desktop', online: false }]])).map(node => [node.name, node.state, node.browsable]), [['Friend DB', 'offline', false]]);
+  assert.deepEqual(providerNodes(undefined, undefined, new Map([['p9', { id: 'p9', name: 'Friend DB', plane: 'desktop', online: false }]])).map(node => [node.name, node.state, node.browsable]), [['Friend DB', 'offline', false]]);
+});
+
+test('a provider the service runs is always available while it is on, browsable without a Mac, and sorts with the others by name', () => {
+  const nodes = providerNodes([row('p1', { name: 'Zeta files', kind: 'files' })], [cloudRow('c1', { name: 'Analytics' }), cloudRow('c2', { name: 'Archive', enabled: false })],
+    new Map([['c1', { id: 'c1', name: 'Analytics', plane: 'cloud', online: true }], ['c9', { id: 'c9', name: 'Shared cloud', plane: 'cloud', online: true }]]));
+  assert.deepEqual(nodes.map(node => [node.name, node.plane, node.state, node.browsable]), [
+    ['Analytics', 'cloud', 'online', true], ['Archive', 'cloud', 'disabled', false], ['Zeta files', 'desktop', 'online', true], ['Shared cloud', 'cloud', 'online', false],
+  ]);
+  assert.equal(nodes[0]!.cloud!.hint, 'reader@db.example.com');
+  assert.equal(nodes[0]!.row, undefined);
+  assert.equal(cloudState(cloudRow('c', { enabled: false })), 'disabled');
+  // The same provider listed by the service and named by a dataset is one node.
+  assert.equal(nodes.filter(node => node.id === 'c1').length, 1);
 });
 
 test('a discovered row is an own dataset, live when it names the provider it reads through; shared rows are not listed', () => {
@@ -169,6 +186,32 @@ test('an offline owner is its own state, apart from a missing host, lost access,
   assert.equal(liveFailure('DATA_UNAVAILABLE'), 'other');
 });
 
+test('the codes of the cloud plane have a message each, and a query refusal reads the same in lower case, as the service sends it', () => {
+  assert.equal(liveFailure('invalid_query'), 'query');
+  assert.equal(liveFailure('projection_exceeds_grant'), 'query');
+  assert.equal(liveFailure('scan_budget_exceeded'), 'query');
+  assert.equal(liveFailure('provider_unavailable'), 'host');
+  assert.equal(liveFailure('PROVIDER_BUSY'), 'busy');
+  assert.equal(liveFailure('PROVIDER_DISABLED'), 'disabled');
+  assert.equal(liveFailure('PROVIDER_CREDENTIAL'), 'credential');
+  assert.equal(liveFailure('PROVIDER_ADDRESS'), 'address');
+  assert.equal(providerFailure('PROVIDER_BUSY'), 'busy');
+  assert.equal(providerFailure('PROVIDER_DISABLED'), 'disabled');
+  assert.equal(providerFailure('PROVIDER_ADDRESS'), 'address');
+  assert.equal(providerFailure('PROVIDER_CREDENTIAL'), 'credential');
+  assert.equal(providerFailure('PROVIDER_PLANE'), 'plane');
+  // Asking the wrong plane's command is the client's mistake, never something to fix by hand.
+  for (const code of ['USE_OPEN_LIVE', 'USE_QUERY_LIVE', 'USE_PREPARE_CAPTURE', 'USE_CAPTURE_REPORT']) {
+    assert.equal(liveFailure(code), 'other', code);
+    assert.equal(providerFailure(code), 'other', code);
+  }
+  for (const locale of ['en', 'zh-Hans', 'zh-TW', 'ja', 'ko']) {
+    const d = dataText(locale);
+    const texts = new Set([d('e_busy'), d('e_disabled'), d('e_address'), d('e_credential'), d('e_plane'), d('e_other'), d('l_busy'), d('l_disabled'), d('l_credential'), d('l_address'), d('l_other')]);
+    assert.equal(texts.size, 11, `${locale}: every failure reads differently`);
+  }
+});
+
 test('removing a provider that live datasets read through is told apart from every other failure', () => {
   assert.equal(providerFailure('PROVIDER_IN_USE'), 'inUse');
   assert.equal(providerFailure('CREDENTIAL_STORE_UNAVAILABLE'), 'keychain');
@@ -202,6 +245,23 @@ test('the connection carries typed values, leaves out empty optional fields, and
   assert.deepEqual(connectionOf('files', { location: { pick: 'tok', path: '/Users/me/data' } }), { kind: 'files', location: { pick: 'tok' } });
   assert.deepEqual(connectionOf('mongodb', { uri: ' mongodb://h/db ', database: '', tls: 'verify' }), { kind: 'mongodb', uri: 'mongodb://h/db', tls: 'verify' });
   assert.deepEqual(connectionOf('redis', { url: 'rediss://h', prefix: 'app:', value: 'hash', tls: 'verify' }), { kind: 'redis', url: 'rediss://h', prefix: 'app:', value: 'hash', tls: 'verify' });
+});
+
+test('a credential field is emptied once the service has it, and nothing else is', () => {
+  const form = formOf('postgres');
+  assert.deepEqual(withoutSecrets(form, { host: 'db', port: '5432', database: 'shop', user: 'ro', password: 'pw', tls: 'verify' }),
+    { host: 'db', port: '5432', database: 'shop', user: 'ro', password: '', tls: 'verify' });
+  const objects = formOf('objects');
+  assert.deepEqual(withoutSecrets(objects, { endpoint: 'https://s3.amazonaws.com', accessKeyId: 'AK', secretAccessKey: 'SK', bucket: 'b' }),
+    { endpoint: 'https://s3.amazonaws.com', accessKeyId: '', secretAccessKey: '', bucket: 'b' });
+});
+
+test('an object storage form on this Mac asks for the bucket and both keys, and sends the keys as they were typed', () => {
+  const form = formOf('objects');
+  assert.deepEqual(missingFields(form, formDefaults(form)), ['endpoint', 'region', 'bucket', 'accessKeyId', 'secretAccessKey']);
+  assert.equal(formDefaults(form).style, 'virtual');
+  assert.deepEqual(connectionOf('objects', { endpoint: ' https://r2.example.com ', region: 'auto', bucket: 'b', prefix: '', style: 'path', accessKeyId: ' id ', secretAccessKey: ' sk ', tls: 'verify' }),
+    { kind: 'objects', endpoint: 'https://r2.example.com', region: 'auto', bucket: 'b', style: 'path', accessKeyId: 'id', secretAccessKey: ' sk ', tls: 'verify' });
 });
 
 // ---------------------------------------------------------------------------------------------------- reports

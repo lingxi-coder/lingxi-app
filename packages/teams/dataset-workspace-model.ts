@@ -1,3 +1,4 @@
+import type { ProviderPlane } from './data-providers.js';
 import { DATA_PROTOCOL_VERSION } from './dataset-resource.js';
 
 /**
@@ -40,7 +41,7 @@ export type Described = {
   mode?: 'stored' | 'live';
   /** The owner sees the table and partition of a live dataset; a reader sees only its kind, provider and key. */
   backing?: { kind: 'stored' } | { kind: 'table'; provider: string; key: string[]; namespace?: string; table?: string; partition?: string };
-  provider?: { id: string; name: string; online: boolean };
+  provider?: { id: string; name: string; plane: ProviderPlane; online: boolean };
 };
 export type RecordRef = { kind: 'record'; dataset: string; record: string; revision: number; schemaVersion: number };
 export type Row = { reference: RecordRef; value: Record<string, unknown>; partition: string; archived: boolean };

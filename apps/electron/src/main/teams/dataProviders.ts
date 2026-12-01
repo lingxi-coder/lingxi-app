@@ -202,6 +202,8 @@ const connectionInput = z.discriminatedUnion('kind', [
   z.object({ kind: z.enum(['sqlite', 'files']), location: picked }).strict(),
   z.object({ kind: z.literal('mongodb'), uri: text(MAX_SECRET), database: text(64).optional(), tls }).strict(),
   z.object({ kind: z.literal('redis'), url: text(MAX_SECRET), prefix: text(128), value: z.enum(['json', 'hash']).optional(), tls }).strict(),
+  z.object({ kind: z.literal('objects'), endpoint: text(512), region: text(64), bucket: text(222), prefix: text(512).optional(), style: z.enum(['virtual', 'path']),
+    accessKeyId: text(MAX_SECRET), secretAccessKey: text(MAX_SECRET), tls }).strict(),
 ]);
 
 const scalar = z.union([z.string().max(1024), z.number().finite(), z.boolean()]);
@@ -261,6 +263,8 @@ const keychainService = (provider: string): string => `com.lingxi.data.${provide
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[?::1\]?)$/iu;
 const HOST = /^(?:[A-Za-z0-9._-]{1,253}|\[?[0-9A-Fa-f:]{2,45}\]?)$/u;
 const PREFIX = /^[A-Za-z0-9_:./-]{1,128}$/u;
+const REGION = /^[A-Za-z0-9_-]{1,64}$/u;
+const BUCKET = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{1,220}[A-Za-z0-9])$/u;
 
 interface SecretPlan { account: string; value: string }
 interface RegistryPlan { connection: Record<string, unknown>; secrets: SecretPlan[]; path?: PickedLocation }
@@ -297,6 +301,17 @@ export function registryPlan(provider: string, input: ProviderConnectionInput, l
       return { connection: { url: ref('url'), prefixes: [input.prefix], value: input.value ?? 'json', ...isolated(local) },
         secrets: [{ account: 'url', value: input.url }] };
     }
+    case 'objects': {
+      const local = input.tls === 'local';
+      const prefix = input.prefix ?? '';
+      // The rules of core's `ObjectsConnection`: a name that cannot be a bucket, a region or a key prefix never reaches the host.
+      if (!REGION.test(input.region) || !BUCKET.test(input.bucket) || prefix.startsWith('/') || prefix.split('/').some(part => part === '.' || part === '..')) throw invalid();
+      // Plain http is for a server on this computer, and its bucket is in the path.
+      if (local && input.style !== 'path') throw invalid();
+      return { connection: { endpoint: objectsEndpoint(input.endpoint, local), region: input.region, bucket: input.bucket, prefix, style: input.style,
+        accessKeyId: ref('accessKeyId'), secretAccessKey: ref('secretAccessKey'), ...isolated(local) },
+      secrets: [{ account: 'accessKeyId', value: input.accessKeyId }, { account: 'secretAccessKey', value: input.secretAccessKey }] };
+    }
     case 'sqlite': {
       if (!location) throw invalid();
       return { connection: { path: location }, secrets: [] };
@@ -306,6 +321,15 @@ export function registryPlan(provider: string, input: ProviderConnectionInput, l
       return { connection: { root: location }, secrets: [] };
     }
   }
+}
+
+/** `https://host[:port]`, or `http://` to this computer; a path, a query or a login in it is refused, as core does. */
+function objectsEndpoint(value: string, local: boolean): string {
+  let url: URL;
+  try { url = new URL(value); } catch { throw invalid(); }
+  if (url.protocol !== (local ? 'http:' : 'https:') || (local && !LOOPBACK.test(url.hostname))) throw invalid();
+  if (url.username || url.password || url.search || url.hash || url.pathname !== '/') throw invalid();
+  return `${url.protocol}//${url.host}`;
 }
 
 function checkUrl(value: string, schemes: string[], local: boolean): void {

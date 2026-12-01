@@ -1,4 +1,5 @@
 import { DESKTOP_BRIDGE_GLOBAL } from '../../src/shared/desktopBridge';
+import { BOT_REPLY_THRESHOLDS_DEFAULT, type BotUi } from '../../src/shared/bots';
 import type { BotMarketRequest } from '../../src/shared/botMarket';
 import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
@@ -19,9 +20,15 @@ const now = Date.now();
 const chat = (uuid: string, title: string, minutesAgo: number) => ({
   uuid, title, modified_rfc3339: new Date(now - minutesAgo * MINUTE).toISOString(), message_count: 3, mode: 'code', path: `/fixture/transcripts/${uuid}.jsonl`,
 });
-const bots = [
-  { botId: 'alpha', name: 'Alpha', description: 'Writes things down', createdAt: now - 900 * MINUTE, updatedAt: now, revision: 1, workspaces: [], lastActivityAt: now - 30 * MINUTE },
-  { botId: 'beta', name: 'Beta', description: 'Reviews changes', createdAt: now - 800 * MINUTE, updatedAt: now, revision: 1, workspaces: [], lastActivityAt: now - 3 * MINUTE },
+const botDefaults = {
+  workspaces: [],
+  sandbox: { enabled: true, allowedDomains: [] },
+  scope: { localApps: [], datasets: [] },
+  autoReply: { policy: '', keywords: [], cooldownSec: 0, thresholds: BOT_REPLY_THRESHOLDS_DEFAULT, approval: 'never' },
+} satisfies Pick<BotUi, 'workspaces' | 'sandbox' | 'scope' | 'autoReply'>;
+const bots: BotUi[] = [
+  { ...botDefaults, botId: 'alpha', name: 'Alpha', description: 'Writes things down', createdAt: now - 900 * MINUTE, updatedAt: now, revision: 1, lastActivityAt: now - 30 * MINUTE },
+  { ...botDefaults, botId: 'beta', name: 'Beta', description: 'Reviews changes', createdAt: now - 800 * MINUTE, updatedAt: now, revision: 1, lastActivityAt: now - 3 * MINUTE },
 ];
 const chats: Record<string, ReturnType<typeof chat>[]> = {
   alpha: [chat('a-1', 'Plan the launch', 30), chat('a-2', 'Weekly notes', 60), chat('a-3', 'Draft the post', 90), chat('a-4', 'Fix the intro', 120), chat('a-5', 'Release checklist', 150), chat('a-6', 'Old ideas', 600), chat('a-7', 'Oldest thing', 700)],

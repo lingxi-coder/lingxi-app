@@ -46,8 +46,8 @@ try {
   await win.loadURL(url);
   await wait(`document.querySelector('${rail('Bots')}')`);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
-    ['Messages', 'Projects', 'Bots', 'Teams', 'Friends', 'Apps', 'Scheduled tasks', 'Review changes', 'Settings']);
-  assert.equal(await run(`document.querySelector('.desktop-rail-divider').previousElementSibling.getAttribute('aria-label')`), 'Apps');
+    ['Messages', 'Projects', 'Bots', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
+  assert.equal(await run(`document.querySelector('.desktop-rail-divider').previousElementSibling.getAttribute('aria-label')`), 'Datasets');
   assert.deepEqual(await marked(), ['Projects']);
   assert.equal(await shown('.sidebar-new-chat'), true);
   assert.equal(await run(`Array.from(document.querySelectorAll('.desktop-sidebar .sidebar-primary-action')).some(button => /^(Teams|Bots)$/.test(button.textContent.trim()))`), false, 'and does not repeat the rail');
@@ -151,14 +151,14 @@ try {
   await click('[aria-label="Open Bot"]');
   await wait(`document.querySelector('.desktop-window-toolbar .bots-detail-header h1')?.textContent === 'Alpha'`);
   assert.deepEqual(await marked(), ['Bots']);
-  assert.deepEqual(await run(`Array.from(document.querySelectorAll('.bots-tabs button')).map(button => button.textContent.trim())`),
-    ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Permissions', 'Package & Market']);
+  const expectedTabs = ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Package & Market'];
+  assert.deepEqual(await run(`Array.from(document.querySelectorAll('.bots-tabs button')).map(button => button.textContent.trim())`), expectedTabs);
   // The sections are a tablist: one tab in the tab order, the selected one, which the panel is labelled by; the arrow keys, Home and End move to a tab and select it.
   const tabs = '.bots-tabs[role="tablist"] [role="tab"]';
   const orientation = value => `document.querySelector('.bots-tabs')?.getAttribute('aria-orientation') === '${value}'`;
   const selectedTab = () => run(`document.querySelector('${tabs}[aria-selected="true"]')?.textContent.trim()`);
   await wait(orientation('vertical'));
-  assert.equal(await run(`document.querySelectorAll('${tabs}').length`), 9);
+  assert.equal(await run(`document.querySelectorAll('${tabs}').length`), expectedTabs.length);
   assert.equal(await selectedTab(), 'General');
   assert.equal(await run(`document.querySelectorAll('.bots-tabs button:not([role="tab"])').length`), 0, 'every button of the strip is a tab');
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${tabs}')).filter(tab => tab.tabIndex === 0).map(tab => tab.textContent)`), ['General'], 'only the selected tab is reached by Tab');
@@ -215,7 +215,7 @@ try {
   assert.equal(await run(`getComputedStyle(document.querySelector('.bots-market-grid')).gridTemplateColumns.split(' ').length`), 1);
   await run(`document.querySelector('${tabs}[aria-selected="true"]').focus()`);
   await press('ArrowLeft');
-  await wait(`document.activeElement?.textContent === 'Permissions' && document.activeElement.getAttribute('aria-selected') === 'true'`);
+  await wait(`document.activeElement?.textContent === 'Auto-reply' && document.activeElement.getAttribute('aria-selected') === 'true'`);
   win.setSize(1280, 850);
   await wait(orientation('vertical'));
   await run(`Array.from(document.querySelectorAll('${tabs}')).find(tab => tab.textContent === 'General').click()`);
@@ -385,7 +385,7 @@ try {
   await wait(`document.querySelector('${rail('Projects')}[aria-current=page]') && document.querySelector('.sidebar-new-chat')`);
   await delay(150);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
-    ['Messages', 'Projects', 'Teams', 'Friends', 'Apps', 'Scheduled tasks', 'Review changes', 'Settings']);
+    ['Messages', 'Projects', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
   assert.equal(await shown('.bots-page'), false);
   assert.equal((await calls()).filter(call => call[0] === 'updateSettings').length, 0);
   await menuAction('bots');

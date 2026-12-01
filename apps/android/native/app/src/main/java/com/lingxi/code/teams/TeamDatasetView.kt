@@ -6,6 +6,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,7 +39,9 @@ internal fun TeamDatasetButton(reference: DatasetResourceRef, grant: String, con
 
 private data class DatasetRead(val dataset: String, val command: JSONObject)
 private data class EditableDatasetRow(val reference: DatasetResourceRef.Record, val partition: String, val value: String)
-private data class DatasetPage(val title: String, val text: String, val next: Any?, val editable: List<EditableDatasetRow> = emptyList())
+/** The provider of a live dataset, as `describe` names it. Mobile never reads a live dataset's rows. */
+private data class LiveProvider(val name: String?, val online: Boolean?)
+private data class DatasetPage(val title: String, val text: String, val next: Any?, val editable: List<EditableDatasetRow> = emptyList(), val live: LiveProvider? = null)
 private data class DatasetEdit(val row: EditableDatasetRow, val value: String = row.value, val operation: String = UUID.randomUUID().toString())
 
 private fun readRequest(reference: DatasetResourceRef, next: Any?): DatasetRead = when (reference) {
@@ -52,7 +55,7 @@ private fun readRequest(reference: DatasetResourceRef, next: Any?): DatasetRead 
         .put("snapshot", reference.snapshot).put("block", next as? Int ?: 0))
     is DatasetResourceRef.ReportRelease -> DatasetRead(reference.dataset, JSONObject().put("action", "openReport")
         .put("release", reference.release).apply { if (next is String) put("after", next) })
-    is DatasetResourceRef.PageVersion -> throw TeamMessageFailure("INVALID_DATA")
+    is DatasetResourceRef.PageVersion, is DatasetResourceRef.Provider -> throw TeamMessageFailure("INVALID_DATA")
 }
 
 private fun rows(values: JSONArray, display: (JSONObject) -> String): String =
@@ -112,8 +115,14 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
         edit = null
         try {
             val read = readRequest(reference, next)
-            val editable = reference is DatasetResourceRef.Dataset &&
-                model.dataset(conversation, request(read.dataset, JSONObject().put("action", "describe"))).optString("access") == "edit"
+            val description = if (reference is DatasetResourceRef.Dataset) model.dataset(conversation, request(read.dataset, JSONObject().put("action", "describe"))) else null
+            if (description?.optString("mode") == "live") {
+                val provider = description.optJSONObject("provider")
+                page = DatasetPage(description.optJSONObject("schema")?.optString("title")?.takeIf { it.isNotEmpty() } ?: read.dataset, "", null,
+                    live = LiveProvider(provider?.optString("name")?.takeIf { it.isNotEmpty() }, provider?.takeIf { it.has("online") }?.optBoolean("online")))
+                return@LaunchedEffect
+            }
+            val editable = description?.optString("access") == "edit"
             page = readPage(reference, read.dataset, model.dataset(conversation, request(read.dataset, read.command)), editable)
         } catch (cancel: CancellationException) {
             throw cancel
@@ -162,6 +171,13 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
                     OutlinedTextField(value = change.value, enabled = !saving,
                         onValueChange = { edit = change.copy(value = it, operation = UUID.randomUUID().toString()) },
                         label = { Text(change.row.reference.record) })
+                } else if (current?.live != null) {
+                    current.live.name?.let { Text(stringResource(R.string.teams_dataset_provider_fmt, it)) }
+                    current.live.online?.let {
+                        Text(stringResource(if (it) R.string.teams_dataset_provider_online else R.string.teams_dataset_provider_offline),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(stringResource(R.string.teams_dataset_open_on_desktop))
                 } else if (current != null) {
                     SelectionContainer { Text(if (current.text.isEmpty()) stringResource(R.string.teams_dataset_no_rows) else current.text) }
                     current.editable.forEach { row ->
@@ -181,7 +197,7 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
                     Text(stringResource(if (problem == R.string.teams_data_conflict) R.string.common_retry else R.string.common_cancel))
                 }
             } else if (following != null) TextButton(onClick = { next = following; attempt++ }) { Text(stringResource(R.string.teams_dataset_next)) }
-            else if (problem != null || (page != null && reference is DatasetResourceRef.Dataset)) {
+            else if (problem != null || (page != null && page?.live == null && reference is DatasetResourceRef.Dataset)) {
                 TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.common_retry)) }
             }
         },

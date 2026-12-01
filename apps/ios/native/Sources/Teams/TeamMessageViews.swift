@@ -179,7 +179,6 @@ struct StreamUnreadDivider: View {
 struct TeamMessageCell: View {
     @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .body) private var percent: CGFloat = 100
-    @State private var openedReport: TeamReportLink?
     @State private var openedDataset = false
     let message: TeamMessage
     let grouped: Bool
@@ -223,9 +222,6 @@ struct TeamMessageCell: View {
         .padding(.horizontal, 12)
         .padding(.top, grouped ? 1 : 8)
         .padding(.bottom, 1)
-        .sheet(item: $openedReport) { reference in
-            TeamReportSheet(link: reference, conversation: context.conversation.id, model: context.model)
-        }
         .sheet(isPresented: $openedDataset) {
             if !recalled, let reference = message.resourceRef, let grant = message.resourceGrant {
                 TeamDatasetSheet(reference: reference, grant: grant, conversation: context.conversation.id, model: context.model)
@@ -277,17 +273,14 @@ struct TeamMessageCell: View {
             }
             if !recalled, let reference = message.resourceRef, message.resourceGrant != nil {
                 switch reference {
-                case .pageVersion:
+                case .pageVersion, .provider:
+                    // A page opens in the browser; a provider is not something a message opens, and mobile never reads one.
                     EmptyView()
                 case .dataset:
                     GridRow { datasetButton("teams_dataset_open_live") }
-                default:
+                case .record, .snapshot, .reportRelease:
                     GridRow { datasetButton("teams_dataset_open_fixed") }
                 }
-            }
-            if !recalled, let reference = TeamReportLink(message.text) {
-                GridRow { Button("teams_report_open") { openedReport = reference }
-                    .accessibilityIdentifier("teams.report.open." + message.id) }
             }
             if !recalled, let read = message.readFiles, !read.isEmpty {
                 GridRow {

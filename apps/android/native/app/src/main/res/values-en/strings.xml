@@ -3269,16 +3269,6 @@
     <string name="teams_bot_examples_hint">Examples add to your draft. Review and send when ready.</string>
     <string name="teams_data_unavailable">The record is unavailable or its access has changed.</string>
     <string name="teams_data_conflict">The record has changed. Open the latest revision before saving.</string>
-    <string name="teams_report_open">Open published report</string>
-    <string name="teams_report_latest">Open latest report</string>
-    <string name="teams_report_review">Open review case</string>
-    <string name="teams_report_reviewed">Review case open</string>
-    <string name="teams_report_title">Published report</string>
-    <string name="teams_report_version">Report version</string>
-    <string name="teams_report_version_published">Published version</string>
-    <string name="teams_report_version_latest">Latest version</string>
-    <string name="teams_report_review_partition">Review a partition</string>
-    <string name="teams_report_unavailable">Report unavailable</string>
     <string name="teams_share_link">Share link</string>
     <string name="teams_share_link_copied">Link copied</string>
     <string name="teams_share_link_failed">Couldn’t copy the link</string>
@@ -3552,6 +3542,10 @@
     <string name="teams_dataset_edit">Edit together</string>
     <string name="teams_dataset_share">Share data</string>
     <string name="teams_dataset_continue">Continue sharing</string>
+    <string name="teams_dataset_provider_fmt">Data provider: %1$s</string>
+    <string name="teams_dataset_provider_online">Online</string>
+    <string name="teams_dataset_provider_offline">Offline</string>
+    <string name="teams_dataset_open_on_desktop">This is live data. Open it on LingXi Desktop to see the records.</string>
     <string name="teams_bot_scope_title">What Bots can use in this chat</string>
     <string name="teams_bot_scope_note">A Bot can only use what its maintainer shared with the team. Uncheck what a Bot should not use in this chat.</string>
     <string name="teams_bot_scope_limit_title_fmt">Limit what %1$s can use here</string>

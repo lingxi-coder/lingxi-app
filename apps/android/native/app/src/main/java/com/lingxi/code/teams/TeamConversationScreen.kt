@@ -754,13 +754,11 @@ private fun MessageCell(
                             Text(stringResource(R.string.teams_dataset_open_page))
                         }
                     }
-                    if (!message.recalled && message.resourceRef !is DatasetResourceRef.PageVersion) {
+                    // A page opens in the browser, and a provider is not something a message opens: mobile never reads one.
+                    if (!message.recalled && message.resourceRef !is DatasetResourceRef.PageVersion && message.resourceRef !is DatasetResourceRef.Provider) {
                         val reference = message.resourceRef
                         val grant = message.resourceGrant
                         if (reference != null && grant != null) TeamDatasetButton(reference, grant, conversation.id, workspace.messagingModel)
-                    }
-                    if (!message.recalled) reportLink.matchEntire(message.text)?.let { link ->
-                        TeamReportButton(link, conversation.id, workspace.messagingModel)
                     }
                     // What the Bot's model was given, as the service checked it.
                     if (!message.recalled && message.readFiles.isNotEmpty()) Text(stringResource(R.string.teams_files_read_fmt, message.readFiles.joinToString(", ") { it.name }), Modifier.testTag("teams.message.read.${message.id}"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

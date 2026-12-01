@@ -3269,16 +3269,6 @@
     <string name="teams_bot_examples_hint">入力例は下書きに追加されます。内容を確認してから送信してください。</string>
     <string name="teams_data_unavailable">レコードを利用できないか、アクセス権が変更されました。</string>
     <string name="teams_data_conflict">レコードが更新されました。最新のリビジョンを開いてから保存してください。</string>
-    <string name="teams_report_open">公開時のレポートを開く</string>
-    <string name="teams_report_latest">最新のレポートを開く</string>
-    <string name="teams_report_review">確認案件を開く</string>
-    <string name="teams_report_reviewed">確認案件を開きました</string>
-    <string name="teams_report_title">公開済みレポート</string>
-    <string name="teams_report_version">レポートの版</string>
-    <string name="teams_report_version_published">公開時の版</string>
-    <string name="teams_report_version_latest">最新版</string>
-    <string name="teams_report_review_partition">確認する区分</string>
-    <string name="teams_report_unavailable">レポートを開けません</string>
     <string name="teams_share_link">リンクを共有</string>
     <string name="teams_share_link_copied">リンクをコピーしました</string>
     <string name="teams_share_link_failed">リンクをコピーできませんでした</string>
@@ -3552,6 +3542,10 @@
     <string name="teams_dataset_edit">共同編集</string>
     <string name="teams_dataset_share">データを共有</string>
     <string name="teams_dataset_continue">共有を続ける</string>
+    <string name="teams_dataset_provider_fmt">データプロバイダー：%1$s</string>
+    <string name="teams_dataset_provider_online">オンライン</string>
+    <string name="teams_dataset_provider_offline">オフライン</string>
+    <string name="teams_dataset_open_on_desktop">ライブデータです。レコードは LingXi Desktop で開いて確認してください。</string>
     <string name="teams_bot_scope_title">このチャットで Bot が使えるもの</string>
     <string name="teams_bot_scope_note">Bot が使えるのは、メンテナーがチームに共有したものだけです。このチャットで使わせたくないものは、チェックを外してください。</string>
     <string name="teams_bot_scope_limit_title_fmt">%1$s がここで使えるものを制限</string>

@@ -127,8 +127,9 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
                 "command" to objectOf("action" to "discover", "scope" to filter, "limit" to 50, "after" to after)), from = from)
             if (discoveryId != request || location != source) return
             val entries = result.getJSONArray("resources")
+            // A live dataset cannot be bound to a visualization: its rows stay with the provider.
             val found = (0 until entries.length()).map(entries::getJSONObject).filter { item ->
-                if (source == "shared") item.stringOrNull("via") != null else item.optBoolean("canShare")
+                item.optString("mode") != "live" && if (source == "shared") item.stringOrNull("via") != null else item.optBoolean("canShare")
             }
             choices = if (after == null) found else choices + found
             cursor = result.stringOrNull("cursor")

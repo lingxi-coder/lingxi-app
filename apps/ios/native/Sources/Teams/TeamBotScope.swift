@@ -14,7 +14,6 @@ struct TeamBotScopeApp: Decodable, Equatable, Identifiable, Sendable {
 
 /// One dataset of a published scope and what the Bot may do in it. A dataset appears once in a scope, so it is named by its id alone.
 struct TeamBotScopeDataset: Decodable, Equatable, Identifiable, Sendable {
-    let source: String
     let dataset: String
     let write: Bool
     let reportReview: Bool
@@ -41,9 +40,8 @@ struct TeamBotScope: Decodable, Equatable, Sendable {
     }
 }
 
-/// A dataset a Chat's narrowing names: the source it is read through and its id.
+/// A dataset a Chat's narrowing names, by its id.
 struct TeamBotScopeDatasetRef: Equatable, Sendable {
-    let source: String
     let dataset: String
 }
 
@@ -56,7 +54,7 @@ struct TeamBotScopeNarrowing: Equatable, Sendable {
     var payload: [String: Any] {
         var value: [String: Any] = [:]
         if let localApps { value["localApps"] = localApps }
-        if let datasets { value["datasets"] = datasets.map { ["source": $0.source, "dataset": $0.dataset] } }
+        if let datasets { value["datasets"] = datasets.map { ["dataset": $0.dataset] } }
         return value
     }
 }
@@ -99,7 +97,7 @@ enum TeamBotScopeRules {
         let have = published ?? .empty
         return TeamBotScope(
             localApps: have.localApps.filter { app in narrowing?.localApps?.contains(app.id) ?? true },
-            datasets: have.datasets.filter { row in narrowing?.datasets?.contains { $0.source == row.source && $0.dataset == row.dataset } ?? true })
+            datasets: have.datasets.filter { row in narrowing?.datasets?.contains { $0.dataset == row.dataset } ?? true })
     }
 
     /// What a Bot may use in a Chat, given its card and the Chat (`nil`: no Chat, so everything it published).
@@ -132,7 +130,7 @@ enum TeamBotScopeRules {
     /// maintainer publishes of it later is allowed too; `nil` (no narrowing at all) when nothing is left out of either. Only what is published is ever named.
     static func narrowing(of choice: TeamBotScopeChoice, in published: TeamBotScope) -> TeamBotScopeNarrowing? {
         let apps = published.localApps.filter { choice.localApps.contains($0.id) }.map(\.id)
-        let rows = published.datasets.filter { choice.datasets.contains($0.dataset) }.map { TeamBotScopeDatasetRef(source: $0.source, dataset: $0.dataset) }
+        let rows = published.datasets.filter { choice.datasets.contains($0.dataset) }.map { TeamBotScopeDatasetRef(dataset: $0.dataset) }
         let narrowApps = apps.count < published.localApps.count, narrowRows = rows.count < published.datasets.count
         guard narrowApps || narrowRows else { return nil }
         return TeamBotScopeNarrowing(localApps: narrowApps ? apps : nil, datasets: narrowRows ? rows : nil)
@@ -158,8 +156,8 @@ enum TeamBotScopeRules {
             if entry.keys.contains("datasets") {
                 guard let list = entry["datasets"] as? [[String: Any]] else { continue }
                 let refs = list.compactMap { row -> TeamBotScopeDatasetRef? in
-                    guard let source = row["source"] as? String, let dataset = row["dataset"] as? String else { return nil }
-                    return TeamBotScopeDatasetRef(source: source, dataset: dataset)
+                    guard let dataset = row["dataset"] as? String else { return nil }
+                    return TeamBotScopeDatasetRef(dataset: dataset)
                 }
                 guard refs.count == list.count else { continue }
                 rows = refs
@@ -186,11 +184,11 @@ enum TeamBotScopeRules {
         guard let text = value as? String else { return false }
         return text.range(of: pattern, options: .regularExpression) != nil
     }
-    /// A Local App id, and a dataset id with the source it is read through, as the service accepts them.
+    /// A Local App id and a dataset id, as the service accepts them.
     private static let appId = "\\A[A-Za-z0-9._:-]{1,128}\\z", dataId = "\\A[A-Za-z0-9_-]{1,64}\\z"
 
     /// A narrowing exactly as the service accepts it, in the `scope` of `setConversationBotScope`: `null` (lifted), or an object of two optional lists. A Local
-    /// App and a dataset appear once, a dataset by its id alone, and a row names its source and its id and nothing else.
+    /// App and a dataset appear once, a dataset by its id alone, and a row names its id and nothing else.
     static func validNarrowing(_ value: Any?) -> Bool {
         if value is NSNull { return true }
         guard let scope = value as? [String: Any], Set(scope.keys).isSubset(of: ["localApps", "datasets"]) else { return false }
@@ -199,7 +197,7 @@ enum TeamBotScopeRules {
                   list.allSatisfy({ matches($0, appId) }) else { return false }
         }
         if let datasets = scope["datasets"] {
-            guard let list = datasets as? [[String: Any]], list.count <= entries, list.allSatisfy({ Set($0.keys) == ["source", "dataset"] && matches($0["source"], dataId) && matches($0["dataset"], dataId) }),
+            guard let list = datasets as? [[String: Any]], list.count <= entries, list.allSatisfy({ Set($0.keys) == ["dataset"] && matches($0["dataset"], dataId) }),
                   Set(list.compactMap { $0["dataset"] as? String }).count == list.count else { return false }
         }
         return true

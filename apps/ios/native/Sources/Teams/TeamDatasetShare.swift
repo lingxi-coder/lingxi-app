@@ -19,11 +19,14 @@ struct TeamDatasetShareSheet: View {
         let fields: [String]
         let digest: String
         let people: [String]
+        let live: Bool
     }
 
     let context: TeamConversationContext
     @Environment(\.dismiss) private var dismiss
     @State private var items: [String] = []
+    /// The live datasets among `items` and the name of the provider each is read from; their rows stay with the provider.
+    @State private var providers: [String: String] = [:]
     @State private var cursor: String?
     @State private var choice: Choice?
     @State private var fields: Set<String> = []
@@ -41,7 +44,7 @@ struct TeamDatasetShareSheet: View {
                         Text(choice.title).font(.headline)
                         Text("teams_dataset_audience \(choice.people.map(personName).joined(separator: " · "))")
                         Picker("teams_dataset_access", selection: $mode) {
-                            ForEach(Mode.allCases, id: \.self) { Text($0.label).tag($0) }
+                            ForEach(choice.live ? [Mode.live] : Mode.allCases, id: \.self) { Text($0.label).tag($0) }
                         }.disabled(busy || operation != nil)
                         ForEach(choice.fields, id: \.self) { field in
                             Toggle(field, isOn: Binding(get: { fields.contains(field) }, set: { shown in
@@ -54,7 +57,12 @@ struct TeamDatasetShareSheet: View {
                     }.disabled(busy || fields.isEmpty)
                 } else {
                     ForEach(items, id: \.self) { dataset in
-                        Button(dataset) { Task { await select(dataset) } }.disabled(busy)
+                        Button { Task { await select(dataset) } } label: {
+                            VStack(alignment: .leading) {
+                                Text(dataset)
+                                if let provider = providers[dataset], !provider.isEmpty { Text("teams_dataset_provider \(provider)").font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }.disabled(busy)
                     }
                     if let cursor {
                         Button("teams_dataset_next") { Task { await discover(after: cursor) } }.disabled(busy)
@@ -106,12 +114,16 @@ struct TeamDatasetShareSheet: View {
             if let after { query["after"] = after }
             let page = try await read("", query)
             guard let rows = page["resources"] as? [[String: Any]] else { throw invalid }
+            var live: [String: String] = [:]
             let ids = rows.compactMap { row -> String? in
                 guard row["canShare"] as? Bool == true, row["via"] == nil || row["via"] is NSNull,
-                      let reference = row["reference"] as? [String: Any], reference["kind"] as? String == "dataset" else { return nil }
-                return reference["dataset"] as? String
+                      let reference = row["reference"] as? [String: Any], reference["kind"] as? String == "dataset",
+                      let dataset = reference["dataset"] as? String else { return nil }
+                if row["mode"] as? String == "live" { live[dataset] = (row["provider"] as? [String: Any])?["name"] as? String ?? "" }
+                return dataset
             }
             try Task.checkCancellation()
+            providers = after == nil ? live : providers.merging(live) { $1 }
             items = after == nil ? ids : items + ids.filter { !items.contains($0) }
             cursor = page["cursor"] as? String
         }
@@ -125,9 +137,12 @@ struct TeamDatasetShareSheet: View {
                   !properties.isEmpty, let digest = audience["audienceDigest"] as? String,
                   let readers = audience["audience"] as? [String: Int] else { throw invalid }
             try Task.checkCancellation()
+            let live = description["mode"] as? String == "live"
             choice = Choice(dataset: dataset, title: schema["title"] as? String ?? dataset,
-                            fields: properties.keys.sorted(), digest: digest, people: readers.keys.sorted())
+                            fields: properties.keys.sorted(), digest: digest, people: readers.keys.sorted(), live: live)
             fields = Set(properties.keys)
+            // A live dataset is only shared to read, so the latest rows are the one thing to choose.
+            mode = live ? .live : .pinned
         }
     }
 

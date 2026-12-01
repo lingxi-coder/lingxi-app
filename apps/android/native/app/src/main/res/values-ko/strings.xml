@@ -3269,16 +3269,6 @@
     <string name="teams_bot_examples_hint">예시는 초안에 추가됩니다. 내용을 확인한 뒤 직접 보내세요.</string>
     <string name="teams_data_unavailable">레코드를 사용할 수 없거나 접근 권한이 변경되었습니다.</string>
     <string name="teams_data_conflict">레코드가 변경되었습니다. 최신 리비전을 연 후 저장하세요.</string>
-    <string name="teams_report_open">게시 시점의 보고서 열기</string>
-    <string name="teams_report_latest">최신 보고서 열기</string>
-    <string name="teams_report_review">검토 건 열기</string>
-    <string name="teams_report_reviewed">검토 건을 열었습니다</string>
-    <string name="teams_report_title">게시된 보고서</string>
-    <string name="teams_report_version">보고서 버전</string>
-    <string name="teams_report_version_published">게시된 버전</string>
-    <string name="teams_report_version_latest">최신 버전</string>
-    <string name="teams_report_review_partition">검토할 파티션</string>
-    <string name="teams_report_unavailable">보고서를 열 수 없습니다</string>
     <string name="teams_share_link">링크 공유</string>
     <string name="teams_share_link_copied">링크를 복사했습니다</string>
     <string name="teams_share_link_failed">링크를 복사할 수 없습니다</string>
@@ -3552,6 +3542,10 @@
     <string name="teams_dataset_edit">함께 편집</string>
     <string name="teams_dataset_share">데이터 공유</string>
     <string name="teams_dataset_continue">공유 계속</string>
+    <string name="teams_dataset_provider_fmt">데이터 제공자: %1$s</string>
+    <string name="teams_dataset_provider_online">온라인</string>
+    <string name="teams_dataset_provider_offline">오프라인</string>
+    <string name="teams_dataset_open_on_desktop">실시간 데이터입니다. 레코드는 LingXi Desktop에서 열어 확인하세요.</string>
     <string name="teams_bot_scope_title">이 채팅에서 Bot이 사용할 수 있는 항목</string>
     <string name="teams_bot_scope_note">Bot은 메인테이너가 팀에 공유한 것만 사용할 수 있습니다. 이 채팅에서 사용하지 않게 할 항목은 선택을 해제하세요.</string>
     <string name="teams_bot_scope_limit_title_fmt">%1$s이(가) 여기서 사용할 수 있는 항목 제한</string>

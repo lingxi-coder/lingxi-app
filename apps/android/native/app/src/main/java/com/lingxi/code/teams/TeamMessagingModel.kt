@@ -713,12 +713,8 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     internal var uploadRetryMs = 500L
 
     private suspend fun execute(action: String, payload: JSONObject, life: Long) = call(executionCommand(action, payload), life)
-    suspend fun data(conversationId: String, command: JSONObject, operation: String? = null): JSONObject =
-        call(JSONObject().put("command", command).apply { if (operation != null) put("operation", operation) },
-            lifecycle, dataConversation = conversationId)
-
     suspend fun dataset(conversationId: String, body: JSONObject, from: String = conversationId): JSONObject =
-        call(body, lifecycle, dataConversation = conversationId, dataset = true, sourceConversation = from)
+        call(body, lifecycle, dataConversation = conversationId, sourceConversation = from)
 
     suspend fun visualization(conversationId: String, body: JSONObject, from: String = conversationId): JSONObject =
         call(body, lifecycle, seconds = 45, dataConversation = conversationId, visualization = true, sourceConversation = from)
@@ -765,7 +761,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         JSONObject().put("team", teamId).put("conversation", conversationId) to generation
 
     private suspend fun call(input: JSONObject, life: Long, seconds: Long = 20, dataConversation: String? = null,
-        dataset: Boolean = false, visualization: Boolean = false, sourceConversation: String? = dataConversation,
+        visualization: Boolean = false, sourceConversation: String? = dataConversation,
     ): JSONObject {
         val owner = uid
         val dataSelection = selectionEpoch
@@ -777,16 +773,13 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val body = JSONObject(input.toString())
         if (visualization) {
             body.put("teamId", teamId).put("generation", generation).put("conversationId", dataConversation)
-        } else if (!dataset) {
-            if (dataConversation == null) body.put("teamId", teamId).put("generation", generation)
-            else body.put("scope", JSONObject().put("kind", "team").put("teamId", teamId)
-                .put("generation", generation).put("conversationId", dataConversation))
+        } else if (dataConversation == null) {
+            body.put("teamId", teamId).put("generation", generation)
         }
         if (body.has("schemaVersion")) TeamExecutionContract.validate(body)
         val path = when {
             visualization -> "visualizations"
-            dataset -> "datasets"
-            dataConversation != null -> "data"
+            dataConversation != null -> "datasets"
             else -> "messages"
         }
         val result = TeamHttp.request("$apiRoot/v1/teams/$path", token, body, seconds)

@@ -824,27 +824,8 @@ final class TeamMessagingModel {
         try JSONDecoder().decode(T.self, from: await response(body, life: life, timeout: timeout))
     }
 
-    func readReport(conversation: String, link: TeamReportLink, latest: Bool) async throws -> TeamPublishedReport {
-        let release: Any = latest ? NSNull() as Any : link.release as Any
-        let data = try await dataCommand(conversationId: conversation, command: ["action": "getReport", "dataset": link.dataset, "release": release])
-        let report = try JSONDecoder().decode(TeamPublishedReport.self, from: data)
-        guard report.dataset == link.dataset, latest || report.release == link.release else { throw TeamMessageFailure(code: "INVALID_DATA") }
-        return report
-    }
-
-    func openReportReview(conversation: String, report: TeamPublishedReport, cell: TeamPublishedReport.Cell) async throws {
-        _ = try await dataCommand(conversationId: conversation, command: ["action": "openReportReview", "dataset": report.dataset,
-            "release": report.release, "partition": cell.partition, "group": cell.group])
-    }
-
-    private func dataCommand(conversationId: String, command: [String: Any], operation: String? = nil) async throws -> Data {
-        var body: [String: Any] = ["command": command]
-        if let operation { body["operation"] = operation }
-        return try await response(body, life: lifecycle, dataConversation: conversationId)
-    }
-
     func dataset(conversationId: String, body: [String: Any], from source: String? = nil) async throws -> Data {
-        try await response(body, life: lifecycle, dataConversation: conversationId, dataset: true, sourceConversation: source)
+        try await response(body, life: lifecycle, dataConversation: conversationId, sourceConversation: source)
     }
 
     func visualization(conversationId: String, body: [String: Any], from source: String? = nil) async throws -> [String: Any] {
@@ -910,7 +891,7 @@ final class TeamMessagingModel {
         ["team": teamId, "conversation": conversationId]
     }
 
-    private func response(_ body: [String: Any], life: Int, timeout: TimeInterval = 20, dataConversation: String? = nil, dataset: Bool = false, visualization: Bool = false, sourceConversation: String? = nil) async throws -> Data {
+    private func response(_ body: [String: Any], life: Int, timeout: TimeInterval = 20, dataConversation: String? = nil, visualization: Bool = false, sourceConversation: String? = nil) async throws -> Data {
         guard active, life == lifecycle, let user = auth.currentUser, user.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
         let dataSelection = selectedRevision
         let token = try await user.getIDToken()
@@ -919,17 +900,13 @@ final class TeamMessagingModel {
         let selectedSource = sourceConversation ?? dataConversation
         if let selectedSource, selectedSource != selected || dataSelection != selectedRevision { throw TeamMessageFailure(code: "CONVERSATION_REQUIRED") }
         if let dataConversation {
-            if visualization {
-                body["teamId"] = teamId; body["generation"] = generation; body["conversationId"] = dataConversation
-            } else if !dataset {
-                body["scope"] = ["kind": "team", "teamId": teamId, "generation": generation, "conversationId": dataConversation]
-            }
+            if visualization { body["teamId"] = teamId; body["generation"] = generation; body["conversationId"] = dataConversation }
         } else {
             body["teamId"] = teamId; body["generation"] = generation
         }
         if body["schemaVersion"] != nil { try TeamExecutionContract.validate(body) }
         let endpoint = dataConversation == nil ? apiRoot : apiRoot.deletingLastPathComponent().appendingPathComponent(
-            visualization ? "visualizations" : dataset ? "datasets" : "data")
+            visualization ? "visualizations" : "datasets")
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"; request.timeoutInterval = timeout; request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization"); request.setValue("application/json", forHTTPHeaderField: "Content-Type")

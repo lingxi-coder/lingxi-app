@@ -13,7 +13,7 @@ import org.json.JSONObject
 internal data class TeamBotScopeApp(val id: String, val name: String)
 
 /** One dataset of a published scope and what the Bot may do in it. A dataset appears once in a scope, so it is named by its id alone. */
-internal data class TeamBotScopeDataset(val source: String, val dataset: String, val write: Boolean, val reportReview: Boolean)
+internal data class TeamBotScopeDataset(val dataset: String, val write: Boolean, val reportReview: Boolean)
 
 /** What the maintainer published of their Desktop for the Bot to use in the Team. A card carries it only when it is not empty. */
 internal data class TeamBotScope(val localApps: List<TeamBotScopeApp> = emptyList(), val datasets: List<TeamBotScopeDataset> = emptyList()) {
@@ -25,21 +25,21 @@ internal data class TeamBotScope(val localApps: List<TeamBotScopeApp> = emptyLis
             fun list(key: String): JSONArray? = if (v.isNull(key)) null else v.getJSONArray(key)
             return TeamBotScope(
                 list("localApps")?.objects()?.map { TeamBotScopeApp(it.getString("id"), it.getString("name")) }.orEmpty(),
-                list("datasets")?.objects()?.map { TeamBotScopeDataset(it.getString("source"), it.getString("dataset"), it.getBoolean("write"), it.getBoolean("reportReview")) }.orEmpty(),
+                list("datasets")?.objects()?.map { TeamBotScopeDataset(it.getString("dataset"), it.getBoolean("write"), it.getBoolean("reportReview")) }.orEmpty(),
             )
         }
     }
 }
 
-/** A dataset a Chat's narrowing names: the source it is read through and its id. */
-internal data class TeamBotScopeDatasetRef(val source: String, val dataset: String)
+/** A dataset a Chat's narrowing names, by its id. */
+internal data class TeamBotScopeDatasetRef(val dataset: String)
 
 /** A Chat's narrowing of one Bot: a list that is left out (null) does not narrow that kind of thing, and an empty list allows none of it. */
 internal data class TeamBotScopeNarrowing(val localApps: List<String>? = null, val datasets: List<TeamBotScopeDatasetRef>? = null) {
     /** The `scope` of `setConversationBotScope`: only the lists the narrowing names, each as the service reads it. */
     fun json(): JSONObject = JSONObject().also { value ->
         localApps?.let { value.put("localApps", JSONArray(it)) }
-        datasets?.let { rows -> value.put("datasets", JSONArray().also { array -> rows.forEach { array.put(JSONObject().put("source", it.source).put("dataset", it.dataset)) } }) }
+        datasets?.let { rows -> value.put("datasets", JSONArray().also { array -> rows.forEach { array.put(JSONObject().put("dataset", it.dataset)) } }) }
     }
 }
 
@@ -67,7 +67,7 @@ internal data class TeamBotScopeBasis(val revision: Long, val published: TeamBot
 internal object TeamBotScopeRules {
     /** The most Local Apps and the most datasets one scope names. */
     const val ENTRIES = 64
-    // A Local App id, and a dataset id with the source it is read through, as the service accepts them.
+    // A Local App id and a dataset id, as the service accepts them.
     private val appId = Regex("[A-Za-z0-9._:-]{1,128}")
     private val dataId = Regex("[A-Za-z0-9_-]{1,64}")
 
@@ -76,7 +76,7 @@ internal object TeamBotScopeRules {
         val have = published ?: TeamBotScope.EMPTY
         return TeamBotScope(
             have.localApps.filter { app -> narrowing?.localApps?.contains(app.id) ?: true },
-            have.datasets.filter { row -> narrowing?.datasets?.any { it.source == row.source && it.dataset == row.dataset } ?: true },
+            have.datasets.filter { row -> narrowing?.datasets?.any { it.dataset == row.dataset } ?: true },
         )
     }
 
@@ -104,7 +104,7 @@ internal object TeamBotScopeRules {
      */
     fun narrowing(choice: TeamBotScopeChoice, published: TeamBotScope): TeamBotScopeNarrowing? {
         val apps = published.localApps.filter { it.id in choice.localApps }.map { it.id }
-        val rows = published.datasets.filter { it.dataset in choice.datasets }.map { TeamBotScopeDatasetRef(it.source, it.dataset) }
+        val rows = published.datasets.filter { it.dataset in choice.datasets }.map { TeamBotScopeDatasetRef(it.dataset) }
         val narrowApps = apps.size < published.localApps.size; val narrowRows = rows.size < published.datasets.size
         return if (narrowApps || narrowRows) TeamBotScopeNarrowing(if (narrowApps) apps else null, if (narrowRows) rows else null) else null
     }
@@ -133,10 +133,10 @@ internal object TeamBotScopeRules {
         return result.takeIf { it.isNotEmpty() }
     }
 
-    /** The datasets a narrowing names, or null when any of them is not a row with its source and its id. */
+    /** The datasets a narrowing names, or null when any of them is not a row with its id. */
     private fun datasetRefs(value: Any?): List<TeamBotScopeDatasetRef>? = (value as? List<*>)?.map { row ->
         val fields = row as? Map<*, *> ?: return null
-        TeamBotScopeDatasetRef(fields["source"] as? String ?: return null, fields["dataset"] as? String ?: return null)
+        TeamBotScopeDatasetRef(fields["dataset"] as? String ?: return null)
     }
 
     /** Whether this person takes part in a Chat with Bots, and so may set what its Bots do there: whether they answer on their own, and what they use. */
@@ -150,7 +150,7 @@ internal object TeamBotScopeRules {
 
     /**
      * A narrowing exactly as the service accepts it, in the `scope` of `setConversationBotScope`: null (lifted), or an object of two optional lists. A Local
-     * App and a dataset appear once, a dataset by its id alone, and a row names its source and its id and nothing else.
+     * App and a dataset appear once, a dataset by its id alone, and a row names its id and nothing else.
      */
     fun validNarrowing(value: Any?): Boolean {
         if (value === JSONObject.NULL) return true
@@ -167,9 +167,8 @@ internal object TeamBotScopeRules {
             val seen = mutableSetOf<String>()
             for (index in 0 until list.length()) {
                 val row = list.opt(index) as? JSONObject ?: return false
-                val source = row.opt("source"); val dataset = row.opt("dataset")
-                if (row.keys().asSequence().toSet() != setOf("source", "dataset") || source !is String || dataset !is String ||
-                    !dataId.matches(source) || !dataId.matches(dataset) || !seen.add(dataset)) return false
+                val dataset = row.opt("dataset")
+                if (row.keys().asSequence().toSet() != setOf("dataset") || dataset !is String || !dataId.matches(dataset) || !seen.add(dataset)) return false
             }
         }
         return true

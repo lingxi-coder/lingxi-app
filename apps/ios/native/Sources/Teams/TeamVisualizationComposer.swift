@@ -239,8 +239,9 @@ struct TeamVisualizationComposer: View {
             try Task.checkCancellation()
             guard discoveryId == request, destination == channel, location == source else { return }
             let value = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            // A live dataset cannot be bound to a visualization: its rows stay with the provider.
             let found = (value?["resources"] as? [[String: Any]] ?? []).filter {
-                source == "shared" ? $0["via"] is String : $0["canShare"] as? Bool == true
+                $0["mode"] as? String != "live" && (source == "shared" ? $0["via"] is String : $0["canShare"] as? Bool == true)
             }
             if after == nil { sources = found } else { sources += found }
             cursor = value?["cursor"] as? String

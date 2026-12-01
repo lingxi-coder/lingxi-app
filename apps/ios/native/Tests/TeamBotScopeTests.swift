@@ -7,7 +7,7 @@ import XCTest
 /// native to this reader: a card and a Chat as the service writes them, what a person's ticks say, who can limit which Bots, and what is sent.
 final class TeamBotScopeTests: XCTestCase {
     private let calendar = #"{"id":"calendar","name":"Calendar"}"#, notes = #"{"id":"notes","name":"Notes"}"#
-    private let orders = #"{"source":"orders","dataset":"orders-2026","write":true,"reportReview":false}"#, leads = #"{"source":"orders","dataset":"leads","write":false,"reportReview":false}"#
+    private let orders = #"{"dataset":"orders-2026","write":true,"reportReview":false}"#, leads = #"{"dataset":"leads","write":false,"reportReview":false}"#
 
     private func published(_ json: String) throws -> TeamBotScope { try JSONDecoder().decode(TeamBotScope.self, from: Data(json.utf8)) }
     private var both: String { #"{"localApps":[\#(calendar),\#(notes)],"datasets":[\#(orders),\#(leads)]}"# }
@@ -53,8 +53,8 @@ final class TeamBotScopeTests: XCTestCase {
         XCTAssertNil(try card().scope, "a card has a scope only when it is not empty")
         let shared = try card(scope: both).scope
         XCTAssertEqual(shared?.localApps.map(\.name), ["Calendar", "Notes"])
-        XCTAssertEqual(shared?.datasets, [TeamBotScopeDataset(source: "orders", dataset: "orders-2026", write: true, reportReview: false),
-                                          TeamBotScopeDataset(source: "orders", dataset: "leads", write: false, reportReview: false)])
+        XCTAssertEqual(shared?.datasets, [TeamBotScopeDataset(dataset: "orders-2026", write: true, reportReview: false),
+                                          TeamBotScopeDataset(dataset: "leads", write: false, reportReview: false)])
         // A list that is left out is empty; a scope with neither list is the empty scope.
         XCTAssertEqual(try card(scope: #"{"localApps":[\#(notes)]}"#).scope?.datasets, [])
         XCTAssertEqual(try card(scope: #"{"datasets":[\#(leads)]}"#).scope?.localApps, [])
@@ -68,12 +68,12 @@ final class TeamBotScopeTests: XCTestCase {
         XCTAssertNil(try chat(botScopes: [String: Any]()).botScopes)
         XCTAssertNil(try chat(botScopes: "narrowed").botScopes, "what is not a map is no narrowing, and not a reason to hide the Chat")
         let stored: [String: Any] = [
-            "sharedbot_01": ["revision": 2, "localApps": ["notes"], "datasets": [["source": "orders", "dataset": "leads"]]] as [String: Any],
+            "sharedbot_01": ["revision": 2, "localApps": ["notes"], "datasets": [["dataset": "leads"]]] as [String: Any],
             "sharedbot_02": ["revision": 5],
             "sharedbot_03": ["revision": 1, "localApps": [String](), "datasets": [[String: Any]]()] as [String: Any],
         ]
         let held = try XCTUnwrap(chat(botScopes: stored).botScopes)
-        XCTAssertEqual(held["sharedbot_01"], TeamBotScopeEntry(revision: 2, localApps: ["notes"], datasets: [TeamBotScopeDatasetRef(source: "orders", dataset: "leads")]))
+        XCTAssertEqual(held["sharedbot_01"], TeamBotScopeEntry(revision: 2, localApps: ["notes"], datasets: [TeamBotScopeDatasetRef(dataset: "leads")]))
         XCTAssertEqual(held["sharedbot_02"], TeamBotScopeEntry(revision: 5), "a limit that was lifted keeps only its revision")
         XCTAssertEqual(held["sharedbot_03"], TeamBotScopeEntry(revision: 1, localApps: [], datasets: []), "an empty list is not a list that is left out")
         XCTAssertTrue(TeamBotScopeRules.limits(held["sharedbot_01"]))
@@ -90,7 +90,7 @@ final class TeamBotScopeTests: XCTestCase {
             "flag": ["revision": true],
             "apps_not_a_list": ["revision": 1, "localApps": "notes"] as [String: Any],
             "app_not_text": ["revision": 1, "localApps": ["notes", 4] as [Any]] as [String: Any],
-            "dataset_without_id": ["revision": 1, "datasets": [["source": "orders"]]] as [String: Any],
+            "dataset_without_id": ["revision": 1, "datasets": [["name": "orders"]]] as [String: Any],
             "not_an_entry": "yes",
             "kept": ["revision": 1, "stray": true, "localApps": ["notes"]] as [String: Any],
         ]
@@ -107,7 +107,7 @@ final class TeamBotScopeTests: XCTestCase {
         let free = try chat()
         XCTAssertEqual(TeamBotScopeRules.effective(of: sharing, in: nil), try published(both))
         XCTAssertEqual(TeamBotScopeRules.effective(of: sharing, in: free), try published(both))
-        let narrowed = try chat(botScopes: ["sharedbot_01": ["revision": 1, "localApps": ["notes"], "datasets": [["source": "orders", "dataset": "leads"]]] as [String: Any]] as [String: Any])
+        let narrowed = try chat(botScopes: ["sharedbot_01": ["revision": 1, "localApps": ["notes"], "datasets": [["dataset": "leads"]]] as [String: Any]] as [String: Any])
         let effective = TeamBotScopeRules.effective(of: sharing, in: narrowed)
         XCTAssertEqual(effective, try published(#"{"localApps":[\#(notes)],"datasets":[\#(leads)]}"#))
         XCTAssertTrue(TeamBotScopeRules.narrowed(sharing.scope, to: effective))
@@ -138,7 +138,7 @@ final class TeamBotScopeTests: XCTestCase {
         XCTAssertEqual(TeamBotScopeRules.narrowing(of: TeamBotScopeChoice(localApps: ["calendar"], datasets: all.datasets), in: have),
                        TeamBotScopeNarrowing(localApps: ["calendar"], datasets: nil), "a kind with nothing left out is not narrowed, so what is published of it later is allowed too")
         XCTAssertEqual(TeamBotScopeRules.narrowing(of: TeamBotScopeChoice(localApps: all.localApps, datasets: ["leads"]), in: have),
-                       TeamBotScopeNarrowing(localApps: nil, datasets: [TeamBotScopeDatasetRef(source: "orders", dataset: "leads")]))
+                       TeamBotScopeNarrowing(localApps: nil, datasets: [TeamBotScopeDatasetRef(dataset: "leads")]))
         XCTAssertEqual(TeamBotScopeRules.narrowing(of: TeamBotScopeChoice(), in: have), TeamBotScopeNarrowing(localApps: [], datasets: []),
                        "nothing allowed is said as empty lists, not as no narrowing")
         XCTAssertEqual(TeamBotScopeRules.narrowing(of: TeamBotScopeChoice(localApps: ["notes", "mail"], datasets: ["orders-2026", "removed", "leads"]), in: have),
@@ -214,11 +214,11 @@ final class TeamBotScopeTests: XCTestCase {
         XCTAssertNoThrow(try TeamExecutionContract.validate(send(nil)), "the lifted narrowing is a null scope")
         XCTAssertNoThrow(try TeamExecutionContract.validate(send(TeamBotScopeNarrowing(localApps: [], datasets: []), expectedRevision: 3)))
         XCTAssertNoThrow(try TeamExecutionContract.validate(send(TeamBotScopeNarrowing(localApps: ["calendar", "mail.app:1"], datasets: nil), expectedRevision: 1)))
-        XCTAssertNoThrow(try TeamExecutionContract.validate(send(TeamBotScopeNarrowing(localApps: nil, datasets: [TeamBotScopeDatasetRef(source: "orders", dataset: "leads")]))))
+        XCTAssertNoThrow(try TeamExecutionContract.validate(send(TeamBotScopeNarrowing(localApps: nil, datasets: [TeamBotScopeDatasetRef(dataset: "leads")]))))
         XCTAssertEqual(TeamBotScopeNarrowing(localApps: nil, datasets: nil).payload.count, 0)
-        let payload = TeamBotScopeNarrowing(localApps: ["calendar"], datasets: [TeamBotScopeDatasetRef(source: "orders", dataset: "leads")]).payload
+        let payload = TeamBotScopeNarrowing(localApps: ["calendar"], datasets: [TeamBotScopeDatasetRef(dataset: "leads")]).payload
         XCTAssertEqual(try JSONSerialization.data(withJSONObject: payload, options: .sortedKeys),
-                       Data(#"{"datasets":[{"dataset":"leads","source":"orders"}],"localApps":["calendar"]}"#.utf8))
+                       Data(#"{"datasets":[{"dataset":"leads"}],"localApps":["calendar"]}"#.utf8))
     }
 
     func testTheCommandIsRefusedLikeTheServiceRefusesIt() {
@@ -234,9 +234,10 @@ final class TeamBotScopeTests: XCTestCase {
         refused(base.merging(["scope": ["localApps": ["a", "a"]]]) { $1 }, "a Local App twice")
         refused(base.merging(["scope": ["localApps": ["has space"]]]) { $1 }, "a Local App id with a character the service does not take")
         refused(base.merging(["scope": ["localApps": (0...64).map { "app\($0)" }]]) { $1 }, "more than 64 Local Apps")
-        refused(base.merging(["scope": ["datasets": [["source": "orders", "dataset": "a"], ["source": "other", "dataset": "a"]]]]) { $1 }, "a dataset twice, whatever its source")
-        refused(base.merging(["scope": ["datasets": [["source": "orders", "dataset": "a", "write": true]]]]) { $1 }, "flags the Chat cannot set")
-        refused(base.merging(["scope": ["datasets": [["source": "orders"]]]]) { $1 }, "a dataset without its id")
+        refused(base.merging(["scope": ["datasets": [["dataset": "a"], ["dataset": "a"]]]]) { $1 }, "a dataset twice")
+        refused(base.merging(["scope": ["datasets": [["dataset": "a", "write": true]]]]) { $1 }, "flags the Chat cannot set")
+        refused(base.merging(["scope": ["datasets": [["name": "orders"]]]]) { $1 }, "a dataset without its id")
+        refused(base.merging(["scope": ["datasets": [["source": "orders", "dataset": "a"]]]]) { $1 }, "a dataset with a source")
         refused(base.merging(["scope": ["datasets": ["a"]]]) { $1 }, "a dataset that is not a row")
         refused(base.merging(["scope": ["secrets": ["a"]]]) { $1 }, "a kind it does not know")
         refused(base.merging(["scope": "all"]) { $1 }, "a scope that is not a narrowing")

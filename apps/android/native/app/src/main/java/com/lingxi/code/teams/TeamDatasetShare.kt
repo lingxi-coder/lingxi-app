@@ -7,6 +7,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -26,7 +27,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-private data class DatasetChoice(val id: String, val title: String, val fields: List<String>, val digest: String, val people: List<String>)
+private data class DatasetChoice(val id: String, val title: String, val fields: List<String>, val digest: String, val people: List<String>, val live: Boolean)
 
 @Composable
 internal fun TeamDatasetShareButton(conversation: TeamMessageConversation, model: TeamMessagingModel, person: (String) -> String) {
@@ -46,6 +47,8 @@ private fun TeamDatasetShareDialog(
     val (destination, generation) = remember(conversation.id) { model.datasetShareDestination(thread) }
     val scope = rememberCoroutineScope()
     var available by remember { mutableStateOf<List<String>>(emptyList()) }
+    // The live datasets among them and the name of the provider each is read from; their rows stay with the provider.
+    var providers by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var cursor by remember { mutableStateOf<String?>(null) }
     var choice by remember { mutableStateOf<DatasetChoice?>(null) }
     var fields by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -71,24 +74,31 @@ private fun TeamDatasetShareDialog(
         val rows = data("", JSONObject().put("action", "discover").put("scope", JSONObject().put("kind", "mine"))
             .apply { if (after != null) put("after", after) })
         val array = rows.getJSONArray("resources")
+        val live = mutableMapOf<String, String>()
         val next = (0 until array.length()).mapNotNull { index ->
             val row = array.getJSONObject(index)
             if (!row.optBoolean("canShare") || !row.isNull("via")) null
-            else (DatasetResourceRef.parse(row.getJSONObject("reference")) as? DatasetResourceRef.Dataset)?.dataset
+            else (DatasetResourceRef.parse(row.getJSONObject("reference")) as? DatasetResourceRef.Dataset)?.dataset?.also { dataset ->
+                if (row.optString("mode") == "live") live[dataset] = row.optJSONObject("provider")?.optString("name").orEmpty()
+            }
         }
+        providers = if (after == null) live else providers + live
         available = if (after == null) next else (available + next).distinct()
         cursor = rows.opt("cursor") as? String
     }
 
     suspend fun select(dataset: String) = run {
-        val description = data(dataset, JSONObject().put("action", "describe")).getJSONObject("schema")
+        val described = data(dataset, JSONObject().put("action", "describe"))
+        val description = described.getJSONObject("schema")
+        val live = described.optString("mode") == "live"
         val propertyNames = description.getJSONObject("properties").keys().asSequence().sorted().toList()
         if (propertyNames.isEmpty()) throw TeamMessageFailure("INVALID_DATA")
         val audience = data(dataset, JSONObject().put("action", "audience").put("destination", destination))
         choice = DatasetChoice(dataset, description.optString("title", dataset), propertyNames, audience.getString("audienceDigest"),
-            audience.getJSONObject("audience").keys().asSequence().sorted().toList())
+            audience.getJSONObject("audience").keys().asSequence().sorted().toList(), live)
         fields = propertyNames.toSet()
-        mode = "pinned"
+        // A live dataset is only shared to read, so the latest rows are the one thing to choose.
+        mode = if (live) "live" else "pinned"
     }
 
     suspend fun publish(selected: DatasetChoice) = run {
@@ -111,7 +121,12 @@ private fun TeamDatasetShareDialog(
                 val selected = choice
                 if (selected == null) {
                     available.forEach { dataset ->
-                        TextButton(enabled = !busy, onClick = { scope.launch { select(dataset) } }) { Text(dataset) }
+                        TextButton(enabled = !busy, onClick = { scope.launch { select(dataset) } }) {
+                            Column {
+                                Text(dataset)
+                                providers[dataset]?.takeIf { it.isNotEmpty() }?.let { Text(stringResource(R.string.teams_dataset_provider_fmt, it), style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
                     }
                     cursor?.let { after ->
                         TextButton(enabled = !busy, onClick = { scope.launch { discover(after) } }) { Text(stringResource(R.string.teams_dataset_next)) }
@@ -122,7 +137,7 @@ private fun TeamDatasetShareDialog(
                     Text(selected.title)
                     Text(stringResource(R.string.teams_dataset_audience_fmt, selected.people.joinToString(" · ", transform = person)))
                     val modes = listOf("pinned" to R.string.teams_dataset_fixed, "live" to R.string.teams_dataset_live, "edit" to R.string.teams_dataset_edit)
-                    modes.forEach { (value, label) ->
+                    modes.filter { !selected.live || it.first == "live" }.forEach { (value, label) ->
                         Row {
                             RadioButton(selected = mode == value, enabled = !busy && submission == null, onClick = { mode = value })
                             Text(stringResource(label))

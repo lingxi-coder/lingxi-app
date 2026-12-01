@@ -3269,16 +3269,6 @@
     <string name="teams_bot_examples_hint">範例會加入草稿，請檢查後自行傳送。</string>
     <string name="teams_data_unavailable">記錄無法使用或權限已變更。</string>
     <string name="teams_data_conflict">記錄已有更新。請開啟最新修訂後再儲存。</string>
-    <string name="teams_report_open">查看發佈時的報表</string>
-    <string name="teams_report_latest">查看最新報表</string>
-    <string name="teams_report_review">開啟複核單</string>
-    <string name="teams_report_reviewed">複核單已開啟</string>
-    <string name="teams_report_title">已發佈報表</string>
-    <string name="teams_report_version">報表版本</string>
-    <string name="teams_report_version_published">發佈時的版本</string>
-    <string name="teams_report_version_latest">最新版本</string>
-    <string name="teams_report_review_partition">複核分區</string>
-    <string name="teams_report_unavailable">報表無法使用</string>
     <string name="teams_share_link">分享連結</string>
     <string name="teams_share_link_copied">已複製連結</string>
     <string name="teams_share_link_failed">無法複製連結</string>
@@ -3552,6 +3542,10 @@
     <string name="teams_dataset_edit">共同編輯</string>
     <string name="teams_dataset_share">分享資料</string>
     <string name="teams_dataset_continue">繼續分享</string>
+    <string name="teams_dataset_provider_fmt">資料提供者：%1$s</string>
+    <string name="teams_dataset_provider_online">線上</string>
+    <string name="teams_dataset_provider_offline">離線</string>
+    <string name="teams_dataset_open_on_desktop">這是即時資料，記錄保存在提供者的電腦上。請在靈犀 Desktop 上開啟檢視。</string>
     <string name="teams_bot_scope_title">此對話中 Bot 可使用的內容</string>
     <string name="teams_bot_scope_note">Bot 只能使用其維護者共享給團隊的內容。不希望 Bot 在此對話中使用的，請取消勾選。</string>
     <string name="teams_bot_scope_limit_title_fmt">限制 %1$s 在此處可使用的內容</string>

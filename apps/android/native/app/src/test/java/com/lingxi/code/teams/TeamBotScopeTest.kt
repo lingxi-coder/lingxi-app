@@ -15,8 +15,8 @@ import java.io.File
 class TeamBotScopeTest {
     private val calendar = """{"id":"calendar","name":"Calendar"}"""
     private val notes = """{"id":"notes","name":"Notes"}"""
-    private val orders = """{"source":"orders","dataset":"orders-2026","write":true,"reportReview":false}"""
-    private val leads = """{"source":"orders","dataset":"leads","write":false,"reportReview":false}"""
+    private val orders = """{"dataset":"orders-2026","write":true,"reportReview":false}"""
+    private val leads = """{"dataset":"leads","write":false,"reportReview":false}"""
     private val both = """{"localApps":[$calendar,$notes],"datasets":[$orders,$leads]}"""
 
     private fun published(json: String) = TeamBotScope.parse(JSONObject(json))
@@ -66,7 +66,7 @@ class TeamBotScopeTest {
         assertNull("a card has a scope only when it is not empty", card().scope)
         val shared = card(scope = both).scope!!
         assertEquals(listOf("Calendar", "Notes"), shared.localApps.map { it.name })
-        assertEquals(listOf(TeamBotScopeDataset("orders", "orders-2026", write = true, reportReview = false), TeamBotScopeDataset("orders", "leads", write = false, reportReview = false)), shared.datasets)
+        assertEquals(listOf(TeamBotScopeDataset("orders-2026", write = true, reportReview = false), TeamBotScopeDataset("leads", write = false, reportReview = false)), shared.datasets)
         // A list that is left out is empty; a scope with neither list is the empty scope.
         assertEquals(emptyList<TeamBotScopeDataset>(), card(scope = """{"localApps":[$notes]}""").scope?.datasets)
         assertEquals(emptyList<TeamBotScopeApp>(), card(scope = """{"datasets":[$leads]}""").scope?.localApps)
@@ -80,11 +80,11 @@ class TeamBotScopeTest {
         assertNull(chat(botScopes = emptyMap<String, Any?>()).botScopes)
         assertNull("what is not a map is no narrowing, and not a reason to hide the Chat", chat(botScopes = "narrowed").botScopes)
         val held = chat(botScopes = mapOf(
-            "sharedbot_01" to entry(2, "localApps" to listOf("notes"), "datasets" to listOf(mapOf("source" to "orders", "dataset" to "leads"))),
+            "sharedbot_01" to entry(2, "localApps" to listOf("notes"), "datasets" to listOf(mapOf("dataset" to "leads"))),
             "sharedbot_02" to entry(5),
             "sharedbot_03" to entry(1, "localApps" to emptyList<String>(), "datasets" to emptyList<Map<String, String>>()),
         )).botScopes!!
-        assertEquals(TeamBotScopeEntry(2, listOf("notes"), listOf(TeamBotScopeDatasetRef("orders", "leads"))), held["sharedbot_01"])
+        assertEquals(TeamBotScopeEntry(2, listOf("notes"), listOf(TeamBotScopeDatasetRef("leads"))), held["sharedbot_01"])
         assertEquals("a limit that was lifted keeps only its revision", TeamBotScopeEntry(5), held["sharedbot_02"])
         assertEquals("an empty list is not a list that is left out", TeamBotScopeEntry(1, emptyList(), emptyList()), held["sharedbot_03"])
         assertTrue(TeamBotScopeRules.limits(held["sharedbot_01"])); assertTrue(TeamBotScopeRules.limits(held["sharedbot_03"]))
@@ -101,7 +101,7 @@ class TeamBotScopeTest {
             "apps_not_a_list" to entry(1, "localApps" to "notes"),
             "apps_null" to entry(1, "localApps" to null),
             "app_not_text" to entry(1, "localApps" to listOf("notes", 4)),
-            "dataset_without_id" to entry(1, "datasets" to listOf(mapOf("source" to "orders"))),
+            "dataset_without_id" to entry(1, "datasets" to listOf(mapOf("name" to "orders"))),
             "dataset_not_a_row" to entry(1, "datasets" to listOf("leads")),
             "not_an_entry" to "yes",
             "kept" to entry(1, "stray" to true, "localApps" to listOf("notes")),
@@ -120,7 +120,7 @@ class TeamBotScopeTest {
         val free = chat()
         assertEquals(published(both), TeamBotScopeRules.effective(sharing, null))
         assertEquals(published(both), TeamBotScopeRules.effective(sharing, free))
-        val narrowed = chat(botScopes = mapOf("sharedbot_01" to entry(1, "localApps" to listOf("notes"), "datasets" to listOf(mapOf("source" to "orders", "dataset" to "leads")))))
+        val narrowed = chat(botScopes = mapOf("sharedbot_01" to entry(1, "localApps" to listOf("notes"), "datasets" to listOf(mapOf("dataset" to "leads")))))
         val effective = TeamBotScopeRules.effective(sharing, narrowed)
         assertEquals(published("""{"localApps":[$notes],"datasets":[$leads]}"""), effective)
         assertTrue(TeamBotScopeRules.narrowed(sharing.scope, effective))
@@ -149,7 +149,7 @@ class TeamBotScopeTest {
         assertNull("everything allowed lifts the limit", TeamBotScopeRules.narrowing(all, have))
         assertEquals("a kind with nothing left out is not narrowed, so what is published of it later is allowed too",
             TeamBotScopeNarrowing(listOf("calendar"), null), TeamBotScopeRules.narrowing(TeamBotScopeChoice(listOf("calendar"), all.datasets), have))
-        assertEquals(TeamBotScopeNarrowing(null, listOf(TeamBotScopeDatasetRef("orders", "leads"))), TeamBotScopeRules.narrowing(TeamBotScopeChoice(all.localApps, listOf("leads")), have))
+        assertEquals(TeamBotScopeNarrowing(null, listOf(TeamBotScopeDatasetRef("leads"))), TeamBotScopeRules.narrowing(TeamBotScopeChoice(all.localApps, listOf("leads")), have))
         assertEquals("nothing allowed is said as empty lists, not as no narrowing", TeamBotScopeNarrowing(emptyList(), emptyList()), TeamBotScopeRules.narrowing(TeamBotScopeChoice(), have))
         assertEquals("what is not published is never named", TeamBotScopeNarrowing(listOf("notes"), null),
             TeamBotScopeRules.narrowing(TeamBotScopeChoice(listOf("notes", "mail"), listOf("orders-2026", "removed", "leads")), have))
@@ -213,12 +213,12 @@ class TeamBotScopeTest {
         TeamExecutionContract.validate(send(null))
         TeamExecutionContract.validate(send(TeamBotScopeNarrowing(emptyList(), emptyList()), 3))
         TeamExecutionContract.validate(send(TeamBotScopeNarrowing(listOf("calendar", "mail.app:1"), null), 1))
-        TeamExecutionContract.validate(send(TeamBotScopeNarrowing(null, listOf(TeamBotScopeDatasetRef("orders", "leads")))))
+        TeamExecutionContract.validate(send(TeamBotScopeNarrowing(null, listOf(TeamBotScopeDatasetRef("leads")))))
         assertEquals(0, TeamBotScopeNarrowing(null, null).json().length())
-        val scope = TeamBotScopeNarrowing(listOf("calendar"), listOf(TeamBotScopeDatasetRef("orders", "leads"))).json()
+        val scope = TeamBotScopeNarrowing(listOf("calendar"), listOf(TeamBotScopeDatasetRef("leads"))).json()
         assertEquals(setOf("localApps", "datasets"), scope.keys().asSequence().toSet())
         assertEquals("calendar", scope.getJSONArray("localApps").getString(0))
-        assertEquals(setOf("source", "dataset"), scope.getJSONArray("datasets").getJSONObject(0).keys().asSequence().toSet())
+        assertEquals(setOf("dataset"), scope.getJSONArray("datasets").getJSONObject(0).keys().asSequence().toSet())
         assertEquals("leads", scope.getJSONArray("datasets").getJSONObject(0).getString("dataset"))
         // The lifted narrowing is an explicit null, never a key that is left out.
         assertTrue(send(null).getJSONObject("payload").has("scope"))
@@ -238,15 +238,16 @@ class TeamBotScopeTest {
         refused("a Local App twice", """{"localApps":["a","a"]}""")
         refused("a Local App id with a character the service does not take", """{"localApps":["has space"]}""")
         refused("more than 64 Local Apps", """{"localApps":[${(0..64).joinToString(",") { "\"app$it\"" }}]}""")
-        refused("a dataset twice, whatever its source", """{"datasets":[{"source":"orders","dataset":"a"},{"source":"other","dataset":"a"}]}""")
-        refused("flags the Chat cannot set", """{"datasets":[{"source":"orders","dataset":"a","write":true}]}""")
-        refused("a dataset without its id", """{"datasets":[{"source":"orders"}]}""")
+        refused("a dataset twice", """{"datasets":[{"dataset":"a"},{"dataset":"a"}]}""")
+        refused("flags the Chat cannot set", """{"datasets":[{"dataset":"a","write":true}]}""")
+        refused("a dataset without its id", """{"datasets":[{"name":"orders"}]}""")
+        refused("a dataset with a source", """{"datasets":[{"source":"orders","dataset":"a"}]}""")
         refused("a dataset that is not a row", """{"datasets":["a"]}""")
         refused("a kind it does not know", """{"secrets":["a"]}""")
         refused("a scope that is not a narrowing", "\"all\"")
         refused("a list that is not a list", """{"localApps":"calendar"}""")
         // And what it does accept at its limits: 64 Local Apps, 64 datasets.
-        TeamExecutionContract.validate(command(JSONObject("""{"conversationId":"chat_0001","sharedBotId":"sharedbot_01","expectedRevision":0,"scope":{"localApps":[${(0 until 64).joinToString(",") { "\"app$it\"" }}],"datasets":[${(0 until 64).joinToString(",") { """{"source":"orders","dataset":"data$it"}""" }}]}}""")))
+        TeamExecutionContract.validate(command(JSONObject("""{"conversationId":"chat_0001","sharedBotId":"sharedbot_01","expectedRevision":0,"scope":{"localApps":[${(0 until 64).joinToString(",") { "\"app$it\"" }}],"datasets":[${(0 until 64).joinToString(",") { """{"dataset":"data$it"}""" }}]}}""")))
     }
 
     @Test fun theFailuresOfAScopeChangeAreToldAsTheyAre() {

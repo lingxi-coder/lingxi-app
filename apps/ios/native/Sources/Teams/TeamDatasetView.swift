@@ -10,6 +10,14 @@ struct TeamDatasetSheet: View {
         let text: String
         let next: Cursor?
         var editable: [EditableRow] = []
+        /// Set for a live dataset: its rows stay with the provider, so there is nothing to list here.
+        var live: LiveProvider? = nil
+    }
+
+    /// The provider of a live dataset, as `describe` names it. Mobile never reads a live dataset's rows.
+    private struct LiveProvider {
+        let name: String?
+        let online: Bool?
     }
 
     private struct EditableRow: Identifiable {
@@ -62,7 +70,11 @@ struct TeamDatasetSheet: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 } else if let page {
                     VStack(alignment: .leading, spacing: 16) {
-                        if page.text.isEmpty { Text("teams_dataset_no_rows") }
+                        if let live = page.live {
+                            if let name = live.name { Text("teams_dataset_provider \(name)") }
+                            if let online = live.online { Text(online ? LocalizedStringKey("teams_dataset_provider_online") : LocalizedStringKey("teams_dataset_provider_offline")).foregroundStyle(.secondary) }
+                            Text("teams_dataset_open_on_desktop")
+                        } else if page.text.isEmpty { Text("teams_dataset_no_rows") }
                         else { Text(page.text).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
                         ForEach(page.editable) { row in
                             Button { edit = Edit(row: row, value: row.value) } label: {
@@ -71,7 +83,7 @@ struct TeamDatasetSheet: View {
                         }
                         if let next = page.next {
                             Button("teams_dataset_next") { cursor = next; attempt += 1 }
-                        } else if case .dataset = reference {
+                        } else if case .dataset = reference, page.live == nil {
                             Button("common_retry") { attempt += 1 }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -102,6 +114,14 @@ struct TeamDatasetSheet: View {
             var editable = false
             if case .dataset = reference {
                 let description = try await send(dataset: dataset, command: ["action": "describe"])
+                if description["mode"] as? String == "live" {
+                    let provider = description["provider"] as? [String: Any]
+                    let title = (description["schema"] as? [String: Any])?["title"] as? String ?? dataset
+                    let result = Page(title: title, text: "", next: nil, live: LiveProvider(name: provider?["name"] as? String, online: provider?["online"] as? Bool))
+                    try Task.checkCancellation()
+                    page = result
+                    return
+                }
                 editable = description["access"] as? String == "edit"
             }
             let json = try await send(dataset: dataset, command: command)
@@ -176,7 +196,7 @@ struct TeamDatasetSheet: View {
             pagination["action"] = "openReport"
             pagination["release"] = release
             return (dataset, pagination)
-        case .pageVersion:
+        case .pageVersion, .provider:
             throw invalid
         }
     }
@@ -215,7 +235,7 @@ struct TeamDatasetSheet: View {
                 return key + "\n" + display
             }.joined(separator: "\n\n")
             return Page(title: dataset, text: text, next: (json["nextBlock"] as? Int).map(Cursor.block) ?? after, editable: changes)
-        case .pageVersion:
+        case .pageVersion, .provider:
             throw invalid
         }
     }

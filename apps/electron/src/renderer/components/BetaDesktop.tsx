@@ -968,7 +968,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
         <div className="desktop-sidebar-brand">
           <button type="button" className="desktop-rail-button desktop-rail-toggle" aria-label={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} aria-controls="desktop-session-sidebar" aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} onClick={() => setSidebarCollapsed(!sidebarCollapsed)}><DesktopIcon name="sidebar" size={19} /></button>
           <strong style={{ color: t.text, fontSize: 17, fontWeight: 650, letterSpacing: '-.035em', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>LingXi</strong>
-          {homePage && <button type="button" className="sidebar-header-icon" aria-label={activityView ? tr('desktop_chat_activity_off') : tr('desktop_chat_activity_on')} title={`${tr(activityView ? 'desktop_chat_activity_off' : 'desktop_chat_activity_on')} (⌥⌘U)`} aria-pressed={activityView} onClick={onToggleActivityView ?? (() => { onOpenChat?.(); bridge.setRuntimeCenterOverviewOpen(true); })} style={{ color: activityView ? t.accent : t.text3, background: activityView ? t.accentBg : undefined }}><DesktopIcon name="bell" size={18} /></button>}
+          {homePage && <button type="button" className="sidebar-header-icon" aria-label={activityView ? tr('desktop_chat_activity_off') : tr('desktop_chat_activity_on')} title={`${tr(activityView ? 'desktop_chat_activity_off' : 'desktop_chat_activity_on')} (⌥⌘U)`} aria-pressed={activityView} onClick={onToggleActivityView ?? (() => { onOpenChat?.(); bridge.setRuntimeCenterOverviewOpen(true); })} style={{ color: activityView ? t.text : t.text3, background: activityView ? t.surfaceActive : undefined }}><DesktopIcon name="bell" size={18} /></button>}
           {searchable && <button type="button" className="sidebar-header-icon" aria-label={tr('desktop_search_chats')} title={tr('desktop_search_chats')} aria-expanded={searchOpen} onClick={() => { setSidebarCollapsed(false); setSearchOpen(true); window.requestAnimationFrame(() => searchInputRef.current?.focus()); }} style={{ color: t.text3 }}><DesktopIcon name="search" size={18} /></button>}
         </div>
         {topbar}
@@ -1428,7 +1428,7 @@ export function ContextSummaryPanel({ summaries, selectedId, onSelect, onClose }
       style={{
         '--summary-panel-bg': t.surface,
         '--summary-panel-subtle': t.surfaceHover,
-        '--summary-panel-active': t.accentBg,
+        '--summary-panel-active': t.surfaceActive,
         '--summary-panel-ring': t.borderStrong,
         '--summary-panel-divider': t.border,
         '--summary-panel-text': t.text,
@@ -3990,8 +3990,8 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
               onClick={() => { setPermissionOpen((open) => !open); setModelOpen(false); setModelSubmenu(null); }}
               style={{
                 ...composerPillStyle(t, permissionOpen),
-                color: permissionMode.danger ? t.danger : permissionOpen ? t.accent : t.text2,
-                background: permissionOpen ? t.accentBg : permissionMode.danger ? `color-mix(in oklab, ${t.danger} 9%, transparent)` : 'transparent',
+                color: permissionMode.danger ? t.danger : t.text2,
+                background: permissionOpen ? t.surfaceActive : permissionMode.danger ? `color-mix(in oklab, ${t.danger} 9%, transparent)` : 'transparent',
               }}
             >
               <Icon name={permissionMode.icon} size={18} color="currentColor" stroke={1.65} />
@@ -4010,7 +4010,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                 </div>
                 {permissionModes.map((mode) => {
                   const selected = mode.id === bridge.desktop.permissionMode;
-                  const color = mode.danger ? t.danger : selected ? t.accent : t.text2;
+                  const color = mode.danger ? t.danger : t.text2;
                   return (
                     <button
                       key={mode.id}
@@ -4024,7 +4024,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                       style={{
                         width: '100%', display: 'grid', gridTemplateColumns: '28px minmax(0, 1fr) 18px',
                         alignItems: 'center', gap: 9, padding: '8px 9px', border: 0, borderRadius: 9,
-                        background: selected ? t.accentBg : 'transparent', color, textAlign: 'left',
+                        background: selected ? t.surfaceActive : 'transparent', color, textAlign: 'left',
                         cursor: 'pointer', font: 'inherit',
                       }}
                     >
@@ -4066,7 +4066,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                                   role="menuitemradio"
                                   aria-checked={selected}
                                   onClick={() => { if (!selected) invoke(() => bridge.setProactivityLevel(level)); }}
-                                  style={{ flex: 1, padding: '6px 4px', border: `1px solid ${selected ? t.accent : t.border}`, borderRadius: 7, background: selected ? t.accentBg : 'transparent', color: selected ? t.accent : t.text2, cursor: 'pointer', font: 'inherit', fontSize: 11.5, fontWeight: selected ? 620 : 500 }}
+                                  style={{ flex: 1, padding: '6px 4px', border: `1px solid ${selected ? t.borderStrong : t.border}`, borderRadius: 7, background: selected ? t.surfaceActive : 'transparent', color: selected ? t.text : t.text2, cursor: 'pointer', font: 'inherit', fontSize: 11.5, fontWeight: selected ? 620 : 500 }}
                                 >{label}</button>
                               );
                             })}
@@ -4194,7 +4194,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                         else setModelSubmenu(null);
                       }}
                       style={{ width: '100%', height: 34, padding: '0 32px 0 31px', border: `0.5px solid ${t.borderStrong}`, borderRadius: 8, outline: 'none', background: t.surfaceActive, color: t.text, font: 'inherit', fontSize: 12.5 }}
-                      onFocus={(event) => { event.currentTarget.style.borderColor = t.accent; }}
+                      onFocus={(event) => { event.currentTarget.style.borderColor = t.text; }}
                       onBlur={(event) => { event.currentTarget.style.borderColor = t.borderStrong; }}
                     />
                     {modelQuery && (
@@ -4240,11 +4240,11 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                                     setModelSubmenu(null);
                                     if (selection.kind === 'connect') onOpenProviderSettings(selection.providerId, entry.reference, () => modelTrigger.current?.focus());
                                     else invoke(() => bridge.setModel(entry.reference));
-                                  }} style={{ display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 40, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.accentBg : 'transparent', color: unavailable ? t.text4 : requiresConnection ? t.text2 : t.text, textAlign: 'left', cursor: unavailable ? 'wait' : 'pointer', font: 'inherit', fontSize: 12.5, opacity: unavailable ? .68 : 1 }} onMouseEnter={(event) => { if (!active && !unavailable) event.currentTarget.style.background = t.surfaceHover; }} onMouseLeave={(event) => { if (!active && !unavailable) event.currentTarget.style.background = 'transparent'; }}>
-                                    {unavailable ? <span className="beta-spinner" aria-hidden="true" style={{ width: 11, height: 11, borderWidth: 1.5, color: t.text4 }} /> : requiresConnection ? <Icon name="lock" size={14} color={t.warn} /> : entrySupportsFastMode && <Icon name="bolt" size={14} color={active ? t.accent : t.text3} />}
+                                  }} style={{ display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 40, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.surfaceActive : 'transparent', color: unavailable ? t.text4 : requiresConnection ? t.text2 : t.text, textAlign: 'left', cursor: unavailable ? 'wait' : 'pointer', font: 'inherit', fontSize: 12.5, opacity: unavailable ? .68 : 1 }} onMouseEnter={(event) => { if (!active && !unavailable) event.currentTarget.style.background = t.surfaceHover; }} onMouseLeave={(event) => { if (!active && !unavailable) event.currentTarget.style.background = 'transparent'; }}>
+                                    {unavailable ? <span className="beta-spinner" aria-hidden="true" style={{ width: 11, height: 11, borderWidth: 1.5, color: t.text4 }} /> : requiresConnection ? <Icon name="lock" size={14} color={t.warn} /> : entrySupportsFastMode && <Icon name="bolt" size={14} color={active ? t.text : t.text3} />}
                                     <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: active ? 650 : 500 }}>{modelDisplayLabel(entry, bridge.desktop.modelDetails)}</span>
                                     <span style={{ flexShrink: 0, color: requiresConnection ? t.warn : t.text3, fontSize: 10 }}>{accessLabel}</span>
-                                    {active && <Icon name="check" size={14} color={t.accent} stroke={2.2} />}
+                                    {active && <Icon name="check" size={14} color={t.text} stroke={2.2} />}
                                   </button>
                                 );
                               })}
@@ -4273,9 +4273,9 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                     const active = reasoningSelectionKey(option.selection) === reasoningSelectionKey(selectedReasoning ?? { type: 'automatic' });
                     const disabled = reasoningControls?.spec.editable === false;
                     return (
-                      <button key={reasoningSelectionKey(option.selection)} type="button" role="menuitemradio" aria-checked={active} disabled={disabled} onClick={() => invoke(() => bridge.setReasoningSelection(option.selection))} style={{ display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 40, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.accentBg : 'transparent', color: disabled ? t.text4 : t.text, textAlign: 'left', cursor: disabled ? 'not-allowed' : 'pointer', font: 'inherit', fontSize: 12.5, opacity: disabled ? .65 : 1 }} onMouseEnter={(event) => { if (!active && !disabled) event.currentTarget.style.background = t.surfaceHover; }} onMouseLeave={(event) => { if (!active && !disabled) event.currentTarget.style.background = 'transparent'; }}>
+                      <button key={reasoningSelectionKey(option.selection)} type="button" role="menuitemradio" aria-checked={active} disabled={disabled} onClick={() => invoke(() => bridge.setReasoningSelection(option.selection))} style={{ display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 40, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.surfaceActive : 'transparent', color: disabled ? t.text4 : t.text, textAlign: 'left', cursor: disabled ? 'not-allowed' : 'pointer', font: 'inherit', fontSize: 12.5, opacity: disabled ? .65 : 1 }} onMouseEnter={(event) => { if (!active && !disabled) event.currentTarget.style.background = t.surfaceHover; }} onMouseLeave={(event) => { if (!active && !disabled) event.currentTarget.style.background = 'transparent'; }}>
                         <span style={{ flex: 1 }}>{reasoningSelectionLabel(option.selection)}</span>
-                        {active && <Icon name="check" size={14} color={t.accent} stroke={2.2} />}
+                        {active && <Icon name="check" size={14} color={t.text} stroke={2.2} />}
                       </button>
                     );
                   }) : <div style={{ padding: '5px 10px 10px', color: t.text4, fontSize: 11.5 }}>{tr('desktop_chat_effort_unavailable')}</div>}
@@ -4287,11 +4287,11 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                   {modelPickerSubmenuHeading(t, tr('desktop_chat_speed'), '5px 10px 8px', optionListPlacement, () => setModelSubmenu(null))}
                   <button type="button" role="menuitemradio" aria-checked={!bridge.desktop.fastMode || !fastModeAvailable} disabled={!modelControlReady} onClick={() => invoke(() => bridge.setFastMode(false))} style={speedOptionStyle(t, !bridge.desktop.fastMode || !fastModeAvailable, !modelControlReady)}>
                     <span style={{ flex: 1 }}><span style={{ display: 'block', fontSize: 13, fontWeight: 540 }}>{tr('desktop_chat_standard')}</span><span style={{ display: 'block', marginTop: 2, color: t.text3, fontSize: 11.5 }}>{tr('desktop_chat_default_speed')}</span></span>
-                    {(!bridge.desktop.fastMode || !fastModeAvailable) && <Icon name="check" size={16} color={t.accent} stroke={2.2} />}
+                    {(!bridge.desktop.fastMode || !fastModeAvailable) && <Icon name="check" size={16} color={t.text} stroke={2.2} />}
                   </button>
                   {fastModeAvailable && <button type="button" role="menuitemradio" aria-checked={bridge.desktop.fastMode} disabled={!modelControlReady} onClick={() => invoke(() => bridge.setFastMode(true))} style={speedOptionStyle(t, bridge.desktop.fastMode, !modelControlReady)}>
                     <span style={{ flex: 1 }}><span style={{ display: 'block', fontSize: 13, fontWeight: 540 }}>{tr('desktop_chat_fast')}</span><span style={{ display: 'block', marginTop: 2, color: t.text3, fontSize: 11.5 }}>{tr('desktop_chat_fast_description')}</span></span>
-                    {bridge.desktop.fastMode && <Icon name="check" size={16} color={t.accent} stroke={2.2} />}
+                    {bridge.desktop.fastMode && <Icon name="check" size={16} color={t.text} stroke={2.2} />}
                   </button>}
                 </div>
               )}
@@ -4407,7 +4407,7 @@ function modelPickerSubmenuStyle(t: ReturnType<typeof useT>, placement: ModelPic
 }
 
 function speedOptionStyle(t: ReturnType<typeof useT>, active: boolean, disabled: boolean): CSSProperties {
-  return { display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 54, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.accentBg : 'transparent', color: disabled ? t.text4 : t.text, textAlign: 'left', cursor: disabled ? 'not-allowed' : 'pointer', font: 'inherit', opacity: disabled ? .65 : 1 };
+  return { display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 54, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.surfaceActive : 'transparent', color: disabled ? t.text4 : t.text, textAlign: 'left', cursor: disabled ? 'not-allowed' : 'pointer', font: 'inherit', opacity: disabled ? .65 : 1 };
 }
 
 export function BetaTasks({ bridge, onClose }: { bridge: UseBridge; onClose(): void }) {
@@ -4441,9 +4441,9 @@ export function BetaTasks({ bridge, onClose }: { bridge: UseBridge; onClose(): v
               style={{
                 '--task-label-color': t.text,
                 '--task-description-color': t.text3,
-                '--task-focus-color': color === t.danger ? t.danger : t.accent,
+                '--task-focus-color': color === t.danger ? t.danger : t.text,
                 '--sweep-base': t.text3,
-                '--sweep-highlight': t.accent,
+                '--sweep-highlight': t.text,
               } as CSSProperties}
             >
               <button type="button" className="background-task-row-main" onClick={() => { setSelected(task.task_id); invoke(() => bridge.taskOutput(task.task_id)); }}>

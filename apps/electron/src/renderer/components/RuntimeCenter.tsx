@@ -565,7 +565,7 @@ function PlanDetail({ selected, plan }: { selected: PlanTaskDto | undefined; pla
   const t = useT();
   return (
     <div style={{ minHeight: 0, overflow: 'auto', padding: 15 }}>
-      {selected && <div style={{ marginBottom: 16, padding: 12, borderRadius: 10, background: t.accentBg, color: t.text, fontSize: 13, lineHeight: 1.5 }}><div style={{ color: t.accent, fontSize: 10, fontWeight: 700, letterSpacing: .7, textTransform: 'uppercase', marginBottom: 5 }}>{runtimeStatusLabel(selected.state)}</div>{selected.subject}</div>}
+      {selected && <div style={{ marginBottom: 16, padding: 12, borderRadius: 10, background: t.surfaceActive, color: t.text, fontSize: 13, lineHeight: 1.5 }}><div style={{ color: t.text3, fontSize: 10, fontWeight: 700, letterSpacing: .7, textTransform: 'uppercase', marginBottom: 5 }}>{runtimeStatusLabel(selected.state)}</div>{selected.subject}</div>}
       <div style={{ color: t.dark ? t.text2 : t.text3, fontSize: 10, fontWeight: 700, letterSpacing: .7, textTransform: 'uppercase', marginBottom: 7 }}>{tr('desktop_runtime_todos')}</div>
       {plan.length === 0 ? <EmptyRow>{tr('desktop_runtime_no_todos')}</EmptyRow> : plan.map((task, index) => <div key={planRuntimeItemId(task, index, plan)} style={{ display: 'flex', gap: 8, padding: '6px 0', color: task.state === 'completed' ? t.text4 : t.text2, fontSize: 12, textDecoration: task.state === 'completed' ? 'line-through' : undefined }}><span style={{ color: task.state === 'completed' ? t.ok : task.state === 'in_progress' ? t.accent : t.text4 }}>●</span><span>{task.subject}</span></div>)}
     </div>

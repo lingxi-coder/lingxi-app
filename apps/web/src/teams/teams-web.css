@@ -15,7 +15,7 @@
   --teams-border: color-mix(in srgb, var(--ink) 55%, var(--surface));
   --teams-line: var(--line);
   --teams-hover: color-mix(in srgb, var(--ink) 7%, var(--bg-strong));
-  --teams-selected: color-mix(in srgb, var(--accent) 14%, var(--bg-strong));
+  --teams-selected: color-mix(in srgb, var(--ink) 10%, var(--bg-strong));
   --teams-accent: var(--accent-strong);
   --teams-accent-fg: var(--on-accent);
   --teams-accent-text: var(--accent-strong);

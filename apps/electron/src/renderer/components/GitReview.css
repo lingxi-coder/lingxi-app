@@ -164,16 +164,16 @@
 .git-branch-row:active:not(:disabled) { scale:.985; }
 .git-branch-row:focus-visible { outline: none; }
 .git-branch-row:disabled { opacity:1!important; cursor:default!important; }
-.git-branch-row.is-current { background:color-mix(in oklab,var(--git-accent) 8%,transparent); }
-.git-branch-row.is-current:hover { background:color-mix(in oklab,var(--git-accent) 12%,transparent)!important; }
+.git-branch-row.is-current { background:color-mix(in oklab,var(--git-fg) 8%,transparent); }
+.git-branch-row.is-current:hover { background:color-mix(in oklab,var(--git-fg) 12%,transparent)!important; }
 .git-branch-row-symbol { display:grid; flex:0 0 20px!important; place-items:center; color:var(--git-muted); }
-.git-branch-row.is-current .git-branch-row-symbol { color:var(--git-accent); }
+.git-branch-row.is-current .git-branch-row-symbol { color:var(--git-fg); }
 .git-branch-row-copy { display:grid; flex:1; min-width:0; gap:3px; overflow-wrap:anywhere; }
 .git-branch-name { overflow:hidden; color:var(--git-fg); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px; font-variant-ligatures:none; line-height:1.35; text-overflow:ellipsis; white-space:nowrap; }
 .git-branch-row-meta { display:flex!important; min-width:0; align-items:center; gap:6px; overflow:hidden; color:var(--git-muted)!important; font-size:10px!important; line-height:1.3; text-overflow:ellipsis; white-space:nowrap; }
 .git-branch-row-meta>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.git-branch-current-tag { padding:1px 6px; border-radius:999px; background:color-mix(in srgb,var(--git-accent) 12%,transparent); color:var(--git-accent); font-size:9px; font-weight:650; }
-.git-branch-row-check { display:grid; flex:0 0 24px; place-items:center; color:var(--git-accent); }
+.git-branch-current-tag { padding:1px 6px; border-radius:999px; background:color-mix(in srgb,var(--git-fg) 8%,transparent); color:var(--git-fg); font-size:9px; font-weight:650; }
+.git-branch-row-check { display:grid; flex:0 0 24px; place-items:center; color:var(--git-fg); }
 .git-branch-empty { display:grid; min-height:112px; align-content:center; justify-items:center; gap:8px; color:var(--git-muted); font-size:11px; text-align:center; }
 .git-branch-empty svg { color:color-mix(in srgb,var(--git-muted) 70%,transparent); }
 .git-branch-create {
@@ -218,7 +218,7 @@
   .git-branch-search { background:var(--git-hover); }
 }
 @media (prefers-contrast:more) {
-  .git-branch-search:focus-within { outline:3px solid var(--git-accent); outline-offset:2px; }
+  .git-branch-search:focus-within { outline:3px solid currentColor; outline-offset:2px; }
 }
 @media (max-width:520px) {
   .git-branch-create { align-items:stretch; flex-direction:column!important; }

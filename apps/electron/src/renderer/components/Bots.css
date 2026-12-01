@@ -77,8 +77,8 @@
 .desktop-chat-topbar-slot .bots-detail-meta { flex-wrap: nowrap; gap: 6px; }
 .desktop-chat-topbar-slot .bots-detail-meta .bots-muted { font-size: 11px; }
 .desktop-chat-topbar-slot button.bots-back { min-width: 32px; display: inline-grid; place-items: center; padding: 0; border-color: transparent; }
-.desktop-chat-topbar-slot button[data-variant='primary'] { color: var(--tw-accent-fg); background: var(--tw-accent); border-color: transparent; }
-.desktop-chat-topbar-slot button[data-variant='primary']:hover:enabled { background: color-mix(in srgb, var(--tw-accent) 88%, var(--tw-fg)); }
+.desktop-chat-topbar-slot button[data-variant='primary'] { color: var(--tw-fg); background: transparent; border-color: color-mix(in srgb, var(--tw-fg) 18%, transparent); }
+.desktop-chat-topbar-slot button[data-variant='primary']:hover:enabled { background: color-mix(in srgb, currentColor 8%, transparent); }
 .desktop-chat-topbar-slot button[data-variant='danger'] { color: var(--tw-danger); }
 :is(.desktop-chat-topbar-slot, .bots-page) button.bots-detail-delete { border-color: transparent; }
 
@@ -93,9 +93,9 @@
   transition: none;
 }
 .bots-tab-icon { display: inline-flex; flex: none; }
-.bots-page .bots-tabs button[aria-selected='true'] { color: var(--bots-text); background: var(--bots-accent-bg); font-weight: 600; }
-.bots-tabs button[aria-selected='true'] .bots-tab-icon { color: var(--bots-accent); }
-.bots-page .bots-tabs button:focus-visible { outline: none; color: var(--bots-text); background: color-mix(in srgb, var(--bots-accent) 24%, var(--bots-background)); }
+.bots-page .bots-tabs button[aria-selected='true'] { color: var(--bots-text); background: var(--bots-surface-hover); font-weight: 600; }
+.bots-tabs button[aria-selected='true'] .bots-tab-icon { color: inherit; }
+.bots-page .bots-tabs button:focus-visible { outline: none; color: var(--bots-text); background: var(--bots-surface-hover); }
 
 @container bot-settings (min-width: 43rem) {
   .bots-settings-layout { grid-template-columns: 11rem minmax(0, 1fr); gap: 2rem; }
@@ -124,7 +124,7 @@
 .bots-general-group { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .bots-detail .bots-general-group { padding: 20px; border: 1px solid var(--bots-line); border-radius: 14px; background: color-mix(in srgb, var(--bots-surface-hover) 45%, var(--bots-background)); }
 .bots-detail .bots-general-group .bots-label { font-weight: 600; }
-.bots-detail .bots-general-group :is(input, textarea, select):focus-visible { outline: none; background: color-mix(in srgb, var(--bots-accent) 13%, var(--bots-surface)); }
+.bots-detail .bots-general-group :is(input, textarea, select):focus-visible { outline: none; background: var(--bots-surface-hover); }
 .bots-page input, .bots-page textarea, .bots-page select { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; font-size: 13px; color: inherit; background: var(--bots-surface); border: 1px solid var(--bots-border); border-radius: 9px; padding: 9px 11px; }
 .bots-page textarea { resize: vertical; line-height: 1.55; }
 .bots-page .bots-persona, .bots-page .bots-memory-text { font-family: ui-monospace, monospace; font-size: 12px; }
@@ -240,8 +240,8 @@
 }
 .bots-page .bots-market input:is([type='checkbox'], [type='radio']) { width: auto; margin: 0; padding: 0; accent-color: var(--bots-accent); }
 .bots-market-option:hover { background: var(--bots-surface-hover); }
-.bots-market-option:has(input:checked) { background: var(--bots-accent-bg); }
-.bots-market-option:has(input:focus-visible) { background: color-mix(in srgb, var(--bots-accent) 24%, var(--bots-background)); }
+.bots-market-option:has(input:checked) { background: var(--bots-surface-hover); }
+.bots-market-option:has(input:focus-visible) { background: var(--bots-surface-hover); }
 .bots-market-confirm { align-items: baseline; padding: .625rem; background: var(--bots-surface); }
 .bots-market-files { min-width: 0; border: 1px solid var(--bots-line); border-radius: .625rem; background: var(--bots-surface); }
 .bots-market-files details + details { border-block-start: 1px solid var(--bots-line); }
@@ -253,7 +253,7 @@
 .bots-page .bots-market-header button { background: var(--bots-surface); border-color: transparent; }
 .bots-page .bots-market .bots-market-secondary { border-color: transparent; color: var(--bots-muted); }
 .bots-page .bots-market :is(input:where(:not([type='checkbox'], [type='radio'])), textarea, summary):focus-visible {
-  outline: none; background: color-mix(in srgb, var(--bots-accent) 16%, var(--bots-surface));
+  outline: none; background: var(--bots-surface-hover);
 }
 .bots-page .bots-market .bots-market-option input:focus-visible { outline: none; }
 .bots-tabpanel:focus-visible, .bots-market-card h3[tabindex]:focus { outline: none; }

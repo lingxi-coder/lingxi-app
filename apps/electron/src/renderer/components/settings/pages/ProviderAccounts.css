@@ -216,10 +216,14 @@
   font-weight: 650;
 }
 
+.settings-provider-row[data-current="true"] {
+  background: color-mix(in srgb, var(--pa-text) 8%, var(--pa-bg));
+}
+
 .settings-provider-row[data-current="true"] .provider-monogram,
 .provider-detail-heading .provider-monogram {
-  background: color-mix(in srgb, var(--pa-accent) 12%, var(--pa-bg));
-  color: var(--pa-accent);
+  background: color-mix(in srgb, var(--pa-text) 10%, var(--pa-bg));
+  color: var(--pa-text);
 }
 
 .provider-directory-copy,

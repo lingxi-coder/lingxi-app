@@ -135,7 +135,7 @@ struct AgentStatusDock: View {
                 if selectedAgentID == selectionID {
                     Image(systemName: "checkmark")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(theme.accent)
+                        .foregroundStyle(theme.text)
                 }
             }
             .contentShape(Rectangle())

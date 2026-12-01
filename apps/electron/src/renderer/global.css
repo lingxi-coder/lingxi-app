@@ -134,10 +134,6 @@ body {
   flex: 0 0 32px;
   border-radius: 8px;
 }
-.desktop-rail-button[data-active='true'] {
-  color: var(--desktop-accent);
-  background: color-mix(in srgb, var(--desktop-accent) 10%, transparent);
-}
 .desktop-rail-button:active { scale: .94; }
 .desktop-rail-settings { margin-top: auto; }
 .desktop-rail-button:disabled { opacity: .45; cursor: default; }
@@ -226,7 +222,7 @@ body {
 .sidebar-session-metadata { display: none; }
 .sidebar-session-row + .sidebar-session-row { margin-top: 4px; }
 .desktop-sidebar .sidebar-tree-row > button[aria-current='page'] {
-  background: color-mix(in srgb, var(--desktop-accent) 10%, var(--sidebar-material)) !important;
+  background: color-mix(in srgb, currentColor 8%, var(--sidebar-material)) !important;
 }
 .sidebar-new-chat {
   background: color-mix(in srgb, var(--sidebar-material) 50%, var(--sidebar-button-surface)) !important;
@@ -466,7 +462,7 @@ body {
   background: var(--summary-panel-subtle);
 }
 .context-summary-item[data-active='true'] {
-  color: var(--summary-panel-accent);
+  color: var(--summary-panel-text);
   background: var(--summary-panel-active);
 }
 .context-summary-item:active { scale: .96; }
@@ -2256,8 +2252,8 @@ body {
 .projects-sidebar-menu-item:focus-visible,
 .projects-sidebar-menu-item[data-active='true'] {
   outline: none;
-  background: var(--desktop-accent, #4d98f7);
-  color: white;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: inherit;
 }
 .projects-sidebar-menu-item:active { scale: .985; }
 .projects-sidebar-menu-check {
@@ -2300,8 +2296,8 @@ body {
 .session-actions-menu button:hover:not(:disabled),
 .session-actions-menu button:focus-visible {
   outline: none;
-  background: var(--desktop-accent, #4d98f7);
-  color: white;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: inherit;
 }
 .session-actions-menu button:disabled { opacity: .48; cursor: not-allowed; }
 @media (prefers-reduced-motion: reduce) {
@@ -2347,7 +2343,7 @@ body {
   left: 30px;
   height: 2px;
   border-radius: 99px;
-  background: var(--desktop-accent, #4d98f7);
+  background: currentColor;
   pointer-events: none;
 }
 .sidebar-session-drag-overlay {
@@ -2632,7 +2628,7 @@ textarea, input, select { font-family: inherit; }
 }
 @media (prefers-contrast: more) {
   button, input, textarea, select, [contenteditable='true'] { outline: 1px solid currentColor; outline-offset: -1px; }
-  :focus-visible { outline: 3px solid var(--desktop-accent, #007aff); outline-offset: 2px; }
+  :focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
   .desktop-sidebar, .desktop-topbar { border-color: currentColor !important; }
 }
 @media (prefers-reduced-motion: reduce) {

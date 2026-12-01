@@ -22,9 +22,9 @@
 .chat-side-empty { margin: 6px 10px; color: var(--ink-3); font-size: 12px; }
 .chat-side-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 10px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 .chat-side-row:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
-.chat-side-row[aria-current='page'] { background: color-mix(in srgb, var(--accent) 13%, var(--surface)); }
+.chat-side-row[aria-current='page'] { background: color-mix(in srgb, var(--ink) 8%, var(--surface)); }
 .chat-side-row:disabled { opacity: .55; cursor: default; }
-.chat-side-row:focus-visible { outline: none; background: var(--accent-soft); color: var(--accent-strong); }
+.chat-side-row:focus-visible { outline: none; background: color-mix(in srgb, var(--ink) 8%, var(--surface)); color: var(--ink); }
 .chat-side-new:focus-visible, .chat-side-me:focus-visible { outline: none; }
 @media (forced-colors: active) { .chat-side-row:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; } }
 .chat-side-agent { min-height: 38px; }

@@ -31,6 +31,7 @@ final class InboxStore {
     static let shared = InboxStore()
     let notifications = NotificationInboxStore()
     private(set) var notificationOffer: NotificationRow?
+    var notificationUnavailable = false
     static let pageSize = 50
 
     private(set) var uid: String?
@@ -93,7 +94,7 @@ final class InboxStore {
     @ObservationIgnored private var localActivity: [String: InboxAssistantActivity] = [:]
     @ObservationIgnored private var availableRemoteRows: [InboxRow] = []
     @ObservationIgnored private var availableRemoteActivity: [String: InboxAssistantActivity] = [:]
-    @ObservationIgnored private var published: [String: Int] = [:]
+    @ObservationIgnored private var published: [String: (revision: Int, exactActions: Bool)] = [:]
     @ObservationIgnored private var next: InboxCursor?
     @ObservationIgnored private var limit = pageSize
     @ObservationIgnored private var signals: ListenerRegistration?
@@ -116,8 +117,8 @@ final class InboxStore {
     @ObservationIgnored private var teamUnreadAcknowledgement = 0
     @ObservationIgnored private var teamUnreadInFlight: String?
     @ObservationIgnored private var confirmedTeamUnread: [String: (revision: Int, count: Int, manualCount: Int)] = [:]
-    @ObservationIgnored private var foreground = false
-    @ObservationIgnored private var current: InboxRef?
+    private var foreground = false
+    private var current: InboxRef?
     @ObservationIgnored private var readTask: Task<Void, Never>?
     @ObservationIgnored private var presence: Task<Void, Never>?
     @ObservationIgnored private var activeRefresh: Task<Void, Never>?
@@ -127,7 +128,8 @@ final class InboxStore {
     @ObservationIgnored private var notificationBadges: ListenerRegistration?
     @ObservationIgnored private var recentNotifications: [String: Int64] = [:]
     @ObservationIgnored private var verifiedActive: InboxRow?
-    @ObservationIgnored private var pendingNotification: (id: String, uid: String)?
+    @ObservationIgnored private var acceptsUnresolvedNotificationOwner = true
+    @ObservationIgnored private var pendingNotification: PendingInboxNotification?
     @ObservationIgnored private var stagedRead: (row: InboxRow, read: InboxRead)?
     @ObservationIgnored private var routeRequest = 0
 
@@ -140,7 +142,9 @@ final class InboxStore {
         epoch += 1
         let life = epoch
         closeListeners()
+        let previous = uid
         uid = account
+        if account != nil { acceptsUnresolvedNotificationOwner = false }
         state = InboxAccountState()
         pendingByKey = [:]
         activeRow = nil; verifiedActive = nil
@@ -156,6 +160,10 @@ final class InboxStore {
         listVersions = nil; listSignals = nil; listListenerReady = false; changedKeys = []; listGap = false; listRetryAt = 0; rowVersions = [:]
         badgeFromServer = 0; unreadBadge = 0; offline = true; visible = []
         notificationOffer = nil
+        notificationUnavailable = false
+        if let pendingNotification, !pendingNotification.belongsToAccountTransition(from: previous, to: account) {
+            self.pendingNotification = nil
+        }
         recentNotifications.removeAll()
         await notifications.configure(account)
         guard life == epoch else { return }
@@ -203,9 +211,9 @@ final class InboxStore {
             updatePresence()
             resumeReadBatch()
             refreshAccountPreferences()
-            if let pending = pendingNotification, pending.uid == account {
+            if let pending = pendingNotification, pending.recipient == account {
                 pendingNotification = nil
-                Task { [weak self] in await self?.openNotification(pending.id, recipient: pending.uid) }
+                Task { [weak self] in await self?.openNotification(pending.id, recipient: pending.recipient) }
             }
         }
     }
@@ -407,11 +415,31 @@ final class InboxStore {
         updatePresence()
     }
 
+    func clearPendingNotification() {
+        acceptsUnresolvedNotificationOwner = false
+        pendingNotification = nil
+        routeRequest &+= 1
+    }
+
     func refreshNow() { requestRefresh(delay: .zero) }
     func clearIssue() { issue = nil }
     func clearNotice() { notice = nil }
     func clearRoute() { route = nil }
-    func dismissNotificationPreview() { notificationPreview = nil }
+    func dismissNotificationPreview() {
+        guard notificationPreview != nil else { return }
+        notificationPreview = nil
+        updatePresence()
+    }
+
+    func canObserveSource(_ ref: InboxRef) -> Bool {
+        foreground && current == ref && notificationPreview == nil
+    }
+
+    @discardableResult
+    func observeSourceNotification(_ ref: InboxRef, messageID: String) async -> Bool {
+        guard canObserveSource(ref), let uid, Auth.auth().currentUser?.uid == uid else { return false }
+        return await notifications.observe(ref, messageID: messageID)
+    }
 
     func assistantPreview(_ ref: InboxRef?) -> InboxNotificationPreview? {
         guard let ref, ref.kind == .assistant, notificationPreview?.row.ref == ref else { return nil }
@@ -725,7 +753,7 @@ final class InboxStore {
         if let row = verifiedActive, rejected(row.ref) { verifiedActive = nil }
         if let row = activeRow, rejected(row.ref) { activeRow = nil }
         if let row = route, rejected(row.ref) { route = nil }
-        if let preview = notificationPreview, rejected(preview.row.ref) { notificationPreview = nil }
+        if let preview = notificationPreview, rejected(preview.row.ref) { dismissNotificationPreview() }
         if let notice, rejected(notice.ref) { self.notice = nil }
         if let inlineNotice, rejected(inlineNotice.ref) { self.inlineNotice = nil }
         for ref in Array(cloudVerification.keys) where rejected(ref) { cloudVerification.removeValue(forKey: ref) }
@@ -866,6 +894,7 @@ final class InboxStore {
                 var merged = row
                 merged.ref = server.ref
                 merged.pinOrder = server.pinOrder; merged.archived = server.archived; merged.notificationMode = server.notificationMode
+                merged.notificationModeBeforeMute = server.notificationModeBeforeMute
                 merged.preferencesRevision = server.preferencesRevision
                 merged.manualUnread = server.manualUnread; merged.manualUnreadRevision = server.manualUnreadRevision
                 merged.readThrough = max(row.readThrough, min(row.sourceCursor, server.readThrough))
@@ -988,6 +1017,7 @@ final class InboxStore {
                     row.manualUnreadRevision = own.manualUnreadRevision
                 }
                 row.pinOrder = own.pinOrder; row.notificationMode = own.notificationMode; row.archived = own.archived
+                row.notificationModeBeforeMute = own.notificationModeBeforeMute
                 row.preferencesRevision = own.preferencesRevision
             }
         }
@@ -1014,7 +1044,10 @@ final class InboxStore {
                     row.preferencesRevision = revision + 1
                     if patch.clearPin == true { row.pinOrder = nil }
                     if let order = patch.pinOrder { row.pinOrder = order }
-                    if let mode = patch.notificationMode { row.notificationMode = mode }
+                    if let mode = patch.notificationMode {
+                        row.notificationModeBeforeMute = row.notificationMode.previousMode(whenChangingTo: mode, saved: row.notificationModeBeforeMute)
+                        row.notificationMode = mode
+                    }
                     if let archived = patch.archived { row.archived = archived }
                 }
             case .assistantSummary, .assistantRemove, .assistantSync, .peerReceipts: break
@@ -1076,20 +1109,43 @@ final class InboxStore {
     }
 
     func updateLocal(rows: [InboxRow], activity: [String: InboxAssistantActivity]) {
-        for row in rows where row.valid && !allowsAssistantSync(row.key) {
+        var validRows = rows.filter(\.valid)
+        var nextActivity = activity
+        var active: [String: Set<String>] = [:]
+        var pendingRows: [NotificationRow] = []
+        for index in validRows.indices {
+            let row = validRows[index]
             guard let incoming = activity[row.key] else { continue }
             let previous = localActivity[row.key]
-            if let previous, previous.pendingActionCount > incoming.pendingActionCount { notifications.resolveLocal(row.key) }
-            let action = incoming.pendingActionCount > 0 && incoming.pendingActionRevision != previous?.pendingActionRevision
+            if let previous, previous.sourceRevision > incoming.sourceRevision {
+                nextActivity[row.key] = previous
+                validRows[index] = InboxAssistantSummary(activity: previous).updating(row)
+                continue
+            }
+            let shares = allowsAssistantSync(row.key)
+            if let actions = incoming.notificationActions {
+                active[row.key] = Set(actions.map(\.id))
+                if !shares, let snapshot = incoming.exactPendingActions {
+                    pendingRows += actions.map { action in
+                        NotificationRow(id: NotificationRow.localActionNoticeID(key: row.key, actionID: action.id),
+                            key: row.key, generation: row.ref.generation, through: row.sourceCursor,
+                            kind: action.kind.rawValue, title: row.title, sourceLabel: "Assistant",
+                            lastActivityAt: snapshot.at, result: "pending", localActionID: action.id)
+                    }
+                }
+            } else if let previous, previous.sourceRevision == incoming.sourceRevision,
+                      previous.pendingActionRevision == incoming.pendingActionRevision,
+                      previous.pendingActionCount == incoming.pendingActionCount,
+                      let known = previous.exactPendingActions {
+                nextActivity[row.key]?.exactPendingActions = known
+            }
+            guard !shares else { continue }
             let newFailure = row.state == "failed" && incoming.failureRevision != previous?.failureRevision
             let kind: String
             let at: Int64
             let revision: Int
-            if action {
-                kind = row.state == "waiting_for_approval" ? "approval" : "input"
-                at = incoming.pendingActionAt ?? 0
-                revision = incoming.pendingActionRevision ?? incoming.sourceRevision
-            } else if newFailure {
+            var localResultRevision: Int?
+            if newFailure {
                 kind = "failure"
                 at = incoming.failureAt ?? 0
                 revision = incoming.failureRevision ?? incoming.sourceRevision
@@ -1097,14 +1153,16 @@ final class InboxStore {
                 kind = incoming.previewKind == "failure" ? "failure" : "completion"
                 at = incoming.lastMeaningfulAt
                 revision = incoming.sourceRevision
+                localResultRevision = revision
             } else { continue }
-            let id = InboxFiles.accountKey("\(row.key):\(kind):\(revision)")
+            let id = NotificationRow.localID(key: row.key, kind: kind, revision: revision)
             notifications.insertLocal(NotificationRow(id: id, key: row.key, generation: row.ref.generation,
                 through: row.sourceCursor, kind: kind, title: row.title, sourceLabel: "Assistant",
-                lastActivityAt: at, result: action ? "pending" : nil))
+                lastActivityAt: at, localResultRevision: localResultRevision))
         }
-        local = Dictionary(rows.filter(\.valid).map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.sourceRevision >= b.sourceRevision ? a : b })
-        localActivity = activity
+        notifications.reconcileLocalActions(active: active, rows: pendingRows)
+        local = Dictionary(validRows.map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.sourceRevision >= b.sourceRevision ? a : b })
+        localActivity = nextActivity
         rebuild()
         enqueueSummaries()
     }
@@ -1112,7 +1170,10 @@ final class InboxStore {
     private func enqueueSummaries() {
         guard uid != nil, state.assistantSync, storageAvailable else { return }
         let needsPublish = localActivity.filter { key, activity in
-            state.sharesAssistant(key) && (published[key] ?? -1) < activity.sourceRevision
+            guard state.sharesAssistant(key) else { return false }
+            guard let sent = published[key] else { return true }
+            return activity.sourceRevision > sent.revision ||
+                (activity.sourceRevision == sent.revision && !sent.exactActions && activity.notificationActions != nil)
         }
         let queue = needsPublish.compactMap { key, activity in
             local[key].map { row in
@@ -1124,7 +1185,9 @@ final class InboxStore {
             }
         }
         if !queue.isEmpty, admit(queue) {
-            for (key, activity) in needsPublish { published[key] = activity.sourceRevision }
+            for (key, activity) in needsPublish {
+                published[key] = (activity.sourceRevision, activity.notificationActions != nil)
+            }
         }
     }
 
@@ -1433,7 +1496,14 @@ final class InboxStore {
             var accountPreferences: InboxTransport.AccountPreferences?
             var confirmedRow: InboxRow?
             do {
-                let result = try await api.operation(request)
+                var privateVersions = InboxPrivateNoticeVersions()
+                if let summary = request.summary {
+                    let retained = await notifications.retainedLocalNotices(key: request.key)
+                    guard epoch == life, !Task.isCancelled else { return }
+                    guard state.queue.first?.id == operation.id else { continue }
+                    privateVersions = summary.privateNoticeVersions(key: request.key, retained: retained)
+                }
+                let result = try await api.operation(request, privateNoticeVersions: privateVersions)
                 guard epoch == life else { return }
                 guard state.queue.first?.id == operation.id else { continue }
                 accountPreferences = result.accountPreferences
@@ -1543,7 +1613,7 @@ final class InboxStore {
     /// The caller supplies a contiguous, visibly read cursor. Reference and
     /// search previews never call this method.
     func sawContent(_ row: InboxRow, through: Int) {
-        guard foreground, notificationPreview == nil, current == row.ref else { return }
+        guard canObserveSource(row.ref) else { return }
         let read = row.frozenRead(through: through, observesFailure: false)
         guard read.through > row.readThrough else { return }
         if let stagedRead, stagedRead.row.ref == row.ref, stagedRead.read.through >= read.through { return }
@@ -1569,7 +1639,7 @@ final class InboxStore {
         guard let uid, let device = PushRegistration.shared.remoteInstallationId else { return }
         let life = epoch
         let active = foreground
-        let ref = current.flatMap { ref in
+        let ref = (notificationPreview == nil ? current : nil).flatMap { ref in
             ref.kind == .assistant && local[ref.key] != nil && !allowsAssistantSync(ref.key) ? nil : ref
         }
         presence = Task { [weak self] in
@@ -1596,21 +1666,27 @@ final class InboxStore {
         unreadBadge = total
     }
 
-    func receiveNotification(_ id: String, recipient: String) async {
-        guard foreground, uid == recipient, NotificationPreferencesStore.load().enabled,
-              recentNotifications[id] == nil else { return }
+    func foregroundNotification(_ id: String, recipient: String) async -> NotificationRow? {
+        guard foreground, uid == recipient, Auth.auth().currentUser?.uid == recipient,
+              NotificationPreferencesStore.load().enabled else { return nil }
         let life = epoch, authority = cloudAuthorityRevision
         struct Result: Decodable { let item: NotificationRow }
         guard let response: Result = try? await InboxTransport(uid: recipient).request(["action": "notice", "id": id]),
-              life == epoch, authority == cloudAuthorityRevision, foreground, response.item.deliverable == true else { return }
-        let item = response.item
-        recentNotifications = recentNotifications.filter { $0.value > InboxPush.now }
-        recentNotifications[id] = InboxPush.now + 3_600_000
-        if let ref = item.ref {
-            let push = InboxPush(ref: ref, recipient: recipient, through: item.through, eventKind: item.kind,
-                                 eventID: id, expiresAt: InboxPush.now + 3_600_000, messageId: item.messageId, taskId: item.taskId)
-            if current == ref { inlineNotice = push } else { notice = push }
-        }
+              life == epoch, authority == cloudAuthorityRevision, foreground, Auth.auth().currentUser?.uid == recipient,
+              response.item.id == id, response.item.deliverable == true,
+              NotificationPreferencesStore.load().allowsCloudNotification(response.item.kind) else { return nil }
+        return response.item
+    }
+
+    func receiveNotification(_ id: String, recipient: String) async {
+        guard let item = await foregroundNotification(id, recipient: recipient), let ref = item.ref else { return }
+        let now = InboxPush.now
+        recentNotifications = recentNotifications.filter { $0.value > now }
+        guard recentNotifications[id] == nil else { return }
+        recentNotifications[id] = now + 3_600_000
+        let push = InboxPush(ref: ref, recipient: recipient, through: item.through, eventKind: item.kind,
+                             eventID: id, expiresAt: now + 3_600_000, messageId: item.messageId, taskId: item.taskId)
+        if canObserveSource(ref) { inlineNotice = push } else { notice = push }
     }
 
     func open(_ push: InboxPush) async {
@@ -1620,25 +1696,40 @@ final class InboxStore {
 
     func openNotification(_ id: String, recipient: String? = nil) async {
         if let recipient, !initialized || uid != recipient {
-            pendingNotification = (id, recipient)
+            let authenticated = Auth.auth().currentUser?.uid
+            if authenticated == recipient || (authenticated == nil && acceptsUnresolvedNotificationOwner) {
+                pendingNotification = PendingInboxNotification(id: id, recipient: recipient)
+            }
             return
         }
         routeRequest &+= 1
         let request = routeRequest
-        let life = epoch
+        let life = epoch, authority = cloudAuthorityRevision
+        let item = await notifications.open(id, markSeen: false)
+        guard life == epoch, routeRequest == request, !Task.isCancelled else { return }
         notice = nil
-        guard let item = await notifications.open(id), life == epoch, routeRequest == request else { return }
+        guard authority == cloudAuthorityRevision, let item else { notificationUnavailable = true; return }
         if item.offerId != nil {
-            if item.result == "pending" || item.result == "accepted" { notificationOffer = item }
+            if item.result == "pending" || item.result == "accepted" {
+                await notifications.markOpened(item.id)
+                guard life == epoch, routeRequest == request, !Task.isCancelled else { return }
+                guard authority == cloudAuthorityRevision else { notificationUnavailable = true; return }
+                notificationOffer = item
+            } else { notificationUnavailable = true }
             return
         }
-        guard let ref = item.ref else { return }
-        let source = row(ref)
-        let loaded = source != nil ? source : await authorized(ref)
-        guard let loaded, life == epoch, routeRequest == request, item.through <= loaded.sourceCursor else { return }
+        guard let ref = item.ref else { notificationUnavailable = true; return }
+        var source = row(ref)
+        if source.map({ item.through <= $0.sourceCursor }) != true { source = await authorized(ref) }
+        guard life == epoch, routeRequest == request, !Task.isCancelled else { return }
+        guard authority == cloudAuthorityRevision, let source, source.valid, item.through <= source.sourceCursor else { notificationUnavailable = true; return }
+        await notifications.markOpened(item.id)
+        guard life == epoch, routeRequest == request, !Task.isCancelled else { return }
+        guard authority == cloudAuthorityRevision else { notificationUnavailable = true; return }
         leaveReadContext()
-        notificationPreview = InboxNotificationPreview(row: loaded, target: item.target, id: item.id)
-        route = loaded
+        notificationPreview = InboxNotificationPreview(row: source, target: item.target, id: item.id)
+        updatePresence()
+        route = source
     }
 
     func clearNotificationOffer() { notificationOffer = nil }

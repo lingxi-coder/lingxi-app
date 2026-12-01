@@ -91,7 +91,7 @@ test('the notification database starts before an old window closes and then dele
   }
 });
 
-test('notification receipts and the independent Messages badge use real Electron IPC', async () => {
+test('notification receipts, visible presentation acknowledgments and the Messages badge use real Electron IPC', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'lingxi-notification-ipc-'));
   try {
     const bundle = (contents, name) => build({
@@ -143,7 +143,7 @@ test('notification receipts and the independent Messages badge use real Electron
               if (command.action === 'notice' && command.id === id) return Response.json({ item });
               if (command.action === 'notificationSeen' && command.ids.length === 1 && command.ids[0] === id) {
                 item.seenAt ??= 200;
-                return Response.json({ ok: true });
+                return Response.json({ ok: true, seen: [{ id, seenAt: item.seenAt }] });
               }
               if (command.action === 'notificationCount') return Response.json({ count: Number(item.seenAt === null) });
               return Response.json({ error: 'INVALID_INPUT' }, { status: 400 });
@@ -153,7 +153,14 @@ test('notification receipts and the independent Messages badge use real Electron
             preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true,
           } });
           const url = pathToFileURL(join(__dirname, 'index.html')).href;
-          const stop = bindInboxIpc(ipcMain, service, () => [win], url);
+          let foreground = false;
+          // Use real navigation, preload and WebContents. Model the window focus
+          // locally so this test does not bring a fixture onto the user's desktop.
+          const windowTarget = {
+            webContents: win.webContents, on: win.on.bind(win), off: win.off.bind(win),
+            isDestroyed: () => win.isDestroyed(), isFocused: () => foreground, isVisible: () => foreground,
+          };
+          const stop = bindInboxIpc(ipcMain, service, () => [windowTarget], url);
           try {
             await win.loadURL(url);
             const outcome = await win.webContents.executeJavaScript(\`
@@ -172,22 +179,46 @@ test('notification receipts and the independent Messages badge use real Electron
                 const id = page.items[0].id;
                 const { item } = await request({ action: 'notice', id });
                 const before = await request({ action: 'notificationCount' });
-                await request({ action: 'notificationSeen', ids: [id] });
-                await request({ action: 'notificationSeen', ids: [id] });
+                const receipts = [];
+                for (let i = 0; i < 2; i++) receipts.push((await request({ action: 'notificationSeen', ids: [id] })).seen);
                 const after = await request({ action: 'notificationCount' });
                 let rejected = false;
                 try { await window.notificationTestInbox.request('different', { action: 'notice', id }); }
                 catch (error) { rejected = error.message === 'INVALID_SESSION'; }
-                return [item.messageId, before.count, after.count, rejected, window.latestMessagesBadge];
+                return [item.messageId, before.count, after.count, rejected, window.latestMessagesBadge, receipts];
               })()
             \`);
-            assert.deepEqual(outcome, ['message02', 1, 0, true, 4]);
+            assert.deepEqual(outcome, ['message02', 1, 0, true, 4, [[{ id, seenAt: 200 }], [{ id, seenAt: 200 }]]]);
             await waitForFixture(win.webContents, "window.latestNotifications?.count === 1 && window.latestNotifications.shards['3']?.revision === 4");
             publishNotifications({ count: 0, shards: { '3': { revision: 5, changes: [{ id, state: 'seen' }] } } });
             await waitForFixture(win.webContents, "window.latestNotifications?.count === 0 && window.latestNotifications.shards['3']?.changes[0].state === 'seen'");
             publishMessagesBadge(11);
             await waitForFixture(win.webContents, 'window.latestMessagesBadge === 11');
             await win.webContents.executeJavaScript('window.stopBadge(); window.stopNotifications()');
+            let shown = 0;
+            service.notifyInApp({ title: 'Foreground', body: 'Queued before the renderer was ready' }, {
+              key: 'fixture-presentation', expiresAt: Date.now() + 30000,
+              eligible: () => true, acknowledge: () => { shown++; },
+            });
+            const pending = () => win.webContents.executeJavaScript(
+              "window.notificationTestInbox.pendingNotificationPresentation('owner')");
+            const acknowledge = presentationId => win.webContents.executeJavaScript(
+              "window.notificationTestInbox.acknowledgeNotificationPresentation('owner', " + JSON.stringify(presentationId) + ")");
+            assert.equal(await pending(), null);
+            foreground = true;
+            const original = await pending();
+            assert.ok(original.presentationId);
+            foreground = false;
+            assert.equal(await acknowledge(original.presentationId), false);
+            assert.equal(shown, 0);
+            await win.loadURL(url);
+            foreground = true;
+            const reloaded = await pending();
+            assert.notEqual(reloaded.presentationId, original.presentationId);
+            assert.equal(await acknowledge(original.presentationId), false);
+            assert.equal(await acknowledge(reloaded.presentationId), true);
+            assert.equal(await pending(), null);
+            assert.equal(shown, 1);
           } finally {
             stop();
             win.destroy();

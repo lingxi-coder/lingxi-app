@@ -68,7 +68,7 @@ function fake(host = false) {
   /** The publisher's Bot answers the oldest request that is under way. */
   const answer = (text: string, question = false) => { const task = state.tasks.find(value => value.state === 'queued')!;
     const id = say(task.conversationId, text, { kind: 'shared_bot', sharedBotId }, question ? { waitId: 'wait00001' } : {});
-    if (question) { task.state = 'waiting'; task.wait = { waitId: 'wait00001', kind: 'human_input', recipient: { uid, generation: 1 }, expiresAt: 9e15, messageId: id }; } else task.state = 'completed'; };
+    if (question) { task.state = 'waiting'; task.wait = { waitId: 'wait00001', kind: 'human_input', recipient: { uid, generation: 1 }, expiresAt: 9e15, messageId: id }; } else { task.state = 'completed'; task.replyId = id; } };
   return { api, state, answer };
 }
 const store = { subscribe: () => () => {}, getSnapshot: () => 0 }, fast = { answering: 10, idle: 10 };
@@ -144,6 +144,8 @@ scenario('asking, the answer, a refusal, the Bot’s question and cancelling', a
   // The answer is the Bot's: it goes through the Markdown renderer. What the person typed is shown as typed.
   f.answer('**Passports.** Which city?', true); await tick();
   assert.deepEqual(page.find(node => node.props['data-md']).map(textOf), ['**Passports.** Which city?']);
+  assert.deepEqual(page.find(node => node.props['data-notification-candidate'] === 'true').map(node => node.props['data-message-id']),
+    [f.state.tasks[0].wait.messageId], 'only the visible, eligible Bot wait uses its exact source message ID');
   assert.ok(page.find(node => node.type === 'p' && textOf(node) === 'What should we pack?').length === 1);
   assert.match(page.text(), /The Bot asked you a question\. Answer below to continue\./u);
   assert.equal(box().props.placeholder, 'Answer the Bot’s question');

@@ -111,6 +111,15 @@ scenario('the unread separator points to the parent post while collapsed and to 
     assert.equal(separators().length, 1);
     assert.equal(separators()[0].type, 'li');
     const replyList = separators()[0].parent.parent;
+    const observation = (id: string) => page.find(node => node.props['data-message-id'] === id)[0];
+    const parentContent = observation(post.id), replyContent = observation(reply.id);
+    assert.equal(parentContent.props['data-message-seq'], 1);
+    assert.equal(replyContent.props['data-message-seq'], 2);
+    assert.equal(parentContent.props['data-notification-candidate'], 'true');
+    assert.equal(replyContent.props['data-notification-candidate'], 'true');
+    assert.match(textOf(parentContent), /Old parent post/);
+    assert.doesNotMatch(textOf(parentContent), /First unread reply/, 'the parent target ends before nested replies');
+    assert.match(textOf(replyContent), /First unread reply/);
     assert.match(textOf(replyList), /New messages.*First unread reply/);
     assert.doesNotMatch(textOf(replyList), /Later top-level message/);
   } finally { await page.unmount(); }

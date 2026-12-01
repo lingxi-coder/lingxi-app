@@ -110,6 +110,17 @@ test('strict Assistant publisher rejects private metadata, transcript inputs and
     { events: [] }
   ])
     assert.equal(command.safeParse({ ...input, ...field }).success, false);
+  const action = { id: 'a'.repeat(64), kind: 'input' };
+  const withActions = { ...input, pendingActionCount: 1, pendingActions: [action],
+    privateNoticeVersions: { pendingActionIds: [action.id] } };
+  assert.equal(command.safeParse(withActions).success, true);
+  for (const pendingActions of [
+    [{ ...action, id: 'not-an-opaque-digest' }],
+    [{ ...action, id: 'A'.repeat(64) }],
+    [{ ...action, text: 'private action body' }],
+    Array(101).fill(action)
+  ])
+    assert.equal(command.safeParse({ ...withActions, pendingActions }).success, false);
 });
 test('inboxApi authenticates revoked-token verifier, enforces origin, uid and payload path', async () => {
   let invoked = 0;

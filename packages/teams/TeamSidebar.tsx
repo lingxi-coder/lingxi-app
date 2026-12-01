@@ -23,6 +23,7 @@ export interface TeamSidebarProps {
   onOpenSettings?(opener?: HTMLButtonElement): void;
   /** A conversation was chosen, including the one already open. */
   onConversationSelected?(id: string): void;
+  onTeamSelected?(id: string): void;
   /** Show a conversation's details. Without it the row menu has no such entry. */
   onOpenDetails?(id: string, opener?: HTMLElement): void;
   /** Show Bot services (Bots offered outside Teams). Without it the sidebar has no such entry. */
@@ -49,7 +50,7 @@ type DialogState = { kind: 'createTeam' } | { kind: 'joinTeam'; code: string } |
  * Channels, Direct messages and Bot chats. It owns only transient UI state (menus, dialogs, the
  * focused row); everything else comes from the workspace.
  */
-export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onOpenDetails, onOpenServices, initialInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
+export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onTeamSelected, onOpenDetails, onOpenServices, initialInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
   const t = useTeamsText(locale);
   const tag = intlTag(locale);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -138,7 +139,7 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
     ...snapshot.teams.map(value => ({
       id: `team:${value.id}`, label: value.name, radio: true, checked: value.id === snapshot.selectedTeamId,
       detail: (snapshot.unreadByTeam[value.id] ?? 0) > 0 && value.id !== snapshot.selectedTeamId ? <UnreadBadge count={snapshot.unreadByTeam[value.id]!} locale={locale} /> : undefined,
-      onSelect: () => workspace.selectTeam(value.id),
+      onSelect: () => { workspace.selectTeam(value.id); onTeamSelected?.(value.id); },
     })),
     ...(team && onOpenSettings ? [{ id: 'settings', label: t('tw_sidebar_team_settings'), icon: 'panel' as const, separated: true, onSelect: () => onOpenSettings(switcherRef.current ?? undefined) }] : []),
     { id: 'create', label: t('tw_sidebar_create_team'), icon: 'plus', separated: !(team && onOpenSettings), onSelect: () => setDialog({ kind: 'createTeam' }) },

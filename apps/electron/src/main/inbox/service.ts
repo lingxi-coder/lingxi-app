@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { watchInbox, watchNotifications } from '../../../../../packages/inbox/firestore.js';
 import {
   INBOX_PAGE_SIZE,
@@ -10,6 +11,7 @@ import {
   type InboxItem,
   type InboxNotice,
   type InboxPage,
+  type NotificationMutationResult,
   type NotificationPage,
   type NotificationBadgeSnapshot,
 } from '../../../../../packages/inbox/contracts.js';
@@ -27,6 +29,7 @@ import {
   LocalInboxStore,
   localEntry,
   ordinal,
+  readPendingAssistantActions,
   safeId,
   validateTarget,
   type DesktopInboxSession,
@@ -34,6 +37,7 @@ import {
 } from './local.js';
 import { SummaryPublisher } from './publisher.js';
 import { NoticeDelivery } from './notificationDelivery.js';
+import { NotificationPresentations, type ForegroundPresentation } from './notificationPresentations.js';
 import { NotificationDeliveryLedger } from './deliveryLedger.js';
 import { LocalNotifications, localNotificationID } from './localNotifications.js';
 export type { DesktopInboxSession } from './local.js';
@@ -42,12 +46,13 @@ export interface InboxOptions {
   account: Account;
   teams: Pick<TeamsService, 'firestore'>;
   userData: string;
+  configHome?: string;
   localSessions: () => Promise<DesktopInboxSession[]>;
   sourceCredentials: AccountSessionStore;
   activityPreview?: (ref: SessionRef, through: number) => Promise<AssistantActivityPreview>;
   activityPage?: (ref: SessionRef, after: number) => Promise<AssistantActivityPage>;
   isFocused?: () => boolean;
-  notify?: (notice: InboxNotification & { key: string; generation: number }) => void;
+  notify?: (notice: InboxNotification & { key: string; generation: number }) => boolean | void;
   notificationsEnabled?: (kind?: string) => boolean;
   endpoint?: string;
   fetcher?: typeof fetch;
@@ -109,6 +114,8 @@ export class InboxService {
   private readonly stopAccount: () => void;
   private readonly ledger: NotificationDeliveryLedger;
   private readonly localNotices: LocalNotifications;
+  private readonly activations = new Map<string, { notice: InboxNotification; expiresAt: number }>();
+  private readonly presentations = new NotificationPresentations();
   private uid: string | null;
   private epoch = 0;
   private authenticationEpoch: number;
@@ -122,7 +129,7 @@ export class InboxService {
   private notificationBadge?: NotificationBadgeSnapshot;
   // A restarted host has a new local change stream. Cached clients must revalidate its rows.
   private localShard: NotificationBadgeSnapshot['shards'][string] = { revision: Date.now() };
-  private localSources?: ReadonlyMap<string, InboxItem>;
+  private localSources?: ReadonlyMap<string, LocalEntry>;
   private alertSources?: ReadonlyMap<string, InboxItem>;
   private alertSignatures = new Map<string, string>();
   private alertCandidates = new Set<string>();
@@ -159,6 +166,7 @@ export class InboxService {
       (uid, epoch, c) => this.post(uid, epoch, c),
       () => this.publicationChanged(),
       (e) => this.signal('error', e.message),
+      (uid, entry) => this.privateNoticeVersions(uid, entry),
     );
     this.notices = new NoticeDelivery(
       (uid, epoch, c) => this.post(uid, epoch, c),
@@ -166,10 +174,7 @@ export class InboxService {
       (uid, epoch) => !this.closed && this.uid === uid && this.epoch === epoch,
       (key) => this.isKeyVisible(key),
       (kind) => opts.notificationsEnabled?.(kind) !== false,
-      (n) => {
-        if (opts.isFocused?.()) this.notifyInApp(n);
-        else opts.notify?.(n);
-      },
+      (notice, expiresAt) => this.deliverInboxAlert(notice, 'notification:' + notice.id, expiresAt, 'cloud'),
       this.deviceId,
     );
     this.stopAccount = opts.account.onChanged(() => this.syncAccount());
@@ -191,11 +196,16 @@ export class InboxService {
   }
   private catalog(): Promise<Map<string, LocalEntry>> {
     if (!this.catalogValue) {
-      const pending = this.opts.localSessions().then((rows) => {
+      const pending = this.opts.localSessions().then(async (rows) => {
         const result = new Map<string, LocalEntry>();
         for (const input of rows) {
           const entry = localEntry(input);
-          if (entry) result.set(entry.item.key, entry);
+          if (!entry) continue;
+          const { pendingActionRevision, pendingActionCount } = entry.summary;
+          if (this.opts.configHome && pendingActionCount > 0 && pendingActionRevision !== undefined)
+            entry.summary.pendingActions = await readPendingAssistantActions(
+              this.opts.configHome, entry.item.ref, pendingActionRevision, pendingActionCount);
+          result.set(entry.item.key, entry);
         }
         if (this.catalogValue === pending)
           this.known = new Map([...result.values()].map((e) => [e.ref.sessionId, e.item.key]));
@@ -225,6 +235,7 @@ export class InboxService {
       auth = this.opts.account.sessionEpoch?.() ?? 0;
     if (uid === this.uid && auth === this.authenticationEpoch) return;
     this.signal('error', 'INVALID_SESSION');
+    this.signal('presentationReset');
     this.uid = uid;
     this.authenticationEpoch = auth;
     this.epoch++;
@@ -238,6 +249,8 @@ export class InboxService {
     this.projection = undefined;
     this.cloudBadge = 0;
     this.notificationBadge = undefined;
+    this.activations.clear();
+    this.presentations.reset();
     this.localShard = { revision: Math.max(Date.now(), this.localShard.revision + 2) };
     this.localSources = this.alertSources = undefined;
     this.alertSignatures.clear();
@@ -352,7 +365,7 @@ export class InboxService {
     const epoch = this.epoch;
     const projection = await this.localProjection();
     this.check(uid, epoch);
-    this.ensureNoticeSources(JSON.stringify(uid), projection.local);
+    this.ensureNoticeSources(JSON.stringify(uid), projection.entries);
     return this.localSnapshot();
   }
   private localNoticesChanged(changes: BadgeChange[]) {
@@ -360,7 +373,7 @@ export class InboxService {
     this.localShard = { revision: this.localShard.revision + 1, ...(changes.length <= 50 ? { changes } : {}) };
     this.emitNotificationSnapshot(this.localSnapshot());
   }
-  private ensureNoticeSources(scope: string, local: Map<string, InboxItem>) {
+  private ensureNoticeSources(scope: string, local: ReadonlyMap<string, LocalEntry>) {
     if (this.localSources === local) return;
     const previous = this.localSources?.keys() ?? this.localNotices.sources(scope);
     const changes: BadgeChange[] = [];
@@ -372,6 +385,20 @@ export class InboxService {
     }
     this.localSources = local;
     this.localNoticesChanged(changes);
+  }
+  private privateNoticeVersions(uid: string, entry: LocalEntry) {
+    const scope = JSON.stringify(uid);
+    const { key, sourceCursor } = entry.item;
+    const { failureRevision, pendingActions } = entry.summary;
+    const has = (event: string) => !!this.localNotices.item(scope, localNotificationID(scope, key, event));
+    const pendingActionIds = pendingActions?.filter(action =>
+      this.localNotices.item(scope, localNotificationID(scope, key, 'action:' + action.id))?.result === 'pending')
+      .map(action => action.id);
+    return {
+      ...(sourceCursor > 0 && has('result:' + sourceCursor) ? { through: sourceCursor } : {}),
+      ...(failureRevision && has('failure:' + failureRevision) ? { failureRevision } : {}),
+      ...(pendingActionIds?.length ? { pendingActionIds } : {}),
+    };
   }
   private publicationChanged() {
     this.projection = undefined;
@@ -430,15 +457,23 @@ export class InboxService {
       return;
     const now = Date.now();
     const scope = JSON.stringify(uid);
-    this.ensureNoticeSources(scope, projection.local);
+    this.ensureNoticeSources(scope, entries);
     const changes: BadgeChange[] = [];
     let due = Infinity, inserted = false;
     const candidates = new Set(this.alertCandidates);
     const updated = new Set<string>();
     if (this.alertSources !== projection.local) {
+      for (const key of this.localNotices.pendingSources(scope)) {
+        if (!projection.mirrored.has(key)) continue;
+        const actions = entries.get(key)?.summary.pendingActions;
+        if (!actions) continue;
+        const current = actions.map(action => localNotificationID(scope, key, 'action:' + action.id));
+        for (const id of this.localNotices.resolvePending(scope, key, current, now))
+          changes.push({ id, state: 'seen', seenAt: now });
+      }
       for (const [key, row] of projection.local) {
         const signature = JSON.stringify([row.sourceRevision, row.sourceCursor, row.state, row.readThrough,
-          row.archived, row.notificationMode, row.pendingActionRevision, row.failureRevision, row.lastActivityAt]);
+          row.archived, row.notificationMode, entries.get(key)?.summary.pendingActions, row.failureRevision, row.lastActivityAt]);
         if (signature !== this.alertSignatures.get(key)) {
           candidates.add(key);
           updated.add(key);
@@ -451,11 +486,12 @@ export class InboxService {
     for (const key of candidates) {
       const row = projection.local.get(key), entry = entries.get(key);
       if (!row || !entry) continue;
-      const action = entry.summary.pendingActionCount > 0 && entry.summary.pendingActionRevision
-        ? entry.summary.pendingActionRevision : 0;
-      const actionID = action ? localNotificationID(scope, key, 'pending:' + action) : '';
-      if (updated.has(key)) {
-        for (const id of this.localNotices.resolvePending(scope, key, actionID, now)) changes.push({ id, state: 'seen' });
+      const actions = entry.summary.pendingActions?.map(action => ({
+        id: localNotificationID(scope, key, 'action:' + action.id), kind: action.kind,
+      }));
+      if (actions && updated.has(key)) {
+        for (const id of this.localNotices.resolvePending(scope, key, actions.map(action => action.id), now))
+          changes.push({ id, state: 'seen', seenAt: now });
       }
       const failure =
         entry.item.attentionKind === 'failure' &&
@@ -464,10 +500,11 @@ export class InboxService {
         ordinal(entry.summary.failureRevision) &&
         entry.summary.failureRevision > 0;
       const events: Array<Pick<InboxNotice, 'id' | 'kind' | 'lastActivityAt' | 'result'>> = [];
-      if (action && entry.summary.pendingActionAt) events.push({
-        id: actionID, kind: row.state === 'waiting_for_approval' ? 'approval' : 'input',
-        result: 'pending', lastActivityAt: entry.summary.pendingActionAt,
-      });
+      if (entry.summary.pendingActionAt) {
+        for (const action of actions ?? []) events.push({
+          ...action, result: 'pending', lastActivityAt: entry.summary.pendingActionAt,
+        });
+      }
       if (failure) events.push({
         id: localNotificationID(scope, key, 'failure:' + entry.summary.failureRevision),
         kind: 'failure', lastActivityAt: entry.summary.failureAt,
@@ -503,9 +540,8 @@ export class InboxService {
         }
         const notice = { id: event.id, key, generation: row.ref.generation, ref: entry.ref, kind: event.kind,
           through: row.sourceCursor || undefined, title: 'LingXi', body: 'Task update' };
-        if (this.opts.isFocused?.()) this.notifyInApp(notice);
-        else this.opts.notify(notice);
-        this.ledger.remember([event.id], now);
+        if (this.deliverInboxAlert(notice, event.id, event.lastActivityAt + 3600000, 'local'))
+          this.ledger.remember([event.id], now);
       }
     }
     if (inserted || this.nextExpiry === 0) {
@@ -540,8 +576,85 @@ export class InboxService {
       this.events.off('notice', fn);
     };
   }
-  notifyInApp(notice: InboxNotification) {
-    if (!this.closed) this.events.emit('notice', notice);
+  private deliverInboxAlert(
+    notice: InboxNotification & { key: string; generation: number },
+    ledgerKey: string,
+    expiresAt: number,
+    source: 'cloud' | 'local',
+  ): boolean {
+    if (this.presentations.has(ledgerKey)) return false;
+    if (!this.opts.isFocused?.()) return !!this.opts.notify && this.opts.notify(notice) !== false;
+    const uid = this.uid, epoch = this.epoch, id = notice.id;
+    if (!id) return false;
+    this.notifyInApp(notice, {
+      key: ledgerKey, expiresAt,
+      acknowledge: () => this.ledger.remember([ledgerKey], Date.now()),
+      eligible: async () => {
+        if (this.opts.notificationsEnabled?.(notice.kind) === false || this.ledger.has(ledgerKey, Date.now())) return false;
+        if (source === 'cloud') {
+          if (!uid) return false;
+          try {
+            const { item } = await this.post<{ item: InboxNotice }>(uid, epoch, { action: 'notice', id, deviceId: this.deviceId });
+            return item.id === id && item.key === notice.key && item.generation === notice.generation &&
+              item.seenAt === null && item.deliverable === true;
+          } catch (error) {
+            if (error instanceof Error && ['NOTICE_MISSING', 'SOURCE_ACCESS_REQUIRED', 'STALE_MEMBERSHIP'].includes(error.message))
+              return false;
+            throw error;
+          }
+        }
+        const projection = await this.localProjection();
+        this.check(uid, epoch);
+        const scope = JSON.stringify(uid), row = projection.local.get(notice.key);
+        this.ensureNoticeSources(scope, projection.entries);
+        const current = this.localNotices.item(scope, id);
+        return !!row && row.ref.generation === notice.generation && !row.archived &&
+          row.notificationMode !== 'none' && current?.seenAt === null &&
+          this.opts.notificationsEnabled?.(notice.kind) !== false;
+      },
+    });
+    return false;
+  }
+  notifyInApp(notice: InboxNotification, presentation?: ForegroundPresentation) {
+    if (this.closed) return;
+    const scoped = { ...notice, recipient: this.uid };
+    if (notice.activate) this.events.emit('notice', scoped satisfies InboxNotification);
+    else if (presentation && this.presentations.enqueue(scoped, presentation)) this.signal('presentation');
+  }
+  async pendingNotificationPresentation(uid: string | null, sender: number, foreground: () => boolean) {
+    this.check(uid);
+    const epoch = this.epoch;
+    return this.presentations.next(sender, () => !this.closed && this.uid === uid && this.epoch === epoch && foreground());
+  }
+  acknowledgeNotificationPresentation(uid: string | null, sender: number, id: string) {
+    this.check(uid);
+    return this.presentations.acknowledge(sender, id);
+  }
+  notificationActivation(notice: InboxNotification): () => void {
+    const uid = this.uid, epoch = this.epoch;
+    return () => {
+      if (!notice.id || !validNoticeId(notice.id)) return;
+      try { this.check(uid, epoch); } catch { return; }
+      const previous = this.pendingNotificationActivations(uid).find(pending => pending.id === notice.id);
+      if (previous) {
+        this.notifyInApp(previous);
+        return;
+      }
+      const id = randomUUID();
+      const activation = { ...notice, activate: true, activationId: id, recipient: uid };
+      this.activations.set(id, { notice: activation, expiresAt: Date.now() + 60 * 60_000 });
+      this.notifyInApp(activation);
+    };
+  }
+  pendingNotificationActivations(uid: string | null): InboxNotification[] {
+    this.check(uid);
+    const now = Date.now();
+    for (const [id, value] of this.activations) if (value.expiresAt <= now) this.activations.delete(id);
+    return [...this.activations.values()].map(value => value.notice);
+  }
+  acknowledgeNotificationActivation(uid: string | null, id: string) {
+    this.check(uid);
+    this.activations.delete(id);
   }
   setVisible(
     sender: number,
@@ -568,6 +681,7 @@ export class InboxService {
     return [...this.focusedKeys.values()].some((v) => v.key === key && v.focused());
   }
   release(sender: number) {
+    this.presentations.release(sender);
     if (this.focusedKeys.delete(sender)) this.focusChanged();
   }
   focusChanged() {
@@ -868,7 +982,7 @@ export class InboxService {
     const epoch = this.epoch, scope = JSON.stringify(uid);
     const projection = await this.localProjection();
     this.check(uid, epoch);
-    this.ensureNoticeSources(scope, projection.local);
+    this.ensureNoticeSources(scope, projection.entries);
     const page = this.localNotices.page(scope, after, INBOX_PAGE_SIZE + 1, Date.now());
     const items = page.slice(0, INBOX_PAGE_SIZE);
     return { items, next: page.length > INBOX_PAGE_SIZE ? noticePosition(items.at(-1)!) : null,
@@ -892,11 +1006,15 @@ export class InboxService {
         c.action === 'notificationCount' || c.action === 'notices') {
       const projection = await this.localProjection();
       this.check(uid, epoch);
-      this.ensureNoticeSources(scope, projection.local);
+      this.ensureNoticeSources(scope, projection.entries);
       if (c.action === 'notice') {
         if (!validNoticeId(c.id)) throw new Error('INVALID_INPUT');
         const item = this.localNotices.item(scope, c.id);
-        if (item) return { item } as T;
+        const entry = item && projection.entries.get(item.key);
+        if (item && entry) {
+          const ref = { ...entry.item.ref, generation: item.generation };
+          return { item: { ...item, route: { key: item.key, ref, category: entry.item.category } }, local: true } as T;
+        }
       } else if (c.action === 'notificationSeen' || c.action === 'notificationItems') {
         if (!Array.isArray(c.ids) || !c.ids.length || c.ids.length > INBOX_PAGE_SIZE || !c.ids.every(validNoticeId))
           throw new Error('INVALID_INPUT');
@@ -909,15 +1027,20 @@ export class InboxService {
         const localIds = local.map(item => item.id);
         if (c.action === 'notificationSeen') {
           const changed = this.localNotices.seen(scope, localIds, now);
-          this.localNoticesChanged(changed.map(id => ({ id, state: 'seen' })));
-          if (uid && remote.length) return this.post<T>(uid, epoch, { ...c, ids: remote });
-          return { ok: true } as T;
+          this.localNoticesChanged(changed.map(id => ({ id, state: 'seen', seenAt: now })));
+          const seen = local.map(item => ({ id: item.id, seenAt: item.seenAt ?? now }));
+          if (uid && remote.length) {
+            const cloud = await this.post<NotificationMutationResult>(uid, epoch, { ...c, ids: remote });
+            if (!Array.isArray(cloud.seen)) throw new Error('INBOX_REQUEST_FAILED');
+            seen.push(...cloud.seen);
+          }
+          return { ok: true, seen } as T;
         }
         const cloud = remote.length ? await this.cloudResult<{ items: InboxNotice[] }>(
           uid, epoch, { action: 'notificationItems', ids: remote }, { items: [] },
         ) : { value: { items: [] }, offline: false };
         this.check(uid, epoch);
-        const current = (await this.localProjection()).local;
+        const current = (await this.localProjection()).entries;
         this.check(uid, epoch);
         const items = local.filter(row => current.has(row.key));
         return { items: [...items, ...cloud.value.items], localIds: items.map(row => row.id),
@@ -932,7 +1055,7 @@ export class InboxService {
         if (c.after && (!validNoticeId(c.after.key) || !ordinal(c.after.lastActivityAt))) throw new Error('INVALID_INPUT');
         const cloud = await this.cloudResult<NotificationPage>(uid, epoch, c, { items: [], next: null });
         this.check(uid, epoch);
-        const current = (await this.localProjection()).local;
+        const current = (await this.localProjection()).entries;
         this.check(uid, epoch);
         this.ensureNoticeSources(scope, current);
         const local = this.localNotices.page(scope, c.after, INBOX_PAGE_SIZE + 1, Date.now())
@@ -1158,6 +1281,8 @@ export class InboxService {
     this.notices.reset();
     this.ledger.close();
     this.localNotices.close();
+    this.activations.clear();
+    this.presentations.reset();
     this.store.close();
     this.events.removeAllListeners();
     this.focusedKeys.clear();

@@ -89,7 +89,7 @@ export function App() {
   };
 
   const chat = parseChatRoute(route);
-  const workspace = (content: React.ReactNode) => <WorkspaceNotifications>
+  const workspace = (content: React.ReactNode, httpOnly = false) => <WorkspaceNotifications httpOnly={httpOnly}>
     <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>}>
       {content}
     </Suspense>
@@ -100,20 +100,20 @@ export function App() {
   if (route.startsWith('/open/')) return <OpenLinkPage locale={locale} />;
   if (route === '/teams' || route === '/teams/join') return workspace(<TeamsPage locale={locale} />);
 
-  if (route === '/services' || route.startsWith('/services/')) return <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>}><ServicesPage locale={locale} serviceId={parseServiceRoute(route) ?? undefined} /></Suspense>;
+  if (route === '/services' || route.startsWith('/services/')) return workspace(
+    <ServicesPage locale={locale} serviceId={parseServiceRoute(route) ?? undefined} />,
+  );
 
   if (route === '/friends' || route === '/friends/add') return workspace(<FriendsPage locale={locale} route={route} badge={friendsBadge} onBadge={setFriendsBadge} />);
 
-  if (isRemoteRoute(route) || route === '/login/remote') {
-    const fallback = <main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>;
-    return (
-      <Suspense fallback={fallback}>
-        {route === '/login/remote'
-          ? <RemoteSignInPage locale={locale} />
-          : <RemotePage locale={locale} theme={theme} route={route} onLocaleChange={setLocale} onThemeToggle={() => setTheme((current) => (current === 'light' ? 'dark' : 'light'))} />}
-      </Suspense>
-    );
-  }
+  if (isRemoteRoute(route)) return workspace(
+    <RemotePage locale={locale} theme={theme} route={route} onLocaleChange={setLocale}
+      onThemeToggle={() => setTheme(current => current === 'light' ? 'dark' : 'light')} />,
+    true,
+  );
+  if (route === '/login/remote') return <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>}>
+    <RemoteSignInPage locale={locale} />
+  </Suspense>;
 
   if (route === '/admin/models') return <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载管理后台…' : 'Loading administration…'}</main>}><AdminModelsPage locale={locale} /></Suspense>;
 

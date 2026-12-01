@@ -134,7 +134,7 @@ test('the chat workspace shares one security zone with Inbox, Teams, Friends and
 });
 
 test('a chat notification keeps the exact preview target through normal routing and history', () => {
-  const preview = { key: 'team:T_Ab1:Conv_X9', generation: 12, through: 56, messageId: 'message_1', taskId: 'task_1' };
+  const preview = { key: 'team:T_Ab1:Conv_X9', generation: 12, through: 56, messageId: 'message_1', taskId: 'task_1', kind: 'completion', noticeId: 'a'.repeat(64) };
   const team = { kind: 'team' as const, teamId: 'T_Ab1', conversationId: 'Conv_X9', preview };
   const friend = { kind: 'friend' as const, uid: 'UidAbC', preview };
   for (const target of [team, friend]) {

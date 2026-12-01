@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { runReadBatch } from './inbox-batch.mjs';
 import { projectTask } from './inbox-tasks.mjs';
 import { owner, pooled, source } from './inbox-store.mjs';
@@ -54,8 +55,36 @@ export class InboxJobs {
   async conversation(ref, before, after, updateTime) {
     const members = new Set(after?.memberUids);
     const removed = (before?.memberUids ?? []).filter(uid => !members.has(uid));
-    await Promise.all([pooled(removed, uid => this.store.fold(uid, ref)),
+    const botPolicyChanged = before && after && (
+      !isDeepStrictEqual(before.executionPolicy, after.executionPolicy) ||
+      !isDeepStrictEqual(before.autoReply?.targets, after.autoReply?.targets) ||
+      !isDeepStrictEqual(before.participants?.filter(id => id.startsWith('shared_bot:')),
+        after.participants?.filter(id => id.startsWith('shared_bot:'))));
+    await Promise.all([pooled(removed, uid => this.store.fold(uid, ref, undefined, undefined, true)),
+      botPolicyChanged && pooled([...members], uid => this.store.pruneNotificationSource(uid, ref)),
       after && this.wake(ref, commitVersion(updateTime))]);
+  }
+
+  async botNotificationPolicy({ kind, sourceId, botId, eventId, after }) {
+    const { db } = this.store;
+    const root = source(db, '_', { kind, sourceId });
+    const query = root.collection('tasks').where('sharedBotId', '==', botId).orderBy('__name__');
+    const page = await (after ? query.startAfter(after) : query).limit(32)
+      .select('conversationId', 'requester', 'maintainer').get();
+    const affected = new Map();
+    for (const doc of page.docs) {
+      const task = doc.data();
+      if (!task.conversationId) continue;
+      const ref = { kind, sourceId, conversationId: task.conversationId };
+      for (const uid of [task.requester?.uid, task.maintainer?.uid].filter(Boolean))
+        affected.set(uid + ':' + task.conversationId, { uid, ref });
+    }
+    await pooled([...affected.values()], ({ uid, ref }) => this.store.pruneNotificationSource(uid, ref));
+    if (page.size === 32) {
+      const next = page.docs.at(-1).id;
+      await this.enqueue({ type: 'botNotificationPolicy', kind, sourceId, botId, eventId, after: next },
+        digest('botNotificationPolicy', eventId, next));
+    }
   }
 
   async fold({ ref, ticket, pass }) {
@@ -163,6 +192,7 @@ export class InboxJobs {
       return;
     }
     if (p.type === 'task') return projectTask(this.store, p, this.enqueue);
+    if (p.type === 'botNotificationPolicy') return this.botNotificationPolicy(p);
     // The time of a reply held for its Bot's maintainer is up (`held-reply-jobs.mjs`).
     if (p.type === 'heldReply') return this.held.expire(p);
     // A reply round's bids or its winners' time to start are up (`reply-round-jobs.mjs`).

@@ -8,6 +8,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.lingxi.code.R
 import com.lingxi.code.settings.NotificationPrefsStore
+import com.lingxi.code.settings.allowsInboxKind
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,7 +28,10 @@ internal data class InboxAlert(
     val taskId: String? = null,
 )
 
-internal data class InboxAlertPresentation(val uid: String, val alert: InboxAlert, val disposition: InboxAlertDisposition)
+internal data class InboxAlertPresentation(
+    val uid: String, val alert: InboxAlert, val disposition: InboxAlertDisposition,
+    val displayed: CompletableDeferred<Unit>? = null,
+)
 
 /** Delivery of private Assistant notifications on their source device. */
 internal object AssistantInboxAlerts {
@@ -59,9 +64,9 @@ internal object AssistantInboxAlerts {
         }
     }
 
-    fun cancelPending(ref: InboxRef) {
+    fun cancelPending(ref: InboxRef, activeIds: Set<String>) {
         for ((key, event) in scheduled.toMap()) {
-            if (event.alert.ref == ref && event.alert.kind in setOf("input", "approval")) {
+            if (event.alert.ref == ref && event.alert.kind in setOf("input", "approval") && event.alert.event !in activeIds) {
                 event.job.cancel()
                 scheduled.remove(key)
             }
@@ -81,15 +86,15 @@ internal object AssistantInboxAlerts {
         val now = System.currentTimeMillis()
         val inbox = InboxController.get(context)
         val prefs = NotificationPrefsStore(context).load()
-        if (!inbox.isNotificationOwner(uid) || alert.expiresAt <= now || !prefs.enabled) return
-        if (alert.kind in setOf("input", "approval") && !prefs.inputNeededNotifEnabled) return
-        if (alert.kind == "completion" && !prefs.taskCompleteNotifEnabled) return
+        if (!inbox.isNotificationOwner(uid) || alert.expiresAt <= now || !prefs.allowsInboxKind(alert.kind)) return
         if (alert.kind !in setOf("input", "approval") && alert.failureRevision == null && inbox.isRead(alert.ref, alert.through)) return
         val key = uid to alert.event
         if (!delivering.add(key)) return
         try {
             val delivered = runCatching { withContext(Dispatchers.IO) { inbox.store.delivered(uid, alert.event, now) } }
             if (delivered.getOrNull() != false || !inbox.isNotificationOwner(uid) || alert.expiresAt <= System.currentTimeMillis()) return
+            if (inbox.notifications.awaitSeen(alert.event) || !inbox.isNotificationOwner(uid) ||
+                !NotificationPrefsStore(context).load().allowsInboxKind(alert.kind)) return
             if (inbox.alert.value?.let { it.uid == uid && it.alert.event == alert.event } == true) return
             // Recheck read state and the current surface after the storage lookup.
             if (alert.kind !in setOf("input", "approval") && alert.failureRevision == null && inbox.isRead(alert.ref, alert.through)) return
@@ -124,7 +129,7 @@ internal object AssistantInboxAlerts {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.inbox_notification_title), NotificationManager.IMPORTANCE_DEFAULT))
         val id = alert.event.hashCode()
-        val intent = NotificationLaunch.intent(context, alert.event)
+        val intent = NotificationLaunch.intent(context, alert.event, com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid)
         val open = PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val title = alert.title.ifBlank { context.getString(R.string.inbox_notification_title) }
         val body = alert.body.ifBlank { context.getString(R.string.inbox_notification_body) }

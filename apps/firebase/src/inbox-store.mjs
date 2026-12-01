@@ -1,4 +1,5 @@
 import { messageMentionRecipients } from './team-mentions.mjs';
+import { membershipReadBaseline } from './inbox-membership-baseline.mjs';
 import { startReadBatch, readBatchStatus } from './inbox-batch.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 import { isDeepStrictEqual } from 'node:util';
@@ -8,8 +9,10 @@ import { PAIR_CONVERSATION_ID } from './teams.mjs';
 import { messagePreview } from './team-message-preview.mjs';
 import {
   runNotificationTransaction, isNotification, markNotificationSeen, notificationCount, notificationId, notifications,
-  notificationVersion, prepareNotifications, prepareObservedMessages, retireNotification
+  notificationVersion, prepareNotifications, prepareObservedMessages, retireNotification, taskNotificationEvent
 } from './notifications.mjs';
+import { taskAllowed, taskFailureVersion } from './inbox-tasks.mjs';
+import { pendingInvitationOffer } from './invitation-offers.mjs';
 import {
   DAY,
   attention,
@@ -115,6 +118,7 @@ function personalAfterPrivacyChange(row, floor = 0) {
   return {
     pinOrder: row?.pinOrder ?? null,
     notificationMode: row?.notificationMode ?? 'mentions',
+    ...(row?.notificationModeBeforeMute ? { notificationModeBeforeMute: row.notificationModeBeforeMute } : {}),
     archived: row?.archived ?? false,
     manualUnread: row?.manualUnread ?? false,
     manualUnreadRevision,
@@ -144,6 +148,9 @@ function publicRow(row) {
     failureReadRevision,
     completionAt,
     completionId,
+    assistantActionAdmissionFloor,
+    assistantPendingActions,
+    assistantPendingActionsSourceRevision,
     countProjectionVersion,
     messageUnreadContribution,
     ...result
@@ -243,6 +250,20 @@ export async function initialChatInboxRow(tx, doc, ref, chat) {
   return admissionRow(ref, (await tx.get(inboxCheckpoint(doc))).data()?.channelAdmission);
 }
 
+export async function channelNotificationAdmission(tx, account, key, acl) {
+  if (acl?.chat?.kind !== 'channel') return null;
+  const checkpoint = await tx.get(inboxCheckpoint(account.collection('inbox').doc(key)));
+  const admission = checkpoint.data()?.channelAdmission;
+  return admission?.generation === acl.generation ? admission : null;
+}
+
+export async function noticeAdmissionMatches(tx, account, acl, event) {
+  const admission = await channelNotificationAdmission(tx, account, event.key, acl);
+  return admission
+    ? (event.channelAdmissionRevision ?? 0) === admission.floor && event.through > admission.baseline
+    : !event.channelAdmissionRevision;
+}
+
 // Freeze the personal version fence in the membership transaction. A quick
 // remove/rejoin must not depend on a fold happening while the reader is absent.
 export async function prepareChannelInboxChange(tx, channel, uid, chat, now, generation) {
@@ -276,18 +297,6 @@ export async function prepareChannelInboxChange(tx, channel, uid, chat, now, gen
     tx.set(channel.collection('reads').doc(uid), { generation, lastReadSeq: admission.baseline });
     write();
   };
-}
-
-// Some existing channels and service sessions have no admission sequence. The
-// first post-admission sequence identifies the older prefix even when message
-// timestamps are not in exactly the same order as committed message sequences.
-async function membershipReadBaseline(tx, thread, lastSeq, joinedAt, cost) {
-  const start = millis(joinedAt);
-  if (!start || !lastSeq) return 0;
-  const page = await tx.get(thread.collection('messages')
-    .where('createdAt', '>=', new Date(start)).orderBy('seq').orderBy('createdAt').select('seq').limit(1));
-  cost.logicalCanonicalReads += page.size;
-  return page.empty ? lastSeq : page.docs[0].data().seq - 1;
 }
 
 // This index is shared by every reader of the source. Only the cold/read/recall
@@ -448,8 +457,9 @@ export async function captureTiming(tx, account, now, metrics) {
   if (metrics) metrics.notificationPresenceReads += present.size;
   return { primary: present.docs[0]?.id ?? null, multiple: present.size > 1 };
 }
-export function conversationNotice(account, row, event) {
-  const id = notificationId(account, row.key, row.ref.generation, row.conversationConsentRevision ?? 0, event.id);
+export function conversationNotice(account, row, event, admission) {
+  const id = notificationId(account, row.key, row.ref.generation, row.conversationConsentRevision ?? 0,
+    event.id, admission?.floor);
   if (event.kind === 'completion' && event.at >= (row.completionAt ?? 0)) {
     row.completionAt = event.at;
     row.completionId = id;
@@ -465,6 +475,7 @@ export function conversationNotice(account, row, event) {
     kind: event.kind,
     sourceEventId: event.id,
     conversationConsentRevision: row.conversationConsentRevision ?? 0,
+    ...(admission ? { channelAdmissionRevision: admission.floor } : {}),
     ...(event.timing ? { timing: event.timing } : {}),
     ...(event.failureRevision !== undefined ? { failureRevision: event.failureRevision } : {}),
     ...(event.taskFailureVersion ? { taskFailureVersion: event.taskFailureVersion } : {}),
@@ -476,9 +487,22 @@ export function conversationNotice(account, row, event) {
     ...(event.messageId
       ? { messageId: event.messageId, ...(event.createChangeId ? { createChangeId: event.createChangeId } : {}) }
       : {}),
-    ...(event.taskId ? { taskId: event.taskId, waitId: event.waitId ?? null } : {})
+    ...(event.taskId ? { taskId: event.taskId, waitId: event.waitId ?? null } : {}),
+    ...(event.assistantActionId ? { assistantActionId: event.assistantActionId } : {})
   };
 }
+const assistantActionEventId = id => 'action:' + id;
+function exactAssistantActions(p) {
+  const actions = p.pendingActions;
+  if (p.pendingActionCount === 0) {
+    if (actions?.length) deny(400, 'INVALID_PENDING_ACTIONS');
+    return [];
+  }
+  return actions?.length === p.pendingActionCount && new Set(actions.map(action => action.id)).size === actions.length
+    ? actions
+    : null;
+}
+
 export class InboxStore {
   constructor(db, clock = Date.now, enqueue = null, observe = null, notificationsStartAt = 0) {
     this.observe = observe;
@@ -550,10 +574,12 @@ export class InboxStore {
         const docs = await tx.getAll(...[...new Set(p.ids)].map(id => notifications(account).doc(id)));
         const reader = batchDocumentReads(tx);
         const accessible = await Promise.all(docs.map(doc => this.notificationAccess(reader, uid, doc)));
-        docs.forEach((doc, i) => {
-          if (accessible[i]) markNotificationSeen(tx, account, doc, now);
+        const seen = docs.flatMap((doc, i) => {
+          if (!accessible[i]) return [];
+          const seenAt = markNotificationSeen(tx, account, doc, now);
+          return seenAt == null ? [] : [{ id: doc.id, seenAt }];
         });
-        return { ok: true };
+        return { ok: true, seen };
       });
     if (p.action === 'notificationObserved') return this.observeMessages(uid, p, now);
     if (p.action === 'markAllReadSnapshot') return startReadBatch(this, uid, p);
@@ -627,45 +653,70 @@ export class InboxStore {
     return runNotificationTransaction(this.db, async tx => {
       const acl = await access(tx, this.db, uid, ref);
       match(acl, p.generation);
-      const [row, ...docs] = await tx.getAll(account.collection('inbox').doc(p.key),
-        ...[...new Set(p.messageIds)].map(id => acl.thread.collection('messages').doc(id)));
-      const messages = docs.filter(doc => {
-        const m = doc.data(), at = millis(m?.createdAt);
-        return isHumanInboxMessage(m) && m.author.uid !== uid &&
-          at >= millis(inboxMembershipStart(ref.kind, acl.member));
-      });
-      const replies = [...new Set(messages.map(doc => doc.data().replyTo).filter(Boolean))];
-      const authors = new Map(replies.length ? (await tx.getAll(...replies.map(id =>
-        acl.thread.collection('messages').doc(id)))).map(doc => [doc.id, doc.data()]) : []);
-      const events = messages.map(doc => {
-        const m = doc.data(), event = messageEvent(m, uid, acl.chat, authors.get(m.replyTo));
-        const at = millis(m.createdAt);
-        const admissible = at >= Math.max(this.notificationsStartAt, now - 30 * DAY) && at <= now + 60_000 &&
-          Boolean(event && (event.kind !== 'message' || row.data()?.notificationMode === 'all'));
-        return { id: doc.id, at, admissible };
-      });
-      const write = await prepareObservedMessages(tx, account, p.key, p.generation, events, now);
-      write();
-      return { ok: true };
+      const reader = batchDocumentReads(tx);
+      const [admission, docs] = await Promise.all([
+        channelNotificationAdmission(reader, account, p.key, acl),
+        reader.getAll(...[...new Set(p.messageIds)].map(id => acl.thread.collection('messages').doc(id)))
+      ]);
+      const membershipStart = millis(inboxMembershipStart(ref.kind, acl.member));
+      const events = await Promise.all(docs.map(async doc => {
+        const message = doc.data(), at = millis(message?.createdAt);
+        if (!message || message.recalled || at < membershipStart || message.seq <= (admission?.baseline ?? 0))
+          return null;
+        let event;
+        if (isHumanInboxMessage(message) && message.author.uid !== uid) event = { eventId: doc.id, at };
+        else if (message.author?.kind === 'shared_bot' && message.taskId)
+          event = await this.observedBotEvent(reader, acl, doc, uid, admission);
+        if (!event) return null;
+        return {
+          id: notificationId(account, p.key, p.generation, 0, event.eventId, admission?.floor),
+          at: event.at,
+          admissible: event.at >= Math.max(this.notificationsStartAt, now - 30 * DAY) && event.at <= now + 60_000
+        };
+      }));
+      const write = await prepareObservedMessages(tx, account, events.filter(Boolean), now);
+      return { ok: true, seen: write() };
     });
   }
-  async notificationAccess(tx, uid, d) {
+  async observedBotEvent(tx, acl, doc, uid, admission) {
+    const message = doc.data();
+    const task = (await tx.get(acl.root.collection('tasks').doc(message.taskId))).data();
+    if (!task || task.conversationId !== acl.thread.id || task.sharedBotId !== message.author.sharedBotId ||
+        (admission && task.messageSeq <= admission.baseline) || !(await taskAllowed(tx, this.db, acl, task, uid)))
+      return null;
+    if (message.waitId) {
+      const wait = (await tx.get(acl.root.collection('waits').doc(message.waitId))).data();
+      if (wait?.messageId !== doc.id || wait.taskId !== message.taskId || wait.conversationId !== acl.thread.id ||
+          wait.recipient?.uid !== uid || wait.recipient.generation !== acl.generation || wait.kind === 'delegation')
+        return null;
+      return { eventId: taskNotificationEvent(message.taskId, message.waitId), at: millis(wait.createdAt) };
+    }
+    if (task.replyId !== doc.id) return null;
+    const failure = taskFailureVersion(task);
+    if (!failure && task.state !== 'completed') return null;
+    return {
+      eventId: taskNotificationEvent(message.taskId, failure ?? 'completion'),
+      at: millis(failure ? task.finishedAt ?? task.createdAt : task.deliveredAt ?? task.finishedAt ?? task.createdAt)
+    };
+  }
+  async notificationAccess(tx, uid, d, pruning = false) {
     const v = d.data();
     if (!isNotification(v) || millis(v.retainUntil) <= this.clock()) return null;
     if (v.kind === 'invite') {
       if (v.result !== 'pending') return {};
-      const offer = (await tx.get(owner(this.db, uid).collection('teamOffers').doc(v.offerId))).data();
-      return offer?.version === v.offerVersion && millis(offer.expiresAt) > this.clock() ? {} : null;
+      return await pendingInvitationOffer(tx, this.db, uid, v, this.clock()) ? {} : null;
     }
     const ref = splitKey(v.key),
       acl = await access(tx, this.db, uid, ref);
     if (
       acl?.generation !== v.generation ||
-      (ref.kind === 'assistant' && (acl.conversationConsentRevision ?? 0) !== (v.conversationConsentRevision ?? 0))
+      (ref.kind === 'assistant' && (acl.conversationConsentRevision ?? 0) !== (v.conversationConsentRevision ?? 0)) ||
+      !(await noticeAdmissionMatches(tx, owner(this.db, uid), acl, v))
     )
       return null;
     if (v.taskId || v.messageId) {
-      const targets = await authorizedTargets(tx, this.db, uid, acl, v);
+      const targets = await authorizedTargets(tx, this.db, uid, acl,
+        pruning && v.taskId && v.result === 'pending' ? { ...v, result: undefined } : v);
       if (v.taskId ? !targets.taskId : !targets.messageId) return null;
       return targets;
     }
@@ -860,6 +911,9 @@ export class InboxStore {
         row = {
           ...row,
           ...p.patch,
+          ...(p.patch.notificationMode === 'none' && row.notificationMode !== 'none'
+            ? { notificationModeBeforeMute: row.notificationMode ?? 'mentions' }
+            : {}),
           preferencesRevision: (row.preferencesRevision ?? 0) + 1,
           stateRevision: row.stateRevision + 1
         };
@@ -962,7 +1016,7 @@ export class InboxStore {
     const account = owner(this.db, uid),
       doc = account.collection('inboxSources').doc(p.sourceId),
       hash = digest(uid, p.sourceId, p.sourceSecret);
-    const result = await this.db.runTransaction(async tx => {
+    const { binding: result, pruneGeneration } = await this.db.runTransaction(async tx => {
       const prev = (await tx.get(doc)).data();
       if (prev && prev.secretDigest !== hash) deny(403, 'SOURCE_ACCESS_REQUIRED');
       if (prev?.consentRevision) {
@@ -971,7 +1025,10 @@ export class InboxStore {
           p.consentRevision < prev.consentRevision ||
           (p.consentRevision === undefined && prev.enabled === p.enabled)
         ) {
-          return { enabled: prev.enabled, generation: prev.generation, consentRevision: prev.consentRevision };
+          return {
+            binding: { enabled: prev.enabled, generation: prev.generation, consentRevision: prev.consentRevision },
+            pruneGeneration: prev.notificationPruneGeneration
+          };
         }
         if (p.consentRevision === prev.consentRevision && prev.enabled !== p.enabled)
           deny(409, 'CONSENT_REVISION_CONFLICT');
@@ -983,10 +1040,17 @@ export class InboxStore {
         generation,
         ...(p.consentRevision ? { consentRevision: p.consentRevision } : {})
       };
-      tx.set(doc, { secretDigest: hash, ...binding });
-      return binding;
+      const pruneGeneration = prev && prev.enabled !== p.enabled ? generation : prev?.notificationPruneGeneration;
+      tx.set(doc, { secretDigest: hash, ...binding,
+        ...(pruneGeneration ? { notificationPruneGeneration: pruneGeneration } : {}) });
+      return { binding, pruneGeneration };
     });
     if (!result.enabled) await this.reconcileOwner(uid, 'assistant', p.sourceId);
+    else if (pruneGeneration) await this.pruneNotificationScope(uid, 'assistant', p.sourceId);
+    if (pruneGeneration) await this.db.runTransaction(async tx => {
+      if ((await tx.get(doc)).data()?.notificationPruneGeneration === pruneGeneration)
+        tx.update(doc, { notificationPruneGeneration: FieldValue.delete() });
+    });
     return result;
   }
   async publish(uid, p) {
@@ -994,7 +1058,7 @@ export class InboxStore {
       ref = { kind: 'assistant', sourceId: p.sourceId, conversationId: p.conversationId, generation: p.generation };
     const doc = account.collection('inbox').doc(makeKey(ref)),
       now = this.clock();
-    let revoke = false;
+    let pruneConsent;
     const result = await runNotificationTransaction(this.db, async tx => {
       const root = source(this.db, uid, ref),
         watermark = root.collection('checkpoints').doc(p.conversationId);
@@ -1008,7 +1072,7 @@ export class InboxStore {
       const saved = checkpoint.data();
       const oldConsent = saved?.conversationConsentRevision ?? 0;
       const newConsent = p.conversationConsentRevision ?? 0;
-      revoke = newConsent > oldConsent || p.action === 'assistantRemove';
+      pruneConsent = saved?.notificationPruneConsentRevision;
       if (oldConsent && newConsent < oldConsent) deny(409, 'STALE_CONVERSATION_CONSENT');
       const restoring = saved?.removed && saved.generation === p.generation;
       // Older experimental tombstones have only a read cursor. Give those a
@@ -1022,6 +1086,10 @@ export class InboxStore {
       if (p.action === 'assistantRemove') {
         if (p.sourceRevision < (saved?.sourceRevision ?? 0) && newConsent <= oldConsent)
           deny(409, 'STALE_SOURCE_REVISION');
+        if (saved?.removed && saved.generation === p.generation && oldConsent === newConsent &&
+            p.sourceRevision === saved.sourceRevision)
+          return { removed: true, sourceRevision: saved.sourceRevision };
+        pruneConsent = newConsent;
         const write = await prepareInboxRow(tx, account, doc, before, null, now);
         tx.set(watermark, {
           generation: p.generation,
@@ -1030,6 +1098,7 @@ export class InboxStore {
           removed: true,
           personal: restoredPersonal ?? personalAfterPrivacyChange(current),
           conversationConsentRevision: newConsent,
+          notificationPruneConsentRevision: pruneConsent,
           readThrough: Math.max(before?.readThrough ?? 0, saved?.readThrough ?? 0)
         });
         write();
@@ -1038,12 +1107,25 @@ export class InboxStore {
       if (saved?.removed && (oldConsent || saved.generation === p.generation) && newConsent <= oldConsent)
         deny(410, 'SOURCE_REMOVED');
       const advancedConsent = current && newConsent > oldConsent;
+      const exactActions = exactAssistantActions(p);
+      const canRepairExactActions = current && exactActions &&
+        current.sourceRevision === p.sourceRevision && current.sourceCursor === p.sourceCursor &&
+        current.assistantPendingActionsSourceRevision !== p.sourceRevision &&
+        current.pendingActionCount === capped(p.pendingActionCount) && current.state === p.state &&
+        (p.pendingActionRevision === undefined || current.pendingActionRevision === p.pendingActionRevision);
       // An enable can arrive before the intervening offline disable. Commit its
       // newer consent and fences even when the semantic snapshot is unchanged.
       if (advancedConsent && (p.sourceRevision <= current.sourceRevision || p.sourceCursor < current.sourceCursor)) {
-        const write = await prepareInboxRow(tx, account, doc, before,
-          { ...current, ...personalAfterPrivacyChange(current), conversationConsentRevision: newConsent }, now);
-        tx.set(watermark, { conversationConsentRevision: newConsent }, { merge: true });
+        pruneConsent = newConsent;
+        const row = { ...current, ...personalAfterPrivacyChange(current), conversationConsentRevision: newConsent,
+          assistantActionAdmissionFloor: current.sourceRevision };
+        const writeActions = canRepairExactActions
+          ? await this.prepareAssistantActions(tx, account, p, current, row, exactActions, now, false)
+          : null;
+        const write = await prepareInboxRow(tx, account, doc, before, row, now);
+        tx.set(watermark, { conversationConsentRevision: newConsent,
+          notificationPruneConsentRevision: pruneConsent }, { merge: true });
+        writeActions?.();
         write();
         return { sourceRevision: current.sourceRevision, sourceCursor: current.sourceCursor };
       }
@@ -1051,8 +1133,17 @@ export class InboxStore {
         if (!current) deny(409, 'STALE_SOURCE_REVISION');
         return { sourceRevision: saved.sourceRevision, sourceCursor: saved.sourceCursor };
       }
-      if (current && p.sourceRevision <= current.sourceRevision)
+      if (current && p.sourceRevision <= current.sourceRevision) {
+        if (canRepairExactActions) {
+          const row = { ...current };
+          const writeActions = await this.prepareAssistantActions(tx, account, p, current, row, exactActions, now,
+            row.sourceRevision > (row.assistantActionAdmissionFloor ?? -1));
+          const write = await prepareInboxRow(tx, account, doc, before, row, now);
+          writeActions();
+          write();
+        }
         return { sourceRevision: current.sourceRevision, sourceCursor: current.sourceCursor };
+      }
       if (
         p.baseline > p.sourceCursor ||
         p.sourceCursor < (current?.sourceCursor ?? 0) ||
@@ -1079,6 +1170,8 @@ export class InboxStore {
         offline: p.state === 'offline',
         conversationConsentRevision: newConsent
       };
+      if (saved?.removed || restarted)
+        row.assistantActionAdmissionFloor = saved?.sourceRevision ?? before?.sourceRevision ?? 0;
       delete row.attentionKind;
       delete row.remoteHostId;
       delete row.sourceLabel;
@@ -1088,8 +1181,11 @@ export class InboxStore {
       row.unreadCount = capped(row.sourceCursor - row.readThrough);
       const pending = row.pendingActionCount > 0 && ['waiting_for_input', 'waiting_for_approval'].includes(p.state);
       const previousPending = (current?.pendingActionCount ?? 0) > 0;
+      const priorIds = new Set(current?.assistantPendingActions?.map(action => action.id));
+      const exactIdsChanged = p.pendingActionRevision === undefined && exactActions &&
+        (priorIds.size !== exactActions.length || exactActions.some(action => !priorIds.has(action.id)));
       const actionChanged =
-        pending !== previousPending ||
+        pending !== previousPending || exactIdsChanged ||
         ((pending || previousPending) &&
           (current?.state !== p.state || (current?.pendingActionCount ?? 0) !== row.pendingActionCount));
       const actionRevision = p.pendingActionRevision ?? (current?.pendingActionRevision ?? 0) + Number(actionChanged);
@@ -1100,61 +1196,112 @@ export class InboxStore {
       const failureRevision = p.failureRevision ?? (current?.failureRevision ?? 0) + Number(changedFailure);
       row.failureRevision = failureRevision;
       row.failureAt = p.failureAt || (changedFailure ? now : (current?.failureAt ?? 0));
+      const admitNew = p.sourceRevision > (row.assistantActionAdmissionFloor ?? -1);
+      const writeActions = await this.prepareAssistantActions(tx, account, p, current, row, exactActions, now, admitNew);
       let kind;
-      if (pending && newAction) kind = p.state === 'waiting_for_input' ? 'input' : 'approval';
-      else if (p.state === 'failed' && (changedFailure || failureRevision !== current?.failureRevision))
+      if (p.state === 'failed' && (changedFailure || failureRevision !== current?.failureRevision))
         kind = 'failure';
-      else if (row.sourceCursor > Math.max(p.baseline, before?.sourceCursor ?? 0, saved?.sourceCursor ?? 0))
+      else if (!(pending && newAction) &&
+          row.sourceCursor > Math.max(p.baseline, before?.sourceCursor ?? 0, saved?.sourceCursor ?? 0))
         kind = p.previewKind === 'failure' ? 'failure' : 'completion';
-      const actionWasHandled = previousPending && (!pending || p.pendingActionCount < current.pendingActionCount);
-      const handled = actionWasHandled && current.pendingActionRevision !== undefined
-        ? await tx.get(notifications(account).doc(notificationId(account, row.key, p.generation, oldConsent,
-          'action:' + current.pendingActionRevision)))
-        : null;
       let writeNotice;
-      if (kind && !((saved?.removed || restarted) && p.sourceRevision <= (saved?.sourceRevision ?? before?.sourceRevision ?? -1))) {
-        const actionNotice = kind === 'approval' || kind === 'input',
-          statusFailure = kind === 'failure' && row.state === 'failed';
+      if (kind && admitNew) {
+        const statusFailure = kind === 'failure' && row.state === 'failed';
+        const privateVersions = p.privateNoticeVersions;
+        const privateNotice = privateVersions && (statusFailure
+          ? privateVersions.failureRevision === failureRevision
+          : privateVersions.through === row.sourceCursor);
         const notice = conversationNotice(account, row, {
             kind,
             cursor: row.sourceCursor,
-            timing: await captureTiming(tx, account, now),
-            id: actionNotice
-              ? 'action:' + actionRevision
-              : statusFailure
-                ? 'failure:' + failureRevision
-                : 'assistant:' + p.sourceRevision,
-            at: actionNotice ? row.pendingActionAt : statusFailure ? row.failureAt : p.lastActivityAt,
+            timing: privateNotice ? undefined : await captureTiming(tx, account, now),
+            id: statusFailure ? 'failure:' + failureRevision : 'assistant:' + p.sourceRevision,
+            at: statusFailure ? row.failureAt : p.lastActivityAt,
             ...(statusFailure ? { failureRevision } : {})
           });
-        writeNotice = await prepareNotifications(tx, account, [notice], now, this.notificationsStartAt);
+        if (!privateNotice) writeNotice = await prepareNotifications(tx, account, [notice], now, this.notificationsStartAt);
       }
       const write = await prepareInboxRow(tx, account, doc, before, row, now);
-      if (handled?.data()?.result === 'pending') markNotificationSeen(tx, account, handled, now, 'processed');
+      writeActions();
       writeNotice?.();
+      if (newConsent > oldConsent && saved) pruneConsent = newConsent;
       tx.set(watermark, {
         generation: p.generation,
         sourceRevision: p.sourceRevision,
         sourceCursor: p.sourceCursor,
         readThrough: row.readThrough,
         removed: false,
-        conversationConsentRevision: newConsent
+        conversationConsentRevision: newConsent,
+        ...(pruneConsent === undefined ? {} : { notificationPruneConsentRevision: pruneConsent })
       });
       write();
       return { sourceRevision: row.sourceRevision, sourceCursor: row.sourceCursor };
     });
-    if (revoke) await this.pruneNotificationSource(uid, ref);
+    if (pruneConsent !== undefined) await this.pruneAssistantConsent(uid, ref, pruneConsent);
     return result;
+  }
+  async prepareAssistantActions(tx, account, p, current, row, actions, now, admitNew) {
+    if (!actions) return () => {};
+    const previous = new Map((current?.assistantPendingActions ?? []).map(action => [action.id, action.kind]));
+    if (actions.some(action => previous.has(action.id) && previous.get(action.id) !== action.kind)) return () => {};
+    const active = new Set(actions.map(action => action.id));
+    const privateIds = new Set(p.privateNoticeVersions?.pendingActionIds);
+    const added = admitNew ? actions.filter(action => !previous.has(action.id)) : [];
+    const oldConsent = current?.conversationConsentRevision ?? 0;
+    const removed = (row.conversationConsentRevision ?? 0) === oldConsent
+      ? [...previous.keys()].filter(id => !active.has(id))
+      : [];
+    row.assistantPendingActions = actions;
+    row.assistantPendingActionsSourceRevision = row.sourceRevision;
+    const [retired, timing] = await Promise.all([
+      removed.length ? tx.getAll(...removed.map(id => notifications(account).doc(
+        notificationId(account, row.key, row.ref.generation, oldConsent, assistantActionEventId(id))))) : [],
+      added.some(action => !privateIds.has(action.id)) ? captureTiming(tx, account, now) : null
+    ]);
+    const writeNew = await prepareNotifications(tx, account, added.map(action => ({
+      ...conversationNotice(account, row, {
+        kind: action.kind,
+        cursor: row.sourceCursor,
+        timing,
+        assistantActionId: action.id,
+        id: assistantActionEventId(action.id),
+        at: row.pendingActionAt || now
+      }),
+      privateNotice: privateIds.has(action.id)
+    })), now, this.notificationsStartAt);
+    return () => {
+      for (const doc of retired) if (doc.data()?.result === 'pending')
+        markNotificationSeen(tx, account, doc, now, 'processed');
+      writeNew();
+    };
+  }
+  async pruneAssistantConsent(uid, ref, consentRevision) {
+    await this.pruneNotificationSource(uid, ref);
+    const watermark = source(this.db, uid, ref).collection('checkpoints').doc(ref.conversationId);
+    await this.db.runTransaction(async tx => {
+      const state = (await tx.get(watermark)).data();
+      if (state?.generation === ref.generation && state.notificationPruneConsentRevision === consentRevision)
+        tx.update(watermark, { notificationPruneConsentRevision: FieldValue.delete() });
+    });
   }
   async pruneNotificationSource(uid, ref) {
     const account = owner(this.db, uid);
-    const query = notifications(account).where('key', '==', makeKey(ref)).orderBy('__name__').limit(100);
+    await this.pruneNotificationQuery(uid, account, notifications(account).where('key', '==', makeKey(ref)));
+  }
+  async pruneNotificationScope(uid, kind, sourceId) {
+    const account = owner(this.db, uid), start = kind + ':' + sourceId + ':';
+    const query = notifications(account)
+      .where('key', '>=', start).where('key', '<', prefixEnd(start)).orderBy('key');
+    await this.pruneNotificationQuery(uid, account, query);
+  }
+  async pruneNotificationQuery(uid, account, selection) {
+    const query = selection.orderBy('__name__').limit(100);
     let after;
     for (;;) {
       const docs = await runNotificationTransaction(this.db, async tx => {
         const page = (await tx.get(after ? query.startAfter(after) : query)).docs;
         const reader = batchDocumentReads(tx);
-        const allowed = await Promise.all(page.map(doc => this.notificationAccess(reader, uid, doc)));
+        const allowed = await Promise.all(page.map(doc => this.notificationAccess(reader, uid, doc, true)));
         page.forEach((doc, i) => {
           if (!allowed[i]) retireNotification(tx, account, doc);
         });
@@ -1166,7 +1313,7 @@ export class InboxStore {
   }
   // Consume the immutable source change log in sequence. Eventarc is only the wake-up:
   // concurrent folds serialize on the recipient row, and a redelivery resumes at its watermark.
-  async fold(uid, ref, prepared, stats) {
+  async fold(uid, ref, prepared, stats, forcePrune = false) {
     const account = owner(this.db, uid),
       doc = account.collection('inbox').doc(makeKey(ref)),
       now = this.clock();
@@ -1219,6 +1366,8 @@ export class InboxStore {
       }
       const current = before?.ref.generation === acl.generation ? before : null;
       const saved = checkpoint?.data(), chat = acl.chat;
+      const admission = chat.kind === 'channel' && saved?.channelAdmission?.generation === acl.generation
+        ? saved.channelAdmission : null;
       const row = current ? { ...current } : admissionRow({ ...ref, generation: acl.generation }, saved?.channelAdmission);
       const resume =
         saved?.generation === acl.generation && (!current || current.sourceRevision < saved.sourceRevision);
@@ -1278,7 +1427,7 @@ export class InboxStore {
           : messageEvent(m, uid, chat, byId.get(m.replyTo), page.mentions?.get(e.messageId));
         if (!event) continue;
         if (m.seq > row.readThrough) added.push(event);
-        if (!semanticResult)
+        if (!semanticResult && m.seq > (admission?.baseline ?? 0))
           notices.push({
             ...event,
             id: e.messageId,
@@ -1323,16 +1472,17 @@ export class InboxStore {
         }
         row.lastActivityAt = millis(chat.lastMessage?.at ?? acl.scope.createdAt);
       }
+      const notificationMode = row.notificationMode === 'none' ? row.notificationModeBeforeMute : row.notificationMode;
       const admitted = notices.filter(e => e.at >= this.notificationsStartAt && !recalled.has(e.messageId)
-        && (e.kind !== 'message' || row.notificationMode === 'all'));
+        && (e.kind !== 'message' || notificationMode === 'all'));
       const timing = admitted.length ? await captureTiming(tx, account, now, metrics) : null;
       const withdrawals = recalled.size ? await tx.getAll(...[...recalled].map(id =>
-        notifications(account).doc(notificationId(account, row.key, acl.generation, 0, id)))) : [];
+        notifications(account).doc(notificationId(account, row.key, acl.generation, 0, id, admission?.floor)))) : [];
       metrics.notificationReads += withdrawals.length;
       metrics.notificationWrites += withdrawals.filter(doc => isNotification(doc.data())).length;
       const [writeNotices, write] = await Promise.all([
         prepareNotifications(tx, account,
-          admitted.map(e => conversationNotice(account, row, { ...e, timing })), now, this.notificationsStartAt, metrics),
+          admitted.map(e => conversationNotice(account, row, { ...e, timing }, admission)), now, this.notificationsStartAt, metrics),
         prepareInboxRow(tx, account, doc, before, row, now)
       ]);
       withdrawals.forEach(doc => retireNotification(tx, account, doc));
@@ -1343,7 +1493,7 @@ export class InboxStore {
       Object.assign(cost, write());
       return !caughtUp;
     }, undefined, metrics => Object.assign(cost, metrics));
-    if (revoke) await this.pruneNotificationSource(uid, ref);
+    if (revoke || forcePrune) await this.pruneNotificationSource(uid, ref);
     if (stats) for (const k of Object.keys(cost)) stats[k] += cost[k];
     return result;
   }
@@ -1357,6 +1507,9 @@ export class InboxStore {
         if (more && this.enqueue) await this.enqueue({ type: 'fold', ref: d.data().ref });
       }
     );
+    // Retry from the durable history even after an earlier attempt removed
+    // the last Messages row before retiring its notices.
+    if (!after) await this.pruneNotificationScope(uid, kind, sourceId);
     if (page.size === 64) {
       const next = page.docs.at(-1).id;
       if (this.enqueue) await this.enqueue({ type: 'reconcile', uid, kind, sourceId, after: next });

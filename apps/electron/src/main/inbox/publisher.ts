@@ -4,6 +4,7 @@ import type { AccountSessionStore } from '../account.js';
 import type { LocalEntry, LocalInboxStore } from './local.js';
 
 export type CloudRequest = <T>(uid: string, epoch: number, command: object) => Promise<T>;
+type PrivateNoticeVersions = { through?: number; failureRevision?: number; pendingActionIds?: string[] };
 
 /** A committed runtime snapshot is the retry source. Checkpoints advance only after server acceptance. */
 export class SummaryPublisher {
@@ -21,6 +22,7 @@ export class SummaryPublisher {
     private readonly post: CloudRequest,
     private readonly changed: () => void,
     private readonly failed: (error: Error) => void,
+    private readonly privateNoticeVersions: (uid: string, entry: LocalEntry) => PrivateNoticeVersions,
   ) {}
   consentChanged() {
     this.consentEpoch++;
@@ -223,6 +225,7 @@ export class SummaryPublisher {
         checkChat();
         const revision = Math.max(entry.item.sourceRevision, prev?.revision ?? 1,
           prev?.generation === generation ? prev.revision + 1 : 1);
+        const privateNoticeVersions = this.privateNoticeVersions(uid, entry);
         this.store.attempt(uid, key, generation);
         await this.post(uid, epoch, {
           action: 'assistantPublish',
@@ -231,6 +234,7 @@ export class SummaryPublisher {
           sourceRevision: revision,
           sourceSecret,
           generation,
+          ...(Object.keys(privateNoticeVersions).length ? { privateNoticeVersions } : {}),
         });
         checkChat();
         if (

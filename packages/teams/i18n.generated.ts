@@ -137,12 +137,32 @@ export type TeamsKey =
   | 'friends_title'
   | 'friends_unblock'
   | 'friends_unblock_footer'
+  | 'inbox_all'
+  | 'inbox_mute'
+  | 'inbox_notice'
+  | 'inbox_notice_loading'
+  | 'inbox_notice_unavailable'
+  | 'inbox_notification_mentions'
+  | 'inbox_preview_task_completed'
+  | 'inbox_preview_task_failed'
+  | 'inbox_unmute'
   | 'inbox_unread'
   | 'mobile_bots_show_more_fmt'
+  | 'notifications_accepted'
+  | 'notifications_empty'
+  | 'notifications_invite'
+  | 'notifications_mention'
+  | 'notifications_message'
+  | 'notifications_message_count'
+  | 'notifications_processed'
+  | 'notifications_reply'
+  | 'notifications_unavailable'
+  | 'notifications_unseen'
   | 'remote_back'
   | 'remote_bot_new_chat'
   | 'remote_bots'
   | 'remote_files'
+  | 'remote_offline'
   | 'remote_online'
   | 'remote_sign_in'
   | 'services_answer_hint'
@@ -216,6 +236,7 @@ export type TeamsKey =
   | 'services_title'
   | 'services_used'
   | 'settings_group_general'
+  | 'settings_notifications'
   | 'teams_admin'
   | 'teams_approval_add_fmt'
   | 'teams_approval_approve'
@@ -1111,6 +1132,9 @@ export type TeamsKey =
   | 'tw_nav_remote'
   | 'tw_new_bots_note'
   | 'tw_new_message_label'
+  | 'tw_notification_cached'
+  | 'tw_notification_open_failed'
+  | 'tw_notifications_load_failed'
   | 'tw_off'
   | 'tw_on'
   | 'tw_opening'
@@ -1424,12 +1448,32 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   friends_title: { en: 'Friends', 'zh-Hans': '好友', 'zh-Hant': '好友', ja: '友だち', ko: '친구' },
   friends_unblock: { en: 'Unblock', 'zh-Hans': '解除屏蔽', 'zh-Hant': '解除封鎖', ja: 'ブロック解除', ko: '차단 해제' },
   friends_unblock_footer: { en: 'Unblocking doesn\'t restore the friendship. Either of you can send a new request.', 'zh-Hans': '解除屏蔽不会恢复好友关系，双方都可以重新发送请求。', 'zh-Hant': '解除封鎖不會恢復好友關係，雙方都可以重新傳送請求。', ja: 'ブロックを解除しても友だち関係は元に戻りません。どちらからでも新しくリクエストを送れます。', ko: '차단을 해제해도 친구 관계는 복원되지 않습니다. 양쪽 모두 새 요청을 보낼 수 있습니다.' },
+  inbox_all: { en: 'All', 'zh-Hans': '全部', 'zh-Hant': '全部', ja: 'すべて', ko: '전체' },
+  inbox_mute: { en: 'Mute', 'zh-Hans': '静音', 'zh-Hant': '靜音', ja: 'ミュート', ko: '알림 끄기' },
+  inbox_notice: { en: 'Conversation update', 'zh-Hans': '对话动态', 'zh-Hant': '對話動態', ja: '会話の更新', ko: '대화 업데이트' },
+  inbox_notice_loading: { en: 'Loading conversation update', 'zh-Hans': '正在加载对话动态', 'zh-Hant': '正在載入對話動態', ja: '会話の更新を読み込んでいます', ko: '대화 업데이트를 불러오는 중' },
+  inbox_notice_unavailable: { en: 'This conversation update is no longer available.', 'zh-Hans': '此对话动态已无法查看。', 'zh-Hant': '此對話動態已無法查看。', ja: 'この会話の更新は表示できなくなりました。', ko: '이 대화 업데이트는 더 이상 볼 수 없습니다.' },
+  inbox_notification_mentions: { en: 'Mentions and replies', 'zh-Hans': '提及和回复', 'zh-Hant': '提及和回覆', ja: 'メンションと返信', ko: '멘션 및 답장' },
+  inbox_preview_task_completed: { en: 'Task completed', 'zh-Hans': '任务已完成', 'zh-Hant': '任務已完成', ja: 'タスクが完了しました', ko: '작업 완료' },
+  inbox_preview_task_failed: { en: 'Task failed', 'zh-Hans': '任务失败', 'zh-Hant': '任務失敗', ja: 'タスクが失敗しました', ko: '작업 실패' },
+  inbox_unmute: { en: 'Unmute', 'zh-Hans': '取消静音', 'zh-Hant': '取消靜音', ja: 'ミュートを解除', ko: '알림 켜기' },
   inbox_unread: { en: 'Unread', 'zh-Hans': '未读', 'zh-Hant': '未讀', ja: '未読', ko: '읽지 않음' },
   mobile_bots_show_more_fmt: { en: 'Show %1$d more', 'zh-Hans': '显示另外 %1$d 个', 'zh-Hant': '顯示另外 %1$d 個', ja: '他の %1$d 件を表示', ko: '%1$d개 더 보기' },
+  notifications_accepted: { en: 'Accepted', 'zh-Hans': '已接受', 'zh-Hant': '已接受', ja: '参加済み', ko: '수락됨' },
+  notifications_empty: { en: 'No notifications', 'zh-Hans': '暂无通知', 'zh-Hant': '暫無通知', ja: '通知はありません', ko: '알림이 없습니다' },
+  notifications_invite: { en: 'Team invitation', 'zh-Hans': '团队邀请', 'zh-Hant': '團隊邀請', ja: 'チームへの招待', ko: '팀 초대' },
+  notifications_mention: { en: 'Mentioned you', 'zh-Hans': '提到了你', 'zh-Hant': '提及你', ja: 'あなたへのメンション', ko: '나를 멘션함' },
+  notifications_message: { en: 'Channel message', 'zh-Hans': '频道消息', 'zh-Hant': '頻道訊息', ja: 'チャンネルメッセージ', ko: '채널 메시지' },
+  notifications_message_count: { en: '%1$d messages', 'zh-Hans': '%1$d 条消息', 'zh-Hant': '%1$d 則訊息', ja: 'メッセージ %1$d 件', ko: '메시지 %1$d개' },
+  notifications_processed: { en: 'Resolved', 'zh-Hans': '已处理', 'zh-Hant': '已處理', ja: '処理済み', ko: '처리됨' },
+  notifications_reply: { en: 'Replied to you', 'zh-Hans': '回复了你', 'zh-Hant': '回覆了你', ja: 'あなたへの返信', ko: '내 메시지에 답장함' },
+  notifications_unavailable: { en: 'Unavailable', 'zh-Hans': '已失效', 'zh-Hant': '已失效', ja: '無効', ko: '만료됨' },
+  notifications_unseen: { en: 'Unseen', 'zh-Hans': '未看', 'zh-Hant': '未看', ja: '未確認', ko: '확인하지 않음' },
   remote_back: { en: 'Back', 'zh-Hans': '返回', 'zh-Hant': '返回', ja: '戻る', ko: '뒤로' },
   remote_bot_new_chat: { en: 'New chat', 'zh-Hans': '新对话', 'zh-Hant': '新對話', ja: '新しいチャット', ko: '새 채팅' },
   remote_bots: { en: 'Bots', 'zh-Hans': 'Bot', 'zh-Hant': 'Bot', ja: 'Bot', ko: 'Bot' },
   remote_files: { en: 'Files', 'zh-Hans': '文件', 'zh-Hant': '檔案', ja: 'ファイル', ko: '파일' },
+  remote_offline: { en: 'Offline', 'zh-Hans': '离线', 'zh-Hant': '離線', ja: 'オフライン', ko: '오프라인' },
   remote_online: { en: 'Online', 'zh-Hans': '在线', 'zh-Hant': '線上', ja: 'オンライン', ko: '온라인' },
   remote_sign_in: { en: 'Sign in', 'zh-Hans': '登录', 'zh-Hant': '登入', ja: 'サインイン', ko: '로그인' },
   services_answer_hint: { en: 'Answer the Bot’s question', 'zh-Hans': '回答 Bot 的问题', 'zh-Hant': '回答 Bot 的問題', ja: 'Bot の質問に回答', ko: 'Bot의 질문에 답하기' },
@@ -1503,6 +1547,7 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   services_title: { en: 'Bot services', 'zh-Hans': 'Bot 服务', 'zh-Hant': 'Bot 服務', ja: 'Bot サービス', ko: 'Bot 서비스' },
   services_used: { en: 'Services you use', 'zh-Hans': '你使用的服务', 'zh-Hant': '你使用的服務', ja: '利用中のサービス', ko: '이용 중인 서비스' },
   settings_group_general: { en: 'General', 'zh-Hans': '通用', 'zh-Hant': '一般', ja: '一般', ko: '일반' },
+  settings_notifications: { en: 'Notifications', 'zh-Hans': '通知', 'zh-Hant': '通知', ja: '通知', ko: '알림' },
   teams_admin: { en: 'Admin', 'zh-Hans': '管理员', 'zh-Hant': '管理員', ja: '管理者', ko: '관리자' },
   teams_approval_add_fmt: { en: 'Add %1$s', 'zh-Hans': '添加%1$s', 'zh-Hant': '新增%1$s', ja: '%1$sを追加', ko: '%1$s 추가' },
   teams_approval_approve: { en: 'Approve', 'zh-Hans': '批准', 'zh-Hant': '核准', ja: '承認', ko: '승인' },
@@ -2398,6 +2443,9 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_nav_remote: { en: 'Remote', 'zh-Hans': '远控', 'zh-Hant': '遠控', ja: 'リモート', ko: '원격' },
   tw_new_bots_note: { en: 'Bots run on their maintainer’s Desktop. The maintainer can read every conversation containing their Bot.', 'zh-Hans': 'Bot 在维护者的 Desktop 上运行。维护者可阅读包含其 Bot 的所有会话。', 'zh-Hant': 'Bot 在維護者的 Desktop 上執行。維護者可閱讀包含其 Bot 的所有對話。', ja: 'Bot はメンテナーの Desktop 上で動作します。メンテナーは自分の Bot を含むすべての会話を読めます。', ko: 'Bot은 메인테이너의 Desktop에서 실행됩니다. 메인테이너는 자신의 Bot이 포함된 모든 대화를 읽을 수 있습니다.' },
   tw_new_message_label: { en: 'Message', 'zh-Hans': '发给', 'zh-Hant': '傳給', ja: '宛先', ko: '받는 사람' },
+  tw_notification_cached: { en: 'Saved notification. Reconnect to open the conversation.', 'zh-Hans': '这是已保存的通知。重新联网后可打开会话。', 'zh-Hant': '這是已儲存的通知。重新連線後可開啟對話。', ja: '保存済みの通知です。会話を開くには再接続してください。', ko: '저장된 알림이에요. 대화를 열려면 다시 연결하세요.' },
+  tw_notification_open_failed: { en: 'Could not open this notification', 'zh-Hans': '无法打开这条通知', 'zh-Hant': '無法開啟這則通知', ja: 'この通知を開けませんでした', ko: '이 알림을 열 수 없어요' },
+  tw_notifications_load_failed: { en: 'Could not load notifications', 'zh-Hans': '无法加载通知', 'zh-Hant': '無法載入通知', ja: '通知を読み込めませんでした', ko: '알림을 불러올 수 없어요' },
   tw_off: { en: 'Off', 'zh-Hans': '已关闭', 'zh-Hant': '已關閉', ja: 'オフ', ko: '꺼짐' },
   tw_on: { en: 'On', 'zh-Hans': '已开启', 'zh-Hant': '已開啟', ja: 'オン', ko: '켜짐' },
   tw_opening: { en: 'Opening…', 'zh-Hans': '正在打开…', 'zh-Hant': '正在開啟…', ja: '開いています…', ko: '여는 중…' },

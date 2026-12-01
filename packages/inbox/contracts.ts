@@ -21,6 +21,7 @@ export interface InboxPreferences {
   archived: boolean;
 }
 export interface InboxItem extends InboxPreferences {
+  notificationModeBeforeMute?: Exclude<NotificationMode, 'none'>;
   schemaVersion: 1;
   key: string;
   ref: InboxRef;
@@ -61,6 +62,8 @@ export interface InboxCursor {
 }
 export interface InboxNoticeTarget {
   through: number;
+  kind?: string;
+  noticeId?: string;
   messageId?: string;
   taskId?: string;
   key?: string;
@@ -104,6 +107,8 @@ export interface NotificationBadgeChange {
 export interface NotificationBadgeSnapshot extends NotificationCount {
   shards: Record<string, { revision: number; changes?: NotificationBadgeChange[] }>;
 }
+export interface NotificationSeenReceipt { id: string; seenAt: number }
+export interface NotificationMutationResult { seen: NotificationSeenReceipt[] }
 export type NotificationMutation =
   | { action: 'notificationSeen'; ids: string[] }
   | { action: 'notificationObserved'; key: string; generation: number; messageIds: string[] };

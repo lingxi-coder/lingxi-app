@@ -47,15 +47,21 @@ export class LocalNotifications {
     return this.db.prepare('SELECT DISTINCT source FROM notices WHERE scope=?').all(scope).map(row => String(row.source));
   }
 
+  pendingSources(scope: string): string[] {
+    return this.db.prepare("SELECT DISTINCT source FROM notices WHERE scope=? AND result='pending'")
+      .all(scope).map(row => String(row.source));
+  }
+
   removeSource(scope: string, source: string): string[] {
     return this.db.prepare('DELETE FROM notices WHERE scope=? AND source=? RETURNING id')
       .all(scope, source).map(row => String(row.id));
   }
 
-  resolvePending(scope: string, source: string, current: string, now: number): string[] {
+  resolvePending(scope: string, source: string, current: string[], now: number): string[] {
     return this.db.prepare(`UPDATE notices SET seen=COALESCE(seen,?), result='processed'
-      WHERE scope=? AND source=? AND result='pending' AND id<>? RETURNING id`)
-      .all(now, scope, source, current).map(row => String(row.id));
+      WHERE scope=? AND source=? AND result='pending'
+      AND id NOT IN (SELECT value FROM json_each(?)) RETURNING id`)
+      .all(now, scope, source, JSON.stringify(current)).map(row => String(row.id));
   }
 
   trim(scope: string): string[] {

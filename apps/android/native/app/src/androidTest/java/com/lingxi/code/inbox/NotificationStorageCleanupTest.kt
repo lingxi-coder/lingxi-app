@@ -11,6 +11,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NotificationStorageCleanupTest {
+    @Test fun originObservationsExpireAndAreCappedWithoutEvictingExplicitOpens() {
+        val app = InstrumentationRegistry.getInstrumentation().context
+        val directory = app.cacheDir.resolve("notification-observations-${UUID.randomUUID()}").apply { mkdirs() }
+        val context = object : ContextWrapper(app) {
+            override fun getNoBackupFilesDir(): File = directory
+        }
+        val team = InboxRef("team", "one", "general", 1)
+        val exact = NotificationRead(null, "a".repeat(64))
+        val now = NOTIFICATION_HISTORY_MS + 1_000
+        try {
+            NotificationDisk(context).use { disk ->
+                val expired = NotificationRead(team, "expired")
+                disk.admit("alice", listOf(expired, exact), 1_000)
+                val origin = (0..NOTIFICATION_OBSERVATION_LIMIT).map { NotificationRead(team, "m$it") }
+                assertEquals(setOf(expired, origin.first()), disk.admit("alice", origin, now))
+                val stored = disk.load("alice", now)
+                assertEquals(exact, stored.reads.first())
+                assertEquals(NOTIFICATION_OBSERVATION_LIMIT + 1, stored.reads.size)
+                val badge = NotificationCountLease(4, now)
+                disk.acknowledge("alice", listOf(exact), mapOf(exact.id to now + NOTIFICATION_HISTORY_MS), now, badge)
+                val restored = disk.load("alice", now)
+                assertFalse(exact in restored.reads)
+                assertEquals(mapOf(exact.id to now + NOTIFICATION_HISTORY_MS), restored.seen)
+                assertEquals(4, restored.count)
+                assertTrue(disk.load("bob", now).seen.isEmpty())
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun onlyRecordedDeliveriesDeduplicateWithinTheAccount() {
         val app = InstrumentationRegistry.getInstrumentation().context
         val directory = app.cacheDir.resolve("notification-delivery-${UUID.randomUUID()}").apply { mkdirs() }

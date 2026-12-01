@@ -72,6 +72,8 @@ internal data class NotificationShard(
     val count: Long, val revision: Long, val changes: Map<String, String>?, val exactSeen: Set<String> = emptySet(),
 )
 
+internal data class NotificationPreviewLease(val id: String, val ref: InboxRef, val expiresAt: Long)
+
 internal class NotificationsModel(
     private val disk: NotificationStorage,
     val startedAt: Long,
@@ -88,6 +90,8 @@ internal class NotificationsModel(
     val state = model.asStateFlow()
     private val badgeCount = MutableStateFlow(0)
     val count = badgeCount.asStateFlow()
+    private val preview = MutableStateFlow<NotificationPreviewLease?>(null)
+    val previewLease = preview.asStateFlow()
     private var uid: String? = null
     private var account = ""
     private var epoch = 0L
@@ -107,6 +111,8 @@ internal class NotificationsModel(
     private var loadedHead = false
     private val commands = linkedSetOf<NotificationRead>()
     private val optimistic = mutableSetOf<String>()
+    private val pendingDiscounts = mutableMapOf<String, NotificationRead>()
+    private val confirmedSeen = mutableMapOf<String, Long>()
     private val changedIds = linkedSetOf<String>()
     private var head = false
     private var reset = false
@@ -153,7 +159,8 @@ internal class NotificationsModel(
         reload?.cancel(); sending?.cancel(); expiry?.cancel(); fallbackTimer?.cancel()
         cloudCount = 0; countAt = 0; next = null; loadedHead = false; shards = null; liveBadges = false
         head = false; reset = false; append = false; fallback = false; loading = false
-        page.clear(); local.clear(); commands.clear(); optimistic.clear(); edits.clear(); changedIds.clear(); opening.clear(); receiptsInFlight.clear()
+        page.clear(); local.clear(); commands.clear(); optimistic.clear(); pendingDiscounts.clear(); confirmedSeen.clear()
+        edits.clear(); changedIds.clear(); opening.clear(); receiptsInFlight.clear(); preview.value = null
         offline = uid != null
         publish()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -166,7 +173,8 @@ internal class NotificationsModel(
             }
             saved.local.associateByTo(local) { it.id }
             commands.addAll(saved.reads)
-            for ((id, row) in page) if (!row.entry.seen && pending(row.entry)) optimistic.add(id)
+            confirmedSeen.putAll(saved.seen)
+            page.values.forEach { updateDiscount(it.entry) }
             ready.complete(Unit)
             publish()
             scheduleExpiry()
@@ -239,11 +247,15 @@ internal class NotificationsModel(
                 if (exactReceipt) {
                     if (reload?.isActive == true || opening.containsKey(id)) receiptsInFlight.add(id)
                 } else edits[id] = sequence
-                optimistic.remove(id)
+                if (state == "removed" || state == "seen") clearDiscount(id)
                 val existing = page[id]
                 when (state) {
-                    "removed" -> { page.remove(id); removed.add(id); changedIds.remove(id) }
+                    "removed" -> {
+                        page.remove(id); removed.add(id); changedIds.remove(id)
+                        if (preview.value?.id == id) preview.value = null
+                    }
                     "seen" -> {
+                        if (!exactReceipt && preview.value?.id == id) preview.value = null
                         if (existing != null && !existing.entry.seen) {
                             val seen = existing.copy(entry = existing.entry.copy(seen = true))
                             page[id] = seen
@@ -253,6 +265,7 @@ internal class NotificationsModel(
                         if (!exactReceipt && (existing != null || watch)) changedIds.add(id)
                     }
                     else -> {
+                        if (preview.value?.id == id) preview.value = null
                         if (existing != null || watch) changedIds.add(id)
                         if (existing != null) { page.remove(id); removed.add(id) }
                         if (!watch) head = true
@@ -280,7 +293,8 @@ internal class NotificationsModel(
         authority++
         next = null
         loadedHead = false
-        page.clear(); optimistic.clear(); changedIds.clear(); edits.clear(); receiptsInFlight.clear()
+        page.clear(); changedIds.clear(); edits.clear(); receiptsInFlight.clear(); preview.value = null
+        optimistic.retainAll(pendingDiscounts.keys)
         reset = true
         head = true
         append = false
@@ -291,7 +305,10 @@ internal class NotificationsModel(
         liveBadges = false
         val removed = page.filterValues { matches == null || matches(it.entry.ref) }.keys.toSet()
         page.keys.removeAll(removed)
-        optimistic.removeAll(removed)
+        removed.forEach(::clearDiscount)
+        if (matches == null) { optimistic.clear(); pendingDiscounts.clear() }
+        else pendingDiscounts.filterValues { matches(it.ref) }.keys.toList().forEach(::clearDiscount)
+        if (preview.value?.let { matches == null || matches(it.ref) } == true) preview.value = null
         changedIds.removeAll(removed)
         // A revocation during restore can precede the list of IDs becoming available.
         val resetCache = matches == null || !ready.isCompleted
@@ -335,7 +352,7 @@ internal class NotificationsModel(
                         val result = request(owner, JSONObject().put("action", "notificationCount")).getInt("count")
                         if (access == authority && life == epoch && !liveBadges) {
                             needsAccountAuthorization = false
-                            optimistic.clear()
+                            optimistic.retainAll(pendingDiscounts.keys)
                             setCount(result)
                             offline = false
                         }
@@ -390,7 +407,8 @@ internal class NotificationsModel(
         val previous = page[incoming.id]?.entry
         val outcome = if (incoming.result == null || incoming.result == "pending")
             previous?.result?.takeUnless { it == "pending" } ?: incoming.result else incoming.result
-        return incoming.copy(seen = incoming.seen || previous?.seen == true || incoming.id in receiptsInFlight, result = outcome)
+        return incoming.copy(seen = incoming.seen || previous?.seen == true || incoming.id in receiptsInFlight ||
+            (confirmedSeen[incoming.id] ?: 0L) > clock(), result = outcome)
     }
 
     private fun applyRows(result: JSONObject, ids: Set<String>, revision: Long) {
@@ -403,20 +421,24 @@ internal class NotificationsModel(
             val entry = row.entry
             page[entry.id] = row
             removed.remove(entry.id)
-            if (!entry.seen && pending(entry)) optimistic.add(entry.id)
+            updateDiscount(entry)
         }
         page.keys.removeAll(removed)
-        optimistic.removeAll(removed)
+        removed.forEach(::clearDiscount)
+        if (preview.value?.id in removed) preview.value = null
         persist { disk.entries(it, saved, removed) }
     }
 
     private fun scheduleExpiry() {
         expiry?.cancel()
-        if (liveAuthorization) return
-        val earliest = listOfNotNull(page.values.minOfOrNull { it.at }, countAt.takeIf { it > 0 }).minOrNull() ?: return
+        val cached = if (liveAuthorization) null else
+            listOfNotNull(page.values.minOfOrNull { it.at }, countAt.takeIf { it > 0 }).minOrNull()
+        val earliest = listOfNotNull(cached, preview.value?.expiresAt?.minus(CLOUD_INBOX_AUTHORIZATION_MS)).minOrNull() ?: return
         expiry = scope.launch {
             val now = clock()
             delay(if (now < earliest) 0 else (earliest + CLOUD_INBOX_AUTHORIZATION_MS - now).coerceAtLeast(0))
+            if (preview.value?.let { clock() >= it.expiresAt || !isCloudInboxLeaseFresh(it.expiresAt - CLOUD_INBOX_AUTHORIZATION_MS, clock()) } == true)
+                preview.value = null
             expireCached()
             publish()
             refresh()
@@ -430,14 +452,13 @@ internal class NotificationsModel(
         val removed = page.filterValues { !isCloudInboxLeaseFresh(it.at, time) }.keys.toSet()
         if (removed.isNotEmpty()) {
             page.keys.removeAll(removed)
-            optimistic.removeAll(removed)
             persist { disk.entries(it, emptyList(), removed) }
             next = null
             loadedHead = false
             head = true
         }
         if (countAt > 0 && !isCloudInboxLeaseFresh(countAt, time)) {
-            countAt = 0; cloudCount = 0; optimistic.clear()
+            countAt = 0; cloudCount = 0; optimistic.retainAll(pendingDiscounts.keys)
             fallback = connected
         }
     }
@@ -447,6 +468,7 @@ internal class NotificationsModel(
         val life = epoch
         ready.await()
         if (life != epoch) return null
+        preview.value = null
         local[id]?.let { entry ->
             if (!entry.seen) storeLocal(listOf(entry.copy(seen = true))).join()
             return entry.takeIf { life == epoch }
@@ -487,18 +509,29 @@ internal class NotificationsModel(
         if (epoch != life || authority != access || (edits[id] ?: 0L) > revision) return null
         if (item == null || item.id != id) {
             page.remove(id)
-            optimistic.remove(id)
+            clearDiscount(id)
             persist { disk.entries(it, emptyList(), setOf(id)) }
             publish()
             return null
         }
         val merged = mergeReadState(item)
+        val verified = (if (fromCache) page[id]?.at else requestedAt) ?: return null
+        if (!isCloudInboxLeaseFresh(verified, clock())) return null
+        if (!fromCache) {
+            val leased = LeasedNotification(merged, verified)
+            page[id] = leased
+            persist { disk.entries(it, listOf(leased), emptySet()) }
+        }
         if (!merged.seen) scope.async(start = CoroutineStart.UNDISPATCHED) {
             enqueue(listOf(NotificationRead(null, id)))
         }.await()
-        if (life != epoch || access != authority || (edits[id] ?: 0L) > revision && id !in page) return null
-        return if (fromCache) cached()?.let { mergeReadState(merged) }
-            else merged.takeIf { isCloudInboxLeaseFresh(requestedAt, clock()) }
+        if (life != epoch || access != authority || (edits[id] ?: 0L) > revision && id !in page ||
+            !isCloudInboxLeaseFresh(verified, clock())) return null
+        val opened = if (fromCache) cached()?.let { mergeReadState(merged) } else merged
+        opened?.ref?.let { preview.value = NotificationPreviewLease(id, it, verified + CLOUD_INBOX_AUTHORIZATION_MS) }
+        publish()
+        scheduleExpiry()
+        return opened
     }
 
     fun observe(ref: InboxRef, ids: List<String>) {
@@ -509,15 +542,17 @@ internal class NotificationsModel(
     }
 
     private suspend fun enqueue(reads: List<NotificationRead>) {
+        val life = epoch
+        ready.await()
+        if (life != epoch) return
         val fresh = reads.filterNot(commands::contains)
         if (fresh.isEmpty()) return
-        val life = epoch
         val partition = account
-        onDisk { disk.reads(partition, fresh, add = true) }
+        val removed = onDisk { disk.admit(partition, fresh, clock()) }
         if (life != epoch) return
         commands.addAll(fresh)
-        val added = fresh.toSet()
-        page.values.filter { !it.entry.seen && matches(it.entry, added) }.forEach { optimistic.add(it.entry.id) }
+        removeObservations(removed)
+        page.values.forEach { updateDiscount(it.entry) }
         publish()
         drain()
     }
@@ -529,25 +564,45 @@ internal class NotificationsModel(
         val partition = account
         sending = scope.launch {
             while (commands.isNotEmpty() && connected && life == epoch) {
-                val first = commands.first()
-                val batch = commands.asSequence().takeWhile { it.ref == first.ref }.take(50).toList()
                 try {
-                    val accepted = try { request(owner, first.request(batch)); true }
+                    val expired = onDisk { disk.admit(partition, emptyList(), clock()) }
+                    if (life != epoch) return@launch
+                    removeObservations(expired)
+                    if (expired.isNotEmpty()) publish()
+                    if (commands.isEmpty()) break
+                    val first = commands.firstOrNull { it.ref == null } ?: commands.first()
+                    val batch = if (first.ref == null) commands.filter { it.ref == null }.take(50)
+                        else commands.asSequence().takeWhile { it.ref == first.ref }.take(50).toList()
+                    val reply = try { request(owner, first.request(batch)) }
                     catch (failure: com.lingxi.code.teams.TeamMessageFailure) {
                         if (failure.status !in setOf(400, 403, 404, 409)) throw failure
-                        false
+                        null
                     }
                     if (life != epoch) return@launch
-                    onDisk { disk.reads(partition, batch, add = false) }
-                    if (life != epoch) return@launch
-                    commands.removeAll(batch.toSet())
+                    val receipts = reply?.optJSONArray("seen")
+                    val now = clock()
+                    val confirmed = if (receipts != null) (0 until receipts.length()).mapNotNull { index ->
+                        val receipt = receipts.optJSONObject(index) ?: return@mapNotNull null
+                        val id = receipt.optString("id")
+                        val seenAt = receipt.optLong("seenAt")
+                        if (NotificationEntry.idPattern.matches(id) && seenAt in (now - NOTIFICATION_HISTORY_MS)..(now + 60_000))
+                            id to (seenAt + NOTIFICATION_HISTORY_MS) else null
+                    }.toMap() else emptyMap()
                     val keys = batch.toSet()
-                    val confirmed = page.values.filter { !it.entry.seen && matches(it.entry, keys) }
-                    if (accepted) {
-                        val updates = confirmed.map { it.copy(entry = it.entry.copy(seen = true)) }
-                        updates.associateByTo(page) { it.entry.id }
-                        persist { disk.entries(it, updates, emptySet()) }
-                    } else optimistic.removeAll(confirmed.map { it.entry.id }.toSet())
+                    val accepted = optimistic.count { it in confirmed && pendingDiscounts[it] in keys }
+                    val previousAccepted = optimistic.count { it !in pendingDiscounts }
+                    val badge = if (accepted == 0 || countAt == 0L) null else
+                        NotificationCountLease((cloudCount - accepted - previousAccepted).coerceAtLeast(0), countAt)
+                    onDisk { disk.acknowledge(partition, batch, confirmed, now, badge) }
+                    if (life != epoch) return@launch
+                    confirmedSeen.entries.removeIf { it.value <= now }
+                    confirmedSeen.putAll(confirmed)
+                    commands.removeAll(batch.toSet())
+                    val acknowledged = pendingDiscounts.filterValues { it in keys }.keys.toList()
+                    for (id in acknowledged) {
+                        pendingDiscounts.remove(id)
+                        if (id !in confirmed) optimistic.remove(id)
+                    }
                     publish()
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { delay(5_000) }
@@ -561,23 +616,50 @@ internal class NotificationsModel(
         val life = epoch
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             ready.await()
-            if (life == epoch && item.id !in local) storeLocal(listOf(item))
+            if (life != epoch) return@launch
+            val previous = local[item.id]
+            if (previous == null) storeLocal(listOf(item))
+            else {
+                val updated = previous.copy(title = previous.title.ifBlank { item.title })
+                if (updated != previous) storeLocal(listOf(updated))
+            }
         }
     }
 
-    fun resolveLocal(key: String) {
+    suspend fun privateNoticeVersions(owner: String, entry: AssistantCatalogEntry): JSONObject {
+        val item = entry.item
+        val completion = localAssistantResultId(item, "completion")
+        val resultFailure = localAssistantResultId(item, "failure")
+        val failure = localAssistantFailureId(item)
+        val actions = entry.publicationActions().orEmpty().associateBy {
+            localAssistantNoticeId(item.key, it.key, it.kind)
+        }
+        val ids = actions.keys + setOf(completion, resultFailure, failure)
+        val saved = onDisk { disk.localEntries("account:$owner", ids, clock()) }.associateBy { it.id }
+        return JSONObject().apply {
+            if (item.sourceCursor > 0 && (completion in saved || resultFailure in saved)) put("through", item.sourceCursor)
+            if (item.failureRevision != null && failure in saved) put("failureRevision", item.failureRevision)
+            val privateActions = actions.mapNotNull { (id, action) ->
+                action.publishedId.takeIf { saved[id]?.result == "pending" }
+            }.sorted()
+            if (privateActions.isNotEmpty()) put("pendingActionIds", JSONArray(privateActions))
+        }
+    }
+
+    fun reconcileLocalActions(key: String, pendingIds: Set<String>) {
         val life = epoch
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             ready.await()
             if (life != epoch) return@launch
-            val changed = local.values.filter { it.key == key && it.result == "pending" }.map { it.copy(seen = true, result = "processed") }
+            val changed = local.values.filter { it.key == key && it.id !in pendingIds && it.result == "pending" }
+                .map { it.copy(seen = true, result = "processed") }
             if (changed.isNotEmpty()) storeLocal(changed)
         }
     }
 
     private fun storeLocal(rows: List<NotificationEntry>): Job {
         rows.associateByTo(local) { it.id }
-        val cutoff = clock() - 30 * 86_400_000L
+        val cutoff = clock() - NOTIFICATION_HISTORY_MS
         val removed = local.values.sortedByDescending { it.lastActivityAt }.filterIndexed { index, row -> index >= 1000 || row.lastActivityAt < cutoff }
             .mapTo(mutableSetOf()) { it.id }
         local.keys.removeAll(removed)
@@ -587,15 +669,55 @@ internal class NotificationsModel(
         return saved
     }
 
-    private fun matches(entry: NotificationEntry, reads: Set<NotificationRead>): Boolean =
-        NotificationRead(null, entry.id) in reads || entry.messageId?.let { entry.ref != null && NotificationRead(entry.ref, it) in reads } == true
+    private fun pendingRead(entry: NotificationEntry): NotificationRead? =
+        NotificationRead(null, entry.id).takeIf(commands::contains)
+            ?: entry.messageId?.let { id -> entry.ref?.let { NotificationRead(it, id).takeIf(commands::contains) } }
 
-    private fun pending(entry: NotificationEntry) = matches(entry, commands)
+    private fun clearDiscount(id: String) {
+        optimistic.remove(id)
+        pendingDiscounts.remove(id)
+    }
+
+    private fun updateDiscount(entry: NotificationEntry) {
+        if (entry.seen) clearDiscount(entry.id)
+        else pendingRead(entry)?.let { read ->
+            optimistic.add(entry.id)
+            pendingDiscounts[entry.id] = read
+        }
+    }
+
+    private fun removeObservations(expired: Set<NotificationRead>) {
+        if (expired.isEmpty()) return
+        commands.removeAll(expired)
+        pendingDiscounts.filterValues { it in expired }.keys.toList().forEach(::clearDiscount)
+    }
+
+    fun hasSeen(id: String): Boolean = local[id]?.seen == true ||
+        page[id]?.entry?.let { it.seen || pendingRead(it) != null } == true ||
+        NotificationRead(null, id) in commands || (confirmedSeen[id] ?: 0L) > clock()
+
+    suspend fun awaitSeen(id: String): Boolean {
+        val life = epoch
+        ready.await()
+        return life == epoch && hasSeen(id)
+    }
+
+    suspend fun peekAuthorized(owner: String, id: String): NotificationEntry? {
+        val life = epoch
+        val access = authority
+        val revision = sequence
+        if (!connected) error("Notification authorization requires a connection")
+        if (owner != uid) return null
+        val result = request(owner, JSONObject().put("action", "notice").put("id", id))
+        if (life != epoch || access != authority || (edits[id] ?: 0L) > revision) return null
+        return result.optJSONObject("item")?.let(NotificationEntry::parse)?.takeIf { it.id == id }
+            ?.let(::mergeReadState)
+    }
 
     private fun publish() {
         val now = clock()
         val cloud = page.values.filter { liveAuthorization || isCloudInboxLeaseFresh(it.at, now) }.map { (entry, _) ->
-            if (!entry.seen && (entry.id in optimistic || pending(entry))) entry.copy(seen = true) else entry
+            if (!entry.seen && hasSeen(entry.id)) entry.copy(seen = true) else entry
         }
         val remote = if (liveAuthorization || isCloudInboxLeaseFresh(countAt, now)) (cloudCount - optimistic.size).coerceAtLeast(0) else 0
         val total = (remote.toLong() + local.values.count { !it.seen }).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()

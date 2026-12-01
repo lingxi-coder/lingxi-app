@@ -856,6 +856,9 @@ struct RootView: View {
             await refreshLocalInbox()
         }
         .task(id: inboxCatalog) { await refreshLocalInbox() }
+        .background {
+            LocalInboxActionObserver(model: source.model) { await refreshLocalInbox(retryPendingActions: true) }
+        }
         .onChange(of: source.model.streaming) { _, streaming in
             if !streaming { Task { await refreshLocalInbox() } }
         }
@@ -883,6 +886,9 @@ struct RootView: View {
                 navigation.tabs.select(.friends)
             }
             inbox.clearNotificationOffer()
+        }
+        .alert("inbox_notice_unavailable", isPresented: Binding(get: { inbox.notificationUnavailable }, set: { inbox.notificationUnavailable = $0 })) {
+            Button("common_close", role: .cancel) {}
         }
         .sheet(item: $inboxNoticeSheet, onDismiss: { inbox.dismissNotificationPreview() }) { preview in
             InboxNoticePreviewView(preview: preview, loadAssistant: { await localAssistantPreviewText(preview) }) {
@@ -1015,13 +1021,19 @@ struct RootView: View {
         hasUnsavedConversationMedia = false
     }
 
-    private func refreshLocalInbox() async {
+    private func refreshLocalInbox(retryPendingActions: Bool = false) async {
         let catalog = inboxCatalog
         let account = inbox.uid
-        let projection = await Task.detached(priority: .utility) { InboxLocalSession.load(catalog) }.value
-        guard catalog == inboxCatalog, !Task.isCancelled, account == inbox.uid else { return }
-        localInboxRows = projection.sessions
-        inbox.updateLocal(rows: projection.rows, activity: projection.activity)
+        for delay in retryPendingActions ? [0, 150, 450] : [0] {
+            if delay > 0 {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            }
+            let projection = await Task.detached(priority: .utility) { InboxLocalSession.load(catalog) }.value
+            guard catalog == inboxCatalog, !Task.isCancelled, account == inbox.uid else { return }
+            localInboxRows = projection.sessions
+            inbox.updateLocal(rows: projection.rows, activity: projection.activity)
+            if !projection.activity.values.contains(where: { $0.notificationActions == nil }) { break }
+        }
     }
 
     #if canImport(harness_runtimeFFI)
@@ -5043,6 +5055,34 @@ enum ConversationSessionRestorePolicy {
             return nil
         }
         return confirmedSessionID
+    }
+}
+
+private struct LocalInboxActionObserver: View {
+    @ObservedObject var model: ConversationModel
+    let refresh: () async -> Void
+
+    private struct Trigger: Equatable {
+        let sessionID: String
+        let inputs: [UInt64]
+        let approvals: [UInt64]
+    }
+
+    private var trigger: Trigger {
+        #if canImport(harness_runtimeFFI)
+        let approvals = model.pendingPermissions.map(\.requestId)
+        #else
+        let approvals: [UInt64] = []
+        #endif
+        return Trigger(sessionID: model.activeSessionId, inputs: model.pendingQuestions.map(\.requestId), approvals: approvals)
+    }
+
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0).task(id: trigger) {
+            guard !model.activeSessionId.isEmpty else { return }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            await refresh()
+        }
     }
 }
 

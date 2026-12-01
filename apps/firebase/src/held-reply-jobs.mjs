@@ -1,6 +1,6 @@
 import { digest, emptyRow, makeKey } from './inbox-model.mjs';
 import { expireHeldReply } from './held-replies.mjs';
-import { access, captureTiming, conversationNotice, owner } from './inbox-store.mjs';
+import { access, captureTiming, channelNotificationAdmission, conversationNotice, owner } from './inbox-store.mjs';
 import { runNotificationTransaction, markNotificationSeen, notifications, prepareNotifications, retireNotification } from './notifications.mjs';
 import { ownerOf } from './shared-bots.mjs';
 
@@ -10,7 +10,7 @@ export async function heldReplyAllowed(tx, acl, task, uid) {
   if (!task?.heldAt || task.maintainer?.uid !== uid || task.maintainer.generation !== acl.generation ||
       task.conversationId !== acl.thread.id) return false;
   const bot = (await tx.get(acl.root.collection('sharedBots').doc(task.sharedBotId))).data();
-  return ownerOf(bot, task.maintainer);
+  return ownerOf(bot, task.maintainer) && bot.identity.state === 'published' && bot.identity.revision === task.botRevision;
 }
 
 /** Projects only approval metadata. The maintainer reads the draft through the Teams API. */
@@ -29,9 +29,11 @@ export class HeldReplyJobs {
     const deadline = await runNotificationTransaction(db, async tx => {
       const [taskSnap, acl] = await Promise.all([tx.get(taskDoc), access(tx, db, uid, ref)]);
       const task = taskSnap.data();
+      const admission = await channelNotificationAdmission(tx, account, makeKey(ref), acl);
+      if (admission && initial.messageSeq <= admission.baseline) return null;
       const notice = conversationNotice(account, emptyRow(ref), {
-        id: `held:${taskId}:${initial.heldAt}`, kind: 'approval', at: initial.heldAt, cursor: 0, taskId
-      });
+        id: `held:${taskId}:${initial.heldAt}`, kind: 'approval', at: initial.heldAt, cursor: initial.messageSeq ?? 0, taskId
+      }, admission);
       const doc = await tx.get(notifications(account).doc(notice.id));
       const pending = task?.heldAt === initial.heldAt && task.state === 'awaiting_approval';
       if (!acl || acl.generation !== generation || !(await heldReplyAllowed(tx, acl, task, uid))) {

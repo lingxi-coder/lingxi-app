@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, parseEnv, promisify } from 'node:util';
 import { notificationStartTime } from '../src/notification-cutover.mjs';
+import { membershipBaselineIndex } from '../src/inbox-membership-baseline.mjs';
+import { invitationSweepIndexes } from '../src/invitation-offers.mjs';
 
 const execFile = promisify(execute);
 const root = new URL('../../../', import.meta.url);
@@ -19,17 +21,58 @@ function indexSignature(group, { queryScope, fields }) {
 }
 
 export function requireNotificationFieldIndexes(fieldOverrides, deployed) {
-  for (const fieldPath of ['key', 'retained']) {
-    const definition = fieldOverrides.find(field => field.collectionGroup === 'inboxNotices' && field.fieldPath === fieldPath);
-    if (!definition?.indexes?.some(index => index.queryScope === 'COLLECTION' && index.order === 'ASCENDING'))
-      throw new Error(`Firestore index definition is missing: inboxNotices COLLECTION ${fieldPath}`);
+  for (const [group, queryScope, fieldPath] of [
+    ['inboxNotices', 'COLLECTION', 'key'], ['teamOffers', 'COLLECTION_GROUP', 'teamId']
+  ]) {
+    const definition = fieldOverrides.find(field => field.collectionGroup === group && field.fieldPath === fieldPath);
+    if (!definition?.indexes?.some(index => index.queryScope === queryScope && index.order === 'ASCENDING'))
+      throw new Error(`Firestore index definition is missing: ${group} ${queryScope} ${fieldPath}`);
 
-    const config = deployed.find(field => field.name?.endsWith(`/collectionGroups/inboxNotices/fields/${fieldPath}`))?.indexConfig;
+    const config = deployed.find(field => field.name?.endsWith(`/collectionGroups/${group}/fields/${fieldPath}`))?.indexConfig;
     const ready = !config?.usesAncestorConfig && !config?.reverting && config?.indexes?.some(index =>
-      index.state === 'READY' && index.queryScope === 'COLLECTION' &&
+      index.state === 'READY' && index.queryScope === queryScope &&
       index.fields?.some(field => field.fieldPath === fieldPath && field.order === 'ASCENDING'));
-    if (!ready) throw new Error(`Firestore field index is missing or building: inboxNotices COLLECTION ${fieldPath}`);
+    if (!ready) throw new Error(`Firestore field index is missing or building: ${group} ${queryScope} ${fieldPath}`);
   }
+}
+
+export function requireNotificationCompositeIndexes(indexes, deployed) {
+  const signature = index => indexSignature(index.collectionGroup, index);
+  const describe = index => `${index.collectionGroup} ${index.queryScope} ${index.fields.map(field => field.fieldPath).join(', ')}`;
+  const configured = new Set(indexes.map(signature));
+  const exact = [membershipBaselineIndex, ...invitationSweepIndexes,
+    ...['retainUntil', 'lastActivityAt'].map(fieldPath => ({ collectionGroup: 'inboxNotices', queryScope: 'COLLECTION', fields: [
+      { fieldPath: 'notificationVersion', order: 'ASCENDING' }, { fieldPath, order: 'ASCENDING' }
+    ] }))];
+  for (const index of exact) {
+    if (!configured.has(signature(index))) throw new Error(`Firestore index definition is missing: ${describe(index)}`);
+  }
+  const required = [...exact, ...indexes.filter(index => index.collectionGroup === 'inboxNotices' ||
+    (index.collectionGroup === 'inbox' && index.fields.some(field => field.fieldPath === 'ref.sourceId')))];
+  const ready = new Set(deployed.filter(index => index.state === 'READY').map(index =>
+    indexSignature(index.name.split('/').at(-3), index)));
+  for (const index of required) {
+    if (!ready.has(signature(index))) throw new Error(`Firestore index is missing or building: ${describe(index)}`);
+  }
+}
+
+export function requireNotificationFunctions(functions, cutover) {
+  const active = new Map(functions.filter(fn => fn.state === 'ACTIVE').map(fn => [lastComponent(fn.name), fn]));
+  const inboxFunctions = [
+    'inboxApi', 'teamsApi', 'inboxWork', 'inboxUnreadBackfill', 'pruneNotifications', 'prunePushRegistrations',
+    'onNotificationOfferRemoved', 'onInboxNotice', 'onInboxReadBatch', 'onInboxBootstrap', 'onInboxSourceBinding',
+    'onInboxAssistantConsent',
+    ...['Team', 'Service'].flatMap(scope => ['Conversation', 'Read', 'Member', 'Task', 'Policy', 'BotPolicy']
+      .map(trigger => `onInbox${scope}${trigger}`))
+  ];
+  for (const name of inboxFunctions) {
+    const fn = active.get(name);
+    if (!fn) throw new Error(`Missing active function ${name} in ${region}`);
+    if (fn.serviceConfig.environmentVariables?.NOTIFICATIONS_START_AT !== cutover)
+      throw new Error(`${name} has a mismatched NOTIFICATIONS_START_AT`);
+  }
+  if (functions.some(fn => lastComponent(fn.name) === 'onTeamMessage'))
+    throw new Error('Retire onTeamMessage after the authoritative conversation trigger is active');
 }
 
 async function checkCutover() {
@@ -73,37 +116,16 @@ async function checkCutover() {
     throw new Error(`The released (default) rules do not match ${database.rules}`);
 
   const { indexes, fieldOverrides } = await loadJSON(database.indexes);
-  const required = indexes.filter(index => index.collectionGroup === 'inboxNotices' ||
-    (index.collectionGroup === 'inbox' && index.fields.some(field => field.fieldPath === 'ref.sourceId')));
   const deployed = await gcloudJSON('firestore', 'indexes', 'composite', 'list', '--database', '(default)');
-  const ready = new Set(deployed.filter(index => index.state === 'READY').map(index =>
-    indexSignature(index.name.split('/').at(-3), index)));
-  for (const index of required) {
-    if (!ready.has(indexSignature(index.collectionGroup, index)))
-      throw new Error(`Firestore index is missing or building: ${index.collectionGroup} ${index.queryScope} ${index.fields.map(field => field.fieldPath).join(', ')}`);
-  }
-  const fields = await gcloudJSON('firestore', 'indexes', 'fields', 'list',
-    '--collection-group', 'inboxNotices', '--database', '(default)');
-  requireNotificationFieldIndexes(fieldOverrides, fields);
+  requireNotificationCompositeIndexes(indexes, deployed);
+  const fields = await Promise.all(['inboxNotices', 'teamOffers'].map(group =>
+    gcloudJSON('firestore', 'indexes', 'fields', 'list', '--collection-group', group, '--database', '(default)')));
+  requireNotificationFieldIndexes(fieldOverrides, fields.flat());
   console.log('Released Firestore rules and required composite and single-field indexes are ready');
   if (phase === 'before-functions') return;
 
   const functions = await gcloudJSON('functions', 'list', '--v2', '--regions', region);
-  const active = new Map(functions.filter(fn => fn.state === 'ACTIVE').map(fn => [lastComponent(fn.name), fn]));
-  const inboxFunctions = [
-    'inboxApi', 'teamsApi', 'inboxWork', 'inboxUnreadBackfill', 'pruneNotifications', 'prunePushRegistrations',
-    'onNotificationOfferRemoved', 'onInboxNotice', 'onInboxReadBatch', 'onInboxBootstrap', 'onInboxSourceBinding',
-    ...['Team', 'Service'].flatMap(scope => ['Conversation', 'Read', 'Member', 'Task', 'Policy']
-      .map(trigger => `onInbox${scope}${trigger}`))
-  ];
-  for (const name of inboxFunctions) {
-    const fn = active.get(name);
-    if (!fn) throw new Error(`Missing active function ${name} in ${region}`);
-    if (fn.serviceConfig.environmentVariables?.NOTIFICATIONS_START_AT !== cutover)
-      throw new Error(`${name} has a mismatched NOTIFICATIONS_START_AT`);
-  }
-  if (functions.some(fn => lastComponent(fn.name) === 'onTeamMessage'))
-    throw new Error('Retire onTeamMessage after the authoritative conversation trigger is active');
+  requireNotificationFunctions(functions, cutover);
 
   for (const [name, concurrency, rate] of [['inboxWork', 16], ['inboxUnreadBackfill', 2, 2]]) {
     const queue = await gcloudJSON('tasks', 'queues', 'describe', name, '--location', region);

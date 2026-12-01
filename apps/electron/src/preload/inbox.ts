@@ -81,6 +81,18 @@ export const inboxApi: DesktopInboxApi = {
       ipcRenderer.off(CH_INBOX_NOTIFICATION, listener);
     };
   },
+  pendingNotificationActivations: uid => call({ type: 'pendingNotificationActivations', uid }),
+  acknowledgeNotificationActivation: (uid, id) => call({ type: 'acknowledgeNotificationActivation', uid, id }),
+  watchNotificationPresentations(uid, change) {
+    const listener = (_: IpcRendererEvent, signal: InboxSignal) => {
+      if (signal.uid === uid && (signal.type === 'presentation' || signal.type === 'presentationReset'))
+        change(signal.type === 'presentationReset');
+    };
+    ipcRenderer.on(CH_INBOX_CHANGED, listener);
+    return () => { ipcRenderer.off(CH_INBOX_CHANGED, listener); };
+  },
+  pendingNotificationPresentation: uid => call({ type: 'pendingNotificationPresentation', uid }),
+  acknowledgeNotificationPresentation: (uid, id) => call({ type: 'acknowledgeNotificationPresentation', uid, id }),
   localRef: (key) => call({ type: 'localRef', key }),
   conversationSummarySync: (uid, key) => call({ type: 'conversationSummarySync', uid, key }),
   setConversationSummarySync: (uid, key, enabled) => call({ type: 'conversationSummarySync', uid, key, enabled }),

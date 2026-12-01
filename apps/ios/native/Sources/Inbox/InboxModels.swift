@@ -6,8 +6,13 @@ enum InboxCategory: String, Codable, CaseIterable, Sendable {
     case assistant, friend, team, service
 }
 
-enum InboxNotificationMode: String, Codable, Sendable {
+enum InboxNotificationMode: String, Codable, CaseIterable, Sendable {
     case all, mentions, none
+
+    func previousMode(whenChangingTo mode: Self, saved: Self?) -> Self? {
+        if mode == .none { return self == .none ? saved : self }
+        return nil
+    }
 }
 
 struct InboxRef: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -101,9 +106,13 @@ struct InboxRow: Codable, Equatable, Identifiable, Sendable {
     var offline = false
     var pinOrder: Int64?
     var notificationMode = InboxNotificationMode.mentions
+    var notificationModeBeforeMute: InboxNotificationMode?
     var archived = false
 
     var id: String { key }
+    var unmutedNotificationMode: InboxNotificationMode {
+        notificationModeBeforeMute == .all ? .all : .mentions
+    }
     var isUnread: Bool { manualUnread || unreadCount > 0 }
     var unread: InboxUnread { InboxUnread(count: unreadCount, manual: manualUnread) }
     var needsAttention: Bool { pendingActionCount > 0 || mentionCount > 0 || attentionKind != nil }
@@ -396,8 +405,56 @@ struct InboxAssistantActivity: Codable, Equatable, Sendable {
     var pendingActionRevision: Int?
     var failureAt: Int64?
     var failureRevision: Int?
+    var exactPendingActions: InboxAssistantPendingActions?
 
     enum ActionKind: String, Codable, Sendable { case approval, input }
+
+    var notificationActions: [InboxAssistantPendingAction]? {
+        pendingActionCount == 0 ? [] : exactPendingActions?.actions
+    }
+}
+
+struct InboxAssistantPendingAction: Codable, Equatable, Sendable {
+    let id: String
+    let kind: InboxAssistantActivity.ActionKind
+}
+
+struct InboxAssistantPendingActions: Codable, Equatable, Sendable {
+    static let limit = 100
+    static let byteLimit = 16_384
+    let at: Int64
+    let actions: [InboxAssistantPendingAction]
+
+    private struct Sidecar: Decodable {
+        struct Lease: Decodable {
+            let key: UUID
+            let kind: InboxAssistantActivity.ActionKind
+        }
+        let revision: Int
+        let at: Int64
+        let leases: [Lease]
+    }
+
+    static func decode(_ data: Data, for activity: InboxAssistantActivity) -> Self? {
+        guard (1...byteLimit).contains(data.count), (1...limit).contains(activity.pendingActionCount),
+              let revision = activity.pendingActionRevision, revision >= 0,
+              let sidecar = try? JSONDecoder().decode(Sidecar.self, from: data),
+              sidecar.revision == revision, sidecar.at >= 0,
+              sidecar.leases.count == activity.pendingActionCount else { return nil }
+        let actions = sidecar.leases.map { lease in
+            InboxAssistantPendingAction(id: InboxFiles.accountKey(lease.key.uuidString.lowercased()), kind: lease.kind)
+        }
+        guard Set(actions.map(\.id)).count == actions.count else { return nil }
+        return Self(at: sidecar.at, actions: actions.sorted { $0.id < $1.id })
+    }
+}
+
+struct InboxPrivateNoticeVersions: Encodable, Equatable, Sendable {
+    var through: Int?
+    var failureRevision: Int?
+    var pendingActionIds: [String]?
+
+    var isEmpty: Bool { through == nil && failureRevision == nil && pendingActionIds == nil }
 }
 
 struct InboxAssistantReadEntry: Codable, Equatable, Sendable {
@@ -459,6 +516,43 @@ struct InboxAssistantSummary: Codable, Equatable, Sendable {
         return activity.previewKind == nil ? "idle" : "completed"
     }
 
+    func privateNoticeVersions(key: String, retained: [NotificationRow]) -> InboxPrivateNoticeVersions {
+        var versions = InboxPrivateNoticeVersions()
+        func has(_ kind: String, _ revision: Int) -> Bool {
+            let id = NotificationRow.localID(key: key, kind: kind, revision: revision)
+            return retained.contains { row in
+                row.id == id && row.key == key && row.kind == kind && row.localResultRevision == nil
+            }
+        }
+        if let actions = activity.notificationActions {
+            let matches = actions.filter { action in
+                let id = NotificationRow.localActionNoticeID(key: key, actionID: action.id)
+                return retained.contains { row in
+                    row.id == id && row.key == key && row.localActionID == action.id && row.kind == action.kind.rawValue
+                }
+            }.map(\.id)
+            if !matches.isEmpty { versions.pendingActionIds = matches }
+        }
+        if activity.failed {
+            let revision = activity.failureRevision ?? activity.sourceRevision
+            if has("failure", revision) { versions.failureRevision = revision }
+        }
+        if let previewKind = activity.previewKind, activity.cursor > 0 {
+            let kind = previewKind == "failure" ? "failure" : "completion"
+            let retainedResult = retained.contains { row in
+                guard row.key == key, row.kind == kind, row.through == activity.cursor else { return false }
+                if let revision = row.localResultRevision {
+                    return row.id == NotificationRow.localID(key: key, kind: kind, revision: revision)
+                }
+                // Completion rows from before the result marker are always result events.
+                return kind == "completion" || (row.id == NotificationRow.localID(key: key, kind: kind, revision: activity.sourceRevision) &&
+                    row.lastActivityAt == activity.lastMeaningfulAt)
+            }
+            if retainedResult { versions.through = activity.cursor }
+        }
+        return versions
+    }
+
     func updating(_ input: InboxRow) -> InboxRow {
         let read = min(activity.cursor, max(input.readThrough, activity.baselineCursor))
         var row = input
@@ -498,6 +592,7 @@ struct InboxAccountState: Codable, Equatable, Sendable {
         var manualUnreadRevision = 0
         var pinOrder: Int64?
         var notificationMode = InboxNotificationMode.mentions
+        var notificationModeBeforeMute: InboxNotificationMode?
         var archived = false
         var preferencesRevision: Int?
     }
@@ -589,7 +684,8 @@ struct InboxAccountState: Codable, Equatable, Sendable {
         var value = personal[row.key].flatMap { $0.generation == row.ref.generation || row.ref.kind == .assistant ? $0 : nil }
             ?? Personal(generation: row.ref.generation, readThrough: row.readThrough,
                         manualUnread: row.manualUnread, manualUnreadRevision: row.manualUnreadRevision,
-                        pinOrder: row.pinOrder, notificationMode: row.notificationMode, archived: row.archived,
+                        pinOrder: row.pinOrder, notificationMode: row.notificationMode,
+                        notificationModeBeforeMute: row.notificationModeBeforeMute, archived: row.archived,
                         preferencesRevision: row.preferencesRevision)
         value.generation = row.ref.generation
         switch operation.action {
@@ -612,7 +708,10 @@ struct InboxAccountState: Codable, Equatable, Sendable {
                 value.preferencesRevision = revision + 1
                 if patch.clearPin == true { value.pinOrder = nil }
                 if let pinOrder = patch.pinOrder { value.pinOrder = pinOrder }
-                if let mode = patch.notificationMode { value.notificationMode = mode }
+                if let mode = patch.notificationMode {
+                    value.notificationModeBeforeMute = value.notificationMode.previousMode(whenChangingTo: mode, saved: value.notificationModeBeforeMute)
+                    value.notificationMode = mode
+                }
                 if let archived = patch.archived { value.archived = archived }
             }
         case .assistantSummary, .assistantRemove, .assistantSync, .peerReceipts: break

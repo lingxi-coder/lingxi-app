@@ -823,3 +823,33 @@ test('a remote update outside the cached page neither rewrites it nor scans the 
     assert.equal(updateCount, 1);
   } finally { model.close(); }
 });
+
+test('a source preview only loads original completion content and attaches authorized files', async () => {
+  const { readSourceNotice } = loadTeamsModule<typeof import('../../../packages/inbox/SourceNoticePreview')>(
+    '../inbox/SourceNoticePreview',
+  );
+  const scope = { kind: 'team' as const, sourceId: 'team-source', conversationId: 'C3', generation: 2 };
+  const attachment = { attachmentId: 'attachment_1', name: 'report.pdf', mime: 'application/pdf', byteLength: 12, sha256: 'a'.repeat(64) };
+  const task = { taskId: 'task-0001', conversationId: 'C3', sharedBotId: 'helper', state: 'completed', replyId: 'wanted' };
+  const actions: string[] = [];
+  const api = {
+    messages: async <T>(command: { action: string }) => {
+      actions.push(command.action);
+      return (command.action === 'getTask' ? task : {
+        messages: [
+          { seq: 3, id: 'old', text: 'previous reply' },
+          { seq: 4, id: 'wanted', text: 'actual source reply', author: { kind: 'shared_bot' }, attachments: [attachment] },
+        ],
+      }) as T;
+    },
+    historyPage: async () => assert.fail('cached history cannot authorize an explicit notification preview'),
+  };
+  const target = { key: 'team:team-source:C3', generation: 2, through: 4, messageId: 'wanted', taskId: task.taskId };
+  const completed = await readSourceNotice(api, scope, { ...target, kind: 'completion' });
+  assert.deepEqual(completed, { task, text: 'actual source reply', recalled: undefined, markdown: true, attachments: [attachment] });
+  const failure = await readSourceNotice(api, scope, { ...target, kind: 'failure' });
+  assert.deepEqual(failure, { task });
+  const mismatched = await readSourceNotice(api, scope, { ...target, kind: 'completion', messageId: 'old', through: 3 });
+  assert.deepEqual(mismatched, { task });
+  assert.deepEqual(actions, ['getTask', 'history', 'getTask', 'getTask']);
+});

@@ -44,7 +44,9 @@ struct HostedServicesView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("common_done") { dismiss() } } }
             .refreshable { try? await model.refresh() }
-            .navigationDestination(for: String.self) { _ in HostedServiceSessionView(model: model) }
+            .navigationDestination(for: String.self) { serviceID in
+                HostedServiceSessionView(model: model, topmost: path.last == serviceID && model.candidate == nil)
+            }
             .sheet(item: $model.candidate) { service in
                 HostedServiceTermsSheet(service: service, busy: model.busy) {
                     Task { await model.enter(); if model.open != nil { path = [service.serviceId] } }
@@ -153,10 +155,13 @@ private struct HostedServiceSessionView: View {
     /// The scale of the avatars, so that the lines under the messages stay under their text.
     @ScaledMetric(relativeTo: .body) private var percent: CGFloat = 100
     @Bindable var model: HostedServicesModel
+    let topmost: Bool
     @State private var text = ""
     @State private var reporting = false
     @State private var leaving = false
-    @State private var visibleIDs: Set<Int> = []
+    @State private var visibleMessages: Set<String> = []
+    @State private var visibleTaskMarkers: Set<String> = []
+    @State private var observedNotifications: Set<String> = []
     @State private var seen = InboxReadVisibility()
     @State private var savedDraftKey: String?
     @FocusState private var focused: Bool
@@ -164,6 +169,10 @@ private struct HostedServiceSessionView: View {
     var body: some View {
         if let service = model.open {
             VStack(spacing: 0) {
+                if let notice = inbox.inlineNotice, notice.ref == activeRef {
+                    Button("inbox_notice", systemImage: "bell") { Task { await inbox.open(notice) } }
+                        .font(.caption).padding(5)
+                }
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
@@ -182,19 +191,32 @@ private struct HostedServiceSessionView: View {
                                     .disabled(model.loadingOlder).padding()
                             }
                             ForEach(model.messages) { message in
+                                let messageID = message.notificationObservationID(viewer: model.viewer)
                                 HostedServiceMessageCell(message: message, service: service)
-                                    .onGeometryChange(for: Bool.self) { proxy in
-                                        let frame = proxy.frame(in: .scrollView(axis: .vertical))
-                                        let viewport = proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? 0
-                                        return InboxReadVisibility.isExposed(top: frame.minY, bottom: frame.maxY, viewport: viewport)
-                                    } action: { exposed in
-                                        if exposed { visibleIDs.insert(message.seq) }
-                                        else { visibleIDs.remove(message.seq) }
+                                    .onInboxExposure { exposed in
+                                        if exposed { visibleMessages.insert(message.id) }
+                                        else { visibleMessages.remove(message.id) }
                                     }
-                                    .onDisappear { visibleIDs.remove(message.seq) }
+                                    .onDisappear { visibleMessages.remove(message.id) }
+                                    .task(id: notificationExposure(visibleMessages.contains(message.id) ? messageID : nil)) {
+                                        await acknowledgeExposure(messageID, isVisible: { visibleMessages.contains(message.id) })
+                                    }
                                     .id(message.seq)
                             }
-                            ForEach(model.tasks.filter { $0.state != "completed" }) { task in taskLine(task) }
+                            ForEach(model.tasks.filter { $0.state != "completed" }) { task in
+                                if let messageID = task.wait?.messageId ?? task.replyId {
+                                    taskLine(task)
+                                        .onInboxExposure { exposed in
+                                            if exposed { visibleTaskMarkers.insert(messageID) }
+                                            else { visibleTaskMarkers.remove(messageID) }
+                                        }
+                                        .onDisappear { visibleTaskMarkers.remove(messageID) }
+                                        .task(id: notificationExposure(visibleTaskMarkers.contains(messageID) ? messageID : nil)) {
+                                            await acknowledgeExposure(messageID, isVisible: { visibleTaskMarkers.contains(messageID) })
+                                        }
+                                        .id(messageID)
+                                } else { taskLine(task) }
+                            }
                             Color.clear.frame(height: 1).id("end")
                         }
                         .scrollTargetLayout()
@@ -217,12 +239,14 @@ private struct HostedServiceSessionView: View {
                 else if let previous { inbox.setCurrent(nil, replacing: previous) }
                 seen = InboxReadVisibility()
             }
+            .onChange(of: ref) { _, _ in observedNotifications.removeAll() }
             .onDisappear { if let ref { inbox.setCurrent(nil, replacing: ref) } }
-            .task(id: Exposure(ref: activeRef, ids: visibleIDs, readThrough: inbox.activeRow?.readThrough)) {
-                guard let ref = activeRef, let row = inbox.row(ref), !visibleIDs.isEmpty else { return }
-                try? await Task.sleep(for: .milliseconds(300))
-                guard !Task.isCancelled, activeRef == ref else { return }
-                inbox.sawContent(row, through: seen.observe(Array(visibleIDs), after: row.readThrough))
+            .task(id: Exposure(ref: exposedRef, ids: visibleMessages, readThrough: inbox.activeRow?.readThrough)) {
+                guard let ref = exposedRef, let row = inbox.row(ref), !visibleMessages.isEmpty else { return }
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                guard !Task.isCancelled, exposedRef == ref else { return }
+                let sequences = model.messages.filter { visibleMessages.contains($0.id) }.map(\.seq)
+                inbox.sawContent(row, through: seen.observe(sequences, after: row.readThrough))
             }
             .onChange(of: inbox.storageAvailable ? ref : nil, initial: true) { _, value in
                 savedDraftKey = value.map { "\($0.generation):\($0.key)" }
@@ -269,7 +293,7 @@ private struct HostedServiceSessionView: View {
 
     private struct Exposure: Equatable {
         let ref: InboxRef?
-        let ids: Set<Int>
+        let ids: Set<String>
         let readThrough: Int?
     }
 
@@ -279,7 +303,32 @@ private struct HostedServiceSessionView: View {
         return InboxRef(kind: .service, sourceId: service.serviceId, conversationId: session, generation: generation)
     }
 
-    private var activeRef: InboxRef? { scenePhase == .active ? ref : nil }
+    private var activeRef: InboxRef? {
+        guard topmost, scenePhase == .active, !reporting, !leaving, let ref,
+              model.authorizesNotificationSource(ref) else { return nil }
+        return ref
+    }
+
+    private var exposedRef: InboxRef? { activeRef.flatMap { inbox.canObserveSource($0) ? $0 : nil } }
+
+    private struct NotificationExposure: Equatable {
+        let ref: InboxRef
+        let messageID: String
+    }
+
+    private func notificationExposure(_ messageID: String?) -> NotificationExposure? {
+        guard let ref = exposedRef, let messageID else { return nil }
+        return NotificationExposure(ref: ref, messageID: messageID)
+    }
+
+    private func acknowledgeExposure(_ messageID: String?, isVisible: () -> Bool) async {
+        guard let messageID, let ref = exposedRef, isVisible(), !observedNotifications.contains(messageID) else { return }
+        do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+        guard !Task.isCancelled, exposedRef == ref, isVisible() else { return }
+        if await inbox.observeSourceNotification(ref, messageID: messageID), self.ref == ref {
+            observedNotifications.insert(messageID)
+        }
+    }
 
     @ViewBuilder
     private func taskLine(_ task: TeamTask) -> some View {

@@ -2,8 +2,9 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { DAY, digest, millis, shard } from './inbox-model.mjs';
 
 export const notificationVersion = 2;
-export const notificationId = (account, key, generation, consent, event) =>
-  digest('notification', account.id, key, generation, consent, event);
+export const notificationId = (account, key, generation, consent, event, admission = 0) =>
+  digest('notification', account.id, key, generation, consent, event, ...(admission ? [admission] : []));
+export const taskNotificationEvent = (taskId, revision) => 'task:' + taskId + ':' + revision;
 export const invitationKey = offerId => `invite:${offerId}`;
 export const invitationId = (account, offerId, version) =>
   notificationId(account, invitationKey(offerId), 0, 0, version);
@@ -72,11 +73,14 @@ export async function prepareNotifications(tx, account, events, now, startAt, me
     const mark = marks[index];
     if (mark.data()?.admitted) return;
     const seenAt = mark.data()?.seenAt ?? null;
-    tx.create(notifications(account).doc(event.id), { notificationVersion, ...event, seenAt, retained: false });
+    const { privateNotice, ...notice } = event;
     tx.set(mark.ref, { admitted: true, seenAt, expiresAt: new Date(event.lastActivityAt + 31 * DAY) });
-    notificationChanged(tx, account, event.key, event.id, 'changed', Number(seenAt === null));
+    if (!privateNotice) {
+      tx.create(notifications(account).doc(event.id), { notificationVersion, ...notice, seenAt });
+      notificationChanged(tx, account, event.key, event.id, 'changed', Number(seenAt === null));
+    }
     if (metrics) {
-      metrics.notificationWrites++;
+      metrics.notificationWrites += Number(!privateNotice);
       metrics.notificationReceiptWrites++;
     }
   });
@@ -86,9 +90,10 @@ export function markNotificationSeen(tx, account, doc, now, result) {
   const event = doc.data();
   if (!isNotification(event)) return;
   const first = event.seenAt === null;
-  if (!first && (!result || event.result === result)) return;
+  if (!first && (!result || event.result === result)) return event.seenAt;
   tx.update(doc.ref, { ...(first ? { seenAt: now } : {}), ...(result ? { result } : {}) });
   notificationChanged(tx, account, event.key, doc.id, 'seen', first ? -1 : 0, result ? undefined : now);
+  return first ? now : event.seenAt;
 }
 
 export function retireNotification(tx, account, doc) {
@@ -98,17 +103,27 @@ export function retireNotification(tx, account, doc) {
   notificationChanged(tx, account, event.key, doc.id, 'removed', event.seenAt === null ? -1 : 0);
 }
 
-export async function prepareObservedMessages(tx, account, key, generation, events, now) {
-  if (!events.length) return () => {};
-  const ids = events.map(event => notificationId(account, key, generation, 0, event.id));
-  const docs = await tx.getAll(...ids.map(id => notifications(account).doc(id)));
-  const preobserved = ids.filter((id, i) => !docs[i].exists && events[i].admissible);
-  const marks = preobserved.length ? await tx.getAll(...preobserved.map(id => receipts(account).doc(id))) : [];
-  const missing = new Set(marks.filter(doc => !doc.exists).map(doc => doc.id));
-  return () => events.forEach((event, i) => {
-    if (isNotification(docs[i].data())) markNotificationSeen(tx, account, docs[i], now);
-    else if (missing.has(ids[i]))
-      tx.create(receipts(account).doc(ids[i]), { seenAt: now, expiresAt: new Date(event.at + 31 * DAY) });
+export async function prepareObservedMessages(tx, account, events, now) {
+  if (!events.length) return () => [];
+  const unique = [...new Map(events.map(event => [event.id, event])).values()];
+  const docs = await tx.getAll(...unique.map(event => notifications(account).doc(event.id)));
+  const preobserved = unique.filter((event, i) => !docs[i].exists && event.admissible);
+  const marks = new Map(preobserved.length
+    ? (await tx.getAll(...preobserved.map(event => receipts(account).doc(event.id)))).map(doc => [doc.id, doc])
+    : []);
+  return () => unique.flatMap((event, i) => {
+    let seenAt;
+    if (isNotification(docs[i].data()) && millis(docs[i].data().retainUntil) > now) {
+      seenAt = markNotificationSeen(tx, account, docs[i], now);
+    } else {
+      const mark = marks.get(event.id);
+      seenAt = mark?.data()?.seenAt;
+      if (mark && !mark.exists) {
+        seenAt = now;
+        tx.create(mark.ref, { seenAt, expiresAt: new Date(event.at + 31 * DAY) });
+      }
+    }
+    return seenAt == null ? [] : [{ id: event.id, seenAt }];
   });
 }
 

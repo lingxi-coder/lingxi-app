@@ -214,6 +214,7 @@ internal fun InboxItem.withLocalState(previous: InboxItem?): InboxItem {
         manualUnread = previous.manualUnread,
         manualUnreadRevision = previous.manualUnreadRevision,
         archived = previous.archived, pinOrder = previous.pinOrder, notificationMode = previous.notificationMode,
+        notificationModeBeforeMute = previous.notificationModeBeforeMute,
         preferencesRevision = previous.preferencesRevision,
         unreadCount = if (ref.kind == "assistant") (sourceCursor - maxOf(baselineCursor, through)).coerceIn(0, 100).toInt() else unreadCount,
     )

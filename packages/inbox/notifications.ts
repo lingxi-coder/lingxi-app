@@ -1,7 +1,7 @@
 import { INBOX_PAGE_SIZE } from './contracts.js';
 import type {
   InboxCommand, InboxCursor, InboxNotice, InboxRequest, NotificationBadgeChange, NotificationBadgeSnapshot,
-  NotificationCount, NotificationItems, NotificationMutation, NotificationPage,
+  NotificationCount, NotificationItems, NotificationMutation, NotificationMutationResult, NotificationPage,
 } from './contracts.js';
 import {
   browserNotificationStorage, type CachedNotification, type NotificationIntent, type NotificationStorage,
@@ -9,6 +9,10 @@ import {
 
 export type { NotificationStorage } from './notification-storage.js';
 const cacheLease = 5 * 60_000;
+const watchRetryMs = 5000;
+const fallbackPollMs = 10_000;
+
+export type OpenedNotification = InboxNotice & { cached?: true };
 
 const errCode = (error: unknown) => error instanceof Error ? error.message : 'NOTIFICATION_REQUEST_FAILED';
 const denied = (error: unknown) => [
@@ -44,19 +48,20 @@ export interface NotificationSnapshot {
   items: InboxNotice[];
   count: number;
   busy: boolean;
+  loaded: boolean;
   hasMore: boolean;
   offline: boolean;
   error: string;
 }
 export const emptyNotifications: NotificationSnapshot = {
-  items: [], count: 0, busy: false, hasMore: false, offline: false, error: '',
+  items: [], count: 0, busy: false, loaded: false, hasMore: false, offline: false, error: '',
 };
 
 export class NotificationsController {
   private state = emptyNotifications;
   private readonly rows = new Map<string, CachedNotification>();
   private readonly pending = new Set<string>();
-  private readonly confirming = new Set<string>();
+  private readonly confirming = new Map<string, number>();
   private readonly countUnverified = new Set<string>();
   private readonly observations = new Map<string, NotificationIntent>();
   private projection?: { items: InboxNotice[]; locallySeen: number };
@@ -77,11 +82,14 @@ export class NotificationsController {
   private localNext: NotificationPage['next'];
   private paged = false;
   private ready = false;
+  private starting?: Promise<void>;
   private closed = false;
   private active = false;
   private headNeeded = false;
   private countNeeded = false;
   private stopped?: () => void;
+  private watchRetry?: ReturnType<typeof setTimeout>;
+  private watchVersion = 0;
   private reading?: Promise<void>;
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private nextReadAt = 0;
@@ -117,9 +125,9 @@ export class NotificationsController {
     if (!this.projection) {
       let locallySeen = 0;
       const items = [...this.rows.values()].map(({ item }) => {
-        if (item.seenAt !== null || !(this.confirming.has(item.id) || this.awaiting(item, this.pending))) return item;
-        if (!this.countUnverified.has(item.id)) locallySeen++;
-        return { ...item, seenAt: 0 };
+        const pending = item.seenAt === null && this.awaiting(item, this.pending);
+        if ((pending || this.confirming.has(item.id)) && !this.countUnverified.has(item.id)) locallySeen++;
+        return pending ? { ...item, seenAt: 0 } : item;
       }).sort((a, b) => compare(a, b.lastActivityAt, b.id));
       this.projection = { items, locallySeen };
     }
@@ -128,7 +136,7 @@ export class NotificationsController {
     const next = { ...this.state, ...patch, items: this.projection.items, offline, count,
       hasMore: Boolean(offline ? this.localNext : this.next) };
     if (next.items === this.state.items && next.count === this.state.count && next.offline === this.state.offline &&
-        next.busy === this.state.busy && next.hasMore === this.state.hasMore && next.error === this.state.error) return;
+        next.busy === this.state.busy && next.loaded === this.state.loaded && next.hasMore === this.state.hasMore && next.error === this.state.error) return;
     this.state = next;
     this.listeners.forEach(fn => fn());
   }
@@ -141,17 +149,19 @@ export class NotificationsController {
     }
     this.cacheChanges.clear();
     const epoch = this.epoch;
-    void this.storage.cache(this.uid, { upsert, remove, metadata: {
+    return this.storage.cache(this.uid, { upsert, remove, metadata: {
       next: this.next, paged: this.paged,
       cloudCount: this.cloudCount, localCount: this.localCount, countAt: this.countAt, revisions: this.revisions,
       countUnverifiedIds: this.countUnverified.size ? [...this.countUnverified] : undefined,
+      confirmingIds: this.confirming.size ? [...this.confirming.keys()] : undefined,
       invalidated: this.invalidated.size
         ? [...this.invalidated].map(([id, { local }]) => ({ id, local })) : undefined,
-    } }).catch(error => {
-      if (this.closed || this.epoch !== epoch) return;
+    } }).then(() => true, error => {
+      if (this.closed || this.epoch !== epoch) return false;
       for (const row of upsert) this.cacheChanges.set(row.item.id, this.rows.get(row.item.id));
       for (const id of remove) this.cacheChanges.set(id, this.rows.get(id));
       this.emit({ error: errCode(error) });
+      return false;
     });
   }
   private keepUntil() {
@@ -181,7 +191,10 @@ export class NotificationsController {
     if (!this.state.offline) this.scheduleRefresh();
   }
 
-  async start() {
+  start() {
+    return this.starting ??= this.restore();
+  }
+  private async restore() {
     try {
       const { cache, queue } = await this.storage.read(this.uid);
       if (this.closed) return;
@@ -196,6 +209,7 @@ export class NotificationsController {
           this.paged = cache.paged;
         }
         for (const id of cache.countUnverifiedIds ?? []) this.countUnverified.add(id);
+        for (const id of cache.confirmingIds ?? []) if (this.rows.has(id)) this.confirming.set(id, 0);
         for (const { id, local } of cache.invalidated ?? [])
           this.invalidated.set(id, { local, sequence: 0 });
         this.revisions = cache.revisions;
@@ -205,7 +219,7 @@ export class NotificationsController {
         }
         this.localCount = cache.localCount;
         this.projection = undefined;
-        this.emit({ offline: true });
+        this.emit({ offline: true, loaded: true });
         this.keepUntil();
       }
     } catch (error) {
@@ -213,11 +227,11 @@ export class NotificationsController {
     }
     if (this.closed) return;
     this.ready = true;
-    this.stopped = this.watch?.(this.changed, this.watchFailed);
+    this.subscribeWatch();
     globalThis.addEventListener?.('online', this.reconnect);
     globalThis.addEventListener?.('offline', this.goOffline);
     if (!this.watch) this.changed();
-    else this.countFallback = setTimeout(() => { if (!this.liveCount) this.changed(); }, 750);
+    this.pollFallback(this.watch ? 750 : fallbackPollMs);
     if (this.pending.size) this.scheduleDrain(0);
     this.scheduleRefresh();
   }
@@ -229,21 +243,54 @@ export class NotificationsController {
     this.liveCount = false;
     this.emit({ offline: true });
     this.expire();
+    this.pollFallback();
   };
   private reconnect = () => {
-    clearTimeout(this.countFallback);
-    this.nextReadAt = 0;
-    this.countFallback = setTimeout(() => { if (!this.liveCount) this.changed(); }, 750);
+    clearTimeout(this.watchRetry);
+    this.watchRetry = undefined;
+    this.subscribeWatch();
+    this.changed();
     if (this.pending.size) this.scheduleDrain(0);
   };
-  private watchFailed = (error: Error) => {
-    this.liveCount = false;
-    if (signedOut(error)) this.failed(error);
-    else {
-      this.goOffline();
+  private subscribeWatch() {
+    if (this.closed || this.stopped || !this.watch) return;
+    const version = ++this.watchVersion;
+    const change = (snapshot?: NotificationBadgeSnapshot) => {
+      if (version === this.watchVersion) this.changed(snapshot);
+    };
+    const failure = (error: Error) => {
+      if (version !== this.watchVersion || this.closed) return;
+      this.liveCount = false;
+      // An SDK cache transition leaves the listener attached. A listener error terminates it.
+      if (error.message !== 'INBOX_OFFLINE') {
+        this.watchVersion++;
+        this.stopped?.();
+        this.stopped = undefined;
+        this.watchRetry = setTimeout(() => {
+          this.watchRetry = undefined;
+          this.subscribeWatch();
+        }, watchRetryMs);
+      }
+      if (signedOut(error)) this.failed(error);
+      else this.goOffline();
       this.changed();
+    };
+    try {
+      const stop = this.watch(change, failure);
+      if (version === this.watchVersion) this.stopped = stop;
+      else stop();
+    } catch (error) {
+      failure(error instanceof Error ? error : new Error('NOTIFICATION_REQUEST_FAILED'));
     }
-  };
+  }
+  private pollFallback(delay = fallbackPollMs) {
+    if (this.liveCount || this.closed || this.countFallback) return;
+    this.countFallback = setTimeout(() => {
+      this.countFallback = undefined;
+      if (this.liveCount || this.closed) return;
+      this.changed();
+    }, delay);
+  }
   private failed(error: unknown) {
     if (this.closed) return;
     if (signedOut(error)) {
@@ -259,6 +306,7 @@ export class NotificationsController {
       this.cloudCount = this.localCount = this.countAt = 0;
       this.next = this.localNext = undefined;
       this.paged = false;
+      this.emit({ loaded: false });
       void this.storage.cache(this.uid).catch(() => {});
     }
     this.emit({ offline: !denied(error), busy: false, error: errCode(error) });
@@ -284,6 +332,7 @@ export class NotificationsController {
       this.headNeeded ||= this.active;
       this.scheduleRefresh();
       if (this.pending.size) this.scheduleDrain(0);
+      this.pollFallback();
       return;
     }
     const previous = this.revisions;
@@ -337,6 +386,9 @@ export class NotificationsController {
       }
       this.countNeeded = false;
       clearTimeout(this.countFallback);
+      this.countFallback = undefined;
+    } else {
+      this.pollFallback();
     }
     if (countChanged || previous === undefined || cloudGap || localGap || this.live.size) this.saveCache();
     this.emit({ offline: !!snapshot.partialOffline, error: '' });
@@ -362,7 +414,8 @@ export class NotificationsController {
     }
     const previous = this.rows.get(change.id);
     if (change.state === 'seen') {
-      this.confirming.delete(change.id);
+      if (this.confirming.delete(change.id)) this.projection = undefined;
+      this.countUnverified.delete(change.id);
       if (previous && (previous.item.seenAt === null || (exact && previous.item.seenAt === 0))) {
         const updated = { ...previous, item: { ...previous.item, seenAt: exact ? seenAt : 0 } };
         this.rows.set(change.id, updated);
@@ -442,6 +495,12 @@ export class NotificationsController {
       }
       if (tally && !this.liveCount) {
         this.setCount(tally);
+        for (const [id, confirmedAt] of this.confirming) {
+          if (confirmedAt <= sequence && (!tally.partialOffline || this.rows.get(id)?.local)) {
+            this.confirming.delete(id);
+            this.countUnverified.delete(id);
+          }
+        }
         // An unpaired total may already include a read made by another device.
         // Keep the optimistic row, and suspend its deduction until it can be reconciled.
         for (const { item, local } of this.rows.values())
@@ -453,7 +512,7 @@ export class NotificationsController {
       if (page || updates || tally) {
         this.saveCache();
         this.emit({ offline: !!(page?.partialOffline || updates?.partialOffline || tally?.partialOffline),
-          busy: false, error: '' });
+          busy: false, loaded: !!page || this.state.loaded, error: '' });
         this.expire();
       }
     } catch (error) {
@@ -478,13 +537,12 @@ export class NotificationsController {
     if (previous?.seenAt != null && item.seenAt === null) item = { ...item, seenAt: previous.seenAt };
     if (previous?.result && previous.result !== 'pending' && item.result === 'pending')
       item = { ...item, result: previous.result };
+    if (!item.route && previous?.route && item.key === previous.key && item.generation === previous.generation)
+      item = { ...item, route: previous.route };
     const row = { item, local, verifiedAt: Date.now() };
     this.rows.set(item.id, row);
     this.cacheChanges.set(item.id, row);
-    if (item.seenAt !== null) {
-      this.confirming.delete(item.id);
-      this.countUnverified.delete(item.id);
-    }
+    if (item.seenAt !== null && !this.confirming.has(item.id)) this.countUnverified.delete(item.id);
     this.projection = undefined;
   }
   private applyItems(result: NotificationItems, sequence: number, ids: readonly string[]) {
@@ -540,41 +598,63 @@ export class NotificationsController {
     const cached = this.rows.get(id);
     return cached && Date.now() < cached.verifiedAt + cacheLease ? cached.item : undefined;
   }
-  private verifyOpen(id: string, epoch: number) {
+  private verifyOpen(id: string, epoch: number, isCurrent: () => boolean) {
+    if (!isCurrent()) throw new Error('NOTICE_OPEN_CANCELLED');
     if (this.closed || this.epoch !== epoch || this.live.get(id)?.change === 'removed')
       throw new Error('NOTICE_MISSING');
   }
-  async open(id: string, includeRoute = false): Promise<InboxNotice> {
+  async open(id: string, includeRoute = false, isCurrent = () => true): Promise<OpenedNotification> {
+    await this.start();
     const epoch = this.epoch, sequence = this.sequence;
+    this.verifyOpen(id, epoch, isCurrent);
     this.singleReads++;
     try {
       const cached = this.rows.get(id);
       let item = this.usableItem(id);
-      if (!this.state.offline || !item || cached?.local) {
+      let verified = false;
+      if (!this.state.offline || !item || cached?.local || globalThis.navigator?.onLine === true) {
         try {
           const result = await this.send<{ item: InboxNotice; local?: boolean }>({ action: 'notice', id, ...(includeRoute ? { includeRoute: true } : {}) });
-          this.verifyOpen(id, epoch);
+          this.verifyOpen(id, epoch, isCurrent);
           if (result.item?.id !== id) throw new Error('NOTICE_MISSING');
           this.insert(result.item, result.local ?? cached?.local ?? false, sequence);
           item = this.usableItem(id);
+          verified = true;
+          this.saveCache();
+          this.emit();
         } catch (error) {
+          this.verifyOpen(id, epoch, isCurrent);
           if (signedOut(error)) this.failed(error);
           if (denied(error)) {
             this.remove(id);
             this.saveCache();
             this.emit();
           }
-          this.verifyOpen(id, epoch);
+          this.verifyOpen(id, epoch, isCurrent);
           item = this.usableItem(id);
           if (!item || denied(error) || signedOut(error)) throw error;
         }
       }
+      this.verifyOpen(id, epoch, isCurrent);
       if (!item) throw new Error('NOTICE_MISSING');
-      if (item.seenAt === null) await this.admit([{ id: seenKey(id), action: 'notificationSeen', noticeId: id }]);
-      this.verifyOpen(id, epoch);
+      if (item.seenAt === null && !this.pending.has(seenKey(id))) {
+        try {
+          await this.admit([{ id: seenKey(id), action: 'notificationSeen', noticeId: id }]);
+        } catch (error) {
+          this.verifyOpen(id, epoch, isCurrent);
+          // The online receipt can still be committed before opening if local storage is disabled.
+          if (!verified) throw error;
+          const result = await this.send<NotificationMutationResult>({ action: 'notificationSeen', ids: [id] });
+          this.verifyOpen(id, epoch, isCurrent);
+          const receipts = this.seenReceipts(result, new Set([id]));
+          this.applyReceipts(receipts, new Set([id]));
+          if (!receipts.has(id)) throw new Error('NOTICE_MISSING');
+        }
+      }
+      this.verifyOpen(id, epoch, isCurrent);
       const current = this.usableItem(id);
       if (!current) throw new Error('NOTICE_MISSING');
-      return item.route && !current.route ? { ...current, route: item.route } : current;
+      return verified ? current : { ...current, cached: true };
     } finally {
       this.singleReads--;
       this.clearLiveWhenIdle();
@@ -635,6 +715,35 @@ export class NotificationsController {
       void this.drain();
     }, wait);
   }
+  private seenReceipts(result: NotificationMutationResult, expected: ReadonlySet<string>) {
+    if (!Array.isArray(result?.seen)) throw new Error('NOTIFICATION_ACK_INVALID');
+    const seen = new Map<string, number>();
+    for (const entry of result.seen) {
+      if (entry && expected.has(entry.id) && Number.isSafeInteger(entry.seenAt) && entry.seenAt >= 0)
+        seen.set(entry.id, entry.seenAt);
+    }
+    return seen;
+  }
+  private applyReceipts(seen: ReadonlyMap<string, number>, expected: ReadonlySet<string>) {
+    for (const id of expected) {
+      const row = this.rows.get(id), seenAt = seen.get(id);
+      if (seenAt === undefined) {
+        this.invalidated.set(id, { local: Boolean(row?.local), sequence: this.sequence });
+        this.countNeeded = true;
+      } else if (row && (row.item.seenAt === null || row.item.seenAt === 0)) {
+        if (row.item.seenAt === null && this.live.get(id)?.change !== 'seen')
+          this.confirming.set(id, ++this.sequence);
+        const confirmed = { ...row, item: { ...row.item, seenAt } };
+        this.rows.set(id, confirmed);
+        this.cacheChanges.set(id, confirmed);
+      }
+    }
+    this.projection = undefined;
+    if (!this.liveCount) this.countNeeded = true;
+    this.scheduleRefresh();
+    this.emit();
+    return this.saveCache();
+  }
   private async drain() {
     if (this.closed || this.draining) return;
     this.draining = true;
@@ -653,11 +762,18 @@ export class NotificationsController {
         }
         const batch = items.filter(item => sameCommand(first, item));
         const consumed = new Set(batch.map(item => item.id));
-        let accepted = true;
+        const expected = new Set(first.action === 'notificationSeen' ? batch.flatMap(item =>
+          item.action === 'notificationSeen' ? [item.noticeId] : []) : []);
+        const includeObserved = () => {
+          if (first.action === 'notificationObserved') for (const { item } of this.rows.values())
+            if (this.awaiting(item, consumed)) expected.add(item.id);
+        };
+        let seen: ReadonlyMap<string, number>;
         try {
-          await this.send(commandFor(batch));
+          const result = await this.send<NotificationMutationResult>(commandFor(batch));
+          includeObserved();
+          seen = this.seenReceipts(result, expected);
         } catch (error) {
-          accepted = false;
           if (this.closed || !denied(error)) {
             if (!this.closed) {
               this.failed(error);
@@ -665,13 +781,15 @@ export class NotificationsController {
             }
             break;
           }
+          includeObserved();
+          seen = new Map();
         }
         if (this.closed) break;
-        if (accepted) for (const { item, local } of this.rows.values())
-          if (item.seenAt === null && this.awaiting(item, consumed)) {
-            this.confirming.add(item.id);
-            if (!this.liveCount) this.invalidated.set(item.id, { local: !!local, sequence: this.sequence });
-          }
+        if (expected.size && !(await this.applyReceipts(seen, expected))) {
+          retry = 5000;
+          break;
+        }
+        if (this.closed) break;
         await this.storage.finish(this.uid, this.owner, [...consumed]);
         for (const id of consumed) this.pending.delete(id);
         this.projection = undefined;
@@ -695,7 +813,9 @@ export class NotificationsController {
   close() {
     this.closed = true;
     this.lifetime.abort(new Error('INVALID_SESSION'));
+    this.watchVersion++;
     this.stopped?.();
+    clearTimeout(this.watchRetry);
     clearTimeout(this.refreshTimer);
     clearTimeout(this.countFallback);
     clearTimeout(this.expiry);

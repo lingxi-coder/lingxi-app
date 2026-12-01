@@ -32,6 +32,12 @@ enum PushMessagePolicy {
     static func isRemote(_ info: [AnyHashable: Any]) -> Bool {
         info["gcm.message_id"] != nil || info["recipientUid"] != nil
     }
+    static func removeDelivered(_ info: [AnyHashable: Any], uid: String?) -> Bool {
+        guard isRemote(info) else { return false }
+        guard let uid else { return true }
+        return info["recipientUid"] as? String != uid
+    }
+
     static func accepts(_ info: [AnyHashable: Any], uid: String?, enabled: Bool, now: Date = Date()) -> Bool {
         guard enabled, let uid, info["recipientUid"] as? String == uid,
               let raw = info["expiresAt"] as? String, let expires = Double(raw), expires.isFinite else { return false }

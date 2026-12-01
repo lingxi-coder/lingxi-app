@@ -85,15 +85,14 @@ test('consecutive ordinary notifications fold across pages and only exact entrie
         break;
       case 'notice': answer = { item: byId.get(command.id) }; break;
       case 'notificationSeen':
-        for (const id of command.ids) { const row = byId.get(id); if (row) row.seenAt ??= 100; }
-        answer = { ok: true };
+        answer = { seen: command.ids.flatMap(id => {
+          const row = byId.get(id);
+          return row ? [{ id, seenAt: (row.seenAt ??= 100) }] : [];
+        }) };
         break;
       case 'notificationObserved':
-        for (const row of notifications) {
-          if (row.key === command.key && row.generation === command.generation && command.messageIds.includes(row.messageId!))
-            row.seenAt ??= 100;
-        }
-        answer = { ok: true };
+        answer = { seen: notifications.filter(row => row.key === command.key && row.generation === command.generation &&
+          command.messageIds.includes(row.messageId!)).map(row => ({ id: row.id, seenAt: (row.seenAt ??= 100) })) };
         break;
       default: throw new Error('unexpected request');
     }
@@ -186,4 +185,39 @@ test('consecutive ordinary notifications fold across pages and only exact entrie
   } finally {
     for (const controller of [phone, desktop, restarted, other]) controller.close();
   }
+});
+
+test('the center separates loading, failure and empty, and opens an offline first tap as a saved preview', async (context) => {
+  const { NotificationCenter } = loadTeamsModule<typeof import('../../../packages/inbox/NotificationCenter')>('../inbox/NotificationCenter');
+  const { act, create } = reactTestRenderer();
+  const notice = { ...row(1), title: 'Cached first open' };
+  let state = { items: [] as InboxNotice[], count: 0, busy: false, loaded: false, hasMore: false, offline: false, error: '' };
+  const listeners = new Set<() => void>();
+  const controller = {
+    getSnapshot: () => state, getCount: () => state.count, setActive() {},
+    subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
+    open: async () => ({ ...notice, cached: true }),
+  } as unknown as NotificationsController;
+  const screen = create(createElement(NotificationCenter, { controller, locale: 'ja', showCachedPreview: true,
+    onOpen() { assert.fail('navigation requires live source authorization'); } }));
+  context.after(() => screen.unmount());
+  const body = () => JSON.stringify(screen.toJSON());
+  const update = (diff: Partial<typeof state>) => act(() => {
+    state = { ...state, ...diff };
+    for (const listener of listeners) listener();
+  });
+  await act(() => {});
+  assert.match(body(), /読み込み中/);
+  assert.doesNotMatch(body(), /通知はありません/);
+  await update({ error: 'INBOX_REQUEST_FAILED' });
+  assert.match(body(), /通知を読み込めませんでした/);
+  assert.doesNotMatch(body(), /通知はありません/);
+  await update({ error: '', loaded: true });
+  assert.match(body(), /通知はありません/);
+  await update({ items: [notice], count: 1, offline: true });
+  await act(() => screen.root.findByProps({ className: 'lx-notification-row' }).props.onClick());
+  assert.equal(screen.root.findByType('article').findByType('h2').children.join(''), 'Cached first open');
+  assert.match(body(), /保存済みの通知です/);
+  await update({ items: [], count: 0 });
+  assert.equal(screen.root.findAllByType('article').length, 0, 'revocation removes the saved summary');
 });

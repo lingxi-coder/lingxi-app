@@ -393,8 +393,6 @@ class AndroidConversationBackgroundExecution(context: Context) : ConversationBac
                 snapshot,
                 ConversationBackgroundAlert.NeedsPermission,
                 NotificationKind.PermissionPrompt,
-                discriminator = requestId.toString(),
-                bodyArg = toolName,
             )
         }
         permissionAlerts[requestId] = armed
@@ -415,14 +413,6 @@ class AndroidConversationBackgroundExecution(context: Context) : ConversationBac
             snapshot,
             if (failed) ConversationBackgroundAlert.Failed else ConversationBackgroundAlert.Completed,
             NotificationKind.AgentCompleted,
-            // Without this every task in a session collapses onto one dedupe
-            // tag and only the first is ever delivered — iOS hit exactly this
-            // and fixed it the same way.
-            discriminator = taskId,
-            // `chat_background_completed_text` / `_failed_text` carry no `%1$s`
-            // slot, so passing this as `bodyArg` dropped it and every finished
-            // agent produced byte-identical body text.
-            subText = label?.takeIf { it.isNotBlank() } ?: taskId,
         )
     }
 
@@ -447,19 +437,25 @@ class AndroidConversationBackgroundExecution(context: Context) : ConversationBac
         snapshot: ConversationBackgroundSnapshot,
         alert: ConversationBackgroundAlert,
         kind: NotificationKind,
-        /** Distinguishes alerts that share a session, turn and class — several
-         * background tasks, or several pending permissions, otherwise collapse
-         * onto one dedupe tag and only the first is ever delivered. */
-        discriminator: String? = null,
-        /** Fills the one `%1$s` slot the parameterized bodies carry. */
-        bodyArg: String? = null,
-        /** Shown beside the title for bodies that carry no `%1$s` slot, so a
-         * name computed by the caller is not silently dropped by
-         * `String.format` (which ignores surplus arguments). */
-        subText: String? = null,
     ) {
         if (!notifPrefs.allows(kind)) return
         if (isApplicationForeground()) return
+        if (alert != ConversationBackgroundAlert.PausedRecoverable) {
+            val spec = snapshot.recoverySpec ?: return
+            val inboxKind = when (alert) {
+                ConversationBackgroundAlert.Completed -> "completion"
+                ConversationBackgroundAlert.Failed -> "failure"
+                ConversationBackgroundAlert.WaitingForUser -> "input"
+                ConversationBackgroundAlert.NeedsPermission -> "approval"
+                ConversationBackgroundAlert.PausedRecoverable -> return
+            }
+            mainHandler.post {
+                com.lingxi.code.inbox.InboxController.get(appContext)
+                    .captureBackgroundAssistant(snapshot.sessionId.removePrefix("sess:"), spec, inboxKind,
+                        if (kind == NotificationKind.IdlePrompt || kind == NotificationKind.PermissionPrompt) 0 else null)
+            }
+            return
+        }
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(
@@ -473,39 +469,17 @@ class AndroidConversationBackgroundExecution(context: Context) : ConversationBac
         val manager = appContext.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(
-                TERMINAL_CHANNEL_ID,
-                com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.chat_background_result_channel),
+                RECOVERY_CHANNEL_ID,
+                com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.chat_background_paused_title),
                 NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply {
-                description = com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.chat_background_result_channel_description)
-            },
+            ),
         )
-        val (title, body) = when (alert) {
-            ConversationBackgroundAlert.Completed ->
-                R.string.chat_background_completed_title to R.string.chat_background_completed_text
-            ConversationBackgroundAlert.Failed ->
-                R.string.chat_background_failed_title to R.string.chat_background_failed_text
-            ConversationBackgroundAlert.WaitingForUser ->
-                R.string.chat_background_waiting_title to R.string.chat_background_waiting_text
-            ConversationBackgroundAlert.PausedRecoverable ->
-                R.string.chat_background_paused_title to R.string.chat_background_paused_text
-            ConversationBackgroundAlert.NeedsPermission ->
-                R.string.chat_background_permission_title to R.string.chat_background_permission_text_fmt
-        }
-        val tag = buildString {
-            append(snapshot.sessionId); append(':')
-            append(snapshot.turnId); append(':')
-            append(alert.name)
-            if (discriminator != null) { append(':'); append(discriminator) }
-        }
+        val tag = "${snapshot.sessionId}:${snapshot.turnId}:${alert.name}"
         if (!deliveredAlertTags.add(tag)) return
-        val notification = NotificationCompat.Builder(appContext, TERMINAL_CHANNEL_ID)
+        val notification = NotificationCompat.Builder(appContext, RECOVERY_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_foreground)
-            .setContentTitle(com.lingxi.code.theme.LocaleWrapper.getString(appContext, title))
-            .setContentText(
-                if (bodyArg != null) com.lingxi.code.theme.LocaleWrapper.getString(appContext, body, bodyArg) else com.lingxi.code.theme.LocaleWrapper.getString(appContext, body),
-            )
-            .apply { if (subText != null) setSubText(subText) }
+            .setContentTitle(com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.chat_background_paused_title))
+            .setContentText(com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.chat_background_paused_text))
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
@@ -572,7 +546,7 @@ class AndroidConversationBackgroundExecution(context: Context) : ConversationBac
     private companion object {
         const val TAG = "ConversationBackground"
         const val RETRY_DELAY_MS = 1_000L
-        const val TERMINAL_CHANNEL_ID = "conversation_result"
+        const val RECOVERY_CHANNEL_ID = "conversation_recovery"
         const val TERMINAL_NOTIFICATION_ID = 0x4349
     }
 }

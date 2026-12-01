@@ -58,6 +58,16 @@ struct InboxNotificationPreview: Equatable, Identifiable, Sendable {
     let id: String
 }
 
+struct PendingInboxNotification {
+    let id: String
+    let recipient: String
+
+    func belongsToAccountTransition(from previous: String?, to next: String?) -> Bool {
+        if let next { return next == recipient }
+        return previous == nil
+    }
+}
+
 struct InboxPush: Equatable, Sendable {
     let ref: InboxRef
     let recipient: String

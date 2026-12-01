@@ -9,6 +9,8 @@ import { TeamMessagesStore, TeamMessageError } from './team-messages.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
 import { SharedBotError, SharedBotsStore } from './shared-bots.mjs';
 import { HostedBotServiceError, HostedBotServices, SERVICE_PREFIX } from './hosted-bot-service.mjs';
+import { manager, offerHasAuthority, prepareOfferResolution } from './invitation-offers.mjs';
+import { runNotificationTransaction } from './notifications.mjs';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
 const uid = z.string().min(1).max(128).regex(/^[^/\u0000-\u001f\u007f]+$/u);
@@ -75,7 +77,7 @@ const fail = (status, code) => { throw new TeamsError(status, code); };
 const active = team => team?.state === 'active';
 const pair = team => team?.kind === 'pair';
 /** Owners and admins manage a team: they invite, and a friend's team offer (docs/FRIENDS.md) needs one. */
-export const manager = member => ['owner', 'admin'].includes(member?.role);
+export { manager };
 /** A friendship is a hidden two-person `kind: 'pair'` team (docs/FRIENDS.md). Its id space is reserved, so no client can occupy one. */
 export const PAIR_PREFIX = 'f_';
 export const PAIR_CONVERSATION_ID = 'friend_chat';
@@ -115,19 +117,19 @@ export function endTeam(tx, ref, members, now) {
  * membership epoch. Every way into a team ends here, so the member limit, the team limit, the new generation and the
  * writes (epoch, member, the user's team index, the member count, the membership signal, the user's offer of this team)
  * cannot differ between them. Returns the new generation. */
-export async function admitMember(tx, db, { team, epoch, user, role, now }) {
+export async function admitMember(tx, db, { team, epoch, user, role, now, offer, offerAccepted }) {
   if (team.data().memberCount >= TEAM_MEMBER_LIMIT) fail(409, 'MEMBER_LIMIT');
   const memberships = await tx.get(db.collection(`users/${user.uid}/teams`).limit(USER_TEAM_LIMIT));
   if (memberships.size >= USER_TEAM_LIMIT) fail(409, 'TEAM_LIMIT');
   const generation = (epoch.data()?.generation ?? 0) + 1;
   if (!Number.isSafeInteger(generation)) fail(409, 'GENERATION_LIMIT');
+  const resolveOffer = await prepareOfferResolution(tx, offer, now.getTime(), offerAccepted ? 'accepted' : 'unavailable');
   tx.set(epoch.ref, { generation });
   tx.create(team.ref.collection('members').doc(user.uid), { ...profile(user), role, generation, joinedAt: now, lastActiveAt: now });
   tx.create(db.doc(`users/${user.uid}/teams/${team.id}`), { role, generation, joinedAt: now });
   tx.update(team.ref, { memberCount: team.data().memberCount + 1, updatedAt: now });
   tx.set(team.ref.collection('signals').doc('membership'), { updatedAt: FieldValue.serverTimestamp() });
-  // However they got in, a friend's open offer of this team is answered (a delete of an absent document is a no-op).
-  tx.delete(db.doc(`users/${user.uid}/teamOffers/${team.id}`));
+  resolveOffer();
   return generation;
 }
 
@@ -218,7 +220,7 @@ export class TeamsStore {
       });
     }
     if (input.action === 'join') {
-      return this.db.runTransaction(async tx => {
+      return runNotificationTransaction(this.db, async tx => {
         const invitationId = hash(input.code), lookup = await tx.get(this.db.doc(`teamInvites/${invitationId}`));
         if (!lookup.exists) fail(404, 'INVITE_UNAVAILABLE');
         const tid = lookup.data().teamId, ref = this.team(tid), memberRef = ref.collection('members').doc(user.uid);
@@ -240,7 +242,10 @@ export class TeamsStore {
           return { teamId: tid, generation: member.data().generation, alreadyMember: true };
         }
         if (!v || v.revoked || millis(v.expiresAt) <= this.clock() || v.uses >= v.maxUses) fail(409, 'INVITE_UNAVAILABLE');
-        const next = await admitMember(tx, this.db, { team, epoch, user, role: v.role, now });
+        const offer = await tx.get(this.db.doc(`users/${user.uid}/teamOffers/${tid}`));
+        const offerAccepted = millis(offer.data()?.expiresAt) > now.getTime() &&
+          await offerHasAuthority(tx, this.db, user.uid, tid, offer.data());
+        const next = await admitMember(tx, this.db, { team, epoch, user, role: v.role, now, offer, offerAccepted });
         tx.create(receiptRef, { teamId: tid, inviteId: invitationId, generation: next });
         tx.update(invitationRef, { uses: v.uses + 1 });
         return { teamId: tid, generation: next, alreadyMember: false };

@@ -573,8 +573,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
    * service and `HostNotifier` so both get the same click behaviour: show
    * the session the notification came from, then raise the window.
    */
-  const showNotification = (title: string, body: string, ref?: SessionRef): void => {
-    if (!Notification.isSupported()) return;
+  const showNotification = (title: string, body: string, ref?: SessionRef): boolean => {
+    if (!Notification.isSupported()) return false;
     // A Bot's workspace is a folder nobody named; the notification names the Bot.
     const notification = new Notification(notificationPresentation(title, body, undefined, process.platform));
     notification.on('click', () => {
@@ -590,6 +590,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       });
     });
     notification.show();
+    return true;
   };
   notifier = new HostNotifier({
     show: showNotification,
@@ -598,7 +599,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     isConversationVisible: (sessionId, ref) => inboxService?.isVisible(ref?.sessionId ?? sessionId) ?? false,
     conversationNotificationsEnabled: (sessionId, kind) => inboxService?.allowsNotifications(sessionId, kind) ?? true,
     hasCommittedActivity: sessionId => inboxService?.hasLocalSource(sessionId) ?? false,
-    inApp: (title, body, ref) => inboxService?.notifyInApp({ title, body, ref }),
+    inApp: (title, body, ref, presentation) => inboxService?.notifyInApp({ title, body, ref }, presentation),
     // Remote Control is built after the notifier; both are looked up when used.
     remote: (kind, sessionId) => remotePush?.notify(kind, sessionId),
     systemIdleSeconds: () => powerMonitor.getSystemIdleTime(),
@@ -850,13 +851,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   });
   inboxService = new InboxService({
     account, teams: teamsService, userData,
+    configHome: productPaths.brandHome,
     sourceCredentials: accountSessionStore(join(userData, 'inbox', 'source-credentials.enc'), safeStorage),
     isFocused: () => windowFocused,
     notificationsEnabled: kind => {
       const preferences = settings.getPublic().notifications;
       return preferences?.enabled !== false &&
         (!['approval', 'input'].includes(kind ?? '') || preferences?.inputNeededNotifEnabled !== false) &&
-        (kind !== 'completion' || preferences?.taskCompleteNotifEnabled !== false);
+        (!['completion', 'failure'].includes(kind ?? '') || preferences?.taskCompleteNotifEnabled !== false);
     },
     localSessions: async () => {
       const spaces = settings.conversationSpaces.snapshot();
@@ -888,17 +890,20 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       return sessionCatalog.readActivityPreview(ref.projectPath, ref.sessionId, row.path, through);
     },
     notify: notice => {
-      if (!Notification.isSupported()) return;
+      if (!Notification.isSupported()) return false;
+      const activate = inboxService?.notificationActivation(notice);
       const notification = new Notification({ title: notice.title, body: notice.body });
       notification.on('click', () => {
+        activate?.();
         const current = getMainWindow();
-        if (current) { current.show(); current.focus(); inboxService?.notifyInApp({ ...notice, activate: true }); }
+        if (current) { current.show(); current.focus(); }
         else {
           const opened = createWindow();
-          opened.once('ready-to-show', () => { opened.show(); opened.focus(); inboxService?.notifyInApp({ ...notice, activate: true }); });
+          opened.once('ready-to-show', () => { opened.show(); opened.focus(); });
         }
       });
       notification.show();
+      return true;
     },
   });
   const stopInboxIpc = installInboxIpc(inboxService, () => [...mainWindows], rendererTarget().url);

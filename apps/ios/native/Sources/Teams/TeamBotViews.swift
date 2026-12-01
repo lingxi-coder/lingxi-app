@@ -129,6 +129,7 @@ struct TeamBotCardView: View {
             held.sync(model: heldModel, bots: [bot.sharedBotId], conversationId: nil, online: true, watch: String(heldModel.botSignals))
             await held.keepTime()
         }
+        .inboxReadCovered(heldOpen)
         .sheet(isPresented: $heldOpen, onDismiss: { if let id = heldChat { heldChat = nil; onHeldChat?(id) } }) {
             TeamHeldListSheet(bot: bot, keeper: held, onOpenChat: { heldChat = $0; heldOpen = false }, onClose: { heldOpen = false })
         }
@@ -283,6 +284,7 @@ struct TeamTaskCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("teams.task.\(task.taskId)")
+        .inboxReadCovered(reviewing)
         .sheet(isPresented: $reviewing) {
             TeamOperationsSheet(taskId: task.taskId, model: workspace.messaging, canResolve: canResolve, members: workspace.directory) { reviewing = false }
         }

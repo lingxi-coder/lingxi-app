@@ -327,6 +327,7 @@ struct TeamMediaPlayback: View {
                 }
             }
         }
+        .inboxReadCovered(expanded)
         .onAppear { player = AVPlayer(url: url) }
         .onDisappear { player?.pause(); player = nil }
         .onChange(of: scene) { _, phase in if phase != .active { player?.pause() } }

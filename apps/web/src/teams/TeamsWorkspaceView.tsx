@@ -1,4 +1,4 @@
-import {noticeTargetFromSearch} from '../inbox/route';
+import { noticeTargetFromSearch } from '../inbox/route';
 import { useState } from 'react';
 import { Markdown } from '../remote/markdown';
 import type { TeamMember, TeamsApi } from '../../../../packages/teams';
@@ -54,6 +54,15 @@ export function TeamsWorkspaceLayout({ teams: { workspace, snapshot }, locale, i
   const [inviting, setInviting] = useState<string>();
   const [invited, setInvited] = useState<string[]>();
   const [pane, setPane] = useState<'list' | 'conversation'>();
+  const [notificationTarget, setNotificationTarget] = useState(() =>
+    noticeTargetFromSearch(globalThis.location?.search ?? ''));
+  const clearNotification = () => {
+    if (!notificationTarget) return;
+    setNotificationTarget(undefined);
+    const url = new URL(location.href);
+    for (const key of ['preview', 'through', 'messageId', 'taskId', 'inbox', 'generation', 'kind', 'noticeId']) url.searchParams.delete(key);
+    history.replaceState(history.state, '', url);
+  };
   if (!workspace || !snapshot) return <p role="status" className="teams-web-note">{t('teams_loading')}</p>;
   const activePane = panel.open ? 'conversation' : pane ?? (snapshot.team ? 'conversation' : 'list');
   const teamId = snapshot.selectedTeamId;
@@ -64,8 +73,9 @@ export function TeamsWorkspaceLayout({ teams: { workspace, snapshot }, locale, i
       <div className="teams-web-sidebar">
         <TeamSidebar workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} initialInvite={invite} onInviteHandled={onInviteHandled} onInviteResolved={() => { setPane('conversation'); onInviteResolved?.(); }}
           onOpenSettings={opener => { panel.show({ scope: 'team', teamId }, opener); setPane('conversation'); }}
-          onConversationSelected={id => { panel.followSelection(teamId, id); setPane('conversation'); }}
-          onOpenDetails={(id, opener) => { panel.show({ scope: 'conversation', teamId, conversationId: id }, opener); workspace.selectConversation(id); setPane('conversation'); }} />
+          onTeamSelected={clearNotification}
+          onConversationSelected={id => { clearNotification(); panel.followSelection(teamId, id); setPane('conversation'); }}
+          onOpenDetails={(id, opener) => { clearNotification(); panel.show({ scope: 'conversation', teamId, conversationId: id }, opener); workspace.selectConversation(id); setPane('conversation'); }} />
       </div>
       <TeamSettingsSurface controller={panel} panel={panel.hasSession ? <TeamDetailsDrawer controller={panel} workspace={workspace} snapshot={snapshot} locale={locale}
         renderAvatar={renderTeamAvatar} status={status} onClose={panel.close} onAddFriend={addFriend}
@@ -76,7 +86,7 @@ export function TeamsWorkspaceLayout({ teams: { workspace, snapshot }, locale, i
             panel.dismiss();
           }}>{t('tw_back_conversations')}</button></ChatTopbarControl> : null}
           {!panel.open ? status : null}
-          <TeamConversationView notificationTarget={noticeTargetFromSearch(typeof location==='undefined'?'':location.search)} workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
+          <TeamConversationView notificationTarget={notificationTarget} workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
             panelId={panel.id} covered={panel.covered || activePane === 'list' || !!adding || !!inviting || !!channelInvite}
             onOpenTeamSettings={opener => panel.show({ scope: 'team', teamId }, opener)} detailsOpen={panel.open}
             onToggleDetails={opener => {

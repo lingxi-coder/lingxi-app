@@ -319,7 +319,7 @@ private fun InboxRow(
                     )
                 }
                 DropdownMenuItem(text = { Text(stringResource(if (row.notificationMode == "none") R.string.inbox_unmute else R.string.inbox_mute)) },
-                    onClick = { change(InboxOperation.preferences(row, JSONObject().put("notificationMode", if (row.notificationMode == "none") "mentions" else "none"))) })
+                    onClick = { change(InboxOperation.preferences(row, JSONObject().put("notificationMode", if (row.notificationMode == "none") row.restoredNotificationMode else "none"))) })
                 DropdownMenuItem(text = { Text(stringResource(if (row.archived) R.string.inbox_unarchive else R.string.inbox_archive)) },
                     onClick = { change(InboxOperation.preferences(row, JSONObject().put("archived", !row.archived))) })
             }

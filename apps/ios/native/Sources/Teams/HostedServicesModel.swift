@@ -21,6 +21,7 @@ final class HostedServicesModel {
     private(set) var tasks: [TeamTask] = []
     private(set) var hasOlder = false
     private(set) var loadingOlder = false
+    private var verifiedSessionAt: Int64?
     /// The last refusal, as a code (`HostedService.errorKey` gives its words).
     var error = ""
     private(set) var busy = false
@@ -40,6 +41,12 @@ final class HostedServicesModel {
 
     var signedIn: Bool { !uid.isEmpty }
     var viewer: String { uid }
+
+    func authorizesNotificationSource(_ ref: InboxRef) -> Bool {
+        ref.kind == .service && open?.serviceId == ref.sourceId && open?.generation == ref.generation &&
+            session == ref.conversationId && auth.currentUser?.uid == uid &&
+            verifiedSessionAt.map { $0 + InboxCachedRow.lease > InboxPush.now } == true
+    }
     /// A request of the open session is under way: the session is read quickly.
     var live: Bool { tasks.contains { !$0.terminal } }
     /// The Bot's question to the viewer that the next message answers.
@@ -109,6 +116,7 @@ final class HostedServicesModel {
     }
     func closeService() {
         pause(); open = nil; sessions = []; session = nil; messages = []; tasks = []; log = HostedServiceLog()
+        verifiedSessionAt = nil
         hasOlder = false; loadingOlder = false
     }
     func leave() async -> Bool {
@@ -138,6 +146,7 @@ final class HostedServicesModel {
     func select(_ id: String) {
         guard id != session else { return }
         session = id; log = HostedServiceLog(); messages = []; tasks = []
+        verifiedSessionAt = nil
         hasOlder = false; loadingOlder = false
         watch()
     }
@@ -232,17 +241,22 @@ final class HostedServicesModel {
                 }
                 let listed: HostedServiceTasks = try await call("/v1/teams/messages", try HostedServiceCommands.task(serviceId: open.serviceId, generation: generation, action: "listTasks",
                                                                                                                   payload: ["conversationId": session]))
-                guard self.open?.serviceId == open.serviceId, self.session == session else { return }
-                guard !Task.isCancelled, !loadingOlder, next.after >= log.after else { return }
+                guard self.open?.serviceId == open.serviceId, self.open?.generation == generation,
+                      self.session == session, !Task.isCancelled, !loadingOlder, next.after >= log.after else { return }
+                verifiedSessionAt = InboxPush.now
                 log = next; messages = next.messages; tasks = listed.tasks.sorted { $0.createdAt < $1.createdAt }
                 hasOlder = next.next != nil
             }
             switch try await call("/v1/services", try HostedServiceCommands.service("getService", serviceId: open.serviceId)) as HostedServiceLookup {
             case let .service(now) where self.open?.serviceId == open.serviceId:
+                guard now.entered, now.generation == nil || now.generation == generation else {
+                    closeService(); return
+                }
                 var view = now; view.generation = view.generation ?? generation; self.open = view
             default: break
             }
         } catch {
+            if verifiedSessionAt.map({ $0 + InboxCachedRow.lease <= InboxPush.now }) == true { verifiedSessionAt = nil }
             // A broken page is read again from the start next time.
             if (error as? TeamMessageFailure)?.code == "CHANGE_GAP" || (error as? TeamMessageFailure)?.code == "INVALID_DATA" { log = HostedServiceLog() }
             fail(error)

@@ -17,8 +17,10 @@ admission with the Functions emulator.
 
 1. Start in an explicitly selected development project. Deploy rules and indexes
    with `--only 'firestore:(default)'`. Wait for the unread candidate, history,
-   scoped Teams unread, expiry, and notice single-field (`key` and `retained`)
-   indexes to finish building. Keep transactional
+   scoped Teams unread, expiry, membership baseline, and invitation sweep indexes
+   to finish building. The membership baseline uses the collection-scoped
+   `messages` composite on ascending `createdAt` and `seq`. Keep the previous
+   release's indexes available until its workers have been updated. Keep transactional
    retirement for notification history so unread badge decrements commit with
    deletion. Delivery keys and receipts have separate TTL policies.
 2. Run `node apps/firebase/scripts/check-notification-cutover.mjs --project <project-id> --phase before-functions`.
@@ -45,7 +47,11 @@ admission with the Functions emulator.
    pending actions update their notification and badge, and that previewing a
    notification still opens its business record.
 5. Follow the development acceptance and cleanup steps in [Unified Inbox](../UNIFIED_INBOX.md#通知中心)
-   before scheduling the production cutoff and publishing client builds.
+   after the new workers are active. Cleanup removes obsolete projections,
+   retired retention slots, and Assistant records based on aggregate action
+   revisions. Removing those Assistant records updates their badges in the
+   same transaction. Complete development acceptance before scheduling the
+   production cutoff and publishing client builds.
 
 The `inboxWork` task queue uses concurrency 16 and 20 attempts with 2–120 second
 backoff. `inboxUnreadBackfill` caps Messages backfill at two concurrent requests

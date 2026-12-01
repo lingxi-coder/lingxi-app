@@ -157,6 +157,15 @@ export const command = z.discriminatedUnion('action', [
       pendingActionCount: cursor,
       pendingActionAt: cursor.optional(),
       pendingActionRevision: cursor.optional(),
+      pendingActions: z.array(z.object({
+        id: noticeId,
+        kind: z.enum(['approval', 'input'])
+      }).strict()).max(100).optional(),
+      privateNoticeVersions: z.object({
+        through: cursor.optional(),
+        failureRevision: cursor.optional(),
+        pendingActionIds: z.array(noticeId).max(100).optional()
+      }).strict().optional(),
       title: label(120).optional(),
       sourceLabel: label(80).optional(),
       remoteHostId: z

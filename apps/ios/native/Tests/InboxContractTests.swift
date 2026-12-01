@@ -186,6 +186,56 @@ final class InboxContractTests: XCTestCase {
         XCTAssertEqual(ready.sourceRevision, 20)
     }
 
+    func testPrivateAssistantPublicationOnlySuppressesRetainedExactEvents() {
+        let key = "assistant:device:chat"
+        let approval = InboxAssistantPendingAction(id: String(repeating: "a", count: 64), kind: .approval)
+        let input = InboxAssistantPendingAction(id: String(repeating: "b", count: 64), kind: .input)
+        let result = NotificationRow(id: NotificationRow.localID(key: key, kind: "completion", revision: 10), key: key,
+                                     generation: 1, through: 6, kind: "completion", title: "Chat", sourceLabel: "Assistant",
+                                     lastActivityAt: 30, localResultRevision: 10)
+        let pending = fixtureActionNotice(key: key, action: approval, at: 31)
+        let activity = InboxAssistantActivity(sourceId: "device", cursor: 6, baselineCursor: 0, lastMeaningfulAt: 30,
+                                               previewKind: "reply", pendingActionCount: 2, failed: false, sourceRevision: 11,
+                                               pendingActionKind: .approval, pendingActionRevision: 2,
+                                               exactPendingActions: .init(at: 31, actions: [approval, input]))
+        let next = InboxAssistantActivity(sourceId: "device", cursor: 7, baselineCursor: 0, lastMeaningfulAt: 32,
+                                           previewKind: "reply", pendingActionCount: 1, failed: false, sourceRevision: 12,
+                                           pendingActionKind: .input, pendingActionRevision: 3,
+                                           exactPendingActions: .init(at: 32, actions: [input]))
+        XCTAssertEqual(InboxAssistantSummary(activity: activity).privateNoticeVersions(key: key, retained: [pending, result]),
+                       InboxPrivateNoticeVersions(through: 6, pendingActionIds: [approval.id]))
+        XCTAssertTrue(InboxAssistantSummary(activity: next).privateNoticeVersions(key: key, retained: [pending, result]).isEmpty)
+    }
+
+    func testExactActionSidecarValidatesRevisionCountKindsAndNormalizedDigests() throws {
+        let activity = InboxAssistantActivity(sourceId: "device", cursor: 0, baselineCursor: 0, lastMeaningfulAt: 0,
+            previewKind: nil, pendingActionCount: 2, failed: false, sourceRevision: 8, pendingActionRevision: 4)
+        let a = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"
+        let b = "11111111-2222-4333-8444-555555555555"
+        func sidecar(revision: Int = 4, leases: [[String: String]]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["revision": revision, "at": 5, "leases": leases])
+        }
+        let leases = [["key": a, "kind": "approval"], ["key": b, "kind": "input"]]
+        let result = try XCTUnwrap(InboxAssistantPendingActions.decode(sidecar(leases: leases), for: activity))
+        XCTAssertEqual(result.at, 5)
+        XCTAssertEqual(Set(result.actions.map(\.id)), Set([a, b].map { InboxFiles.accountKey($0.lowercased()) }))
+        XCTAssertEqual(Set(result.actions.map(\.kind)), [.approval, .input])
+        XCTAssertNil(try InboxAssistantPendingActions.decode(sidecar(revision: 3, leases: leases), for: activity))
+        XCTAssertNil(try InboxAssistantPendingActions.decode(sidecar(leases: Array(leases.prefix(1))), for: activity))
+        XCTAssertNil(try InboxAssistantPendingActions.decode(sidecar(leases: [leases[0], ["key": a.lowercased(), "kind": "input"]]), for: activity))
+        XCTAssertNil(try InboxAssistantPendingActions.decode(sidecar(leases: [leases[0], ["key": b, "kind": "prompt"]]), for: activity))
+        XCTAssertNil(InboxAssistantPendingActions.decode(Data(repeating: 0, count: 16_385), for: activity))
+        XCTAssertNil(activity.notificationActions)
+    }
+
+    func testPendingNotificationSurvivesGuestInitializationAndOnlyRestoresItsOwner() {
+        let pending = PendingInboxNotification(id: fixtureNotice(1).id, recipient: "owner")
+        XCTAssertTrue(pending.belongsToAccountTransition(from: nil, to: nil))
+        XCTAssertTrue(pending.belongsToAccountTransition(from: nil, to: "owner"))
+        XCTAssertFalse(pending.belongsToAccountTransition(from: nil, to: "another"))
+        XCTAssertFalse(pending.belongsToAccountTransition(from: "owner", to: nil))
+    }
+
     func testNotificationIDRequiresTheCorrectAccountRouteAndExpiry() {
         let id = String(repeating: "a", count: 64)
         let payload: [AnyHashable: Any] = [
@@ -396,6 +446,12 @@ final class InboxContractTests: XCTestCase {
     }
 }
 
+private func fixtureActionNotice(key: String, action: InboxAssistantPendingAction, at: Int64) -> NotificationRow {
+    NotificationRow(id: NotificationRow.localActionNoticeID(key: key, actionID: action.id), key: key,
+                    generation: 1, through: 6, kind: action.kind.rawValue, title: "Chat", sourceLabel: "Assistant",
+                    lastActivityAt: at, result: "pending", localActionID: action.id)
+}
+
 private func fixtureNotice(_ index: Int) -> NotificationRow {
     NotificationRow(id: String(format: "%064x", index), key: "team:team:room", generation: 1,
                     through: index + 1, kind: "message", title: "Test", sourceLabel: "Team",
@@ -405,6 +461,7 @@ private func fixtureNotice(_ index: Int) -> NotificationRow {
 @MainActor
 private final class NotificationAPIFixture: NotificationAPI {
     private struct Detail: Encodable { let item: NotificationRow }
+    private struct Seen: Encodable { let seen: [NotificationReceipt] }
     var rows = (0..<500).map(fixtureNotice)
     var requests: [[String: Any]] = []
     var serverCount = 9
@@ -432,6 +489,20 @@ private final class NotificationAPIFixture: NotificationAPI {
             let row = try XCTUnwrap(rows.first(where: { $0.id == body["id"] as? String }))
             bytes = try JSONEncoder().encode(Detail(item: row))
         case "notificationCount": bytes = try JSONEncoder().encode(["count": serverCount])
+        case "notificationSeen", "notificationObserved":
+            let ids = Set(body["ids"] as? [String] ?? [])
+            let messageIDs = Set(body["messageIds"] as? [String] ?? [])
+            let stamp = InboxPush.now
+            var seen: [NotificationReceipt] = []
+            for index in rows.indices {
+                let row = rows[index]
+                let matchesTarget = row.key == body["key"] as? String && row.generation == body["generation"] as? Int &&
+                    row.messageId.map(messageIDs.contains) == true
+                guard ids.contains(row.id) || matchesTarget else { continue }
+                if rows[index].seenAt == nil { rows[index].seenAt = stamp; serverCount -= 1 }
+                seen.append(NotificationReceipt(id: row.id, seenAt: rows[index].seenAt ?? stamp))
+            }
+            bytes = try JSONEncoder().encode(Seen(seen: seen))
         default: bytes = Data(#"{"ok":true}"#.utf8)
         }
         return try JSONDecoder().decode(T.self, from: bytes)
@@ -500,7 +571,7 @@ extension InboxContractTests {
         let file = disk.directory.appending(path: "entries").appending(path: damaged.id + ".json")
         try Data("broken".utf8).write(to: file)
         try disk.add(NotificationOperation(id: 43, mutation: NotificationMutation(good.id)))
-        let (restored, operations) = try disk.load()
+        let (restored, operations, _) = try disk.load()
         XCTAssertEqual(restored.rows, [good.id: good])
         XCTAssertEqual(operations.map(\.id), [43])
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
@@ -529,6 +600,88 @@ extension InboxContractTests {
         XCTAssertEqual(observed.first?["key"] as? String, ref.key)
         XCTAssertEqual(observed.first?["generation"] as? Int, ref.generation)
         await online.configure(nil)
+    }
+
+    @MainActor
+    func testDeviceOnlyActionsCloseIndependentlyAndPreserveUnknownSnapshot() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let center = NotificationInboxStore(storageRoot: root, syncEnabled: false, setAppBadge: { _ in })
+        await center.configure("fixture")
+        let key = "assistant:device:chat"
+        let approval = InboxAssistantPendingAction(id: String(repeating: "a", count: 64), kind: .approval)
+        let input = InboxAssistantPendingAction(id: String(repeating: "b", count: 64), kind: .input)
+        let first = fixtureActionNotice(key: key, action: approval, at: InboxPush.now)
+        let second = fixtureActionNotice(key: key, action: input, at: InboxPush.now)
+        center.reconcileLocalActions(active: [key: [approval.id, input.id]], rows: [first, second])
+        XCTAssertEqual(center.count, 2)
+        center.reconcileLocalActions(active: [:], rows: [])
+        XCTAssertEqual(center.count, 2)
+        center.reconcileLocalActions(active: [key: [input.id]], rows: [second])
+        XCTAssertEqual(center.count, 1)
+        XCTAssertEqual(center.items.first { $0.id == first.id }?.result, "processed")
+        XCTAssertEqual(center.items.first { $0.id == second.id }?.result, "pending")
+        center.reconcileLocalActions(active: [key: []], rows: [])
+        XCTAssertEqual(center.count, 0)
+        let retained = await center.retainedLocalNotices(key: key)
+        XCTAssertEqual(retained.count, 2)
+        XCTAssertTrue(retained.allSatisfy { $0.result == "processed" && $0.seenAt != nil })
+    }
+
+    @MainActor
+    func testHTTPNotificationReceiptKeepsAnOlderPageSeenAcrossFallbackAndRestart() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let api = NotificationAPIFixture()
+        let center = NotificationInboxStore(storageRoot: root, client: { _ in api }, syncEnabled: true, setAppBadge: { _ in })
+        await center.configure("fixture")
+        center.receive(["0": NotificationBadgeShard(data: ["count": 9, "revision": 1, "changes": []])])
+        center.show(true)
+        try await awaitNotification { center.items.count == 50 && !center.loading }
+        center.more()
+        try await awaitNotification { center.items.count == 100 && !center.loading }
+        let older = api.rows[75].id, neighbor = api.rows[76].id
+        center.listenerUnavailable()
+        let opened = await center.open(older)
+        XCTAssertNotNil(opened)
+        try await awaitNotification {
+            api.requests.contains { $0["action"] as? String == "notificationCount" } &&
+                center.items.first(where: { $0.id == older })?.seenAt.map { $0 > 0 } == true && center.count == 8
+        }
+        XCTAssertNil(center.items.first(where: { $0.id == neighbor })?.seenAt)
+        await center.configure(nil)
+        let restarted = NotificationInboxStore(storageRoot: root, syncEnabled: false, setAppBadge: { _ in })
+        await restarted.configure("fixture")
+        XCTAssertEqual(restarted.items.first(where: { $0.id == older })?.seenAt, api.rows[75].seenAt)
+        XCTAssertNil(restarted.items.first(where: { $0.id == neighbor })?.seenAt)
+    }
+
+    func testDurableAcknowledgementFencesAnOutboxFileLeftAfterCheckpoint() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = NotificationDisk(root: root, accountKey: "fixture", io: .main)
+        let target = fixtureNotice(42).id
+        let old = NotificationOperation(id: 42, mutation: NotificationMutation(target))
+        let next = NotificationOperation(id: 43, mutation: NotificationMutation(fixtureNotice(43).id))
+        try disk.add(old)
+        try disk.add(next)
+        let now = InboxPush.now
+        _ = try disk.acknowledge([old], seen: [NotificationReceipt(id: target, seenAt: now)], now: now)
+        try disk.add(old)
+        XCTAssertEqual(try disk.load().1.map(\.id), [next.id])
+        XCTAssertEqual(try disk.loadAcknowledgement().seen, [target: now])
+    }
+
+    @MainActor
+    func testFirstAuthoritativeZeroClearsTheOSBadge() async {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var badges: [Int] = []
+        let center = NotificationInboxStore(storageRoot: root, syncEnabled: false, setAppBadge: { badges.append($0) })
+        await center.configure("fixture")
+        XCTAssertTrue(badges.isEmpty)
+        center.receive([:])
+        XCTAssertEqual(badges, [0])
     }
 
     @MainActor
@@ -679,7 +832,7 @@ extension InboxContractTests {
         await center.configure("fixture")
         XCTAssertEqual(center.count, 0)
         XCTAssertTrue(center.items.isEmpty)
-        XCTAssertTrue(accounts.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        try await awaitNotification { accounts.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) } }
         XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
     }

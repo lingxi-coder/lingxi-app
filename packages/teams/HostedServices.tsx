@@ -1,10 +1,11 @@
 import {SourceNoticePreview} from '../inbox/SourceNoticePreview';
 import type {InboxNoticeTarget} from '../inbox/contracts';
 import { observeTranscript, VisibleReadFrontier } from '../inbox/visibility.js';
-import { useCallback, useContext, useEffect, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ComposerEditor, ComposerSurface, ComposerToolbar } from '../chat-ui/ComposerSurface';
 import { ChatConnectionStatus, ChatTopbarHeader, ChatTopbarTarget } from './ChatTopbar';
-import type { LocalPublishableBot, SharedHostBot, TeamTaskView } from './execution.js';
+import { visibleTaskMessageIds, type LocalPublishableBot, type SharedHostBot, type TeamTaskView } from './execution.js';
+import { NotificationsContext } from '../inbox/notification-context.js';
 import { availabilityText, newServiceId, serviceCommand, serviceErrorText, serviceIdFrom, type HostedServicesApi, type PublishedService,
   type ServiceList, type ServiceMessage, type ServiceReportReason, type ServiceScope, type ServiceSession, type ServiceSync, type ServiceView } from './hosted-service.js';
 import { Avatar, Dialog, Icon, PopupMenu, useIsoLayoutEffect, type RenderMarkdown } from './ui';
@@ -67,9 +68,10 @@ function HostedServicesForAccount({ notificationTarget,api, uid, locale, renderM
   useEffect(() => { void attempt(async () => {
     await Promise.all([refresh(), initialServiceId ? find(initialServiceId) : undefined]);
   }); }, [attempt, refresh, find, initialServiceId]);
-  const [dismissed,setDismissed]=useState('');
-  const token=notificationTarget?JSON.stringify([notificationTarget.key,notificationTarget.generation,notificationTarget.through,notificationTarget.messageId,notificationTarget.taskId]):'';
-  if(open && initialSessionId && open.serviceId===initialServiceId && notificationTarget && token!==dismissed)return <SourceNoticePreview api={api} kind="service" sourceId={open.serviceId} generation={open.generation??1} conversationId={initialSessionId} locale={locale} target={notificationTarget} onReturn={()=>setDismissed(token)}/>;
+  const [dismissed, setDismissed] = useState('');
+  const token = notificationTarget ? JSON.stringify([notificationTarget.key, notificationTarget.generation,
+    notificationTarget.through, notificationTarget.messageId, notificationTarget.taskId, notificationTarget.kind]) : '';
+  if(open && initialSessionId && open.serviceId===initialServiceId && notificationTarget && token!==dismissed)return <SourceNoticePreview key={token} api={api} kind="service" sourceId={open.serviceId} generation={open.generation??1} conversationId={initialSessionId} locale={locale} target={notificationTarget} renderMarkdown={renderMarkdown} onReturn={()=>setDismissed(token)}/>;
   if (open) return <ServiceSessions key={JSON.stringify([open.serviceId, open.generation, initialSessionId])} api={api} uid={uid} locale={locale} service={open} initialSessionId={initialServiceId === open.serviceId ? initialSessionId : undefined} renderMarkdown={renderMarkdown} refreshMs={refreshMs} onVisibleSession={onVisibleSession}
     onBack={() => { setOpen(undefined); void attempt(refresh); }} onLeft={() => { setOpen(undefined); void attempt(refresh); }}
     onAccessLost={reason => { setOpen(undefined); setList(undefined); setStatus(serviceErrorText(reason, locale)); void refresh().catch(() => undefined); }} />;
@@ -197,6 +199,9 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
       setMessages(visible);setOlder(page.next);
     });
   }
+  const notifications = useContext(NotificationsContext);
+  const taskNoticeMessages = useMemo(() => new Set(tasks.flatMap(task =>
+    visibleTaskMessageIds(task, uid, scope.generation))), [tasks, uid, scope.generation]);
   const currentRead=sessions?.find(s=>s.id===sessionId)?.lastReadSeq;
   const reading = useRef<{ selection: typeof selection; frontier: VisibleReadFrontier }>();
   const synchronizedRead = useRef<{ selection: typeof selection; through: number }>();
@@ -224,14 +229,19 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
     });
     reading.current = { selection, frontier };
     const stop = observeTranscript(scroller.current, frontier, {
-      isForeground: () => foreground.current,
+      isForeground: () => foreground.current && isCurrent(),
+      ...(notifications ? {
+        isNotificationCandidate: (row: HTMLElement) => row.dataset.notificationCandidate === 'true',
+        onViewedMessages: (ids: string[]) =>
+          notifications.observe(`service:${scope.serviceId}:${sessionId}`, scope.generation, ids),
+      } : {}),
       onRecheck: recheck => { recheckRead.current = recheck; return () => { recheckRead.current = undefined; }; },
     });
     return () => {
       stop();
       if (reading.current?.frontier === frontier) reading.current = undefined;
     };
-  },[api,scopeKey,selection,currentRead,canMarkRead]);
+  },[api,scopeKey,selection,currentRead,canMarkRead,notifications]);
   useEffect(() => {
     let closed = false;
     void api.serviceMessages<{ conversations: ServiceSession[] }>({ action: 'list', ...scope }).then(({ conversations }) => {
@@ -488,7 +498,9 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
       {!messages.length && !tasks.length ? <p className="tw-empty-line" role="status">{t(sessionId && !transcriptReady ? 'teams_loading_messages' : 'services_empty')}</p> : null}
       <ol className="tw-messages">
       {messages.map(message => { const bot = message.author.kind === 'shared_bot';
-        return <li key={message.id} className="tw-msg" data-grouped="false" data-mine={!bot} data-kind={bot ? 'bot' : 'user'} data-message-id={message.id} data-message-seq={message.seq}>
+        return <li key={message.id} className="tw-msg" data-grouped="false" data-mine={!bot} data-kind={bot ? 'bot' : 'user'} data-message-id={message.id} data-message-seq={message.seq}
+          data-recalled={message.recalled ? 'true' : undefined}
+          data-notification-candidate={bot && checks.tasks && taskNoticeMessages.has(message.id) && !message.recalled ? 'true' : undefined}>
           {bot ? <div className="tw-msg-lead"><Avatar identity={{ kind: 'bot', id: view.sharedBotId, name: view.name }} size={32} /></div> : null}
           <div className={bot ? 'tw-msg-main' : 'tw-msg-main tw-msg-bubble'}>
             <div className="tw-msg-head"><b className="tw-msg-author">{bot ? view.name : t('teams_you')}</b>{bot ? <span className="tw-tag">{t('teams_bot_tag')}</span> : null}

@@ -56,6 +56,15 @@ const forbidden = (error: string) =>
     'permission-denied',
     'unauthenticated',
   ].includes(error);
+function applyPreferences(row: InboxItem, patch: Partial<InboxPreferences>, expected: number): InboxItem {
+  return {
+    ...row, ...patch,
+    ...(patch.notificationMode === 'none' && row.notificationMode !== 'none'
+      ? { notificationModeBeforeMute: row.notificationMode } : {}),
+    preferencesRevision: expected + 1,
+  };
+}
+
 export class InboxController {
   private state: InboxSnapshot = {
     items: [],
@@ -294,7 +303,7 @@ export class InboxController {
       if (command.action !== 'preferences') continue;
       const row = rows.get(command.key), expected = command.expectedPreferencesRevision;
       if (row && row.ref.generation === command.generation && (row.preferencesRevision ?? 0) === expected)
-        rows.set(row.key, { ...row, ...command.patch, preferencesRevision: expected + 1 });
+        rows.set(row.key, applyPreferences(row, command.patch, expected));
     }
   }
   private replayOutbox = () => { void this.drain(); };
@@ -534,7 +543,7 @@ export class InboxController {
       items: this.state.items
         .map((item) =>
           item.key === row.key && item.ref.generation === row.ref.generation
-            ? { ...item, ...patch, preferencesRevision: expected + 1 }
+            ? applyPreferences(item, patch, expected)
             : item,
         )
         .sort(orderItems),

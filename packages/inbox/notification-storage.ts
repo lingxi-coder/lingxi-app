@@ -18,6 +18,7 @@ export interface NotificationCache {
   localCount: number;
   countAt: number;
   countUnverifiedIds?: string[];
+  confirmingIds?: string[];
   revisions?: Record<string, number>;
   invalidated?: { id: string; local: boolean }[];
 }
@@ -49,6 +50,11 @@ function openDatabase() {
   }
   return (database ??= new Promise((resolve, reject) => {
     const open = indexedDB.open('lingxi-notifications-v2', 2);
+    let blocked = false;
+    open.onblocked = () => {
+      blocked = true;
+      reject(new Error('NOTIFICATION_STORAGE_FAILED'));
+    };
     open.onupgradeneeded = () => {
       const db = open.result;
       if (db.objectStoreNames.contains('cache')) db.deleteObjectStore('cache');
@@ -60,6 +66,11 @@ function openDatabase() {
       }
     };
     open.onsuccess = () => {
+      if (blocked) {
+        open.result.close();
+        database = undefined;
+        return;
+      }
       open.result.onversionchange = () => {
         open.result.close();
         database = undefined;

@@ -106,7 +106,7 @@ struct InboxTransport {
         var accountPreferences: AccountPreferences?
     }
 
-    func operation(_ operation: InboxOperation) async throws -> OperationResult {
+    func operation(_ operation: InboxOperation, privateNoticeVersions: InboxPrivateNoticeVersions = .init()) async throws -> OperationResult {
         var body: [String: Any] = [
             "action": operation.action.rawValue, "key": operation.key, "generation": operation.generation
         ]
@@ -158,6 +158,12 @@ struct InboxTransport {
                     "lastActivityAt": activity.lastMeaningfulAt, "state": summary.state,
                     "pendingActionCount": activity.pendingActionCount, "sourceLabel": "iOS",
                     "previewKind": activity.previewKind.map { $0 as Any } ?? NSNull()]
+            if let actions = activity.notificationActions {
+                body["pendingActions"] = actions.map { ["id": $0.id, "kind": $0.kind.rawValue] }
+            }
+            if !privateNoticeVersions.isEmpty {
+                body["privateNoticeVersions"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(privateNoticeVersions))
+            }
             if let pendingAt = activity.pendingActionAt { body["pendingActionAt"] = pendingAt }
             if let revision = activity.pendingActionRevision { body["pendingActionRevision"] = revision }
             if let failureAt = activity.failureAt { body["failureAt"] = failureAt }

@@ -77,7 +77,7 @@ function whyNot(store, task, bot, target, deployment) {
  */
 export async function delegationOffers(store, { tx, team, task, bot, deployment, conversation }) {
   const chat = conversation.data(), self = bot.identity.sharedBotId, chain = taskChain(task);
-  if (!bot.delegateTo?.length || !deployment.capabilities?.delegation || task.privateDataSource || unasked(task) || taskDepth(task) >= delegationDepth) return [];
+  if (!bot.delegateTo?.length || !deployment.capabilities?.delegation || unasked(task) || taskDepth(task) >= delegationDepth) return [];
   const targets = bot.delegateTo.filter(id => id !== self && !chain.includes(id) && chat.participants.includes(`shared_bot:${id}`)
     && (!chat.executionPolicy || chat.executionPolicy.targets.includes(id)));
   if (!targets.length || await usedByRoot(tx, team, task.rootTaskId) >= delegationsPerRoot) return [];
@@ -102,7 +102,6 @@ export async function delegate(store, { tx, team, task, bot, deployment, now, ca
     if (existing.data().digest !== digest) deny(409, 'DELEGATION_CONFLICT');
     return { ok: true, replay: true, delegationId: ref.id, taskId: existing.data().targetTaskId, messageId: existing.data().messageId };
   }
-  if (task.privateDataSource) return refused('DELEGATION_UNSUPPORTED');
   if (unasked(task)) return refused('DELEGATION_UNASKED');
   if (!bot.delegateTo?.includes(call.target) || call.target === bot.identity.sharedBotId) return refused('DELEGATION_NOT_ALLOWED');
   if (!deployment.capabilities?.delegation) return refused('DELEGATION_UNSUPPORTED');

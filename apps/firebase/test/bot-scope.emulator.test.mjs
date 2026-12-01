@@ -1,4 +1,4 @@
-// Bot v3 B4a: what a shared Bot may use of its owner's Desktop in a Team: the scope it published, what a Chat narrows it to, and what the Data service lets through.
+// Bot v3 B4a: what a shared Bot may use of its owner's Desktop in a Team: the scope it published, what a Chat narrows it to, and what Dataset v2 lets its host read.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
@@ -6,7 +6,8 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { TeamsStore } from '../src/teams.mjs';
 import { SharedBotsStore } from '../src/shared-bots.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
-import { createBotDataRecords } from '../src/lingxi-data-bot-records.mjs';
+import { createBotReportData } from '../src/bot-report-data.mjs';
+import { LingxiDataError } from '../src/data-error.mjs';
 import { emptyScope } from '../src/bot-scope.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
@@ -52,7 +53,7 @@ before(async () => {
 });
 beforeEach(async () => {
   if (!db) return;
-  for (const name of ['teams', 'users', 'lingxiDataBindings', 'lingxiReportSeries']) await db.recursiveDelete(db.collection(name));
+  for (const name of ['teams', 'users', 'datasetV2']) await db.recursiveDelete(db.collection(name));
   now = Date.UTC(2026, 10, 24); teams = new TeamsStore(db, () => now); store = new SharedBotsStore(db, () => now); messages = new TeamMessagesStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Scope test' });
   const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
@@ -195,79 +196,99 @@ test('a Bot published without a scope has none in any Chat, whatever the Chat on
   await assert.rejects(narrow({ localApps: ['notes'] }, 1), { code: 'SCOPE_NOT_PUBLISHED' }, 'nor can a Chat ask for what was never published');
 });
 
-// ---- LingXi Data: a Bot reads reports and opens review cases; a live grant is necessary and no longer enough ----
-const reviewless = 'dataset_04', plain = 'dataset_05', release = 'a'.repeat(64);
-/** `published` plus a dataset the Bot may write but not open report reviews in, and one that holds no report. */
-const dataScope = { ...published, datasets: [...published.datasets, row(reviewless, { write: true }), row(plain, { write: true, reportReview: true })] };
+// ---- Dataset v2: a Bot reads reports shared into its Chat and opens review cases; the host's own Core access is necessary and not enough ----
+const reviewless = 'dataset_04', plain = 'dataset_05', narrowed = 'dataset_06', release = 'a'.repeat(64), newer = 'b'.repeat(64);
+/** `published` plus a dataset the Bot may write but not open reviews in, one that holds no report share and one shared to each reader differently. */
+const dataScope = { ...published, datasets: [...published.datasets, row(reviewless, { write: true }), row(plain, { write: true, reportReview: true }),
+  row(narrowed, { write: true, reportReview: true })] };
+const reportOf = (dataset, id = release) => ({ reference: { kind: 'reportRelease', dataset, release: id }, via: `grant_${dataset}_${id.slice(0, 4)}`,
+  access: 'pinned', canShare: false });
 /**
- * A group Chat of the owner and a member with the Bot, a binding and a live edit grant (with report review) for five datasets, one report
- * released in four of them, and one running task. Only the Bot's scope decides which it may use, and only a report makes a dataset usable.
+ * A group Chat of the owner (the Bot's host) and a member with the Bot, and one running task. Core is a stand-in that answers `discover` with the
+ * report shares it was given and `openReport` with one page of groups; the share grants and their messages are real documents.
+ * Only the Bot's scope and the shares decide which dataset it may use.
  */
-async function dataFixture({ withoutScope = false } = {}) {
+async function dataFixture({ withoutScope = false, shares = [reportOf(sold), reportOf(counted), reportOf(unlisted), reportOf(reviewless), reportOf(narrowed)] } = {}) {
   await publishScope(withoutScope ? undefined : dataScope);
   await execute('createConversation', { conversationId: group, kind: 'group', title: 'Orders', participantUids: [owner.uid, member.uid], sharedBotIds: [botId] }, owner);
-  const grant = (sharedBotId, botRevision, dataset, more = {}) => db.doc(`teams/${teamId}/sharedBots/${sharedBotId}/dataGrants/${dataset}`).set({ version: 1, access: 'edit',
-    botRevision, principalUid: `lx_data_bot_${sharedBotId}_${dataset}`, requestDigest: `digest_${dataset}`, conversationId: group,
-    issuedBy: { uid: owner.uid, generation: 1 }, reportReview: true, ...more });
-  for (const dataset of [sold, counted, unlisted, reviewless, plain]) {
-    await db.doc(`lingxiDataBindings/${dataset}`).set({ kind: 'team', teamId, conversationId: group,
-      audience: [{ uid: owner.uid, generation: 1, access: 'manage' }, { uid: member.uid, generation: 1, access: 'read' }] });
-    await grant(botId, (await botData()).identity.revision, dataset);
-    if (dataset === plain) continue;
-    const series = db.doc(`lingxiReportSeries/${dataset}`), version = series.collection('releases').doc(release);
-    await series.set({ head: release });
-    await version.set({ parent: null, spec: { title: 'Orders', partition: 'id', group: 'id', metric: { kind: 'count' } }, creator: owner.uid, createdAt: now,
-      origin: { kind: 'source', source: 'orders', version: 1 }, bots: [botId], inputDigest: 'digest', confirmation: 'confirmation', chunkCount: 1 });
-    await version.collection('chunks').doc('0').set({ facts: [{ partition: 'a', group: 'x', units: '3' }] });
-    for (const reader of [owner, member]) await version.collection('audience').doc(reader.uid).set({ generation: 1, partitions: '*' });
+  const calls = [];
+  let denyCore = false;
+  async function core(token, body) {
+    calls.push({ token, body });
+    if (denyCore) throw new LingxiDataError(403, 'DATA_ACCESS_REQUIRED');
+    const { command } = body;
+    if (command.action === 'discover') return { resources: shares, cursor: null };
+    assert.equal(command.action, 'openReport');
+    const share = shares.find(entry => entry.via === body.via && entry.reference.dataset === body.dataset && entry.reference.release === command.release);
+    if (!share) throw new LingxiDataError(403, 'DATA_ACCESS_REQUIRED');
+    return { reference: share.reference, title: 'Orders', metric: { kind: 'count' }, cursor: null, groups: [{ group: 'x', units: '3' }, { group: 'y', units: '1' }] };
   }
-  const records = createBotDataRecords({ db, clock: () => now });
+  async function share(entry, seq, readers = {}) {
+    const { dataset, release: id } = entry.reference;
+    await db.doc(`datasetV2/${dataset}/grants/${entry.via}`).set({ message: `message_${entry.via}`, readers, status: 'active' });
+    await db.doc(`teams/${teamId}/conversations/${group}/messages/message_${entry.via}`).set({ seq, text: `${dataset} ${id}` });
+  }
+  for (const [index, entry] of shares.entries()) await share(entry, index + 1, entry.reference.dataset === narrowed ? { [member.uid]: { fields: ['a'] } } : {});
+  const reports = createBotReportData({ db, core, clock: () => now });
   const { taskId, expectedLastChangeSeq } = await ask(group, owner);
   const started = await execute('startTask', { ...host, taskId, expectedLastChangeSeq });
   const proof = { ...host, teamId, generation: 1, taskId, permitId: started.permitId, expectedLastChangeSeq };
-  const offers = () => records.offers(owner.uid, { action: 'botDataOffers', ...proof });
-  const operate = (operation, stepId) => records.operate(owner.uid, { action: 'botDataOperation', ...proof, accessVersion: 1, operation, ...(stepId ? { stepId } : {}) });
-  return { records, proof, offers, operate, grant };
+  const offers = () => reports.offers(owner.uid, 'host-token', { action: 'botDataOffers', ...proof });
+  const operate = (operation, stepId) => reports.operate(owner.uid, 'host-token', { action: 'botDataOperation', ...proof, accessVersion: 1, operation, ...(stepId ? { stepId } : {}) });
+  return { reports, proof, offers, operate, calls, share, deny: () => { denyCore = true; } };
 }
 const denied = { code: 'DATA_ACCESS_REQUIRED', status: 403 }, invalid = { code: 'INVALID_DATA_REQUEST', status: 400 };
 const narrowGroup = (scope, expectedRevision, sharedBotId = botId) => narrow(scope, expectedRevision, { conversationId: group, sharedBotId, actor: owner });
-const totals = dataset => ({ action: 'getReport', dataset, release });
-const reviewOf = (dataset, more = {}) => ({ action: 'openReportReview', dataset, release, partition: 'a', group: 'x', ...more });
+const totals = (dataset, id = release) => ({ action: 'getReport', dataset, release: id });
+const reviewOf = (dataset, more = {}) => ({ action: 'openReportReview', dataset, release, group: 'x', ...more });
 
-test('data offers: a dataset is offered only if the Bot published it, the Chat leaves it and it holds a report, with the published flags', options, async () => {
-  const { offers } = await dataFixture();
-  // Five datasets have a live grant that allows editing and report review. The Bot published four with a report: with both, read-only, and without review; the fifth holds no report.
+test('data offers: a dataset is offered only if the Bot published it, the Chat leaves it and a report was shared to every reader alike, with the published flags', options, async () => {
+  const { offers, calls } = await dataFixture();
+  // Six datasets hold a report share. The Bot published five: with both flags, read-only, without review, and two more with both. One of those is narrowed per reader, one has no share.
   assert.deepEqual(await offers(), { datasets: [{ dataset: sold, version: 1, write: true, reportReview: true }, { dataset: counted, version: 1, write: false },
-    { dataset: reviewless, version: 1, write: true }] });
+    { dataset: reviewless, version: 1, write: false }] });
+  assert.equal(calls[0].token, 'host-token', 'Core is asked as the host user');
+  assert.deepEqual(calls[0].body.command.scope, { kind: 'conversation', destination: { team: teamId, conversation: group } });
 
   await narrowGroup({ datasets: [{ source: 'orders', dataset: counted }, { source: 'orders', dataset: reviewless }, { source: 'orders', dataset: plain }] }, 0);
-  assert.deepEqual(await offers(), { datasets: [{ dataset: counted, version: 1, write: false }, { dataset: reviewless, version: 1, write: true }] }, 'narrowing reaches the run that is going');
+  assert.deepEqual(await offers(), { datasets: [{ dataset: counted, version: 1, write: false }, { dataset: reviewless, version: 1, write: false }] }, 'narrowing reaches the run that is going');
   await narrowGroup({ datasets: [] }, 1);
   assert.deepEqual(await offers(), { datasets: [] });
   await narrowGroup(null, 2);
   assert.equal((await offers()).datasets.length, 3);
 });
 
-test('data offers: a Bot published without a scope is offered nothing, grant or not', options, async () => {
-  const { offers, operate } = await dataFixture({ withoutScope: true });
+test('data offers: a Bot published without a scope is offered nothing, share or not, and a host Core does not admit is offered nothing', options, async () => {
+  const none = await dataFixture({ withoutScope: true });
+  assert.deepEqual(await none.offers(), { datasets: [] });
+  await assert.rejects(none.operate(totals(sold)), denied);
+  await assert.rejects(none.operate(reviewOf(sold), 'step_0001'), denied);
+});
+
+test('data offers: a host that is no reader of the Chat is offered nothing', options, async () => {
+  const { offers, deny } = await dataFixture();
+  deny();
   assert.deepEqual(await offers(), { datasets: [] });
-  await assert.rejects(operate(totals(sold)), denied);
-  await assert.rejects(operate(reviewOf(sold), 'step_0001'), denied);
 });
 
 test('data operations: only a report is read or reviewed, inside the published and narrowed datasets and the published flags', options, async () => {
-  const { operate } = await dataFixture();
-  assert.deepEqual((await operate(totals(sold))).points, [{ group: 'x', value: '3' }]);
-  assert.deepEqual((await operate(totals(counted))).points, [{ group: 'x', value: '3' }]);
+  const { operate, calls } = await dataFixture();
+  const read = await operate(totals(sold));
+  assert.deepEqual(read.groups, [{ group: 'x', units: '3' }, { group: 'y', units: '1' }]);
+  assert.equal(read.release, release);
+  assert.equal(calls.at(-1).body.via, `grant_${sold}_${release.slice(0, 4)}`, 'through the share, as the host user');
+  assert.equal((await operate(totals(counted))).groups.length, 2);
   // The operations on plain records are gone: they are refused like any unknown one.
   for (const operation of [{ action: 'describe', dataset: sold }, { action: 'list', dataset: sold, limit: 5 },
     { action: 'get', reference: { dataset: sold, record: 'record_0001', revision: 1, schemaVersion: 1 } },
     { action: 'put', dataset: sold, record: 'record_0001', expectedRevision: 0, schemaVersion: 1, value: { title: 'Order' } }]) {
     await assert.rejects(operate(operation, operation.action === 'put' ? 'step_0001' : undefined), invalid, operation.action);
   }
-  // A dataset that holds no report has nothing to read, though the Bot published it and holds a grant.
+  // A dataset with no share into this Chat, or one shared to each reader differently, has nothing the Bot may read.
   await assert.rejects(operate(totals(plain)), { code: 'DATA_NOT_FOUND' });
-  // A grant for a dataset the Bot never published is not used.
+  await assert.rejects(operate(totals(narrowed)), { code: 'DATA_NOT_FOUND' });
+  await assert.rejects(operate(totals(sold, 'c'.repeat(64))), { code: 'DATA_NOT_FOUND' });
+  // A dataset the Bot never published is not used, shared or not.
   await assert.rejects(operate(totals(unlisted)), denied);
   // A report review needs its own published flag.
   await assert.rejects(operate(reviewOf(reviewless), 'step_0002'), denied, 'published with write but without review');
@@ -277,18 +298,25 @@ test('data operations: only a report is read or reviewed, inside the published a
   assert.equal(opened.state, 'open');
   assert.deepEqual(await operate(reviewOf(sold), 'step_0005'), opened, 'the same step answers the same case');
   await assert.rejects(operate(reviewOf(sold, { group: 'y' }), 'step_0005'), { code: 'DATA_CONFLICT' });
+  await assert.rejects(operate(reviewOf(sold, { group: 'z' }), 'step_0006'), denied, 'a group the report does not hold');
   // A review is a step with an id; a read is not.
   await assert.rejects(operate(reviewOf(sold)), invalid);
-  await assert.rejects(operate(totals(sold), 'step_0006'), invalid);
+  await assert.rejects(operate(totals(sold), 'step_0007'), invalid);
 
   // And the Chat can take a dataset back while the run goes on.
   await narrowGroup({ datasets: [{ source: 'orders', dataset: counted }] }, 0);
   await assert.rejects(operate(totals(sold)), denied);
-  await assert.rejects(operate(reviewOf(sold), 'step_0007'), denied);
-  assert.deepEqual((await operate(totals(counted))).points, [{ group: 'x', value: '3' }]);
+  await assert.rejects(operate(reviewOf(sold), 'step_0008'), denied);
+  assert.equal((await operate(totals(counted))).groups.length, 2);
+});
+
+test('data operations: no release means the newest report shared into the Chat, by the sequence of its message', options, async () => {
+  const { operate } = await dataFixture({ shares: [reportOf(sold), reportOf(sold, newer)] });
+  assert.equal((await operate(totals(sold, null))).release, newer);
+  assert.equal((await operate(totals(sold, release))).release, release);
 });
 
 test('the Bot data path has offers and operations only: no access, rule, settings or handoff', options, async () => {
-  const { records } = await dataFixture();
-  assert.deepEqual(Object.keys(records).sort(), ['offers', 'operate']);
+  const { reports } = await dataFixture();
+  assert.deepEqual(Object.keys(reports).sort(), ['offers', 'operate']);
 });

@@ -1,5 +1,7 @@
 # LingXi Data 的版本化报表
 
+> 状态（D1 P1）：服务端的 v1 路由 `/v1/teams/data`、数据源管理、私有预览和 `reportContext`、`prepareReport`、`publishReport`、`limitReportReader` 命令已删除。报表改用 Dataset v3 的 `prepareCapture`、`publishCapture` 和 `openReport`，由所有者的提供方主机签名（见 `apps/firebase/deploy/DATA_API.md`）。Bot 读取已分享的报表走同一网关，`openReportReview` 只在报表含该分组时记录一次复核单。下面的产品命令表、数据源导入和 Desktop 采集描述的是旧流程，等 D1 的 P2、P3 重写。
+
 用户在个人 Chat、Team 或 Desktop 中选择数据源、权限分区、分组和指标，预览实际会发布的分区汇总与读者范围，再确认发布。Chat 传递 `lingxi-data:release/<dataset>/<release>`。每次打开由服务端用当前身份读取该版本。“查看最新”读取同一目标数据集最后一次成功发布的版本。
 
 ## 输入与冻结
@@ -27,7 +29,7 @@
 
 共享 Bot 同时受任务许可、部署版本、数据集授权和发布者的报表 Bot 名单限制。计算输入取会话成员当前均可接收的分区交集。创建复核单另外要求显式授予该动作。私有源预览任务仍受独立执行边界约束。Local App 通过已绑定的数据集别名调用同一服务，受应用声明的读写级别和当前账号约束。
 
-验收使用隔离的 Firebase 与 MySQL。`apps/firebase/scripts/test-lingxi-data.py` 加 `--private-preview --postgres-bin` 时，另用真实 PostgreSQL 源依次走通注册、本机宿主、预览和签名报表发布，并确认每种新数据库类型都能注册。LingXi Data 自身的 `tests/acceptance.py` 对 PostgreSQL、SQLite、Redis 和 MongoDB 各启动一个真实服务。检查超过一个记录页的输入、超出 JavaScript 安全整数的金额、并发发布、读者权限变化、原始快照和最新版本、源离线、Bot 任务与独立业务回执。Web、Desktop 和原生移动端均从消息中的引用打开报表。移动端 Local App 通过系统默认浏览器进入。
+验收使用隔离的 Firebase 与 MySQL。LingXi Data 自身的 `tests/acceptance.py` 和 `tests/providers.py` 对 PostgreSQL、SQLite、Redis 和 MongoDB 各启动一个真实服务。检查超过一个记录页的输入、超出 JavaScript 安全整数的金额、并发发布、读者权限变化、原始快照和最新版本、源离线、Bot 任务与独立业务回执。Web、Desktop 和原生移动端均从消息中的引用打开报表。移动端 Local App 通过系统默认浏览器进入。
 
 签名 Desktop 联验使用 Flare 的 development 通道。构建时将 `LINGXI_SIGNED_REPORT_STAGING` 指向 staging 输出的端点日志。运行验收时设置 `LINGXI_DATA_SIGNED_REPORT_QA=1`、`LINGXI_DATA_STAGING_ENDPOINTS`、已发到 Chat 的 `LINGXI_TEST_REPORT_LINK` 和数据源启动参数。验收包只在独立诊断账号槽位中连接本机 demo 项目。测试先以读者和所有者各打开一次 Chat 报表，再用系统钥匙串里的临时签名密钥生成一个新版本，并独立检查持久复核单。
 

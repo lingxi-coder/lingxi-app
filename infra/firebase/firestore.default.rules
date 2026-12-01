@@ -165,6 +165,10 @@ service cloud.firestore {
     match /users/{uid}/inboxBadges/{shard} { allow read: if isSelf(uid); }
     match /users/{uid}/inboxSignals/{shard} { allow read: if isSelf(uid); }
 
+    // Dataset v3 data providers and live-session handshakes (docs: apps/firebase/deploy/DATA_API.md). Only the Data API reads or writes them.
+    match /dataProviders/{provider}/{document=**} { allow read, write: if false; }
+    match /datasetV2LiveSessions/{session} { allow read, write: if false; }
+
     // Model-provider keys, sealed. Only llmApi reads or writes them; no client, not even the owner, reads a record.
     match /llmVault/{document=**} { allow read, write: if false; }
 

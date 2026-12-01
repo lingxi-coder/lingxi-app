@@ -216,6 +216,30 @@ test('teams: unimplemented App, task, invite and epoch writes remain denied', op
     await assertFails(getDoc(ref(alice, path)));
   }
 });
+test('data: providers, their live-dataset index and receipts, and live sessions are server-only, even for their owner and requester', options, async () => {
+  const documents = {
+    'dataProviders/orders_db': { owner: 'alice', kind: 'postgres', name: 'Orders', hostKey: 'k', device: 'Mac', version: 1, enabled: true },
+    'dataProviders/orders_db/liveDatasets/orders': { dataset: 'orders' },
+    'dataProviders/orders_db/datasetV2Operations/receipt01': { digest: 'd' },
+    'datasetV2LiveSessions/session_01': { dataset: 'orders', provider: 'orders_db', requester: 'bob', status: 'waiting', expires: Date.now() + 300000 },
+    'datasetV2/orders': { owner: { kind: 'user', id: 'alice' }, mode: 'live' },
+  };
+  for (const [path, value] of Object.entries(documents)) await admin.doc(path).set(value);
+  const open = environment.unauthenticatedContext().firestore();
+  for (const db of [user('alice'), user('bob'), user('owner'), open]) {
+    for (const path of Object.keys(documents)) {
+      await assertFails(getDoc(doc(db, path)), path);
+      await assertFails(setDoc(doc(db, path.replace(/[^/]+$/u, 'injected01')), { owner: 'alice' }), path);
+      await assertFails(updateDoc(doc(db, path), { enabled: false }), path);
+      await assertFails(deleteDoc(doc(db, path)), path);
+    }
+    await assertFails(getDocs(query(collection(db, 'dataProviders'), where('owner', '==', 'alice'))));
+    await assertFails(getDocs(query(collection(db, 'datasetV2LiveSessions'), where('requester', '==', 'bob'))));
+    await assertFails(getDocs(query(collection(db, 'dataProviders/orders_db/liveDatasets'))));
+  }
+  assert.equal((await admin.doc('dataProviders/orders_db').get()).data().enabled, true);
+  assert.equal((await admin.doc('datasetV2LiveSessions/session_01').get()).data().status, 'waiting');
+});
 test('teams: durable wait records are server-only, even for the recipient and the Bot maintainer', options, async () => {
   const wait = { schemaVersion: 1, waitId: 'wait_0001', taskId: 'task_0001', conversationId: 'bot-chat', sharedBotId, kind: 'human_input',
     recipient: { uid: 'alice', generation: 1 }, state: 'pending', expiresAt: Date.now() + 60000 };

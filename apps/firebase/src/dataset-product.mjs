@@ -2,9 +2,15 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DATA_CONTRACT_SHA256, DATA_PROTOCOL_VERSION, isResourceRef } from './dataset-resource.mjs';
 import { deliverDatasetTaskOutput } from './dataset-task-delivery.mjs';
-import { LingxiDataError } from './lingxi-data.mjs';
+import { LingxiDataError } from './data-error.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
 import { TeamMessagesStore } from './team-messages.mjs';
+
+/** Every Core call has this long; a host's `liveHost` waits for an offer up to 20 s, so it alone is given 5 s more than that. */
+const commandTimeoutMs = 30_000;
+const liveHostTimeoutMs = 25_000;
+/** Core's provider and live-session refusals (contract `live.errors` and `backing.liveDataset`): the one thing a client must tell apart from a plain 4xx or 503. */
+const coreRefusals = new Set(['PROVIDER_OFFLINE', 'LIVE_GRANT_CHANGED', 'PROVIDER_IN_USE', 'LIVE_DATASET', 'NOT_LIVE_DATASET', 'LIVE_PARTITION_UNAVAILABLE']);
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
 const projection = z.object({ fields: z.array(id).min(1).max(64).optional(),
@@ -39,10 +45,10 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
     }
     verifiedUntil = Date.now() + 60_000;
   }
-  async function forward(path, authorization, body, signal, delegated = false) {
+  async function forward(path, authorization, body, signal, delegated = false, timeoutMs = commandTimeoutMs) {
     checking ??= checkContract().finally(() => { checking = undefined; });
     await checking;
-    const timeout = AbortSignal.timeout(30_000);
+    const timeout = AbortSignal.timeout(timeoutMs);
     const budget = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const init = { method: 'POST', redirect: 'error', cache: 'no-store',
       headers: { ...(authorization ? { Authorization: authorization } : {}), 'Content-Type': 'application/json' },
@@ -72,6 +78,8 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
       throw new LingxiDataError(503, 'DATA_UNAVAILABLE');
     }
     if (!response.ok) {
+      const refusal = await response.json().then(value => value?.error, () => undefined);
+      if (coreRefusals.has(refusal)) throw new LingxiDataError(response.status, refusal);
       const codes = { 400: 'INVALID_DATA_REQUEST', 401: 'DATA_ACCESS_REQUIRED', 403: 'DATA_ACCESS_REQUIRED',
         404: 'DATA_NOT_FOUND', 409: 'DATA_CONFLICT', 410: 'DATA_BACKFILL_REQUIRED', 429: 'DATA_QUOTA', 503: 'DATA_UNAVAILABLE' };
       throw new LingxiDataError(response.status, codes[response.status] ?? 'DATA_UNAVAILABLE');
@@ -80,7 +88,7 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
   }
   function command(token, body, signal, delegated = false) {
     const path = body?.command?.action === 'publishCapture' ? '/v2/report-captures' : '/v2/datasets';
-    return forward(path, 'Bearer ' + token, body, signal, delegated);
+    return forward(path, 'Bearer ' + token, body, signal, delegated, body?.command?.action === 'liveHost' ? liveHostTimeoutMs : commandTimeoutMs);
   }
   async function datasets(db, user, token, body, signal) {
     if (body?.action !== 'share') return command(token, body, signal);

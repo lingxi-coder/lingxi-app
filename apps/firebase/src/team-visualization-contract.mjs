@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { isResourceRef } from './dataset-resource.mjs';
-import { LingxiDataError } from './lingxi-data.mjs';
+import { LingxiDataError } from './data-error.mjs';
 import { cancelVisualizationCleanup, rowRef } from './team-visualization-storage.mjs';
 
 export const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);

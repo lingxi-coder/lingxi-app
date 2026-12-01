@@ -9,10 +9,11 @@ internal sealed interface DatasetResourceRef {
     data class Snapshot(val dataset: String, val snapshot: String) : DatasetResourceRef
     data class ReportRelease(val dataset: String, val release: String) : DatasetResourceRef
     data class PageVersion(val page: String, val version: String) : DatasetResourceRef
+    data class Provider(val provider: String) : DatasetResourceRef
 
     companion object {
-        const val PROTOCOL_VERSION = 2
-        const val CONTRACT_SHA256 = "6cd49a190a7186495ff12756d050110b3c983eb09104a9708df30f163810b9fc"
+        const val PROTOCOL_VERSION = 3
+        const val CONTRACT_SHA256 = "ff9efb740ddbccc7adb1bd39304d232401248c5babe51336e163bb6099a4703e"
         private val idPattern = Regex("[A-Za-z0-9_-]{1,64}")
         private val digestPattern = Regex("[a-f0-9]{64}")
 
@@ -55,6 +56,11 @@ internal sealed interface DatasetResourceRef {
                     val page = (v.opt("page") as? String)?.takeIf(idPattern::matches) ?: return null
                     val version = (v.opt("version") as? String)?.takeIf(digestPattern::matches) ?: return null
                     PageVersion(page, version)
+                }
+                "provider" -> {
+                    if (keys != setOf("kind", "provider")) return null
+                    val provider = (v.opt("provider") as? String)?.takeIf(idPattern::matches) ?: return null
+                    Provider(provider)
                 }
                 else -> null
             }

@@ -156,11 +156,9 @@ const payloads = {
   submit: z.object({ ...thread, channelMode: z.enum(['chat', 'posts']).optional(), messageId: executionId, changeId: executionId, text: z.string().refine(value => Buffer.byteLength(value, 'utf8') <= 8192),
     targets: z.array(executionId).max(8).refine(unique), replyTo: executionId.optional(),
     mentionEntities: mentionEntitiesSchema.optional(), formats: messageFormatsSchema.optional(),
-    privateDataSource: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u).optional(),
     attachments: z.array(executionId).min(1).max(attachmentLimits.messageFiles).refine(unique).optional() }).strict()
     .refine(value => value.targets.length > 0 || value.attachments !== undefined).refine(value => value.text.length > 0 || value.attachments !== undefined)
-    .refine(value => validMentionEntities(value.text, value.mentionEntities) && validMessageFormats(value.text, value.formats))
-    .refine(value => !value.privateDataSource || (value.targets.length === 1 && !value.replyTo && !value.attachments && !value.mentionEntities?.length && !value.formats?.length)),
+    .refine(value => validMentionEntities(value.text, value.mentionEntities) && validMessageFormats(value.text, value.formats)),
   // Files in a message (detailed design 19): uploaded for one Chat in parts of at most 700 KiB, checked as a whole, then carried by a message.
   createUpload: z.object({ ...thread, uploadId: executionId, name: fileName, mime: z.enum(attachmentTypes),
     byteLength: z.number().int().min(1).max(attachmentLimits.fileBytes), sha256: digest }).strict(),
@@ -171,17 +169,17 @@ const payloads = {
   revokeAttachment: z.object({ attachmentId: executionId, changeId: executionId }).strict(),
   publishChannelMessage: z.object({ ...host, ...thread, text, channelMode: z.enum(['chat', 'posts']) }).strict(),
   listHostTasks: z.object({ ...host, after: executionId.optional() }).strict(),
-  startTask: z.object({ ...host, ...task, expectedLastChangeSeq: cursor, permitNonce: permitNonce.optional(), privateData: z.literal(true).optional() }).strict(),
+  startTask: z.object({ ...host, ...task, expectedLastChangeSeq: cursor, permitNonce: permitNonce.optional() }).strict(),
   prepareTask: z.object({ ...host, ...task }).strict(),
   validateTask: z.object({ ...host, ...task, permitId: executionId, expectedLastChangeSeq: cursor }).strict(),
-  completeTask: z.object({ ...result, privateData: z.literal(true).optional(),
+  completeTask: z.object({ ...result,
     // `declined`: the Bot of an optional task chose not to answer. Nothing is posted, so there is no text or document.
     outcome: z.enum(['completed', 'failed', 'declined']),
   }).strict().refine(value => !value.revises || value.document, 'A revision needs its document')
-    .refine(value => value.privateData || value.outcome === 'declined' ? value.text === '' && !value.document && !value.readFiles : value.text.length > 0,
-      'Only a private or declined run has no reply'),
+    .refine(value => value.outcome === 'declined' ? value.text === '' && !value.document && !value.readFiles : value.text.length > 0,
+      'Only a declined run has no reply'),
   // A run's finished reply that its maintainer wants to approve before it is posted (the Bot's `approval` setting): exactly what `completeTask` carries for a
-  // run that completed, kept by the service instead of posted. Never a private-data run, a failure or a decline: those end as they do without it.
+  // run that completed, kept by the service instead of posted. Never a failure or a decline: those end as they do without it.
   holdReply: z.object({ ...result, outcome: z.literal('completed') }).strict().refine(value => !value.revises || value.document, 'A revision needs its document')
     .refine(value => value.text.length > 0, 'A held reply has text'),
   // The maintainer's side of it: the replies of one of their Bots that wait (optionally in one Chat), and the decision on one. An approval may carry the

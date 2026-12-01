@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { LingxiDataError } from './lingxi-data.mjs';
+import { LingxiDataError } from './data-error.mjs';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
 const resource = { page: id, version: z.string().regex(/^[a-f0-9]{64}$/u) };

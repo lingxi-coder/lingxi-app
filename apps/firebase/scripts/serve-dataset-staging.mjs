@@ -11,6 +11,7 @@ import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { createPrivateDatasetFetch } from '../src/dataset-cloud-run.mjs';
+import { createBotReportData } from '../src/bot-report-data.mjs';
 import { createDatasetGateway } from '../src/dataset-product.mjs';
 import { FriendsStore } from '../src/friends.mjs';
 import { createDatasetAgentTurn, firestoreDatasetTurns } from '../src/dataset-agent-turn.mjs';
@@ -68,6 +69,7 @@ const handle = createTeamsHandler({ store: new TeamsStore(db), friends: new Frie
   verifyToken: verifySession, datasets: (...args) => next().datasets(...args),
   datasetCommand: (...args) => next().command(...args), datasetRuns: (...args) => next().run(...args),
   datasetPages: pages?.execute, datasetRender: renderDataset, visualizations,
+  botData: createBotReportData({ db, core: (...args) => next().command(...args) }),
   createCustomToken: uid => auth.createCustomToken(uid), origins });
 const browser = createDatasetBrowserHttp({
   origin: process.env.LINGXI_DATASET_BROWSER_ORIGIN,

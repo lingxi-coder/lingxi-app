@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { LingxiDataError } from './lingxi-data.mjs';
+import { LingxiDataError } from './data-error.mjs';
 
 const root = '/v1/dataset-browser';
 const proof = /^[A-Za-z0-9_-]{43}$/u;

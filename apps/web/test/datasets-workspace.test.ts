@@ -47,7 +47,7 @@ scenario('the workspace lists LingXi Cloud datasets by title and opens the first
   withDom(context);
   const { api, asked, actions } = fake();
   const page = await mount(still, workspace(api));
-  assert.deepEqual(asked[0], { protocol: 2, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25 } });
+  assert.deepEqual(asked[0], { protocol: 3, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25 } });
   assert.match(page.text(), /LingXi Cloud/u);
   const items = page.byClass('tw-dsw-item');
   assert.deepEqual(items.map(textOf), ['Orders', 'Notes']);

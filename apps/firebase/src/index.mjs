@@ -35,7 +35,7 @@ import { deliverDatasetTaskOutput } from './dataset-task-delivery.mjs';
 import { createPrivateDatasetFetch } from './dataset-cloud-run.mjs';
 import { createDatasetAgentTurn, firestoreDatasetTurns } from './dataset-agent-turn.mjs';
 import { createDatasetGateway } from './dataset-product.mjs';
-import { createProductDataTransport } from './lingxi-data-product.mjs';
+import { createBotReportData } from './bot-report-data.mjs';
 import { createTeamMarketEligibilityHandler, TeamMarketEligibilityStore } from './team-market-eligibility.mjs';
 import { createLlmHandler } from './llm-api.mjs';
 import { VaultStore, parseKeyring } from './llm-vault.mjs';
@@ -100,9 +100,7 @@ const datasetOrigin = process.env.LINGXI_DATASET_ORIGIN;
 const datasetGateway = createDatasetGateway(datasetOrigin,
   datasetOrigin && process.env.LINGXI_DATASET_PRIVATE_RUN === '1' ? createPrivateDatasetFetch(datasetOrigin) : fetch,
   token => getAuth(app).verifyIdToken(token, true));
-const productDataOrigin = process.env.LINGXI_DATA_PRODUCT_ORIGIN;
-const productData = createProductDataTransport(productDataOrigin,
-  productDataOrigin && process.env.LINGXI_DATA_PRODUCT_PRIVATE_RUN === '1' ? createPrivateDatasetFetch(productDataOrigin) : fetch);
+const botReportData = datasetGateway ? createBotReportData({ db: teamsDb, core: datasetGateway.command }) : undefined;
 const datasetBrowserHandler = createDatasetBrowserHttp({
   origin: process.env.LINGXI_DATASET_BROWSER_ORIGIN,
   call: datasetGateway?.browser,
@@ -128,7 +126,7 @@ const teamsHandler = createTeamsHandler({ store: new TeamsStore(teamsDb), friend
   datasetRender: renderKey && renderOrigin && datasetPages ? (...args) => (renderDataset ??= createDatasetRender({
     origin: renderOrigin, secret: renderKey.value(), pages: datasetPages, db: teamsDb,
   }))(...args) : undefined,
-  data: productData,
+  botData: botReportData,
   verifyToken: token => getAuth(app).verifyIdToken(token, true),
   createCustomToken: uid => getAuth(app).createCustomToken(uid),
   origins: browserOrigins });

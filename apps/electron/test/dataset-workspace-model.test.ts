@@ -9,8 +9,8 @@ const draft = (label: string, kind: FieldDraft['kind'] = 'string', required = fa
 
 test('a request names the contract version, the dataset, the operation and the command', () => {
   assert.deepEqual(datasetRequest('d1', 'put', { record: 'r' }, 'op1', 'grant1'),
-    { protocol: 2, dataset: 'd1', via: 'grant1', operation: 'op1', command: { action: 'put', record: 'r' } });
-  assert.deepEqual(datasetRequest('', 'discover', { scope: { kind: 'mine' } }), { protocol: 2, dataset: '', command: { action: 'discover', scope: { kind: 'mine' } } });
+    { protocol: 3, dataset: 'd1', via: 'grant1', operation: 'op1', command: { action: 'put', record: 'r' } });
+  assert.deepEqual(datasetRequest('', 'discover', { scope: { kind: 'mine' } }), { protocol: 3, dataset: '', command: { action: 'discover', scope: { kind: 'mine' } } });
 });
 
 test('field IDs are valid IDs derived from the label and never repeat', () => {

@@ -6,7 +6,6 @@ import { serviceBotCommand, sharedBotCommand } from './shared-bot-commands.mjs';
 import { serviceScope } from './hosted-bot-service.mjs';
 import { confirmShareDelivery } from './dataset-message-grant.mjs';
 import { confirmVisualizationDelivery, fail as visualizationError, visualizationChannelEnabled } from './team-visualization-contract.mjs';
-import { allowedPrivateSource } from './lingxi-data-sources.mjs';
 import { messagePreview } from './team-message-preview.mjs';
 import { channelMessageFields, countPostReply, mayPost } from './channel-settings.mjs';
 import { prepareSharedConversation } from './team-conversations.mjs';
@@ -36,8 +35,6 @@ const transferMs = 7 * 24 * 60 * 60 * 1000, openTransfer = state => state === 'o
 const revisionLimit = 200;
 const byUid = members => [...members].sort((a, b) => a.uid.localeCompare(b.uid));
 /** An interrupted operation of these categories may be sent again: the receiver returns the same receipt. */
-const privateTaskBlocked = new Set(['pauseTask', 'continueTask', 'delegateTask', 'detachDelegation', 'recordOperation', 'settleOperation',
-  'resolveOperation', 'readTaskList', 'writeTaskList']);
 const replaySafe = new Set(['read', 'store_idempotent', 'provider_idempotent']);
 const operationLimit = 64;
 /** An operation whose outcome nobody has established: it blocks every further model execution of its task. */
@@ -168,9 +165,6 @@ export class SharedBotsStore {
         if (grantsCapability(action) && receipt.granted === true) return { execute: false, taskId: p.taskId };
         // Reads recheck current ACL below; a cached read receipt must not bypass revocation.
         if (!grantsCapability(action) && !readActions.has(action)) return receipt.response;
-      }
-      if (privateTaskBlocked.has(action) && (await tx.get(team.collection('tasks').doc(p.taskId))).data()?.privateDataSource) {
-        deny(403, 'DATA_PRIVATE_TASK');
       }
       const teamDirectory = !service && teamDoc.data().kind !== 'pair';
       const context = { tx, team, self, identity, user, command, now, service, teamDirectory, datasetShare, fromPage: Boolean(pageAuthority), visualizationOutput };
@@ -596,7 +590,7 @@ export class SharedBotsStore {
     if (c.executionPolicy && p.targets.some(id => !c.executionPolicy.targets.includes(id))) deny(403, 'CONVERSATION_POLICY_REQUIRED');
     const [message, change] = await tx.getAll(ref.collection('messages').doc(p.messageId), ref.collection('changes').doc(p.changeId));
     if (datasetShare) {
-      if (c.kind !== 'bot_dm' || p.privateDataSource || delegation) deny(400, 'INVALID_INPUT');
+      if (c.kind !== 'bot_dm' || delegation) deny(400, 'INVALID_INPUT');
       await confirmShareDelivery(tx, team, c, { teamId: team.id, conversationId: p.conversationId,
         messageId: p.messageId, text: p.text }, identity.uid, datasetShare);
     }
@@ -605,12 +599,6 @@ export class SharedBotsStore {
     if (message.exists || change.exists) {
       if (change.data()?.submissionDigest !== digest) deny(409, 'MESSAGE_ID_CONFLICT');
       return change.data().submissionReceipt;
-    }
-    let privateData;
-    if (p.privateDataSource) {
-      if (service) deny(403, 'DATA_PRIVATE_TASK');
-      const { binding } = await allowedPrivateSource(tx, this.db, team, p.privateDataSource, p.conversationId, p.targets[0], identity);
-      privateData = { privateDataSource: p.privateDataSource, privateDataVersion: binding.version };
     }
     const memberRefs = mentionMemberRefs(team, c, p.mentionEntities, identity.uid);
     if (!memberRefs) deny(409, 'MENTION_TARGET_REQUIRED');
@@ -656,14 +644,14 @@ export class SharedBotsStore {
     const locks = await all(p.targets.map(id => team.collection('chatExecutionLocks').doc(hash([id, p.conversationId]))));
     for (const [i, snapshot] of quotas.entries()) if ((snapshot.data()?.used ?? 0) + increments[i] > limits[i]) deny(429, 'REQUEST_QUOTA_EXCEEDED');
     // In a Bot DM every message asks the Bot; with auto-reply on there, the Bot may still decide that one needs no answer.
-    const dmOptional = !p.privateDataSource && !delegation && !datasetShare && c.kind === 'bot_dm' && !!c.autoReply?.targets.includes(c.sharedBotId) && !!bots[0]?.data().autoReply;
-    const unaskedTasks = p.privateDataSource || delegation || fromPage ? null : await this.optionalTasks(tx, team, c, p, identity, p.targets, now, replied);
+    const dmOptional = !delegation && !datasetShare && c.kind === 'bot_dm' && !!c.autoReply?.targets.includes(c.sharedBotId) && !!bots[0]?.data().autoReply;
+    const unaskedTasks = delegation || fromPage ? null : await this.optionalTasks(tx, team, c, p, identity, p.targets, now, replied);
     const seq = c.lastSeq + 1, changeSeq = c.lastChangeSeq + 1;
     if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
     const tasks = p.targets.map(sharedBotId => ({ sharedBotId, taskId: admissionId(p.messageId, sharedBotId) }));
     const response = { messageId: p.messageId, changeId: p.changeId, changeSeq, tasks };
     const at = new Date(now);
-    const sharedText = p.privateDataSource ? 'Private data preview requested.' : p.text;
+    const sharedText = p.text;
     countPostReply(tx, ref, channelContent.postId);
     tx.create(ref.collection('messages').doc(p.messageId), { seq, changeSeq, changeId: p.changeId, text: sharedText, kind: 'text', author, ...channelContent,
       createdAt: at, ...(p.formats?.length ? { formats: p.formats } : {}), ...(tasks.length ? { taskIds: tasks.map(task => task.taskId) } : {}),
@@ -684,7 +672,7 @@ export class SharedBotsStore {
         // In a Bot DM a reply to the Bot's message, or its name, is a person speaking to it: the host does not judge that itself.
         addressed: dmOptional && addressedBots([{ sharedBotId: target.sharedBotId, name: bots[i].data().name }], { text: p.text, replied }).length > 0,
         offline: offlineHost[i], coMentioned: bots.filter((_, j) => j !== i).map(other => other.data().name) });
-      tx.create(team.collection('tasks').doc(target.taskId), { ...task, ...privateData,
+      tx.create(team.collection('tasks').doc(target.taskId), { ...task,
         // Asked for by another Bot (B8): part of the same root task, and shown in the maintainer's log as addressed to it, which it was.
         ...(delegation ? { rootTaskId: delegation.task.rootTaskId, delegation: delegation.task, triage: { action: 'run', source: 'rule', reason: 'addressed', at: now } } : {}) });
     }
@@ -778,7 +766,6 @@ export class SharedBotsStore {
     if (task.deadline <= now) deny(409, 'TASK_EXPIRED');
     if (!this.requesterAuthorized(bot, task)) deny(403, 'TASK_REVOKED');
     const conversation = await this.validateTask(tx, team, task);
-    if (task.privateDataSource) await this.checkPrivateSource(tx, team, task);
     if (action === 'validateTask') {
       if (p.expectedLastChangeSeq > conversation.data().lastChangeSeq) deny(409, 'INVALID_CHANGE_CURSOR');
       // A newer caller watermark cannot erase an edit/recall after the input actually admitted for this task.
@@ -789,8 +776,7 @@ export class SharedBotsStore {
     // A task that waited for another Bot's reply is answered by what the service recorded of it: the host keeps that before it asks to continue.
     const outcome = action === 'prepareTask' && (task.resume?.delegation || task.resume?.refusal) ? await waitOutcome(tx, team, task) : null;
     return { task: taskView(task, now), messageId: task.messageId, messageSeq: task.messageSeq, ...(outcome ? { wait: outcome } : {}),
-      ...(task.privateDataSource ? { privateDataSource: task.privateDataSource } : {}),
-      ...(!task.privateDataSource && conversation.data().kind === 'channel'
+      ...(conversation.data().kind === 'channel'
         && visualizationChannelEnabled(process.env.LINGXI_TEAM_VISUALIZATION_CHANNELS, team.id, task.conversationId) ? { visualizations: true } : {}),
       inputs: bot.grants, deployment, sourceLastChangeSeq: conversation.data().lastChangeSeq, conversationKind: conversation.data().kind,
       physicalDispatchesSpent: task.physicalDispatchesSpent, ...this.listOffer(bot, deployment), ...(delegates.length ? { delegates } : {}),
@@ -800,8 +786,8 @@ export class SharedBotsStore {
   }
   async inspectVisualizationCompletion(user, raw) {
     const command = sharedBotCommand.parse(raw), p = command.payload;
-    if (command.action !== 'completeTask' || p.outcome !== 'completed' || p.privateData) {
-      visualizationError(403, 'DATA_PRIVATE_TASK');
+    if (command.action !== 'completeTask' || p.outcome !== 'completed') {
+      visualizationError(403, 'EXECUTION_PERMIT_REQUIRED');
     }
     return this.db.runTransaction(async tx => {
       const team = this.db.doc(`teams/${command.teamId}`);
@@ -809,8 +795,7 @@ export class SharedBotsStore {
         team.collection('tasks').doc(p.taskId));
       const task = taskDoc.data();
       if (root.data()?.state !== 'active' || member.data()?.generation !== command.generation
-          || !task || task.deploymentId !== p.deploymentId || task.permitDigest !== hash(p.permitId)
-          || task.privateDataSource) visualizationError(403, 'EXECUTION_PERMIT_REQUIRED');
+          || !task || task.deploymentId !== p.deploymentId || task.permitDigest !== hash(p.permitId)) visualizationError(403, 'EXECUTION_PERMIT_REQUIRED');
       const { bot } = await this.checkHost(tx, team, memberIdentity(user.uid, member.data()), p);
       if (task.resultDigest) return { task, replay: true };
       if (task.state !== 'running' || p.finishedAt < task.attemptStartedAt || p.finishedAt > task.deadline || p.finishedAt > this.clock()) {
@@ -824,10 +809,6 @@ export class SharedBotsStore {
       if (!gate) return { task, publish: false };
       return { task, publish: gate.allowed && gate.c.kind === 'channel' };
     });
-  }
-  async checkPrivateSource(tx, team, task) {
-    const { binding } = await allowedPrivateSource(tx, this.db, team, task.privateDataSource, task.conversationId, task.sharedBotId, task.requester);
-    if (binding.version !== task.privateDataVersion) deny(403, 'TASK_REVOKED');
   }
   async sourceWatermarkCurrent(tx, conversation, task, watermark) {
     const current = conversation.data().lastChangeSeq;
@@ -904,8 +885,6 @@ export class SharedBotsStore {
     const { deployment, bot } = await this.checkHost(tx, team, identity, p);
     const ref = team.collection('tasks').doc(p.taskId), snapshot = await tx.get(ref), task = snapshot.data();
     if (!task || task.deploymentId !== p.deploymentId) deny(404, 'TASK_REQUIRED');
-    if (Boolean(task.privateDataSource) !== (p.privateData === true)) deny(403, 'DATA_PRIVATE_TASK');
-    if (task.privateDataSource) await this.checkPrivateSource(tx, team, task);
     if (task.state !== 'queued' || task.epoch >= 1) return { execute: false, taskId: p.taskId };
     if (task.deadline <= now) { tx.update(ref, { state: 'expired' }); return { execute: false, taskId: p.taskId }; }
     if (task.botRevision !== bot.identity.revision) deny(403, 'TASK_REVOKED');
@@ -936,7 +915,7 @@ export class SharedBotsStore {
     tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
     return { execute: true, permitId, task: taskView({ ...task, ...started }, now), deployment,
       inputs: bot.grants, messageId: task.messageId, messageSeq: task.messageSeq, ...(delegates.length ? { delegates } : {}),
-      ...(task.privateDataSource ? { privateDataSource: task.privateDataSource } : this.listOffer(bot, deployment)) };
+      ...this.listOffer(bot, deployment) };
   }
   async continueRun({ tx, team, identity, command, now }) {
     const p = command.payload;
@@ -1040,7 +1019,6 @@ export class SharedBotsStore {
     const { bot } = await this.checkHost(tx, team, identity, p);
     const ref = team.collection('tasks').doc(p.taskId), task = (await tx.get(ref)).data();
     if (!task || task.deploymentId !== p.deploymentId || task.permitDigest !== hash(p.permitId)) deny(403, 'EXECUTION_PERMIT_REQUIRED');
-    if (Boolean(task.privateDataSource) !== (p.privateData === true)) deny(403, 'DATA_PRIVATE_TASK');
     const { accountEpoch: _accountEpoch, ...stableResult } = p;
     const visualization = visualizationOutput?.descriptor;
     const resultDigest = hash(visualizationOutput ? { stableResult, artifactIntent: visualizationOutput.intent } : stableResult);
@@ -1057,13 +1035,6 @@ export class SharedBotsStore {
       tx.update(ref, { state: 'cancelled', resultDigest, replyId: null, artifactId: null, usage: p.usage, finishedAt: p.finishedAt, deliveredAt: now });
       if (lock?.taskId === p.taskId) tx.delete(lockRef);
       return { taskId: task.taskId, state: 'cancelled', replyId: null, artifactId: null };
-    }
-    if (task.privateDataSource) {
-      if (p.text || p.document || p.readFiles || p.revises || visualizationOutput || p.outcome === 'declined') deny(403, 'DATA_PRIVATE_TASK');
-      tx.update(ref, { state: p.outcome, resultDigest, replyId: null, artifactId: null, usage: p.usage,
-        finishedAt: p.finishedAt, deliveredAt: now });
-      if (lock?.taskId === p.taskId) tx.delete(lockRef);
-      return { taskId: task.taskId, state: p.outcome, replyId: null, artifactId: null };
     }
     // An unasked run whose Chat no longer lets its Bot answer, or whose message was edited or recalled, ends the same way: nobody asked it,
     // so nothing is posted, and the Chat is free for its Bot again at once instead of when the run's deadline passes.

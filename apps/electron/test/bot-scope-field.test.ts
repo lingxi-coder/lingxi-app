@@ -281,8 +281,8 @@ test('the desktop sources are the Local App host and the data service of the sig
   assert.deepEqual(calls, [
     ['sources', 'u1', { action: 'list' }],
     ['data', 'u1', { scope: { kind: 'team', teamId: 't1', conversationId: 'c1' }, command: { action: 'datasets' } }],
-    ['datasets', 'u1', { protocol: 2, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25 } }],
-    ['datasets', 'u1', { protocol: 2, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25, after: 'next' } }],
+    ['datasets', 'u1', { protocol: 3, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25 } }],
+    ['datasets', 'u1', { protocol: 3, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25, after: 'next' } }],
   ]);
 
   assert.equal(desktopScopeSources(host as never, undefined).data, undefined, 'no account, no data');

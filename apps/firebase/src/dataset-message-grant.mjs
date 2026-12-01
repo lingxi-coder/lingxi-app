@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { LingxiDataError } from './lingxi-data.mjs';
+import { LingxiDataError } from './data-error.mjs';
 
 function fail(status, code) { throw new LingxiDataError(status, code); }
 

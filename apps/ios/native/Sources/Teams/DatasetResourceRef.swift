@@ -2,14 +2,15 @@
 import Foundation
 
 enum DatasetResourceRef: Codable, Equatable, Sendable {
-    static let protocolVersion = 2
-    static let contractSHA256 = "6cd49a190a7186495ff12756d050110b3c983eb09104a9708df30f163810b9fc"
+    static let protocolVersion = 3
+    static let contractSHA256 = "ff9efb740ddbccc7adb1bd39304d232401248c5babe51336e163bb6099a4703e"
 
     case dataset(dataset: String)
     case record(dataset: String, record: String, revision: Int64, schemaVersion: Int64)
     case snapshot(dataset: String, snapshot: String)
     case reportRelease(dataset: String, release: String)
     case pageVersion(page: String, version: String)
+    case provider(provider: String)
 
     private struct Key: CodingKey {
         let stringValue: String
@@ -61,6 +62,11 @@ enum DatasetResourceRef: Codable, Equatable, Sendable {
             let version = try c.decode(String.self, forKey: Key("version"))
             guard version.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil else { throw invalid }
             self = .pageVersion(page: page, version: version)
+        case "provider":
+            guard keys == ["kind", "provider"] else { throw invalid }
+            let provider = try c.decode(String.self, forKey: Key("provider"))
+            guard provider.range(of: #"\A[A-Za-z0-9_-]{1,64}\z"#, options: .regularExpression) != nil else { throw invalid }
+            self = .provider(provider: provider)
         default: throw invalid
         }
     }
@@ -89,6 +95,9 @@ enum DatasetResourceRef: Codable, Equatable, Sendable {
             try c.encode("pageVersion", forKey: Key("kind"))
             try c.encode(page, forKey: Key("page"))
             try c.encode(version, forKey: Key("version"))
+        case let .provider(provider):
+            try c.encode("provider", forKey: Key("kind"))
+            try c.encode(provider, forKey: Key("provider"))
         }
     }
 }

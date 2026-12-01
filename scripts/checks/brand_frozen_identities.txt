@@ -258,21 +258,6 @@ apps/electron/test/team-runtime-build.test.mjs:LINGXI_TEAM_RUNTIME_REUSE  # Test
 apps/electron/test/team-runtime-build.test.mjs:LINGXI_TEAM_RUNTIME_VALIDATION  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/electron/test/teams-host.test.ts:LINGXI.md  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/electron/test/teams-host.test.ts:LINGXI_CONFIG_DIR  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
-apps/firebase/scripts/serve-lingxi-data.mjs:LINGXI_DATA_ACTOR_FILE  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/serve-lingxi-data.mjs:LINGXI_DATA_PRODUCT_PORT  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/serve-lingxi-data.mjs:LINGXI_DATA_PRODUCT_TLS_KEY  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/serve-lingxi-data.mjs:LINGXI_DATA_INTERNAL_ORIGIN  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/serve-lingxi-data.mjs:LINGXI_DATA_FIREBASE_API_KEY  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/serve-lingxi-data.mjs:LINGXI_DATA_PRODUCT_TLS_CERT  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_FIXTURE  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_ACTOR_FILE  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_PREVIEW_KEY  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_PRODUCT_PORT  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_PRODUCT_TLS_KEY  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_INTERNAL_ORIGIN  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_FIREBASE_API_KEY  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/scripts/test-lingxi-data.py:LINGXI_DATA_PRODUCT_TLS_CERT  # LingXi Data serving and acceptance environment API shared by serve-lingxi-data.mjs and test-lingxi-data.py.
-apps/firebase/test/lingxi-data-report.staging.test.mjs:LINGXI_REPORT_DATASET  # Staging input naming the Team room's existing report target, alongside LINGXI_REPORT_STAGING and LINGXI_DATA_FIXTURE; plain v1 datasets can no longer be created there.
 apps/ios/ffi/src/lib/tests/tests.rs:/home/lingxi/.lingxi-workspaces  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/ios/ffi/src/mobile_linux_sdk.rs:/home/lingxi/.lingxi-workspaces  # Test asserts the actual guest workspace mount of the Linux runtime profile (runtime WORKSPACE_ROOT).
 apps/ios/native/Sources/App/AppNotificationDelegate.swift:LINGXI_ISOLATED_SIM_TEST  # UI-test launch-environment switch set by UITests and read here; not a persisted namespace.

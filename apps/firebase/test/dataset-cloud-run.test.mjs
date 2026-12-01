@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createDatasetGateway } from '../src/dataset-product.mjs';
 import { DATA_CONTRACT_SHA256, DATA_PROTOCOL_VERSION } from '../src/dataset-resource.mjs';
 import { createPrivateDatasetFetch } from '../src/dataset-cloud-run.mjs';
-import { LingxiDataError } from '../src/lingxi-data.mjs';
+import { LingxiDataError } from '../src/data-error.mjs';
 import { createTeamsHandler } from '../src/teams.mjs';
 
 test('managed Dataset transport preserves the application credential and pins the workload audience', async () => {

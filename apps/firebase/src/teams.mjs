@@ -1,4 +1,4 @@
-import { LingxiDataError } from './lingxi-data.mjs';
+import { LingxiDataError } from './data-error.mjs';
 import { retireTeamVisualizations } from './team-visualization-storage.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 import { createHash, randomBytes } from 'node:crypto';
@@ -372,7 +372,7 @@ async function boundedDatasetBody(request, limit) {
   } finally { reader.releaseLock(); }
 }
 
-export function createTeamsHandler({ store, friends, inbox, data, datasets, datasetCommand, datasetRuns, datasetPages, datasetRender, visualizations, verifyToken, createCustomToken, origins = [] }) {
+export function createTeamsHandler({ store, friends, inbox, botData, datasets, datasetCommand, datasetRuns, datasetPages, datasetRender, visualizations, verifyToken, createCustomToken, origins = [] }) {
   return async request => {
     const headers = new Headers({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' });
@@ -421,6 +421,9 @@ export function createTeamsHandler({ store, friends, inbox, data, datasets, data
         if (body?.action === 'render' && datasetRender) {
           return reply(await datasetRender(await identity(), bearer[1], body.request));
         }
+        if ((body?.action === 'botDataOffers' || body?.action === 'botDataOperation') && botData) {
+          return reply(await botData[body.action === 'botDataOffers' ? 'offers' : 'operate']((await identity()).uid, bearer[1], body));
+        }
         if (datasetCommand && body?.action !== 'share') return reply(await datasetCommand(bearer[1], body));
         return reply(await datasets(store.db, await identity(), bearer[1], body));
       }
@@ -449,10 +452,10 @@ export function createTeamsHandler({ store, friends, inbox, data, datasets, data
         if (body?.teamId !== profile[1]) fail(400, 'INVALID_INPUT');
         return reply(await store.updateProfile(user.uid, body));
       }
-      if (request.method !== 'POST' || !['/v1/teams', '/v1/teams/session', '/v1/teams/messages', '/v1/services', ...(data ? ['/v1/teams/data'] : []), ...(datasetPages ? ['/v1/teams/dataset-pages'] : []), ...(friends ? ['/v1/friends'] : [])].includes(path)) fail(404, 'NOT_FOUND');
+      if (request.method !== 'POST' || !['/v1/teams', '/v1/teams/session', '/v1/teams/messages', '/v1/services', ...(datasetPages ? ['/v1/teams/dataset-pages'] : []), ...(friends ? ['/v1/friends'] : [])].includes(path)) fail(404, 'NOT_FOUND');
       const raw = path === pagesPath ? await boundedDatasetBody(request, datasetBodyLimit(path)) : await request.text();
       const size = Buffer.byteLength(raw);
-      const limit = { '/v1/teams/dataset-pages': 3 * 1024 * 1024, '/v1/teams/data': 3 * 1024 * 1024, '/v1/teams/messages': 1048576 }[path] ?? 16384;
+      const limit = { '/v1/teams/dataset-pages': 3 * 1024 * 1024, '/v1/teams/messages': 1048576 }[path] ?? 16384;
       if (size > limit) fail(413, 'REQUEST_TOO_LARGE');
       let body;
       try { body = JSON.parse(raw); } catch { fail(400, 'INVALID_JSON'); }
@@ -461,10 +464,6 @@ export function createTeamsHandler({ store, friends, inbox, data, datasets, data
         return reply({ uid: user.uid, customToken: await createCustomToken(user.uid) });
       }
       if (path === '/v1/teams/dataset-pages') return reply(await datasetPages(user, bearer[1], body));
-      if (path === '/v1/teams/data') {
-        if (size > 131072 && body?.command?.action !== 'publishReport') fail(413, 'REQUEST_TOO_LARGE');
-        return reply(await data(user.uid, bearer[1], body));
-      }
       if (path === '/v1/teams/messages') return reply(await new TeamMessagesStore(store.db, store.clock).execute(user, body));
       // Hosted Bot services: the commands about a service itself. Its sessions use /v1/teams/messages with `serviceId`.
       if (path === '/v1/services') return reply(await new HostedBotServices(store.db, store.clock).execute(user, body));

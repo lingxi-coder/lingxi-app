@@ -479,15 +479,11 @@ test('holdReply: a result that would not be posted is not held, and ends exactly
   assert.deepEqual((await listed()).replies, []);
 });
 
-test('holdReply: only a completed reply with text, of a task that is not private, is held', options, async () => {
+test('holdReply: only a completed reply with text is held', options, async () => {
   const taskId = await ask(member, trip, 1), started = await start(trip, taskId);
   for (const change of [{ outcome: 'failed' }, { outcome: 'declined', text: '' }, { text: '' }, { privateData: true }, { text: 'x'.repeat(8193) }, { revises: { artifactId: 'artifact_0001', expectedRevision: 1 } },
     { unknown: true }]) await assert.rejects(hold(started, change), /./u, JSON.stringify(change));
   assert.equal((await taskData(taskId)).state, 'running');
-  // A private-data run keeps what it keeps today: its result is never a reply.
-  await taskRef(taskId).update({ privateDataSource: 'source_0001' });
-  await assert.rejects(hold(started), { code: 'DATA_PRIVATE_TASK' });
-  await taskRef(taskId).update({ privateDataSource: null });
   // Not the permit of this run, nor its host, nor a Bot that is not this one's maintainer's.
   await assert.rejects(hold(started, { permitId: 'permit_of_another_run' }), { code: 'EXECUTION_PERMIT_REQUIRED' });
   await assert.rejects(hold(started, {}, member), { code: 'DEPLOYMENT_REQUIRED' });

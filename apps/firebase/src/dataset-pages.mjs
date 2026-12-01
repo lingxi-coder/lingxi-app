@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DATA_PROTOCOL_VERSION, isResourceRef } from './dataset-resource.mjs';
-import { LingxiDataError } from './lingxi-data.mjs';
+import { LingxiDataError } from './data-error.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
 import { TeamMessagesStore } from './team-messages.mjs';
 

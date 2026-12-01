@@ -349,6 +349,8 @@ try {
   assert.equal(await run(`document.querySelector('${railTeams}').title`), 'Teams, 4 unread');
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
     ['Messages', 'Projects', 'Bots', 'Teams, 4 unread', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
+  assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-window-toolbar button'))
+    .map(button => button.textContent.trim()).filter(label => label === 'Datasets' || label === 'Data sources')`), []);
   result.railBadge = true;
 
   // Teams mode: the workspace's own sidebar, the Teams page beside it, and the mode saved.

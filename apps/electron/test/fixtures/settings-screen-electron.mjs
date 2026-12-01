@@ -276,9 +276,8 @@ async function runWindowChromeScenario(window, webContents) {
       atBottom: Math.abs(contentScroll.scrollHeight - contentScroll.clientHeight - contentScroll.scrollTop) <= 1,
       windowWidth: window.innerWidth,
       scrollbars: [contentScroll, sidebarScroll].map((element) => {
-        const thumb = getComputedStyle(element, '::-webkit-scrollbar-thumb');
-        const track = getComputedStyle(element, '::-webkit-scrollbar-track');
-        return { thumbBorder: thumb.borderTopWidth, trackMargins: [track.marginTop, track.marginBottom] };
+        const { scrollbarWidth, scrollbarColor } = getComputedStyle(element);
+        return { width: scrollbarWidth, colors: scrollbarColor };
       }),
     };
   })()`);

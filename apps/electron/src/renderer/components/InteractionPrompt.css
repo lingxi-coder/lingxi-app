@@ -131,7 +131,6 @@
 }
 .inline-interaction-card.interaction-prompt .inline-interaction-body {
   padding: 12px 24px 0;
-  scrollbar-width: thin;
 }
 .inline-interaction-card.interaction-prompt :is(.permission-prompt-summary, .ask-dialog-instructions) {
   color: var(--dialog-text-2);

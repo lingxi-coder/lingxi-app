@@ -339,12 +339,12 @@
   margin-inline-end: 8px;
   padding-block-end: 12px;
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: var(--tw-border) transparent;
+  scrollbar-width: var(--scrollbar-width, thin);
+  scrollbar-color: var(--scrollbar-colors, var(--tw-border) transparent);
 }
-.tw-chat-thread .tw-stream > * { flex: none; scrollbar-color: auto; }
+.tw-chat-thread .tw-stream > * { flex: none; scrollbar-color: var(--scrollbar-colors, auto); }
 @media (prefers-contrast: more), (pointer: coarse) {
-  .tw-chat-thread .tw-stream { scrollbar-width: auto; scrollbar-color: var(--tw-fg) transparent; }
+  .tw-chat-thread .tw-stream { scrollbar-width: auto; scrollbar-color: var(--scrollbar-colors, var(--tw-fg) transparent); }
 }
 @media (forced-colors: active) {
   .tw-chat-thread .tw-stream { scrollbar-width: auto; scrollbar-color: auto; }

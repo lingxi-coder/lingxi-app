@@ -19,7 +19,7 @@
 .composer-input-view { position: relative; }
 .composer-command-marker { position: absolute; top: 13px; left: 18px; pointer-events: none; }
 .composer-command-mirror { position: absolute; inset: 0; pointer-events: none; user-select: none; }
-.composer-command-mirror::-webkit-scrollbar-thumb { background: transparent; }
+.composer-command-mirror { scrollbar-color: transparent transparent; }
 .composer-command-prefix {
   border-radius: 4px;
   background: color-mix(in srgb, var(--command-identity-color) 9%, transparent);

@@ -10,14 +10,12 @@ import { DatasetGlyph } from './LocalAppsSidebar';
 import './LocalAppDatasets.css';
 
 /** The signed-in person's datasets (Dataset v2): the list in the rail sidebar, the selected dataset on the page. */
-export function LocalAppDatasets({ workspace, locale, teamsTheme, sidebarTarget, schemaDraft }: {
+export function LocalAppDatasets({ workspace, locale, teamsTheme, sidebarTarget }: {
   /** Absent until someone is signed in. */
   workspace?: { uid: string; api: TeamsApi; teams: TeamSummary[] };
   locale: string;
   teamsTheme: CSSProperties;
   sidebarTarget?: HTMLElement | null;
-  /** The schema the latest chat reply offered, when the page was opened from the chat topbar. */
-  schemaDraft?: string;
 }): ReactElement {
   const t = useT();
   const heading = useId();
@@ -37,7 +35,7 @@ export function LocalAppDatasets({ workspace, locale, teamsTheme, sidebarTarget,
     <div className="tw-scope local-app-datasets-panel">
       {workspace?.api.datasets
         ? <DesktopDataSources key={workspace.uid} {...workspace} locale={locale}>{showSources =>
-          <DatasetsWorkspace {...workspace} locale={locale} schemaDraft={schemaDraft}
+          <DatasetsWorkspace {...workspace} locale={locale}
             page={{ heading: title, icon, renderCatalog,
               actions: showSources && <button type="button" onClick={() => showSources()}>{tr('apps_datasets_sources')}</button>,
               renderCreate: options => <DatasetProviderPicker {...options} showSources={showSources} /> }} />

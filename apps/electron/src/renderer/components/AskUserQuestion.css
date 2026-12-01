@@ -18,7 +18,7 @@ section.inline-interaction-card.interaction-prompt.ask-user-question-inline .inl
 section.inline-interaction-card.interaction-prompt.ask-user-question-inline .inline-interaction-heading-icon { background: transparent; color: var(--dialog-text-2); }
 section.inline-interaction-card.interaction-prompt.ask-user-question-inline .inline-interaction-close { width: 32px; height: 32px; }
 section.inline-interaction-card.interaction-prompt.ask-user-question-inline .ask-dialog-progress { color: var(--dialog-text-3); font-size: 12px; }
-section.inline-interaction-card.interaction-prompt.ask-user-question-inline .ask-dialog-body { padding: 6px 10px 0; gap: 8px; scrollbar-width: thin; }
+section.inline-interaction-card.interaction-prompt.ask-user-question-inline .ask-dialog-body { padding: 6px 10px 0; gap: 8px; }
 section.inline-interaction-card.interaction-prompt.ask-user-question-inline .ask-dialog-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 section.inline-interaction-card.interaction-prompt.ask-user-question-inline .ask-dialog-question-list { gap: 12px; }
 section.inline-interaction-card.interaction-prompt.ask-user-question-inline .ask-dialog-question-card { background: transparent; box-shadow: none; border-radius: 0; overflow: visible; }

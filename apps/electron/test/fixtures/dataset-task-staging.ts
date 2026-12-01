@@ -32,7 +32,7 @@ export async function datasetExecutorFixture(t: TestContext, executor: DatasetEx
     return result as T;
   }
   const dataset = 'fixture-' + randomUUID(), host = new DatasetTaskHost(directory, origin, account, vault, command, transport.fetch);
-  const call = <T>(cmd: Record<string, unknown>, operation?: string) => command<T>(uid, { protocol: 2, dataset, operation, command: cmd });
+  const call = <T>(cmd: Record<string, unknown>, operation?: string) => command<T>(uid, { protocol: 4, dataset, operation, command: cmd });
   await call({ action: 'create', schema: { type: 'object', additionalProperties: false, required: ['result'], properties: { result: { type: 'string' } } } }, 'create');
   await call({ action: 'put', record: 'seed', partition: 'test', expectedRevision: 0, schemaVersion: 1, value: { result: 'approved input' } }, 'seed');
   let program: DatasetTaskProgram | undefined;

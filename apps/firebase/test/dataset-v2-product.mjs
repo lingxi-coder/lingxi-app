@@ -63,7 +63,10 @@ if (reportFixture) {
     assert.deepEqual((await invoke(reader, 'dataset-pages', { ...action, parameters: { after: 'Tools' } })).groups, []);
   }
   console.log('PASS scheduled report page ' + (revoked ? 'revokes access with its task share' : 'reads immutable reader-scoped report'));
+  // A refused transaction rolls back without being awaited; exiting at once can drop the rollback RPC, and the
+  // emulator then keeps the documents locked for 60 s, blocking the next process.
   await deleteApp(app);
+  await new Promise(resolve => setTimeout(resolve, 500));
   process.exit(0);
 }
 const destination = { team: 'friends_01', conversation: 'friend_chat' };

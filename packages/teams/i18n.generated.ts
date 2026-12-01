@@ -474,7 +474,10 @@ export type TeamsKey =
   | 'teams_make_owner'
   | 'teams_media_add_video'
   | 'teams_media_mic_denied'
+  | 'teams_media_pause'
+  | 'teams_media_play'
   | 'teams_media_play_failed'
+  | 'teams_media_progress'
   | 'teams_media_record'
   | 'teams_media_record_failed'
   | 'teams_media_stop'
@@ -1033,7 +1036,6 @@ export type TeamsKey =
   | 'tw_error_team_limit'
   | 'tw_error_too_much'
   | 'tw_file_save_fmt'
-  | 'tw_file_show_picture'
   | 'tw_file_take_back_fmt'
   | 'tw_file_to_send'
   | 'tw_file_truncated'
@@ -1752,7 +1754,10 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   teams_make_owner: { en: 'Make owner', 'zh-Hans': '设为所有者', 'zh-Hant': '設為擁有者', ja: 'オーナーにする', ko: '소유자로 지정' },
   teams_media_add_video: { en: 'Choose videos', 'zh-Hans': '选择视频', 'zh-Hant': '選擇影片', ja: '動画を選択', ko: '동영상 선택' },
   teams_media_mic_denied: { en: 'Allow microphone access to record a voice message.', 'zh-Hans': '允许使用麦克风后即可录制语音。', 'zh-Hant': '允許使用麥克風後即可錄製語音。', ja: '音声を録音するにはマイクへのアクセスを許可してください。', ko: '음성 메시지를 녹음하려면 마이크 접근을 허용하세요.' },
+  teams_media_pause: { en: 'Pause', 'zh-Hans': '暂停', 'zh-Hant': '暫停', ja: '一時停止', ko: '일시정지' },
+  teams_media_play: { en: 'Play', 'zh-Hans': '播放', 'zh-Hant': '播放', ja: '再生', ko: '재생' },
   teams_media_play_failed: { en: 'This media file could not be played.', 'zh-Hans': '无法播放此媒体文件。', 'zh-Hant': '無法播放此媒體檔案。', ja: 'メディアを再生できませんでした。', ko: '이 미디어 파일을 재생하지 못했습니다.' },
+  teams_media_progress: { en: 'Playback position', 'zh-Hans': '播放进度', 'zh-Hant': '播放進度', ja: '再生位置', ko: '재생 위치' },
   teams_media_record: { en: 'Record voice message', 'zh-Hans': '录制语音', 'zh-Hant': '錄製語音', ja: '音声を録音', ko: '음성 메시지 녹음' },
   teams_media_record_failed: { en: 'Recording could not be saved. Try again.', 'zh-Hans': '录制未能保存，请重试。', 'zh-Hant': '錄製未能儲存，請重試。', ja: '録画または録音を保存できませんでした。もう一度お試しください。', ko: '녹화를 저장하지 못했습니다. 다시 시도하세요.' },
   teams_media_stop: { en: 'Stop recording', 'zh-Hans': '停止录制', 'zh-Hant': '停止錄製', ja: '録音を停止', ko: '녹음 중지' },
@@ -2311,7 +2316,6 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_error_team_limit: { en: 'You can join up to 20 teams.', 'zh-Hans': '最多可加入 20 个团队。', 'zh-Hant': '最多可加入 20 個團隊。', ja: '参加できるチームは最大 20 個です。', ko: '팀은 최대 20개까지 참가할 수 있습니다.' },
   tw_error_too_much: { en: 'Too much is shared at once. Stop sharing some files or choose smaller ones.', 'zh-Hans': '共享的资料过多。请停止共享部分文件，或选择更小的文件。', 'zh-Hant': '一次共享的資料過多。請停止共享部分檔案，或選擇較小的檔案。', ja: '一度に共有している量が多すぎます。一部のファイルの共有を停止するか、より小さいファイルを選んでください。', ko: '한 번에 공유하는 양이 너무 많습니다. 일부 파일의 공유를 중지하거나 더 작은 파일을 선택하세요.' },
   tw_file_save_fmt: { en: 'Save %1$s', 'zh-Hans': '保存 %1$s', 'zh-Hant': '儲存 %1$s', ja: '%1$s を保存', ko: '%1$s 저장' },
-  tw_file_show_picture: { en: 'Show picture', 'zh-Hans': '显示图片', 'zh-Hant': '顯示圖片', ja: '画像を表示', ko: '사진 표시' },
   tw_file_take_back_fmt: { en: 'Take back %1$s', 'zh-Hans': '收回 %1$s', 'zh-Hant': '收回 %1$s', ja: '%1$s を取り消す', ko: '%1$s 회수' },
   tw_file_to_send: { en: 'Files to send', 'zh-Hans': '待发送的文件', 'zh-Hant': '待傳送的檔案', ja: '送信するファイル', ko: '전송할 파일' },
   tw_file_truncated: { en: '… Save the file to read the rest.', 'zh-Hans': '… 保存文件以阅读其余内容。', 'zh-Hant': '… 儲存檔案以閱讀其餘內容。', ja: '… 残りを読むにはファイルを保存してください。', ko: '… 나머지를 읽으려면 파일을 저장하세요.' },

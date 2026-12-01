@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
-import { isMediaType, validTeamMedia } from './team-media-format.mjs';
+import { isMediaType, validTeamMedia, videoPresentation } from './team-media-format.mjs';
+import { attachmentPresentation, checkedVideoPoster } from './team-attachment-presentation.mjs';
 import { SharedBotError } from './shared-bots.mjs';
 import { contentPreview } from './team-message-preview.mjs';
 import { attachmentLimits } from './team-attachment-limits.mjs';
@@ -21,7 +22,8 @@ const deny = (status, code) => { throw new SharedBotError(status, code); };
 const sameMember = (left, right) => left.uid === right.uid && left.generation === right.generation;
 const partRefs = (ref, start, count) => Array.from({ length: count }, (_, i) => ref.collection('parts').doc(String(start + i)));
 const facts = u => ({ conversationId: u.conversationId, name: u.name, mime: u.mime, byteLength: u.byteLength, sha256: u.sha256 });
-const descriptor = u => ({ attachmentId: u.uploadId, name: u.name, mime: u.mime, byteLength: u.byteLength, sha256: u.sha256 });
+const descriptor = u => ({ attachmentId: u.uploadId, name: u.name, mime: u.mime, byteLength: u.byteLength, sha256: u.sha256,
+  ...(u.presentation ? { presentation: u.presentation } : {}) });
 const pending = u => u.state === 'uploading' || u.state === 'verified';
 /** An upload nobody attached in time counts as failed, whatever was stored. */
 const view = (u, now) => {
@@ -103,7 +105,7 @@ export async function finalizeUpload(_store, { tx, team, identity, command: { pa
       if (media && length + bytes.length <= media.length) bytes.copy(media, length);
       digest.update(bytes);
       length += bytes.length;
-      if (!head.length) head = bytes.subarray(0, 8);
+      if (!head.length) head = bytes;
       if (text && readable) try { text.decode(bytes, { stream: true }); readable = !bytes.includes(0); } catch { readable = false; }
     }
   }
@@ -114,7 +116,9 @@ export async function finalizeUpload(_store, { tx, team, identity, command: { pa
     retire(tx, ref, 'failed', now, { code });
     return view({ ...upload, state: 'failed', code }, now);
   }
-  tx.update(ref, { state: 'verified', verifiedAt: now });
+  const presentation = upload.mime === 'video/mp4' ? videoPresentation(media) : attachmentPresentation(upload.mime, media ?? head);
+  const poster = upload.mime === 'video/mp4' ? checkedVideoPoster(p.poster) : undefined;
+  tx.update(ref, { state: 'verified', verifiedAt: now, ...(presentation ? { presentation } : {}), ...(poster ? { poster } : {}) });
   return view({ ...upload, state: 'verified' }, now);
 }
 
@@ -145,15 +149,20 @@ export async function attachable(tx, team, identity, conversationId, uploadIds, 
   } };
 }
 
-/** One bounded page of parts. Every page checks the current Chat membership and recall state. */
-export async function readAttachmentParts(store, { tx, team, identity, command: { payload: p } }) {
-  const ref = team.collection('uploads').doc(p.attachmentId), upload = (await tx.get(ref)).data();
+export async function readableAttachment(store, { tx, team, identity, attachmentId }) {
+  const ref = team.collection('uploads').doc(attachmentId), upload = (await tx.get(ref)).data();
   if (!upload || (upload.state !== 'attached' && upload.state !== 'revoked')) deny(404, 'ATTACHMENT_REQUIRED');
   const chat = await store.conversation(tx, team, upload.conversationId, identity);
   const message = (await tx.get(chat.ref.collection('messages').doc(upload.messageId))).data();
   // A recalled message takes its files with it, however it was recalled.
   if (upload.state === 'revoked' || !message || message.recalled
-      || !message.attachments?.some(file => file.attachmentId === p.attachmentId && !file.revoked)) deny(410, 'ATTACHMENT_REVOKED');
+      || !message.attachments?.some(file => file.attachmentId === attachmentId && !file.revoked)) deny(410, 'ATTACHMENT_REVOKED');
+  return { ref, upload };
+}
+
+/** One bounded page of parts. Every page checks the current Chat membership and recall state. */
+export async function readAttachmentParts(store, { tx, team, identity, command: { payload: p } }) {
+  const { ref, upload } = await readableAttachment(store, { tx, team, identity, attachmentId: p.attachmentId });
   if (p.index >= upload.parts) deny(400, 'UPLOAD_PART_INVALID');
   const refs = partRefs(ref, p.index, Math.min(readParts, upload.parts - p.index));
   const parts = await tx.getAll(...refs);

@@ -165,7 +165,8 @@ const payloads = {
   createUpload: z.object({ ...thread, uploadId: executionId, name: fileName, mime: z.enum(attachmentTypes),
     byteLength: z.number().int().min(1).max(attachmentLimits.fileBytes), sha256: digest }).strict(),
   putUploadParts: z.object({ uploadId: executionId, index: partIndex, data: z.array(base64Part).min(1).max(attachmentLimits.writeParts) }).strict(),
-  finalizeUpload: z.object({ uploadId: executionId }).strict(),
+  finalizeUpload: z.object({ uploadId: executionId, poster: z.string().max(32 * 1024)
+    .regex(/^[A-Za-z0-9+/]+={0,2}$/u).optional() }).strict(),
   cancelUpload: z.object({ uploadId: executionId }).strict(),
   readAttachmentParts: z.object({ attachmentId: executionId, index: partIndex }).strict(),
   revokeAttachment: z.object({ attachmentId: executionId, changeId: executionId }).strict(),

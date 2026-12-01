@@ -14,10 +14,13 @@ export const reactTestRenderer = () => renderer;
 export function hostNode() {
   const node: Record<string, unknown> = {
     ownerDocument: globalThis.document, open: false, style: {}, scrollTop: 0, scrollHeight: 0, clientHeight: 0, offsetTop: 0, value: '', selectionStart: 0, selectionEnd: 0,
-    focus() {}, blur() {}, select() {}, setSelectionRange() {}, setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+    focus() {}, blur() {}, select() {}, setSelectionRange() {}, setAttribute() {}, removeAttribute(name: string) { delete node[name]; }, addEventListener() {}, removeEventListener() {},
     querySelector: () => null, querySelectorAll: () => [], closest: () => null, contains: () => false,
     getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }),
     showModal() { node.open = true; }, close() { node.open = false; },
+    paused: true, src: '',
+    async play() { node.paused = false; }, pause() { node.paused = true; }, load() {},
+    getAttribute(name: string) { return node[name] ?? null; },
   };
   return node;
 }

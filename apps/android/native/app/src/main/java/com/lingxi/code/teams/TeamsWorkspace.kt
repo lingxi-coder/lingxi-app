@@ -269,7 +269,8 @@ internal class TeamsWorkspace(
             }
             val mime = TeamAttachments.type(item.name, item.type) ?: continue
             val file = TeamDraftFile(java.util.UUID.randomUUID().toString(), name, mime, item.bytes.size,
-                voicePreview = item.bytes.takeIf { mime == "audio/wav" })
+                preview = item.bytes.takeIf { mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/") },
+                poster = item.poster)
             mutableDraftFiles.update { it + (key to it[key].orEmpty() + file) }
             uploadSources[file.uploadId] = item.bytes
             startUpload(key, conversationId, file, item.bytes)
@@ -291,7 +292,7 @@ internal class TeamsWorkspace(
         lateinit var job: Job
         job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
-                messagingModel.upload(conversationId, id, file.name, file.mime, bytes) { sent -> updateFile(key, id) { it.copy(sent = sent) } }
+                messagingModel.upload(conversationId, id, file.name, file.mime, bytes, file.poster) { sent -> updateFile(key, id) { it.copy(sent = sent) } }
                 uploadSources.remove(id)
                 updateFile(key, id) { it.copy(state = TeamDraftFile.State.Ready, sent = it.byteLength) }
             } catch (error: kotlinx.coroutines.CancellationException) {

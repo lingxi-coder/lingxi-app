@@ -3,7 +3,7 @@ import { parseMentionEntities } from './mentions.js';
 import { isResourceRef } from './dataset-resource.js';
 import { parseVisualization } from './visualization.js';
 import type { DocumentData, Firestore, FirestoreError } from 'firebase/firestore';
-import { ATTACHMENT_TYPES, type MessageAttachment } from './attachments.js';
+import { ATTACHMENT_TYPES, type AttachmentPresentation, type MessageAttachment } from './attachments.js';
 import { decodeBotScopes } from './bot-scope.js';
 import { HUMAN_MENTION_MODES, MAX_REPLIES_LIMIT } from './execution-validation.js';
 import { FRIEND_CHAT, type BlockEntry, type FriendCard, type FriendIdentity, type TeamOffer } from './friends.js';
@@ -115,7 +115,20 @@ function attachmentsOf(value: unknown): MessageAttachment[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap(item => item && typeof item === 'object' && typeof item.attachmentId === 'string' && typeof item.name === 'string'
     && (ATTACHMENT_TYPES as readonly string[]).includes(item.mime) && Number.isSafeInteger(item.byteLength) && item.byteLength > 0 && typeof item.sha256 === 'string'
-    ? [{ attachmentId: item.attachmentId, name: item.name, mime: item.mime, byteLength: item.byteLength, sha256: item.sha256, ...(item.revoked === true ? { revoked: true } : {}) }] : []);
+    ? [{ attachmentId: item.attachmentId, name: item.name, mime: item.mime, byteLength: item.byteLength, sha256: item.sha256,
+      ...(item.revoked === true ? { revoked: true } : {}),
+      ...(item.presentation ? { presentation: presentationOf(item.presentation) } : {}) }] : []);
+}
+function presentationOf(value: unknown): AttachmentPresentation | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { width, height, durationMs, waveform } = value as Partial<AttachmentPresentation>;
+  const integer = (input: unknown, min: number, max: number): input is number =>
+    typeof input === 'number' && Number.isSafeInteger(input) && input >= min && input <= max;
+  return {
+    ...(integer(width, 1, 65535) && integer(height, 1, 65535) ? { width, height } : {}),
+    ...(integer(durationMs, 0, 86_400_000) ? { durationMs } : {}),
+    ...(Array.isArray(waveform) && waveform.length === 48 && waveform.every(sample => integer(sample, 0, 31)) ? { waveform } : {}),
+  };
 }
 /** The approval request on a Bot's message. A request that does not read as one is not shown as one. */
 function approvalOf(value: unknown): ListApproval | undefined {

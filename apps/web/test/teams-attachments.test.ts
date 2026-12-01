@@ -295,7 +295,7 @@ scenario('A voice draft can still be previewed after switching conversations', a
   await page.during(() => workspace.selectConversation('test-chat'));
   await until(() => workspace.getSnapshot().selectedConversationId === 'test-chat', 'back');
   const draft = workspace.getSnapshot().draftFiles[0]!;
-  assert.equal(draft.voicePreview, voice);
+  assert.equal(draft.preview, voice);
   await page.during(() => workspace.removeFile('test-chat', draft.uploadId));
   assert.deepEqual(workspace.getSnapshot().draftFiles, []);
   workspace.close();
@@ -313,7 +313,7 @@ scenario('A message shows its files: a picture in place, a document to open and 
     message(3, { text: '', recalled: true, attachments: [attachment('secret.png', 'image/png', bytesOf(9))] }),
   ], command => read(command));
   await until(() => calls.includes(`${picture.attachmentId}:0`), 'the picture being read'); await page.during(() => {});
-  const rows = page.find(n => n.type === 'li' && classes(n).includes('tw-file'));
+  const rows = page.find(n => n.type === 'li' && (classes(n).includes('tw-file') || n.props['data-kind'] === 'image'));
   assert.deepEqual(rows.map(n => textOf(n).replace(/\s+/gu, ' ')), ['photo.png4 KB', 'notes.txt21 BOpen', 'old.pdfTaken back by its sender', 'mine.pdf60 B']);
   assert.equal(page.find(n => n.type === 'img' && n.props.alt === 'photo.png' && String(n.props.src).startsWith('blob:')).length, 1, 'the picture itself');
   assert.doesNotMatch(page.text(), /secret\.png/); assert.match(page.text(), /Message recalled/);
@@ -451,30 +451,35 @@ test('media: the worklet delivers one transferable recording at stop or at the s
   assert.deepEqual(replies.map(samples => Array.from(samples)), [[.5, -.25, .25], [.5, 0, -.25]]);
 });
 
-scenario('Media downloads when opened and releases the player source when recalled', async context => {
+scenario('Media reserves its frame, opens the stream through one shared ticket and discards its player on recall', async context => {
   withDom(context);
-  const bytes = bytesOf(60);
-  const file = attachment('clip.mp4', 'video/mp4', bytes);
-  const calls: string[] = [];
-  const read = reader(new Map([[file.attachmentId, bytes]]), calls);
-  const api = { messages: async <T>(command: MessageCommand) => await read(command) as T };
+  const file = attachment('clip.mp4', 'video/mp4', bytesOf(60), { presentation: { width: 120, height: 192, durationMs: 12_000 } });
+  const calls: MessageCommand[] = [];
+  const media = hostNode();
+  const url = 'https://fixture.invalid/media?ticket=opaque';
+  const api = { messages: async <T>(command: MessageCommand) => {
+    calls.push(command);
+    assert.equal(command.action, 'openAttachmentMedia');
+    return { url, expiresAt: Date.now() + 60_000, poster: 'cG9zdGVy' } as T;
+  } };
   let files: readonly MessageAttachment[] = [file];
   let notify = () => {};
   const store = { subscribe(listener: () => void) { notify = listener; return () => { notify = () => {}; }; }, getSnapshot: () => files };
-  const page = await mount(store, files => createElement(MessageFiles, { api, scope, files, locale: 'en' }));
+  const page = await mount(store, files => createElement(MessageFiles, { api, scope, files, locale: 'en' }),
+    node => node.type === 'video' ? media : hostNode());
   context.after(() => page.unmount());
-  assert.deepEqual(calls, []);
-  assert.equal(page.find(node => node.type === 'video').length, 0);
-  const view = page.find(node => node.type === 'button' && classes(node).includes('tw-media-placeholder'))[0]!;
-  await page.click(view);
-  await until(() => page.find(node => node.type === 'video').length === 1, 'downloaded video');
+  const before = page.oneByClass('tw-video-frame').props.style;
+  assert.equal(page.find(node => node.type === 'video')[0]!.props.controls, false);
+  assert.equal(media.src, '', 'an uploaded still does not preload the video');
+  await page.click(page.oneByClass('tw-video-play'));
   const video = page.find(node => node.type === 'video')[0]!;
   assert.equal(video.props.controls, true);
-  assert.deepEqual([video.props.width, video.props.height], [320, 180]);
-  assert.deepEqual(calls, [`${file.attachmentId}:0`]);
-  const src = String(video.props.src);
+  assert.deepEqual(page.oneByClass('tw-video-frame').props.style, before);
+  assert.deepEqual([video.props.width, video.props.height, media.src], [180, 240, url]);
+  assert.equal(media.paused, false);
+  assert.deepEqual(calls.map(command => command.action), ['openAttachmentMedia']);
   await page.during(() => { files = [{ ...file, revoked: true }]; notify(); });
   assert.equal(page.find(node => node.type === 'video').length, 0);
+  assert.equal(media.paused, true);
   assert.match(page.text(), /Taken back by its sender/);
-  await assert.rejects(fetch(src));
 });

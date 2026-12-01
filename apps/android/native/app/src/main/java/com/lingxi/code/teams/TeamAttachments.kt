@@ -6,12 +6,18 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Base64
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * A file as a Team message carries it (Desktop `packages/teams/attachments.ts`). [revoked]: its sender took it back and its bytes
- * are inaccessible. The bytes are read through the service every time, so they are only ever shown to someone who reads that conversation now.
+ * are inaccessible. The service checks conversation access for each network read.
  */
-internal data class TeamMessageAttachment(val attachmentId: String, val name: String, val mime: String, val byteLength: Int, val sha256: String, val revoked: Boolean = false) {
+internal data class TeamMessageAttachment(
+    val attachmentId: String, val name: String, val mime: String, val byteLength: Int, val sha256: String,
+    val revoked: Boolean = false, val presentation: TeamAttachmentPresentation? = null,
+) {
     val isMedia get() = mime == "audio/wav" || mime == "video/mp4"
     val isImage get() = mime == "image/png" || mime == "image/jpeg"
     companion object {
@@ -26,7 +32,7 @@ internal data class TeamMessageAttachment(val attachmentId: String, val name: St
                 val revoked = if (v.has("revoked")) v.opt("revoked") as? Boolean ?: throw TeamMessageFailure("INVALID_DATA") else false
                 if (id == null || !ID.matches(id) || name.isNullOrEmpty() || name.length > 120 || mime !in TeamAttachments.TYPES ||
                     length == null || length !in 1..TeamAttachments.FILE_BYTES || digest == null || !DIGEST.matches(digest)) throw TeamMessageFailure("INVALID_DATA")
-                TeamMessageAttachment(id, name, mime!!, length.toInt(), digest, revoked)
+                TeamMessageAttachment(id, name, mime!!, length.toInt(), digest, revoked, TeamAttachmentPresentation.read(v.optJSONObject("presentation")))
             }.also { files -> if (files.map { it.attachmentId }.distinct().size != files.size) throw TeamMessageFailure("INVALID_DATA") }
         }
         private val ID = Regex("^[A-Za-z0-9_-]{8,64}$")
@@ -35,6 +41,52 @@ internal data class TeamMessageAttachment(val attachmentId: String, val name: St
 }
 
 /** On a Bot's reply: a file of the conversation its model was given, as the service checked it. */
+internal data class TeamAttachmentPresentation(
+    val width: Int? = null, val height: Int? = null, val durationMs: Int? = null, val waveform: List<Int>? = null,
+) {
+    companion object {
+        fun read(value: JSONObject?): TeamAttachmentPresentation? {
+            value ?: return null
+            val waveform = value.optJSONArray("waveform")?.takeIf { it.length() == 48 }?.let { samples ->
+                List(48) { index -> TeamAttachments.boundedInt(samples.opt(index), 0..31) ?: 0 }
+            }
+            return TeamAttachmentPresentation(
+                TeamAttachments.boundedInt(value.opt("width"), 1..65535),
+                TeamAttachments.boundedInt(value.opt("height"), 1..65535),
+                TeamAttachments.boundedInt(value.opt("durationMs"), 0..86_400_000),
+                waveform,
+            )
+        }
+
+        fun voice(bytes: ByteArray): TeamAttachmentPresentation? {
+            val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            var offset = 12
+            while (offset + 8 <= bytes.size) {
+                val size = input.getInt(offset + 4)
+                val start = offset + 8
+                if (size < 0 || size > bytes.size - start) return null
+                if (input.getInt(offset) == 0x61746164 && size >= 2 && size % 2 == 0) {
+                    val count = size / 2
+                    val peaks = List(48) { index ->
+                        val low = count * index / 48
+                        val high = minOf(count, maxOf(low + 1, count * (index + 1) / 48))
+                        (low until high).maxOf { abs(input.getShort(start + 2 * it).toInt()) }
+                    }
+                    val reference = maxOf(1024, peaks.max())
+                    return TeamAttachmentPresentation(durationMs = (count / 16.0).roundToInt(),
+                        waveform = peaks.map { (sqrt(it.toDouble() / reference) * 31).roundToInt() })
+                }
+                offset = start + size + size % 2
+            }
+            return null
+        }
+    }
+}
+
+internal data class TeamAttachmentMedia(
+    val url: String, val expiresAt: Long, val poster: String?, val presentation: TeamAttachmentPresentation?,
+)
+
 internal data class TeamReadFile(val attachmentId: String, val name: String) {
     companion object {
         /** Never throws: what a Bot read is a note under its reply, and a note that cannot be read is left out. */
@@ -47,12 +99,12 @@ internal data class TeamReadFile(val attachmentId: String, val name: String) {
 }
 
 /** A file in an unsent message. [sent] is how many of its bytes the service has; [error] is the service's code, or a local one, when it failed. */
-internal data class TeamDraftFile(val uploadId: String, val name: String, val mime: String, val byteLength: Int, val state: State = State.Uploading, val sent: Int = 0, val error: String? = null, val voicePreview: ByteArray? = null, val retryable: Boolean = false) {
+internal data class TeamDraftFile(val uploadId: String, val name: String, val mime: String, val byteLength: Int, val state: State = State.Uploading, val sent: Int = 0, val error: String? = null, val preview: ByteArray? = null, val retryable: Boolean = false, val poster: String? = null) {
     enum class State { Uploading, Ready, Failed }
 }
 
 /** A file the viewer chose, read into memory. [error]: it could not be read or made into a kind Teams takes. */
-internal class TeamChosenFile(val name: String, val type: String, val bytes: ByteArray, val error: String? = null, val sourceSize: Long? = null)
+internal class TeamChosenFile(val name: String, val type: String, val bytes: ByteArray, val error: String? = null, val sourceSize: Long? = null, val poster: String? = null)
 
 /** A chosen file that did not go into the message, and why. */
 internal data class TeamFileRefusal(val name: String, val code: String, val byteLength: Long? = null)

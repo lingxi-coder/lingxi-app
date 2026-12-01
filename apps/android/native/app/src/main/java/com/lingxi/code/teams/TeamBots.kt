@@ -410,7 +410,14 @@ internal object TeamExecutionContract {
                     if (part.length !in 4..TeamAttachments.ENCODED_PART_BYTES || !base64.matches(part)) fail()
                 }
             }
-            "finalizeUpload", "cancelUpload" -> { shape(setOf("uploadId")); requireId("uploadId") }
+            "finalizeUpload" -> {
+                shape(setOf("uploadId"), setOf("poster")); requireId("uploadId")
+                if (p.has("poster")) {
+                    val poster = p.opt("poster") as? String ?: fail()
+                    if (poster.length > 32 * 1024 || !Regex("^[A-Za-z0-9+/]+={0,2}$").matches(poster)) fail()
+                }
+            }
+            "cancelUpload" -> { shape(setOf("uploadId")); requireId("uploadId") }
             "readAttachmentParts" -> { shape(setOf("attachmentId", "index")); requireId("attachmentId"); if (partIndex(p.opt("index")) == null) fail() }
             "revokeAttachment" -> { shape(setOf("attachmentId", "changeId")); requireId("attachmentId"); requireId("changeId") }
             "createConversation" -> {

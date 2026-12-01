@@ -80,6 +80,7 @@ export type MessageCommand = MessageMutation | MemberExecutionCommand | ChannelC
   | MessageScope & { action:'history';conversationId:string;before?:number }
   | MessageScope & { action: 'postHistory'; conversationId: string; postId: string; before?: number }
   | MessageScope & { action: 'postInteraction'; conversationId: string; postId: string; liked?: boolean }
+  | MessageScope & { action: 'openAttachmentMedia'; attachmentId: string }
   | MessageScope & { action: 'readStates'; conversationIds: string[] }
   | MessageScope & { action: 'read'; conversationId: string; lastReadSeq: number };
 export interface MessageSignal { bots?: boolean; conversationId?: string }

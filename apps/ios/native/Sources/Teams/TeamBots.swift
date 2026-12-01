@@ -489,7 +489,13 @@ enum TeamExecutionContract {
                 guard (4...encodedLimit).contains(part.utf8.count),
                       part.range(of: "^[A-Za-z0-9+/]+={0,2}$", options: .regularExpression) != nil else { try fail() }
             }
-        case "finalizeUpload", "cancelUpload": try shape(["uploadId"]); try id("uploadId")
+        case "finalizeUpload":
+            try shape(["uploadId"], ["poster"]); try id("uploadId")
+            if payload["poster"] != nil {
+                guard let poster = payload["poster"] as? String, poster.utf8.count <= 32 * 1024,
+                      poster.range(of: "^[A-Za-z0-9+/]+={0,2}$", options: .regularExpression) != nil else { try fail() }
+            }
+        case "cancelUpload": try shape(["uploadId"]); try id("uploadId")
         case "readAttachmentParts":
             try shape(["attachmentId", "index"]); try id("attachmentId")
             guard let index = integer(payload["index"], minimum: 0), index < Double(TeamAttachments.maxParts) else { try fail() }

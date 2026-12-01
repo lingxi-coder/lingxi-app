@@ -31,6 +31,7 @@ import { createPushHandler, PushStore } from './push.mjs';
 import { PAIR_CONVERSATION_ID, createTeamsHandler, datasetBodyLimit, teamProfileBodyLimit, TeamsStore } from './teams.mjs';
 import { FriendsStore, friendNotifier } from './friends.mjs';
 import { sweepUploads } from './team-attachments.mjs';
+import { sweepTeamMediaTickets, TEAM_MEDIA_PATH } from './team-media-http.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
 import { OAuth2Client } from 'google-auth-library';
 import { deliverDatasetTaskOutput } from './dataset-task-delivery.mjs';
@@ -101,7 +102,10 @@ export const prunePushRegistrations = onSchedule({ schedule: 'every 24 hours', t
 
 export const pruneTeamUploads = onSchedule({ schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
   region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1,
-  serviceAccount: pushServiceAccount }, async () => { await sweepUploads(teamsDb); });
+  serviceAccount: pushServiceAccount }, async () => {
+  await sweepTeamMediaTickets(teamsDb);
+  await sweepUploads(teamsDb);
+});
 
 const datasetOrigin = process.env.LINGXI_DATASET_ORIGIN;
 const datasetGateway = createDatasetGateway(datasetOrigin,
@@ -145,6 +149,9 @@ export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxI
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
   const url = new URL(req.url, 'https://teams.internal');
+  if (url.pathname === TEAM_MEDIA_PATH && ['GET', 'HEAD'].includes(req.method)) {
+    return serveStreaming(teamsHandler, req, res, url.origin);
+  }
   const limit = teamProfileBodyLimit(url.pathname) ?? datasetBodyLimit(url.pathname)
     ?? (req.method === 'POST' && url.pathname === '/v1/teams/messages' ? attachmentWriteRequestBytes : undefined);
   if (limit && req.rawBody?.byteLength > limit) {

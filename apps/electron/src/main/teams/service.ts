@@ -2,6 +2,8 @@ import { validateHistoryPage } from './historyPage.js';
 import { EventEmitter } from 'node:events';
 import type { FirebaseOptions } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
+import type { AttachmentMediaTicket } from '../../../../../packages/teams/attachments.js';
+import { TEAM_MEDIA_SCHEME } from './mediaProtocol.js';
 import { TeamsApiError, teamCommandPath, teamsTransport, type TeamCommand, type TeamDetail, type TeamResult, type TeamSummary } from '../../../../../packages/teams';
 import type { MessageSignal, MessageSnapshot, MessageCommand, MessageScope, TeamMessage } from '../../../../../packages/teams/messages';
 import type { AcceptSharedBotInput, LocalPublishableBot, OfferSharedBotInput, PublishLocalBotInput, PublishedKnowledge, SharedHostStatus, SelectedSharedFile, TriageLogPage, TriageLogRequest, TriageTarget } from '../../../../../packages/teams/execution';
@@ -222,9 +224,13 @@ export class TeamsService {
       if (command.schemaVersion !== 1 || !['listSharedBots', 'createConversation', 'submit', 'pauseSharedBot', 'deleteSharedBot', 'answerWait', 'cancelTask', 'getTask', 'listTasks', 'listTriage', 'listHeldReplies', 'approveReply', 'rejectReply', 'readArtifact', 'listArtifactRevisions', 'reviseArtifact', 'listOperations', 'resolveOperation', 'readList', 'writeList', 'listHistory', 'decideWait', 'setConversationPolicy', 'setConversationAutoReply', 'setConversationBotScope', 'endTransfer',
         'createUpload', 'putUploadParts', 'finalizeUpload', 'cancelUpload', 'readAttachmentParts', 'revokeAttachment'].includes(command.action)) throw new Error('INVALID_INPUT');
       if (command.action === 'pauseSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
-    } else if (!['create', 'read', 'readStates', 'mutate', 'channelSettings', 'postHistory', 'postInteraction'].includes(command.action)) throw new Error('INVALID_INPUT');
+    } else if (!['create', 'read', 'readStates', 'mutate', 'channelSettings', 'postHistory', 'postInteraction', 'openAttachmentMedia'].includes(command.action)) throw new Error('INVALID_INPUT');
     await this.connect(expectedUid);
     const result = await this.checked<T>(expectedUid, '/messages', command);
+    if (command.action === 'openAttachmentMedia') {
+      const ticket = result as AttachmentMediaTicket;
+      return { ...ticket, url: `${TEAM_MEDIA_SCHEME}://attachment/${ticket.token}` } as T;
+    }
     if (command.action === 'deleteSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
     if (['create','mutate','createConversation','submit','pauseSharedBot', 'deleteSharedBot','answerWait','cancelTask','approveReply','rejectReply','setConversationPolicy','setConversationAutoReply','setConversationBotScope','endTransfer','revokeAttachment'].includes(command.action)) this.events.emit('messages');
     return result;

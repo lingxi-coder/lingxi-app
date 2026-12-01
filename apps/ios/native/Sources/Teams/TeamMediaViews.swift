@@ -1,6 +1,7 @@
 import AVKit
 import Combine
 import CoreTransferable
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -25,7 +26,7 @@ enum TeamVideo {
             }
             if url.pathExtension.lowercased() == "mp4", aac, !formats.isEmpty,
                formats.allSatisfy({ CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_H264 }) {
-                return try read(url, name: outputName)
+                return try await read(url, name: outputName)
             }
             let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
             defer { try? FileManager.default.removeItem(at: destination) }
@@ -34,13 +35,31 @@ enum TeamVideo {
             }
             exporter.shouldOptimizeForNetworkUse = true
             try await exporter.export(to: destination, as: .mp4)
-            return try read(destination, name: outputName)
+            return try await read(destination, name: outputName)
         } catch {
             return TeamChosenFile(name: name, type: "video/mp4", data: Data(), error: (error as? TeamMessageFailure)?.code ?? "ATTACHMENT_UNREADABLE")
         }
     }
 
-    nonisolated private static func read(_ url: URL, name: String) throws -> TeamChosenFile {
+    nonisolated static func frame(_ url: URL) async -> CGImage? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 320, height: 320)
+        return try? await generator.image(at: .zero).image
+    }
+
+    nonisolated private static func poster(_ url: URL) async -> String? {
+        guard let frame = await frame(url) else { return nil }
+        for quality in [0.78, 0.55, 0.35] {
+            let data = NSMutableData()
+            guard let writer = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(writer, frame, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+            if CGImageDestinationFinalize(writer), data.length <= 24 * 1024 { return data.base64EncodedString() }
+        }
+        return nil
+    }
+
+    nonisolated private static func read(_ url: URL, name: String) async throws -> TeamChosenFile {
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
         if let size, size > TeamAttachments.fileBytes {
             return TeamChosenFile(name: name, type: "video/mp4", data: Data(), error: "ATTACHMENT_TOO_LARGE", sourceSize: size)
@@ -51,7 +70,7 @@ enum TeamVideo {
         if data.count > TeamAttachments.fileBytes {
             return TeamChosenFile(name: name, type: "video/mp4", data: Data(), error: "ATTACHMENT_TOO_LARGE", sourceSize: data.count)
         }
-        return TeamChosenFile(name: name, type: "video/mp4", data: data)
+        return TeamChosenFile(name: name, type: "video/mp4", data: data, poster: await poster(url))
     }
 }
 
@@ -115,6 +134,8 @@ final class TeamVoiceCapture {
     private let device = IOSRealtimeAudioDevice()
 
     func record(onStart: () -> Void) async throws -> Data {
+        await MediaPlaybackFocus.shared.yieldToRecording()
+        try Task.checkCancellation()
         let invalidations = await VoiceAudioSessionCoordinator.shared.invalidationEvents()
         do {
             let frames = try await device.startTimestamped(
@@ -235,171 +256,5 @@ struct TeamVoiceButton: View {
         began = nil
         onBusy(false)
         Task { await capture.stop() }
-    }
-}
-
-struct TeamAudioControls: View {
-    let player: AVPlayer
-    @State private var observer: Any?
-    @State private var elapsed = 0.0
-    @State private var duration = 0.0
-    @State private var playing = false
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button {
-                if playing { player.pause() }
-                else {
-                    if duration > 0, elapsed >= duration - 0.1 { player.seek(to: .zero) }
-                    player.play()
-                }
-                playing.toggle()
-            } label: {
-                Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(LocalizedStringKey(playing ? "teams_media_pause" : "teams_media_play")))
-            Slider(value: Binding(get: { elapsed }, set: { time in
-                elapsed = time
-                player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-            }), in: 0...max(0.01, duration))
-            .accessibilityLabel(Text("teams_media_progress"))
-        }
-        .frame(maxWidth: 240)
-        .onAppear {
-            observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.15, preferredTimescale: 600), queue: .main) { time in
-                MainActor.assumeIsolated {
-                    duration = player.currentItem?.duration.seconds.finiteOrZero ?? 0
-                    elapsed = min(duration, time.seconds.finiteOrZero)
-                    playing = player.rate > 0
-                }
-            }
-        }
-        .onDisappear {
-            player.pause()
-            if let observer { player.removeTimeObserver(observer); self.observer = nil }
-        }
-    }
-}
-
-private extension Double {
-    var finiteOrZero: Double { isFinite ? self : 0 }
-}
-
-struct TeamMediaPlayback: View {
-    @Environment(\.scenePhase) private var scene
-    let url: URL
-    let video: Bool
-    @State private var player: AVPlayer?
-    @State private var expanded = false
-    @State private var failed = false
-
-    var body: some View {
-        Group {
-            if failed {
-                Text("teams_media_play_failed").font(.caption).foregroundStyle(.secondary)
-            } else if let player, let item = player.currentItem {
-                Group {
-                    if video {
-                        VStack(alignment: .trailing, spacing: 0) {
-                            if !expanded {
-                                VideoPlayer(player: player)
-                                    .aspectRatio(16.0 / 9, contentMode: .fit)
-                                    .frame(maxWidth: 320, maxHeight: 180)
-                                    .clipShape(.rect(cornerRadius: 10))
-                            }
-                            Button { player.pause(); expanded = true } label: {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right").frame(minWidth: 44, minHeight: 44)
-                            }
-                            .accessibilityLabel(Text("common_open"))
-                        }
-                        .sheet(isPresented: $expanded) {
-                            VStack {
-                                HStack { Spacer(); Button("common_close") { player.pause(); expanded = false }.padding() }
-                                VideoPlayer(player: player)
-                            }
-                            .onDisappear { player.pause() }
-                        }
-                    } else { TeamAudioControls(player: player) }
-                }
-                .onReceive(item.publisher(for: \.status).receive(on: DispatchQueue.main)) { status in
-                    if status == .failed { failed = true; expanded = false }
-                }
-            }
-        }
-        .inboxReadCovered(expanded)
-        .onAppear { player = AVPlayer(url: url) }
-        .onDisappear { player?.pause(); player = nil }
-        .onChange(of: scene) { _, phase in if phase != .active { player?.pause() } }
-    }
-}
-
-struct TeamDraftVoicePreview: View {
-    let data: Data
-    @State private var url: URL?
-
-    var body: some View {
-        Group {
-            if let url { TeamMediaPlayback(url: url, video: false) }
-        }
-        .task {
-            guard let preview = try? await TeamFileStore.write(data, name: "voice.wav") else { return }
-            if Task.isCancelled { TeamFileStore.remove(preview); return }
-            url = preview
-        }
-        .onDisappear { if let url { TeamFileStore.remove(url) }; url = nil }
-    }
-}
-
-struct TeamReceivedMedia: View {
-    let file: TeamMessageAttachment
-    let model: TeamMessagingModel
-    let onRevoke: (() -> Void)?
-    @State private var request = 0
-    @State private var url: URL?
-    @State private var loading = false
-    @State private var problem: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if let url {
-                TeamMediaPlayback(url: url, video: file.mime == "video/mp4")
-            } else {
-                Button { request += 1 } label: {
-                    HStack(spacing: 8) {
-                        if loading { ProgressView() }
-                        else { Image(systemName: file.mime == "video/mp4" ? "play.circle" : "waveform").font(.title3) }
-                        Text(file.name).font(.footnote.weight(.semibold)).lineLimit(2)
-                    }
-                    .padding(8)
-                    .frame(minHeight: 44)
-                    .frame(maxWidth: 320, maxHeight: 180)
-                    .background(.quaternary, in: .rect(cornerRadius: 10))
-                }
-                .buttonStyle(.plain)
-                .disabled(loading)
-                .accessibilityLabel(Text("teams_file_open \(file.name)"))
-            }
-            Text(verbatim: TeamAttachments.size(file.byteLength)).font(.caption2).foregroundStyle(.secondary)
-            if let problem { Text(LocalizedStringKey(TeamsErrors.key(problem))).font(.caption2).foregroundStyle(.orange) }
-        }
-        .contextMenu {
-            if let onRevoke { Button("teams_file_take_back", systemImage: "arrow.uturn.backward", role: .destructive, action: onRevoke) }
-        }
-        .task(id: request) {
-            guard request > 0, url == nil else { return }
-            loading = true; problem = nil
-            defer { loading = false }
-            do {
-                let data = try await model.download(file)
-                let preview = try await TeamFileStore.write(data, name: file.name)
-                if Task.isCancelled { TeamFileStore.remove(preview); return }
-                url = preview
-            } catch where Task.isCancelled {
-            } catch {
-                problem = (error as? TeamMessageFailure)?.code ?? "ATTACHMENT_UNREADABLE"
-            }
-        }
-        .onDisappear { if let url { TeamFileStore.remove(url) }; url = nil }
     }
 }

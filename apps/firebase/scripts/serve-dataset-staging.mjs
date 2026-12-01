@@ -19,6 +19,7 @@ import { createChat } from '../src/llm-chat.mjs';
 import { createLlmHandler } from '../src/llm-api.mjs';
 import { upstreamTransport } from '../src/llm-egress.mjs';
 import { parseKeyring, VaultStore } from '../src/llm-vault.mjs';
+import { TEAM_MEDIA_PATH } from '../src/team-media-http.mjs';
 import { datasetBodyLimit, createTeamsHandler, TeamsStore } from '../src/teams.mjs';
 
 const projectId = 'lingxi-dataset-v2-stg-261119';
@@ -98,7 +99,8 @@ createServer(async (incoming, outgoing) => {
         !(browser && url.pathname.startsWith('/v1/dataset-browser/')) && !(llm && model)) {
       outgoing.writeHead(404).end(); return;
     }
-    if (!['GET', 'POST', 'OPTIONS'].includes(incoming.method)) { outgoing.writeHead(405).end(); return; }
+    const mediaHead = incoming.method === 'HEAD' && url.pathname === TEAM_MEDIA_PATH;
+    if (!mediaHead && !['GET', 'POST', 'OPTIONS'].includes(incoming.method)) { outgoing.writeHead(405).end(); return; }
     const limit = datasetBodyLimit(url.pathname) ?? 3 * 1024 * 1024;
     const chunks = [];
     let bytes = 0;

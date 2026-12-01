@@ -1,3 +1,5 @@
+import { dimensions } from './team-attachment-presentation.mjs';
+
 // Validate the container and permitted track types before a media upload can be attached.
 export const mediaTypes = ['audio/wav', 'video/mp4'];
 export const isMediaType = mime => mediaTypes.includes(mime);
@@ -323,6 +325,38 @@ function mp4(bytes) {
     return videoTracks.size > 0 && [...videoTracks.values()].every(track => track.picture);
   } catch {
     return false;
+  }
+}
+
+export function videoPresentation(bytes) {
+  const movie = [...boxes(bytes, 0, bytes.length)].find(box => box.kind === 'moov');
+  for (const track of boxes(bytes, movie.start, movie.end)) {
+    if (track.kind !== 'trak') continue;
+    const media = child(bytes, track, 'mdia'), handler = child(bytes, media, 'hdlr');
+    if (bytes.toString('ascii', handler.start + 8, handler.start + 12) !== 'vide') continue;
+    const header = child(bytes, track, 'tkhd'), mediaHeader = child(bytes, media, 'mdhd');
+    const matrix = header && header.start + (bytes[header.start] === 1 ? 52 : 40);
+    let size, durationMs;
+    if (matrix && matrix + 44 <= header.end) {
+      const width = bytes.readUInt32BE(matrix + 36) / 65536, height = bytes.readUInt32BE(matrix + 40) / 65536;
+      const [a, b, c, d] = [0, 4, 12, 16].map(offset => Math.abs(bytes.readInt32BE(matrix + offset)) / 65536);
+      size = dimensions(Math.round(a * width + c * height), Math.round(b * width + d * height));
+    }
+    if (!size) {
+      const samples = child(bytes, child(bytes, child(bytes, media, 'minf'), 'stbl'), 'stsd');
+      const [entry] = boxes(bytes, samples.start + 8, samples.end);
+      size = dimensions(bytes.readUInt16BE(entry.start + 24), bytes.readUInt16BE(entry.start + 26));
+    }
+    if (mediaHeader) {
+      const extended = bytes[mediaHeader.start] === 1;
+      const scale = mediaHeader.start + (extended ? 20 : 12);
+      if (scale + (extended ? 12 : 8) <= mediaHeader.end) {
+        const ticks = extended ? Number(bytes.readBigUInt64BE(scale + 4)) : bytes.readUInt32BE(scale + 4);
+        const seconds = ticks / bytes.readUInt32BE(scale);
+        if (seconds > 0 && seconds < 86_400) durationMs = Math.round(seconds * 1000);
+      }
+    }
+    if (size || durationMs) return { ...size, ...(durationMs ? { durationMs } : {}) };
   }
 }
 

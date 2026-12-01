@@ -5,7 +5,8 @@ import { botDmHandedOver } from './compose.js';
 import { indexedDbCommandStorage } from './command-storage.js';
 import { inviteLink, type TeamCommand, type TeamDetail, type TeamMember, type TeamSummary, type TeamsApi } from './index.js';
 import { mergeConversation, mergeConversationRead, TeamMessaging, type CommandStorage, type MessageScope, type PendingCommands, type TeamConversation, type TeamMessage, type VisiblePendingMessage } from './messages.js';
-import { admitFiles, isFinalUploadError, uploadAttachment, type AttachmentType, type DraftFile, type FileRefusal } from './attachments.js';
+import { makeVideoPoster } from './media-presentation.js';
+import { admitFiles, isImage, isMediaAttachment, isFinalUploadError, uploadAttachment, type AttachmentType, type DraftFile, type FileRefusal } from './attachments.js';
 import { teamsText } from './i18n.js';
 
 // ─── Pure helpers ───────────────────────────────────────────────────────────
@@ -522,7 +523,7 @@ export class TeamsWorkspace {
     const started = accepted.map(item => ({ ...item, uploadId: crypto.randomUUID() }));
     if (started.length) {
       this.draftFileLists.set(key, [...old, ...started.map(item => ({ uploadId: item.uploadId, name: item.name, mime: item.mime, byteLength: item.file.size, state: 'uploading' as const, sent: 0,
-        ...(item.mime === 'audio/wav' && item.file instanceof Blob ? { voicePreview: item.file } : {}) }))]);
+        ...((isMediaAttachment(item) || isImage(item)) && item.file instanceof Blob ? { preview: item.file } : {}) }))]);
       for (const item of started) this.uploadSources.set(item.uploadId, item);
       this.publish();
       for (const item of started) this.startUpload(key, scope, conversationId, item);
@@ -573,9 +574,10 @@ export class TeamsWorkspace {
       if (old?.some(file => file.uploadId === uploadId) && !this.closed) this.setDraftFiles(key, old.map(file => file.uploadId === uploadId ? { ...file, ...change } : file));
     };
     try {
+      const poster = item.mime === 'video/mp4' && item.file instanceof Blob ? makeVideoPoster(item.file, signal) : undefined;
       const bytes = new Uint8Array(await item.file.arrayBuffer());
       await uploadAttachment(this.api, scope, conversationId, uploadId, { name: item.name, mime: item.mime, bytes },
-        { signal, onCreated: () => { job.created = true; }, onProgress: sent => patch({ sent }) });
+        { signal, poster, onCreated: () => { job.created = true; }, onProgress: sent => patch({ sent }) });
       this.uploadSources.delete(uploadId);
       patch({ state: 'ready', sent: bytes.length });
     } catch (error) {

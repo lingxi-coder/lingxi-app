@@ -3,7 +3,7 @@ import type { MessageApi } from './messages.js';
 
 /**
  * Files in a Team message. A file is uploaded for one conversation in parts, the service checks the whole of it, and a message then
- * carries it. Its bytes are read back through the service every time, so they are only ever shown to someone who reads that conversation now.
+ * carries it. The service checks conversation access for each network read.
  */
 export const ATTACHMENT_PART_BYTES = 700 * 1024, ATTACHMENT_FILE_BYTES = 10 * 1024 * 1024, ATTACHMENT_MESSAGE_FILES = 5, ATTACHMENT_MESSAGE_BYTES = 20 * 1024 * 1024;
 export const ATTACHMENT_WRITE_PARTS = 3, ATTACHMENT_READ_PARTS = 5;
@@ -18,10 +18,21 @@ export type AttachmentType = typeof ATTACHMENT_TYPES[number];
 export const PHOTO_ATTACHMENT_ACCEPT = 'image/png,image/jpeg,.png,.jpg,.jpeg';
 export const ATTACHMENT_ACCEPT = `${PHOTO_ATTACHMENT_ACCEPT},application/pdf,text/plain,.pdf,.txt,.md,.csv,.log`;
 /** A file as a message carries it. `revoked`: its sender took it back and its bytes are inaccessible. */
-export interface MessageAttachment { attachmentId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string; revoked?: boolean }
+export interface AttachmentPresentation { width?: number; height?: number; durationMs?: number; waveform?: number[] }
+export interface MessageAttachment {
+  attachmentId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string;
+  revoked?: boolean; presentation?: AttachmentPresentation;
+}
+export interface AttachmentMediaTicket {
+  token: string; url: string; expiresAt: number; poster?: string; presentation?: AttachmentPresentation;
+}
+export function mediaTicketPath(token: unknown): string {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32}$/u.test(token)) throw new Error('ATTACHMENT_UNREADABLE');
+  return `/media?ticket=${token}`;
+}
 export interface UploadView { uploadId: string; state: 'uploading' | 'verified' | 'attached' | 'failed' | 'cancelled' | 'revoked'; parts: number; partBytes: number; received?: number[]; expiresAt?: number; code?: string }
 /** A file in an unsent message. `sent` is how many of its bytes the service has. */
-export interface DraftFile { uploadId: string; name: string; mime: AttachmentType; byteLength: number; state: 'uploading' | 'ready' | 'failed'; sent: number; error?: string; retryable?: boolean; voicePreview?: Blob }
+export interface DraftFile { uploadId: string; name: string; mime: AttachmentType; byteLength: number; state: 'uploading' | 'ready' | 'failed'; sent: number; error?: string; retryable?: boolean; preview?: Blob }
 export type FileRefusal = 'ATTACHMENT_TYPE' | 'ATTACHMENT_EMPTY' | 'ATTACHMENT_TOO_LARGE' | 'ATTACHMENT_COUNT' | 'ATTACHMENT_TOTAL';
 
 const TEXT_NAMES = /\.(txt|md|markdown|csv|log)$/iu;
@@ -137,7 +148,7 @@ async function insist<T>(signal: AbortSignal | undefined, wait: (ms: number) => 
   }
 }
 type Api = Pick<MessageApi, 'messages'>;
-export interface UploadOptions { signal?: AbortSignal; onCreated?(): void; onProgress?(sent: number): void; /** Test seam: the pause before a step is tried again. */ wait?(ms: number): Promise<void> }
+export interface UploadOptions { signal?: AbortSignal; poster?: Promise<string | undefined>; onCreated?(): void; onProgress?(sent: number): void; /** Test seam: the pause before a step is tried again. */ wait?(ms: number): Promise<void> }
 
 /**
  * Upload one file for one conversation and have it checked. Each step has its own stable command id, so a step repeated after a lost
@@ -177,7 +188,17 @@ export async function uploadAttachment(api: Api, scope: ExecutionScope, conversa
     sent += pending.reduce((size, part) => size + partLength(part), 0);
     onProgress?.(sent);
   }
-  const checked = await insist(signal, wait, () => api.messages<UploadView>(executionCommand(scope, 'finalizeUpload', { uploadId }, `${uploadId}_f`), signal));
+  let poster = await options.poster;
+  const finalize = () => api.messages<UploadView>(executionCommand(scope, 'finalizeUpload',
+    { uploadId, ...(poster ? { poster } : {}) }, `${uploadId}_f`), signal);
+  const checked = await insist(signal, wait, async () => {
+    try { return await finalize(); }
+    catch (error) {
+      if (!poster || !(error instanceof Error) || error.message !== 'INVALID_INPUT') throw error;
+      poster = undefined;
+      return finalize();
+    }
+  });
   signal?.throwIfAborted();
   if (checked.state !== 'verified') throw new Error(checked.code ?? 'UPLOAD_FAILED');
 }

@@ -64,7 +64,7 @@ const payloads: Record<string, Check> = {
   createUpload: shape({ conversationId: id, uploadId: id, name: v => typeof v === 'string' && v.length >= 1 && v.length <= 120 && v === v.trim() && !/[/\\\u0000-\u001f\u007f]/u.test(v) && v !== '.' && v !== '..',
     mime: oneOf('image/png', 'image/jpeg', 'application/pdf', 'text/plain', 'audio/wav', 'video/mp4'), byteLength: v => positive(v) && (v as number) <= 10 * 1024 * 1024, sha256 }),
   putUploadParts: shape({ uploadId: id, index: partIndex, data: uploadPage }),
-  finalizeUpload: shape({ uploadId: id }),
+  finalizeUpload: shape({ uploadId: id, poster: optional(v => typeof v === 'string' && v.length <= 32 * 1024 && /^[A-Za-z0-9+/]+={0,2}$/u.test(v)) }),
   cancelUpload: shape({ uploadId: id }),
   readAttachmentParts: shape({ attachmentId: id, index: partIndex }),
   revokeAttachment: shape({ attachmentId: id, changeId: id }),

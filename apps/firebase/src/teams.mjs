@@ -7,6 +7,7 @@ import { TeamConversationError, conversationRecord } from './team-conversations.
 import { ChannelError } from './channel-settings.mjs';
 import { TeamMessagesStore, TeamMessageError } from './team-messages.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
+import { issueTeamMediaTicket, streamTeamMedia, TEAM_MEDIA_PATH } from './team-media-http.mjs';
 import { SharedBotError, SharedBotsStore } from './shared-bots.mjs';
 import { HostedBotServiceError, HostedBotServices, SERVICE_PREFIX } from './hosted-bot-service.mjs';
 import { manager, offerHasAuthority, prepareOfferResolution } from './invitation-offers.mjs';
@@ -16,6 +17,7 @@ const id = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
 const uid = z.string().min(1).max(128).regex(/^[^/\u0000-\u001f\u007f]+$/u);
 const generation = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const teamId = { teamId: id };
+const mediaCommand = z.object({ action: z.literal('openAttachmentMedia'), ...teamId, generation, attachmentId: id }).strict();
 const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('create'), ...teamId, name: z.string().trim().min(1).max(80) }).strict(),
   z.object({ action: z.literal('delete'), ...teamId }).strict(),
@@ -392,7 +394,10 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
         headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
         return new Response(null, { status: 204, headers });
       }
-      const path = new URL(request.url).pathname;
+      const url = new URL(request.url), path = url.pathname;
+      if (!inbox && path === TEAM_MEDIA_PATH && ['GET', 'HEAD'].includes(request.method)) {
+        return await streamTeamMedia(store.db, store.clock, request, url.searchParams.get('ticket'), headers);
+      }
       if (datasetRuns && path === '/v2/dataset-runs' && request.method === 'POST') {
         const raw = await request.text();
         if (Buffer.byteLength(raw) > 131072) fail(413, 'REQUEST_TOO_LARGE');
@@ -473,7 +478,10 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
         return reply({ uid: user.uid, customToken: await createCustomToken(user.uid) });
       }
       if (path === '/v1/teams/dataset-pages') return reply(await datasetPages(user, bearer[1], body));
-      if (path === '/v1/teams/messages') return reply(await new TeamMessagesStore(store.db, store.clock).execute(user, body));
+      if (messagesPath && body?.action === 'openAttachmentMedia') {
+        return reply(await issueTeamMediaTicket(store.db, store.clock, user, mediaCommand.parse(body)));
+      }
+      if (messagesPath) return reply(await new TeamMessagesStore(store.db, store.clock).execute(user, body));
       // Hosted Bot services: the commands about a service itself. Its sessions use /v1/teams/messages with `serviceId`.
       if (path === '/v1/services') return reply(await new HostedBotServices(store.db, store.clock).execute(user, body));
       if (path === '/v1/friends') return reply(await friends.execute(user, body));

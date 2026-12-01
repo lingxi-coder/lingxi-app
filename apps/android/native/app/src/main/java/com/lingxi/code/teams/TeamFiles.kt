@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -48,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,7 +84,6 @@ import com.lingxi.code.theme.ConfirmDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
@@ -345,12 +346,15 @@ internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileR
     if (files.isEmpty() && refusals.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag(TeamsTags.DRAFT_FILES), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         files.forEach { file ->
+            file.preview?.let { bytes ->
+                key(file.uploadId) { TeamDraftMedia(file, bytes) }
+            }
             val remove = stringResource(R.string.teams_file_remove_fmt, file.name)
             Row(
                 Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceVariant).padding(start = 10.dp).testTag("teams.composer.file.${file.uploadId}"),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(fileIcon(file.mime), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (file.preview == null) Icon(fileIcon(file.mime), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Column(Modifier.weight(1f).padding(vertical = 6.dp).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(file.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                     when (file.state) {
@@ -365,7 +369,6 @@ internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileR
                 if (file.retryable) TextButton(onClick = { onRetry(file.uploadId) }) { Text(stringResource(R.string.common_retry)) }
                 IconButton(onClick = { onRemove(file.uploadId) }) { Icon(Icons.Outlined.Close, remove, Modifier.size(18.dp)) }
             }
-            file.voicePreview?.let { TeamDraftVoicePlayback(it) }
         }
         if (refusals.isNotEmpty()) Row(Modifier.fillMaxWidth().testTag(TeamsTags.REFUSED_FILES), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f).padding(vertical = 6.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -512,62 +515,48 @@ private fun InlinePicture(file: TeamMessageAttachment, model: TeamMessagingModel
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) { failed = true }
     }
-    if (known != null) Image(known, null, Modifier.widthIn(max = 240.dp).heightIn(max = 240.dp).clip(MaterialTheme.shapes.medium))
-    else Box(Modifier.size(160.dp, 110.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        if (failed) Icon(Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.outline) else CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+    Box(Modifier.teamMediaFrame(teamMediaRatio(file.presentation, false)).background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center) {
+        if (known != null) Image(known, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+        else if (failed) Icon(Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.outline)
+        else CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TeamReceivedMedia(file: TeamMessageAttachment, model: TeamMessagingModel, revokeError: String?, revoke: (() -> Unit)?) {
-    var request by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    val context = LocalContext.current
-    var loaded by remember { mutableStateOf<File?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf<String?>(null) }
-    var menu by remember { mutableStateOf(false) }
     val video = file.mime == "video/mp4"
-    val label = stringResource(R.string.teams_file_open_fmt, file.name)
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val target = loaded
-        if (target != null) TeamMediaPlayback(target, video)
-        else Row(
-            Modifier.widthIn(max = 320.dp).then(if (video) Modifier.fillMaxWidth().aspectRatio(16f / 9f).heightIn(max = 180.dp) else Modifier.heightIn(min = 48.dp))
-                .clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceVariant)
-                .combinedClickable(enabled = !busy, onClickLabel = label, onClick = { request++ },
-                    onLongClick = if (revoke != null) ({ menu = true }) else null)
-                .padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            else Icon(fileIcon(file.mime), null, Modifier.size(22.dp))
-            Text(file.name, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(TeamAttachments.size(file.byteLength), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (revoke != null && target != null) TextButton(onClick = revoke) { Text(stringResource(R.string.teams_file_take_back)) }
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text(stringResource(R.string.teams_file_take_back)) }, onClick = { menu = false; revoke?.invoke() })
-        }
-        (revokeError ?: failed)?.let { Text(stringResource(teamsErrorRes(it)), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
-    }
-    LaunchedEffect(request) {
-        if (request == 0) return@LaunchedEffect
-        val target = teamPlaybackFile(context, video)
-        busy = true; failed = null
+    var menu by remember { mutableStateOf(false) }
+    var poster by remember(file.attachmentId) { mutableStateOf(model.videoPosters.get(file.attachmentId)) }
+    var voice by remember(file.attachmentId) { mutableStateOf(file.presentation) }
+    LaunchedEffect(file.attachmentId) {
+        if ((video && poster != null) || (!video && voice?.waveform != null)) return@LaunchedEffect
         try {
-            withContext(Dispatchers.IO) { target.writeBytes(model.download(file)) }
-            loaded = target
-            busy = false
-            awaitCancellation()
+            val media = model.attachmentMedia(file)
+            if (video) teamPosterFrame(media)?.let {
+                model.videoPosters.put(file.attachmentId, it)
+                poster = it
+            } else voice = media.presentation
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* The play control can request a fresh ticket. */ }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TeamPlaybackCard(file.name, video, if (video) file.presentation else voice, poster,
+            load = { fresh ->
+                val media = model.attachmentMedia(file, fresh)
+                if (!video && voice == null) voice = media.presentation
+                Uri.parse(media.url)
+            }, onLongClick = if (revoke != null) ({ menu = true }) else null)
+        if (video) {
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.teams_file_take_back)) }, onClick = { menu = false; revoke?.invoke() })
+            }
+            Text(TeamAttachments.size(file.byteLength), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (revoke != null) {
+            TextButton(onClick = revoke) { Text(stringResource(R.string.teams_file_take_back)) }
         }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) { failed = (error as? TeamMessageFailure)?.code ?: "ATTACHMENT_UNREADABLE" }
-        finally {
-            busy = false
-            withContext(Dispatchers.IO + NonCancellable) { target.delete() }
-        }
+        revokeError?.let { Text(stringResource(teamsErrorRes(it)), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
     }
 }

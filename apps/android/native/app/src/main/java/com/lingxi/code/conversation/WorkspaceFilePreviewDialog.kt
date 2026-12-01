@@ -115,18 +115,36 @@ import java.util.UUID
 }
 @Composable private fun WorkspaceMediaPreview(file: File, modifier: Modifier) {
     val context = LocalContext.current
-    val player = remember(file) { ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(file))); prepare() } }
+    val player = remember(file) { MediaPlaybackFocus.player(context).apply { setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(file))); prepare() } }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(player, owner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) player.pause() }
+        val focus = MediaPlaybackFocus.listen(player, player)
         owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer); player.release() }
+        player.addListener(focus)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            player.removeListener(focus)
+            MediaPlaybackFocus.release(player)
+            player.release()
+        }
     }
     WorkspaceMediaView(player, modifier)
 }
-@Composable internal fun WorkspaceMediaView(player: ExoPlayer, modifier: Modifier) {
+@Composable internal fun WorkspaceMediaView(
+    player: ExoPlayer,
+    modifier: Modifier,
+    fullscreen: Boolean = false,
+    onFullscreenChange: ((Boolean) -> Unit)? = null,
+) {
     AndroidView(factory = { PlayerView(it) }, modifier = modifier.fillMaxWidth(),
-        update = { it.player = player }, onRelease = { it.player = null })
+        update = { view ->
+            view.player = player
+            view.setFullscreenButtonClickListener(onFullscreenChange?.let { change ->
+                PlayerView.FullscreenButtonClickListener { change(it) }
+            })
+            if (onFullscreenChange != null) view.setFullscreenButtonState(fullscreen)
+        }, onRelease = { it.player = null })
 }
 @Composable private fun WorkspacePdfPreview(file: File, modifier: Modifier, onError: (String) -> Unit) {
     var count by remember(file) { mutableIntStateOf(0) }

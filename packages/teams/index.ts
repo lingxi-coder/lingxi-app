@@ -2,6 +2,7 @@ import type { DatasetBindingDraft, DatasetBotScope } from './dataset-run.js';
 import type { DataProviderCommand, DataProvidersApi } from './data-providers.js';
 import type { MessageApi, MessageCommand, MessageScope, TeamMessage } from './messages';
 import type { LocalPublishableBot, SelectedSharedFile, PublishLocalBotInput, PublishedKnowledge, SharedHostStatus, OfferSharedBotInput, AcceptSharedBotInput, TriageLogPage, TriageLogRequest, TriageTarget } from './execution';
+import { mediaTicketPath, type AttachmentMediaTicket } from './attachments.js';
 export * from './execution';
 export type TeamRole = 'owner' | 'admin' | 'member';
 export interface TeamSummary { id: string; name: string; memberCount: number; role: TeamRole; generation: number }
@@ -108,6 +109,10 @@ export function teamsTransport(base: string, token: () => Promise<string>, fetch
       ...(body === undefined ? {} : { body: JSON.stringify(body) }), cache: 'no-store', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     const value = await response.json();
     if (!response.ok) throw new TeamsApiError(value?.error?.code ?? 'SERVICE_UNAVAILABLE', response.status);
+    if (action === 'openAttachmentMedia') {
+      const ticket = value as AttachmentMediaTicket;
+      return { ...ticket, url: `${base}/v1/teams${mediaTicketPath(ticket?.token)}` } as T;
+    }
     return value as T;
   };
 }

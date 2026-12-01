@@ -308,8 +308,8 @@ struct TeamDraftFilesView: View {
         if !files.isEmpty || !refusals.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(files) { file in
+                    if let preview = file.preview { TeamDraftMedia(file: file, data: preview) }
                     row(file)
-                    if let voice = file.voicePreview { TeamDraftVoicePreview(data: voice) }
                 }
                 if !refusals.isEmpty {
                     HStack(alignment: .top, spacing: 8) {
@@ -348,7 +348,9 @@ struct TeamDraftFilesView: View {
 
     private func row(_ file: TeamDraftFile) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: TeamFileIcon.name(file.mime)).foregroundStyle(.secondary).frame(width: iconWidth).accessibilityHidden(true)
+            if file.preview == nil {
+                Image(systemName: TeamFileIcon.name(file.mime)).foregroundStyle(.secondary).frame(width: iconWidth).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.name).font(.footnote.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                 switch file.state {
@@ -519,20 +521,7 @@ private struct TeamInlinePicture: View {
     @State private var failed = false
 
     var body: some View {
-        Group {
-            if let image {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: 240, maxHeight: 240, alignment: .leading)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            } else {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemBackground))
-                    .frame(width: 160, height: 110)
-                    .overlay { if failed { Image(systemName: "photo").foregroundStyle(.tertiary) } else { ProgressView() } }
-            }
-        }
+        TeamPictureSlot(image: image, presentation: file.presentation, failed: failed)
         .accessibilityHidden(true)
         .task(id: file.attachmentId) {
             if let known = model.pictures.object(forKey: file.attachmentId as NSString) { image = known; return }

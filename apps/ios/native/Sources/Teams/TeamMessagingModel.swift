@@ -98,9 +98,16 @@ final class TeamMessagingModel {
     private var artifactNeedsValidation = false
     private let auth: Auth
     private let db: Firestore
+    @ObservationIgnored private var mediaTickets: [String: TeamAttachmentMedia] = [:]
+    @ObservationIgnored private var mediaOrder: [String] = []
     private let apiRoot: URL
     private let session = URLSession(configuration: .ephemeral, delegate: TeamMessageRedirectPolicy(), delegateQueue: nil)
     /// Small copies of the pictures shown in the stream, by attachment id. In memory only, emptied when the team is closed or lost.
+    @ObservationIgnored let videoPosters: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 6 * 1024 * 1024
+        return cache
+    }()
     @ObservationIgnored let pictures: NSCache<NSString, CGImage> = { let cache = NSCache<NSString, CGImage>(); cache.countLimit = 40; return cache }()
 
     init(apiRoot: URL = TeamsApiOrigin.endpoint("v1/teams/messages"), auth: Auth = Auth.auth(), db: Firestore = Firestore.firestore()) {
@@ -246,6 +253,9 @@ final class TeamMessagingModel {
     func stop() {
         active = false; lifecycle += 1; task?.cancel(); retry?.cancel(); deadline?.cancel(); deadline = nil; task = nil; retry = nil
         pictures.removeAllObjects()
+        mediaTickets.removeAll()
+        mediaOrder.removeAll()
+        videoPosters.removeAllObjects()
         removeListeners()
         if let authListener { auth.removeStateDidChangeListener(authListener) }; authListener = nil
         running = false; again = false; bots = []; tasks = []; artifact = nil; triageReasons = [:]; triageLooked = []
@@ -714,7 +724,7 @@ final class TeamMessagingModel {
     /// id, so a step repeated after a lost answer is the same step. Throws the service's code when the file is refused
     /// (`UPLOAD_TYPE_MISMATCH`, `UPLOAD_DIGEST_MISMATCH`, `UPLOAD_QUOTA_EXCEEDED`, …) and `INVALID_SESSION` when this team was
     /// closed or the account changed meanwhile: nothing more is sent then.
-    func upload(conversationId: String, uploadId: String, name: String, mime: String, data: Data, progress: @MainActor (Int) -> Void) async throws {
+    func upload(conversationId: String, uploadId: String, name: String, mime: String, data: Data, poster: String? = nil, progress: @MainActor (Int) -> Void) async throws {
         let life = lifecycle
         let digest = await Task.detached { TeamAttachments.sha256Hex(data) }.value
         let created: TeamUploadView = try await insist { try await self.execute("createUpload", payload: [
@@ -735,7 +745,15 @@ final class TeamMessagingModel {
             sent += newBytes
             progress(sent)
         }
-        let checked: TeamUploadView = try await insist { try await self.execute("finalizeUpload", payload: ["uploadId": uploadId], commandId: "\(uploadId)_f", life: life, timeout: 60) }
+        var finalize = ["uploadId": uploadId]
+        if let poster { finalize["poster"] = poster }
+        let checked: TeamUploadView = try await insist {
+            do { return try await self.execute("finalizeUpload", payload: finalize, commandId: "\(uploadId)_f", life: life, timeout: 60) }
+            catch let failure as TeamMessageFailure where finalize["poster"] != nil && failure.code == "INVALID_INPUT" {
+                finalize.removeValue(forKey: "poster")
+                return try await self.execute("finalizeUpload", payload: finalize, commandId: "\(uploadId)_f", life: life, timeout: 60)
+            }
+        }
         guard checked.uploadId == uploadId, checked.state == "verified" else { throw TeamMessageFailure(code: checked.code ?? "UPLOAD_FAILED") }
     }
 
@@ -778,9 +796,30 @@ final class TeamMessagingModel {
         return data
     }
 
+    func attachmentMedia(_ file: TeamMessageAttachment, fresh: Bool = false) async throws -> (TeamAttachmentMedia, URL) {
+        let key = "\(file.attachmentId):\(file.sha256)"
+        let now = Date().timeIntervalSince1970 * 1000
+        if !fresh, let known = mediaTickets[key], known.expiresAt > now + 20_000 {
+            return (known, try known.url(relativeTo: apiRoot))
+        }
+        let ticket: TeamAttachmentMedia = try await call(["action": "openAttachmentMedia", "attachmentId": file.attachmentId], life: lifecycle)
+        let url = try ticket.url(relativeTo: apiRoot)
+        mediaOrder.removeAll { $0 == key }
+        while mediaTickets.count >= 40, let oldest = mediaOrder.first {
+            mediaTickets.removeValue(forKey: oldest)
+            mediaOrder.removeFirst()
+        }
+        mediaTickets[key] = ticket
+        mediaOrder.append(key)
+        return (ticket, url)
+    }
+
     /// The sender takes a file of their message back: its bytes are deleted and the message says so.
     func revokeAttachment(_ attachmentId: String) async throws {
         let _: TeamBotAck = try await execute("revokeAttachment", payload: ["attachmentId": attachmentId, "changeId": UUID().uuidString], life: lifecycle)
+        for key in mediaOrder where key.hasPrefix(attachmentId + ":") { mediaTickets.removeValue(forKey: key) }
+        mediaOrder.removeAll { $0.hasPrefix(attachmentId + ":") }
+        videoPosters.removeObject(forKey: attachmentId as NSString)
     }
 
     /// A step of an upload: tried again, a little later each time, unless the answer will not change by asking again.

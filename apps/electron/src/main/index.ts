@@ -118,6 +118,7 @@ import {
   VISUALIZATION_PARTITION,
   VISUALIZATION_SCHEME,
 } from '../shared/visualization.js';
+import { installTeamMediaProtocol, TEAM_MEDIA_SCHEME } from './teams/mediaProtocol.js';
 import { parsePrivatePageUrl, PRIVATE_PAGE_PARTITION, PRIVATE_PAGE_SCHEME } from '../shared/privatePage.js';
 
 ignoreBrokenPipe(process.stdout);
@@ -137,6 +138,9 @@ protocol.registerSchemesAsPrivileged([{
 }, {
   scheme: PRIVATE_PAGE_SCHEME,
   privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: false, codeCache: false },
+}, {
+  scheme: TEAM_MEDIA_SCHEME,
+  privileges: { standard: true, secure: true, stream: true },
 }]);
 
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
@@ -837,6 +841,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     ? brokerAccountSessionStore(credentialBroker, diagnosticAccountScope)
     : accountSessionStore(join(app.getPath('userData'), 'firebase-account.enc'), safeStorage), url => shell.openExternal(url));
   host.attachAccount(account, undefined, new ProviderVaultLinks(app.getPath('userData')));
+  installTeamMediaProtocol(electronSession.defaultSession, teamsOrigin ?? 'https://lingxios.net');
   const teamsService = new TeamsService(account, accountConfig, teamsOrigin);
   const datasetOrigin = process.env.LINGXI_DATASET_PRODUCT_ORIGIN ?? teamsOrigin;
   if (credentialBroker?.datasetTaskVault && datasetOrigin) {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { downloadAttachment, fileSize, isImage, isMediaAttachment, type DraftFile, type MessageAttachment } from './attachments.js';
+import { DraftMedia, forgetMediaTicket, PictureSlot, ReceivedMedia } from './MessageMedia.js';
 import { messageErrorText } from './errors.js';
 import type { ExecutionScope } from './execution.js';
 import type { MessageApi } from './messages.js';
@@ -25,21 +26,21 @@ export function DraftFiles({ files, locale, onRemove, onRetry }: {
   const t = useTeamsText(locale);
   if (!files.length) return null;
   return <ul className="tw-files tw-draft-files" aria-label={t('tw_file_to_send')}>
-    {files.map(file => <li key={file.uploadId} className="tw-file" data-state={file.state}>
-      <Icon name={file.mime === 'audio/wav' ? 'waveform' : file.mime === 'video/mp4' ? 'playCircle' : isImage(file) ? 'image' : 'file'} />
-      <span className="tw-file-text"><b>{file.name}</b>
+    {files.map(file => <li key={file.uploadId} className={file.preview ? "tw-media-attachment tw-draft-media" : "tw-file"} data-state={file.state}>
+      {file.preview ? <DraftMedia file={file.preview} mime={file.mime} name={file.name} locale={locale} /> : <Icon name="file" />}
+      <span className="tw-media-actions"><span className="tw-file-text"><b>{file.name}</b>
         <small role="status">{file.state === 'failed' ? messageErrorText(file.error ?? 'UPLOAD_FAILED', locale)
           : file.state === 'uploading' ? t('tw_file_uploading_fmt', Math.floor(file.sent / file.byteLength * 100))
-          : fileSize(file.byteLength, locale)}</small>{file.voicePreview && <DraftVoicePreview file={file.voicePreview} name={file.name} />}</span>
+          : fileSize(file.byteLength, locale)}</small></span>
       {file.retryable && <button type="button" className="tw-link" onClick={() => onRetry(file.uploadId)}>{t('common_retry')}</button>}
-      <button type="button" className="tw-icon-btn" aria-label={t('teams_file_remove_fmt', file.name)} onClick={() => onRemove(file.uploadId)}><Icon name="x" size={12} /></button>
+      <button type="button" className="tw-icon-btn" aria-label={t('teams_file_remove_fmt', file.name)} onClick={() => onRemove(file.uploadId)}><Icon name="x" size={12} /></button></span>
     </li>)}
   </ul>;
 }
 
 /**
- * The files a message carries. A picture is shown in place; any file can be saved; plain text can be read here. Every look at a
- * file asks the service, which answers only while the viewer reads the conversation. The sender can take a file back.
+ * The files a message carries. Previews share a bounded cache scoped to the viewer; saving checks access through the service.
+ * Plain text can be read here, and the sender can take a file back.
  */
 export function MessageFiles({ api, scope, files, locale, layout, save = saveFile, onRevoke }: {
   api: Api; scope: ExecutionScope; files: readonly MessageAttachment[]; locale: string;
@@ -48,6 +49,12 @@ export function MessageFiles({ api, scope, files, locale, layout, save = saveFil
   /** Present for the sender while they may still change the conversation. */ onRevoke?(file: MessageAttachment): void;
 }): ReactElement {
   const t = useTeamsText(locale);
+  useEffect(() => {
+    for (const file of files) if (file.revoked) {
+      forgetMediaTicket(api, scope, file);
+      pictureCache.get(api)?.delete(pictureKey(scope, file));
+    }
+  }, [api, scope, files]);
   const renderFile = (file: MessageAttachment, tile: boolean) => {
     const key = `${scope.teamId}:${scope.generation}:${file.attachmentId}:${file.sha256}`;
     return isMediaAttachment(file) && !file.revoked
@@ -64,7 +71,7 @@ export function MessageFiles({ api, scope, files, locale, layout, save = saveFil
   }
   return <div className="tw-post-files">{groups.map(group => <ul key={group.files[0]!.attachmentId}
     className={group.pictures ? 'tw-post-gallery' : 'tw-files'} data-count={group.pictures ? group.files.length : undefined} aria-label={t('remote_files')}>
-    {group.files.map(file => renderFile(file, group.pictures))}
+    {group.files.map(file => renderFile(file, group.pictures && group.files.length > 1))}
   </ul>)}</div>;
 }
 
@@ -110,15 +117,21 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
       }
     }
   };
-  // The picture itself, once wanted. Its object URL lives as long as this row shows it.
+  const [previewError, setPreviewError] = useState('');
   useEffect(() => {
     if (!wanted || !picture) return;
-    let made = '', current = true;
-    void read(bytes => { if (current) { made = URL.createObjectURL(blobOf(file, bytes)); setUrl(made); } });
-    return () => { current = false; if (made) URL.revokeObjectURL(made); setUrl(''); };
-  // One file, one membership.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, wanted, picture, attempt, file.attachmentId, scope.teamId, scope.generation]);
+    const request = new AbortController();
+    let made = '';
+    setPreviewError('');
+    void pictureBlob(api, scope, file, request.signal).then(blob => {
+      if (!request.signal.aborted) { made = URL.createObjectURL(blob); setUrl(made); }
+    }).catch(failure => {
+      if (!request.signal.aborted) setPreviewError(failure instanceof Error ? failure.message : 'ATTACHMENT_UNREADABLE');
+    });
+    return () => { request.abort(); if (made) URL.revokeObjectURL(made); };
+    // MessageFiles keys each row by membership and immutable file content.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, wanted, picture, attempt]);
 
   if (file.revoked) return <li className="tw-file" data-state="revoked"><Icon name="file" /><span className="tw-file-text"><b>{file.name}</b><small>{t('teams_file_taken_back')}</small></span></li>;
   const size = fileSize(file.byteLength, locale);
@@ -127,42 +140,55 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
     <button type="button" className="tw-icon-btn" disabled={busy} aria-label={t('tw_file_save_fmt', file.name)} title={t('common_save')} onClick={() => void read(bytes => save(file, bytes))}><Icon name="download" /></button>
     {onRevoke ? <button type="button" className="tw-icon-btn tw-danger" aria-label={t('tw_file_take_back_fmt', file.name)} title={t('tw_handover_take_back')} onClick={() => { if (open) setOpen(false); onRevoke(file); }}><Icon name="trash" /></button> : null}
   </>;
-  if (tile && picture) return <li ref={previewRow} className="tw-post-tile">
-    <button type="button" className="tw-file-picture" aria-label={t('tw_file_view_fmt', file.name)} title={file.name}
-      onClick={() => { setOpen(true); setWanted(true); if (error && !url) setAttempt(n => n + 1); }}>
-      {url ? <img src={url} alt={file.name} /> : <span className="tw-post-placeholder"><Icon name="image" size={22} />
-        <span>{busy ? t('teams_loading') : file.name}</span></span>}
-    </button>
-    {open && <Dialog title={file.name} onClose={() => setOpen(false)}>
-      {url && <img className="tw-post-image-full" src={url} alt={file.name} />}
-      {error ? <p role="alert">{messageErrorText(error, locale)} <button type="button" onClick={() => setAttempt(n => n + 1)}>{t('common_retry')}</button></p>
-        : !url && <p role="status">{t('teams_loading')}</p>}
-      <div className="tw-post-file-controls"><small>{size}</small>{actions}
-        <button type="button" data-autofocus onClick={() => setOpen(false)}>{t('common_close')}</button>
-      </div>
-    </Dialog>}
-  </li>;
-  return <li ref={previewRow} className="tw-file" data-kind={picture ? 'image' : 'file'}>
-    {picture && url ? <button type="button" className="tw-file-picture" aria-label={t('tw_file_view_fmt', file.name)} onClick={() => setOpen(true)}><img src={url} alt={file.name} /></button>
-      : picture && !wanted && file.byteLength > AUTO_PREVIEW_BYTES ? <button type="button" className="tw-file-picture tw-file-placeholder" onClick={() => setWanted(true)}><Icon name="image" size={20} />{t('tw_file_show_picture')}</button>
-      : <Icon name={picture ? 'image' : 'file'} />}
+  if (picture) {
+    const load = () => { setOpen(true); setWanted(true); if (previewError) setAttempt(n => n + 1); };
+    return <li ref={previewRow} className={tile ? "tw-post-tile" : "tw-media-attachment"} data-kind="image">
+      <PictureSlot name={file.name} url={url} presentation={file.presentation} tile={tile}
+        label={t('tw_file_view_fmt', file.name)} loading={wanted && !url && !previewError} onClick={load} />
+      {!tile && <span className="tw-media-actions"><b className="tw-media-filename" title={file.name}>{file.name}</b><small>{size}</small>{actions}</span>}
+      {open && <Dialog title={file.name} onClose={() => setOpen(false)}>
+        {url && <img className="tw-post-image-full" src={url} alt={file.name} />}
+        {previewError ? <p role="alert">{messageErrorText(previewError, locale)} <button type="button" onClick={() => setAttempt(n => n + 1)}>{t('common_retry')}</button></p>
+          : !url && <p role="status">{t('teams_loading')}</p>}
+        {error && <p role="alert">{messageErrorText(error, locale)}</p>}
+        <div className="tw-post-file-controls">{tile && <small>{size}</small>}{actions}
+          <button type="button" data-autofocus onClick={() => setOpen(false)}>{t('common_close')}</button>
+        </div>
+      </Dialog>}
+      {!open && error && <small role="alert">{messageErrorText(error, locale)}</small>}
+    </li>;
+  }
+  return <li className="tw-file" data-kind="file">
+    <Icon name="file" />
     <span className="tw-file-text"><b>{file.name}</b>
       <small role={error ? 'alert' : 'status'}>{error ? messageErrorText(error, locale) : busy ? t('teams_loading') : size}</small></span>
     <span className="tw-file-actions">{actions}</span>
-    {open ? <Dialog title={file.name} onClose={() => setOpen(false)}>
-      {picture ? <img className="tw-file-full" src={url} alt={file.name} /> : <pre className="tw-file-textview">{text}{file.byteLength > 256 * 1024 ? `\n${t('tw_file_truncated')}` : ''}</pre>}
-    </Dialog> : null}
+    {open && <Dialog title={file.name} onClose={() => setOpen(false)}>
+      <pre className="tw-file-textview">{text}{file.byteLength > 256 * 1024 ? `\n${t('tw_file_truncated')}` : ''}</pre>
+    </Dialog>}
   </li>;
 }
 
-function DraftVoicePreview({ file, name }: { file: Blob; name: string }) {
-  const [url, setUrl] = useState('');
-  useEffect(() => {
-    const url = URL.createObjectURL(file);
-    setUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
-  return url ? <audio className="tw-media-audio" src={url} controls preload="metadata" aria-label={name} /> : null;
+const pictureCache = new WeakMap<Api, Map<string, { expires: number; blob: Blob }>>();
+const pictureKey = (scope: ExecutionScope, file: MessageAttachment) =>
+  JSON.stringify([scope.teamId, scope.generation, file.attachmentId, file.sha256]);
+
+async function pictureBlob(api: Api, scope: ExecutionScope, file: MessageAttachment, signal: AbortSignal): Promise<Blob> {
+  let cache = pictureCache.get(api);
+  if (!cache) { cache = new Map(); pictureCache.set(api, cache); }
+  const key = pictureKey(scope, file), known = cache.get(key);
+  if (known && known.expires > Date.now()) {
+    cache.delete(key);
+    cache.set(key, known);
+    return known.blob;
+  }
+  const blob = blobOf(file, await downloadAttachment(api, scope, file, signal));
+  if (blob.size <= AUTO_PREVIEW_BYTES) {
+    cache.delete(key);
+    cache.set(key, { expires: Date.now() + 60_000, blob });
+    while (cache.size > 8) cache.delete(cache.keys().next().value!);
+  }
+  return blob;
 }
 
 function MessageMedia({ api, scope, file, locale, save, onRevoke }: {
@@ -170,68 +196,29 @@ function MessageMedia({ api, scope, file, locale, save, onRevoke }: {
   save(file: MessageAttachment, bytes: Uint8Array<ArrayBuffer>): void; onRevoke?(file: MessageAttachment): void;
 }) {
   const t = useTeamsText(locale);
-  const [url, setUrl] = useState(''), [busy, setBusy] = useState(false);
-  const [error, setError] = useState(''), [expanded, setExpanded] = useState(false);
-  const objectUrl = useRef('');
+  const [saving, setSaving] = useState(false), [error, setError] = useState('');
   const pending = useRef<AbortController>();
-  const inline = useRef<HTMLVideoElement>(null);
-  const full = useRef<HTMLVideoElement>(null);
-  const playAt = useRef(0);
-  const isVideo = file.mime === 'video/mp4';
-  useEffect(() => () => {
-    pending.current?.abort();
-    if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
-  }, []);
-  async function load(download = false) {
+  useEffect(() => () => pending.current?.abort(), []);
+  async function download() {
     if (pending.current) return;
-    const controller = new AbortController();
-    pending.current = controller;
-    setBusy(true); setError('');
+    const request = new AbortController();
+    pending.current = request;
+    setSaving(true);
+    setError('');
     try {
-      const bytes = await downloadAttachment(api, scope, file, controller.signal);
-      if (controller.signal.aborted) return;
-      if (download) save(file, bytes);
-      else {
-        if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
-        objectUrl.current = URL.createObjectURL(blobOf(file, bytes));
-        setUrl(objectUrl.current);
-      }
+      const bytes = await downloadAttachment(api, scope, file, request.signal);
+      if (!request.signal.aborted) save(file, bytes);
     } catch (cause) {
-      if (!controller.signal.aborted) setError(messageErrorText(cause instanceof Error ? cause.message : 'ATTACHMENT_UNREADABLE', locale));
+      if (!request.signal.aborted) setError(messageErrorText(cause instanceof Error ? cause.message : 'ATTACHMENT_UNREADABLE', locale));
     } finally {
-      if (!controller.signal.aborted) { pending.current = undefined; setBusy(false); }
+      if (!request.signal.aborted) { pending.current = undefined; setSaving(false); }
     }
   }
-  function resize(element: HTMLVideoElement | null, open: boolean) {
-    playAt.current = element?.currentTime ?? 0;
-    element?.pause();
-    setExpanded(open);
-  }
-  return <li className="tw-media-attachment" data-kind={isVideo ? 'video' : 'audio'}>
-    {url ? isVideo ? !expanded && <video className="tw-media-video" ref={inline} src={url} width={320} height={180}
-      onLoadedMetadata={event => { event.currentTarget.currentTime = playAt.current; }}
-      onError={() => setError(t('teams_media_play_failed'))} controls playsInline preload="metadata" aria-label={file.name} />
-      : <audio className="tw-media-audio" src={url} controls preload="metadata" aria-label={file.name}
-        onError={() => setError(t('teams_media_play_failed'))} />
-      : <button type="button" className={isVideo ? 'tw-media-video tw-media-placeholder' : 'tw-media-placeholder'}
-        onClick={() => void load()} disabled={busy} aria-label={t('tw_file_view_fmt', file.name)}>
-        <Icon name={isVideo ? 'playCircle' : 'waveform'} size={20} />{busy ? t('teams_loading') : file.name}
-      </button>}
-    <span className="tw-media-actions">
-      <small>{fileSize(file.byteLength, locale)}</small>
-      {isVideo && url && <button type="button" className="tw-icon-btn" aria-label={t('tw_file_view_fmt', file.name)}
-        onClick={() => resize(inline.current, true)}><Icon name="expand" /></button>}
-      <button type="button" className="tw-icon-btn" disabled={busy} aria-label={t('tw_file_save_fmt', file.name)}
-        onClick={() => void load(true)}><Icon name="download" /></button>
-      {onRevoke && <button type="button" className="tw-icon-btn tw-danger" aria-label={t('tw_file_take_back_fmt', file.name)}
-        onClick={() => { resize(full.current ?? inline.current, false); onRevoke(file); }}><Icon name="trash" /></button>}
-    </span>
+  return <ReceivedMedia api={api} scope={scope} file={file} locale={locale}>
+    <button type="button" className="tw-icon-btn" disabled={saving} aria-label={t('tw_file_save_fmt', file.name)}
+      onClick={() => void download()}><Icon name="download" /></button>
+    {onRevoke && <button type="button" className="tw-icon-btn tw-danger" aria-label={t('tw_file_take_back_fmt', file.name)}
+      onClick={() => onRevoke(file)}><Icon name="trash" /></button>}
     {error && <small role="alert">{error}</small>}
-    {expanded && <Dialog title={file.name} onClose={() => resize(full.current, false)}>
-      <video className="tw-media-full" ref={full} src={url} width={640} height={360} playsInline controls
-        onLoadedMetadata={event => { event.currentTarget.currentTime = playAt.current; }}
-        onError={() => setError(t('teams_media_play_failed'))} aria-label={file.name} />
-      {error && <small role="alert">{error}</small>}
-    </Dialog>}
-  </li>;
+  </ReceivedMedia>;
 }

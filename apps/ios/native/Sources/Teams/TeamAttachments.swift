@@ -2,8 +2,7 @@ import CryptoKit
 import Foundation
 
 /// A file as a Team message carries it (Desktop `packages/teams/attachments.ts`). `revoked`: its sender took
-/// it back and its bytes are inaccessible. The bytes are read through the service every time, so they are only ever
-/// shown to someone who reads that conversation now.
+/// it back and its bytes are inaccessible. The service checks conversation access for each network read.
 struct TeamMessageAttachment: Codable, Equatable, Sendable, Identifiable {
     let attachmentId: String
     let name: String
@@ -11,9 +10,63 @@ struct TeamMessageAttachment: Codable, Equatable, Sendable, Identifiable {
     let byteLength: Int
     let sha256: String
     var revoked: Bool? = nil
+    var presentation: TeamAttachmentPresentation? = nil
     var id: String { attachmentId }
     var isMedia: Bool { mime == "audio/wav" || mime == "video/mp4" }
     var isImage: Bool { mime == "image/png" || mime == "image/jpeg" }
+}
+
+struct TeamAttachmentPresentation: Codable, Equatable, Sendable {
+    var width: Int? = nil
+    var height: Int? = nil
+    var durationMs: Int? = nil
+    var waveform: [Int]? = nil
+
+    nonisolated static func voice(_ data: Data) -> Self? {
+        data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            var offset = 12
+            while offset + 8 <= buffer.count {
+                let size = Int(UInt32(littleEndian: buffer.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self)))
+                let start = offset + 8
+                guard size <= buffer.count - start else { return nil }
+                if UInt32(littleEndian: buffer.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) == 0x61746164,
+                   size >= 2, size.isMultiple(of: 2) {
+                    let count = size / 2
+                    let peaks = (0..<48).map { index in
+                        let low = count * index / 48
+                        let high = min(count, max(low + 1, count * (index + 1) / 48))
+                        var peak = 0
+                        for sample in low..<high {
+                            let amplitude = Int16(littleEndian: buffer.loadUnaligned(fromByteOffset: start + 2 * sample, as: Int16.self))
+                            peak = max(peak, abs(Int(amplitude)))
+                        }
+                        return peak
+                    }
+                    let reference = max(1024, peaks.max() ?? 0)
+                    return Self(durationMs: Int((Double(count) / 16).rounded()),
+                                waveform: peaks.map { Int((sqrt(Double($0) / Double(reference)) * 31).rounded()) })
+                }
+                offset = start + size + size % 2
+            }
+            return nil
+        }
+    }
+}
+
+struct TeamAttachmentMedia: Decodable, Sendable {
+    let token: String
+    let expiresAt: Double
+    let poster: String?
+    let presentation: TeamAttachmentPresentation?
+
+    func url(relativeTo messages: URL) throws -> URL {
+        guard token.range(of: "^[A-Za-z0-9_-]{32}$", options: .regularExpression) != nil,
+              var components = URLComponents(url: messages.deletingLastPathComponent().appendingPathComponent("media"),
+                                             resolvingAgainstBaseURL: false) else { throw TeamMessageFailure(code: "ATTACHMENT_UNREADABLE") }
+        components.queryItems = [URLQueryItem(name: "ticket", value: token)]
+        guard let url = components.url else { throw TeamMessageFailure(code: "ATTACHMENT_UNREADABLE") }
+        return url
+    }
 }
 
 /// On a Bot's reply: a file of the conversation its model was given, as the service checked it.
@@ -34,7 +87,8 @@ struct TeamDraftFile: Equatable, Sendable, Identifiable {
     /// The service's code, or a local one, when `state` is `failed`.
     var error: String?
     var retryable = false
-    var voicePreview: Data? = nil
+    var preview: Data? = nil
+    var poster: String? = nil
     var id: String { uploadId }
 }
 
@@ -45,6 +99,7 @@ struct TeamChosenFile: Sendable {
     let data: Data
     var error: String? = nil
     var sourceSize: Int? = nil
+    var poster: String? = nil
 }
 
 /// A chosen file that did not go into the message, and why.

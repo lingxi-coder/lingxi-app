@@ -44,9 +44,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -54,7 +52,7 @@ import androidx.media3.transformer.Transformer
 import com.lingxi.code.R
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
-import com.lingxi.code.conversation.WorkspaceMediaView
+import com.lingxi.code.conversation.MediaPlaybackFocus
 import com.lingxi.code.voice.audio.AndroidAudioServiceProvider
 import com.lingxi.code.voice.audio.AudioOwnerKey
 import com.lingxi.code.voice.audio.pcm16ToWav
@@ -95,6 +93,7 @@ internal fun TeamVoiceMessageButton(
 
     fun start() {
         if (recording != null) return
+        MediaPlaybackFocus.pause()
         problem = null; seconds = 0
         val done = CompletableDeferred<Unit>()
         finish = done
@@ -170,7 +169,7 @@ internal suspend fun normalizeTeamVideo(context: Context, name: String, source: 
             return@withContext TeamChosenFile(outputName, "video/mp4", ByteArray(0), "ATTACHMENT_TOO_LARGE", size)
         }
         if (name.endsWith(".mp4", ignoreCase = true) && compatibleVideo(source)) {
-            return@withContext TeamChosenFile(outputName, "video/mp4", source.readBytes())
+            return@withContext TeamChosenFile(outputName, "video/mp4", source.readBytes(), poster = teamVideoPoster(source))
         }
         withContext(Dispatchers.Main) {
             var transformer: Transformer? = null
@@ -196,7 +195,7 @@ internal suspend fun normalizeTeamVideo(context: Context, name: String, source: 
         val outputSize = destination.length()
         if (outputSize > TeamAttachments.FILE_BYTES) TeamChosenFile(outputName, "video/mp4", ByteArray(0), "ATTACHMENT_TOO_LARGE", outputSize)
         else if (!compatibleVideo(destination)) TeamChosenFile(outputName, "video/mp4", ByteArray(0), "ATTACHMENT_TYPE")
-        else TeamChosenFile(outputName, "video/mp4", destination.readBytes())
+        else TeamChosenFile(outputName, "video/mp4", destination.readBytes(), poster = teamVideoPoster(destination))
     } catch (cancelled: CancellationException) { throw cancelled }
     catch (_: Exception) { TeamChosenFile(outputName, "video/mp4", ByteArray(0), "ATTACHMENT_TYPE") }
     finally { destination.delete() }
@@ -313,92 +312,3 @@ internal fun TeamVideoCamera(onDismiss: () -> Unit, onFile: (TeamChosenFile) -> 
 
 internal fun teamPlaybackFile(context: Context, video: Boolean) =
     File(context.cacheDir, "team-playback-${UUID.randomUUID()}" + if (video) ".mp4" else ".wav")
-
-@Composable
-internal fun TeamDraftVoicePlayback(bytes: ByteArray) {
-    val context = LocalContext.current
-    var file by remember(bytes) { mutableStateOf<File?>(null) }
-    var error by remember(bytes) { mutableStateOf(false) }
-    LaunchedEffect(bytes) {
-        val target = teamPlaybackFile(context, video = false)
-        try {
-            withContext(Dispatchers.IO) { target.writeBytes(bytes) }
-            file = target
-            awaitCancellation()
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { error = true }
-        finally { withContext(Dispatchers.IO + NonCancellable) { target.delete() } }
-    }
-    val target = file
-    if (target != null) TeamMediaPlayback(target, video = false)
-    else if (!error) LinearProgressIndicator(Modifier.widthIn(max = 240.dp).fillMaxWidth())
-    if (error) Text(stringResource(R.string.teams_media_play_failed), color = MaterialTheme.colorScheme.error)
-}
-
-@Composable
-internal fun TeamMediaPlayback(file: File, video: Boolean) {
-    val context = LocalContext.current
-    val owner = LocalLifecycleOwner.current
-    val player = remember(file) {
-        ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(Uri.fromFile(file))) }
-    }
-    var error by remember(player) { mutableStateOf(false) }
-    var expanded by remember(player) { mutableStateOf(false) }
-    var playing by remember(player) { mutableStateOf(false) }
-    var elapsed by remember(player) { mutableLongStateOf(0L) }
-    var length by remember(player) { mutableLongStateOf(0L) }
-    DisposableEffect(player, owner) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) player.pause() }
-        owner.lifecycle.addObserver(observer)
-        val listener = object : Player.Listener {
-            override fun onPlayerError(failure: androidx.media3.common.PlaybackException) { error = true }
-            override fun onEvents(player: Player, events: Player.Events) {
-                if (!video) {
-                    playing = player.isPlaying
-                    elapsed = player.currentPosition
-                    length = player.duration.coerceAtLeast(0L)
-                }
-            }
-        }
-        player.addListener(listener)
-        player.prepare()
-        onDispose {
-            owner.lifecycle.removeObserver(observer)
-            player.removeListener(listener)
-            player.release()
-        }
-    }
-    if (video) {
-        if (!expanded) WorkspaceMediaView(player,
-            Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(16f / 9f).heightIn(max = 180.dp).clip(MaterialTheme.shapes.medium))
-        TextButton(onClick = { player.pause(); expanded = true }) { Text(stringResource(R.string.common_open)) }
-        if (expanded) Dialog(onDismissRequest = { player.pause(); expanded = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface {
-                Column(Modifier.fillMaxWidth()) {
-                    WorkspaceMediaView(player, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
-                    TextButton(onClick = { player.pause(); expanded = false }) { Text(stringResource(R.string.common_close)) }
-                }
-            }
-        }
-    } else {
-        LaunchedEffect(player, playing) {
-            if (!playing) return@LaunchedEffect
-            while (isActive && player.isPlaying) {
-                elapsed = player.currentPosition
-                delay(150)
-            }
-        }
-        Row(Modifier.widthIn(max = 240.dp).fillMaxWidth().clip(MaterialTheme.shapes.small)
-            .background(MaterialTheme.colorScheme.surfaceVariant), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = {
-                if (playing) player.pause()
-                else { if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); player.play() }
-            }) { LXIcon(if (playing) LXIconName.Pause else LXIconName.Play,
-                contentDescription = stringResource(if (playing) R.string.teams_media_pause else R.string.teams_media_play)) }
-            Slider(value = elapsed.coerceIn(0L, length).toFloat(), onValueChange = { player.seekTo(it.toLong()); elapsed = it.toLong() },
-                valueRange = 0f..length.coerceAtLeast(1L).toFloat(), modifier = Modifier.weight(1f).padding(end = 8.dp))
-        }
-    }
-    if (error) Text(stringResource(R.string.teams_media_play_failed), color = MaterialTheme.colorScheme.error)
-}

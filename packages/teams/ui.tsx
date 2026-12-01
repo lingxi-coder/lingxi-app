@@ -139,6 +139,8 @@ const paths = {
   alert: 'M12 3l10 18H2L12 3zM12 10v5M12 18h.01',
   ...audioGlyphs,
   pauseCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10 9v6M14 9v6',
+  mediaPlay: 'M9 6l9 6-9 6z',
+  mediaPause: 'M9 6v12M15 6v12',
   playCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10 8.5l5 3.5-5 3.5z',
   circleAlert: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v5M12 16h.01',
   lock: 'M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6z',
@@ -156,7 +158,7 @@ const paths = {
 } as const;
 export type IconName = keyof typeof paths;
 export function Icon({ name, size = 16, className }: { name: IconName; size?: number; className?: string }): ReactElement {
-  return <svg className={className ? `tw-icon ${className}` : 'tw-icon'} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === 'more' ? 3 : 2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d={paths[name]} /></svg>;
+  return <svg className={className ? `tw-icon ${className}` : 'tw-icon'} width={size} height={size} viewBox="0 0 24 24" fill={name === 'mediaPlay' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={name === 'more' ? 3 : 2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d={paths[name]} /></svg>;
 }
 
 /** The label announces the full count, or a manual reminder with no incoming messages. */

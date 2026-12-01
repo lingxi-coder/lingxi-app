@@ -63,6 +63,10 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     private val visibleVisualizations = mutableMapOf<VisualizationCard, Int>()
     private val visualizationLeases = mutableMapOf<String, VisualizationLease>()
     private val visualizationChecks = Mutex()
+    val videoPosters = object : android.util.LruCache<String, android.graphics.Bitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap): Int = value.allocationByteCount
+    }
+    private val mediaTickets = linkedMapOf<String, TeamAttachmentMedia>()
     private val storage = TeamCommandStorage(storageDirectory)
     private val mutable = MutableStateFlow(TeamMessagingState())
     val state = mutable.asStateFlow()
@@ -238,7 +242,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     }
     fun stop() {
         active = false; lifecycle++; job?.cancel(); retry?.cancel(); deadline?.cancel(); deadline = null; job = null; retry = null
-        visualizationLeases.clear(); visibleVisualizations.clear()
+        visualizationLeases.clear(); visibleVisualizations.clear(); mediaTickets.clear(); videoPosters.evictAll()
         listener?.remove(); readListener?.remove(); memberListener?.remove(); signalListener?.remove()
         listener = null; readListener = null; memberListener = null; signalListener = null
         historyJob?.cancel(); syncJob?.cancel(); membershipReady = false; selectionEpoch++; triageLooked.clear()
@@ -748,7 +752,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
      * `UPLOAD_DIGEST_MISMATCH`, `UPLOAD_QUOTA_EXCEEDED`, …) and `INVALID_SESSION` when this team was closed or the account changed
      * meanwhile: nothing more is sent then.
      */
-    suspend fun upload(conversationId: String, uploadId: String, name: String, mime: String, bytes: ByteArray, onProgress: (Int) -> Unit) = onModel {
+    suspend fun upload(conversationId: String, uploadId: String, name: String, mime: String, bytes: ByteArray, poster: String? = null, onProgress: (Int) -> Unit) = onModel {
         val life = lifecycle
         val digest = withContext(Dispatchers.Default) { TeamAttachments.sha256Hex(bytes) }
         val created = insist { call(executionCommand("createUpload", JSONObject().put("conversationId", conversationId).put("uploadId", uploadId).put("name", name).put("mime", mime).put("byteLength", bytes.size).put("sha256", digest), "${uploadId}_c"), life) }
@@ -788,7 +792,16 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             sent += newBytes
             onProgress(sent)
         }
-        val checked = insist { call(executionCommand("finalizeUpload", JSONObject().put("uploadId", uploadId), "${uploadId}_f"), life, 60) }
+        val finalize = JSONObject().put("uploadId", uploadId)
+        if (poster != null) finalize.put("poster", poster)
+        val checked = insist {
+            try { call(executionCommand("finalizeUpload", finalize, "${uploadId}_f"), life, 60) }
+            catch (failure: TeamMessageFailure) {
+                if (!finalize.has("poster") || failure.code != "INVALID_INPUT") throw failure
+                finalize.remove("poster")
+                call(executionCommand("finalizeUpload", finalize, "${uploadId}_f"), life, 60)
+            }
+        }
         if (checked.optString("state") != "verified") throw TeamMessageFailure(checked.optString("code").ifEmpty { "UPLOAD_FAILED" })
     }
     /** Gives up a file that no message carries. Best effort: one that is not given up here ends by itself after a day. */
@@ -811,9 +824,30 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         while (!download.complete) readPage(download.nextIndex)
         withContext(Dispatchers.Default) { download.finish() }
     }
+    suspend fun attachmentMedia(file: TeamMessageAttachment, fresh: Boolean = false): TeamAttachmentMedia = onModel {
+        val key = "${file.attachmentId}:${file.sha256}"
+        mediaTickets.remove(key)?.takeIf { !fresh && it.expiresAt > System.currentTimeMillis() + 20_000 }?.let {
+            mediaTickets[key] = it
+            return@onModel it
+        }
+        val result = call(JSONObject().put("action", "openAttachmentMedia").put("attachmentId", file.attachmentId), lifecycle)
+        val token = result.optString("token")
+        if (!Regex("^[A-Za-z0-9_-]{32}$").matches(token)) throw TeamMessageFailure("ATTACHMENT_UNREADABLE")
+        TeamAttachmentMedia("$apiRoot/v1/teams/media?ticket=$token", result.optLong("expiresAt"),
+            (result.opt("poster") as? String)?.takeIf { it.length <= 32 * 1024 },
+            TeamAttachmentPresentation.read(result.optJSONObject("presentation"))).also {
+            while (mediaTickets.size >= 40) mediaTickets.remove(mediaTickets.keys.first())
+            mediaTickets[key] = it
+        }
+    }
+
     /** The sender takes a file of their message back: its bytes are deleted and the message says so. */
     suspend fun revokeAttachment(attachmentId: String) {
-        onModel { execute("revokeAttachment", JSONObject().put("attachmentId", attachmentId).put("changeId", UUID.randomUUID().toString()), lifecycle) }
+        onModel {
+            execute("revokeAttachment", JSONObject().put("attachmentId", attachmentId).put("changeId", UUID.randomUUID().toString()), lifecycle)
+            mediaTickets.keys.removeAll { it.startsWith("$attachmentId:") }
+            videoPosters.remove(attachmentId)
+        }
     }
     /** A step of an upload: tried again, a little later each time, unless the answer will not change by asking again. */
     private suspend fun insist(step: suspend () -> JSONObject): JSONObject {

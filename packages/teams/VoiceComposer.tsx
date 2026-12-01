@@ -1,3 +1,4 @@
+import { mediaPlayback } from '../chat-ui/mediaPlayback.js';
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { useTeamsText } from './i18n.js';
 import { Icon } from './ui';
@@ -60,6 +61,7 @@ export function VoiceComposer({ locale, disabled, onBusy, onFile }: {
 
   async function start() {
     if (active.current) return;
+    mediaPlayback.pause();
     const current = { abort: new AbortController() };
     active.current = current;
     setProblem(''); setPhase('requesting');

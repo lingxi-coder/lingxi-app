@@ -514,7 +514,8 @@ final class TeamsWorkspace {
             }
             guard let mime = TeamAttachments.type(name: item.name, declared: item.type) else { continue }
             let file = TeamDraftFile(uploadId: UUID().uuidString, name: name, mime: mime, byteLength: item.data.count,
-                                     voicePreview: mime == "audio/wav" ? item.data : nil)
+                                     preview: mime.hasPrefix("image/") || mime.hasPrefix("audio/") || mime.hasPrefix("video/") ? item.data : nil,
+                                     poster: item.poster)
             draftFiles[key, default: []].append(file)
             uploadSources[file.uploadId] = item.data
             startUpload(file, data: item.data, in: key, conversationID: conversationID, model: model)
@@ -535,7 +536,7 @@ final class TeamsWorkspace {
         uploads[id] = Task { [weak self] in
             defer { self?.uploads[id] = nil }
             do {
-                try await model.upload(conversationId: conversationID, uploadId: id, name: file.name, mime: file.mime, data: data) { sent in
+                try await model.upload(conversationId: conversationID, uploadId: id, name: file.name, mime: file.mime, data: data, poster: file.poster) { sent in
                     self?.updateFile(id, in: key) { $0.sent = sent }
                 }
                 guard !Task.isCancelled else { return }

@@ -266,7 +266,7 @@
   width: 100%; min-height: var(--row-height); padding: .45rem var(--row-inset);
   justify-content: flex-start; gap: var(--row-gap); border: 0; border-radius: 6px; transition: none;
 }
-:is(.tw-row[data-selected='true'] .tw-row-main, .tw-friend-me[data-selected='true'] .tw-me-main) { background: var(--tw-selected); }
+.tw-row[data-selected='true'] .tw-row-main { background: var(--tw-selected); }
 .tw-scope .tw-row-main:focus-visible { background: color-mix(in srgb, var(--tw-accent) 14%, var(--tw-sidebar-bg)); }
 .tw-scope .tw-row-main:active:enabled { background: color-mix(in srgb, var(--tw-accent) 21%, var(--tw-sidebar-bg)); filter: none; }
 .tw-scope .tw-row-more {
@@ -1036,13 +1036,13 @@
 @media (prefers-reduced-motion: reduce) {
   .tw-profile-form button { transition: none; }
 }
-.tw-friends-card, .tw-lookup { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--tw-line); border-radius: 10px; }
-.tw-friends-card { padding: 14px; }
-.tw-friends-card h3 { font-size: 13px; }
 .tw-friend-me { margin: 4px 8px 8px; }
 .tw-scope .tw-me-main { min-height: 56px; }
-.tw-me-main > svg:last-child, .tw-friend-results button > svg:last-child,
-.tw-friend-settings button > svg { flex: none; color: var(--tw-muted); }
+.tw-scope .tw-friend-me[data-selected='true'] .tw-me-main { background: var(--tw-selected); }
+.tw-scope .tw-friend-me .tw-me-main:is(:focus-visible, :active) {
+  background: color-mix(in srgb, var(--tw-fg) 12%, var(--tw-selected));
+}
+.tw-friend-results button > svg:last-child { flex: none; color: var(--tw-muted); }
 .tw-friends-add-page { align-items: center; padding: clamp(20px, 5%, 40px) clamp(14px, 4%, 28px); }
 .tw-friends-add-page > * { max-width: 30rem; }
 .tw-friends-add-page > h2 { font-size: 1.25rem; line-height: 1.25; }
@@ -1082,21 +1082,49 @@
 @media (prefers-reduced-motion: no-preference) {
   .tw-friend-search-progress .tw-icon { animation: tw-spin 1s linear infinite; }
 }
-.tw-friend-results, .tw-friend-settings { display: flex; flex-direction: column; padding: 0; margin: 0; list-style: none; border: 1px solid var(--tw-line); border-radius: 12px; }
-.tw-scope .tw-friend-results button, .tw-scope .tw-friend-settings button {
+.tw-friend-results { display: flex; flex-direction: column; padding: 0; margin: 0; list-style: none; border: 1px solid var(--tw-line); border-radius: 12px; }
+.tw-scope .tw-friend-results button {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px;
   padding: 8px 12px; text-align: start; border-color: transparent; background: transparent;
 }
-.tw-friend-results li + li, .tw-scope .tw-friend-settings button + button { border-block-start: 1px solid var(--tw-line); }
-.tw-scope .tw-friend-results button:hover, .tw-scope .tw-friend-settings button:hover { background: var(--tw-hover); }
-.tw-scope .tw-friend-results button:active, .tw-scope .tw-friend-me button:active, .tw-scope .tw-friend-settings button:active { background: var(--tw-selected); }
-.tw-friends-card.tw-friend-identity { flex-direction: row; align-items: center; gap: 14px; }
-.tw-friend-identity b { font-size: 18px; line-height: 1.25; letter-spacing: -0.015em; }
-.tw-friend-qr { align-self: center; width: min(100%, 204px); aspect-ratio: 1; height: auto; image-rendering: pixelated; border-radius: 12px; background: white; }
+.tw-friend-results li + li { border-block-start: 1px solid var(--tw-line); }
+.tw-scope .tw-friend-results button:hover { background: var(--tw-hover); }
+.tw-scope .tw-friend-results button:active { background: var(--tw-selected); }
+
+.tw-my-card-page { padding: clamp(1rem, 4%, 2rem) clamp(.75rem, 4%, 1.75rem); gap: 1.125rem; }
+.tw-my-card-page > * { flex: none; max-inline-size: 37rem; margin-inline: auto; }
+.tw-friend-identity { display: flex; align-items: center; gap: .875rem; overflow-wrap: anywhere; }
+.tw-friend-identity .tw-person-text { gap: .125rem; }
+.tw-friend-identity h3 { font-size: 1.375rem; font-weight: 650; line-height: 1.2; letter-spacing: -.02em; }
+.tw-friend-identity small { font-size: .8125rem; }
+.tw-friend-link {
+  display: flex; flex-direction: column; gap: .75rem; padding: clamp(.875rem, 3%, 1.125rem);
+  background: var(--tw-surface); border: 1px solid var(--tw-line); border-radius: 12px; overflow-wrap: anywhere;
+}
+.tw-friend-link-body { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+.tw-friend-link-details { display: flex; flex: 1 1 16rem; min-inline-size: 0; flex-direction: column; gap: .5rem; }
+.tw-friend-link-details h3 { font-size: 1rem; font-weight: 650; line-height: 1.25; }
+.tw-friend-qr {
+  display: block; flex: none; inline-size: min(100%, 11.5rem); block-size: auto; aspect-ratio: 1; margin-inline: auto;
+  image-rendering: pixelated; border-radius: 8px; background: white;
+}
 .tw-link-text { display: flex; min-width: 0; padding: 6px 8px; border-radius: 6px; background: var(--tw-hover); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; user-select: all; }
 .tw-link-head { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tw-link-tail { flex: none; white-space: nowrap; }
-.tw-lookup { padding: 12px; }
+.tw-friend-link-management { padding-block-start: .5rem; border-block-start: 1px solid var(--tw-line); }
+.tw-friend-settings { display: flex; flex-wrap: wrap; gap: .5rem; }
+.tw-scope :is(.tw-friend-link-body, .tw-friend-link-management, .tw-friend-settings) button { min-block-size: 2.125rem; }
+.tw-scope :is(.tw-friend-link-management, .tw-friend-settings) button { border-color: transparent; }
+.tw-scope .tw-friend-settings button { background: var(--tw-hover); text-align: start; }
+.tw-friend-settings .tw-icon { color: var(--tw-muted); }
+.tw-scope .tw-friend-settings button:hover:enabled { background: color-mix(in srgb, var(--tw-hover), var(--tw-selected)); }
+.tw-scope.tw-my-card-page button:not(.tw-primary):is(:focus-visible, :active):enabled { background: var(--tw-selected); }
+.tw-scope.tw-my-card-page .tw-primary:focus-visible:enabled { filter: brightness(.85); }
+.tw-scope.tw-my-card-page button:active, .tw-scope .tw-me-main:active { transition: none; }
+@media (pointer: coarse) {
+  .tw-scope :is(.tw-friend-link-body, .tw-friend-link-management, .tw-friend-settings) button { min-block-size: 44px; }
+}
+.tw-lookup { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--tw-line); border-radius: 10px; }
 .tw-lookup-who { display: flex; align-items: center; gap: 10px; }
 button.tw-lookup-who { text-align: start; }
 .tw-lookup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -1742,7 +1770,8 @@ button.tw-lookup-who { text-align: start; }
 }
 @media (forced-colors: active) {
   .tw-friends-find, .tw-sidebar > .tw-friends-filter { border: 1px solid ButtonText; }
-  .tw-scope.tw-friends-add-page :focus-visible, .tw-sidebar .tw-friends-filter input:focus-visible {
+  .tw-scope.tw-friends-add-page :focus-visible, .tw-sidebar .tw-friends-filter input:focus-visible,
+  .tw-scope.tw-my-card-page button:focus-visible, .tw-scope .tw-me-main:focus-visible {
     outline: 2px solid Highlight; outline-offset: -2px;
   }
 }

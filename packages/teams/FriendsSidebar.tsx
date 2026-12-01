@@ -96,7 +96,6 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now,
         <span className="tw-person-text"><b>{t('friends_me')}</b>
           <small>{snapshot.profile?.handle ? `@${snapshot.profile.handle}` : t('friends_my_card')}</small>
         </span>
-        <Icon name="chevronRight" size={16} />
       </button>
     </div>}
 

@@ -1,6 +1,8 @@
 import { startTransition, useEffect, useMemo, useState } from 'react';
 import { docPageIds } from './docRoutes';
 import { channelPostPath } from '../../../../packages/teams/share';
+import type { InboxNoticeTarget } from '../../../../packages/inbox/contracts';
+import { appendInboxNoticeTarget, noticeTargetFromSearch } from '../inbox/noticeTarget';
 
 const docRoutes = new Set(docPageIds.map((id) => `/docs/${id}`));
 
@@ -20,6 +22,7 @@ export const appRoutes = [
   '/remote',
   '/login/remote',
   '/inbox',
+  '/notifications',
   '/projects',
   '/teams',
   '/teams/join',
@@ -32,6 +35,7 @@ export const appRoutes = [
 export type AppRoute =
   | (typeof appRoutes)[number]
   | `/inbox/${string}`
+  | `/notifications/${string}`
   | `/chat/${string}`
   | `/open/${string}`
   | `/services/${string}`
@@ -112,7 +116,7 @@ export function parseServiceRoute(path: string): string | null {
 
 export type SecurityZone = 'remote' | 'sign-in' | 'site' | 'workspace';
 
-const workspaceRoots = ['/chat', '/projects', '/inbox', '/teams', '/friends', '/services'];
+const workspaceRoots = ['/chat', '/projects', '/inbox', '/notifications', '/teams', '/friends', '/services'];
 
 /** The signed-in workspace (Chat, Inbox, Teams, Friends, Services) shares one document policy, so moving inside it stays in-page. */
 export function securityZone(route: string): SecurityZone {
@@ -124,10 +128,12 @@ export function securityZone(route: string): SecurityZone {
 /** One place in the Chat workspace. Ids are case-sensitive, so the path is parsed as written. */
 export type ChatTarget =
   | { kind: 'home' }
+  | { kind: 'messages' }
+  | { kind: 'notifications'; id?: string }
   | { kind: 'providers' }
   | { kind: 'agent'; id: string }
-  | { kind: 'team'; teamId: string; conversationId: string; postId?: string }
-  | { kind: 'friend'; uid: string }
+  | { kind: 'team'; teamId: string; conversationId: string; postId?: string; preview?: InboxNoticeTarget }
+  | { kind: 'friend'; uid: string; preview?: InboxNoticeTarget }
   | { kind: 'bot'; teamId: string; botId: string };
 
 const chatId = /^[A-Za-z0-9_:.-]{1,128}$/u;
@@ -136,6 +142,10 @@ const chatId = /^[A-Za-z0-9_:.-]{1,128}$/u;
 export function parseChatRoute(path: string): ChatTarget | null {
   const pathname = (path.split(/[?#]/u)[0] ?? '').replace(/\/$/u, '');
   if (pathname === '/chat') return { kind: 'home' };
+  if (pathname === '/inbox') return { kind: 'messages' };
+  if (pathname === '/notifications') return { kind: 'notifications' };
+  const notice = /^\/notifications\/([a-f0-9]{64})$/u.exec(pathname);
+  if (notice) return { kind: 'notifications', id: notice[1] };
   if (pathname === '/chat/settings/providers') return { kind: 'providers' };
   if (pathname.split('/')[1]?.toLowerCase() !== 'chat') return null;
   const parts = pathname.split('/').slice(2);
@@ -144,8 +154,12 @@ export function parseChatRoute(path: string): ChatTarget | null {
   if (!ids.every((id) => chatId.test(id))) return null;
   const [first, second] = ids;
   if (parts[0] === 'agent' && ids.length === 1) return { kind: 'agent', id: first! };
-  if (parts[0] === 'friend' && ids.length === 1) return { kind: 'friend', uid: first! };
-  if (parts[0] === 'team' && ids.length === 2) return { kind: 'team', teamId: first!, conversationId: second! };
+  if (parts[0] === 'friend' || parts[0] === 'team') {
+    const preview = noticeTargetFromSearch(path.match(/\?[^#]*/u)?.[0] ?? '');
+    const extra = preview ? { preview } : {};
+    if (parts[0] === 'friend' && ids.length === 1) return { kind: 'friend', uid: first!, ...extra };
+    if (parts[0] === 'team' && ids.length === 2) return { kind: 'team', teamId: first!, conversationId: second!, ...extra };
+  }
   if (parts[0] === 'team' && ids.length === 4 && ids[2] === 'post' &&
     [first!, second!, ids[3]!].every(id => /^[A-Za-z0-9_-]{8,64}$/u.test(id))) {
     return { kind: 'team', teamId: first!, conversationId: second!, postId: ids[3]! };
@@ -157,13 +171,21 @@ export function parseChatRoute(path: string): ChatTarget | null {
 /** The route of one place in the Chat workspace; the inverse of {@link parseChatRoute}. */
 export function chatRoute(target: ChatTarget): AppRoute {
   const e = encodeURIComponent;
+  const query = (preview?: InboxNoticeTarget) => {
+    if (!preview) return '';
+    const params = new URLSearchParams();
+    appendInboxNoticeTarget(params, preview);
+    return '?' + params.toString();
+  };
   switch (target.kind) {
     case 'home': return '/chat';
+    case 'messages': return '/inbox';
+    case 'notifications': return target.id ? `/notifications/${e(target.id)}` : '/notifications';
     case 'providers': return '/chat/settings/providers';
     case 'agent': return `/chat/agent/${e(target.id)}`;
-    case 'friend': return `/chat/friend/${e(target.uid)}`;
+    case 'friend': return `/chat/friend/${e(target.uid)}${query(target.preview)}`;
     case 'team': return target.postId ? channelPostPath(target.teamId, target.conversationId, target.postId)
-      : `/chat/team/${e(target.teamId)}/${e(target.conversationId)}`;
+      : `/chat/team/${e(target.teamId)}/${e(target.conversationId)}${query(target.preview)}`;
     case 'bot': return `/chat/bot/${e(target.teamId)}/${e(target.botId)}`;
   }
 }
@@ -195,10 +217,10 @@ export function resolveRoute(path: string): AppRoute {
 }
 
 export function navigateTo(route: AppRoute): void {
-  if (resolveRoute(window.location.pathname) === route) {
+  if (resolveRoute(window.location.pathname + window.location.search) === route) {
     return;
   }
-  if (securityZone(resolveRoute(window.location.pathname)) !== securityZone(route)) {
+  if (securityZone(resolveRoute(window.location.pathname + window.location.search)) !== securityZone(route)) {
     window.location.assign(route);
     return;
   }
@@ -207,12 +229,12 @@ export function navigateTo(route: AppRoute): void {
 }
 
 export function useRouter(): AppRoute {
-  const [route, setRoute] = useState<AppRoute>(() => resolveRoute(window.location.pathname));
+  const [route, setRoute] = useState<AppRoute>(() => resolveRoute(window.location.pathname + window.location.search));
 
   useEffect(() => {
     const handleRoute = () => {
       startTransition(() => {
-        setRoute(resolveRoute(window.location.pathname));
+        setRoute(resolveRoute(window.location.pathname + window.location.search));
       });
     };
     window.addEventListener('popstate', handleRoute);

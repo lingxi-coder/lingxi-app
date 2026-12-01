@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useTeamsText } from './i18n.js';
 import type { TeamsApi } from './index.js';
 import type { PrivateSourceOffer, TeamDataScope } from './lingxi-data.js';
 
@@ -11,8 +12,8 @@ export function PrivatePreviewRequest({ api, scope, locale, request }: {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState(false);
   const { teamId, generation, conversationId } = scope;
-  const zh = locale.toLowerCase().startsWith('zh');
-  const title = zh ? '请求私有预览' : 'Request private preview';
+  const t = useTeamsText(locale);
+  const title = t('tw_private_preview_request');
 
   useEffect(() => {
     if (!api.data) return;
@@ -43,15 +44,14 @@ export function PrivatePreviewRequest({ api, scope, locale, request }: {
       <div className="tw-dialog-panel tw-data-workspace">
         <h2 id={titleId}>{title}</h2>
         <form method="post" onSubmit={submit}>
-          <label>{zh ? '数据源与处理 Bot' : 'Source and processing Bot'}<select name="source" disabled={working}>
+          <label>{t('tw_private_preview_source_bot')}<select name="source" disabled={working}>
             {offers.map((offer, index) => <option key={offer.source + ':' + offer.sharedBotId} value={index}>{offer.name} · {offer.botName}</option>)}
           </select></label>
-          <p>{zh ? '选定 Bot 的宿主和模型会处理已授权字段。共享会话只显示请求状态。' :
-            'The selected Bot host and model process the permitted fields. Shared Chat displays the request status.'}</p>
-          {error && <p role="alert">{zh ? '未能提交请求。' : 'The request could not be submitted.'}</p>}
+          <p>{t('tw_private_preview_scope_note')}</p>
+          {error && <p role="alert">{t('tw_private_preview_error')}</p>}
           <button type="submit" disabled={working}>{title}</button>
         </form>
-        <form method="dialog"><button type="submit" disabled={working}>{zh ? '取消' : 'Cancel'}</button></form>
+        <form method="dialog"><button type="submit" disabled={working}>{t('common_cancel')}</button></form>
       </div>
     </dialog>
   </>;

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.firebase.auth.FirebaseAuth
 import com.lingxi.code.R
+import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.friends.FriendLink
 import com.lingxi.code.settings.SettingsRoutes
 import com.lingxi.code.tabs.AppTab
@@ -95,7 +96,7 @@ class TeamsTabUiTest {
         directoryReady = directoryReady, readsReady = readsReady, botsLoaded = true,
     )
 
-    private fun showList(state: TeamMessagingState = messaging(), collapsed: Set<String> = emptySet(), unreadByTeam: Map<String, Int> = emptyMap(), open: String = "") {
+    private fun showList(state: TeamMessagingState = messaging(), collapsed: Set<String> = emptySet(), unreadByTeam: Map<String, ConversationUnread> = emptyMap(), open: String = "") {
         rule.setContent {
             LingXiTheme(darkTheme = false) {
                 CompositionLocalProvider(LocalDensity provides Density(density = 0.5f, fontScale = 1f)) {
@@ -182,7 +183,7 @@ class TeamsTabUiTest {
     }
 
     @Test fun theTeamsBotsAreTitledBotsAndTheOtherTeamsDotIsSpokenWithTheChip() {
-        showList(messaging(conversations = emptyList()), unreadByTeam = mapOf("t2" to 3))
+        showList(messaging(conversations = emptyList()), unreadByTeam = mapOf("t2" to ConversationUnread(3)))
         rule.onNodeWithText(text(R.string.remote_bots)).assertIsDisplayed()
         rule.onNodeWithTag(TeamsTags.TEAM_CHIP).assert(hasText(text(R.string.teams_other_unread)))
     }
@@ -224,7 +225,7 @@ class TeamsTabUiTest {
     }
 
     @Test fun theTeamChipOpensTheSwitcher() {
-        showList(unreadByTeam = mapOf("t2" to 3))
+        showList(unreadByTeam = mapOf("t2" to ConversationUnread(3)))
         rule.onNodeWithTag(TeamsTags.TEAM_CHIP).performClick()
         assertEquals(listOf("switch"), events)
     }

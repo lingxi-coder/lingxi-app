@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lingxi.code.R
+import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.theme.LingXiTheme
 import java.io.File
@@ -56,7 +57,8 @@ class MobileAcceptanceUiTest {
 
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private data class Case(val locale: String, val fontScale: Float, val width: Int, val dark: Boolean)
-    private val labels = listOf(R.string.tabs_chats, R.string.remote_bots, R.string.teams_title, R.string.settings_title_main)
+    private val labels = listOf(R.string.session_details_messages, R.string.notifications_title, R.string.remote_bots,
+        R.string.teams_title, R.string.friends_title)
 
     @Test fun fiveLocalesKeepAllTabLabelsReadableAtDefaultAndLargestText() {
         var current by mutableStateOf(Case("en", 1f, 320, false))
@@ -76,7 +78,7 @@ class MobileAcceptanceUiTest {
                             MainTabShell(rememberTabShellState(), false,
                                 chats = { Text("fixture") }, settings = { Text("fixture") },
                                 bots = { Text("fixture") }, teams = { Text("fixture") },
-                                botsBadge = MutableStateFlow(0), teamsBadge = MutableStateFlow(0))
+                                botsBadge = MutableStateFlow(0), teamsBadge = MutableStateFlow(ConversationUnread(0)))
                         }
                     }
                 }
@@ -135,7 +137,7 @@ class MobileAcceptanceUiTest {
                 MainTabShell(rememberTabShellState(), false,
                     chats = { Text("fixture") }, settings = { Text("fixture") },
                     bots = { Text("fixture") }, teams = { Text("fixture") },
-                    botsBadge = MutableStateFlow(125), teamsBadge = MutableStateFlow(3))
+                    botsBadge = MutableStateFlow(125), teamsBadge = MutableStateFlow(ConversationUnread(3)))
             }
         }
         rule.onNodeWithContentDescription(rule.activity.getString(R.string.tabs_navigation_a11y)).assertExists()

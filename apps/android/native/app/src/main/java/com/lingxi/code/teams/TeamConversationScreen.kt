@@ -56,6 +56,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -72,8 +76,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lingxi.code.R
 import com.lingxi.code.conversation.AIText
 import com.lingxi.code.theme.BotAvatar
@@ -122,9 +124,9 @@ internal class FriendChatHeader(
 internal fun TeamConversationScreen(
     workspace: TeamsWorkspace, uid: String, team: TeamSummary, teams: TeamsState, messaging: TeamMessagingState,
     conversationId: String, showBack: Boolean, onBack: () -> Unit, modifier: Modifier = Modifier, friend: FriendChatHeader? = null,
+    covered: Boolean = false,
 ) {
     val inboxRef = remember(team.id, conversationId, team.generation) { com.lingxi.code.inbox.InboxRef("team", team.id, conversationId, team.generation) }
-    com.lingxi.code.inbox.InboxPresence(workspace.inbox, inboxRef)
     DisposableEffect(workspace, team.id, conversationId, team.generation) {
         workspace.openConversation(conversationId)
         onDispose {
@@ -148,7 +150,15 @@ internal fun TeamConversationScreen(
     val label = friend?.name ?: conversation?.let { TeamsListLogic.conversationLabel(it, members, uid, bots, strings) }.orEmpty()
     var showDetails by rememberSaveable(conversationId) { mutableStateOf(false) }
     var recalling by remember(conversationId) { mutableStateOf<TeamMessage?>(null) }
+    var showBotScope by remember(conversationId) { mutableStateOf(false) }
+    var triageBot by remember(conversationId, team.generation) { mutableStateOf<TeamBotCard?>(null) }
     val online = !messaging.offline
+    val visible = com.lingxi.code.inbox.inboxSurfaceVisible(covered || showDetails || showBotScope || triageBot != null ||
+        recalling != null || messaging.artifact != null)
+    com.lingxi.code.inbox.InboxPresence(workspace.inbox, inboxRef.takeIf { visible && conversation != null && !messaging.revoked })
+    LaunchedEffect(inboxRef, conversation?.kind) {
+        if (conversation?.kind == "channel") workspace.inbox.prime(inboxRef)
+    }
 
     // A conversation that is neither listed nor being created is gone (left, removed, deleted): leave once the directory is sure.
     LaunchedEffect(conversation == null, creation == null, messaging.directoryReady) {
@@ -203,18 +213,19 @@ internal fun TeamConversationScreen(
             )
         }
 
+        com.lingxi.code.inbox.InboxInlineAlert(workspace.inbox, inboxRef, visible && conversation != null)
         when {
             conversation == null && creation != null -> PendingConversation(creation, onDiscard = { workspace.messagingModel.discardCreation(); onBack() }, modifier = Modifier.weight(1f))
             conversation == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
-            else -> ConversationBody(workspace, uid, team, teams, messaging, conversation, label, members, strings, online, inboxRow, directoryRead, inboxRows.dmReceipts, onRecall = { recalling = it }, modifier = Modifier.weight(1f), disclosure = friend == null)
+            else -> ConversationBody(workspace, uid, team, teams, messaging, conversation, label, members, strings, online,
+                inboxRow, directoryRead, inboxRows.dmReceipts, onRecall = { recalling = it }, modifier = Modifier.weight(1f),
+                disclosure = friend == null, foreground = visible && !messaging.revoked)
         }
     }
 
     // The auto-reply switches wait for their own change: until the listener brings the next revision, another toggle would send the old one and conflict.
     var autoReplySent by remember(conversation?.id) { mutableStateOf<Long?>(null) }
-    var showBotScope by remember(conversation?.id) { mutableStateOf(false) }
     // The auto-reply log of one Bot of this Chat, and the Bots the service said this person does not maintain after all: their entry is not offered again.
-    var triageBot by remember(conversation?.id, team.generation) { mutableStateOf<TeamBotCard?>(null) }
     var triageDenied by remember(conversation?.id, team.generation) { mutableStateOf(emptySet<String>()) }
     // A friendship has no log of its own to open from its chat.
     val logBots = if (conversation == null || friend != null || team.id.startsWith("f_")) emptyList()
@@ -230,6 +241,13 @@ internal fun TeamConversationScreen(
         onBotScope = if (friend == null) ({ showDetails = false; showBotScope = true }) else null,
         triageBots = logBots, onTriageLog = if (logBots.isEmpty()) null else ({ card -> showDetails = false; triageBot = card }),
         visualization = { workspace.messagingModel.visualization(conversation.id, it) },
+        notificationMode = inboxRow?.notificationMode ?: "mentions",
+        restoredNotificationMode = inboxRow?.restoredNotificationMode,
+        onNotificationMode = { mode ->
+            val row = inboxRow ?: com.lingxi.code.inbox.InboxItem(inboxRef, "team", label)
+            workspace.inbox.mutate(com.lingxi.code.inbox.InboxOperation.preferences(row,
+                org.json.JSONObject().put("notificationMode", mode)), row)
+        },
     )
     triageBot?.let { card ->
         if (conversation != null) TeamTriageLogDialog(card, TeamTriageChat(conversation.id, label), workspace.messagingModel, onDenied = { triageDenied = triageDenied + it }) { triageBot = null }
@@ -304,7 +322,7 @@ private fun ConversationBody(
     workspace: TeamsWorkspace, uid: String, team: TeamSummary, teams: TeamsState, messaging: TeamMessagingState, conversation: TeamMessageConversation,
     label: String, members: List<TeamMember>, strings: TeamsListStrings, online: Boolean,
     inboxRow: com.lingxi.code.inbox.InboxItem?, directoryRead: TeamDirectoryRead?, dmReceipts: Boolean, onRecall: (TeamMessage) -> Unit, modifier: Modifier,
-    disclosure: Boolean = true,
+    disclosure: Boolean = true, foreground: Boolean,
 ) {
     val conversationId = conversation.id
     val cache = messaging.cache
@@ -312,9 +330,6 @@ private fun ConversationBody(
     val viewer = TeamMemberRef(uid, team.generation)
     val thread = cache?.threads?.get(conversationId)
     val messages = thread?.messages.orEmpty()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
-    val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED) && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val inboxRef = remember(team.id, conversationId, team.generation) { com.lingxi.code.inbox.InboxRef("team", team.id, conversationId, team.generation) }
     val readThrough = maxOf(inboxRow?.readThrough ?: 0, directoryRead?.lastReadSeq ?: 0, conversation.lastReadSeq)
     val readReady = inboxRow != null || directoryRead != null || messaging.readsReady
@@ -335,11 +350,15 @@ private fun ConversationBody(
     val minute by rememberNowState(60_000L)
     val tick = rememberNowState(1_000L)
 
-    // The divider stays where it was when the conversation opened, even while automatic mark-read advances the watermark.
+    // Freeze the first authoritative watermark. The timeout only permits scrolling before it arrives.
     var anchor by remember(uid, inboxRef) { mutableStateOf<Long?>(null) }
+    var anchorWaitExpired by remember(uid, inboxRef) { mutableStateOf(false) }
     LaunchedEffect(uid, inboxRef, readReady, thread != null) {
-        if (anchor == null && thread != null) {
-            if (readReady) anchor = readThrough else { delay(4_000); if (anchor == null) anchor = Long.MAX_VALUE }
+        if (anchor != null || thread == null) return@LaunchedEffect
+        if (readReady) anchor = readThrough
+        else if (!anchorWaitExpired) {
+            delay(4_000)
+            anchorWaitExpired = true
         }
     }
     var startId by remember(conversationId) { mutableStateOf<String?>(null) }
@@ -352,6 +371,7 @@ private fun ConversationBody(
         }
     }
     val streamMessages = remember(messages) { messages.map(StreamMessage::of) }
+    val openingReady = anchor != null || anchorWaitExpired
     val effectiveAnchor = anchor ?: Long.MAX_VALUE
     val start = TeamsStreamLogic.visibleStart(streamMessages, startId, effectiveAnchor, uid)
     val rows = remember(streamMessages, start, effectiveAnchor, uid, minute) { TeamsStreamLogic.buildStreamRows(streamMessages.drop(start), effectiveAnchor, uid, minute, zone) }
@@ -383,16 +403,29 @@ private fun ConversationBody(
     val scope = rememberCoroutineScope()
     val reduceMotion = rememberReduceMotion()
     val atBottom by remember { derivedStateOf { listState.isAtBottom() } }
-    var initial by remember(conversationId) { mutableStateOf(false) }
-    var unseen by remember(conversationId) { mutableIntStateOf(0) }
-    var knownSeq by remember(conversationId) { mutableLongStateOf(0L) }
+    var initial by remember(uid, inboxRef) { mutableStateOf(false) }
+    var manualScroll by remember(uid, inboxRef) { mutableStateOf(false) }
+    val openingScroll = remember(uid, inboxRef) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) manualScroll = true
+                return Offset.Zero
+            }
+        }
+    }
+    var unseen by remember(uid, inboxRef) { mutableIntStateOf(0) }
+    var knownSeq by remember(uid, inboxRef) { mutableLongStateOf(0L) }
     val newestSeq = messages.lastOrNull()?.seq ?: 0L
 
-    // Opening: the divider with three messages above it, else the bottom. Afterwards: follow arrivals at the bottom, count them otherwise.
-    LaunchedEffect(conversationId, anchor != null, thread != null) {
-        if (!initial && anchor != null && thread != null) {
+    // Restore a late divider even if the viewport already opened, and respect any user's scroll.
+    LaunchedEffect(uid, inboxRef, anchor, openingReady, thread != null) {
+        if (!openingReady || thread == null) return@LaunchedEffect
+        if ((messages.isNotEmpty() || outbox.isNotEmpty()) && !manualScroll &&
+            (!initial || anchor != null && anchorWaitExpired)) {
             val divider = stream.indexOfFirst { it === StreamItem.NewMessages }
             listState.scrollToItem(if (divider >= 0) maxOf(0, divider - 1) else maxOf(0, stream.lastIndex))
+        }
+        if (!initial) {
             knownSeq = newestSeq
             initial = true
         }
@@ -419,6 +452,29 @@ private fun ConversationBody(
     }
     val visibleSeq = remember(byId, visibleKeys) {
         visibleKeys.mapNotNullTo(mutableSetOf()) { key -> if (key.startsWith("message:")) byId[key.removePrefix("message:")]?.seq else null }
+    }
+    val notificationMessages = remember(byId, visibleKeys, uid) {
+        visibleKeys.mapNotNull { key ->
+            if (!key.startsWith("message:")) null
+            else byId[key.removePrefix("message:")]?.notificationObservationId(uid)
+        }.toSet()
+    }
+    val reportedNotifications = remember(uid, inboxRef) { mutableSetOf<String>() }
+    val notificationDwell = remember(uid, inboxRef) { MessageDwell<String>() }
+    LaunchedEffect(uid, inboxRef, foreground, initial, notificationMessages) {
+        if (!foreground || !initial) {
+            notificationDwell.pause()
+            return@LaunchedEffect
+        }
+        while (true) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val seen = notificationDwell.observe(notificationMessages - reportedNotifications, now)
+            if (seen.isNotEmpty()) {
+                workspace.inbox.notifications.observe(inboxRef, seen.toList())
+                reportedNotifications.addAll(seen)
+            }
+            delay(notificationDwell.nextDelay(now) ?: break)
+        }
     }
     val readVisibility = remember(uid, inboxRef) { TeamReadVisibility() }
     LaunchedEffect(uid, inboxRef, initial, visibleSeq, readThrough, foreground, readReady, online) {
@@ -482,10 +538,11 @@ private fun ConversationBody(
 
     Column(modifier) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (thread == null || anchor == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.teams_loading_messages), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (thread == null || !openingReady) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.teams_loading_messages), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             else if (messages.isEmpty() && outbox.isEmpty()) TeamsMessageState(stringResource(R.string.teams_preview_none), body = stringResource(R.string.teams_empty_thread_hint))
             else LazyColumn(
-                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest).testTag(TeamsTags.STREAM),
+                Modifier.fillMaxSize().nestedScroll(openingScroll)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest).testTag(TeamsTags.STREAM),
                 state = listState,
                 contentPadding = PaddingValues(vertical = 8.dp),
                 verticalArrangement = Arrangement.Bottom,
@@ -495,6 +552,7 @@ private fun ConversationBody(
                         StreamItem.Notice -> Text(stringResource(R.string.teams_disclosure), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         StreamItem.Earlier -> TextButton(
                             onClick = {
+                                manualScroll = true
                                 if (start > 0) startId = messages.getOrNull(maxOf(0, start - 50))?.id
                                 else { loadOlderAt = messages.firstOrNull()?.seq; workspace.messagingModel.loadEarlier(conversationId) }
                             },
@@ -598,7 +656,8 @@ private fun ConversationBody(
             },
             files = files, refusals = if (carriesFiles) fileRefusals[fileKey].orEmpty() else emptyList(),
             onChooseFiles = if (carriesFiles) ({ chosen -> workspace.addFiles(conversationId, chosen) }) else null,
-            onRemoveFile = { workspace.removeFile(conversationId, it) }, onDismissRefusals = { workspace.dismissRefusals(conversationId) },
+            onRemoveFile = { workspace.removeFile(conversationId, it) }, onRetryFile = { workspace.retryFile(conversationId, it) },
+            onDismissRefusals = { workspace.dismissRefusals(conversationId) },
         )
     }
 }

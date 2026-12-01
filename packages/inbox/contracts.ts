@@ -21,6 +21,7 @@ export interface InboxPreferences {
   archived: boolean;
 }
 export interface InboxItem extends InboxPreferences {
+  notificationModeBeforeMute?: Exclude<NotificationMode, 'none'>;
   schemaVersion: 1;
   key: string;
   ref: InboxRef;
@@ -61,27 +62,75 @@ export interface InboxCursor {
 }
 export interface InboxNoticeTarget {
   through: number;
+  kind?: string;
+  noticeId?: string;
   messageId?: string;
   taskId?: string;
   key?: string;
   generation?: number;
 }
+export type InboxRoute = Pick<InboxItem, 'key' | 'ref' | 'category' | 'remoteHostId' | 'peerUid'>;
 export interface InboxNotice extends InboxNoticeTarget {
   id: string;
   key: string;
   generation: number;
   kind: string;
+  title: string;
+  sourceLabel: string;
+  seenAt: number | null;
+  offerId?: string;
+  result?: 'pending' | 'accepted' | 'approved' | 'declined' | 'processed' | 'unavailable';
   lastActivityAt: number;
-  deliverAfter: number;
-  deliverable: boolean;
+  deliverAfter?: number;
+  deliverable?: boolean;
+  route?: InboxRoute;
 }
+export interface NotificationItems {
+  items: InboxNotice[];
+  partialOffline?: boolean;
+  localIds?: string[];
+}
+export interface NotificationPage extends NotificationItems {
+  next?: InboxCursor | null;
+}
+export interface NotificationCount {
+  count: number;
+  partialOffline?: boolean;
+  localCount?: number;
+}
+export interface NotificationBadgeChange {
+  id: string;
+  state: 'changed' | 'seen' | 'removed';
+  /** Present when this is a pure read receipt with no other field updates. */
+  seenAt?: number;
+}
+export interface NotificationBadgeSnapshot extends NotificationCount {
+  shards: Record<string, { revision: number; changes?: NotificationBadgeChange[] }>;
+}
+export interface NotificationSeenReceipt { id: string; seenAt: number }
+export interface NotificationMutationResult { seen: NotificationSeenReceipt[] }
+export type NotificationMutation =
+  | { action: 'notificationSeen'; ids: string[] }
+  | { action: 'notificationObserved'; key: string; generation: number; messageIds: string[] };
+export type InboxSignalVersions = Record<string, number>;
+export interface InboxRowChange { key: string; revision: number }
+export type InboxSignalSnapshot = Record<string, {
+  revision: number;
+  historyFloor?: number;
+  changes?: InboxRowChange[];
+  assistantRevision?: number;
+}>;
 export interface InboxPage {
-  cloudUnavailable?: boolean;
+  /** Revisions read from the same server snapshot as this page. */
+  signals?: InboxSignalVersions;
+  versions?: Record<string, string>;
+  unchanged?: string[];
   partialOffline?: boolean;
   items: InboxItem[];
   next?: InboxCursor | null;
 }
 export interface FrozenRead {
+  preserveManualUnread?: true;
   observedPendingActionRevision?: number;
   observedFailureRevision?: number;
   operationId?: string;
@@ -116,6 +165,11 @@ export type InboxMutation =
 export type InboxFilter = 'all' | 'unread' | 'attention';
 export type InboxCommand =
   | InboxMutation
+  | NotificationMutation
+  | { action: 'inboxItems'; keys: string[]; known?: Record<string, string> }
+  | { action: 'notificationCount' }
+  | { action: 'notificationItems'; ids: string[] }
+  | { action: 'notificationCandidates'; after?: InboxCursor; deviceId: string }
   | {
       action: 'markAllReadSnapshot';
       operationId: string;
@@ -128,6 +182,8 @@ export type InboxCommand =
   | { action: 'readBatchStatus'; jobId: string }
   | {
       action: 'list';
+      includeSignals?: boolean;
+      includeVersions?: boolean;
       searchPrefix?: string;
       after?: InboxCursor;
       filter?: InboxFilter;
@@ -179,13 +235,14 @@ export type InboxCommand =
       remoteHostId?: string;
       previewKind: 'reply' | 'taskResult' | 'failure' | null;
     }
-  | { action: 'accountPreferences'; dmReceipts?: boolean }
+  | { action: 'accountPreferences'; dmReceipts?: boolean; expectedDMReceiptsRevision?: number; operationId?: string }
   | { action: 'peerReceipt'; key: string; generation: number }
   | { action: 'presence'; deviceId: string; key: string | null; generation?: number; foreground: boolean }
   | { action: 'get'; key: string; generation?: number }
-  | { action: 'notice'; id: string; deviceId?: string }
+  | { action: 'notice'; id: string; includeRoute?: true; deviceId?: string }
   | { action: 'notices'; after?: InboxCursor; deviceId?: string };
-export type InboxRequest = <T>(command: InboxCommand) => Promise<T>;
+export interface InboxAccountPreferences { dmReceipts: boolean; dmReceiptsRevision: number }
+export type InboxRequest = <T>(command: InboxCommand, options?: { signal?: AbortSignal }) => Promise<T>;
 export function inboxKey(ref: Pick<InboxRef, 'kind' | 'sourceId' | 'conversationId'>): string {
   if (
     !['team', 'assistant', 'service'].includes(ref.kind) ||

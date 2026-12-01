@@ -1,25 +1,25 @@
 import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
+import { isMediaType, validTeamMedia } from './team-media-format.mjs';
 import { SharedBotError } from './shared-bots.mjs';
 import { contentPreview } from './team-message-preview.mjs';
+import { attachmentLimits } from './team-attachment-limits.mjs';
 
 /**
  * Files in a Team message (detailed design 19). A member uploads a file for one Chat in parts, the service checks the whole
  * of it, and a message then carries it. The bytes are never public: every preview, download and model pull goes through
- * `readAttachmentPart`, which is answered only to someone who reads that Chat now.
+ * `readAttachmentParts`, which is answered only to someone who reads that Chat now.
  *
  * `teams/{team}/uploads/{uploadId}` is the record (`uploading → verified → attached`, or `failed`, or `revoked`), and
  * `…/parts/{index}` its bytes in base64. Clients read neither directly.
  */
-export const attachmentLimits = { partBytes: 700 * 1024, fileBytes: 10 * 1024 * 1024, messageFiles: 5, messageBytes: 20 * 1024 * 1024 };
-export const attachmentTypes = ['image/png', 'image/jpeg', 'application/pdf', 'text/plain'];
 /** What one member may hold that no message carries yet, and for how long. */
 const openUploads = 10, openBytes = 40 * 1024 * 1024, uploadMs = 24 * 60 * 60 * 1000;
-const { partBytes } = attachmentLimits;
+const { partBytes, readParts } = attachmentLimits;
 
 const deny = (status, code) => { throw new SharedBotError(status, code); };
 const sameMember = (left, right) => left.uid === right.uid && left.generation === right.generation;
-const partRefs = (ref, upload) => Array.from({ length: upload.parts }, (_, index) => ref.collection('parts').doc(String(index)));
+const partRefs = (ref, start, count) => Array.from({ length: count }, (_, i) => ref.collection('parts').doc(String(start + i)));
 const facts = u => ({ conversationId: u.conversationId, name: u.name, mime: u.mime, byteLength: u.byteLength, sha256: u.sha256 });
 const descriptor = u => ({ attachmentId: u.uploadId, name: u.name, mime: u.mime, byteLength: u.byteLength, sha256: u.sha256 });
 const pending = u => u.state === 'uploading' || u.state === 'verified';
@@ -28,7 +28,9 @@ const view = (u, now) => {
   const state = pending(u) && u.expiresAt <= now ? 'failed' : u.state, code = state !== u.state ? 'UPLOAD_EXPIRED' : u.code;
   return { uploadId: u.uploadId, state, parts: u.parts, partBytes, ...(pending(u) ? { expiresAt: u.expiresAt } : {}), ...(state === 'failed' && code ? { code } : {}) };
 };
-function remove(tx, ref, upload) { for (const part of partRefs(ref, upload)) tx.delete(part); tx.delete(ref); }
+function retire(tx, ref, state, now, more = {}) {
+  tx.update(ref, { state, expiresAt: now, openBy: FieldValue.delete(), ...more });
+}
 /** The first bytes say what a file is; its name and the type the sender gave do not. */
 function typed(mime, head) {
   if (mime === 'image/png') return head.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
@@ -36,19 +38,24 @@ function typed(mime, head) {
   return mime === 'application/pdf' && head.subarray(0, 5).toString('latin1') === '%PDF-';
 }
 
-export async function createUpload(store, { tx, team, identity, command: { payload: p }, now }) {
-  await store.conversation(tx, team, p.conversationId, identity, true);
+export async function createUpload(store, { tx, team, identity, command: { payload: p }, now, replayed }) {
+  const { value: conversation } = await store.conversation(tx, team, p.conversationId, identity, true);
+  if (isMediaType(p.mime) && !['channel', 'dm', 'bot_dm'].includes(conversation.kind)) deny(400, 'ATTACHMENT_TYPE');
   const uploads = team.collection('uploads'), ref = uploads.doc(p.uploadId);
-  const existing = (await tx.get(ref)).data(), mine = await tx.get(uploads.where('openBy', '==', identity.uid).limit(openUploads * 4));
+  const existing = (await tx.get(ref)).data();
   if (existing) {
     if (!sameMember(existing.uploader, identity) || JSON.stringify(facts(existing)) !== JSON.stringify(facts(p))) deny(409, 'UPLOAD_ID_CONFLICT');
-    return view(existing, now);
+    const state = view(existing, now);
+    if (state.state !== 'uploading') return state;
+    const parts = await tx.get(ref.collection('parts').select('index'));
+    return { ...state, received: parts.docs.map(doc => doc.get('index')).sort((a, b) => a - b) };
   }
+  if (replayed) deny(410, 'UPLOAD_EXPIRED');
+  const mine = await tx.get(uploads.where('openBy', '==', identity.uid).limit(openUploads * 4));
   let count = 0, bytes = 0;
   for (const doc of mine.docs) {
     const upload = doc.data();
-    // What ran out of time is released here, by the member's next upload, and by the daily sweep.
-    if (upload.expiresAt <= now) remove(tx, doc.ref, upload); else { count += 1; bytes += upload.byteLength; }
+    if (upload.expiresAt <= now) retire(tx, doc.ref, 'cancelled', now); else { count += 1; bytes += upload.byteLength; }
   }
   if (count >= openUploads || bytes + p.byteLength > openBytes) deny(429, 'UPLOAD_QUOTA_EXCEEDED');
   const upload = { schemaVersion: 1, uploadId: p.uploadId, ...facts(p), uploader: identity, parts: Math.ceil(p.byteLength / partBytes),
@@ -63,13 +70,20 @@ async function own(tx, team, identity, uploadId) {
   return { ref, upload };
 }
 
-export async function putUploadPart(_store, { tx, team, identity, command: { payload: p }, now }) {
+export async function putUploadParts(_store, { tx, team, identity, command: { payload: p }, now }) {
   const { ref, upload } = await own(tx, team, identity, p.uploadId);
   if (upload.state !== 'uploading') deny(409, 'UPLOAD_SEALED');
   if (upload.expiresAt <= now) deny(410, 'UPLOAD_EXPIRED');
-  const expected = p.index < upload.parts - 1 ? partBytes : upload.byteLength - partBytes * (upload.parts - 1);
-  if (p.index >= upload.parts || Buffer.from(p.data, 'base64').length !== expected) deny(400, 'UPLOAD_PART_INVALID');
-  tx.set(ref.collection('parts').doc(String(p.index)), { index: p.index, data: p.data, at: now });
+  if (p.index + p.data.length > upload.parts) deny(400, 'UPLOAD_PART_INVALID');
+  const refs = partRefs(ref, p.index, p.data.length);
+  for (const [offset, data] of p.data.entries()) {
+    const index = p.index + offset;
+    const expected = Math.min(partBytes, upload.byteLength - index * partBytes);
+    const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+    // The command schema has already checked the alphabet and padding position.
+    if (data.length % 4 || data.length / 4 * 3 - padding !== expected) deny(400, 'UPLOAD_PART_INVALID');
+    tx.set(refs[offset], { index, data, at: now });
+  }
   return { index: p.index };
 }
 
@@ -79,34 +93,38 @@ export async function finalizeUpload(_store, { tx, team, identity, command: { pa
   if (upload.state !== 'uploading') return view(upload, now);
   if (upload.expiresAt <= now) deny(410, 'UPLOAD_EXPIRED');
   const digest = createHash('sha256'), text = upload.mime === 'text/plain' ? new TextDecoder('utf-8', { fatal: true }) : null;
+  const media = isMediaType(upload.mime) ? Buffer.allocUnsafe(upload.byteLength) : null;
   let length = 0, head = Buffer.alloc(0), readable = true;
-  for (const part of partRefs(ref, upload)) {
-    const value = (await tx.get(part)).data();
-    if (!value) deny(409, 'UPLOAD_INCOMPLETE');
-    const bytes = Buffer.from(value.data, 'base64');
-    digest.update(bytes); length += bytes.length;
-    if (!head.length) head = bytes.subarray(0, 8);
-    if (text && readable) try { text.decode(bytes, { stream: true }); readable = !bytes.includes(0); } catch { readable = false; }
+  for (let start = 0; start < upload.parts; start += readParts) {
+    const refs = partRefs(ref, start, Math.min(readParts, upload.parts - start));
+    for (const part of await tx.getAll(...refs)) {
+      if (!part.exists) deny(409, 'UPLOAD_INCOMPLETE');
+      const bytes = Buffer.from(part.get('data'), 'base64');
+      if (media && length + bytes.length <= media.length) bytes.copy(media, length);
+      digest.update(bytes);
+      length += bytes.length;
+      if (!head.length) head = bytes.subarray(0, 8);
+      if (text && readable) try { text.decode(bytes, { stream: true }); readable = !bytes.includes(0); } catch { readable = false; }
+    }
   }
   if (text && readable) try { text.decode(); } catch { readable = false; }
   const code = length !== upload.byteLength || digest.digest('hex') !== upload.sha256 ? 'UPLOAD_DIGEST_MISMATCH'
-    : (text ? readable : typed(upload.mime, head)) ? null : 'UPLOAD_TYPE_MISMATCH';
+    : (media ? validTeamMedia(upload.mime, media) : text ? readable : typed(upload.mime, head)) ? null : 'UPLOAD_TYPE_MISMATCH';
   if (code) {
-    for (const part of partRefs(ref, upload)) tx.delete(part);
-    tx.update(ref, { state: 'failed', code, openBy: FieldValue.delete(), expiresAt: FieldValue.delete() });
+    retire(tx, ref, 'failed', now, { code });
     return view({ ...upload, state: 'failed', code }, now);
   }
   tx.update(ref, { state: 'verified', verifiedAt: now });
   return view({ ...upload, state: 'verified' }, now);
 }
 
-/** Taking a file out of a draft. Nothing is left of it; a file a message already carries is revoked instead. */
-export async function cancelUpload(_store, { tx, team, identity, command: { payload: p } }) {
+/** Taking a file out of a draft frees its quota immediately and queues its bytes for cleanup. */
+export async function cancelUpload(_store, { tx, team, identity, command: { payload: p }, now }) {
   const ref = team.collection('uploads').doc(p.uploadId), upload = (await tx.get(ref)).data();
   if (!upload) return { uploadId: p.uploadId, state: 'cancelled' };
   if (!sameMember(upload.uploader, identity)) deny(404, 'UPLOAD_REQUIRED');
   if (upload.state === 'attached' || upload.state === 'revoked') deny(409, 'UPLOAD_SEALED');
-  remove(tx, ref, upload);
+  if (upload.state !== 'cancelled') retire(tx, ref, 'cancelled', now);
   return { uploadId: p.uploadId, state: 'cancelled' };
 }
 
@@ -127,23 +145,25 @@ export async function attachable(tx, team, identity, conversationId, uploadIds, 
   } };
 }
 
-/** One part of a file in a message, for someone who reads its Chat now. Never answered from an earlier answer. */
-export async function readAttachmentPart(store, { tx, team, identity, command: { payload: p } }) {
+/** One bounded page of parts. Every page checks the current Chat membership and recall state. */
+export async function readAttachmentParts(store, { tx, team, identity, command: { payload: p } }) {
   const ref = team.collection('uploads').doc(p.attachmentId), upload = (await tx.get(ref)).data();
   if (!upload || (upload.state !== 'attached' && upload.state !== 'revoked')) deny(404, 'ATTACHMENT_REQUIRED');
   const chat = await store.conversation(tx, team, upload.conversationId, identity);
   const message = (await tx.get(chat.ref.collection('messages').doc(upload.messageId))).data();
   // A recalled message takes its files with it, however it was recalled.
-  if (upload.state === 'revoked' || !message || message.recalled) deny(410, 'ATTACHMENT_REVOKED');
+  if (upload.state === 'revoked' || !message || message.recalled
+      || !message.attachments?.some(file => file.attachmentId === p.attachmentId && !file.revoked)) deny(410, 'ATTACHMENT_REVOKED');
   if (p.index >= upload.parts) deny(400, 'UPLOAD_PART_INVALID');
-  const part = (await tx.get(ref.collection('parts').doc(String(p.index)))).data();
-  if (!part) deny(410, 'ATTACHMENT_REVOKED');
-  return { attachmentId: p.attachmentId, index: p.index, parts: upload.parts, data: part.data };
+  const refs = partRefs(ref, p.index, Math.min(readParts, upload.parts - p.index));
+  const parts = await tx.getAll(...refs);
+  if (parts.some(part => !part.exists)) deny(410, 'ATTACHMENT_REVOKED');
+  return { attachmentId: p.attachmentId, index: p.index, parts: upload.parts, data: parts.map(part => part.get('data')) };
 }
 
 /**
- * The sender takes a file back out of a message. The bytes are deleted and the message says so, as a change like an edit,
- * so every reader's copy of the message follows. Asked again, nothing more happens.
+ * The sender takes a file back out of a message. Access ends in the same transaction as the message update.
+ * The cleanup job removes the bytes in batches. Repeating the command leaves the same state.
  */
 export async function revokeAttachment(store, { tx, team, identity, command: { payload: p }, now }) {
   const ref = team.collection('uploads').doc(p.attachmentId), upload = (await tx.get(ref)).data();
@@ -154,12 +174,11 @@ export async function revokeAttachment(store, { tx, team, identity, command: { p
   const [message, change] = (await tx.getAll(messageRef, changeRef)).map(doc => doc.data());
   if (change && (change.messageId !== upload.messageId || change.actorUid !== identity.uid || upload.state !== 'revoked')) deny(409, 'MESSAGE_ID_CONFLICT');
   if (upload.state === 'revoked') return { attachmentId: p.attachmentId, state: 'revoked' };
-  for (const part of partRefs(ref, upload)) tx.delete(part);
-  tx.update(ref, { state: 'revoked', revokedAt: now });
+  retire(tx, ref, 'revoked', now, { revokedAt: now });
   if (message && !message.recalled) {
     const changeSeq = chat.value.lastChangeSeq + 1, at = new Date(now);
     if (!Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
-    const attachments = message.attachments.map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
+    const attachments = (message.attachments ?? []).map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
     tx.update(messageRef, { attachments, changeSeq, changeId: p.changeId });
     tx.create(changeRef, { seq: changeSeq, messageId: upload.messageId, operation: 'edit', actorUid: identity.uid, generation: identity.generation,
       textDigest: createHash('sha256').update(message.text, 'utf8').digest('hex'), at });
@@ -172,13 +191,14 @@ export async function revokeAttachment(store, { tx, team, identity, command: { p
 
 /** The files a finished task says its model was given, as far as the service can stand behind them: each a file a message of the
  * task's own conversation carries or carried, with the digest the service checked. The names are the service's, not the host's. */
-export async function taskFiles(tx, team, task, claimed = []) {
+export async function taskFiles(tx, team, task, claimed = [], allowMedia = false) {
   const wanted = claimed.filter((file, index) => claimed.findIndex(other => other.attachmentId === file.attachmentId) === index);
   if (!wanted.length) return [];
   const uploads = (await tx.getAll(...wanted.map(file => team.collection('uploads').doc(file.attachmentId)))).map(doc => doc.data());
   return wanted.flatMap((file, index) => {
     const upload = uploads[index];
-    return upload && upload.conversationId === task.conversationId && upload.sha256 === file.sha256 && ['attached', 'revoked'].includes(upload.state)
+    return upload && (!isMediaType(upload.mime) || (allowMedia && upload.messageId === task.messageId))
+      && upload.conversationId === task.conversationId && upload.sha256 === file.sha256 && ['attached', 'revoked'].includes(upload.state)
       ? [{ attachmentId: file.attachmentId, name: upload.name, sha256: upload.sha256 }] : [];
   });
 }
@@ -189,17 +209,31 @@ export async function recallAttachments(tx, team, message, now) {
   if (!live.length) return () => {};
   const refs = live.map(a => team.collection('uploads').doc(a.attachmentId)), uploads = (await tx.getAll(...refs)).map(doc => doc.data());
   return () => { for (const [index, upload] of uploads.entries()) if (upload?.state === 'attached') {
-    for (const part of partRefs(refs[index], upload)) tx.delete(part);
-    tx.update(refs[index], { state: 'revoked', revokedAt: now });
+    retire(tx, refs[index], 'revoked', now, { revokedAt: now });
   } };
 }
 
-/** Uploads no message took within a day, in every team; run daily. Returns how many were released. */
+/** Retire stale drafts and reclaim terminal uploads in restartable, byte-bounded batches. */
 export async function sweepUploads(db, now = Date.now(), limit = 200) {
   const expired = await db.collectionGroup('uploads').where('expiresAt', '<=', now).limit(limit).get();
-  for (const doc of expired.docs) await db.runTransaction(async tx => {
-    const upload = (await tx.get(doc.ref)).data();
-    if (upload && pending(upload) && upload.expiresAt <= now) remove(tx, doc.ref, upload);
-  });
+  for (const { ref } of expired.docs) {
+    for (;;) {
+      const more = await db.runTransaction(async tx => {
+        const upload = (await tx.get(ref)).data();
+        if (!upload || upload.state === 'attached' || upload.expiresAt == null || upload.expiresAt > now) return false;
+        // A part document is just under 1 MiB. Keep each deletion safely below
+        // Firestore's transaction size limit, including the deleted documents.
+        const parts = await tx.get(ref.collection('parts').select().limit(readParts));
+        for (const part of parts.docs) tx.delete(part.ref);
+        const more = parts.size === readParts;
+        if (more) {
+          if (pending(upload)) retire(tx, ref, 'cancelled', now);
+        } else if (pending(upload) || upload.state === 'cancelled') tx.delete(ref);
+        else tx.update(ref, { expiresAt: FieldValue.delete() });
+        return more;
+      });
+      if (!more) break;
+    }
+  }
   return expired.size;
 }

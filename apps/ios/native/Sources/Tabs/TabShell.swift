@@ -64,22 +64,31 @@ struct TabShell<ChatsContent: View, SettingsContent: View>: View {
                 keyboardVisible = false
             }
             .onAppear(perform: restoreSelectedTab)
-            .onChange(of: navigation.tabs.selected) { _, tab in storedTab = tab.rawValue }
+            .onChange(of: navigation.tabs.selected) { _, tab in
+                if tab != .settings { storedTab = tab.rawValue }
+            }
     }
 
     private var styledTabView: some View {
-        HStack(spacing: 0) {
-            if wide && !overlayOpen { rail }
-            tabView
-                // Compact windows use the bottom system bar even on iPad; wide panes receive
-                // their own regular size class from the shell's single width decision.
-                .environment(\.horizontalSizeClass, .compact)
+        ZStack {
+            HStack(spacing: 0) {
+                if wide && !overlayOpen { rail }
+                tabView.environment(\.horizontalSizeClass, .compact)
+            }
+            .allowsHitTesting(navigation.selectedTab != .settings)
+            .accessibilityHidden(navigation.selectedTab == .settings)
+            if navigation.selectedTab == .settings {
+                settings()
+                    .onChange(of: navigation.settingsPath) { old, new in
+                        navigation.settingsPathDidChange(from: old, to: new)
+                    }
+            }
         }
     }
 
     private var rail: some View {
         VStack(spacing: 12) {
-            ForEach(AppTab.allCases, id: \.self) { tab in
+            ForEach(AppTab.destinations, id: \.self) { tab in
                 Button { navigation.userSelectedTab(tab) } label: {
                     VStack(spacing: 4) {
                         Image(systemName: symbol(for: tab))
@@ -107,6 +116,7 @@ struct TabShell<ChatsContent: View, SettingsContent: View>: View {
     private func label(for tab: AppTab) -> LocalizedStringKey {
         switch tab {
         case .chats: "session_details_messages"
+        case .notifications: "notifications_title"
         case .bots: "remote_bots"
         case .teams: "teams_title"
         case .friends: "friends_title"
@@ -116,6 +126,7 @@ struct TabShell<ChatsContent: View, SettingsContent: View>: View {
     private func symbol(for tab: AppTab) -> String {
         switch tab {
         case .chats: "bubble.left.and.bubble.right"
+        case .notifications: "bell"
         case .bots: "cpu"
         case .teams: "person.2"
         case .friends: "person.crop.circle"
@@ -124,21 +135,22 @@ struct TabShell<ChatsContent: View, SettingsContent: View>: View {
     }
     private func badge(for tab: AppTab) -> String? {
         if tab == .chats { return TabLogic.tabBadgeText(inbox.unreadBadge) }
+        if tab == .notifications { return TabLogic.tabBadgeText(inbox.notifications.count) }
         guard FirebaseAccount.shared.user != nil else { return nil }
         if tab == .teams, teamsWorkspace.totalUnread.count == 0, teamsWorkspace.totalUnread.manual { return "•" }
         let count = switch tab {
         case .bots: botsBadge.count
         case .teams: teamsWorkspace.totalUnread.count
         case .friends: friendsWorkspace.badge
-        case .chats, .settings: 0
+        case .chats, .notifications, .settings: 0
         }
         return TabLogic.tabBadgeText(count)
     }
 
     private var selection: Binding<AppTab> {
         Binding(
-            get: { navigation.tabs.selected },
-            set: { navigation.userSelectedTab($0) }
+            get: { navigation.selectedTab == .settings ? navigation.settingsOrigin ?? .chats : navigation.selectedTab },
+            set: { if navigation.selectedTab != .settings { navigation.userSelectedTab($0) } }
         )
     }
 
@@ -161,6 +173,13 @@ struct TabShell<ChatsContent: View, SettingsContent: View>: View {
             }
             .badge(TabLogic.tabBadgeText(inbox.unreadBadge).map { Text($0) })
             .accessibilityIdentifier("tab.chats")
+
+            Tab("notifications_title", systemImage: "bell", value: AppTab.notifications) {
+                NotificationsView(navigation: navigation)
+                    .toolbar(barVisibility(for: .notifications), for: .tabBar)
+            }
+            .badge(TabLogic.tabBadgeText(inbox.notifications.count).map { Text($0) })
+            .accessibilityIdentifier("tab.notifications")
 
             Tab("remote_bots", systemImage: "cpu", value: AppTab.bots) {
                 BotsTab()
@@ -186,14 +205,6 @@ struct TabShell<ChatsContent: View, SettingsContent: View>: View {
             .accessibilityValue(friendsValue)
             .accessibilityIdentifier("tab.friends")
 
-            Tab("settings_title_main", systemImage: "gearshape", value: AppTab.settings) {
-                settings()
-                    .onChange(of: navigation.settingsPath) { old, new in
-                        navigation.settingsPathDidChange(from: old, to: new)
-                    }
-                    .toolbar(barVisibility(for: .settings), for: .tabBar)
-            }
-            .accessibilityIdentifier("tab.settings")
         }
     }
 
@@ -213,6 +224,7 @@ struct TabShell<ChatsContent: View, SettingsContent: View>: View {
     private func restoreSelectedTab() {
         guard ProcessInfo.processInfo.environment["LINGXI_UI_TESTING"] != "1",
               let restored = AppTab(rawValue: storedTab),
+              restored != .settings,
               restored != navigation.tabs.selected else { return }
         navigation.tabs.select(restored)
     }

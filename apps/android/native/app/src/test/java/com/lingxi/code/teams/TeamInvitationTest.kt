@@ -38,7 +38,7 @@ class TeamInvitationTest {
         val inbox = DeepLinkInbox(SavedStateHandle())
         val link = "lingxi://team/inbox"
         assertEquals("team/inbox", DeepLink.parse(link)?.route)
-        assertEquals(link, PushRoute.link("team/inbox"))
+        assertNull(PushRoute.link("team/inbox"))
         assertNull(PushRoute.link("team/inbox?workspace=x"))
         assertTrue(inbox.enqueue(link))
         assertEquals(link, inbox.next(DeepLinkReadiness(true, true, false, true, false)))

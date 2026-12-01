@@ -12,12 +12,12 @@ import Foundation
 /// fields; see ``NotificationPolicy`` for why the vocabulary is borrowed.
 enum NotificationPreferencesStore {
     private enum Keys {
-        static let enabled = "notifications.enabled"
-        static let idlePrompt = "notifications.idlePromptNotifEnabled"
-        static let inputNeeded = "notifications.inputNeededNotifEnabled"
-        static let taskComplete = "notifications.taskCompleteNotifEnabled"
-        static let scheduledRun = "notifications.scheduledRunNotifEnabled"
-        static let idleThresholdMs = "notifications.messageIdleNotifThresholdMs"
+        static let enabled = "notificationCenter.preferences.enabled"
+        static let idlePrompt = "notificationCenter.preferences.idlePromptNotifEnabled"
+        static let inputNeeded = "notificationCenter.preferences.inputNeededNotifEnabled"
+        static let taskComplete = "notificationCenter.preferences.taskCompleteNotifEnabled"
+        static let scheduledRun = "notificationCenter.preferences.scheduledRunNotifEnabled"
+        static let idleThresholdMs = "notificationCenter.preferences.messageIdleNotifThresholdMs"
     }
 
     /// An absent key reads as its DEFAULT, never as `false`: a wiped or
@@ -56,5 +56,19 @@ enum NotificationPreferencesStore {
         if defaults === UserDefaults.standard {
             Task { @MainActor in PushRegistration.shared.refresh() }
         }
+    }
+}
+
+
+extension NotifConfig {
+    var disabledCloudNotificationKinds: [String] {
+        var kinds: [String] = []
+        if !inputNeededNotifEnabled { kinds += ["input", "approval"] }
+        if !taskCompleteNotifEnabled { kinds += ["completion", "failure"] }
+        return kinds
+    }
+
+    func allowsCloudNotification(_ kind: String?) -> Bool {
+        enabled && kind.map { !disabledCloudNotificationKinds.contains($0) } != false
     }
 }

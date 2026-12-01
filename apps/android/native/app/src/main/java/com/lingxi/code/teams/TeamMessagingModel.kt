@@ -35,6 +35,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Base64
 import java.util.UUID
 
 /**
@@ -433,7 +434,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                     catch (error: CancellationException) { throw error }
                     catch (error: Exception) {
                         val code = (error as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE"
-                        val permanent = code in setOf("MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "INVALID_BOT_TARGET", "BOT_PARTICIPANT_REQUIRED", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "TASK_REVOKED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "UPLOAD_EXPIRED")
+                        val permanent = code in setOf("MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "INVALID_BOT_TARGET", "BOT_PARTICIPANT_REQUIRED", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "TASK_REVOKED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "ATTACHMENT_TYPE", "UPLOAD_EXPIRED")
                         commit(life) { it.copy(outbox = it.outbox.map { value -> if ((value.optJSONObject("payload")?.getString("changeId") ?: value.getString("changeId")) == id) JSONObject(value.toString()).also { it.remove("leaseUntil"); if (permanent) it.put("error", code) } else value }) }
                         if (!permanent) throw error
                     }
@@ -752,15 +753,40 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val digest = withContext(Dispatchers.Default) { TeamAttachments.sha256Hex(bytes) }
         val created = insist { call(executionCommand("createUpload", JSONObject().put("conversationId", conversationId).put("uploadId", uploadId).put("name", name).put("mime", mime).put("byteLength", bytes.size).put("sha256", digest), "${uploadId}_c"), life) }
         if (created.optString("state") == "verified") { onProgress(bytes.size); return@onModel }
-        val parts = created.optInt("parts"); val partBytes = created.optInt("partBytes")
-        if (created.optString("state") != "uploading" || partBytes <= 0 || parts <= 0) throw TeamMessageFailure(created.optString("code").ifEmpty { "UPLOAD_FAILED" })
-        for (index in 0 until parts) {
-            val from = index.toLong() * partBytes
-            if (from >= bytes.size) throw TeamMessageFailure("UPLOAD_FAILED")
-            val until = minOf(bytes.size.toLong(), from + partBytes).toInt()
-            val data = withContext(Dispatchers.Default) { java.util.Base64.getEncoder().encodeToString(bytes.copyOfRange(from.toInt(), until)) }
-            insist { call(executionCommand("putUploadPart", JSONObject().put("uploadId", uploadId).put("index", index).put("data", data), "${uploadId}_p$index"), life, 90) }
-            onProgress(until)
+        if (created.optString("state") != "uploading") throw TeamMessageFailure(created.optString("code").ifEmpty { "UPLOAD_FAILED" })
+        val partBytes = TeamAttachments.boundedInt(created.opt("partBytes"), 1..TeamAttachments.PART_BYTES) ?: throw TeamMessageFailure("UPLOAD_FAILED")
+        val parts = TeamAttachments.boundedInt(created.opt("parts"), 1..TeamAttachments.MAX_PARTS) ?: throw TeamMessageFailure("UPLOAD_FAILED")
+        if (parts != (bytes.size + partBytes - 1) / partBytes) throw TeamMessageFailure("UPLOAD_FAILED")
+
+        val received = mutableSetOf<Int>()
+        if (created.has("received")) {
+            val indexes = created.optJSONArray("received") ?: throw TeamMessageFailure("UPLOAD_FAILED")
+            for (position in 0 until indexes.length()) {
+                val index = TeamAttachments.boundedInt(indexes.opt(position), 0 until parts) ?: throw TeamMessageFailure("UPLOAD_FAILED")
+                if (!received.add(index)) throw TeamMessageFailure("UPLOAD_FAILED")
+            }
+        }
+        fun partLength(index: Int) = minOf(partBytes, bytes.size - index * partBytes)
+        var sent = received.sumOf(::partLength)
+        if (sent > 0) onProgress(sent)
+        val encoder = Base64.getEncoder()
+        for (index in 0 until parts step TeamAttachments.UPLOAD_BATCH_PARTS) {
+            val end = minOf(index + TeamAttachments.UPLOAD_BATCH_PARTS, parts)
+            val newBytes = (index until end).filterNot(received::contains).sumOf(::partLength)
+            if (newBytes == 0) continue
+            val data = withContext(Dispatchers.Default) {
+                JSONArray().apply {
+                    for (part in index until end) {
+                        val startByte = part * partBytes
+                        put(encoder.encodeToString(bytes.copyOfRange(startByte, startByte + partLength(part))))
+                    }
+                }
+            }
+            val payload = JSONObject().put("uploadId", uploadId).put("index", index).put("data", data)
+            val command = executionCommand("putUploadParts", payload, "${uploadId}_p$index")
+            insist { call(command, life, 90) }
+            sent += newBytes
+            onProgress(sent)
         }
         val checked = insist { call(executionCommand("finalizeUpload", JSONObject().put("uploadId", uploadId), "${uploadId}_f"), life, 60) }
         if (checked.optString("state") != "verified") throw TeamMessageFailure(checked.optString("code").ifEmpty { "UPLOAD_FAILED" })
@@ -776,11 +802,14 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
      */
     suspend fun download(file: TeamMessageAttachment): ByteArray = onModel {
         val life = lifecycle
-        suspend fun read(index: Int) = call(executionCommand("readAttachmentPart", JSONObject().put("attachmentId", file.attachmentId).put("index", index)), life, 90)
-        val first = read(0)
-        val parts = mutableListOf(first.getString("data"))
-        for (index in 1 until first.getInt("parts")) parts += read(index).getString("data")
-        withContext(Dispatchers.Default) { TeamAttachments.assemble(parts, file) }
+        val download = TeamAttachments.Download(file)
+        suspend fun readPage(index: Int) {
+            val payload = JSONObject().put("attachmentId", file.attachmentId).put("index", index)
+            val page = call(executionCommand("readAttachmentParts", payload), life, 90)
+            withContext(Dispatchers.Default) { download.append(page) }
+        }
+        while (!download.complete) readPage(download.nextIndex)
+        withContext(Dispatchers.Default) { download.finish() }
     }
     /** The sender takes a file of their message back: its bytes are deleted and the message says so. */
     suspend fun revokeAttachment(attachmentId: String) {

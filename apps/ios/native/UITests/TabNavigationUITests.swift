@@ -4,7 +4,7 @@ import XCTest
 /// The five shell tabs as UI tests address them. The app sets the `tab.<name>` accessibility identifier on
 /// each `Tab`; if the system tab bar does not surface it, the bar's buttons are found by position.
 enum ShellTab: String, CaseIterable {
-    case chats, bots, teams, friends, settings
+    case chats, notifications, bots, teams, friends
 
     var identifier: String { "tab.\(rawValue)" }
     var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
@@ -14,7 +14,7 @@ enum ShellTab: String, CaseIterable {
         case .bots: "cpu"
         case .teams: "person.2"
         case .friends: "person.crop.circle"
-        case .settings: "gearshape"
+        case .notifications: "bell"
         }
     }
 }
@@ -58,9 +58,10 @@ extension XCUIApplication {
         return button
     }
 
-    /// Replaces the old `drawer.settings` tap: the gear left the drawer, Settings is a tab.
     func openSettingsTab(timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {
-        selectTab(.settings, timeout: timeout, file: file, line: line)
+        let gear = buttons["settings.gear"].firstMatch
+        XCTAssertTrue(gear.waitForExistence(timeout: timeout), debugDescription, file: file, line: line)
+        gear.tap()
     }
 
     /// Replaces the old `drawer.remote-control` tap: Remote Control is the Bots tab.
@@ -98,7 +99,7 @@ final class TabNavigationUITests: XCTestCase {
 
     func testTabletRotationPreservesSelectionAcrossTheRailBreakpoint() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
-        app.openSettingsTab()
+        app.selectTab(.notifications)
         let rail = app.descendants(matching: .any)["tabs.rail"].firstMatch
         XCTAssertTrue(rail.waitForExistence(timeout: 5))
         XCUIDevice.shared.orientation = .portrait
@@ -106,10 +107,10 @@ final class TabNavigationUITests: XCTestCase {
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: rail)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 10), .completed)
         XCTAssertTrue(app.waitForTabBar(shown: true))
-        XCTAssertTrue(app.tabButton(.settings).isSelected)
+        XCTAssertTrue(app.tabButton(.notifications).isSelected)
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(rail.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.tabButton(.settings).isSelected)
+        XCTAssertTrue(app.tabButton(.notifications).isSelected)
     }
 
     func testFiveTabsArePresentAndChatsIsSelectedAtLaunch() {
@@ -172,16 +173,22 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(app.buttons["drawer.terminal"].exists, "the terminal button stays")
     }
 
-    func testTheSettingsRootHasNoDismissActionAndTabsReturnToChats() {
+    func testTheSettingsGearReturnsToTheConversation() {
         app.openSettingsTab()
-        XCTAssertTrue(app.descendants(matching: .any)["settings.root"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.tabButton(.settings).isSelected)
-
-        XCTAssertFalse(app.buttons["settings.close"].exists)
-        XCTAssertFalse(app.buttons["settings.done"].exists)
-        app.tabButton(.chats).tap()
+        let done = app.buttons["settings.done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10), app.debugDescription)
+        done.tap()
         XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.tabButton(.chats).isSelected)
+    }
+
+    func testNotificationSettingsReturnsToNotifications() {
+        app.selectTab(.notifications)
+        app.openSettingsTab()
+        let done = app.buttons["settings.done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10), app.debugDescription)
+        done.tap()
+        XCTAssertTrue(app.tabButton(.notifications).isSelected)
     }
 
     func testTheAccountRowJumpsToSettingsAccountAndBackReturnsToChats() throws {
@@ -201,7 +208,7 @@ final class TabNavigationUITests: XCTestCase {
     func testASettingsSubPageHidesTheBarOnPhones() throws {
         try XCTSkipUnless(isPhone, "wide layouts keep the bar on pushed screens (D2)")
         app.openSettingsTab()
-        XCTAssertTrue(app.waitForTabBar(shown: true), "Settings root: bar visible")
+        XCTAssertTrue(app.waitForTabBar(shown: false), "Settings covers the primary navigation")
         let group = app.buttons["settings.group.models"]
         XCTAssertTrue(group.waitForExistence(timeout: 10), app.debugDescription)
         group.tap()
@@ -209,21 +216,7 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(app.waitForTabBar(shown: false), "Settings sub-page: bar hidden")
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.waitForTabBar(shown: true), "back at the Settings root: bar visible")
-    }
-
-    /// The bar is visible on pushed screens only on wide layouts, so only there can the active tab be re-tapped.
-    func testReTappingSettingsPopsToItsRootOnWideLayouts() throws {
-        try XCTSkipIf(isPhone, "phones hide the bar on pushed screens")
-        app.openSettingsTab()
-        let group = app.buttons["settings.group.models"]
-        XCTAssertTrue(group.waitForExistence(timeout: 10), app.debugDescription)
-        group.tap()
-        XCTAssertTrue(app.buttons["provider.add"].waitForExistence(timeout: 10), app.debugDescription)
-
-        app.selectTab(.settings)
-        XCTAssertTrue(app.tabButton(.settings).isSelected)
-        XCTAssertTrue(group.waitForExistence(timeout: 10), "re-tap pops the Settings stack to its root")
+        XCTAssertTrue(app.buttons["settings.done"].firstMatch.waitForExistence(timeout: 10))
     }
 
     /// The three tabs stay in the bar and keep it on their roots, signed in or not (the screens explain themselves).

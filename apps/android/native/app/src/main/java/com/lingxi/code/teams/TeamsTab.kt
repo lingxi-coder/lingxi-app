@@ -238,6 +238,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
                     TeamConversationScreen(
                         workspace = workspace, uid = uid, team = team, teams = teams, messaging = messaging, conversationId = id,
                         showBack = !wide || fromInbox, onBack = ::dismissTop, modifier = m,
+                        covered = sheet.isNotEmpty() || reviewing != null,
                     )
                 }
                 val details: @Composable (Modifier) -> Unit = { m ->

@@ -65,10 +65,9 @@ import com.lingxi.code.theme.AppearanceStore
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.LocaleWrapper
 import com.lingxi.code.theme.ThemeMode
-import com.lingxi.code.inbox.InboxAlert
+import com.lingxi.code.inbox.NotificationLaunch
 import com.lingxi.code.inbox.InboxController
 import com.lingxi.code.inbox.InboxItem
-import com.lingxi.code.inbox.InboxNoticeTarget
 import com.lingxi.code.inbox.InboxNoticePreview
 import com.lingxi.code.inbox.InboxNoticeDialog
 import com.lingxi.code.inbox.InboxScreen
@@ -93,11 +92,11 @@ class MainActivity : ComponentActivity() {
     private val locationResultKey = java.util.UUID.randomUUID().toString()
     private lateinit var deviceReadPermissions: DeviceReadPermissionController
     private val linkInbox: com.lingxi.code.navigation.DeepLinkInbox by viewModels()
-    private val pendingInboxLaunch = kotlinx.coroutines.flow.MutableStateFlow<InboxNoticeTarget?>(null)
+    private val pendingInboxLaunch = kotlinx.coroutines.flow.MutableStateFlow<NotificationLaunch.Request?>(null)
     private fun enqueueCanonicalLink(intent: Intent, restoringActivity: Boolean = false) {
-        if (intent.action == InboxAlert.OPEN_ACTION) {
+        if (intent.action == NotificationLaunch.action) {
             if (!restoringActivity) {
-                pendingInboxLaunch.value = InboxAlert.targetFrom(intent, System.currentTimeMillis())
+                pendingInboxLaunch.value = NotificationLaunch.request(applicationContext, intent)
             }
             return
         }
@@ -246,6 +245,7 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        pendingInboxLaunch.value = savedInstanceState?.let(NotificationLaunch::restore)
         enqueueCanonicalLink(intent, restoringActivity = savedInstanceState != null)
 
         // Request POST_NOTIFICATIONS on Android 13+ if not already granted (launched
@@ -294,12 +294,18 @@ class MainActivity : ComponentActivity() {
             var inboxOpen by rememberSaveable { mutableStateOf(true) }
             var inboxProjectsRequest by rememberSaveable { mutableIntStateOf(0) }
             val requestedInboxLaunch by pendingInboxLaunch.collectAsState()
-            val inboxBanner by inbox.banner.collectAsState()
+            val inboxAlert by inbox.alert.collectAsState()
             val inboxAccount by inbox.state.collectAsState()
+            val queueInboxLaunch: (String) -> Unit = { id -> pendingInboxLaunch.value = NotificationLaunch.Request(id, inboxAccount.uid) }
+            val notificationCount by inbox.notifications.count.collectAsState()
+            val notificationPreviewLease by inbox.notifications.previewLease.collectAsState()
+            val noticeAccessVersion by inbox.noticeAccessChanges.collectAsState()
             var inboxNotice by remember(inboxAccount.uid) { mutableStateOf<InboxNoticePreview?>(null) }
-            var noticeLoading by remember { mutableStateOf(false) }
-            var noticeUnavailable by remember { mutableStateOf(false) }
-            var inboxService by remember { mutableStateOf<com.lingxi.code.inbox.InboxRef?>(null) }
+            val noticeHosts = if (inboxNotice?.target?.ref?.let { it.kind == "assistant" && it.generation > 0 } == true)
+                com.lingxi.code.remote.RemoteControl.manager(applicationContext).hosts.collectAsState().value else null
+            var noticeLoading by remember(inboxAccount.uid) { mutableStateOf(false) }
+            var noticeUnavailable by remember(inboxAccount.uid) { mutableStateOf(false) }
+            var inboxService by remember(inboxAccount.uid) { mutableStateOf<com.lingxi.code.inbox.InboxRef?>(null) }
             val openInboxRow: (InboxItem) -> Unit = { row ->
                 when (row.category) {
                     "team" -> tabState.openInboxTeam(row.ref.sourceId, row.ref.conversationId, row.ref.generation)
@@ -337,17 +343,32 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(requestedInboxLaunch, prefs.setupDone, inboxAccount.uid) {
                 val launch = requestedInboxLaunch ?: return@LaunchedEffect
                 if (!prefs.setupDone) return@LaunchedEffect
-                tabState.select(AppTab.Chats)
-                inboxOpen = true
+                if (inboxAccount.uid == null && com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null)
+                    return@LaunchedEffect
+                when (launch.decision(inboxAccount.uid)) {
+                    NotificationLaunch.Decision.WaitForAccount -> return@LaunchedEffect
+                    NotificationLaunch.Decision.Discard -> {
+                        pendingInboxLaunch.compareAndSet(launch, null)
+                        return@LaunchedEffect
+                    }
+                    NotificationLaunch.Decision.Open -> Unit
+                }
+                tabState.select(AppTab.Notifications)
                 inboxService = null
                 inboxNotice = null
                 noticeUnavailable = false
                 noticeLoading = true
                 try {
-                    if (launch.ref.generation == 0L) kotlinx.coroutines.withTimeoutOrNull(5_000) {
-                        inbox.state.first { state -> state.rows.any { it.ref == launch.ref } }
+                    val entry = inbox.notifications.open(launch.id)
+                    if (entry?.offerId != null) {
+                        if (entry.result == "pending") tabState.requestFriends(com.lingxi.code.friends.FriendLink.Offer(entry.offerId))
+                        else if (entry.result == "accepted") {
+                            com.lingxi.code.teams.TeamsWorkspace.get(applicationContext).selectTeam(entry.offerId)
+                            tabState.select(AppTab.Teams)
+                        }
+                        return@LaunchedEffect
                     }
-                    inboxNotice = inbox.openNotice(launch) { row, target ->
+                    inboxNotice = entry?.let { inbox.openNotice(it) { row, target ->
                         if (target.through == 0L || target.kind == "input" || target.kind == "approval" || target.kind == "failure") {
                             emptyList()
                         } else {
@@ -363,19 +384,26 @@ class MainActivity : ComponentActivity() {
                             }
                             projection?.let { com.lingxi.code.inbox.assistantNoticeText(it) }
                         }
-                    }
+                    } }
                     noticeUnavailable = inboxNotice == null
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (_: Exception) { noticeUnavailable = true }
                 finally {
                     if (pendingInboxLaunch.value == launch) {
                         noticeLoading = false
-                        pendingInboxLaunch.value = null
+                        if (launch.decision(inbox.state.value.uid) != NotificationLaunch.Decision.WaitForAccount) {
+                            pendingInboxLaunch.compareAndSet(launch, null)
+                        }
                     }
                 }
             }
-            LaunchedEffect(inboxNotice) {
+            LaunchedEffect(inboxNotice, notificationPreviewLease, noticeAccessVersion, noticeHosts) {
                 val current = inboxNotice ?: return@LaunchedEffect
+                if (!inbox.isNoticeAuthorized(current)) {
+                    inboxNotice = null
+                    noticeUnavailable = true
+                    return@LaunchedEffect
+                }
                 kotlinx.coroutines.delay((current.target.expiresAt - System.currentTimeMillis()).coerceAtLeast(0))
                 inboxNotice = null
                 noticeUnavailable = true
@@ -558,9 +586,28 @@ class MainActivity : ComponentActivity() {
             }
             LingXiTheme(darkTheme = darkTheme, accentId = prefs.accentId) {
                 Box(Modifier.fillMaxSize().background(LingXiTheme.palette.windowBg)) {
+                    val noticeDialogOpen = noticeLoading || noticeUnavailable || inboxNotice != null
+                    val terminalVisibility = remember { androidx.compose.animation.core.MutableTransitionState(terminalOpen) }
+                    terminalVisibility.targetState = terminalOpen
+                    val outerOverlay = !prefs.setupDone || terminalOpen || terminalVisibility.currentState ||
+                        pendingImport != null || botMarketHandoff != null
+                    val currentPreview = remember(inboxNotice, notificationPreviewLease, noticeAccessVersion, noticeHosts) {
+                        inboxNotice?.takeIf(inbox::isNoticeAuthorized)
+                    }
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.lingxi.code.inbox.LocalInboxAlertOpen provides queueInboxLaunch,
+                        com.lingxi.code.inbox.LocalInboxSurfaceCovered provides (outerOverlay || noticeDialogOpen || inboxService != null),
+                    ) {
                     MainTabShell(
                         state = tabState,
                         chatsBadge = inbox.badge,
+                        notificationCount = notificationCount,
+                        notifications = { body ->
+                            com.lingxi.code.inbox.NotificationsScreen(inbox.notifications,
+                                onOpen = queueInboxLaunch,
+                                onSettings = { tabState.openSettings(SettingsRoutes.MAIN, AppTab.Notifications) },
+                                modifier = body)
+                        },
                         // Full-screen overlays drawn above the shell cover its bar (and rail).
                         overlayOpen = !prefs.setupDone || terminalOpen || pendingImport != null || botMarketHandoff != null,
                         chats = {
@@ -603,6 +650,7 @@ class MainActivity : ComponentActivity() {
                                 inboxOpen = inboxOpen || terminalOpen || !prefs.setupDone || pendingImport != null || botMarketHandoff != null,
                                 inboxProjectsRequest = inboxProjectsRequest,
                                 onOpenInbox = { inboxOpen = true },
+                                onOpenInboxAlert = queueInboxLaunch,
                                 modelSetupRequired = settingsState.needsLlmSetup,
                                 assistantName = prefs.assistantName,
                                 inputDialog = prefs.inputDialog,
@@ -634,7 +682,7 @@ class MainActivity : ComponentActivity() {
                             if (inboxOpen) InboxScreen(inbox, openInboxRow, onOpenProjects = {
                                 inboxOpen = false
                                 inboxProjectsRequest++
-                            })
+                            }, onOpenSettings = { tabState.openSettings(SettingsRoutes.MAIN, AppTab.Chats) })
                         },
                         settings = { body ->
                             SettingsTab(
@@ -691,10 +739,11 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                     )
+                    }
 
-                    if (noticeLoading || noticeUnavailable || inboxNotice != null) {
+                    if (noticeDialogOpen) {
                         InboxNoticeDialog(
-                            preview = inboxNotice, loading = noticeLoading,
+                            preview = currentPreview, loading = noticeLoading,
                             onDismiss = {
                                 pendingInboxLaunch.value = null
                                 noticeLoading = false
@@ -702,33 +751,31 @@ class MainActivity : ComponentActivity() {
                                 inboxNotice = null
                             },
                             onOpen = { preview ->
-                                inboxNotice = null
-                                openInboxRow(preview.row)
-                            },
-                            onMarkRead = { preview ->
-                                inbox.mutate(com.lingxi.code.inbox.InboxOperation.read(preview.row), preview.row)
-                                inboxNotice = null
+                                if (inbox.isNoticeAuthorized(preview)) {
+                                    inboxNotice = null
+                                    openInboxRow(preview.row)
+                                } else {
+                                    inboxNotice = null
+                                    noticeUnavailable = true
+                                }
                             },
                         )
                     }
 
                     inboxService?.let { ref ->
-                        key(ref) { com.lingxi.code.teams.HostedServicesScreen(onClose = { inboxService = null }, inboxTarget = ref) }
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            com.lingxi.code.inbox.LocalInboxAlertOpen provides queueInboxLaunch,
+                            com.lingxi.code.inbox.LocalInboxSurfaceCovered provides (outerOverlay || noticeDialogOpen),
+                        ) {
+                            key(ref) { com.lingxi.code.teams.HostedServicesScreen(onClose = { inboxService = null }, inboxTarget = ref) }
+                        }
                     }
 
-                    inboxBanner?.let { alert ->
-                        androidx.compose.material3.Snackbar(
-                            modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter).statusBarsPadding(),
-                            action = {
-                                androidx.compose.material3.TextButton(onClick = {
-                                    inbox.dismissBanner()
-                                    pendingInboxLaunch.value = alert.target()
-                                }) { androidx.compose.material3.Text(getString(R.string.inbox_title)) }
-                            },
-                        ) { androidx.compose.material3.Text(alert.title.ifBlank { getString(R.string.inbox_notification_title) }) }
-                    }
-                    LaunchedEffect(inboxBanner) {
-                        if (inboxBanner != null) { kotlinx.coroutines.delay(5_000); inbox.dismissBanner() }
+                    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+                    inboxAlert?.takeIf { it.disposition == com.lingxi.code.inbox.InboxAlertDisposition.Banner &&
+                        windowFocused && !outerOverlay && !noticeDialogOpen }?.let {
+                        com.lingxi.code.inbox.InboxAlertStatus(inbox, it, onOpen = queueInboxLaunch,
+                            modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter).statusBarsPadding())
                     }
 
                     botMarketHandoff?.let { handoff ->
@@ -760,7 +807,7 @@ class MainActivity : ComponentActivity() {
                     )
 
                     AnimatedVisibility(
-                        visible = terminalOpen,
+                        visibleState = terminalVisibility,
                         enter = slideInVertically(initialOffsetY = { it }),
                         exit = slideOutVertically(targetOffsetY = { it }),
                     ) {
@@ -802,6 +849,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingInboxLaunch.value?.save(outState)
     }
 
     override fun onStop() {

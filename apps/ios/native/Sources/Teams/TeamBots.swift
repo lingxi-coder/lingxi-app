@@ -218,6 +218,8 @@ struct TeamTask: Decodable, Equatable, Identifiable, Sendable {
     var wait: TeamTaskWait? = nil
     /// Present only while queued: the message was sent while the Bot's Desktop was off, so the task waits up to a day for it instead of five minutes.
     var hostWait: Bool? = nil
+    var mediaUnsupported: Bool? = nil
+    var fileInputLimited: Bool? = nil
     /// Another Bot asked for this task (Bot v3 B8).
     var delegation: TeamTaskDelegation? = nil
     var id: String { taskId }
@@ -420,9 +422,10 @@ enum TeamExecutionContract {
                   let resolution = payload["resolution"] as? String, ["succeeded", "failed"].contains(resolution) else { try fail() }
         case "cancelTask": try shape(["taskId"]); try id("taskId")
         case "answerWait":
-            try shape(["conversationId", "waitId", "messageId", "changeId", "text"])
+            try shape(["conversationId", "waitId", "messageId", "changeId", "text"], ["formats"])
             for key in ["conversationId", "waitId", "messageId", "changeId"] { try id(key) }
-            guard let text = payload["text"] as? String, !text.isEmpty, text.utf8.count <= 8192 else { try fail() }
+            guard let text = payload["text"] as? String, !text.isEmpty, text.utf8.count <= 8192,
+                  validFormats(payload["formats"], text: text) else { try fail() }
         case "decideWait":
             try shape(["conversationId", "waitId", "messageId", "changeId", "decision"])
             for key in ["conversationId", "waitId", "messageId", "changeId"] { try id(key) }
@@ -462,28 +465,34 @@ enum TeamExecutionContract {
             guard integer(payload["expectedRevision"], minimum: 0) != nil, TeamBotScopeRules.validNarrowing(payload["scope"]) else { try fail() }
         case "submit":
             // A message that asks Bots, carries files, or both.
-            try shape(["conversationId", "messageId", "changeId", "text", "targets"], ["replyTo", "attachments"])
+            try shape(["conversationId", "messageId", "changeId", "text", "targets"], ["replyTo", "attachments", "formats", "mentionEntities"])
             for key in ["conversationId", "messageId", "changeId"] { try id(key) }
             let files = payload["attachments"] != nil
             try ids("targets", minimum: files ? 0 : 1)
             if files { try ids("attachments", maximum: TeamAttachments.messageFiles) }
             if payload["replyTo"] != nil { try id("replyTo") }
-            guard let text = payload["text"] as? String, files || !text.isEmpty, text.utf8.count <= 8192 else { try fail() }
+            guard let text = payload["text"] as? String, files || !text.isEmpty, text.utf8.count <= 8192,
+                  validFormats(payload["formats"], text: text), validMentions(payload["mentionEntities"], text: text) else { try fail() }
         case "createUpload":
             try shape(["conversationId", "uploadId", "name", "mime", "byteLength", "sha256"]); try id("conversationId"); try id("uploadId")
             guard let name = payload["name"] as? String, name == TeamAttachments.name(name),
                   let mime = payload["mime"] as? String, TeamAttachments.types.contains(mime),
                   let length = integer(payload["byteLength"], minimum: 1), length <= Double(TeamAttachments.fileBytes),
                   let digest = payload["sha256"] as? String, digest.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { try fail() }
-        case "putUploadPart":
+        case "putUploadParts":
             try shape(["uploadId", "index", "data"]); try id("uploadId")
-            guard let index = integer(payload["index"], minimum: 0), index <= Double((TeamAttachments.fileBytes - 1) / TeamAttachments.partBytes),
-                  let data = payload["data"] as? String, data.utf8.count >= 4, data.utf8.count <= 4 * ((TeamAttachments.partBytes + 2) / 3),
-                  data.range(of: "^[A-Za-z0-9+/]+={0,2}$", options: .regularExpression) != nil else { try fail() }
+            guard let index = integer(payload["index"], minimum: 0),
+                  let parts = payload["data"] as? [String], (1...TeamAttachments.writeParts).contains(parts.count),
+                  index + Double(parts.count) <= Double(TeamAttachments.maxParts) else { try fail() }
+            let encodedLimit = 4 * ((TeamAttachments.partBytes + 2) / 3)
+            for part in parts {
+                guard (4...encodedLimit).contains(part.utf8.count),
+                      part.range(of: "^[A-Za-z0-9+/]+={0,2}$", options: .regularExpression) != nil else { try fail() }
+            }
         case "finalizeUpload", "cancelUpload": try shape(["uploadId"]); try id("uploadId")
-        case "readAttachmentPart":
+        case "readAttachmentParts":
             try shape(["attachmentId", "index"]); try id("attachmentId")
-            guard let index = integer(payload["index"], minimum: 0), index <= Double((TeamAttachments.fileBytes - 1) / TeamAttachments.partBytes) else { try fail() }
+            guard let index = integer(payload["index"], minimum: 0), index < Double(TeamAttachments.maxParts) else { try fail() }
         case "revokeAttachment": try shape(["attachmentId", "changeId"]); try id("attachmentId"); try id("changeId")
         case "createConversation":
             try shape(["conversationId", "kind", "title", "participantUids", "sharedBotIds"]); try id("conversationId"); try ids("sharedBotIds")
@@ -494,6 +503,38 @@ enum TeamExecutionContract {
         default: try fail()
         }
     }
+    private static func validFormats(_ value: Any?, text: String) -> Bool {
+        guard let value else { return true }
+        guard let rows = value as? [[String: Any]], rows.count <= TeamMessageFormat.limit else { return false }
+        let limit = Double(text.utf16.count)
+        var formats: [TeamMessageFormat] = []
+        for row in rows {
+            guard row.count == 3, let offset = integer(row["offset"], minimum: 0), offset <= limit,
+                  let length = integer(row["length"], minimum: 1), length <= limit,
+                  let style = integer(row["style"], minimum: 1), style <= 15 else { return false }
+            formats.append(.init(offset: Int(offset), length: Int(length), style: Int(style)))
+        }
+        return TeamMessageFormat.isValid(formats, in: text)
+    }
+
+    private static func validMentions(_ value: Any?, text: String) -> Bool {
+        guard let value else { return true }
+        guard let rows = value as? [[String: Any]], rows.count <= TeamMentionEntity.limit else { return false }
+        let body = text as NSString, limit = Double(body.length)
+        var mentions: [TeamMentionEntity] = []
+        for row in rows {
+            guard row.count == 3, let uid = row["userId"] as? String, (1...128).contains(uid.utf16.count),
+                  !uid.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 || $0 == "/" }),
+                  let offset = integer(row["offset"], minimum: 0), offset < limit,
+                  let length = integer(row["length"], minimum: 2), offset + length <= limit else { return false }
+            let label = body.substring(with: NSRange(location: Int(offset) + 1, length: Int(length) - 1))
+            guard label == label.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !label.contains("\r"), !label.contains("\n") else { return false }
+            mentions.append(.init(userId: uid, offset: Int(offset), length: Int(length)))
+        }
+        return TeamMentionEntity.valid(mentions, in: text) == mentions
+    }
+
     private static func identifier(_ value: Any?) -> Bool {
         guard let value = value as? String else { return false }
         return value.range(of: "^[A-Za-z0-9_-]{8,64}$", options: .regularExpression) != nil

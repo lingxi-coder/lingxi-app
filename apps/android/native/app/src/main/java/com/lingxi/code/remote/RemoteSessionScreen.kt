@@ -212,7 +212,6 @@ internal fun RemoteSessionScreen(
     val inbox = remember(context) { com.lingxi.code.inbox.InboxController.get(context.applicationContext) }
     val inboxState by inbox.state.collectAsState()
     val inboxRow = inboxState.rows.let { inbox.remoteAssistant(hostId, sessionId) }
-    com.lingxi.code.inbox.InboxPresence(inbox, inboxRow?.ref)
     LaunchedEffect(key) {
         val uid = ownerUid ?: return@LaunchedEffect
         if (remote.savedDraft.isEmpty()) {
@@ -335,6 +334,9 @@ internal fun RemoteSessionScreen(
     }
     val imagesWhileRunning = stringResource(R.string.remote_images_only_when_idle)
     var modeDialog by remember { mutableStateOf(false) }
+    val transcriptVisible = com.lingxi.code.inbox.inboxSurfaceVisible(modeDialog || pendingPermission != null || state.pendingQuestions.isNotEmpty() ||
+        reattaching || approvalOnly || meta.preview != null || meta.sessionMode == null)
+    com.lingxi.code.inbox.InboxPresence(inbox, inboxRow?.ref?.takeIf { transcriptVisible })
 
     Column(Modifier.fillMaxSize().background(t.windowBg)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -356,6 +358,7 @@ internal fun RemoteSessionScreen(
                 }
             }
         }
+        com.lingxi.code.inbox.InboxInlineAlert(inbox, inboxRow?.ref, transcriptVisible)
         val preview = meta.preview
         val ownerMode = meta.sessionMode ?: preview?.mode
         if (reattaching) {
@@ -392,8 +395,10 @@ internal fun RemoteSessionScreen(
                 readOnly = preview != null,
                 remoteImageCacheKey = "${remote.source.imageCacheScope}:${meta.imageRevision}",
                 loadRemoteImage = if (preview == null) { ref, thumbnail -> remote.source.readImage(ref, thumbnail).bytes } else null,
+                inboxReadKey = inboxRow?.ref?.let { "${it.key}:${it.generation}" },
                 inboxActivityCursor = inboxRow?.sourceCursor ?: 0,
-                onInboxVisibleMessages = if (preview == null && inboxRow != null && !state.streaming) { rendered ->
+                inboxReadThrough = inboxRow?.readThrough ?: 0,
+                onInboxVisibleMessages = if (transcriptVisible && inboxRow != null && !state.streaming) { rendered ->
                     val current = maxOf(inboxRow.baselineCursor, inboxRow.readThrough, assistantActivity?.baseline ?: 0)
                     val through = if (assistantActivity != null && assistantActivity.cursor == inboxRow.sourceCursor &&
                         inboxRow.sourceCursor == current + 1 && assistantActivity.headMessageId in rendered) {
@@ -403,9 +408,6 @@ internal fun RemoteSessionScreen(
                     }
                     if (through > current) inbox.mutate(com.lingxi.code.inbox.InboxOperation.read(inboxRow, through, observeFailure = false), inboxRow, automatic = true)
                 } else null,
-                onInboxJumpLatest = {
-                    if (preview == null) inboxRow?.let { inbox.mutate(com.lingxi.code.inbox.InboxOperation.read(it), it) }
-                },
                 onSend = { chat.send(it) },
                 onSendWithAttachment = { text, _ ->
                     chat.send(text, images = attachments.map { ImageRefDto(it.mediaType, it.base64) })

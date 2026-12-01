@@ -1,8 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { InboxNoticeTarget } from './contracts.js';
+import type { MessageAttachment } from '../teams/attachments.js';
 import { executionCommand, type TeamTaskView } from '../teams/execution.js';
+import { readHeldReplies } from '../teams/held-replies.js';
 import { serviceCommand, type HostedServicesApi } from '../teams/hosted-service.js';
+import { MessageFiles } from '../teams/MessageFiles.js';
+import { useTeamsText } from '../teams/i18n.js';
 import type { MessageApi } from '../teams/messages.js';
+import type { RenderMarkdown } from '../teams/ui.js';
 
 interface Scope {
   kind: 'team' | 'service';
@@ -15,131 +20,122 @@ interface Preview {
   text?: string;
   recalled?: boolean;
   task?: TeamTaskView;
+  attachments?: MessageAttachment[];
+  markdown?: true;
 }
-export async function readSourceNotice(
-  api: SourceApi,
-  scope: Scope,
-  target: InboxNoticeTarget,
-): Promise<Preview> {
+type SourceMessage = {
+  id: string; seq: number; text: string; recalled?: boolean; taskId?: string; waitId?: string;
+  author?: { kind: string }; attachments?: MessageAttachment[];
+};
+
+export async function readSourceNotice(api: SourceApi, scope: Scope, target: InboxNoticeTarget): Promise<Preview> {
   const key = [scope.kind, scope.sourceId, scope.conversationId].join(':');
-  if (
-    (target.key && target.key !== key) ||
-    (target.generation !== undefined && target.generation !== scope.generation)
-  )
+  if ((target.key && target.key !== key) || (target.generation !== undefined && target.generation !== scope.generation))
     throw Error('STALE_MEMBERSHIP');
+  const teamScope = { teamId: scope.sourceId, generation: scope.generation };
+  const serviceScope = { serviceId: scope.sourceId, generation: scope.generation };
+  let task: TeamTaskView | undefined;
+  let messageId = target.messageId;
+  const waitNotice = target.kind === 'approval' || target.kind === 'input';
   if (target.taskId) {
     const payload = { taskId: target.taskId };
-    const task =
-      'messages' in api
-        ? await api.messages<TeamTaskView>(
-            executionCommand({ teamId: scope.sourceId, generation: scope.generation }, 'getTask', payload),
-          )
-        : await api.serviceMessages<TeamTaskView>(
-            serviceCommand({ serviceId: scope.sourceId, generation: scope.generation }, 'getTask', payload),
-          );
+    task = 'messages' in api
+      ? await api.messages<TeamTaskView>(executionCommand(teamScope, 'getTask', payload))
+      : await api.serviceMessages<TeamTaskView>(serviceCommand(serviceScope, 'getTask', payload));
     if (task.taskId !== target.taskId || task.conversationId !== scope.conversationId)
       throw Error('TARGET_UNAVAILABLE');
-    return { task };
+    if (task.state === 'awaiting_approval' && target.kind === 'approval' && !messageId && 'messages' in api) {
+      const replies = await readHeldReplies(api, teamScope, { sharedBotId: task.sharedBotId, conversationId: scope.conversationId });
+      return { task, text: replies.find(reply => reply.taskId === task?.taskId)?.text, markdown: true };
+    }
+    if (target.kind === 'failure') return { task };
+    if (target.kind === 'completion' || (!target.kind && task.state === 'completed')) {
+      if (task.state !== 'completed' || !task.replyId || (messageId && task.replyId !== messageId))
+        return { task };
+      messageId = task.replyId;
+    } else if (!waitNotice || !messageId) {
+      return { task };
+    }
   }
-  if (!Number.isSafeInteger(target.through) || target.through < 1) throw Error('TARGET_UNAVAILABLE');
-  type Page = { messages: Array<{ id: string; seq: number; text: string; recalled?: boolean }> };
-  const command = {
-    action: 'history' as const,
-    conversationId: scope.conversationId,
-    generation: scope.generation,
-    before: target.through + 1,
+  if (!Number.isSafeInteger(target.through) || target.through < 1 || target.through >= Number.MAX_SAFE_INTEGER)
+    throw Error('TARGET_UNAVAILABLE');
+  type Page = { messages: SourceMessage[] };
+  const command = { action: 'history' as const, conversationId: scope.conversationId, before: target.through + 1 };
+  // A notice is an explicit preview. Reauthorize current source and membership on the service on every load.
+  const page = 'messages' in api
+    ? await api.messages<Page>({ ...command, ...teamScope })
+    : await api.serviceMessages<Page>({ ...command, ...serviceScope });
+  const found = page.messages.find(row => row.seq === target.through && (!messageId || row.id === messageId));
+  if (!found || (task && waitNotice &&
+    (found.taskId !== task.taskId || !found.waitId || found.author?.kind !== 'shared_bot')))
+    throw Error('TARGET_UNAVAILABLE');
+  return {
+    text: found.recalled ? '' : found.text,
+    recalled: found.recalled,
+    ...(task ? { task } : {}),
+    ...(!found.recalled && found.attachments?.length ? { attachments: found.attachments } : {}),
+    ...(!found.recalled && found.author?.kind === 'shared_bot' ? { markdown: true as const } : {}),
   };
-  const page =
-    'messages' in api
-      ? api.historyPage
-        ? {
-            messages: await api.historyPage(
-              { teamId: scope.sourceId, generation: scope.generation },
-              scope.conversationId,
-              command.before,
-            ),
-          }
-        : await api.messages<Page>({ ...command, teamId: scope.sourceId })
-      : await api.serviceMessages<Page>({ ...command, serviceId: scope.sourceId });
-  const found = page.messages.find(
-    (row) => row.seq === target.through && (!target.messageId || row.id === target.messageId),
-  );
-  if (!found) throw Error('TARGET_UNAVAILABLE');
-  return { text: found.text, recalled: found.recalled };
 }
-/** A read-only source preview. The normal transcript and its exposure observer mount only after an explicit exit. */
-export function SourceNoticePreview({
-  api,
-  kind,
-  sourceId,
-  generation,
-  conversationId,
-  target,
-  locale,
-  onReturn,
-}: Scope & {
+
+/** The transcript and its read observer mount after the person leaves the preview. */
+export function SourceNoticePreview({ api, kind, sourceId, generation, conversationId, target, locale, renderMarkdown, onReturn }: Scope & {
   api: SourceApi;
   target: InboxNoticeTarget;
   locale: string;
+  renderMarkdown?: RenderMarkdown;
   onReturn(): void;
 }) {
-  const cn = locale.startsWith('zh');
-  const [value, setValue] = useState<Preview | null>(),
-    [failed, setFailed] = useState(false);
+  const t = useTeamsText(locale);
+  const request = useMemo(() => ({ api, scope: { kind, sourceId, generation, conversationId }, target: { ...target } }),
+    [api, kind, sourceId, generation, conversationId, target.key, target.generation, target.through, target.messageId, target.taskId, target.kind, target.noticeId]);
+  const [result, setResult] = useState<{ request: typeof request; preview: Preview | null }>();
   useEffect(() => {
-    let live = true;
-    setValue(undefined);
-    setFailed(false);
-    void readSourceNotice(api, { kind, sourceId, generation, conversationId }, target)
-      .then((v) => {
-        if (live) setValue(v);
-      })
-      .catch(() => {
-        if (live) setFailed(true);
-      });
-    return () => {
-      live = false;
+    let active = true, loading = false;
+    const load = async () => {
+      if (loading || globalThis.document?.visibilityState === 'hidden') return;
+      loading = true;
+      try {
+        const preview = await readSourceNotice(request.api, request.scope, request.target);
+        if (active) setResult({ request, preview });
+      } catch {
+        if (active) setResult({ request, preview: null });
+      } finally {
+        loading = false;
+      }
     };
-  }, [
-    api,
-    kind,
-    sourceId,
-    generation,
-    conversationId,
-    target.through,
-    target.messageId,
-    target.taskId,
-    target.key,
-    target.generation,
-  ]);
+    void load();
+    globalThis.document?.addEventListener('visibilitychange', load);
+    globalThis.addEventListener?.('online', load);
+    const timer = setInterval(load, 10_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      globalThis.document?.removeEventListener('visibilitychange', load);
+      globalThis.removeEventListener?.('online', load);
+    };
+  }, [request]);
+  const value = result?.request === request ? result.preview : undefined;
   const task = value?.task;
+  const status = target.kind === 'approval' ? t('teams_task_waiting_approval')
+    : target.kind === 'input' ? t('teams_task_waiting')
+    : target.kind === 'failure' ? t('inbox_preview_task_failed')
+    : target.kind === 'completion' ? t('inbox_preview_task_completed')
+    : task?.state === 'awaiting_approval' ? t('teams_task_waiting_approval') : undefined;
   return (
-    <section className="tw-scope tw-conv" aria-label={cn ? '通知预览' : 'Notification preview'}>
-      <header className="tw-conv-head">
-        <h2>{task ? (cn ? '任务通知' : 'Task notification') : cn ? '消息通知' : 'Message notification'}</h2>
-      </header>
-      {failed ? (
-        <p role="status">
-          {cn ? '这条通知的内容已不可用。' : 'The content of this notification is no longer available.'}
-        </p>
-      ) : task ? (
-        <p>
-          {task.wait?.kind === 'tool_approval'
-            ? cn
-              ? '待批准'
-              : 'Approval needed'
-            : task.wait?.kind === 'human_input'
-              ? cn
-                ? '待输入'
-                : 'Input needed'
-              : task.state}
-        </p>
-      ) : value ? (
-        <p>{value.recalled ? (cn ? '此消息已撤回。' : 'This message was recalled.') : value.text}</p>
-      ) : null}
-      <button type="button" onClick={onReturn}>
-        {cn ? '返回会话' : 'Return to conversation'}
-      </button>
+    <section className="tw-scope tw-conv" aria-label={t('inbox_notice')}>
+      <header className="tw-conv-head"><h2>{t('inbox_notice')}</h2></header>
+      {value === undefined ? <p role="status">{t('inbox_notice_loading')}</p>
+        : value === null ? <p role="alert">{t('inbox_notice_unavailable')}</p>
+        : <>
+          {status ? <p>{status}</p> : null}
+          {value.recalled ? <p>{t('teams_message_recalled')}</p>
+            : value.text && value.markdown && renderMarkdown ? <div className="tw-md">{renderMarkdown(value.text)}</div>
+            : value.text ? <p>{value.text}</p> : null}
+          {value.attachments?.length && 'messages' in api ? <MessageFiles api={api} scope={{ teamId: sourceId, generation }}
+            files={value.attachments} locale={locale} /> : null}
+        </>}
+      <button type="button" onClick={onReturn}>{t('tw_panel_back_chat')}</button>
     </section>
   );
 }

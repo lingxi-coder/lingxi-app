@@ -16,7 +16,8 @@ export interface InboxRecord {
   scopedCache?: Partial<Record<'messages' | 'assistant', InboxCache>>;
 }
 export interface InboxStorage {
-  update<T>(uid: string, reduce: (state: InboxRecord) => T): Promise<T>;
+  read?<T>(uid: string, select: (state: Readonly<InboxRecord>) => T): Promise<T>;
+  update<T>(uid: string, reduce: (state: InboxRecord) => T, shouldWrite?: (result: T) => boolean): Promise<T>;
 }
 export const emptyRecord = (): InboxRecord => ({ version: 1, queue: [] });
 const MAX_BYTES = 16 * 1024 * 1024;
@@ -29,6 +30,7 @@ export function enqueue(state: InboxRecord, command: InboxMutation, id: string) 
     tail.command.key === command.key &&
     tail.command.generation === command.generation &&
     tail.command.manualUnreadRevision === command.manualUnreadRevision &&
+    tail.command.preserveManualUnread === command.preserveManualUnread &&
     tail.command.observedFailureRevision === command.observedFailureRevision &&
     tail.command.observedPendingActionRevision === command.observedPendingActionRevision
   ) {
@@ -62,27 +64,31 @@ function openDatabase(): Promise<IDBDatabase> {
     };
   }));
 }
+async function accountRecord<T>(
+  uid: string, mode: IDBTransactionMode, apply: (record: InboxRecord) => T, shouldWrite?: (result: T) => boolean,
+): Promise<T> {
+  const db = await openDatabase();
+  return new Promise<T>((resolve, reject) => {
+    const tx = db.transaction('accounts', mode),
+      store = tx.objectStore('accounts'),
+      read = store.get(uid);
+    let result: T;
+    tx.oncomplete = () => resolve(result);
+    tx.onabort = () => reject(tx.error ?? new Error('INBOX_STORAGE_FAILED'));
+    read.onsuccess = () => {
+      try {
+        const record: InboxRecord = read.result ?? emptyRecord();
+        if (record.version !== 1 || !Array.isArray(record.queue)) throw new Error('INBOX_STORAGE_INVALID');
+        result = apply(record);
+        if (mode === 'readwrite' && (!shouldWrite || shouldWrite(result))) store.put(record, uid);
+      } catch (error) {
+        tx.abort();
+        reject(error);
+      }
+    };
+  });
+}
 export const browserInboxStorage: InboxStorage = {
-  async update<T>(uid: string, reduce: (state: InboxRecord) => T): Promise<T> {
-    const db = await openDatabase();
-    return new Promise<T>((resolve, reject) => {
-      const tx = db.transaction('accounts', 'readwrite'),
-        store = tx.objectStore('accounts'),
-        read = store.get(uid);
-      let result: T;
-      tx.oncomplete = () => resolve(result);
-      tx.onabort = () => reject(tx.error ?? new Error('INBOX_STORAGE_FAILED'));
-      read.onsuccess = () => {
-        try {
-          const record: InboxRecord = read.result ?? emptyRecord();
-          if (record.version !== 1 || !Array.isArray(record.queue)) throw new Error('INBOX_STORAGE_INVALID');
-          result = reduce(record);
-          store.put(record, uid);
-        } catch (error) {
-          tx.abort();
-          reject(error);
-        }
-      };
-    });
-  },
+  read: (uid, select) => accountRecord(uid, 'readonly', select),
+  update: (uid, reduce, shouldWrite) => accountRecord(uid, 'readwrite', reduce, shouldWrite),
 };

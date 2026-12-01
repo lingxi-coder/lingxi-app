@@ -52,7 +52,7 @@ test('a translation keeps the parameters of the English text, so a value can be 
 
 test('Traditional Chinese, Japanese and Korean are translated, not left in English or in Simplified Chinese', () => {
   // The same word in two languages on purpose: the product word Bot, a unit, a separator, a format that is only punctuation.
-  const same = new Set(['teams_bot_tag', 'teams_usage_tokens_fmt', 'teams_usage_tokens_total_fmt', 'tw_list_change_separator', 'tw_list_separator', 'tw_preview_fmt']);
+  const same = new Set(['teams_bot_tag', 'teams_usage_tokens_fmt', 'teams_usage_tokens_total_fmt', 'tw_bot_computer_fmt', 'tw_list_change_separator', 'tw_list_separator', 'tw_preview_fmt']);
   const english = keys.flatMap(key => (['zh-Hant', 'ja', 'ko'] as const).filter(locale => !same.has(key) && TEAMS_CATALOG[key][locale] === TEAMS_CATALOG[key].en).map(locale => `${locale} ${key}`));
   assert.deepEqual(english, [], 'add the translation to resources/translations/<locale>.json');
   // Characters only Simplified Chinese writes. A Traditional value that holds one was copied from zh-Hans.

@@ -45,7 +45,7 @@ internal data class PairTeam(val uid: String, val summary: TeamSummary)
 
 /**
  * The app-level Teams workspace (SPEC-mobile-team-bot-ui section 6.6): one per process, started by the Teams tab or by the
- * first read of [TeamsBadge.count], stopped only by sign-out or an account change, never by a page closing.
+ * first read of [TeamsBadge.unread], stopped only by sign-out or an account change, never by a page closing.
  *
  * It composes what already existed and adds the app-level parts:
  * 1. [teamsModel]: the teams list, the selected team's members and invites, and the team commands.
@@ -78,8 +78,7 @@ internal class TeamsWorkspace(
     /** Collapsed list sections of the selected team ([SECTION_CHANNELS], [SECTION_DIRECT], [SECTION_BOTS]). */
     val collapsed: StateFlow<Set<String>> = mutableCollapsed
 
-    val unreadByTeam: StateFlow<Map<String, Int>> = inbox.teamUnread
-    val totalUnread: StateFlow<Int> = inbox.teamBadge
+    val unreadByTeam = inbox.teamUnread
 
     private var started = false
     private var currentUid: String? = null
@@ -101,6 +100,7 @@ internal class TeamsWorkspace(
     val fileRefusals: StateFlow<Map<String, List<TeamFileRefusal>>> = mutableFileRefusals
     /** The uploads in progress, by upload id. */
     private val uploads = mutableMapOf<String, Job>()
+    private val uploadSources = mutableMapOf<String, ByteArray>()
 
     fun start() {
         if (started) return
@@ -258,26 +258,55 @@ internal class TeamsWorkspace(
     fun addFiles(conversationId: String, chosen: List<TeamChosenFile>) {
         if (!started || conversationId.isEmpty() || messagingModel.state.value.selected != conversationId) return
         val key = draftKey(conversationId)
-        val readable = chosen.filter { it.error == null }
-        val admission = TeamAttachments.admit(mutableDraftFiles.value[key].orEmpty().map { it.byteLength }, readable.map { TeamAttachments.Picked(it.name, it.type, it.bytes.size) })
-        val refused = chosen.filter { it.error != null }.map { TeamFileRefusal(TeamAttachments.name(it.name), it.error!!) } + admission.refused
-        mutableFileRefusals.update { if (refused.isEmpty()) it - key else it + (key to refused) }
-        for (accepted in admission.accepted) {
-            val bytes = readable[accepted.index].bytes
-            val file = TeamDraftFile(java.util.UUID.randomUUID().toString(), accepted.name, accepted.mime, bytes.size)
-            mutableDraftFiles.update { it + (key to it[key].orEmpty() + file) }
-            lateinit var job: Job
-            job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                try {
-                    messagingModel.upload(conversationId, file.uploadId, file.name, file.mime, bytes) { sent -> updateFile(key, file.uploadId) { it.copy(sent = sent) } }
-                    updateFile(key, file.uploadId) { it.copy(state = TeamDraftFile.State.Ready, sent = it.byteLength) }
-                } catch (error: kotlinx.coroutines.CancellationException) { throw error }
-                catch (error: Exception) { updateFile(key, file.uploadId) { it.copy(state = TeamDraftFile.State.Failed, error = (error as? TeamMessageFailure)?.code ?: "UPLOAD_FAILED") } }
-                finally { if (uploads[file.uploadId] === job) uploads.remove(file.uploadId) }
+        val prepared = TeamAttachments.Preparation(mutableDraftFiles.value[key].orEmpty().map { it.byteLength })
+        chosen.forEach(prepared::add)
+        val refused = mutableListOf<TeamFileRefusal>()
+        for (item in prepared.files) {
+            val name = TeamAttachments.name(item.name)
+            if (item.error != null) {
+                refused += TeamFileRefusal(name, item.error, item.sourceSize)
+                continue
             }
-            uploads[file.uploadId] = job
-            job.start()
+            val mime = TeamAttachments.type(item.name, item.type) ?: continue
+            val file = TeamDraftFile(java.util.UUID.randomUUID().toString(), name, mime, item.bytes.size,
+                voicePreview = item.bytes.takeIf { mime == "audio/wav" })
+            mutableDraftFiles.update { it + (key to it[key].orEmpty() + file) }
+            uploadSources[file.uploadId] = item.bytes
+            startUpload(key, conversationId, file, item.bytes)
         }
+        mutableFileRefusals.update { if (refused.isEmpty()) it - key else it + (key to refused) }
+    }
+
+    fun retryFile(conversationId: String, uploadId: String) {
+        val key = draftKey(conversationId)
+        val file = mutableDraftFiles.value[key]?.find { it.uploadId == uploadId && it.retryable } ?: return
+        val bytes = uploadSources[uploadId] ?: return
+        if (uploads.containsKey(uploadId)) return
+        updateFile(key, uploadId) { it.copy(state = TeamDraftFile.State.Uploading, error = null, retryable = false) }
+        startUpload(key, conversationId, file, bytes)
+    }
+
+    private fun startUpload(key: String, conversationId: String, file: TeamDraftFile, bytes: ByteArray) {
+        val id = file.uploadId
+        lateinit var job: Job
+        job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                messagingModel.upload(conversationId, id, file.name, file.mime, bytes) { sent -> updateFile(key, id) { it.copy(sent = sent) } }
+                uploadSources.remove(id)
+                updateFile(key, id) { it.copy(state = TeamDraftFile.State.Ready, sent = it.byteLength) }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val code = (error as? TeamMessageFailure)?.code
+                val retryable = !TeamAttachments.isFinal(code.orEmpty())
+                if (!retryable) uploadSources.remove(id)
+                updateFile(key, id) { it.copy(state = TeamDraftFile.State.Failed, error = code ?: "UPLOAD_FAILED", retryable = retryable) }
+            } finally {
+                if (uploads[id] === job) uploads.remove(id)
+            }
+        }
+        uploads[id] = job
+        job.start()
     }
 
     private fun updateFile(key: String, uploadId: String, change: (TeamDraftFile) -> TeamDraftFile) {
@@ -293,6 +322,7 @@ internal class TeamsWorkspace(
         val key = draftKey(conversationId)
         if (mutableDraftFiles.value[key]?.none { it.uploadId == uploadId } != false) return
         dropFiles(key) { it.uploadId == uploadId }
+        uploadSources.remove(uploadId)
         val running = uploads.remove(uploadId)
         running?.cancel()
         scope.launch { running?.join(); messagingModel.cancelUpload(uploadId) }
@@ -306,6 +336,7 @@ internal class TeamsWorkspace(
     /** An upload belongs to the team it was started in: closing the team ends it, and the file leaves its draft. Checked files stay. */
     private fun endUploads() {
         uploads.values.forEach { it.cancel() }; uploads.clear()
+        uploadSources.clear()
         mutableDraftFiles.update { all -> all.mapValues { (_, files) -> files.filter { it.state == TeamDraftFile.State.Ready } }.filterValues { it.isNotEmpty() } }
     }
 

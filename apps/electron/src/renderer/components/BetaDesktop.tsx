@@ -7,6 +7,9 @@ import { providerAccountUnavailableReasons } from '../bridge/credentialRecovery'
 import { reasoningSelectionLabel } from '../model/reasoningLabel';
 import { tr } from '../i18n/locale';
 import { unreadBadgeText } from '../bridge/teamsUnread';
+import { assistantInboxActivity } from '../bridge/inboxAssistantReading';
+import type { useProjectAssistantReads } from '../bridge/useDesktopInbox';
+import type { InboxItem } from '../../../../../packages/inbox/contracts';
 import { AgentAvatar } from './AgentAvatar';
 import { DesktopIcon } from './DesktopIcon';
 import { DatasetGlyph } from './LocalAppsSidebar';
@@ -232,7 +235,20 @@ function SidebarSessionProgress({ label }: { label: string }) {
     style={{ color: t.text3 }}><span /></span>;
 }
 
-export function SessionRow({ projectPath, session, active, pinned, opening, status, metadata, pinnedSection = false, onClick, onPin, onArchive, onRename, onMenu, reorderable = false, sortableIndex = 0, roving }: {
+function projectInboxKey(session?: Pick<SessionRowDto, 'uuid' | 'activity_json'>) {
+  const activity = assistantInboxActivity(session?.activity_json);
+  return activity && session ? `assistant:${activity.sourceId}:${session.uuid}` : undefined;
+}
+
+function unreadLabel(count: number) {
+  return count > 0 ? `${tr('inbox_unread')} (${count})` : tr('inbox_unread');
+}
+
+function ProjectUnread({ count }: { count: number }) {
+  return <span className="sidebar-project-unread" data-dot={count === 0 || undefined} aria-hidden="true">{unreadBadgeText(count)}</span>;
+}
+
+export function SessionRow({ projectPath, session, active, pinned, opening, status, metadata, pinnedSection = false, onClick, onPin, onArchive, onRename, onMenu, readStatus, reorderable = false, sortableIndex = 0, roving }: {
   projectPath: string;
   session: Pick<SessionRowDto, 'uuid' | 'title' | 'modified_rfc3339' | 'message_count'>;
   metadata?: string;
@@ -248,6 +264,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   onRename?(): void;
   /** The parent shows this row's menu itself: a right click or a long press asks it to, at the pointer. */
   onMenu?(at: { left: number; top: number }, opener: HTMLElement): void;
+  readStatus?: { unread?: InboxItem; toggle(): void };
   reorderable?: boolean;
   sortableIndex?: number;
   /** The row is one of a list the arrow keys move through (the Bots sidebar's): `id` names it in the list, and only the row that is the `tabStop` is reached by Tab. */
@@ -259,7 +276,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   const remoteOn = isSessionRemote(remote.sessions, session.uuid);
   const remoteAvail = remoteAvailability(remote.status);
   const [actionsPosition, setActionsPosition] = useState<{ left: number; top: number } | null>(null);
-  const hasActions = Boolean(onPin || onArchive || onRename);
+  const hasActions = Boolean(onPin || onArchive || onRename || readStatus);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerGesture = useRef<{ pointerId: number; x: number; y: number } | null>(null);
@@ -372,6 +389,12 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
           clearLongPress();
           openActions(event.clientX, event.clientY, event.currentTarget);
         }}
+        onKeyDown={event => {
+          if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+          event.preventDefault();
+          const point = event.currentTarget.getBoundingClientRect();
+          openActions(point.left, point.bottom, event.currentTarget);
+        }}
         onClick={(event) => {
           if (suppressClick.current) { event.preventDefault(); suppressClick.current = false; return; }
           onClick();
@@ -383,7 +406,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
         tabIndex={roving ? (roving.tabStop ? 0 : -1) : undefined}
         aria-current={active ? 'page' : undefined}
         title={pinnedSection ? `${title}\n${projectPath}` : title}
-        aria-label={`${title}, ${sessionMetadata}${needsInput ? `, ${tr('desktop_chat_needs_input')}` : ''}`}
+        aria-label={`${title}, ${sessionMetadata}${needsInput ? `, ${tr('desktop_chat_needs_input')}` : ''}${readStatus?.unread ? `, ${unreadLabel(readStatus.unread.unreadCount)}` : ''}`}
         data-session-project-path={projectPath}
         style={{
           width: '100%', minHeight: 34, display: 'flex', alignItems: 'center', gap: pinnedSection ? 5 : 10,
@@ -405,6 +428,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
             : attention?.kind === 'running' ? <SidebarSessionProgress label={tr('desktop_apps_running')} />
             : !needsInput && attention && (pinnedSection || attention.kind !== 'error') ? <span aria-label={attention.label} title={attention.label} style={{ flexShrink: 0, width: 6, height: 6, marginLeft: 7, borderRadius: 99, background: attention.color }} /> : null}
         </span>
+        {readStatus?.unread ? <ProjectUnread count={readStatus.unread.unreadCount} /> : null}
         <span className="sidebar-session-metadata" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: active ? t.text3OnActive : t.text4, fontSize: 11 }}>
           {sessionMetadata}
         </span>
@@ -436,6 +460,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
         <div ref={actionsMenuRef} className="session-actions-menu" role="menu" aria-label={tr('desktop_chat_session_actions', session.title || tr('remote_untitled'))}
           style={{ left: Math.max(12, Math.min(actionsPosition.left, window.innerWidth - 220)), top: Math.max(12, Math.min(actionsPosition.top, window.innerHeight - 190)) }}>
           {onRename && <button type="button" role="menuitem" disabled={opening} onClick={() => { closeActions(); onRename(); }}><Icon name="pencil" size={16} /> {tr('desktop_chat_rename')}</button>}
+          {readStatus && <button type="button" role="menuitem" disabled={opening} onClick={() => { closeActions(); readStatus.toggle(); }}><Icon name="chat" size={16} /> {tr(readStatus.unread ? 'inbox_mark_read' : 'inbox_mark_unread')}</button>}
           {onPin && <button type="button" role="menuitem" onClick={() => { closeActions(); onPin(); }}><Icon name="pin" size={16} /> {pinned ? tr('drawer_session_unpin') : tr('drawer_session_pin')}</button>}
           {onArchive && <button type="button" role="menuitem" disabled={opening} onClick={() => { closeActions(); onArchive(); }}><Icon name="archive" size={16} /> {tr('settings_parity_archive')}</button>}
           {remoteApi && (
@@ -455,7 +480,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   );
 }
 
-export function BetaSidebar({ activityView = false, onToggleActivityView, bridge, onOpenSettings, scheduled = false, onOpenScheduled, apps = false, onOpenApps, datasets = false, onOpenDatasets, changes = false, botsAvailable = false, teamsUnread = 0, friendsUnread = 0, sidebarMode = 'home', localAppProjects = [], onSelectSidebarMode, modePanel, homePanel, homeView = 'chats', onHomeViewChange, inboxBadge = 0, sidebarCollapsed: collapsedByParent, onSidebarCollapsedChange, onOpenChat, children, topbar, pageSidebarRef }: {
+export function BetaSidebar({ activityView = false, onToggleActivityView, bridge, onOpenSettings, scheduled = false, onOpenScheduled, apps = false, onOpenApps, datasets = false, onOpenDatasets, changes = false, botsAvailable = false, teamsUnread = 0, friendsUnread = 0, sidebarMode = 'home', localAppProjects = [], onSelectSidebarMode, modePanel, homePanel, homeView = 'chats', onHomeViewChange, inboxBadge = 0, projectReads, notifications, sidebarCollapsed: collapsedByParent, onSidebarCollapsedChange, onOpenChat, children, topbar, pageSidebarRef }: {
   bridge: UseBridge;
   activityView?: boolean;
   onToggleActivityView?(): void;
@@ -483,6 +508,8 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
   homeView?: 'chats' | 'projects';
   onHomeViewChange?(view: 'chats' | 'projects'): void;
   inboxBadge?: number;
+  projectReads?: ReturnType<typeof useProjectAssistantReads>;
+  notifications?: { active: boolean; label: string; count: number; open(): void };
   /** Whether the sidebar is hidden, when the parent keeps that (the View menu toggles it); absent, the sidebar keeps it itself. */
   sidebarCollapsed?: boolean;
   onSidebarCollapsedChange?(collapsed: boolean): void;
@@ -563,7 +590,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
     else if (mode === 'home') onOpenChat?.();
   };
   // What the rail marks as the page the window is on: data-active draws it (global.css), aria-current tells assistive technology.
-  const railMarked = !scheduled && !changes;
+  const railMarked = !scheduled && !changes && !notifications?.active;
   const modeMarked = (mode: SidebarMode) => railMarked && sidebarMode === mode;
   const messagesLabel = tr('tw_messages');
   const chatsMarked = modeMarked('home') && homeView === 'chats';
@@ -877,6 +904,33 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
     }
     return sidebarSessionTimestamp(right.session) - sidebarSessionTimestamp(left.session);
   }), [chatSort, projects, rowsForProject, visibleSession]);
+  const unreadRow = (session?: SessionRowDto) => {
+    const key = projectInboxKey(session);
+    return key ? projectReads?.rows.get(key) : undefined;
+  };
+  const readStatusFor = (session?: SessionRowDto) => {
+    if (!projectReads?.ready) return undefined;
+    const key = projectInboxKey(session);
+    if (!key) return undefined;
+    const unread = projectReads.rows.get(key);
+    return { unread, toggle: () => { void projectReads.toggle(key, unread); } };
+  };
+  const unreadProjects = useMemo(() => {
+    const byProject = new Map<string, number>(), counted = new Set<string>();
+    let count = 0;
+    if (!projectReads?.rows.size) return { byProject, count, any: false };
+    const collect = (session: SessionRowDto, projectId?: string) => {
+      const key = projectInboxKey(session);
+      const unread = key ? projectReads.rows.get(key) : undefined;
+      if (!unread || counted.has(unread.key)) return;
+      counted.add(unread.key);
+      count += unread.unreadCount;
+      if (projectId) byProject.set(projectId, (byProject.get(projectId) ?? 0) + unread.unreadCount);
+    };
+    for (const { session, projectId } of allProjectSessions) collect(session, projectId);
+    for (const { session } of globalSessions) collect(session);
+    return { byProject, count, any: counted.size > 0 };
+  }, [projectReads?.rows, allProjectSessions, globalSessions]);
   const searchedProjectSessions = normalizedSearch
     ? allProjectSessions.filter(({ projectId, session }) => matchesSearch(basename(projectId)) || matchesSearch(session.title || tr('remote_untitled')))
     : allProjectSessions;
@@ -976,7 +1030,19 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
       <div className="desktop-body">
       <nav ref={railRef} className="desktop-nav-rail no-drag" aria-label={tr('desktop_main_navigation')} aria-disabled={bridge.projectCreationOpen || undefined} onClickCapture={blockNavigation}>
         <button type="button" id={`${homeViewId}-chats`} className="desktop-rail-button desktop-rail-workspace desktop-rail-chats" aria-current={chatsMarked ? 'page' : undefined} aria-label={inboxBadge > 0 ? `${messagesLabel} (${inboxBadge})` : messagesLabel} title={messagesLabel} onClick={() => selectHomeView('chats')}><DesktopIcon name="chat" size={20} />{inboxBadge > 0 ? <span className="desktop-rail-count" aria-hidden="true">{unreadBadgeText(inboxBadge)}</span> : null}</button>
-        <button type="button" id={`${homeViewId}-projects`} className="desktop-rail-button desktop-rail-workspace desktop-rail-projects" aria-current={projectsMarked ? 'page' : undefined} aria-label={tr('drawer_entry_projects')} title={tr('drawer_entry_projects')} onClick={() => selectHomeView('projects')}><DesktopIcon name="folder" size={20} /></button>
+        {notifications ? <button type="button" className="desktop-rail-button" data-active={notifications.active || undefined}
+          aria-current={notifications.active ? 'page' : undefined}
+          aria-label={notifications.count ? `${notifications.label} (${notifications.count})` : notifications.label}
+          title={notifications.label} onClick={notifications.open}>
+          <DesktopIcon name="bell" size={20} />
+          {notifications.count ? <span className="desktop-rail-count" aria-hidden="true">{unreadBadgeText(notifications.count)}</span> : null}
+        </button> : null}
+        <button type="button" id={`${homeViewId}-projects`} className="desktop-rail-button desktop-rail-workspace desktop-rail-projects" aria-current={projectsMarked ? 'page' : undefined}
+          aria-label={unreadProjects.any ? `${tr('drawer_entry_projects')}, ${unreadLabel(unreadProjects.count)}` : tr('drawer_entry_projects')}
+          title={tr('drawer_entry_projects')} onClick={() => selectHomeView('projects')}>
+          <DesktopIcon name="folder" size={20} />
+          {unreadProjects.any ? <span className="desktop-rail-count" data-kind="unread" data-dot={unreadProjects.count === 0 || undefined} aria-hidden="true">{unreadBadgeText(unreadProjects.count)}</span> : null}
+        </button>
         {botsAvailable && <button type="button" className="desktop-rail-button" data-active={modeMarked('bots') || undefined} aria-current={modeMarked('bots') ? 'page' : undefined} aria-label={tr('bots_title')} title={tr('bots_title')} onClick={() => selectMode('bots')}><Icon name="bot" size={21} stroke={1.7} /></button>}
         <button type="button" className="desktop-rail-button desktop-rail-teams" data-active={modeMarked('teams') || undefined} aria-current={modeMarked('teams') ? 'page' : undefined} aria-label={teamsRailLabel} title={teamsRailLabel} onClick={() => selectMode('teams')}>
           <Icon name="users" size={21} stroke={1.7} />
@@ -1023,6 +1089,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
       {(!splitHome || projectsVisited || projectListVisible) && <div className="desktop-home-view" role={splitHome ? 'region' : undefined}
         aria-labelledby={splitHome ? `${homeViewId}-projects` : undefined}
         hidden={!projectListVisible}>
+      {projectReads?.failed ? <p className="sidebar-project-read-status" role="status">{tr('inbox_write_failed')}</p> : null}
       {sidebarMode === 'home' && <div style={{ padding: '16px 12px 14px' }}>
         <button
           className="sidebar-primary-action sidebar-new-chat"
@@ -1066,6 +1133,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
                   session={current ?? { uuid: pinned.sessionId, title, modified_rfc3339: '', message_count: 0 }}
                   active={active} pinned pinnedSection opening={opening} status={bridge.sessionRuntimeStatus(pinned.sessionId)}
                   metadata={`${basename(pinned.projectPath)} · ${metadata}`}
+                  readStatus={readStatusFor(current)}
                   onClick={() => openSidebarSession(pinned.projectPath, pinned.sessionId)}
                   onRename={() => prepareRename(pinned.projectPath, pinned.sessionId, title, current ? { scope: 'current', transcriptPath: current.path } : undefined)}
                   onPin={() => invoke(() => bridge.setSessionPinned(pinInput(pinned.projectPath, pinned.sessionId, title), false))}
@@ -1077,12 +1145,13 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
 
         {globalSessions.length > 0 && <section aria-label={tr('drawer_search_section_sessions')}>
           <h2 style={{ padding: '8px', color: t.text4, fontSize: 11, fontWeight: 600, letterSpacing: '.04em' }}>{tr('drawer_search_section_sessions')}</h2>
-          {(normalizedSearch ? globalSessions.filter(({ session }) => matchesSearch(session.title || tr('remote_untitled'))) : showAllSessions['global'] ? globalSessions : globalSessions.slice(0, 5)).map(({ projectPath: workspace, session }) => {
+          {(normalizedSearch ? globalSessions.filter(({ session }) => matchesSearch(session.title || tr('remote_untitled'))) : showAllSessions['global'] ? globalSessions : globalSessions.filter(({ session }, index) => index < 5 || !!unreadRow(session))).map(({ projectPath: workspace, session }) => {
             const pinned = pinnedKeys.has(`${workspace}\0${session.uuid}`);
             return <SessionRow key={session.uuid} projectPath={workspace} session={session}
               active={!scheduled && visibleSession?.projectPath === workspace && visibleSession?.sessionId === session.uuid}
               pinned={pinned} opening={openingSessionKey === `${workspace}\0${session.uuid}`}
               status={bridge.sessionRuntimeStatus(session.uuid)}
+              readStatus={readStatusFor(session)}
               onClick={() => openSidebarSession(workspace, session.uuid)}
               onArchive={() => void prepareArchive(workspace, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
               onRename={() => prepareRename(workspace, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
@@ -1190,6 +1259,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
               return <SessionRow key={`${projectPath}\0${session.uuid}`} projectPath={projectPath} session={session}
                 active={!scheduled && visibleSession?.projectPath === projectPath && visibleSession.sessionId === session.uuid}
                 pinned={pinned} opening={opening} status={bridge.sessionRuntimeStatus(session.uuid)}
+                readStatus={readStatusFor(session)}
                   onClick={() => openSidebarSession(projectPath, session.uuid)}
                 onArchive={() => void prepareArchive(projectPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
                 onRename={() => prepareRename(projectPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
@@ -1207,7 +1277,8 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
             const allSessions = rowsForProject(projectPath);
             const visibleSessions = normalizedSearch
               ? allSessions.filter(({ session }) => matchesSearch(basename(projectPath)) || matchesSearch(session.title || tr('remote_untitled')))
-              : showAllSessions[projectPath] ? allSessions : allSessions.slice(0, 5);
+              : showAllSessions[projectPath] ? allSessions : allSessions.filter(({ session }, index) => index < 5 || !!unreadRow(session));
+            const projectUnread = unreadProjects.byProject.get(projectPath);
             const projectHasActiveWork = (bridge.bootstrap?.runtimes ?? []).some((runtime) => {
               if (runtime.projectPath !== projectPath) return false;
               const status = bridge.sessionRuntimeStatus(runtime.sessionId);
@@ -1220,6 +1291,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
                     type="button"
                     aria-expanded={open}
                     aria-controls={open ? `project-sessions-${encodeURIComponent(projectPath)}` : undefined}
+                    aria-label={projectUnread === undefined ? undefined : `${basename(projectPath)}, ${unreadLabel(projectUnread)}`}
                     title={projectPath}
                     onClick={() => {
                       const switchingProject = bridge.activeSession?.projectId !== projectPath || bridge.activeBotId !== undefined;
@@ -1241,6 +1313,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
                   >
                     <DesktopIcon name="folder" size={16} color={active ? t.text2 : t.text3} />
                     <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13, fontWeight: active ? 600 : 500 }}>{basename(projectPath)}</span>
+                    {projectUnread === undefined ? null : <ProjectUnread count={projectUnread} />}
                   </button>
                   <button
                     type="button"
@@ -1296,6 +1369,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
                           pinned={pinned}
                           opening={opening}
                           status={bridge.sessionRuntimeStatus(session.uuid)}
+                          readStatus={readStatusFor(session)}
                           onClick={() => openSidebarSession(sessionPath, session.uuid)}
                           onArchive={() => void prepareArchive(sessionPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
                           onRename={() => prepareRename(sessionPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}

@@ -1,3 +1,4 @@
+import { DesktopTeamVoice } from './DesktopTeamVoice';
 import { FriendsMain } from '../../../../../packages/teams/FriendsMain';
 import type { UseFriends } from '../../../../../packages/teams/useFriendsWorkspace';
 import { tr } from '../i18n/locale';
@@ -14,5 +15,5 @@ export function FriendsPage({ friends, locale, notificationTarget }: { friends: 
   const { workspace, snapshot, signedIn } = friends;
   if (!signedIn) return <FriendsSignIn />;
   if (!workspace || !snapshot) return <p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>;
-  return <div className="friends-page"><FriendsMain workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown} /></div>;
+  return <div className="friends-page"><DesktopTeamVoice><FriendsMain workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown} /></DesktopTeamVoice></div>;
 }

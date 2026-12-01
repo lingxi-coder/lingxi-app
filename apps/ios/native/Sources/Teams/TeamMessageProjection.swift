@@ -143,7 +143,18 @@ struct TeamMessage: Decodable, Equatable, Identifiable, Sendable {
     var resourceGrant: String? = nil
     var visualization: TeamVisualizationReference? = nil
     /// The files to show: none on a recalled message.
-    var files: [TeamMessageAttachment] { recalled == true ? [] : attachments ?? [] }
+    var files: [TeamMessageAttachment] { recalled == true ? [] : (attachments ?? []) }
+    func notificationObservationID(viewer: String) -> String? {
+        guard recalled != true else { return nil }
+        if author.kind == "user" {
+            guard author.uid != viewer,
+                  ["text", "status", "question", "task_ref", "app_ref", "visualization"].contains(kind) else { return nil }
+            return id
+        }
+        guard taskId != nil || author.taskId != nil || waitId != nil else { return nil }
+        return id
+    }
+
     /// The request to show under this message, if it is one a Bot made and it can be read.
     var approvalRequest: TeamListApproval? {
         guard author.kind != "user", recalled != true, waitId != nil, let approval, approval.readable else { return nil }

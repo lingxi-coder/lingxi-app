@@ -88,6 +88,7 @@ export function firestoreMessage(id: string, value: DocumentData): TeamMessage {
   const mentionEntities = value.recalled ? [] : parseMentionEntities(value.text, value.mentionEntities);
   const resourceRef = !value.recalled && isResourceRef(value.resourceRef) ? value.resourceRef : undefined;
   const visualization = value.kind === 'visualization' && !value.recalled ? parseVisualization(value.visualization, id) : undefined;
+  const attachments = value.recalled ? [] : attachmentsOf(value.attachments);
   const postStats = value.channelPost === true ? decodePostStats(value.postStats) : undefined;
   return { id, seq: value.seq, author: pointerAuthor(value.author), kind: value.kind, text: value.text, changeSeq: value.changeSeq, changeId: value.changeId,
     createdAt: timestamp(value.createdAt), editedAt: timestamp(value.editedAt), ...(value.replyTo ? { replyTo: value.replyTo } : {}),
@@ -99,7 +100,7 @@ export function firestoreMessage(id: string, value: DocumentData): TeamMessage {
     ...(value.waitId ? { waitId: value.waitId } : {}),
     ...(approvalOf(value.approval) ? { approval: approvalOf(value.approval)! } : {}),
     ...(value.decision === 'approve' || value.decision === 'deny' ? { decision: value.decision } : {}),
-    ...(attachmentsOf(value.attachments).length ? { attachments: attachmentsOf(value.attachments) } : {}),
+    ...(attachments.length ? { attachments } : {}),
     ...(resourceRef ? { resourceRef, resourceGrant: nonEmpty(value.resourceGrant) } : {}),
     ...(visualization ? { visualization } : {}),
     ...(readFilesOf(value.readFiles).length ? { readFiles: readFilesOf(value.readFiles) } : {}) };

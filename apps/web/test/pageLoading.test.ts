@@ -28,3 +28,13 @@ test('documentation styling is loaded with the deferred documentation page', () 
   assert.ok(!runtimeSpecifiers(appPath, app, false).includes('../docs.css'), 'documentation CSS must not be a static import');
   assert.ok(!runtimeSpecifiers(entry, readFileSync(entry, 'utf8')).includes('./docs.css'));
 });
+
+test('workspace routes can start loading with the eager notification context and deferred transport', () => {
+  const initial = collectImportGraph({ entries: [entry], webRoot, followDynamicImports: false });
+  const files = [...initial.files].map((file) => path.relative(webRoot, file));
+  assert.ok(files.includes('src/inbox/WorkspaceNotifications.tsx'));
+  for (const page of ['ChatPage', 'TeamsPage', 'FriendsPage'])
+    assert.ok(!files.includes(`src/pages/${page}.tsx`), `${page} should stay lazy`);
+  assert.ok(!initial.bare.some(({ specifier }) => specifier === 'firebase/firestore'));
+  assert.ok(!files.some((file) => file.endsWith('/packages/inbox/notifications.ts')));
+});

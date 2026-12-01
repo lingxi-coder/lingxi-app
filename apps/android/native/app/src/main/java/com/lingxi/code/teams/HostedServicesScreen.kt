@@ -79,6 +79,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
@@ -219,21 +220,49 @@ private fun ColumnScope.ServiceSession(model: HostedServicesModel, state: Hosted
     val context = androidx.compose.ui.platform.LocalContext.current
     val inbox = remember(context) { com.lingxi.code.inbox.InboxController.get(context.applicationContext) }
     val ref = state.session?.let { session -> service.generation?.let { com.lingxi.code.inbox.InboxRef("service", service.serviceId, session, it) } }
-    com.lingxi.code.inbox.InboxPresence(inbox, ref)
     LaunchedEffect(ref) { if (ref != null) inbox.prime(ref) }
     val inboxState by inbox.state.collectAsStateWithLifecycle()
     val projection by inbox.projectedRows.collectAsStateWithLifecycle()
     val readThrough = ref?.let { candidate -> inboxState.rows.firstOrNull { it.ref == candidate } ?: projection[candidate.key] }?.readThrough ?: 0
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val visible by androidx.compose.runtime.remember(list) {
-        androidx.compose.runtime.derivedStateOf { list.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet() }
+    val readFocused = com.lingxi.code.inbox.inboxSurfaceVisible(menu || choosing || reporting || leaving || state.candidate != null)
+    com.lingxi.code.inbox.InboxPresence(inbox, ref.takeIf { readFocused })
+    val minReadHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 16.dp.roundToPx() }
+    val visible by remember(list, minReadHeight) {
+        androidx.compose.runtime.derivedStateOf {
+            val area = list.layoutInfo
+            area.visibleItemsInfo.filter { it.size > 0 &&
+                minOf(it.offset + it.size, area.viewportEndOffset) - maxOf(it.offset, area.viewportStartOffset) >= minOf(minReadHeight, it.size)
+            }.mapNotNull { it.key as? String }.toSet()
+        }
     }
-    LaunchedEffect(ref, visible, state.messages, readThrough, lifecycle) {
-        if (ref == null || !lifecycle.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+    val visibleNotificationIds = remember(state.messages, state.uid, visible) {
+        state.messages.mapNotNullTo(mutableSetOf()) { if (it.id in visible) it.notificationObservationId(state.uid) else null }
+    }
+    val dwell = remember(ref, state.uid) { MessageDwell<String>() }
+    val reported = remember(ref, state.uid) { mutableSetOf<String>() }
+    LaunchedEffect(ref, readFocused, visibleNotificationIds) {
+        if (ref == null || !readFocused) {
+            dwell.pause()
+            return@LaunchedEffect
+        }
+        while (true) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val seen = dwell.observe(visibleNotificationIds - reported, now)
+            if (seen.isNotEmpty()) {
+                inbox.notifications.observe(ref, seen.toList())
+                reported.addAll(seen)
+            }
+            kotlinx.coroutines.delay(dwell.nextDelay(now) ?: break)
+        }
+    }
+    val confirmed = ref?.let(inbox::snapshot)
+    LaunchedEffect(ref, visible, state.messages, readThrough, readFocused) {
+        if (ref == null || !readFocused) return@LaunchedEffect
         val through = com.lingxi.code.inbox.contiguousVisibleRead(readThrough, state.messages.filter { it.id in visible }.map { it.seq })
         if (through > readThrough) {
             kotlinx.coroutines.delay(300)
-            inbox.mutate(com.lingxi.code.inbox.InboxOperation.read(ref, through, inbox.snapshot(ref)?.manualUnreadRevision ?: 0, inbox.snapshot(ref)?.pendingActionRevision), automatic = true)
+            inbox.mutate(com.lingxi.code.inbox.InboxOperation.read(ref, through,
+                confirmed?.manualUnreadRevision ?: 0, confirmed?.pendingActionRevision), automatic = true)
         }
     }
     BackHandler(onBack = onClose)
@@ -266,6 +295,7 @@ private fun ColumnScope.ServiceSession(model: HostedServicesModel, state: Hosted
             }
         }
     }
+    com.lingxi.code.inbox.InboxInlineAlert(inbox, ref, readFocused)
     if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else Box(Modifier.padding(top = 4.dp))
     if (!service.available) Text(stringResource(HostedService.availabilityRes(service.availability)) + if (service.withdrawn) "" else " · " + stringResource(R.string.services_cannot_answer),
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

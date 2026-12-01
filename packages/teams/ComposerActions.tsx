@@ -9,10 +9,11 @@ const actions = [
   ['underline', 'U', 'tw_format_underline'], ['strikeThrough', 'S', 'tw_format_strike'],
 ] as const;
 
-export function ComposerActions({ locale, onOpen, onAttach, onMention, onFormat, activeStyles }: {
+export function ComposerActions({ locale, onOpen, onAttach, onMention, onFormat, activeStyles, canAttachVideo }: {
   locale: string;
   onOpen(): void;
-  onAttach?: (kind: 'photos' | 'files') => void;
+  onAttach?: (kind: 'photos' | 'video' | 'files') => void;
+  canAttachVideo?: boolean;
   onMention?: () => void;
   onFormat(action: FormatAction): void;
   activeStyles: number;
@@ -80,7 +81,7 @@ export function ComposerActions({ locale, onOpen, onAttach, onMention, onFormat,
     event.stopPropagation();
   };
 
-  const attach = (kind: 'photos' | 'files') => {
+  const attach = (kind: 'photos' | 'video' | 'files') => {
     setMenu(undefined);
     trigger.current?.focus();
     onAttach?.(kind);
@@ -101,6 +102,9 @@ export function ComposerActions({ locale, onOpen, onAttach, onMention, onFormat,
           <button type="button" role="menuitem" tabIndex={-1} onClick={() => attach('photos')}>
             <span className="tw-compose-menu-icon"><Icon name="image" size={17} /></span>{t('teams_file_add_photos')}
           </button>
+          {canAttachVideo && <button type="button" role="menuitem" tabIndex={-1} onClick={() => attach('video')}>
+            <span className="tw-compose-menu-icon"><Icon name="playCircle" size={17} /></span>{t('teams_media_add_video')}
+          </button>}
           <button type="button" role="menuitem" tabIndex={-1} title={t('tw_composer_attach')}
             onClick={() => attach('files')}>
             <span className="tw-compose-menu-icon"><Icon name="clip" size={17} /></span>{t('teams_file_add_documents')}

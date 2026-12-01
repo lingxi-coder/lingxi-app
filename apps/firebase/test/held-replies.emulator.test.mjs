@@ -1,6 +1,8 @@
+import { InboxStore } from '../src/inbox-store.mjs';
 // Bot v3 B6a: a Bot's reply that its maintainer approves before it is posted. The host sends `holdReply` instead of `completeTask`; the service keeps the
 // reply as a draft only it reads, the maintainer approves (as it is or edited), rejects or lets it time out, and a newer message of the Chat ends it.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -338,6 +340,38 @@ test('supersede: a Bot\'s own message and a message of another Chat leave it; a 
   assert.deepEqual([(await taskData(held.taskId)).state, (await taskData(held.taskId)).declineReason], ['declined', 'superseded']);
 });
 
+test('supersede: a media-only channel message closes held replies and open rounds without creating a Bot task', options, async () => {
+  const channel = 'chat_held_channel';
+  await execute('createConversation', { conversationId: channel, kind: 'channel', title: 'Channel',
+    participantUids: [member.uid, other.uid], sharedBotIds: [botId, otherBotId] }, member);
+  await execute('setConversationAutoReply', { conversationId: channel, expectedRevision: 0, targets: [botId, otherBotId] }, member);
+  const held = await heldUnasked(1, channel);
+  const { wav } = await import('./support/team-media-fixtures.mjs');
+  const bytes = wav(16), sha256 = createHash('sha256').update(bytes).digest('hex');
+  const sendVoice = async n => {
+    const uploadId = `voice_upload_${n}`;
+    await execute('createUpload', { conversationId: channel, uploadId, name: 'voice.wav', mime: 'audio/wav',
+      byteLength: bytes.length, sha256 }, member);
+    await execute('putUploadParts', { uploadId, index: 0, data: [bytes.toString('base64')] }, member);
+    await execute('finalizeUpload', { uploadId }, member);
+    return execute('submit', { conversationId: channel, messageId: messageId(channel, n),
+      changeId: `change_voice${n}`, text: '', targets: [], attachments: [uploadId] }, member);
+  };
+  const first = await sendVoice(2);
+  assert.deepEqual(first.tasks, []);
+  const ended = await taskData(held.taskId);
+  assert.deepEqual([ended.state, ended.declineReason], ['declined', 'superseded']);
+  assert.equal((await draftRef(held.taskId).get()).exists, false);
+  assert.equal(await taskData(taskOf(channel, 2)), undefined);
+
+  await say(member, channel, 3);
+  const round = n => db.doc(`teams/${teamId}/replyRounds/${messageId(channel, n)}`).get();
+  assert.equal((await round(3)).data().state, 'open');
+  assert.deepEqual((await sendVoice(4)).tasks, []);
+  assert.equal((await round(3)).data().state, 'voided');
+  assert.equal((await round(4)).exists, false);
+});
+
 test('supersede: a member\'s answer to a Bot\'s question is a new message of the Chat too', options, async () => {
   const question = await ask(member, trip, 1, otherBotId), asked = await start(trip, question, member, memberHost);
   const waitId = 'wait_held_0001';
@@ -562,44 +596,37 @@ test('listTriage: a reply held for approval says how it went, held, approved, re
   assert.doesNotMatch(JSON.stringify(await log()), /Station Inn/u);
 });
 
-test('HeldReplyJobs: a held reply is scheduled for the end of its time and its maintainer is told once, without a word of it', options, async () => {
-  const device = (uid, locale) => ({ id: `device_${uid}`, uid, revision: 1, expiresAt: { toMillis: () => now + 3600000 }, fcmInstallationId: `fid_${uid}`, appId: 'com.lingxi.code', locale });
-  const devices = { owner: [device('owner', 'en'), { ...device('owner', 'zh-Hans'), id: 'device_owner_zh', fcmInstallationId: 'fid_owner_zh' }], member: [device('member', 'en')] };
-  const pushStore = { async active(uid) { return devices[uid] ?? []; }, device(id) { return { async get() { return { data: () => Object.values(devices).flat().find(row => row.id === id) }; } }; } };
-  const sent = [], queued = [], messaging = { async send(message) { sent.push(message); } };
-  const jobs = new HeldReplyJobs({ db, pushStore, messaging, enqueue: async (payload, id, delay) => { queued.push({ payload, id, delay }); }, clock: () => now });
+test('HeldReplyJobs: one private approval record follows the original task through resolution and expiry', options, async () => {
+  const queued = [];
+  const jobs = new HeldReplyJobs({ db, enqueue: async (payload, id, delay) => queued.push({ payload, id, delay }), clock: () => now });
+  const inbox = new InboxStore(db, () => now);
+  const readNotices = async uid => (await inbox.execute(uid, { action: 'notices' })).items;
+  const count = async () => (await inbox.execute(owner.uid, { action: 'notificationCount' })).count;
   const { taskId } = await heldUnasked(1);
   await jobs.held(teamId, taskId);
-  assert.equal(queued.length, 1);
-  assert.deepEqual(queued[0].payload, { type: 'heldReply', teamId, taskId });
-  assert.match(queued[0].id, /^[a-f0-9]{64}$/u);
-  assert.equal(queued[0].delay, approvalMs / 1000 + 1, 'a second after the deadline');
-  // The maintainer on each of their devices, in the device\'s language, with the Bot\'s name and the Chat to open, and nothing of the reply.
-  assert.deepEqual(sent.map(message => [message.fid, message.data.title, message.data.body, message.data.route, message.data.kind]), [
-    ['fid_owner', 'Travel bot', 'A reply is waiting for your approval', `team/chat?conversation=${trip}&team=${teamId}`, 'reply_approval'],
-    ['fid_owner_zh', 'Travel bot', '有一条回复等待你批准', `team/chat?conversation=${trip}&team=${teamId}`, 'reply_approval']]);
-  assert.doesNotMatch(JSON.stringify(sent), /Station Inn|hotel|quiet/iu);
-  // Run again, as a trigger that is retried: the same job id, and nobody is told twice.
   await jobs.held(teamId, taskId);
   assert.equal(queued.length, 2);
+  assert.deepEqual(queued[0].payload, { type: 'heldReply', teamId, taskId });
+  assert.match(queued[0].id, /^[a-f0-9]{64}$/u);
   assert.equal(queued[1].id, queued[0].id);
-  assert.equal(sent.length, 2);
-  assert.equal((await chatRef(trip).collection('pushAttempts').get()).size, 1);
-  // The job at the deadline ends the reply; before it, a reply nobody decided is still held.
-  const asJob = new HeldReplyJobs({ db, pushStore, messaging, enqueue: async () => {}, clock: () => now });
-  now += approvalMs;
-  await asJob.expire({ type: 'heldReply', teamId, taskId });
-  assert.deepEqual([(await taskData(taskId)).state, (await taskData(taskId)).declineReason], ['declined', 'approval_timeout']);
+  assert.equal(queued[0].delay, approvalMs / 1000 + 1);
+  const [notice] = await readNotices(owner.uid);
+  assert.deepEqual([notice.kind, notice.taskId, notice.result, notice.seenAt], ['approval', taskId, 'pending', null]);
+  assert.equal(await count(), 1);
+  assert.deepEqual(await readNotices(member.uid), []);
+  assert.doesNotMatch(JSON.stringify(notice), /Station Inn|hotel|quiet/iu);
+  await reject(taskId);
+  await jobs.held(teamId, taskId);
+  const [closed] = await readNotices(owner.uid);
+  assert.deepEqual([closed.id, closed.result, closed.seenAt], [notice.id, 'declined', now]);
+  assert.equal(await count(), 0);
+
   await beat();
-  // A reply decided before the trigger ran is neither scheduled nor announced.
-  const decided = await heldAsked(2);
-  await reject(decided.taskId);
-  await jobs.held(teamId, decided.taskId);
-  assert.equal(queued.length, 2);
-  assert.equal(sent.length, 2);
-  // Nobody is told of a reply whose maintainer no longer reads the Chat.
-  const away = await heldAsked(3);
-  await chatRef(trip).update({ memberUids: (await chatRef(trip).get()).data().memberUids.filter(uid => uid !== owner.uid) });
-  await jobs.held(teamId, away.taskId);
-  assert.equal(sent.length, 2);
+  const timeout = await heldAsked(2);
+  await jobs.held(teamId, timeout.taskId);
+  now += approvalMs;
+  await jobs.expire({ type: 'heldReply', teamId, taskId: timeout.taskId });
+  await jobs.held(teamId, timeout.taskId);
+  assert.equal((await readNotices(owner.uid)).find(row => row.taskId === timeout.taskId).result, 'unavailable');
+  assert.equal(await count(), 0);
 });

@@ -1,3 +1,4 @@
+import { inboxMembershipStart } from './inbox-model.mjs';
 import { messageFormatsSchema, validMessageFormats } from './team-message-format.mjs';
 import { confirmShareDelivery } from './dataset-message-grant.mjs';
 import { confirmVisualizationDelivery } from './team-visualization-contract.mjs';
@@ -112,7 +113,7 @@ async function readStates(tx, db, team, uid, generation, ids) {
 export class TeamMessagesStore {
   constructor(db, clock = Date.now) { this.db = db; this.clock = clock; }
   async execute(user, raw, share, visualization) {
-    if (raw?.action === 'channelSettings') return executeChannelCommand(this.db, user, channelCommand.parse(raw));
+    if (raw?.action === 'channelSettings') return executeChannelCommand(this.db, user, channelCommand.parse(raw), this.clock);
     if (raw?.schemaVersion !== undefined) return new SharedBotsStore(this.db, this.clock).execute(user, raw);
     // A hosted Bot service's sessions are read with the same commands, addressed by `serviceId`. They are written only
     // through the execution ledger, so nothing but reading is taken here.
@@ -151,7 +152,7 @@ export class TeamMessagesStore {
         if (input.lastReadSeq > c.lastSeq) fail(409, 'INVALID_READ_CURSOR');
         const lastReadSeq = Math.max(read?.generation === input.generation ? read.lastReadSeq : 0, input.lastReadSeq);
         await mirrorHttpRead(tx,this.db,user.uid,{kind:service?'service':'team',sourceId:service?serviceId:input.teamId,
-          conversationId:input.conversationId,generation:input.generation},lastReadSeq,this.clock(),self.data().joinedAt);
+          conversationId:input.conversationId,generation:input.generation},lastReadSeq,this.clock(),inboxMembershipStart(service ? 'service' : 'team', self.data()),c);
         if (read?.generation !== input.generation || read.lastReadSeq !== lastReadSeq) {
           tx.set(readRef, { lastReadSeq, generation: input.generation });
         }

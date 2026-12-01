@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mirrorFriendChat, mirrorFriendRead } from '../src/friend-summary.mjs';
-import { onFriendChatRead, onFriendChatUpdated, onTeamMessage } from '../src/index.mjs';
+import { onFriendChatRead, onFriendChatUpdated } from '../src/index.mjs';
 
 // A database that fails the test when it is touched at all.
 const untouched = new Proxy({}, { get: (_, name) => () => { throw new Error(`db.${String(name)} was called`); } });
@@ -19,12 +19,14 @@ test('summary triggers: only a friend chat costs a read — other ids and unusab
   await mirrorFriendRead({ db: untouched, teamId: pair, conversationId: 'friend_chat', uid: undefined, after: { lastReadSeq: 1, generation: 1 } });
 });
 
-test('summary triggers: wired next to onTeamMessage — same region, service account and database — on the literal friend_chat path, with retry', () => {
-  const base = onTeamMessage.__endpoint;
+test('summary triggers: use the push service identity and literal friend_chat path with retry', () => {
   for (const [trigger, type, document] of [[onFriendChatUpdated, 'updated', 'teams/{teamId}/conversations/friend_chat'],
     [onFriendChatRead, 'written', 'teams/{teamId}/conversations/friend_chat/reads/{uid}']]) {
     const endpoint = trigger.__endpoint;
-    assert.deepEqual([endpoint.region, endpoint.serviceAccountEmail, endpoint.availableMemoryMb, endpoint.maxInstances], [base.region, base.serviceAccountEmail, base.availableMemoryMb, base.maxInstances]);
+    assert.deepEqual(endpoint.region, ['us-central1']);
+    assert.match(endpoint.serviceAccountEmail, /^push-api@.+\.iam\.gserviceaccount\.com$/u);
+    assert.equal(endpoint.availableMemoryMb, 256);
+    assert.equal(endpoint.maxInstances, 2);
     assert.equal(endpoint.eventTrigger.eventType, `google.cloud.firestore.document.v1.${type}`);
     assert.deepEqual(endpoint.eventTrigger.eventFilters, { database: '(default)', namespace: '(default)' });
     // The conversation id is literal, so a conversation of an ordinary Team never starts the function.

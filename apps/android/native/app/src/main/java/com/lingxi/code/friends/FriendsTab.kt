@@ -69,13 +69,10 @@ internal fun FriendsTab(
     val inbox = if (workspaceOverride == null) remember(context) { com.lingxi.code.inbox.InboxController.get(context.applicationContext) } else null
     val inboxProjection = inbox?.projectedRows?.collectAsStateWithLifecycle()?.value.orEmpty()
     val projectedUnread = remember(inboxProjection, inbox, state.cards) {
-        val pairs = state.cards.associate { it.uid to it.pair }
-        if (inbox == null) null else inboxProjection.values.mapNotNull { row ->
-            val peer = row.peerUid ?: return@mapNotNull null
-            val pair = pairs[peer] ?: return@mapNotNull null
-            if (row.category != "friend" || row.ref.sourceId != pair.teamId
-                || row.ref.generation != pair.generation || row.ref.conversationId != FriendsLogic.CHAT_CONVERSATION_ID) return@mapNotNull null
-            peer to if (row.archived) com.lingxi.code.inbox.ConversationUnread(0) else row.unreadBadge
+        if (inbox == null) null else state.cards.mapNotNull { card ->
+            val pair = card.pair ?: return@mapNotNull null
+            val ref = com.lingxi.code.inbox.InboxRef("team", pair.teamId, FriendsLogic.CHAT_CONVERSATION_ID, pair.generation)
+            card.uid to inbox.friendUnread(ref, FriendsLogic.unreadOf(card), card.manualUnread, card.lastSeq, card.lastReadSeq)
         }.toMap()
     }
     val link by workspace.link.state.collectAsStateWithLifecycle()
@@ -89,6 +86,7 @@ internal fun FriendsTab(
 
     // The pushed screens, newest last: "add", "profile", "blocked" or "chat:<uid>". Saved as text so it survives the tab leaving composition.
     val uid = state.uid
+    var focusedOffer by remember(uid) { mutableStateOf<String?>(null) }
     var routeOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var stackText by rememberSaveable { mutableStateOf("") }
     var inboxConversation by rememberSaveable { mutableStateOf<String?>(null) }
@@ -132,7 +130,8 @@ internal fun FriendsTab(
         if (uid == null) return@LaunchedEffect
         when (val target = pending.link) {
             is FriendLink.Add -> { setStack(emptyList()); workspace.link.lookup(FriendProof.Code(target.code)) }
-            FriendLink.Requests -> { setStack(emptyList()); scrollToRequests++ }
+            FriendLink.Requests -> { focusedOffer = null; setStack(emptyList()); scrollToRequests++ }
+            is FriendLink.Offer -> { focusedOffer = target.teamId; setStack(emptyList()); scrollToRequests++ }
             is FriendLink.Chat -> {
                 if (state.cardsFailed && !state.cardsLoaded) {
                     onRequestHandled(pending.id)
@@ -186,6 +185,7 @@ internal fun FriendsTab(
             val list: @Composable (Modifier) -> Unit = { m ->
                 FriendsListScreen(
                     state = state, uid = uid, projectedUnread = projectedUnread, openChatUid = if (wide) chatUid else "", listState = listState, scrollToRequests = scrollToRequests,
+                    focusedOffer = focusedOffer,
                     onOpenChat = ::openChat, onAdd = { openPage("add") }, onMe = { openPage("me") }, onProfile = { openPage("profile") }, onBlocked = { openPage("blocked") },
                     onRetry = workspace::retry, onRetryProfile = workspace::loadProfile,
                     onAccept = { workspace.accept(it, state.card(it)?.version ?: FriendsLogic.LEGACY_VERSION) },

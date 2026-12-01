@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { messageFormatsSchema, validMessageFormats } from './team-message-format.mjs';
 import { mentionEntitiesSchema, validMentionEntities } from './team-mentions.mjs';
 import { botComputer, deploymentRecord, memberRef, usePolicy } from './team-execution-contract.mjs';
-import { attachmentLimits, attachmentTypes } from './team-attachments.mjs';
+import { attachmentLimits, attachmentTypes } from './team-attachment-limits.mjs';
 import { narrowing, publishedScope } from './bot-scope.mjs';
 import { delegationAccept, delegationBots, delegationRequestBytes } from './delegations.mjs';
 
@@ -91,6 +91,8 @@ export const humanMentionModes = ['quiet', 'judge'];
 export const approvalOutcomes = ['held', 'approved', 'rejected', 'timeout', 'superseded'];
 /** What a host sends of a run's result: `completeTask` and, for a run that completed, `holdReply`. */
 const result = { ...host, ...task, permitId: executionId, text: replyText, finishedAt: cursor, inputGrantIds: grantIds, outputAudience,
+  mediaUnsupported: z.literal(true).optional(),
+  fileInputLimited: z.literal(true).optional(),
   document: artifactDocument.optional(),
   // The files of Chat messages the model was given as input. Kept only where each is a checked file of the task's conversation.
   readFiles: z.array(z.object({ attachmentId: executionId, sha256: digest }).strict()).min(1).max(5).optional(),
@@ -164,10 +166,10 @@ const payloads = {
   // Files in a message (detailed design 19): uploaded for one Chat in parts of at most 700 KiB, checked as a whole, then carried by a message.
   createUpload: z.object({ ...thread, uploadId: executionId, name: fileName, mime: z.enum(attachmentTypes),
     byteLength: z.number().int().min(1).max(attachmentLimits.fileBytes), sha256: digest }).strict(),
-  putUploadPart: z.object({ uploadId: executionId, index: partIndex, data: base64Part }).strict(),
+  putUploadParts: z.object({ uploadId: executionId, index: partIndex, data: z.array(base64Part).min(1).max(attachmentLimits.writeParts) }).strict(),
   finalizeUpload: z.object({ uploadId: executionId }).strict(),
   cancelUpload: z.object({ uploadId: executionId }).strict(),
-  readAttachmentPart: z.object({ attachmentId: executionId, index: partIndex }).strict(),
+  readAttachmentParts: z.object({ attachmentId: executionId, index: partIndex }).strict(),
   revokeAttachment: z.object({ attachmentId: executionId, changeId: executionId }).strict(),
   publishChannelMessage: z.object({ ...host, ...thread, text, channelMode: z.enum(['chat', 'posts']) }).strict(),
   listHostTasks: z.object({ ...host, after: executionId.optional() }).strict(),
@@ -178,7 +180,9 @@ const payloads = {
     // `declined`: the Bot of an optional task chose not to answer. Nothing is posted, so there is no text or document.
     outcome: z.enum(['completed', 'failed', 'declined']),
   }).strict().refine(value => !value.revises || value.document, 'A revision needs its document')
-    .refine(value => value.privateData || value.outcome === 'declined' ? value.text === '' && !value.document && !value.readFiles : value.text.length > 0,
+    .refine(value => value.privateData || value.outcome === 'declined'
+      ? value.text === '' && !value.document && !value.readFiles && !value.mediaUnsupported && !value.fileInputLimited
+      : value.text.length > 0 || (value.outcome === 'failed' && (value.mediaUnsupported === true || value.fileInputLimited === true) && !value.document && !value.readFiles),
       'Only a private or declined run has no reply'),
   // A run's finished reply that its maintainer wants to approve before it is posted (the Bot's `approval` setting): exactly what `completeTask` carries for a
   // run that completed, kept by the service instead of posted. Never a private-data run, a failure or a decline: those end as they do without it.

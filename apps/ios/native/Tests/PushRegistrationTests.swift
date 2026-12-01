@@ -32,4 +32,24 @@ final class PushRegistrationTests: XCTestCase {
         XCTAssertFalse(PushMessagePolicy.accepts(["recipientUid": "user-a", "expiresAt": "nan"], uid: "user-a", enabled: true, now: now))
         XCTAssertFalse(PushMessagePolicy.isRemote(["cronRunId": "local"]))
     }
+
+    func testDeliveredNotificationsRespectCurrentOwner() {
+        let owner: [AnyHashable: Any] = ["recipientUid": "alice", "gcm.message_id": "test"]
+        XCTAssertFalse(PushMessagePolicy.removeDelivered(owner, uid: "alice"))
+        XCTAssertTrue(PushMessagePolicy.removeDelivered(owner, uid: "bob"))
+        XCTAssertTrue(PushMessagePolicy.removeDelivered(owner, uid: nil))
+        XCTAssertFalse(PushMessagePolicy.removeDelivered(["cronRunId": "local"], uid: nil))
+    }
+
+    func testNativeCloudInterruptionFollowsPerKindPreferences() {
+        var preferences = NotifConfig()
+        preferences.inputNeededNotifEnabled = false
+        preferences.taskCompleteNotifEnabled = false
+        XCTAssertEqual(preferences.disabledCloudNotificationKinds, ["input", "approval", "completion", "failure"])
+        XCTAssertFalse(preferences.allowsCloudNotification("approval"))
+        XCTAssertFalse(preferences.allowsCloudNotification("completion"))
+        XCTAssertTrue(preferences.allowsCloudNotification("invite"))
+        preferences.enabled = false
+        XCTAssertFalse(preferences.allowsCloudNotification("invite"))
+    }
 }

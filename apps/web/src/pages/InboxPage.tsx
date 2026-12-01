@@ -1,66 +1,96 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { type User } from 'firebase/auth';
 import { useAuthUser } from '../app/useAuthUser';
 import * as sdk from 'firebase/firestore';
 import { InboxList, inboxErrorText } from '../../../../packages/inbox/InboxList';
 import { webInboxRequest } from '../inbox/session';
-import { InboxController } from '../../../../packages/inbox/controller';
+import { InboxController, type InboxWatch } from '../../../../packages/inbox/controller';
 import { watchInbox } from '../../../../packages/inbox/firestore';
 import { auth } from '../app/firebase';
 import { teamsDatabase } from '../teams/firestore';
 import { SignInCard } from '../teams/SignInCard';
-import {type InboxNotice} from '../../../../packages/inbox/contracts';
-import { noticeTargetFromSearch,sourceRoute } from '../inbox/route';
+import type { InboxAccountPreferences, InboxRequest } from '../../../../packages/inbox/contracts';
+import { sourceRoute } from '../inbox/route';
 import type { Locale } from '../utils/locale';
 import '../teams/teams-web.css';
 
-function SignedIn({ user, locale, focusKey, projects, title }: { user: User; locale: Locale; focusKey?: string; projects: boolean; title: string }) {
-  const [controller, setController] = useState<InboxController>();
-  const [receipts, setReceipts] = useState<boolean>(),
+export interface SharedMessages {
+  controller: InboxController;
+  watch: InboxWatch;
+  request: InboxRequest;
+}
+
+export function SignedInInbox({ user, locale, focusKey, projects, title, shared }: {
+  user: User; locale: Locale; focusKey?: string; projects: boolean; title: string; shared?: SharedMessages;
+}) {
+  const [standalone, setController] = useState<InboxController>();
+  const [filtered, setFiltered] = useState<InboxController>();
+  const filterModel = useRef<InboxController>();
+  const controller = filtered ?? shared?.controller ?? standalone;
+  const [receipts, setReceipts] = useState<InboxAccountPreferences>(),
     [preferenceError, setError] = useState('');
   useEffect(() => {
     let live = true;
-    const request = webInboxRequest(user);
-    const db = teamsDatabase(auth.app);
-    const model = new InboxController({
+    const request = shared?.request ?? webInboxRequest(user);
+    const model = shared?.controller ?? new InboxController({
       uid: user.uid,
       scope: projects ? 'assistant' : 'messages',
       request,
-      watch: (...args) => watchInbox(sdk, db, user.uid, ...args),
+      watch: (...args) => watchInbox(sdk, teamsDatabase(auth.app), user.uid, ...args),
     });
-    setController(model);
-    void model.start();
+    if (!shared) { setController(model); void model.start(); }
     if(focusKey){
       const resolve=async()=>{
-        const id=new URLSearchParams(location.search).get('notificationId');
-        const target=id?(await request<{item:InboxNotice}>({action:'notice',id})).item:noticeTargetFromSearch(location.search);
-        if(target?.key && target.key!==focusKey)throw new Error('SOURCE_ACCESS_REQUIRED');
-        const row=await model.get(focusKey,target?.generation);
+        const row=await model.get(focusKey);
         if(!live)return;
-        const path=sourceRoute(row,target??{through:-1,key:row.key,generation:row.ref.generation});if(path)location.replace(path);else setError('SOURCE_UNAVAILABLE');
+        const path=sourceRoute(row);if(path)location.replace(path);else setError('SOURCE_UNAVAILABLE');
       };
       void resolve().catch(e=>{if(live)setError(e.message);});
     }
-    if (!projects) void request<{ dmReceipts: boolean }>({ action: 'accountPreferences' })
+    if (!projects) void request<InboxAccountPreferences>({ action: 'accountPreferences' })
       .then((result) => {
-        if (live) setReceipts(result.dmReceipts);
+        if (live) setReceipts(result);
       })
       .catch((e) => {
         if (live) setError(e.message);
       });
     return () => {
       live = false;
-      model.close();
+      if (!shared) model.close();
+      filterModel.current?.close();
+      filterModel.current = undefined;
     };
-  }, [user, focusKey, projects]);
+  }, [user, focusKey, projects, shared]);
+  const setView = useCallback<InboxController['setFilter']>(async (filter, category, archived = false, search) => {
+    if (!shared) return;
+    const old = filterModel.current;
+    const searchPrefix = (search ?? old?.getSnapshot().searchPrefix)?.trim().normalize('NFKC').toLowerCase() || undefined;
+    if (filter === 'all' && !category && !archived && !searchPrefix) {
+      if (old) {
+        old.close();
+        filterModel.current = undefined;
+        setFiltered(undefined);
+      }
+      return;
+    }
+    if (old) return old.setFilter(filter, category, archived, searchPrefix ?? '');
+    const model = new InboxController({
+      uid: user.uid, scope: 'messages', request: shared.request, watch: shared.watch,
+      initialView: { filter, category, archived, searchPrefix },
+    });
+    filterModel.current = model;
+    setFiltered(model);
+    await model.start();
+  }, [shared, user.uid]);
   return controller ? (
     <>
       <InboxList
         controller={controller}
+        onFilter={shared ? setView : undefined}
         locale={locale}
         heading={<h1>{title}</h1>}
-        onOpen={(row,target) => {
-          const route = sourceRoute(row,target);
+        onOpen={(row) => {
+          const route = sourceRoute(row);
           if (!route) throw new Error('SOURCE_UNAVAILABLE');
           location.assign(route);
         }}
@@ -70,20 +100,25 @@ function SignedIn({ user, locale, focusKey, projects, title }: { user: User; loc
             <input
               type="checkbox"
               disabled={receipts === undefined}
-              checked={receipts ?? false}
+              checked={receipts?.dmReceipts ?? false}
               onChange={(e) => {
+                if (!receipts) return;
                 const enabled = e.currentTarget.checked;
                 setReceipts(undefined);
                 const request = webInboxRequest(user);
-                void request<{ dmReceipts: boolean }>({ action: 'accountPreferences', dmReceipts: enabled })
-                  .then((result) => {
-                    setReceipts(result.dmReceipts);
-                    setError('');
-                  })
-                  .catch((e) => {
-                    setReceipts(!enabled);
+                void request<InboxAccountPreferences>({
+                  action: 'accountPreferences', dmReceipts: enabled,
+                  expectedDMReceiptsRevision: receipts.dmReceiptsRevision,
+                }).then((result) => {
+                  setReceipts(result);
+                  setError('');
+                }).catch(async (e) => {
+                  const latest = await request<InboxAccountPreferences>({ action: 'accountPreferences' }).catch(() => receipts);
+                  if (auth.currentUser?.uid === user.uid) {
+                    setReceipts(latest);
                     setError(e.message);
-                  });
+                  }
+                });
               }}
             />
             {locale === 'zh'
@@ -112,7 +147,7 @@ export default function InboxPage({ locale, focusKey, projects = false }: { loca
       </header>
       <div style={{ height: 'min(75dvh, 860px)', padding: '1rem' }}>
         {user ? (
-          <SignedIn projects={projects} focusKey={focusKey} key={user.uid} user={user} locale={locale} title={title} />
+          <SignedInInbox projects={projects} focusKey={focusKey} key={user.uid} user={user} locale={locale} title={title} />
         ) : user === null ? (
           <SignInCard
             auth={auth}

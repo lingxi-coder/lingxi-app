@@ -275,7 +275,8 @@ test('the default palette meets contrast in light and dark, and the stylesheet k
     assert.match(css, new RegExp(`${hidden.replace('.', '\\.')}[^{]*\\{[^}]*opacity:\\s*0`), `${hidden} starts hidden`);
     assert.match(css, new RegExp(`:focus-within [^{]*${hidden.replace('.', '\\.')}|\\.tw-row:focus-within ${hidden.replace('.', '\\.')}`), `${hidden} also shows on focus-within`);
   }
-  assert.doesNotMatch(css, /display:\s*none/, 'nothing is removed from the accessibility tree by CSS');
+  const elementStyles = css.replace(/[^{}\n]*::-webkit-(?:details-marker|search-cancel-button)\s*\{[^}]*\}/g, '');
+  assert.doesNotMatch(elementStyles, /display:\s*none/, 'authored elements are not removed from the accessibility tree by CSS');
 });
 
 test('the stylesheet: tokens reach dialogs, an outline is one token that clears 3:1, native menus follow the scheme and touch targets are 44px', () => {
@@ -493,7 +494,7 @@ test('conversation view: header, stream with day and unread dividers, grouped ru
   const header = /<header class="tw-conv-head">[^]*?<\/header>/.exec(markup)?.[0] ?? '';
   assert.match(header, /class="tw-chan"[^>]*>#</, 'a channel\'s header has the # tile'); assert.match(header, /<h2>general<\/h2>/, 'and its title is the name alone'); assert.match(header, /<p>2 members · 1 Bot<\/p>/, 'Bots are not counted as members');
   assert.equal(count(header.replace(/<[^>]*>/g, ''), /#/g), 1, 'one #, the tile\'s: the title does not repeat it');
-  assert.match(markup, /class="tw-platform" title="[^"]*readable by the platform[^"]*"[^]*?<span>Platform readable<\/span>/);
+  assert.doesNotMatch(header, /Platform readable|Add data/);
   assert.match(markup, /role="log" aria-label="Messages" tabindex="0"/);
   assert.equal(count(markup, /class="tw-date"/g), 1); assert.match(markup, /class="tw-date"><span>Today<\/span>/);
   assert.equal(count(markup, /data-unread-divider/g), 1); assert.match(markup, /<span>New messages<\/span>/);
@@ -502,6 +503,10 @@ test('conversation view: header, stream with day and unread dividers, grouped ru
   assert.equal(count(markup, /data-grouped="true"/g), 2, 'messages 2 and 3 continue message 1');
   assert.equal(count(markup, /class="tw-msg"/g), 7);
   assert.match(markup, /data-message-id="message-1" data-message-seq="1"/);
+  assert.deepEqual(
+    [...markup.matchAll(/data-message-id="([^"]+)"[^>]*data-notification-candidate="true"/g)].map(match => match[1]),
+    ['message-1', 'message-2', 'message-3', 'message-5', 'message-7'],
+  );
   assert.match(markup, /<b class="tw-msg-author">Bob<\/b>/);
   assert.doesNotMatch(markup, /<b class="tw-msg-author">(?:You|Alice)<\/b>/, 'outgoing messages omit the sender line');
   assert.match(markup, /class="tw-msg-delivery" data-state="sent" role="img" aria-label="Sent"/);
@@ -515,7 +520,7 @@ test('conversation view: header, stream with day and unread dividers, grouped ru
   assert.equal(count(markup, /aria-label="Reply"/g), 6, 'every message that is not recalled can be answered');
   assert.equal(count(markup, /aria-label="Edit"/g), 1, 'only the viewer\'s own'); assert.equal(count(markup, /aria-label="Recall"/g), 1);
   assert.match(markup, /aria-label="Mark as read" title="Mark as read"><svg/);
-  assert.match(markup, /aria-pressed="false" aria-label="Channel details"/);
+  assert.match(markup, /aria-expanded="false" aria-label="Channel details and settings"/);
   assert.match(markup, /<div[^>]*role="textbox"[^>]*aria-label="Message"[^>]*aria-placeholder="Message #general"/); assert.match(markup, /Type @ to ask a Bot/);
   assert.doesNotMatch(markup, /aria-label="Mention \(@\)"/); assert.match(markup, /aria-label="Add to message"[^>]*aria-haspopup="menu"/); assert.match(markup, /class="tw-primary tw-send" disabled="" aria-label="Send"/, 'nothing to send yet');
   assert.doesNotMatch(markup, /tw-jump/, 'pinned to the newest message: no jump button');
@@ -534,6 +539,7 @@ test('conversation view: only a shared Bot\'s messages go through the host\'s Ma
   const calls: string[] = [];
   const renderMarkdown = (text: string) => { calls.push(text); return createElement('div', { className: 'host-md' }, text); };
   const markup = html(view(workspace, snapshot(), { renderMarkdown }));
+  assert.equal(count(markup, /data-notification-candidate="true"/g), 1, 'only the human row can mark a notification seen');
   assert.deepEqual(calls, ['## Plan\n- [ ] one', 'edited **reply**'], 'the person\'s and the recalled message never reach the renderer');
   assert.match(markup, /<p class="tw-msg-body">\*\*typed\*\* by a person<\/p>/, 'a person\'s text is a plain paragraph');
   assert.match(markup, /<div class="tw-msg-body tw-md" data-markdown="true"><div class="host-md">## Plan\n- \[ \] one<\/div><\/div>/);
@@ -745,7 +751,9 @@ test('team settings: General, members, invitations, channel administration and B
   const shared = html(teamSettings(workspace, snapshot(), { initialSection: 'invites' }));
   assert.match(shared, new RegExp(`value="https://lingxios.net/open/team/join\\?code=${'A'.repeat(32)}"`)); assert.match(shared, /Copy<\/button>/);
   const bots = html(teamSettings(workspace, snapshot(), { initialSection: 'bots' }));
-  assert.match(bots, /Fixture Bot/); assert.match(bots, /Message Bot/); assert.match(bots, /class="tw-embed"/);
+  assert.match(bots, /aria-label="Fixture Bot" aria-haspopup="dialog"/);
+  assert.doesNotMatch(bots, /Message Bot|Publish a Desktop Bot|Find Bots in the market|This Mac|Open LingXi Desktop/);
+  assert.match(bots, /class="tw-embed"/);
   assert.match(html(teamSettings(workspace, snapshot(), { locale: 'zh-Hans' })), /删除团队/);
   workspace.selectConversation('chan-general');
   await until(() => !!snapshot().conversation, 'the selected conversation');

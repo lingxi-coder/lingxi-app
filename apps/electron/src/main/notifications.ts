@@ -1,5 +1,6 @@
 /** Notification delivery policy for the Desktop main process. */
 import type { DeliveryLedger } from './inbox/deliveryLedger.js';
+import type { ForegroundPresentation } from './inbox/notificationPresentations.js';
 import { nativeTr } from '../shared/nativeLocale.js';
 import {
   PERMISSION_PROMPT_NOTIFY_DELAY_MS,
@@ -33,6 +34,8 @@ export const REMOTE_PUSH_IDLE_SECONDS = 60;
 const MAX_DELIVERED_KEYS = 500;
 
 type TimerHandle = ReturnType<typeof setTimeout>;
+type PendingPrompt = { version: number; timer?: TimerHandle };
+type PromptValidity = { version: number; isPending: () => boolean };
 
 /** The notification kinds that reach other devices, and what Remote Control calls them. */
 const REMOTE_PUSH_KINDS: Partial<Record<NotificationKind, RemotePushKind>> = {
@@ -52,10 +55,10 @@ export interface DelegatedTask {
 
 export interface HostNotifierDeps {
   /** Raises the actual OS notification. Injected so tests never touch Electron. */
-  show(title: string, body: string, ref?: SessionRef): void;
+  show(title: string, body: string, ref?: SessionRef): boolean | void;
   /** The foreground renderer reports the session whose content is actually visible. */
   isConversationVisible?(sessionKey: string, ref?: SessionRef): boolean;
-  inApp?(title: string, body: string, ref?: SessionRef): void;
+  inApp?(title: string, body: string, ref: SessionRef | undefined, presentation: ForegroundPresentation): void;
   ledger?: DeliveryLedger;
   conversationNotificationsEnabled?(sessionKey: string,kind:NotificationKind): boolean;
   hasCommittedActivity?(sessionKey: string): boolean;
@@ -91,9 +94,9 @@ interface SessionNotificationState {
   turnActive: boolean;
   /** Prompts/questionnaires currently on screen; upstream's `isDialogOnScreen()`. */
   dialogsOnScreen: number;
-  /** request_id -> armed 6s permission timer. */
-  permissionTimers: Map<number, TimerHandle>;
-  questionTimers: Map<number, TimerHandle>;
+  /** Requests stay pending after their initial alert timer fires. */
+  permissions: Map<number, PendingPrompt>;
+  questions: Map<number, PendingPrompt>;
   completions: Set<string>;
   completionTimer?: TimerHandle;
   ref?: SessionRef;
@@ -105,6 +108,8 @@ export class HostNotifier {
   private readonly delivered = new Set<string>();
   private readonly deliveredRemote = new Set<string>();
   private lastInteractionAt = 0;
+  private accountEpoch = 0;
+  private promptVersion = 0;
   private disposed = false;
 
   private readonly now: () => number;
@@ -162,8 +167,8 @@ export class HostNotifier {
     const state = this.sessions.get(sessionKey);
     if (!state) return;
     this.disarmIdle(state);
-    for (const timer of state.permissionTimers.values()) this.unschedule(timer);
-    for (const timer of state.questionTimers.values()) this.unschedule(timer);
+    this.cancelPrompts(state.permissions);
+    this.cancelPrompts(state.questions);
     if (state.completionTimer !== undefined) this.unschedule(state.completionTimer);
     this.sessions.delete(sessionKey);
   }
@@ -179,44 +184,33 @@ export class HostNotifier {
    * never going to appear. */
   permissionRequested(sessionKey: string, requestId: number, toolName: string, ref?: SessionRef): void {
     const state = this.stateFor(sessionKey, ref);
-    if (state.permissionTimers.has(requestId)) return;
     if (!isKindEnabled(this.prefs, 'permission_prompt')) return;
-    const timer = this.schedule(() => {
-      state.permissionTimers.delete(requestId);
+    this.armPrompt(state.permissions, requestId, pending => {
       const task = this.deps.delegation?.(sessionKey);
       this.post('permission_prompt', sessionKey, [`${sessionKey}:permission:${requestId}`],
         task ? nativeTr('native_task_input_title', task.receiver, task.sender) : NOTIFICATION_COPY.permissionTitle,
-        task ? nativeTr('native_task_input_permission', toolName) : NOTIFICATION_COPY.permissionBody(toolName), state.ref);
-    }, PERMISSION_PROMPT_NOTIFY_DELAY_MS);
-    state.permissionTimers.set(requestId, timer);
+        task ? nativeTr('native_task_input_permission', toolName) : NOTIFICATION_COPY.permissionBody(toolName), state.ref, pending);
+    });
   }
 
   /** Upstream's `clearTimeout` in the `finally`: answered inside 6s, nothing fires. */
   permissionSettled(sessionKey: string, requestId: number): void {
-    const state = this.sessions.get(sessionKey);
-    const timer = state?.permissionTimers.get(requestId);
-    if (timer === undefined || !state) return;
-    this.unschedule(timer);
-    state.permissionTimers.delete(requestId);
+    this.settlePrompt(this.sessions.get(sessionKey)?.permissions, requestId);
   }
 
   askUserQuestion(sessionKey: string, requestId: number, ref?: SessionRef): void {
     const state = this.stateFor(sessionKey, ref);
-    if (!isKindEnabled(this.prefs, 'agent_needs_input') || state.questionTimers.has(requestId)) return;
-    const timer = this.schedule(() => {
-      state.questionTimers.delete(requestId);
+    if (!isKindEnabled(this.prefs, 'agent_needs_input')) return;
+    this.armPrompt(state.questions, requestId, pending => {
       const task = this.deps.delegation?.(sessionKey);
       this.post('agent_needs_input', sessionKey, [`${sessionKey}:question:${requestId}`],
         task ? nativeTr('native_task_input_title', task.receiver, task.sender) : NOTIFICATION_COPY.idleTitle,
-        task ? nativeTr('native_task_input_question') : NOTIFICATION_COPY.idleBody, state.ref);
-    }, PERMISSION_PROMPT_NOTIFY_DELAY_MS);
-    state.questionTimers.set(requestId, timer);
+        task ? nativeTr('native_task_input_question') : NOTIFICATION_COPY.idleBody, state.ref, pending);
+    });
   }
 
   questionSettled(sessionKey: string, requestId: number): void {
-    const timers = this.sessions.get(sessionKey)?.questionTimers;
-    const timer = timers?.get(requestId);
-    if (timer !== undefined) { this.unschedule(timer); timers?.delete(requestId); }
+    this.settlePrompt(this.sessions.get(sessionKey)?.questions, requestId);
   }
 
   taskFinished(sessionKey: string, taskId: string, _label: string | undefined, failed: boolean, ref?: SessionRef): void {
@@ -260,6 +254,7 @@ export class HostNotifier {
   }
 
   accountChanged(): void {
+    this.accountEpoch++;
     this.disarmAll();
     this.sessions.clear();
     this.delivered.clear();
@@ -278,7 +273,7 @@ export class HostNotifier {
   private stateFor(sessionKey: string, ref?: SessionRef): SessionNotificationState {
     let state = this.sessions.get(sessionKey);
     if (!state) {
-      state = { turnActive: false, dialogsOnScreen: 0, permissionTimers: new Map(), questionTimers: new Map(), completions: new Set() };
+      state = { turnActive: false, dialogsOnScreen: 0, permissions: new Map(), questions: new Map(), completions: new Set() };
       this.sessions.set(sessionKey, state);
     }
     if (ref) state.ref = ref;
@@ -312,7 +307,7 @@ export class HostNotifier {
     while (memory.size > MAX_DELIVERED_KEYS) memory.delete(memory.values().next().value!);
   }
 
-  private post(kind: NotificationKind, sessionKey: string, keys: string[], title: string, body: string, ref?: SessionRef): void {
+  private post(kind: NotificationKind, sessionKey: string, keys: string[], title: string, body: string, ref?: SessionRef, pending?: PromptValidity): void {
     if (this.disposed || !isKindEnabled(this.prefs, kind) || this.deps.conversationNotificationsEnabled?.(sessionKey,kind) === false) return;
     const focused = this.deps.isWindowFocused();
     const remoteKind = REMOTE_PUSH_KINDS[kind];
@@ -326,11 +321,27 @@ export class HostNotifier {
     if (focused && (this.deps.isConversationVisible?.(sessionKey, ref) || !this.deps.inApp)) return;
     const fresh = this.fresh('local:', keys, this.delivered);
     if (!fresh.length) return;
-    if (focused) this.deps.inApp!(title, body, ref);
-    else if (!this.prefs.showPreviews && (kind === 'permission_prompt' || kind === 'agent_needs_input')) {
-      this.deps.show(kind === 'permission_prompt' ? NOTIFICATION_COPY.permissionTitle : NOTIFICATION_COPY.idleTitle, NOTIFICATION_COPY.idleBody, ref);
-    } else this.deps.show(title, body, ref);
-    this.remember(fresh, this.delivered);
+    if (focused) {
+      const epoch = this.accountEpoch;
+      this.deps.inApp!(title, body, ref, {
+        key: JSON.stringify([fresh, pending?.version]),
+        expiresAt: this.now() + 60 * 60_000,
+        eligible: () => pending?.isPending() !== false && !this.disposed && epoch === this.accountEpoch && isKindEnabled(this.prefs, kind) &&
+          !this.deps.isConversationVisible?.(sessionKey, ref) &&
+          this.deps.conversationNotificationsEnabled?.(sessionKey, kind) !== false &&
+          this.fresh('local:', keys, this.delivered).length > 0,
+        acknowledge: () => {
+          if (this.disposed || epoch !== this.accountEpoch || pending?.isPending() === false) return false;
+          this.remember(fresh, this.delivered);
+        },
+      });
+      return;
+    }
+    const hidePreview = !this.prefs.showPreviews && (kind === 'permission_prompt' || kind === 'agent_needs_input');
+    const accepted = hidePreview
+      ? this.deps.show(kind === 'permission_prompt' ? NOTIFICATION_COPY.permissionTitle : NOTIFICATION_COPY.idleTitle, NOTIFICATION_COPY.idleBody, ref)
+      : this.deps.show(title, body, ref);
+    if (accepted !== false) this.remember(fresh, this.delivered);
   }
 
   private disarmIdle(state: SessionNotificationState): void {
@@ -339,13 +350,33 @@ export class HostNotifier {
     state.idleTimer = undefined;
   }
 
+  private armPrompt(prompts: Map<number, PendingPrompt>, id: number, fire: (pending: PromptValidity) => void): void {
+    if (prompts.has(id)) return;
+    const request: PendingPrompt = { version: ++this.promptVersion };
+    const isPending = () => prompts.get(id) === request;
+    prompts.set(id, request);
+    request.timer = this.schedule(() => {
+      request.timer = undefined;
+      if (isPending()) fire({ version: request.version, isPending });
+    }, PERMISSION_PROMPT_NOTIFY_DELAY_MS);
+  }
+
+  private settlePrompt(prompts: Map<number, PendingPrompt> | undefined, id: number): void {
+    const timer = prompts?.get(id)?.timer;
+    if (timer !== undefined) this.unschedule(timer);
+    prompts?.delete(id);
+  }
+
+  private cancelPrompts(prompts: Map<number, PendingPrompt>): void {
+    for (const { timer } of prompts.values()) if (timer !== undefined) this.unschedule(timer);
+    prompts.clear();
+  }
+
   private disarmAll(): void {
     for (const state of this.sessions.values()) {
       this.disarmIdle(state);
-      for (const timer of state.permissionTimers.values()) this.unschedule(timer);
-      state.permissionTimers.clear();
-      for (const timer of state.questionTimers.values()) this.unschedule(timer);
-      state.questionTimers.clear();
+      this.cancelPrompts(state.permissions);
+      this.cancelPrompts(state.questions);
       if (state.completionTimer !== undefined) this.unschedule(state.completionTimer);
       state.completionTimer = undefined;
       state.completions.clear();

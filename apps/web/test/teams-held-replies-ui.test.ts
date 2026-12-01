@@ -544,7 +544,7 @@ scenario('The Bot\'s card of its maintainer offers "Replies waiting" with a coun
   const page = await mount(workspace, directory(workspace)); context.after(() => page.unmount());
   await until(() => entry(page).length === 1, 'the entry');
   assert.equal(textOf(entry(page)[0]!), 'Replies waiting 3', 'the words and the number of replies, in every Chat');
-  const card = page.find(node => node.type === 'li' && classesOf(node).includes('teams-card') && node.findAll((inner: any) => inner.type === 'button' && classesOf(inner).includes('tw-held-entry')).length === 1);
+  const card = page.find(node => node.type === 'li' && classesOf(node).includes('team-directory-card') && node.findAll((inner: any) => inner.type === 'button' && classesOf(inner).includes('tw-held-entry')).length === 1);
   assert.equal(card.length, 1); assert.match(textOf(card[0]!), /Fixture Bot/, 'on the card of the Bot they are the replies of');
   const reads = service.sent('listHeldReplies').map(command => command.payload);
   assert.deepEqual(reads.map(payload => payload.sharedBotId).sort(), [BOT, 'quiet-bot-0001'], 'read for each Bot the person maintains and for no other'); assert.ok(reads.every(payload => payload.conversationId === undefined), 'across Chats');

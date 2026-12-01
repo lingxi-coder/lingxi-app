@@ -1,3 +1,4 @@
+import { audioGlyphs } from '../chat-ui/audioGlyphs';
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
 import type { TeamConversation } from './messages.js';
 import { rovingIndex } from './roving.js';
@@ -123,6 +124,8 @@ const paths = {
   checks: 'M2 12l5 5L17 7m-5 10L22 7',
   arrowDown: 'M12 5v14M6 13l6 6 6-6',
   arrowUp: 'M12 19V5M6 11l6-6 6 6',
+  expand: 'M14 4h6v6M20 4l-6.5 6.5M10 20H4v-6M4 20l6.5-6.5',
+  collapse: 'M20 10h-6V4M14 10l6-6M4 14h6v6M10 14l-6 6',
   panel: 'M4 5h16v14H4zM15 5v14',
   copy: 'M9 9h11v11H9zM5 15V5h10',
   link: 'M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L12 5.6M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2',
@@ -134,6 +137,7 @@ const paths = {
   dotsCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM6.9 12a.6.6 0 1 0 1.2 0 .6.6 0 1 0-1.2 0M11.4 12a.6.6 0 1 0 1.2 0 .6.6 0 1 0-1.2 0M15.9 12a.6.6 0 1 0 1.2 0 .6.6 0 1 0-1.2 0',
   checkCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12l3 3 5-6',
   alert: 'M12 3l10 18H2L12 3zM12 10v5M12 18h.01',
+  ...audioGlyphs,
   pauseCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10 9v6M14 9v6',
   playCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10 8.5l5 3.5-5 3.5z',
   circleAlert: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8v5M12 16h.01',
@@ -142,6 +146,7 @@ const paths = {
   xCircle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9l6 6M15 9l-6 6',
   help: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5M12 17h.01',
   clip: 'M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9',
+  dataset: 'M20 6a8 3 0 1 1-16 0 8 3 0 0 1 16 0zM4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
   file: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6',
   image: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM9 9.5h.01M20 15l-4.5-4.5L6 20',
   download: 'M12 4v11M7 11l5 5 5-5M5 20h14',
@@ -168,7 +173,9 @@ export function UnreadBadge({ count, manual = false, locale }: { count: number; 
  * keeps focus inside, closes on Escape or a click outside its panel, and gives focus back to what
  * opened it. Render it only while it is open; theme variables still inherit from its parent.
  */
-export function Dialog({ title, role = 'dialog', description, onClose, children }: { title: string; role?: 'dialog' | 'alertdialog'; description?: ReactNode; onClose(): void; children: ReactNode }): ReactElement {
+export function Dialog({ title, role = 'dialog', description, closeLabel, onClose, children }: {
+  title: string; role?: 'dialog' | 'alertdialog'; description?: ReactNode; closeLabel?: string; onClose(): void; children: ReactNode;
+}): ReactElement {
   const ref = useRef<HTMLDialogElement>(null), id = useId(), bodyId = `${id}-body`;
   const close = useRef(onClose);
   close.current = onClose;
@@ -180,11 +187,15 @@ export function Dialog({ title, role = 'dialog', description, onClose, children 
     (node.querySelector<HTMLElement>('[data-autofocus]') ?? node.querySelector<HTMLElement>('input:not([type=hidden]), textarea, select, button'))?.focus();
     return () => { if (node.open && typeof node.close === 'function') node.close(); opener?.focus(); };
   }, []);
+  const heading = <h2 id={id} className="tw-dialog-title">{title}</h2>;
   return <dialog ref={ref} className="tw-dialog" role={role} aria-labelledby={id} aria-describedby={description ? bodyId : undefined}
     onCancel={event => { event.preventDefault(); close.current(); }}
     onClick={event => { if (event.target === event.currentTarget) close.current(); }}>
     <div className="tw-dialog-panel">
-      <h2 id={id} className="tw-dialog-title">{title}</h2>
+      {closeLabel ? <div className="tw-dialog-heading">
+        {heading}
+        <button type="button" className="tw-icon-btn" data-autofocus aria-label={closeLabel} onClick={onClose}><Icon name="x" /></button>
+      </div> : heading}
       {description ? <p id={bodyId} className="tw-dialog-body">{description}</p> : null}
       {children}
     </div>
@@ -286,9 +297,8 @@ export function rovingKeys(event: KeyboardEvent<HTMLElement>, selector = '[data-
 
 /** Which tab of the details drawer to show. */
 
-/** Who can read Team data. Shown wherever a person creates, joins or opens a team, and on the conversation header and the details panel. */
+/** Who can read Team data. Shown wherever a person creates, joins or opens a team, and in the details panel. */
 export const platformNotice = (locale: string): string => teamsText(locale)('teams_disclosure');
-export const platformChip = (locale: string): string => teamsText(locale)('tw_team_platform_readable');
 
 /** Stands where markup goes in a translated sentence: `withSlot(t('teams_replying_to_fmt', SLOT), <b>{name}</b>)` puts the node where the language says the name. */
 export const SLOT = '\uE000';

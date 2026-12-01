@@ -69,6 +69,7 @@ import com.lingxi.code.components.LXIconName
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.friends.FriendsBadge
 import com.lingxi.code.friends.FriendsTab
+import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.settings.SettingsRoutes
 import com.lingxi.code.teams.LocalOpenVoiceSettings
 import com.lingxi.code.teams.TeamsBadge
@@ -95,7 +96,7 @@ internal val WideBreakpoint = 840.dp
  * terminal, the import preview) covers the bar.
  */
 @Composable
-fun MainTabShell(
+internal fun MainTabShell(
     state: TabShellState,
     overlayOpen: Boolean,
     chats: @Composable () -> Unit,
@@ -105,12 +106,14 @@ fun MainTabShell(
     teams: @Composable (Modifier) -> Unit = { TeamsTab(state.teamsJoinCode, state::onTeamsJoinCodeHandled, it) },
     friends: @Composable (Modifier) -> Unit = { FriendsTab(state.friendsRequest, state::onFriendsRequestHandled, it) },
     botsBadge: StateFlow<Int> = BotsBadge.count,
-    teamsBadge: StateFlow<Int> = TeamsBadge.count,
+    teamsBadge: StateFlow<ConversationUnread> = TeamsBadge.unread,
     friendsBadge: StateFlow<Int> = FriendsBadge.count,
     chatsBadge: StateFlow<Int> = emptyChatBadge,
+    notificationCount: Int = 0,
+    notifications: @Composable (Modifier) -> Unit = {},
 ) {
     val botsCount by botsBadge.collectAsState()
-    val teamsCount by teamsBadge.collectAsState()
+    val teamsUnread by teamsBadge.collectAsState()
     val friendsCount by friendsBadge.collectAsState()
     val chatsCount by chatsBadge.collectAsState()
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -154,7 +157,7 @@ fun MainTabShell(
             }
             Row(Modifier.fillMaxSize()) {
                 if (wide && barVisible) {
-                    TabRail(selected, botsCount, teamsCount, friendsCount, chatsCount, state::onTabClick)
+                    TabRail(selected, botsCount, teamsUnread, friendsCount, chatsCount, notificationCount, state::onTabClick)
                 }
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     TabBodies(
@@ -164,6 +167,7 @@ fun MainTabShell(
                         bots = bots,
                         teams = teams,
                         friends = friends,
+                        notifications = notifications,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -176,9 +180,10 @@ fun MainTabShell(
                             keyboardVisible = keyboardVisible,
                             selected = selected,
                             botsCount = botsCount,
-                            teamsCount = teamsCount,
+                            teamsUnread = teamsUnread,
                             friendsCount = friendsCount,
                             chatsCount = chatsCount,
+                            notificationCount = notificationCount,
                             onSelect = state::onTabClick,
                             onHeightChanged = { barHeightPx = it },
                         )
@@ -199,6 +204,7 @@ private fun TabBodies(
     bots: @Composable (Modifier) -> Unit,
     teams: @Composable (Modifier) -> Unit,
     friends: @Composable (Modifier) -> Unit,
+    notifications: @Composable (Modifier) -> Unit,
     modifier: Modifier,
 ) {
     val selected = state.selected
@@ -219,6 +225,7 @@ private fun TabBodies(
                 val body = Modifier.fillMaxSize()
                 when (selected) {
                     AppTab.Bots -> bots(body)
+                    AppTab.Notifications -> notifications(body)
                     // A Team or friend conversation's voice input opens the voice settings and comes back to its tab.
                     AppTab.Teams, AppTab.Friends -> CompositionLocalProvider(
                         LocalOpenVoiceSettings provides { state.openSettings(SettingsRoutes.VOICE, selected) },
@@ -291,9 +298,10 @@ private fun PhoneBar(
     keyboardVisible: Boolean,
     selected: AppTab,
     botsCount: Int,
-    teamsCount: Int,
+    teamsUnread: ConversationUnread,
     friendsCount: Int,
     chatsCount: Int,
+    notificationCount: Int,
     onSelect: (AppTab) -> Unit,
     onHeightChanged: (Int) -> Unit,
 ) {
@@ -308,14 +316,15 @@ private fun PhoneBar(
         ) {
             val label = stringResource(R.string.tabs_navigation_a11y)
             NavigationBar(Modifier.testTag(UiTags.TABS_BAR).semantics { contentDescription = label }) {
-                AppTab.entries.forEach { tab ->
+                AppTab.destinations.forEach { tab ->
+                    val badge = tabBadge(tab, botsCount, teamsUnread, friendsCount, chatsCount, notificationCount)
                     NavigationBarItem(
                         selected = tab == selected,
                         onClick = { onSelect(tab) },
-                        icon = { TabIcon(tab, badgeCount(tab, botsCount, teamsCount, friendsCount, chatsCount)) },
+                        icon = { TabIcon(tab, badge) },
                         label = { TabLabel(tab) },
                         alwaysShowLabel = true,
-                        modifier = Modifier.testTag(UiTags.tab(tab.key)).tabBadgeState(tab, badgeCount(tab, botsCount, teamsCount, friendsCount, chatsCount)),
+                        modifier = Modifier.testTag(UiTags.tab(tab.key)).tabBadgeState(tab, badge),
                     )
                 }
             }
@@ -324,17 +333,18 @@ private fun PhoneBar(
 }
 
 @Composable
-private fun TabRail(selected: AppTab, botsCount: Int, teamsCount: Int, friendsCount: Int, chatsCount: Int, onSelect: (AppTab) -> Unit) {
+private fun TabRail(selected: AppTab, botsCount: Int, teamsUnread: ConversationUnread, friendsCount: Int, chatsCount: Int, notificationCount: Int, onSelect: (AppTab) -> Unit) {
     val label = stringResource(R.string.tabs_navigation_a11y)
     NavigationRail(Modifier.width(80.dp).testTag(UiTags.TABS_RAIL).semantics { contentDescription = label }) {
-        AppTab.entries.forEach { tab ->
+        AppTab.destinations.forEach { tab ->
+            val badge = tabBadge(tab, botsCount, teamsUnread, friendsCount, chatsCount, notificationCount)
             NavigationRailItem(
                 selected = tab == selected,
                 onClick = { onSelect(tab) },
-                icon = { TabIcon(tab, badgeCount(tab, botsCount, teamsCount, friendsCount, chatsCount)) },
+                icon = { TabIcon(tab, badge) },
                 label = { TabLabel(tab) },
                 alwaysShowLabel = true,
-                modifier = Modifier.testTag(UiTags.tab(tab.key)).tabBadgeState(tab, badgeCount(tab, botsCount, teamsCount, friendsCount, chatsCount)),
+                modifier = Modifier.testTag(UiTags.tab(tab.key)).tabBadgeState(tab, badge),
             )
         }
     }
@@ -348,34 +358,40 @@ private fun TabLabel(tab: AppTab) {
 
 private val emptyChatBadge: StateFlow<Int> = kotlinx.coroutines.flow.MutableStateFlow(0)
 
-private fun badgeCount(tab: AppTab, botsCount: Int, teamsCount: Int, friendsCount: Int, chatsCount: Int): Int = when (tab) {
-    AppTab.Bots -> botsCount
-    AppTab.Teams -> teamsCount
-    AppTab.Friends -> friendsCount
-    AppTab.Chats -> chatsCount
-    AppTab.Settings -> 0
+private fun tabBadge(tab: AppTab, botsCount: Int, teamsUnread: ConversationUnread, friendsCount: Int, chatsCount: Int, notificationCount: Int): ConversationUnread = when (tab) {
+    AppTab.Bots -> ConversationUnread(botsCount)
+    AppTab.Teams -> teamsUnread
+    AppTab.Friends -> ConversationUnread(friendsCount)
+    AppTab.Chats -> ConversationUnread(chatsCount)
+    AppTab.Notifications -> ConversationUnread(notificationCount)
+    AppTab.Settings -> ConversationUnread(0)
 }
 
 @Composable
-private fun Modifier.tabBadgeState(tab: AppTab, badge: Int): Modifier {
-    if (badge <= 0) return this
+private fun Modifier.tabBadgeState(tab: AppTab, badge: ConversationUnread): Modifier {
+    if (!badge.active) return this
+    val count = badge.count
     val description = when (tab) {
-        AppTab.Teams, AppTab.Friends -> stringResource(R.string.tabs_badge_unread_fmt, badge)
-        AppTab.Chats -> stringResource(if (badge == 1) R.string.inbox_badge_one_fmt else R.string.inbox_badge_other_fmt, badge)
-        AppTab.Bots -> stringResource(R.string.remote_bot_waiting_fmt, badge)
+        AppTab.Teams -> if (count == 0) stringResource(R.string.inbox_unread) else stringResource(R.string.tabs_badge_unread_fmt, count)
+        AppTab.Friends -> stringResource(R.string.tabs_badge_unread_fmt, count)
+        AppTab.Chats -> stringResource(if (count == 1) R.string.inbox_badge_one_fmt else R.string.inbox_badge_other_fmt, count)
+        AppTab.Notifications -> stringResource(R.string.notifications_unseen_count, count)
+        AppTab.Bots -> stringResource(R.string.remote_bot_waiting_fmt, count)
         AppTab.Settings -> ""
     }
     return semantics { stateDescription = description }
 }
 
 @Composable
-private fun TabIcon(tab: AppTab, badge: Int) {
-    val text = TabLogic.tabBadgeText(badge)
+private fun TabIcon(tab: AppTab, badge: ConversationUnread) {
+    val text = TabLogic.tabBadgeText(badge.count)
     BadgedBox(
         badge = {
             if (text != null) {
                 // The tab announces its full count as state; the visual 99+ badge stays silent.
                 Badge(Modifier.clearAndSetSemantics { }) { Text(text) }
+            } else if (badge.manual) {
+                Badge(Modifier.clearAndSetSemantics { })
             }
         },
     ) {
@@ -385,6 +401,7 @@ private fun TabIcon(tab: AppTab, badge: Int) {
 
 private fun AppTab.labelRes(): Int = when (this) {
     AppTab.Chats -> R.string.session_details_messages
+    AppTab.Notifications -> R.string.notifications_title
     AppTab.Bots -> R.string.remote_bots
     AppTab.Teams -> R.string.teams_title
     AppTab.Friends -> R.string.friends_title
@@ -393,6 +410,7 @@ private fun AppTab.labelRes(): Int = when (this) {
 
 private fun AppTab.icon(): LXIconName = when (this) {
     AppTab.Chats -> LXIconName.Message
+    AppTab.Notifications -> LXIconName.Bell
     AppTab.Bots -> LXIconName.Bot
     AppTab.Teams -> LXIconName.Users
     AppTab.Friends -> LXIconName.User

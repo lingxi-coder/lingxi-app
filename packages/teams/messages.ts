@@ -84,7 +84,7 @@ export type MessageCommand = MessageMutation | MemberExecutionCommand | ChannelC
   | MessageScope & { action: 'read'; conversationId: string; lastReadSeq: number };
 export interface MessageSignal { bots?: boolean; conversationId?: string }
 export interface MessageApi {
-  messages<T>(command: MessageCommand): Promise<T>;
+  messages<T>(command: MessageCommand, signal?: AbortSignal): Promise<T>;
   historyPage?(scope: MessageScope, conversationId: string, beforeSeq:number):Promise<TeamMessage[]>;
   peerReceipt?(scope:MessageScope,id:string):Promise<{readThrough:number|null}>;
   readVisible?(scope:MessageScope,conversationId:string,through:number,manualUnreadRevision:number,observedPendingActionRevision?:number,observedFailureRevision?:number):Promise<unknown>;
@@ -224,11 +224,12 @@ function failedCommand<T extends CommandMetadata>(intent: T, error: unknown, per
 /** Server verdicts that end an answer to a Bot's question for good: the wait is over, is not the viewer's, or the task lost its authority. */
 export const ANSWER_REFUSED = ['WAIT_CLOSED', 'WAIT_RECIPIENT_REQUIRED', 'WAIT_REQUIRED', 'TASK_REVOKED'];
 const isRevokedAccessError = (error: unknown) => error instanceof Error && ['MEMBERSHIP_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_SESSION', 'SIGN_IN_REQUIRED', 'CONVERSATION_REQUIRED'].includes(error.message);
-const isPermanentMessageError = (error: unknown) => error instanceof Error && ['MESSAGE_ID_CONFLICT', 'DATA_REFERENCE_UNAVAILABLE', 'DATA_ACCESS_REQUIRED', 'DATA_NOT_FOUND', 'MESSAGE_RECALLED', 'MESSAGE_AUTHOR_REQUIRED', 'REPLY_REQUIRED', 'CHANNEL_POSTING_DENIED', 'CHANNEL_POST_REQUIRED', 'CHANNEL_MODE_CHANGED', 'MENTION_TARGET_REQUIRED', 'INVALID_INPUT', 'BOT_USE_REQUIRED', 'BOT_PARTICIPANT_REQUIRED', 'INVALID_BOT_TARGET', 'HOST_UNAVAILABLE', 'REQUEST_QUOTA_EXCEEDED', 'CONVERSATION_POLICY_REQUIRED', 'INPUT_GRANT_REQUIRED', 'BOT_RETIRED', 'COMMAND_ID_CONFLICT', ...ANSWER_REFUSED].includes(error.message);
+const isPermanentMessageError = (error: unknown) => error instanceof Error && ['MESSAGE_ID_CONFLICT', 'DATA_REFERENCE_UNAVAILABLE', 'DATA_ACCESS_REQUIRED', 'DATA_NOT_FOUND', 'MESSAGE_RECALLED', 'MESSAGE_AUTHOR_REQUIRED', 'REPLY_REQUIRED', 'CHANNEL_POSTING_DENIED', 'CHANNEL_POST_REQUIRED', 'CHANNEL_MODE_CHANGED', 'ATTACHMENT_REQUIRED', 'ATTACHMENT_LIMIT', 'ATTACHMENT_TYPE', 'UPLOAD_EXPIRED', 'MENTION_TARGET_REQUIRED', 'INVALID_INPUT', 'BOT_USE_REQUIRED', 'BOT_PARTICIPANT_REQUIRED', 'INVALID_BOT_TARGET', 'HOST_UNAVAILABLE', 'REQUEST_QUOTA_EXCEEDED', 'CONVERSATION_POLICY_REQUIRED', 'INPUT_GRANT_REQUIRED', 'BOT_RETIRED', 'COMMAND_ID_CONFLICT', ...ANSWER_REFUSED].includes(error.message);
 const PREFETCH_HOVER_MS = 80;
 const PREFETCH_TIMEOUT_MS = 1500;
 const PREFETCH_MIN_INTERVAL_MS = 750;
 const PREFETCH_COOLDOWN_MS = 30_000;
+const CREATION_ECHO_MS = 30_000;
 /** Persist command identities before transport; Firestore owns message history. */
 export class TeamMessaging {
   state: MessageProjection;
@@ -256,6 +257,7 @@ export class TeamMessaging {
   private prefetchedAt = new Map<string, number>();
   private nextPrefetchAt = 0;
   private connectionTimeout?: ReturnType<typeof setTimeout>;
+  private creationEcho?: { id: string; timer: ReturnType<typeof setTimeout> };
   private awaitingEcho: VisiblePendingMessage[] = [];
   private pendingView?: {
     selected: string; messages?: TeamMessage[]; outbox: PendingCommands['outbox'];
@@ -364,12 +366,15 @@ export class TeamMessaging {
     if (snapshot.kind === 'directory') {
       this.state = mergeDirectory(this.state, snapshot.conversations, true);
       const allowed = new Set(snapshot.conversations.map(value => value.id));
+      if (!snapshot.fromCache && this.creationEcho && allowed.has(this.creationEcho.id)) this.clearCreationEcho();
       if (this.prefetch && !allowed.has(this.prefetch.id)) this.cancelPrefetch();
       const threads = this.state.threads;
       if (Object.keys(threads).some(id => !allowed.has(id))) {
         this.state = { ...this.state, threads: Object.fromEntries(Object.entries(threads).filter(([id]) => allowed.has(id))) };
       }
-      if (!snapshot.fromCache && this.selected && !allowed.has(this.selected) && (this.state.creation ? pendingPayload(this.state.creation).conversationId : undefined) !== this.selected) { this.selected = ''; this.awaitingEcho = []; this.watch(); }
+      if (!snapshot.fromCache && this.selected && !allowed.has(this.selected) && !this.isAwaitingCreation(this.selected)) {
+        this.selected = ''; this.awaitingEcho = []; this.watch();
+      }
       this.directoryCached = snapshot.fromCache;
     } else if (snapshot.kind === 'messages') {
       if (snapshot.conversationId !== this.selected) return;
@@ -448,6 +453,7 @@ export class TeamMessaging {
     active.stop?.();
   }
   select(id: string) {
+    if (this.creationEcho && this.creationEcho.id !== id) this.clearCreationEcho();
     // An in-flight prefetch for the selected channel can share its SDK query with the new watch.
     if (this.prefetch?.id !== id || !this.prefetch.stop) this.cancelPrefetch();
     this.pageRevision++;
@@ -463,6 +469,22 @@ export class TeamMessaging {
     this.error = '';
     this.emit();
     void this.refresh();
+  }
+  private isAwaitingCreation(id: string): boolean {
+    return this.creationEcho?.id === id || (!!this.state.creation && pendingPayload(this.state.creation).conversationId === id);
+  }
+  private clearCreationEcho(): void {
+    clearTimeout(this.creationEcho?.timer);
+    this.creationEcho = undefined;
+  }
+  private awaitCreationEcho(id: string): void {
+    if (!this.directoryCached && this.state.conversations.some(row => row.id === id)) return;
+    this.clearCreationEcho();
+    this.creationEcho = { id, timer: setTimeout(() => {
+      this.creationEcho = undefined;
+      if (this.selected === id && !this.directoryCached && !this.isAwaitingCreation(id) &&
+          !this.state.conversations.some(row => row.id === id)) this.select('');
+    }, CREATION_ECHO_MS) };
   }
   async older(beforePrepend?: (firstId: string) => void):Promise<string|undefined> {
     const thread=this.state.threads[this.selected]?.messages, before=thread?.[0]?.seq;
@@ -635,6 +657,8 @@ export class TeamMessaging {
         try {
           await this.api.messages(command);
           if (this.closed) return;
+          // The successful write can reach us before an older directory snapshot.
+          if (this.selected === conversationId || unselectedWatchVersion === this.watchVersion) this.awaitCreationEcho(conversationId);
           await this.commit(old => old.creation && pendingPayload(old.creation).conversationId === conversationId
             ? { ...old, creation: undefined } : old);
           if (!this.closed && unselectedWatchVersion === this.watchVersion) this.select(conversationId);
@@ -695,5 +719,5 @@ export class TeamMessaging {
     }
     this.scheduleRetry(); this.emit();
   }
-  close() { this.closed = true; this.cancelPrefetch(); this.prefetchedAt.clear(); this.awaitingEcho = []; this.pendingView = undefined; this.finishConnecting(); clearTimeout(this.retry); this.stopWatch?.(); this.stopWatch = undefined; this.stops.forEach(stop => stop()); this.stops = []; this.callbacks.clear(); }
+  close() { this.closed = true; this.cancelPrefetch(); this.prefetchedAt.clear(); this.awaitingEcho = []; this.pendingView = undefined; this.clearCreationEcho(); this.finishConnecting(); clearTimeout(this.retry); this.stopWatch?.(); this.stopWatch = undefined; this.stops.forEach(stop => stop()); this.stops = []; this.callbacks.clear(); }
 }

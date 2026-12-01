@@ -8,6 +8,7 @@ import { mkdirSync, writeFileSync, readFileSync, readdirSync, symlinkSync, linkS
 import { join } from 'node:path';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { TeamsApiError } from '../../../packages/teams';
+import { ATTACHMENT_PART_BYTES, ATTACHMENT_READ_PARTS } from '../../../packages/teams/attachments';
 import { TeamsService, type TeamAccountContext } from '../src/main/teams/service';
 import { TeamConnector, DELIVERY_SKEW_MS, grantPermit, type TeamHostApi, type TeamLocalApps } from '../src/main/teams/connector';
 import { TeamPrivateStore, digest, type TeamModelRoute, type TeamPersonaSnapshot } from '../src/main/teams/privateStore';
@@ -234,7 +235,7 @@ test('the real private TeamsService forwards every connector command while rejec
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});let sent:any,moveAccount=false;
  globalThis.fetch=(async(_url,init)=>{requests++;sent=JSON.parse(String(init?.body));if(moveAccount){uid='other';epoch++;notify();}return new Response(JSON.stringify({forwarded:true}),{status:200});}) as typeof fetch;
  const context=service.hostContext()!,actions=['listSharedBots','publishSharedBot','heartbeatDeployment','activateDeployment','listHostTasks','prepareTask','validateTask','startTask','completeTask','pauseTask','continueTask','getTask',
-  'readTaskList','recordOperation','writeTaskList','readAttachmentPart','putTransferPart','offerTransfer','acceptTransfer','readTransferPart','completeTransfer','declineTask','holdReply','recordTriage','listTriage','bidReply','delegateTask','detachDelegation'];
+  'readTaskList','recordOperation','writeTaskList','readAttachmentParts','putTransferPart','offerTransfer','acceptTransfer','readTransferPart','completeTransfer','declineTask','holdReply','recordTriage','listTriage','bidReply','delegateTask','detachDelegation'];
  for(const action of actions){const command={schemaVersion:1,commandId:'command001',teamId,generation:1,action,payload:{synthetic:'preserved'}};assert.deepEqual(await service.hostMessages(context,command),{forwarded:true},action);assert.deepEqual(sent,command);}
  assert.equal(requests,actions.length);for(const action of ['submit','answerWait','decideWait','cancelTask','writeList','setCustomClaim','listHeldReplies','approveReply','rejectReply','unknown'])await assert.rejects(service.hostMessages(context,{schemaVersion:1,action}),/INVALID_INPUT/);
  await assert.rejects(service.hostMessages(context,{schemaVersion:2,action:'readTaskList'}),/INVALID_INPUT/);assert.equal(requests,actions.length);
@@ -1403,26 +1404,16 @@ test('unready heartbeats report only the repair category and a ready heartbeat c
  runtime=true;await check();assert.equal(last().ready,true);assert.equal('healthReason' in last(),false);
  f.store.trash(f.bot.bot_id);await check();assert.deepEqual([last().ready,last().healthReason],[false,'bot']);
 });
-test('a Team Bot remains ready when an older server rejects computer metadata', async t => {
+test('a Team Bot sends computer metadata in its heartbeat', async t => {
  const f = fixture(t);
- const hostMessages = f.mock.service.hostMessages;
- const attempts: Array<Record<string, unknown>> = [];
- f.mock.service.hostMessages = async (context, command) => {
-  if (command.action === 'heartbeatDeployment') {
-   const payload = command.payload as Record<string, unknown>;
-   attempts.push(payload);
-   if (payload.computer) throw new TeamsApiError('INVALID_INPUT', 400);
-  }
-  return hostMessages(context, command);
- };
  await f.connector.publishLocalBot('owner', f.input);
  await f.connector.idle();
- assert.equal(attempts.length, 2);
- const { computer, ...heartbeat } = attempts[0]!;
- assert.deepEqual(computer, { name: (computer as { name: string }).name, platform: 'darwin' });
- assert.ok((computer as { name: string }).name.length > 0);
- assert.deepEqual(attempts[1], heartbeat);
- assert.equal((await f.connector.status('owner')).bots[0]?.state, 'ready');
+ const heartbeats = f.mock.commands.filter(command => command.action === 'heartbeatDeployment');
+ assert.equal(heartbeats.length, 1);
+ const { computer, ready } = heartbeats[0]!.payload;
+ assert.equal(ready, true);
+ assert.equal(computer.platform, 'darwin');
+ assert.ok(computer.name.length > 0);
 });
 /** What the service keeps of a handover, between the computer that offers a Bot (`from`, signed in as `owner`) and the one that takes it over (`to`, as `other`). */
 function handoverService(from:ReturnType<typeof fixture>,to:ReturnType<typeof fixture>,card:Record<string,unknown>={}){
@@ -1508,20 +1499,98 @@ test('a package that is not what was offered, a list the model cannot keep, or a
  model=true;assert.deepEqual(await g.connector.acceptSharedBot('other',accept),{sharedBotId,revision:2});
 });
 
-/** A Chat whose messages carry files, and a service that hands their bytes out in two parts each. `refuse`: what the service answers instead, per file. */
+/** A Chat whose messages carry files, and a service that returns authorized pages for their bytes. `refuse`: what the service answers instead, per file. */
 function withFiles(f:ReturnType<typeof fixture>,files:Record<number,{id:string;name:string;mime:string;bytes:Buffer;revoked?:boolean}[]>,more:{replyTo?:Record<number,number>;refuse?:Record<string,()=>Error>}={}){
  const read=f.mock.service.hostReadChat.bind(f.mock.service),send=f.mock.service.hostMessages.bind(f.mock.service),asked:string[]=[];
  const stored=new Map(Object.values(files).flat().map(file=>[file.id,file]));
  f.mock.service.hostReadChat=async(c,q)=>{const result=await read(c,q);return {...result,messages:result.messages.map(message=>({...message,
   ...(more.replyTo?.[message.seq]?{replyTo:`message${String(more.replyTo[message.seq]).padStart(6,'0')}`}:{}),
   ...(files[message.seq]?{attachments:files[message.seq]!.map(file=>({attachmentId:file.id,name:file.name,mime:file.mime as 'image/png',byteLength:file.bytes.length,sha256:digestOf(file.bytes),...(file.revoked?{revoked:true}:{})}))}:{})}))};};
- f.mock.service.hostMessages=async(c,command)=>{if(command.action!=='readAttachmentPart')return send(c,command);
+ f.mock.service.hostMessages=async(c,command)=>{if(command.action!=='readAttachmentParts')return send(c,command);
   const p=command.payload as {attachmentId:string;index:number};asked.push(`${p.attachmentId}:${p.index}`);const refusal=more.refuse?.[p.attachmentId];if(refusal)throw refusal();
-  const file=stored.get(p.attachmentId)!,half=Math.ceil(file.bytes.length/2);return {parts:2,data:file.bytes.subarray(p.index*half,(p.index+1)*half).toString('base64')} as any;};
+  const file=stored.get(p.attachmentId)!,size=ATTACHMENT_PART_BYTES,parts=Math.ceil(file.bytes.length/size);
+  return {attachmentId:p.attachmentId,index:p.index,parts,data:Array.from({length:Math.min(ATTACHMENT_READ_PARTS,parts-p.index)},(_,offset)=>{const at=(p.index+offset)*size;return file.bytes.subarray(at,at+size).toString('base64');})} as any;};
  return asked;
 }
 const digestOf=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 const fileTask=(seq:number)=>({taskId:'task00001',conversationId,sharedBotId,requester:{uid:'human2',generation:1},state:'queued',messageId:`message${String(seq).padStart(6,'0')}`,messageSeq:seq,createdAt:Date.now(),deadline:Date.now()+300000});
+test('Team media is read only for the requesting message and unsupported media can finish without dispatch', async t => {
+ for (const [modalities, caption, expectedFiles, expectedText, protocol = 'gemini_generate_content'] of [
+  [['audio'], '', ['voice.wav'], 'Done'],
+  [['text'], 'Describe this video', [], 'Done'],
+  [['text'], '', [], ''],
+  [['audio'], 'Keep the caption', [], 'Done', 'open_ai_chat'],
+ ] as const) {
+  let batch: any;
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = [];
+  const model: TeamModelRoute = {
+   ...route(), model_provider: 'google', model_protocol: protocol, model_id: 'gemini-fixture',
+   model_profile: { profile_name: 'google', models: [{ request_model: 'gemini-fixture', metadata: { inputModalities: [...modalities] } }] },
+  };
+  const f = fixture(t, async o => {
+   if (o.bootstrap.type === 'inspect_scope') return { status: 'inspected', cursor };
+   batch = JSON.parse(readFileSync(o.bootstrap.inputBatchRef!.path, 'utf8'));
+   return { status: 'completed', cursor, text: 'Done', finishedAt: Date.now() };
+  }, {
+   modelRoute: async () => ({ route: model, profiles: [model.model_profile], assertCurrent: async () => {} }),
+   diagnostics: (event, details) => diagnostics.push({ event, details }),
+  });
+  await f.connector.publishLocalBot('owner', f.input);
+  const voice = { id: 'attachment_a', name: 'voice.wav', mime: 'audio/wav', bytes: Buffer.from('audio') };
+  const video = { id: 'attachment_b', name: 'clip.mp4', mime: 'video/mp4', bytes: Buffer.from('video') };
+  const old = { ...voice, id: 'attachment_old' };
+  const asked = withFiles(f, { 1: [old], 2: [voice, video] });
+  const read = f.mock.service.hostReadChat.bind(f.mock.service);
+  f.mock.service.hostReadChat = async (context, request) => {
+   const result = await read(context, request);
+   return { ...result, messages: result.messages.map(row => ({
+    ...row, ...(row.seq === 2 ? { text: caption } : {}),
+   })) };
+  };
+  f.mock.tasks.push(fileTask(2));
+  f.mock.wake();
+  const resultReady = () => f.mock.tasks[0].state === 'completed' || diagnostics.some(row => row.event === 'team_task_deferred');
+  const until = Date.now() + 8_000;
+  while (!resultReady() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(f.mock.tasks[0].state, 'completed', JSON.stringify(diagnostics));
+  const done = f.mock.commands.find(command => command.action === 'completeTask')!.payload;
+  assert.equal(done.mediaUnsupported, true);
+  assert.equal(done.text, expectedText);
+  assert.equal(Boolean(batch), Boolean(expectedText));
+  assert.deepEqual(batch?.files?.map((file: { name: string }) => file.name) ?? [], expectedFiles);
+  assert.deepEqual(asked, expectedFiles.length ? ['attachment_a:0'] : []);
+  assert.equal(batch?.messages[0].attachments, undefined);
+ }
+});
+test('Team media prioritizes the current video and uses the selected provider input budget', async t => {
+ for (const [protocol, textFile] of [['open_ai_chat', false], ['gemini_generate_content', false], ['gemini_generate_content', true]] as const) {
+  let batch: { files: Array<{ name: string }> } | undefined;
+  const model: TeamModelRoute = {
+   ...route(), model_protocol: protocol, model_id: 'MiniMax-M3',
+   model_profile: { provider_id: 'minimax', models: [{ request_model: 'MiniMax-M3', metadata: { inputModalities: ['video'] } }] },
+  };
+  const f = fixture(t, async o => {
+   if (o.bootstrap.type === 'inspect_scope') return { status: 'inspected', cursor };
+   batch = JSON.parse(readFileSync(o.bootstrap.inputBatchRef!.path, 'utf8'));
+   return { status: 'completed', cursor, text: 'Done', finishedAt: Date.now() };
+  }, {
+   modelRoute: async () => ({ route: model, profiles: [model.model_profile], assertCurrent: async () => {} }),
+  });
+  await f.connector.publishLocalBot('owner', f.input);
+  const notes = { id: 'attachment_a', name: textFile ? 'notes.txt' : 'notes.pdf',
+   mime: textFile ? 'text/plain' : 'application/pdf', bytes: Buffer.alloc(9 * 1024 * 1024, textFile ? 65 : 1) };
+  const video = { id: 'attachment_b', name: 'clip.mp4', mime: 'video/mp4', bytes: Buffer.alloc(9 * 1024 * 1024, 2) };
+  withFiles(f, { 1: [notes, video] });
+  f.mock.tasks.push(fileTask(1));
+  f.mock.wake();
+  await settle(() => f.mock.tasks[0].state === 'completed');
+  const limited = protocol === 'gemini_generate_content' && !textFile;
+  assert.deepEqual(batch?.files.map(file => file.name), limited ? ['clip.mp4'] : ['clip.mp4', notes.name]);
+  const payload = f.mock.commands.find(command => command.action === 'completeTask')!.payload;
+  assert.equal(payload.fileInputLimited, limited ? true : undefined);
+  assert.equal(payload.mediaUnsupported, undefined);
+ }
+});
 test('the files of the asking message, of the one it answers and of the newest others reach the worker with their bytes, and a finished task names them',async t=>{
  let batch:any;const f=fixture(t,async o=>{if(o.bootstrap.type==='inspect_scope')return {status:'inspected',cursor};batch=JSON.parse(readFileSync(o.bootstrap.inputBatchRef!.path,'utf8'));return {status:'completed',cursor,text:'Done',finishedAt:Date.now()};});
  await f.connector.publishLocalBot('owner',f.input);
@@ -1559,12 +1628,31 @@ test('a task is handed at most five files and twenty mebibytes; without files th
  await g.connector.publishLocalBot('owner',g.input);g.mock.tasks.push(fileTask(3));g.mock.wake();await settle(()=>g.mock.tasks[0].state==='completed');
  assert.equal('files' in batch,false);assert.equal('readFiles' in g.mock.commands.find(c=>c.action==='completeTask')!.payload,false);
 });
+test('Team Bot attachment reads bound failed historical work while keeping the primary file', async t => {
+ let files: string[] | undefined;
+ const f = fixture(t, async o => {
+  if (o.bootstrap.type === 'inspect_scope') return { status: 'inspected', cursor };
+  const batch = JSON.parse(readFileSync(o.bootstrap.inputBatchRef!.path, 'utf8'));
+  files = batch.files.map((file: { attachmentId: string }) => file.attachmentId);
+  return { status: 'completed', cursor, text: 'Done', finishedAt: Date.now() };
+ });
+ await f.connector.publishLocalBot('owner', f.input);
+ const inputs = Array.from({ length: 12 }, (_, index) => ({
+  id: `attachment_${index}`, name: `file-${index}.txt`, mime: 'text/plain', bytes: Buffer.from('text'),
+ }));
+ const refuse = Object.fromEntries(inputs.slice(1).map(file => [file.id, () => new TeamsApiError('ATTACHMENT_REVOKED', 410)]));
+ const reads = withFiles(f, { 3: inputs.slice(0, 5), 2: inputs.slice(5, 10), 1: inputs.slice(10) }, { refuse });
+ f.mock.tasks.push(fileTask(3)); f.mock.wake();
+ await settle(() => f.mock.tasks[0].state === 'completed');
+ assert.deepEqual(reads, inputs.slice(0, 10).map(file => `${file.id}:0`));
+ assert.deepEqual(files, [inputs[0]!.id]);
+});
 test('a file that cannot be read for another reason ends the try before a permit is spent; a failed run claims no files',async t=>{
  let down=true,runs=0;const f=fixture(t,async o=>{if(o.bootstrap.type==='inspect_scope')return {status:'inspected',cursor};runs+=1;return {status:'failed',cursor,finishedAt:Date.now()};});(f.connector as any).options.retryMs=10;
  await f.connector.publishLocalBot('owner',f.input);
  const asked=withFiles(f,{1:[{id:'attachment_a',name:'a.png',mime:'image/png',bytes:Buffer.from('picture')}]},{refuse:{attachment_a:()=>new TeamsApiError('SERVICE_UNAVAILABLE',503)}});
  const send=f.mock.service.hostMessages.bind(f.mock.service);
- f.mock.service.hostMessages=async(c,command)=>{if(command.action==='readAttachmentPart'&&!down){const bytes=Buffer.from('picture');return {parts:1,data:bytes.toString('base64')} as any;}return send(c,command);};
+ f.mock.service.hostMessages=async(c,command)=>{if(command.action==='readAttachmentParts'&&!down){const bytes=Buffer.from('picture'), p=command.payload as {attachmentId:string;index:number};return {...p,parts:1,data:[bytes.toString('base64')]} as any;}return send(c,command);};
  f.mock.tasks.push(fileTask(1));f.mock.wake();await settle(()=>asked.length>0);await tick();
  assert.equal(f.mock.commands.some(c=>c.action==='startTask'),false);assert.equal(runs,0);
  down=false;f.mock.wake();await settle(()=>f.mock.commands.some(c=>c.action==='completeTask'));

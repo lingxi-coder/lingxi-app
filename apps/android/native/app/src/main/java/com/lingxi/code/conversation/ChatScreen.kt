@@ -68,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -244,9 +245,11 @@ fun ChatScreen(
     linkedMessageUuid: String? = null,
     onMessageLinkHandled: (Boolean) -> Unit = {},
     onOpenInbox: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     onInboxVisibleMessages: (suspend (Set<String>) -> Unit)? = null,
-    onInboxJumpLatest: () -> Unit = {},
+    inboxReadKey: String? = null,
     inboxActivityCursor: Long = 0,
+    inboxReadThrough: Long = 0,
     readOnly: Boolean = false,
 ) {
     val suggestionLifecycle = LocalLifecycleOwner.current.lifecycle
@@ -416,10 +419,22 @@ fun ChatScreen(
         renderItems.asSequence().filterIsInstance<ChatRenderItem.Message>().filter { it.key in visibleInboxRows }
             .flatMap { (listOfNotNull(it.message.transcriptUuid) + it.message.transcriptAliases).asSequence() }.toSet()
     } else emptySet()
-    LaunchedEffect(state.session.id, renderedInboxIdentities, onInboxVisibleMessages != null, inboxActivityCursor, inboxLifecycle, linkedMessageUuid) {
-        if (renderedInboxIdentities.isNotEmpty() && inboxLifecycle.isAtLeast(Lifecycle.State.RESUMED) && linkedMessageUuid == null) {
-            kotlinx.coroutines.delay(300)
-            latestVisibleInboxCallback?.invoke(renderedInboxIdentities)
+    val canObserveInbox = onInboxVisibleMessages != null && inboxReadKey != null &&
+        inboxLifecycle.isAtLeast(Lifecycle.State.RESUMED) && LocalWindowInfo.current.isWindowFocused && linkedMessageUuid == null
+    var confirmedInboxResults by remember(state.session.id, inboxReadKey) { mutableStateOf(emptySet<String>()) }
+    if (canObserveInbox) {
+        for (uuid in renderedInboxIdentities) key(uuid) {
+            LaunchedEffect(state.session.id, inboxReadKey, uuid) {
+                if (uuid !in confirmedInboxResults) {
+                    kotlinx.coroutines.delay(300)
+                    confirmedInboxResults = (confirmedInboxResults + uuid).toList().takeLast(1024).toSet()
+                }
+            }
+        }
+    }
+    LaunchedEffect(state.session.id, inboxReadKey, confirmedInboxResults, inboxActivityCursor, inboxReadThrough, canObserveInbox) {
+        if (canObserveInbox && confirmedInboxResults.isNotEmpty()) {
+            latestVisibleInboxCallback?.invoke(confirmedInboxResults)
         }
     }
     Box(modifier = Modifier.fillMaxSize().background(t.windowBg)) {
@@ -444,6 +459,7 @@ fun ChatScreen(
                     subtitleColor = t.modeColor(sessionMode),
                     onOpenDrawer = onOpenDrawer,
                     onOpenInbox = onOpenInbox,
+                    onOpenSettings = onOpenSettings,
                     onTitleClick = onOpenSessionPanel?.takeIf { !isNewChat && state.session.id != "new" },
                     onNewChat = onNewChat,
                     onOpenSideChats = onOpenSideChats,
@@ -494,7 +510,7 @@ fun ChatScreen(
                 // nothing to jump to, even when its hero overflows a short screen.
                 if (!followState.followsLatest && !isAtBottom && renderItems.none { it is ChatRenderItem.Empty }) {
                     JumpToLatestButton(
-                        onClick = { rearmTail(); onInboxJumpLatest() },
+                        onClick = { rearmTail() },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = 16.dp),
@@ -707,6 +723,7 @@ private fun TopBar(
     onOpenDrawer: () -> Unit, onTitleClick: (() -> Unit)?, onNewChat: () -> Unit,
     onOpenSideChats: (() -> Unit)?,
     onOpenInbox: (() -> Unit)?,
+    onOpenSettings: (() -> Unit)?,
     onOpenFiles: (() -> Unit)?,
     state: ChatState,
     onResumeWorkflow: (String) -> Unit,
@@ -741,6 +758,10 @@ private fun TopBar(
             }
             IconButton(LXIconName.Edit, t.text, 22.dp, onNewChat, stringResource(R.string.chat_new_chat))
             ConversationSummaryMenu(state, onResumeWorkflow, onToggleToolCall, onOpenFiles)
+            onOpenSettings?.let { open ->
+                IconButton(LXIconName.Cog, t.text, 22.dp, open,
+                    stringResource(R.string.settings_title_main), Modifier.testTag("settings.gear"))
+            }
         },
         colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
             containerColor = t.windowBg, scrolledContainerColor = t.windowBg,

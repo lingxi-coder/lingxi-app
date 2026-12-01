@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { FriendsError, FriendsStore, OFFER_GRACE_MS, OFFER_LIMIT, OFFER_TTL_MS, friendLink, friendNotifier, pairKey, pairTeamId } from '../src/friends.mjs';
-import { FRIEND_COPY, sendTeamPush } from '../src/push.mjs';
+import { FRIEND_COPY } from '../src/push.mjs';
 import { TeamsError, createTeamsHandler } from '../src/teams.mjs';
 import { conversationRecord } from '../src/team-conversations.mjs';
 
@@ -134,7 +134,7 @@ test('conversation records: one builder serves trusted creation and pair teams',
   assert.throws(() => conversationRecord({ kind: 'dm', title: 'x', participants: ['user:alice', 'shared_bot:bot'], callerUid: 'alice' }), { status: 400 });
 });
 
-// A push device and the stores around it, in the style of team-message-push.test.mjs.
+// A push device and the stores around it.
 function pushWorld({ locale = 'en-US', cards = {} } = {}) {
   const now = Date.now(), sent = [];
   const device = { id: 'synthetic-device', uid: 'alice', revision: 1, fcmInstallationId: 'synthetic-fid', expiresAt: { toMillis: () => now + 3600000 }, locale, appId: 'com.lingxi.code', platform: 'android' };
@@ -171,40 +171,6 @@ test('friend push: generic localized copy, the friend route, no note text, and o
   assert.equal(blank.sent[0].data.title, 'LingXi');
   assert.ok(blank.sent[0].android.collapseKey.startsWith('friend:'));
   assert.ok(Buffer.byteLength(blank.sent[0].android.collapseKey) <= 64);
-});
-
-test('friend push: a team offer announces the sender, never the team, opens the requests list and is sent only while the offer exists', async () => {
-  const offer = { kind: 'offer', to: 'alice', from: 'bob', name: 'Bob', offerId: 'team-0001', key: 'pair:request-9' };
-  const live = pushWorld({ cards: { 'users/alice/teamOffers/team-0001': { teamId: 'team-0001', teamName: 'Secret Project', fromUid: 'bob', fromName: 'Bob', role: 'member' } } });
-  await live.notify(offer);
-  assert.equal(live.sent.length, 1);
-  const [message] = live.sent;
-  assert.deepEqual([message.data.route, message.data.kind, message.data.title, message.data.body, message.data.recipientUid],
-    ['friend/requests', 'friend_offer', 'Bob', FRIEND_COPY.offer.en, 'alice']);
-  assert.ok(!JSON.stringify(message).includes('Secret Project'), 'the team name is user-authored text and stays out of the push');
-  assert.equal(message.apns.payload.aps.alert.body, 'invited you to join a team');
-  const zh = pushWorld({ locale: 'zh-Hans', cards: { 'users/alice/teamOffers/team-0001': { teamId: 'team-0001' } } });
-  await zh.notify(offer);
-  assert.equal(zh.sent[0].data.body, '邀请你加入团队');
-  // The offer was declined, accepted or removed with the friendship before the push was built: nothing is sent. A friend card does not stand in for it.
-  const gone = pushWorld({ cards: { 'users/alice/friends/bob': { state: 'friends' } } });
-  await gone.notify(offer);
-  assert.equal(gone.sent.length, 0);
-  // Another team's offer or another request is another push.
-  await live.notify({ ...offer, offerId: 'team-0002' });
-  assert.equal(live.sent.length, 1);
-  await live.notify({ ...offer, key: 'pair:request-10' });
-  assert.equal(live.sent.length, 2);
-  assert.notEqual(live.sent[0].data.notificationId, live.sent[1].data.notificationId);
-});
-
-test('Team push defaults are unchanged and a Friends push overrides route, kind and copy only', async () => {
-  const plain = pushWorld(), custom = pushWorld({ locale: 'zh-CN' });
-  await sendTeamPush(plain.pushStore, { async send(value) { plain.sent.push(value); } }, { uid: 'alice', title: 'Author', notificationId: 'n1', collapseKey: 'team:c' }, async () => true, () => plain.now);
-  assert.deepEqual([plain.sent[0].data.route, plain.sent[0].data.kind, plain.sent[0].data.body], ['team/inbox', 'team_message', 'New message in your team']);
-  await sendTeamPush(custom.pushStore, { async send(value) { custom.sent.push(value); } }, { uid: 'alice', title: 'Author', notificationId: 'n2', collapseKey: 'team:c',
-    route: 'friend/chat?uid=bob', kind: 'friend_message', copy: FRIEND_COPY.message }, async () => true, () => custom.now);
-  assert.deepEqual([custom.sent[0].data.route, custom.sent[0].data.kind, custom.sent[0].data.body], ['friend/chat?uid=bob', 'friend_message', '好友有新消息']);
 });
 
 test('Teams handler friends routes: authenticated, size-limited, strictly routed and mapped to the shared error shape', async () => {

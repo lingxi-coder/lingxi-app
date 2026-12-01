@@ -389,16 +389,16 @@ A member attaches pictures and documents to a Team message. Everyone who reads t
 | `failed` | it was not what it said; its parts are deleted |
 | `revoked` | its sender took it back, or recalled the message; its parts are deleted |
 
-**Commands** (all through the member command endpoint; each can be asked again and gives the same answer).
+**Commands** use the member command endpoint. Upload batches use a stable command ID. Reopening a draft reports its current state and committed part indexes. Each download page checks current access.
 
 | Command | Who | Notes |
 |---|---|---|
-| `createUpload` | a participant of the conversation | `UPLOAD_QUOTA_EXCEEDED`, `UPLOAD_ID_CONFLICT` |
-| `putUploadPart` | the uploader | `UPLOAD_PART_INVALID`, `UPLOAD_SEALED`, `UPLOAD_EXPIRED` |
+| `createUpload` | a participant of the conversation | A resumed draft includes `received`. Refusals include `UPLOAD_QUOTA_EXCEEDED` and `UPLOAD_ID_CONFLICT`. |
+| `putUploadParts` | the uploader | Atomically writes up to three consecutive parts. Refusals include `UPLOAD_PART_INVALID`, `UPLOAD_SEALED` and `UPLOAD_EXPIRED`. |
 | `finalizeUpload` | the uploader | answers `verified`, or `failed` with `UPLOAD_INCOMPLETE`, `UPLOAD_DIGEST_MISMATCH` or `UPLOAD_TYPE_MISMATCH` |
 | `cancelUpload` | the uploader | a file taken out of a draft is gone at once |
 | `submit` with `attachments` | the uploader | 1–5 verified uploads of this sender for this conversation; the text and the Bot targets may be empty (`ATTACHMENT_REQUIRED`, `ATTACHMENT_LIMIT`) |
-| `readAttachmentPart` | whoever reads the conversation now | `ATTACHMENT_REVOKED` after a take-back or a recall; a member who left gets `MEMBERSHIP_REQUIRED` |
+| `readAttachmentParts` | whoever reads the conversation now | Reads up to five consecutive parts. After a take-back or recall it returns `ATTACHMENT_REVOKED`. A member who left gets `MEMBERSHIP_REQUIRED`. |
 | `revokeAttachment` | the sender | one change to the message: the file stays listed as taken back |
 
 A message stores `attachments: [{attachmentId, name, mime, byteLength, sha256, revoked?}]`. There are no download links: every read goes through the service and is checked against the conversation's readers at that moment (L4). A daily job removes uploads no message took.
@@ -408,7 +408,7 @@ A message stores `attachments: [{attachmentId, name, mime, byteLength, sha256, r
 **The Bot's model (Desktop host and runtime).**
 
 1. When a task starts, the host chooses files: those of the message that asked, then of the message it answers, then of the other messages the Bot has not seen, newest first — together at most 5 files and 20 MiB. Files taken back are not chosen.
-2. The host reads each one through `readAttachmentPart` as the Bot's maintainer (who reads the conversation), and checks length and digest. A file that was taken back in the meantime is left out. Any other failure ends the try before a permit is spent, and the task is tried again.
+2. The host uses `readAttachmentParts` as the Bot's maintainer and checks the length and digest. Unavailable or damaged files spend part of the download budget and are skipped. A transient service failure ends the try before a permit is spent, so the task can retry.
 3. The batch handed to the worker lists the files with their bytes (`files`, in the private transport file). Each message still names its own files in `attachments`.
 4. The worker checks every file again, takes the bytes out of the batch before anything is journaled, and writes them into the transcript row of the asking message: a PNG or JPEG as an image block, a PDF as a document block, a text file as text (at most 256 KiB of it, with `shownBytes` saying where it was cut). Each file is preceded by a label with its message, name, type, length and digest.
 5. A batch whose files do not match what it says is refused before anything is kept.

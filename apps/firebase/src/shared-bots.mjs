@@ -7,11 +7,12 @@ import { serviceScope } from './hosted-bot-service.mjs';
 import { confirmShareDelivery } from './dataset-message-grant.mjs';
 import { confirmVisualizationDelivery, fail as visualizationError, visualizationChannelEnabled } from './team-visualization-contract.mjs';
 import { allowedPrivateSource } from './lingxi-data-sources.mjs';
+import { isMediaType } from './team-media-format.mjs';
 import { contentPreview, messagePreview } from './team-message-preview.mjs';
 import { channelMessageFields, countPostReply, mayPost } from './channel-settings.mjs';
 import { prepareSharedConversation } from './team-conversations.mjs';
 import { effectiveScope, emptyScope, scopeSize, withinPublished } from './bot-scope.mjs';
-import { attachable, cancelUpload, createUpload, finalizeUpload, putUploadPart, readAttachmentPart, revokeAttachment, taskFiles } from './team-attachments.mjs';
+import { attachable, cancelUpload, createUpload, finalizeUpload, putUploadParts, readAttachmentParts, revokeAttachment, taskFiles } from './team-attachments.mjs';
 import { approvalMs, approvalOutcome, approveReply, endSuperseded, listHeldReplies, rejectReply, supersedable } from './held-replies.mjs';
 import { bidReply, openRound, openRounds, roundState, voidRounds } from './reply-rounds.mjs';
 import { addressedBots } from './bot-address.mjs';
@@ -30,7 +31,7 @@ const grantPermit = (command, targetEpoch) => command.payload.permitNonce === un
     command.payload.deploymentId, command.payload.taskId, targetEpoch, command.payload.permitNonce);
 const nowDay = now => new Date(now).toISOString().slice(0, 10);
 const memberIdentity = (uid, member) => ({ uid, generation: member.generation });
-const readActions = new Set(['getTask', 'listTasks', 'listTriage', 'listHeldReplies', 'readArtifact', 'listArtifactRevisions', 'listSharedBots', 'listHostTasks', 'prepareTask', 'validateTask', 'listOperations', 'readTaskList', 'readList', 'listHistory', 'getTransfer', 'readTransferPart', 'readAttachmentPart']);
+const readActions = new Set(['getTask', 'listTasks', 'listTriage', 'listHeldReplies', 'readArtifact', 'listArtifactRevisions', 'listSharedBots', 'listHostTasks', 'prepareTask', 'validateTask', 'listOperations', 'readTaskList', 'readList', 'listHistory', 'getTransfer', 'readTransferPart', 'readAttachmentParts']);
 /** An offer to hand a Bot over is open for seven days. */
 const transferMs = 7 * 24 * 60 * 60 * 1000, openTransfer = state => state === 'offered' || state === 'accepted';
 const revisionLimit = 200;
@@ -106,6 +107,8 @@ function taskView(task, now) {
   return { taskId: task.taskId, conversationId: task.conversationId, sharedBotId: task.sharedBotId,
     requester: task.requester, state, createdAt: task.createdAt, deadline: task.deadline,
     epoch: task.epoch, activeSpentMs: task.activeSpentMs,
+    ...(task.mediaUnsupported ? { mediaUnsupported: true } : {}),
+    ...(task.fileInputLimited ? { fileInputLimited: true } : {}),
     ...(task.cancelRequestedAt ? { cancelRequestedAt: task.cancelRequestedAt } : {}),
     ...(task.unverifiedOperations > 0 ? { unverifiedOperations: task.unverifiedOperations } : {}),
     ...(state === 'waiting' ? { wait: { waitId: task.currentWaitId, kind: task.currentWaitKind ?? 'human_input', recipient: task.requester,
@@ -167,13 +170,15 @@ export class SharedBotsStore {
         // A start/continue grant is an unrepeatable capability, never a replayable receipt.
         if (grantsCapability(action) && receipt.granted === true) return { execute: false, taskId: p.taskId };
         // Reads recheck current ACL below; a cached read receipt must not bypass revocation.
-        if (!grantsCapability(action) && !readActions.has(action)) return receipt.response;
+        // Reopening an upload reports its current state and committed part indices.
+        if (action !== 'createUpload' && !grantsCapability(action) && !readActions.has(action)) return receipt.response;
       }
       if (privateTaskBlocked.has(action) && (await tx.get(team.collection('tasks').doc(p.taskId))).data()?.privateDataSource) {
         deny(403, 'DATA_PRIVATE_TASK');
       }
       const teamDirectory = !service && teamDoc.data().kind !== 'pair';
-      const context = { tx, team, self, identity, user, command, now, service, teamDirectory, datasetShare, fromPage: Boolean(pageAuthority), visualizationOutput };
+      const context = { tx, team, self, identity, user, command, now, service, teamDirectory, datasetShare, fromPage: Boolean(pageAuthority), visualizationOutput,
+        replayed: Boolean(receipt) };
       // A service takes only the commands its scope lists and applies its own gates; what it returns runs after the command.
       const leave = service ? await serviceScope.enter({ tx, root: team, service: teamDoc.data(), self, identity, action, payload: p, now,
         liveState: task => taskView(task, now).state }) : undefined;
@@ -234,14 +239,14 @@ export class SharedBotsStore {
       else if (action === 'bidReply') response = await bidReply(this, context);
       else if (action === 'listTriage') response = await this.triageLog(context);
       else if (action === 'createUpload') response = await createUpload(this, context);
-      else if (action === 'putUploadPart') response = await putUploadPart(this, context);
+      else if (action === 'putUploadParts') response = await putUploadParts(this, context);
       else if (action === 'finalizeUpload') response = await finalizeUpload(this, context);
       else if (action === 'cancelUpload') response = await cancelUpload(this, context);
-      else if (action === 'readAttachmentPart') response = await readAttachmentPart(this, context);
+      else if (action === 'readAttachmentParts') response = await readAttachmentParts(this, context);
       else if (action === 'revokeAttachment') response = await revokeAttachment(this, context);
       else deny(400, 'INVALID_INPUT');
       leave?.(response);
-      if (!readActions.has(action)) {
+      if (!readActions.has(action) && !(action === 'createUpload' && receipt)) {
         const saved = { schemaVersion: 1, requestDigest,
           response: grantsCapability(action) ? { execute: false, taskId: p.taskId } : response, at: now,
           ...(grantsCapability(action) ? { granted: response.execute === true } : {}) };
@@ -552,7 +557,8 @@ export class SharedBotsStore {
   async heartbeat({ tx, team, identity, command: { payload: p }, now, teamDirectory }) {
     const { ref, deployment } = await this.checkHost(tx, team, identity, p);
     tx.update(ref, { ready: p.ready, onlineUntil: p.ready ? now + 90000 : 0, checkedAt: now, healthUntil: now + 90000,
-      healthReason: p.healthReason ?? FieldValue.delete(), ...(teamDirectory && p.computer ? { computer: p.computer } : {}) });
+      healthReason: p.healthReason ?? FieldValue.delete(),
+      ...(teamDirectory && p.computer ? { computer: p.computer } : {}) });
     tx.set(team.collection('signals').doc(deployment.sharedBotId), { updatedAt: new Date(now) });
     return { onlineUntil: p.ready ? now + 90000 : 0 };
   }
@@ -624,6 +630,9 @@ export class SharedBotsStore {
     if (replyRefs.length && !reads[0].exists) deny(400, 'REPLY_REQUIRED');
     const botStart = replyRefs.length + memberRefs.length;
     if (reads.slice(replyRefs.length, botStart).some(member => !member.exists)) deny(409, 'MENTION_TARGET_REQUIRED');
+    const { attachments } = files;
+    const hasMedia = attachments.some(file => isMediaType(file.mime));
+    if (hasMedia && (!['channel', 'dm', 'bot_dm'].includes(c.kind) || service || delegation || fromPage)) deny(400, 'ATTACHMENT_TYPE');
     const bots = reads.slice(botStart), replied = replyRefs.length ? reads[0].data() : undefined;
     const author = delegation?.author ?? { kind: 'user', uid: identity.uid, displayName: self.displayName || 'Member' };
     const actor = author.kind === 'shared_bot' ? `shared_bot:${author.sharedBotId}` : author.kind === 'user' ? `user:${author.uid}` : '';
@@ -656,8 +665,9 @@ export class SharedBotsStore {
     const locks = await all(p.targets.map(id => team.collection('chatExecutionLocks').doc(hash([id, p.conversationId]))));
     for (const [i, snapshot] of quotas.entries()) if ((snapshot.data()?.used ?? 0) + increments[i] > limits[i]) deny(429, 'REQUEST_QUOTA_EXCEEDED');
     // In a Bot DM every message asks the Bot; with auto-reply on there, the Bot may still decide that one needs no answer.
-    const dmOptional = !p.privateDataSource && !delegation && !datasetShare && c.kind === 'bot_dm' && !!c.autoReply?.targets.includes(c.sharedBotId) && !!bots[0]?.data().autoReply;
-    const unaskedTasks = p.privateDataSource || delegation || fromPage ? null : await this.optionalTasks(tx, team, c, p, identity, p.targets, now, replied);
+    const dmOptional = !hasMedia && !p.privateDataSource && !delegation && !datasetShare && c.kind === 'bot_dm' && !!c.autoReply?.targets.includes(c.sharedBotId) && !!bots[0]?.data().autoReply;
+    const mediaOnly = hasMedia && !p.text.trim() && attachments.every(file => isMediaType(file.mime));
+    const unaskedTasks = p.privateDataSource || delegation || fromPage ? null : await this.optionalTasks(tx, team, c, p, identity, p.targets, now, replied, mediaOnly);
     const seq = c.lastSeq + 1, changeSeq = c.lastChangeSeq + 1;
     if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
     const tasks = p.targets.map(sharedBotId => ({ sharedBotId, taskId: admissionId(p.messageId, sharedBotId) }));
@@ -670,14 +680,14 @@ export class SharedBotsStore {
       ...(p.mentionEntities?.length ? mentionFields(p.mentionEntities, p.targets.map(id => `shared_bot:${id}`))
         : tasks.length ? { mentions: p.targets.map(id => `shared_bot:${id}`) } : {}),
       ...(datasetShare ? { resourceRef: datasetShare.reference, resourceGrant: datasetShare.grant } : {}),
-      ...(p.replyTo ? { replyTo: p.replyTo } : {}), ...(files.attachments.length ? { attachments: files.attachments } : {}) });
+      ...(p.replyTo ? { replyTo: p.replyTo } : {}), ...(attachments.length ? { attachments } : {}) });
     files.attach(p.messageId);
     tx.create(ref.collection('changes').doc(p.changeId), { seq: changeSeq, messageId: p.messageId, operation: 'create',
       actorUid: identity.uid, generation: identity.generation, textDigest: createHash('sha256').update(sharedText).digest('hex'), at,
       submissionDigest: digest, submissionReceipt: response });
     tx.update(ref, { lastSeq: seq, lastChangeSeq: changeSeq, lastChange: { id: p.changeId, seq: changeSeq },
       // A message of files alone is listed by their names.
-      lastMessage: { id: p.messageId, seq, at, author, preview: contentPreview(sharedText, files.attachments) } });
+      lastMessage: { id: p.messageId, seq, at, author, preview: contentPreview(sharedText, attachments) } });
     for (const [i, target] of tasks.entries()) {
       const task = queuedTask({ ...target, conversationId: p.conversationId, messageId: p.messageId,
         changeId: p.changeId, seq, requester: identity, bot: bots[i].data(), lockUntil: locks[i].data()?.until ?? 0, now, optional: dmOptional, visibility: 'asked',
@@ -706,11 +716,11 @@ export class SharedBotsStore {
    * A new message also ends what the Chat's Bots were still doing about the earlier ones: the replies held for their maintainers that nobody asked for
    * (`held-replies.mjs`) and the rounds that have not been settled. Reads only, so it runs before the message is written; `write` creates the tasks in the same transaction.
    */
-  async optionalTasks(tx, team, c, { conversationId, messageId, changeId, text, mentionEntities }, identity, asked, now, replied) {
+  async optionalTasks(tx, team, c, { conversationId, messageId, changeId, text, mentionEntities }, identity, asked, now, replied, mediaOnly = false) {
     const held = await supersedable(tx, team, c, conversationId), open = await openRounds(tx, team, c, conversationId);
     const end = () => { endSuperseded(tx, team, held, now); voidRounds(tx, team, open, now); };
     const settings = c.autoReply, forPeople = !asked.length && mentionEntities?.length && (settings?.humanMentions ?? 'quiet') === 'quiet';
-    const ids = !asked.length && !forPeople && ['group', 'channel'].includes(c.kind) ? (settings?.targets ?? []).filter(id => c.participants.includes(`shared_bot:${id}`)
+    const ids = !mediaOnly && !asked.length && !forPeople && ['group', 'channel'].includes(c.kind) ? (settings?.targets ?? []).filter(id => c.participants.includes(`shared_bot:${id}`)
       && (!c.executionPolicy || c.executionPolicy.targets.includes(id))) : [];
     if (!ids.length) return { write() { end(); } };
     const all = refs => tx.getAll(...refs);
@@ -1088,9 +1098,11 @@ export class SharedBotsStore {
         conversationId: task.conversationId, messageId: task.messageId, requester: task.requester, maintainer: task.maintainer,
         unasked: unasked(task, gate.c), heldAt: now, expiresAt, unverifiedOperations: task.unverifiedOperations, visibility: task.visibility,
         result: { outcome: 'completed', text: p.text, finishedAt: p.finishedAt, inputGrantIds: p.inputGrantIds, outputAudience: p.outputAudience, usage: p.usage,
+          ...(p.mediaUnsupported ? { mediaUnsupported: true } : {}),
+          ...(p.fileInputLimited ? { fileInputLimited: true } : {}),
           ...(p.document ? { document: p.document } : {}), ...(p.readFiles ? { readFiles: p.readFiles } : {}), ...(p.revises ? { revises: p.revises } : {}) } });
       // The Chat is free for its Bot again at once; the deadline is now the time the maintainer has.
-      tx.update(ref, { state: 'awaiting_approval', resultDigest, usage: p.usage, finishedAt: p.finishedAt, heldAt: now, deadline: expiresAt });
+      tx.update(ref, { state: 'awaiting_approval', resultDigest, ...(p.mediaUnsupported ? { mediaUnsupported: true } : {}), ...(p.fileInputLimited ? { fileInputLimited: true } : {}), usage: p.usage, finishedAt: p.finishedAt, heldAt: now, deadline: expiresAt });
       if (lock?.taskId === p.taskId) tx.delete(lockRef);
       tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
       return { taskId: task.taskId, state: 'awaiting_approval', replyId: null, artifactId: null };
@@ -1112,7 +1124,7 @@ export class SharedBotsStore {
       || base.revision >= revisionLimit || base.digest === hash(p.document));
     const allowed = gate.allowed && !stale;
     // The run that asked another Bot for this reply, if it still waits for it: the reply goes to it, not to the Chat (B8).
-    return { base, stale, allowed, silent: gate.postingDenied || (unasked(task, gate.c) && !(allowed && p.outcome === 'completed')), handBack: await handBackOf(tx, team, task) };
+    return { base, stale, allowed, silent: gate.postingDenied || ((p.mediaUnsupported || p.fileInputLimited) && !p.text) || (unasked(task, gate.c) && !(allowed && p.outcome === 'completed')), handBack: await handBackOf(tx, team, task) };
   }
   /**
    * A finished result enters its Chat: the reply as a message of the Bot, its document as an artifact revision, and the task as what that came to. The one
@@ -1138,7 +1150,7 @@ export class SharedBotsStore {
       teamId: team.id, conversationId: task.conversationId, messageId: replyId,
     }, identity.uid, rich, now, task.taskId);
     // Shown on the reply as its sources, and kept on the task as the record of what the model was given.
-    const read = allowed && p.outcome === 'completed' ? await taskFiles(tx, team, task, p.readFiles) : [];
+    const read = allowed && p.outcome === 'completed' ? await taskFiles(tx, team, task, p.readFiles, !unasked(task, gate.c)) : [];
     const artifactId = silent || !allowed || !p.document ? null : p.revises ? p.revises.artifactId : hash([p.taskId, 'document']);
     if (!silent) this.botMessage(tx, gate, task, bot, identity, now, { messageId: replyId, changeId,
       text: allowed ? p.text : stale ? '文档已被修改或不可用，本次修改未保存。请重新提问。' : gate.refusal,
@@ -1161,6 +1173,8 @@ export class SharedBotsStore {
     const state = task.unverifiedOperations > 0 ? 'needs_reconciliation' : settled;
     // No restricted body, document or diagnostic trace is persisted in shared projections/receipts.
     tx.update(ref, { state, resultDigest: more.resultDigest, replyId: silent ? null : replyId, artifactId, usage: p.usage, finishedAt: p.finishedAt, deliveredAt: now,
+      ...(allowed && p.mediaUnsupported ? { mediaUnsupported: true } : {}),
+      ...(allowed && p.fileInputLimited ? { fileInputLimited: true } : {}),
       ...(read.length ? { readFiles: read.map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 })) } : {}),
       ...(state === settled ? {} : { reconciledState: settled }), ...shown(task, silent ? null : replyId, state), ...(more.approval ? { approval: more.approval } : {}) });
     return { taskId: task.taskId, state, replyId: silent ? null : replyId, artifactId };

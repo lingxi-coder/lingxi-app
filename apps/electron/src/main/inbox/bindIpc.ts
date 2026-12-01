@@ -1,5 +1,5 @@
 import type { ipcMain, BrowserWindow, IpcMainInvokeEvent } from 'electron';
-import type { InboxCommand } from '../../../../../packages/inbox/contracts.js';
+import type { InboxCommand, InboxCursor } from '../../../../../packages/inbox/contracts.js';
 import { CH_INBOX, CH_INBOX_CHANGED, CH_INBOX_NOTIFICATION } from '../../shared/inbox.js';
 import type { InboxService } from './service.js';
 
@@ -21,6 +21,7 @@ export function bindInboxIpc(
   rendererUrl: string,
 ) {
   const release = new Map<number, () => void>();
+  const frames = new Map<number, number>();
   ipc.handle(CH_INBOX, async (event: IpcMainInvokeEvent, input: unknown) => {
     const target = windows().find(
       (w) => !w.isDestroyed() && event.sender === w.webContents && event.senderFrame === w.webContents.mainFrame,
@@ -31,17 +32,21 @@ export function bindInboxIpc(
       const c = input as Record<string, unknown>;
       const uid = c.uid;
       let value: unknown;
-      if (c.type === 'visible') {
+      if (['visible', 'pendingNotificationPresentation', 'acknowledgeNotificationPresentation'].includes(c.type as string)) {
         const sender = event.sender,
           id = sender.id;
         if (!release.has(id)) {
-          const navigate = (_e: unknown, _url: string, inPlace: boolean, main: boolean) => {
-            if (main && !inPlace) service.release(id);
+          const navigate = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
+            if (details.isMainFrame && !details.isSameDocument) {
+              frames.set(id, (frames.get(id) ?? 0) + 1);
+              service.release(id);
+            }
           };
           const destroyed = () => {
             service.release(id);
             release.get(id)?.();
             release.delete(id);
+            frames.delete(id);
           };
           const focus = () => service.focusChanged();
           target.on('focus', focus);
@@ -55,8 +60,10 @@ export function bindInboxIpc(
             sender.off('destroyed', destroyed);
           });
         }
+      }
+      if (c.type === 'visible') {
         service.setVisible(
-          id,
+          event.sender.id,
           c.sessionId as string | null,
           c.key as string | null,
           () => !target.isDestroyed() && target.isFocused() && target.isVisible(),
@@ -70,6 +77,22 @@ export function bindInboxIpc(
         if (uid !== null && (typeof uid !== 'string' || !uid || uid.length > 128)) throw new Error('INVALID_INPUT');
         if (c.type === 'request') value = await service.request(uid, c.command as InboxCommand);
         else if (c.type === 'badge') value = await service.badge(uid);
+        else if (c.type === 'localNotificationPage') value = await service.localNotificationPage(uid, c.after as InboxCursor | undefined);
+        else if (c.type === 'notificationSnapshot') value = await service.notificationSnapshot(uid);
+        else if (c.type === 'pendingNotificationActivations')
+          value = target.isFocused() ? service.pendingNotificationActivations(uid) : [];
+        else if (c.type === 'acknowledgeNotificationActivation' && typeof c.id === 'string')
+          service.acknowledgeNotificationActivation(uid, c.id);
+        else if (c.type === 'pendingNotificationPresentation' ||
+                 (c.type === 'acknowledgeNotificationPresentation' && typeof c.id === 'string')) {
+          const sender = event.sender.id, frame = frames.get(sender);
+          const foreground = () => !target.isDestroyed() && target.isVisible() && target.isFocused() &&
+            frame === frames.get(sender) && event.senderFrame === target.webContents.mainFrame;
+          if (c.type === 'pendingNotificationPresentation')
+            value = await service.pendingNotificationPresentation(uid, sender, foreground);
+          else value = foreground() && service.acknowledgeNotificationPresentation(uid, sender, c.id as string);
+        }
+        else if (c.type === 'messageBadge') value = service.messageBadge(uid);
         else if (c.type === 'conversationSummarySync' && uid && typeof c.key === 'string') {
           value =
             'enabled' in c
@@ -93,7 +116,7 @@ export function bindInboxIpc(
   });
   const stopNotices = service.onNotification((notice) => {
     const window = windows().find(
-      (w) => !w.isDestroyed() && w.isFocused() && trustedFrame(rendererUrl, w.webContents.mainFrame?.url),
+      (w) => !w.isDestroyed() && w.isFocused() && w.isVisible() && trustedFrame(rendererUrl, w.webContents.mainFrame?.url),
     );
     window?.webContents.send(CH_INBOX_NOTIFICATION, notice);
   });
@@ -104,6 +127,7 @@ export function bindInboxIpc(
       service.release(id);
     }
     release.clear();
+    frames.clear();
     stopChanges();
     stopNotices();
     ipc.removeHandler(CH_INBOX);

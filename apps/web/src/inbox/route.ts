@@ -1,27 +1,9 @@
-import { inboxKey, type InboxItem, type InboxNoticeTarget } from '../../../../packages/inbox/contracts';
+import { inboxKey, type InboxRoute, type InboxNotice, type InboxNoticeTarget } from '../../../../packages/inbox/contracts';
 import { remoteSessionRoute } from '../app/router';
-const safe = /^[A-Za-z0-9_-]{1,128}$/u;
-export function noticeTargetFromSearch(search: string): InboxNoticeTarget | undefined {
-  const params = new URLSearchParams(search);
-  if (!params.has('through') && !params.has('preview')) return;
-  const raw = params.get('through'),
-    through = raw && /^\d+$/u.test(raw) ? Number(raw) : -1;
-  const messageId = params.get('messageId') ?? params.get('message'),
-    taskId = params.get('taskId') ?? params.get('task');
-  const gen = params.get('generation'),
-    key = params.get('inbox');
-  return {
-    through:
-      Number.isSafeInteger(through) && (!messageId || safe.test(messageId)) && (!taskId || safe.test(taskId))
-        ? through
-        : -1,
-    ...(messageId && safe.test(messageId) ? { messageId } : {}),
-    ...(taskId && safe.test(taskId) ? { taskId } : {}),
-    ...(gen ? { generation: Number(gen) } : {}),
-    ...(key ? { key } : {}),
-  };
-}
-export function sourceRoute(row: InboxItem, target?: InboxNoticeTarget): string | undefined {
+import { appendInboxNoticeTarget } from './noticeTarget';
+export { noticeTargetFromSearch } from './noticeTarget';
+
+export function sourceRoute(row: InboxRoute, target?: InboxNoticeTarget): string | undefined {
   const { ref } = row;
   if (
     inboxKey(ref) !== row.key ||
@@ -46,13 +28,20 @@ export function sourceRoute(row: InboxItem, target?: InboxNoticeTarget): string 
     params.set('team', ref.sourceId);
     params.set('chat', ref.conversationId);
   }
-  if (target) {
-    params.set('preview', '1');
-    params.set('through', String(target.through));
-    params.set('inbox', row.key);
-    params.set('generation', String(ref.generation));
-    if (target.messageId) params.set('message', target.messageId);
-    if (target.taskId) params.set('task', target.taskId);
-  }
+  if (target) appendInboxNoticeTarget(params, { ...target, key: row.key, generation: ref.generation });
   return path + '?' + params;
+}
+
+/** A canonical key can name a team or service without granting access to its content. */
+export function noticeRoute(notice: InboxNotice): InboxRoute | undefined {
+  const parts = /^(team|service|assistant):([A-Za-z0-9_-]{1,128}):([A-Za-z0-9_-]{1,128})$/u.exec(notice.key);
+  if (!parts || !Number.isSafeInteger(notice.generation) || notice.generation < 1) return;
+  const [key, kind, sourceId, conversationId] = parts;
+  const ref = { kind: kind as InboxRoute['ref']['kind'], sourceId: sourceId!, conversationId: conversationId!, generation: notice.generation };
+  if (notice.route) {
+    if (notice.route.key === key && inboxKey(notice.route.ref) === key && notice.route.ref.generation === notice.generation)
+      return notice.route;
+    return;
+  }
+  if (ref.kind !== 'assistant') return { key, ref, category: ref.kind };
 }

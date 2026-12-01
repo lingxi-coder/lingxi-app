@@ -815,7 +815,7 @@ struct RootView: View {
 
     }
 
-    /// The app shell: five tabs (Chats / Bots / Teams / Friends / Settings) with the onboarding wizard and the
+    /// The five primary tabs with Settings, the onboarding wizard, and the
     /// engine's permission-prompt presenter above them.
     private var rootStack: some View {
         ZStack {
@@ -856,6 +856,9 @@ struct RootView: View {
             await refreshLocalInbox()
         }
         .task(id: inboxCatalog) { await refreshLocalInbox() }
+        .background {
+            LocalInboxActionObserver(model: source.model) { await refreshLocalInbox(retryPendingActions: true) }
+        }
         .onChange(of: source.model.streaming) { _, streaming in
             if !streaming { Task { await refreshLocalInbox() } }
         }
@@ -872,6 +875,20 @@ struct RootView: View {
         }
         .onChange(of: inbox.notificationPreview) { _, preview in
             if preview == nil { inboxNoticeSheet = nil }
+        }
+        .onChange(of: inbox.notificationOffer) { _, offer in
+            guard let offer, let teamID = offer.offerId else { return }
+            if offer.result == "accepted" {
+                teamsWorkspace.selectTeam(teamID)
+                navigation.tabs.select(.teams)
+            } else {
+                navigation.tabs.friendsRequest = .offer(teamID: teamID)
+                navigation.tabs.select(.friends)
+            }
+            inbox.clearNotificationOffer()
+        }
+        .alert("inbox_notice_unavailable", isPresented: Binding(get: { inbox.notificationUnavailable }, set: { inbox.notificationUnavailable = $0 })) {
+            Button("common_close", role: .cancel) {}
         }
         .sheet(item: $inboxNoticeSheet, onDismiss: { inbox.dismissNotificationPreview() }) { preview in
             InboxNoticePreviewView(preview: preview, loadAssistant: { await localAssistantPreviewText(preview) }) {
@@ -913,7 +930,7 @@ struct RootView: View {
                     UnifiedInboxView(open: openInboxRow, openProjects: {
                         showsInbox = false
                         navigation.showSidebar()
-                    })
+                    }, openSettings: { navigation.showSettings(.main, origin: .chats) })
                 }
             } else {
                 assistantChatsTab(wide: wide)
@@ -1004,13 +1021,19 @@ struct RootView: View {
         hasUnsavedConversationMedia = false
     }
 
-    private func refreshLocalInbox() async {
+    private func refreshLocalInbox(retryPendingActions: Bool = false) async {
         let catalog = inboxCatalog
         let account = inbox.uid
-        let projection = await Task.detached(priority: .utility) { InboxLocalSession.load(catalog) }.value
-        guard catalog == inboxCatalog, !Task.isCancelled, account == inbox.uid else { return }
-        localInboxRows = projection.sessions
-        inbox.updateLocal(rows: projection.rows, activity: projection.activity)
+        for delay in retryPendingActions ? [0, 150, 450] : [0] {
+            if delay > 0 {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            }
+            let projection = await Task.detached(priority: .utility) { InboxLocalSession.load(catalog) }.value
+            guard catalog == inboxCatalog, !Task.isCancelled, account == inbox.uid else { return }
+            localInboxRows = projection.sessions
+            inbox.updateLocal(rows: projection.rows, activity: projection.activity)
+            if !projection.activity.values.contains(where: { $0.notificationActions == nil }) { break }
+        }
     }
 
     #if canImport(harness_runtimeFFI)
@@ -1126,6 +1149,13 @@ struct RootView: View {
                     }
                         .toolbar {
                             if navigation.path.isEmpty {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button("settings_title_main", systemImage: "gearshape") {
+                                        navigation.showSettings(.main, origin: .chats)
+                                    }
+                                    .labelStyle(.iconOnly)
+                                    .accessibilityIdentifier("settings.gear")
+                                }
                                 ToolbarItem(placement: .topBarLeading) {
                                     Button("session_details_messages", systemImage: "bubble.left.and.bubble.right") {
                                         navigation.closeSidebar()
@@ -1562,7 +1592,7 @@ struct RootView: View {
             }
     }
 
-    /// Settings is a tab root; pushed pages return through its app-owned stack and jump origin.
+    /// Settings closes to its origin after navigating within its own stack.
     private var settingsTab: some View {
         SettingsHost(
             store: settingsStore,
@@ -1752,10 +1782,8 @@ struct RootView: View {
                     else if assistantVisibleResults[rowID] == uuid { assistantVisibleResults.removeValue(forKey: rowID) }
                 },
                 onInboxJumpToLatest: {
-                    guard let ref = localInboxContext, let row = inbox.row(ref) else { return }
                     inboxPreviewSession = nil
                     inbox.dismissNotificationPreview()
-                    inbox.markRead([row])
                 }
             )
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -5027,6 +5055,34 @@ enum ConversationSessionRestorePolicy {
             return nil
         }
         return confirmedSessionID
+    }
+}
+
+private struct LocalInboxActionObserver: View {
+    @ObservedObject var model: ConversationModel
+    let refresh: () async -> Void
+
+    private struct Trigger: Equatable {
+        let sessionID: String
+        let inputs: [UInt64]
+        let approvals: [UInt64]
+    }
+
+    private var trigger: Trigger {
+        #if canImport(harness_runtimeFFI)
+        let approvals = model.pendingPermissions.map(\.requestId)
+        #else
+        let approvals: [UInt64] = []
+        #endif
+        return Trigger(sessionID: model.activeSessionId, inputs: model.pendingQuestions.map(\.requestId), approvals: approvals)
+    }
+
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0).task(id: trigger) {
+            guard !model.activeSessionId.isEmpty else { return }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            await refresh()
+        }
     }
 }
 

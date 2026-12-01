@@ -6,8 +6,13 @@ enum InboxCategory: String, Codable, CaseIterable, Sendable {
     case assistant, friend, team, service
 }
 
-enum InboxNotificationMode: String, Codable, Sendable {
+enum InboxNotificationMode: String, Codable, CaseIterable, Sendable {
     case all, mentions, none
+
+    func previousMode(whenChangingTo mode: Self, saved: Self?) -> Self? {
+        if mode == .none { return self == .none ? saved : self }
+        return nil
+    }
 }
 
 struct InboxRef: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -38,6 +43,26 @@ struct InboxRef: Codable, Equatable, Hashable, Identifiable, Sendable {
         (1...128).contains(value.utf8.count) && value.utf8.allSatisfy { byte in
             (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) || byte == 45 || byte == 95
         }
+    }
+}
+
+struct TeamUnreadSignal: Equatable, Sendable {
+    let revision: Int
+    let sourceID: String?
+
+    // A nil scope requests a full authorized total. An empty scope means
+    // only unrelated Inbox fields changed.
+    static func affected(previous: [String: TeamUnreadSignal]?, current: [String: TeamUnreadSignal]) -> Set<String>? {
+        guard let previous, !previous.contains(where: { $0.value.revision > 0 && current[$0.key] == nil })
+        else { return nil }
+        var sources = Set<String>()
+        for (shard, signal) in current {
+            let last = previous[shard]?.revision ?? 0
+            guard signal.revision != last else { continue }
+            guard signal.revision == last + 1, let id = signal.sourceID, InboxRef.safe(id) else { return nil }
+            sources.insert(id)
+        }
+        return sources
     }
 }
 
@@ -81,9 +106,13 @@ struct InboxRow: Codable, Equatable, Identifiable, Sendable {
     var offline = false
     var pinOrder: Int64?
     var notificationMode = InboxNotificationMode.mentions
+    var notificationModeBeforeMute: InboxNotificationMode?
     var archived = false
 
     var id: String { key }
+    var unmutedNotificationMode: InboxNotificationMode {
+        notificationModeBeforeMute == .all ? .all : .mentions
+    }
     var isUnread: Bool { manualUnread || unreadCount > 0 }
     var unread: InboxUnread { InboxUnread(count: unreadCount, manual: manualUnread) }
     var needsAttention: Bool { pendingActionCount > 0 || mentionCount > 0 || attentionKind != nil }
@@ -94,12 +123,12 @@ struct InboxRow: Codable, Equatable, Identifiable, Sendable {
         sourceRevision >= 0 && stateRevision >= 0 && manualUnreadRevision >= 0
     }
 
-    func frozenRead(through: Int? = nil) -> InboxRead {
+    func frozenRead(through: Int? = nil, observesFailure: Bool = true) -> InboxRead {
         InboxRead(key: key, generation: ref.generation,
                   through: min(sourceCursor, max(0, through ?? sourceCursor)),
                   manualUnreadRevision: manualUnreadRevision,
                   observedPendingActionRevision: pendingActionRevision,
-                  observedFailureRevision: failureRevision)
+                  observedFailureRevision: observesFailure ? failureRevision : nil)
     }
 
     /// The list response and the selected conversation can arrive in either order.
@@ -163,9 +192,13 @@ struct InboxListRequest {
     let archived: Bool
     let searchPrefix: String?
     let after: InboxCursor?
+    var includeSignals = false
+    var includeVersions = false
 
     var requestValues: [String: Any] {
         var values: [String: Any] = ["action": "list", "filter": filter.rawValue, "archived": archived]
+        if includeSignals { values["includeSignals"] = true }
+        if includeVersions { values["includeVersions"] = true }
         values["category"] = category?.rawValue ?? "messages"
         if let searchPrefix { values["searchPrefix"] = searchPrefix }
         if let after { values["after"] = after.requestValues }
@@ -176,6 +209,8 @@ struct InboxListRequest {
 struct InboxPage: Codable, Sendable {
     let items: [InboxRow]
     let next: InboxCursor?
+    var signals: [String: Int]?
+    var versions: [String: String]?
 }
 
 struct InboxRead: Codable, Equatable, Sendable {
@@ -229,8 +264,11 @@ struct InboxOperation: Codable, Equatable, Identifiable, Sendable {
     var manualUnreadRevision: Int?
     var expectedManualUnreadRevision: Int?
     var expectedPreferencesRevision: Int?
+    var expectedDMReceiptsRevision: Int?
+    var precedingDMReceiptsOperationID: String?
     var observedPendingActionRevision: Int?
     var observedFailureRevision: Int?
+    var preserveManualUnread: Bool?
     var preferences: InboxPreferencePatch?
     var summary: InboxAssistantSummary?
     var enabled: Bool?
@@ -286,7 +324,8 @@ struct InboxOperation: Codable, Equatable, Identifiable, Sendable {
         case .markRead:
             guard manualUnreadRevision == newer.manualUnreadRevision,
                   observedPendingActionRevision == newer.observedPendingActionRevision,
-                  observedFailureRevision == newer.observedFailureRevision else { return nil }
+                  observedFailureRevision == newer.observedFailureRevision,
+                  preserveManualUnread == newer.preserveManualUnread else { return nil }
             result.through = max(through ?? 0, newer.through ?? 0)
         case .preferences:
             guard expectedPreferencesRevision == newer.expectedPreferencesRevision else { return nil }
@@ -366,8 +405,56 @@ struct InboxAssistantActivity: Codable, Equatable, Sendable {
     var pendingActionRevision: Int?
     var failureAt: Int64?
     var failureRevision: Int?
+    var exactPendingActions: InboxAssistantPendingActions?
 
     enum ActionKind: String, Codable, Sendable { case approval, input }
+
+    var notificationActions: [InboxAssistantPendingAction]? {
+        pendingActionCount == 0 ? [] : exactPendingActions?.actions
+    }
+}
+
+struct InboxAssistantPendingAction: Codable, Equatable, Sendable {
+    let id: String
+    let kind: InboxAssistantActivity.ActionKind
+}
+
+struct InboxAssistantPendingActions: Codable, Equatable, Sendable {
+    static let limit = 100
+    static let byteLimit = 16_384
+    let at: Int64
+    let actions: [InboxAssistantPendingAction]
+
+    private struct Sidecar: Decodable {
+        struct Lease: Decodable {
+            let key: UUID
+            let kind: InboxAssistantActivity.ActionKind
+        }
+        let revision: Int
+        let at: Int64
+        let leases: [Lease]
+    }
+
+    static func decode(_ data: Data, for activity: InboxAssistantActivity) -> Self? {
+        guard (1...byteLimit).contains(data.count), (1...limit).contains(activity.pendingActionCount),
+              let revision = activity.pendingActionRevision, revision >= 0,
+              let sidecar = try? JSONDecoder().decode(Sidecar.self, from: data),
+              sidecar.revision == revision, sidecar.at >= 0,
+              sidecar.leases.count == activity.pendingActionCount else { return nil }
+        let actions = sidecar.leases.map { lease in
+            InboxAssistantPendingAction(id: InboxFiles.accountKey(lease.key.uuidString.lowercased()), kind: lease.kind)
+        }
+        guard Set(actions.map(\.id)).count == actions.count else { return nil }
+        return Self(at: sidecar.at, actions: actions.sorted { $0.id < $1.id })
+    }
+}
+
+struct InboxPrivateNoticeVersions: Encodable, Equatable, Sendable {
+    var through: Int?
+    var failureRevision: Int?
+    var pendingActionIds: [String]?
+
+    var isEmpty: Bool { through == nil && failureRevision == nil && pendingActionIds == nil }
 }
 
 struct InboxAssistantReadEntry: Codable, Equatable, Sendable {
@@ -429,6 +516,43 @@ struct InboxAssistantSummary: Codable, Equatable, Sendable {
         return activity.previewKind == nil ? "idle" : "completed"
     }
 
+    func privateNoticeVersions(key: String, retained: [NotificationRow]) -> InboxPrivateNoticeVersions {
+        var versions = InboxPrivateNoticeVersions()
+        func has(_ kind: String, _ revision: Int) -> Bool {
+            let id = NotificationRow.localID(key: key, kind: kind, revision: revision)
+            return retained.contains { row in
+                row.id == id && row.key == key && row.kind == kind && row.localResultRevision == nil
+            }
+        }
+        if let actions = activity.notificationActions {
+            let matches = actions.filter { action in
+                let id = NotificationRow.localActionNoticeID(key: key, actionID: action.id)
+                return retained.contains { row in
+                    row.id == id && row.key == key && row.localActionID == action.id && row.kind == action.kind.rawValue
+                }
+            }.map(\.id)
+            if !matches.isEmpty { versions.pendingActionIds = matches }
+        }
+        if activity.failed {
+            let revision = activity.failureRevision ?? activity.sourceRevision
+            if has("failure", revision) { versions.failureRevision = revision }
+        }
+        if let previewKind = activity.previewKind, activity.cursor > 0 {
+            let kind = previewKind == "failure" ? "failure" : "completion"
+            let retainedResult = retained.contains { row in
+                guard row.key == key, row.kind == kind, row.through == activity.cursor else { return false }
+                if let revision = row.localResultRevision {
+                    return row.id == NotificationRow.localID(key: key, kind: kind, revision: revision)
+                }
+                // Completion rows from before the result marker are always result events.
+                return kind == "completion" || (row.id == NotificationRow.localID(key: key, kind: kind, revision: activity.sourceRevision) &&
+                    row.lastActivityAt == activity.lastMeaningfulAt)
+            }
+            if retainedResult { versions.through = activity.cursor }
+        }
+        return versions
+    }
+
     func updating(_ input: InboxRow) -> InboxRow {
         let read = min(activity.cursor, max(input.readThrough, activity.baselineCursor))
         var row = input
@@ -468,6 +592,7 @@ struct InboxAccountState: Codable, Equatable, Sendable {
         var manualUnreadRevision = 0
         var pinOrder: Int64?
         var notificationMode = InboxNotificationMode.mentions
+        var notificationModeBeforeMute: InboxNotificationMode?
         var archived = false
         var preferencesRevision: Int?
     }
@@ -475,13 +600,13 @@ struct InboxAccountState: Codable, Equatable, Sendable {
     var queue: [InboxOperation] = []
     var personal: [String: Personal] = [:]
     var drafts: [String: Data] = [:]
-    var delivered: [String: Int64] = [:]
     var assistantSync = false
     var assistantGenerations: [String: Int] = [:]
     var assistantConsentRevision: Int?
     var assistantSharing: [String: InboxAssistantSharing]?
     var readBatch: InboxReadBatch?
     var peerReceipts = false
+    var peerReceiptsRevision: Int?
 
     static let maxEntries = 10_000
     static let maxQueueBytes = 16 * 1024 * 1024
@@ -502,6 +627,38 @@ struct InboxAccountState: Codable, Equatable, Sendable {
             throw InboxStorageError.queueFull
         }
         queue = candidate
+    }
+
+    mutating func retireAssistantWrites(for sources: Set<String>) {
+        queue.removeAll { operation in
+            guard operation.action != .assistantSync,
+                  let ref = InboxRef(key: operation.key, generation: operation.generation) else { return false }
+            return ref.kind == .assistant && sources.contains(ref.sourceId)
+        }
+    }
+
+    mutating func reconcileReceiptConflict(enabled: Bool, revision: Int) {
+        let last = queue.last { $0.action == .peerReceipts }
+        // A stale opt-in needs fresh consent. The latest explicit opt-out can be rebased.
+        queue.removeAll { $0.action == .peerReceipts && ($0.id != last?.id || $0.enabled != false) }
+        if let index = queue.firstIndex(where: { $0.action == .peerReceipts }) {
+            queue[index].id = UUID().uuidString
+            queue[index].expectedDMReceiptsRevision = revision
+            queue[index].precedingDMReceiptsOperationID = nil
+        }
+        peerReceipts = enabled
+        peerReceiptsRevision = revision
+    }
+
+    func assistantReadAfterPublication(_ operation: InboxOperation, generation: Int) -> InboxOperation? {
+        guard assistantSync, sharesAssistant(operation.key), let activity = operation.summary?.activity,
+              let through = personal[operation.key].map({ min($0.readThrough, activity.cursor) }),
+              through > activity.baselineCursor else { return nil }
+        var restore = InboxOperation(InboxRead(key: operation.key, generation: generation, through: through,
+                                              manualUnreadRevision: 0, observedPendingActionRevision: nil,
+                                              observedFailureRevision: nil))
+        restore.preserveManualUnread = true
+        return restore
     }
 
     func sharesAssistant(_ key: String) -> Bool { assistantSharing?[key]?.enabled ?? true }
@@ -527,13 +684,17 @@ struct InboxAccountState: Codable, Equatable, Sendable {
         var value = personal[row.key].flatMap { $0.generation == row.ref.generation || row.ref.kind == .assistant ? $0 : nil }
             ?? Personal(generation: row.ref.generation, readThrough: row.readThrough,
                         manualUnread: row.manualUnread, manualUnreadRevision: row.manualUnreadRevision,
-                        pinOrder: row.pinOrder, notificationMode: row.notificationMode, archived: row.archived,
+                        pinOrder: row.pinOrder, notificationMode: row.notificationMode,
+                        notificationModeBeforeMute: row.notificationModeBeforeMute, archived: row.archived,
                         preferencesRevision: row.preferencesRevision)
         value.generation = row.ref.generation
         switch operation.action {
         case .markRead:
             value.readThrough = max(value.readThrough, operation.through ?? 0)
-            if value.manualUnreadRevision == operation.manualUnreadRevision { value.manualUnread = false }
+            if operation.preserveManualUnread != true, value.manualUnread && value.manualUnreadRevision == operation.manualUnreadRevision {
+                value.manualUnread = false
+                value.manualUnreadRevision += 1
+            }
         case .markUnread:
             if operation.expectedManualUnreadRevision == nil ||
                 operation.expectedManualUnreadRevision == max(value.manualUnreadRevision, row.manualUnreadRevision) {
@@ -547,7 +708,10 @@ struct InboxAccountState: Codable, Equatable, Sendable {
                 value.preferencesRevision = revision + 1
                 if patch.clearPin == true { value.pinOrder = nil }
                 if let pinOrder = patch.pinOrder { value.pinOrder = pinOrder }
-                if let mode = patch.notificationMode { value.notificationMode = mode }
+                if let mode = patch.notificationMode {
+                    value.notificationModeBeforeMute = value.notificationMode.previousMode(whenChangingTo: mode, saved: value.notificationModeBeforeMute)
+                    value.notificationMode = mode
+                }
                 if let archived = patch.archived { value.archived = archived }
             }
         case .assistantSummary, .assistantRemove, .assistantSync, .peerReceipts: break
@@ -563,17 +727,18 @@ struct InboxAccountState: Codable, Equatable, Sendable {
         }
     }
 
-    mutating func admitDelivery(_ event: String, now: Int64, expiresAt: Int64) -> Bool {
-        delivered = delivered.filter { $0.value > now }
-        guard now < expiresAt, delivered[event] == nil else { return false }
-        delivered[event] = now + Self.deliveryLifetime
-        return true
-    }
+
 }
 
 /// A visible message may advance the cumulative cursor only when every
 /// earlier sequence after the current read cursor has also been exposed.
 struct InboxReadVisibility {
+    static func isExposed(top: CGFloat, bottom: CGFloat, viewport: CGFloat) -> Bool {
+        let height = bottom - top
+        let visible = min(viewport, bottom) - max(0, top)
+        return height > 0 && viewport > 0 && visible >= min(height, viewport) * 0.1
+    }
+
     private var seen: Set<Int> = []
     private var through = 0
 

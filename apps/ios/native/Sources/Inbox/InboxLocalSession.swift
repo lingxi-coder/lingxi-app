@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct InboxLocalSession: Equatable, Sendable {
@@ -41,6 +42,22 @@ struct InboxLocalSession: Equatable, Sendable {
         return page
     }
 
+    private static func pendingActions(at directory: URL, activity: InboxAssistantActivity) -> InboxAssistantPendingActions? {
+        guard activity.pendingActionCount > 0, activity.pendingActionCount <= InboxAssistantPendingActions.limit,
+              let info = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              info.isDirectory == true, info.isSymbolicLink != true else { return nil }
+        let path = directory.appending(path: "actions.json")
+        let limit = InboxAssistantPendingActions.byteLimit
+        guard let file = try? path.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              file.isRegularFile == true, file.isSymbolicLink != true, let bytes = file.fileSize,
+              (1...limit).contains(bytes) else { return nil }
+        let descriptor = Darwin.open(path.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard descriptor >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        guard let data = try? handle.read(upToCount: limit + 1) else { return nil }
+        return InboxAssistantPendingActions.decode(data, for: activity)
+    }
+
     static func load(_ catalog: [InboxLocalSession]) -> Projection {
         let root = activityDirectory
         guard let raw = try? String(contentsOf: root.appending(path: "source-id"), encoding: .utf8),
@@ -59,10 +76,13 @@ struct InboxLocalSession: Equatable, Sendable {
                                title: entry.session.title, context: entry.context,
                                lastActivityAt: Int64(entry.session.updatedAt.timeIntervalSince1970 * 1_000),
                                archived: entry.session.isArchived)
-            let path = root.appending(path: id + "/summary.json")
+            let directory = root.appending(path: id, directoryHint: .isDirectory)
+            let path = directory.appending(path: "summary.json")
             if let data = try? Data(contentsOf: path), data.count <= 4_096,
-               let activity = try? decoder.decode(InboxAssistantActivity.self, from: data),
-               activity.sourceId == sourceID, (0...activity.cursor).contains(activity.baselineCursor) {
+               var activity = try? decoder.decode(InboxAssistantActivity.self, from: data),
+               activity.sourceId == sourceID, activity.cursor >= 0, activity.sourceRevision >= 0,
+               activity.pendingActionCount >= 0, (0...activity.cursor).contains(activity.baselineCursor) {
+                activity.exactPendingActions = pendingActions(at: directory, activity: activity)
                 result.activity[ref.key] = activity
                 row = InboxAssistantSummary(activity: activity).updating(row)
                 switch activity.previewKind {

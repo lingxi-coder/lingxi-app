@@ -18,11 +18,12 @@ export interface TeamsSidebarProps {
   onOpenSettings(opener?: HTMLButtonElement): void;
   /** Show Bot services in the Teams page, and go back to the Team when a conversation is chosen. */
   onOpenServices(): void;
-  onConversationSelected(): void;
+  onConversationSelected(id: string): void;
+  onOpenDetails?(id: string, opener?: HTMLElement): void;
 }
 
 /** The sidebar in Teams mode: the workspace's own sidebar, or a way to sign in when there is no account to open it for. */
-export function TeamsSidebar({ teams, locale, query, initialInvite, onInviteHandled, onShowTeams, onOpenSettings, onOpenServices, onConversationSelected }: TeamsSidebarProps) {
+export function TeamsSidebar({ teams, locale, query, initialInvite, onInviteHandled, onShowTeams, onOpenSettings, onOpenServices, onConversationSelected, onOpenDetails }: TeamsSidebarProps) {
   const { workspace, snapshot, signedIn } = teams;
   if (!signedIn) return <nav className="no-drag teams-sidebar desktop-sidebar-list" aria-label={tr('teams_title')} style={listStyle}><TeamsSignIn compact /></nav>;
   if (!workspace || !snapshot) return <div className="no-drag teams-sidebar" style={listStyle}><p role="status" style={noteStyle}>{tr('desktop_teams_loading')}</p></div>;
@@ -31,7 +32,7 @@ export function TeamsSidebar({ teams, locale, query, initialInvite, onInviteHand
     <div className="no-drag teams-sidebar" style={hostStyle} onClickCapture={onShowTeams}>
       <TeamSidebar workspace={workspace} snapshot={snapshot} locale={locale} query={query} renderAvatar={renderTeamAvatar}
         initialInvite={initialInvite} onInviteHandled={onInviteHandled} onOpenSettings={onOpenSettings}
-        onOpenServices={workspace.api.services && workspace.api.serviceMessages ? onOpenServices : undefined} onConversationSelected={onConversationSelected} />
+        onOpenServices={workspace.api.services && workspace.api.serviceMessages ? onOpenServices : undefined} onConversationSelected={onConversationSelected} onOpenDetails={onOpenDetails} />
     </div>
   );
 }

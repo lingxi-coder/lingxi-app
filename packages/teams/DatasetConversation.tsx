@@ -163,8 +163,8 @@ export function DatasetShareForm({ api, resource, destination, generation, local
   </>;
 }
 
-export function DatasetConversationPicker({ api, destination, generation, locale, participantName, sharedBot }: {
-  api: TeamsApi; destination: Destination; generation: number; locale: string; participantName(uid: string): string; sharedBot?: string;
+export function DatasetConversationPicker({ api, destination, generation, locale, participantName, sharedBot, onClose }: {
+  api: TeamsApi; destination: Destination; generation: number; locale: string; participantName(uid: string): string; sharedBot?: string; onClose(): void;
 }) {
   const t = useTeamsText(locale);
   const dialog = useRef<HTMLDialogElement>(null), heading = useId();
@@ -175,15 +175,16 @@ export function DatasetConversationPicker({ api, destination, generation, locale
   const [sharing, setSharing] = useState(false);
   const [error, setError] = useState('');
   const sequence = useRef(0);
-  if (!api.datasets) return null;
+  const { team, conversation } = destination;
 
-  async function discover(scope: string, cursor?: string): Promise<void> {
+  const discover = useCallback(async (scope: string, cursor?: string): Promise<void> => {
+    if (!api.datasets) return;
     const current = ++sequence.current;
     setError('');
     setBusy(true);
     if (!cursor) { setItems([]); setChoice(undefined); }
     try {
-      const source = scope === 'chat' ? { kind: 'conversation', destination } : { kind: 'mine', ...(scope === 'team' ? { team: destination.team } : {}) };
+      const source = scope === 'chat' ? { kind: 'conversation', destination: { team, conversation } } : { kind: 'mine', ...(scope === 'team' ? { team } : {}) };
       const next = await api.datasets!<Discovery>(request('', 'discover', { scope: source, ...(cursor ? { after: cursor } : {}) }));
       if (current !== sequence.current) return;
       setDiscovery({ scope, cursor: next.cursor });
@@ -194,17 +195,19 @@ export function DatasetConversationPicker({ api, destination, generation, locale
         setError(codeOf(failure));
       }
     } finally { if (current === sequence.current) setBusy(false); }
-  }
+  }, [api, team, conversation]);
+
+  useEffect(() => {
+    const node = dialog.current;
+    if (!node) return;
+    if (!node.open) node.showModal();
+    if (sequence.current === 0) void discover('personal');
+  }, [discover]);
 
   const locked = busy || sharing;
-  return <>
-    <button type="button" className="tw-link" onClick={() => {
-      dialog.current?.showModal();
-      void discover('personal');
-    }}>{t('tw_dataset_add')}</button>
-    <dialog ref={dialog} className="tw-dialog tw-data-record" aria-labelledby={heading}
+  return <dialog ref={dialog} className="tw-dialog tw-data-record" aria-labelledby={heading}
       onCancel={event => { if (locked) event.preventDefault(); }}
-      onClose={() => { ++sequence.current; setBusy(false); setChoice(undefined); }}>
+      onClose={() => { ++sequence.current; onClose(); }}>
       <div className="tw-dialog-panel">
         <h2 id={heading} className="tw-dialog-title">{t('tw_dataset_add')}</h2>
         <label>{t('tw_dataset_location')} <select value={discovery.scope} disabled={locked}
@@ -228,8 +231,7 @@ export function DatasetConversationPicker({ api, destination, generation, locale
           onBusy={setSharing} onPublished={() => dialog.current?.close()} />}
         <form method="dialog"><button type="submit" className="tw-btn" disabled={locked}>{t('common_close')}</button></form>
       </div>
-    </dialog>
-  </>;
+    </dialog>;
 }
 
 export function SharedDatasetCard({ api, reference, via, locale }: {

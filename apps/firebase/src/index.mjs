@@ -13,11 +13,12 @@ import { onDocumentCreated, onDocumentUpdated, onDocumentWritten } from 'firebas
 import { getFunctions } from 'firebase-admin/functions';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import { info } from 'firebase-functions/logger';
-import { hasNotificationRollout,inboxNotificationEnabled } from './inbox-rollout.mjs';
-import { onTeamMessageCreated } from './team-message-push.mjs';
 import { InboxStore } from './inbox-store.mjs';
 import { InboxDelivery } from './inbox-delivery.mjs';
-import { InboxJobs } from './inbox-jobs.mjs';
+import { InboxJobs, inboxBootstrapID } from './inbox-jobs.mjs';
+import { digest, messageUnreadJobID } from './inbox-model.mjs';
+import { enqueueInvitationSweep, manager, reconcileInvitationOfferPage, retireRemovedInvitation } from './invitation-offers.mjs';
+import { notificationStartTime } from './notification-cutover.mjs';
 import { HeldReplyJobs, becameHeld } from './held-reply-jobs.mjs';
 import { ReplyRoundJobs, becameCandidate, becameWinner } from './reply-round-jobs.mjs';
 import { mirrorFriendChat, mirrorFriendRead } from './friend-summary.mjs';
@@ -30,6 +31,7 @@ import { createPushHandler, PushStore } from './push.mjs';
 import { PAIR_CONVERSATION_ID, createTeamsHandler, datasetBodyLimit, teamProfileBodyLimit, TeamsStore } from './teams.mjs';
 import { FriendsStore, friendNotifier } from './friends.mjs';
 import { sweepUploads } from './team-attachments.mjs';
+import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
 import { OAuth2Client } from 'google-auth-library';
 import { deliverDatasetTaskOutput } from './dataset-task-delivery.mjs';
 import { createPrivateDatasetFetch } from './dataset-cloud-run.mjs';
@@ -88,13 +90,18 @@ export const pushApi = onRequest({ region: 'us-central1', minInstances: 0, maxIn
 });
 
 const teamsDb = getFirestore(app);
-// Friends share teamsApi and the (default) database. Email lookup uses Admin Auth; pushes use the Team push path.
+const notificationsStartAt = notificationStartTime(process.env.NOTIFICATIONS_START_AT);
 const friendsStore = new FriendsStore(teamsDb, Date.now, { auth: getAuth(app),
+  notificationsStartAt,
   notify: friendNotifier({ db: teamsDb, pushStore, messaging: getMessaging(app) }) });
 
 export const prunePushRegistrations = onSchedule({ schedule: 'every 24 hours', timeZone: 'Etc/UTC',
   region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1,
-  serviceAccount: pushServiceAccount }, async () => { await pushStore.prune(); await friendsStore.prune(); await sweepUploads(teamsDb); });
+  serviceAccount: pushServiceAccount }, async () => { await pushStore.prune(); await friendsStore.prune(); });
+
+export const pruneTeamUploads = onSchedule({ schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
+  region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1,
+  serviceAccount: pushServiceAccount }, async () => { await sweepUploads(teamsDb); });
 
 const datasetOrigin = process.env.LINGXI_DATASET_ORIGIN;
 const datasetGateway = createDatasetGateway(datasetOrigin,
@@ -140,7 +147,8 @@ export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxI
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
   const url = new URL(req.url, 'https://teams.internal');
-  const limit = teamProfileBodyLimit(url.pathname) ?? datasetBodyLimit(url.pathname);
+  const limit = teamProfileBodyLimit(url.pathname) ?? datasetBodyLimit(url.pathname)
+    ?? (req.method === 'POST' && url.pathname === '/v1/teams/messages' ? attachmentWriteRequestBytes : undefined);
   if (limit && req.rawBody?.byteLength > limit) {
     res.status(413).json({ error: { code: 'REQUEST_TOO_LARGE' } });
     return;
@@ -155,16 +163,17 @@ export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxI
 // The source change receipts are committed with the conversation transaction by
 // both SDK and HTTP writers. Eventarc and Cloud Tasks use the same ordered fold.
 const enqueue = async (payload, id, delay = 0) => {
+  const worker = payload.type === 'messageUnreadBackfill' ? 'inboxUnreadBackfill' : 'inboxWork';
   const opts = { scheduleDelaySeconds: delay, dispatchDeadlineSeconds: 540, ...(id ? { id } : {}) };
   try {
-    await getFunctions(app).taskQueue('locations/us-central1/functions/inboxWork').enqueue(payload, opts);
+    await getFunctions(app).taskQueue(`locations/us-central1/functions/${worker}`).enqueue(payload, opts);
   } catch (e) {
     if (e.code !== 'functions/task-already-exists') throw e;
   }
 };
-const inbox = new InboxStore(teamsDb,Date.now,enqueue,cost=>info('inbox.fanout',cost));
+const inbox = new InboxStore(teamsDb,Date.now,enqueue,cost=>info('inbox.fanout',cost),notificationsStartAt);
 const delivery = new InboxDelivery({ db: teamsDb, pushStore, messaging: getMessaging(app), enqueue });
-const heldReplies = new HeldReplyJobs({ db: teamsDb, pushStore, messaging: getMessaging(app), enqueue });
+const heldReplies = new HeldReplyJobs({ db: teamsDb, enqueue, notificationsStartAt });
 const replyRounds = new ReplyRoundJobs({ db: teamsDb, enqueue });
 const jobs = new InboxJobs(inbox, delivery, enqueue, heldReplies, replyRounds);
 const triggerOpts = {
@@ -176,18 +185,37 @@ const triggerOpts = {
   serviceAccount: pushServiceAccount,
   retry: true
 };
-export const inboxWork = onTaskDispatched(
-  {
-    region: 'us-central1',
-    memory: '512MiB',
-    timeoutSeconds: 540,
-    serviceAccount: pushServiceAccount,
-    invoker: [pushServiceAccount],
-    retryConfig: { maxAttempts: 20, minBackoffSeconds: 2, maxBackoffSeconds: 120 },
-    rateLimits: { maxConcurrentDispatches: 16 }
-  },
-  req => jobs.run(req.data)
-);
+const inboxWorkerOpts = {
+  region: 'us-central1',
+  memory: '512MiB',
+  timeoutSeconds: 540,
+  serviceAccount: pushServiceAccount,
+  invoker: [pushServiceAccount],
+  retryConfig: { maxAttempts: 20, minBackoffSeconds: 2, maxBackoffSeconds: 120 }
+};
+function recordInboxDispatch({ data, scheduledTime, retryCount, queueName }) {
+  const eta = Number(scheduledTime);
+  const scheduledAt = Number.isFinite(eta) && eta > 0 ? eta * 1000 : Date.parse(scheduledTime);
+  if (Number.isFinite(scheduledAt))
+    info('inbox.taskLag', { type: data.type, queue: queueName, lagMs: Math.max(0, Date.now() - scheduledAt), retryCount });
+}
+export const inboxWork = onTaskDispatched({ ...inboxWorkerOpts, rateLimits: { maxConcurrentDispatches: 16 } }, async req => {
+  recordInboxDispatch(req);
+  // Move already queued Messages pages across when the worker is updated.
+  if (req.data.type === 'messageUnreadBackfill') return enqueue(req.data, req.id);
+  if (req.data.type === 'invitationAuthoritySweep') return reconcileInvitationOfferPage(teamsDb, enqueue, req.data, Date.now());
+  if (req.data.type === 'notificationSweep') {
+    info('inbox.notificationSweep', await jobs.notificationSweep(req.data));
+    return;
+  }
+  return jobs.run(req.data);
+});
+export const inboxUnreadBackfill = onTaskDispatched({ ...inboxWorkerOpts,
+  rateLimits: { maxConcurrentDispatches: 2, maxDispatchesPerSecond: 2 }
+}, req => {
+  recordInboxDispatch(req);
+  if (req.data.type === 'messageUnreadBackfill') return jobs.run(req.data);
+});
 const inboxHandler = createTeamsHandler({
   inbox: {
     execute: async (uid, p) => {
@@ -196,13 +224,7 @@ const inboxHandler = createTeamsHandler({
     }
   },
   verifyToken: token => getAuth(app).verifyIdToken(token, true),
-  origins: [
-    'https://lingxios.net',
-    'https://lingxi-5e4b2.web.app',
-    'https://lingxi-5e4b2.firebaseapp.com',
-    'http://localhost:5173',
-    'http://127.0.0.1:5173'
-  ]
+  origins: browserOrigins
 });
 export const inboxApi = onRequest(
   {
@@ -228,29 +250,20 @@ export const inboxApi = onRequest(
     res.status(response.status).send(Buffer.from(await response.arrayBuffer()));
   }
 );
-const refOf = (kind, { sourceId, teamId, conversationId }) => ({
+const refOf = (kind, { sourceId, conversationId }) => ({
   kind,
-  sourceId: sourceId ?? teamId,
+  sourceId,
   conversationId
 });
 export const onDatasetTaskDelivery = onDocumentCreated(
   { ...triggerOpts, document: 'datasetV2Deliveries/{deliveryId}', retry: true },
   event => deliverDatasetTaskOutput(teamsDb, event.params.deliveryId));
 
-export const onTeamMessage = onDocumentCreated(
-  { ...triggerOpts, maxInstances: 2, document: 'teams/{teamId}/conversations/{conversationId}/messages/{messageId}' },
-  async e=>{
-    const work=[jobs.wake(refOf('team',e.params))];
-    if(hasNotificationRollout()) work.push(onTeamMessageCreated({db:teamsDb,pushStore,messaging:getMessaging(app),...e.params,
-      original:e.data?.data(),includeRecipient:uid=>!inboxNotificationEnabled(uid)}));
-    const results=await Promise.allSettled(work),failure=results.find(r=>r.status==='rejected');
-    if(failure) throw failure.reason;
-  }
-);
+// Both SDK rules and server writers advance the conversation ledger with each message commit.
 const conversationTrigger = (collection, kind) =>
-  onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}' }, e =>
-    jobs.conversation(refOf(kind, e.params), e.data.before.data(), e.data.after.data())
-  );
+  onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}' }, e => {
+    return jobs.conversation(refOf(kind, e.params), e.data.before.data(), e.data.after.data(), e.data.after.updateTime);
+  });
 export const onInboxTeamConversation = conversationTrigger('teams', 'team');
 export const onInboxServiceConversation = conversationTrigger('services', 'service');
 const readTrigger = (collection, kind) =>
@@ -268,9 +281,16 @@ export const onInboxServiceRead = readTrigger('services', 'service');
 const membershipTrigger = (collection, kind) =>
   onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/members/{uid}' }, async e => {
     const { uid, sourceId } = e.params;
-    if (e.data.before.data()?.generation === e.data.after.data()?.generation) return;
-    await enqueue({type:'reconcile',uid,kind,sourceId});
-    if (e.data.after.exists) await enqueue({type:'scanConversations',uid,kind,sourceId});
+    const before = e.data.before.data(), after = e.data.after.data();
+    const generationChanged = before?.generation !== after?.generation;
+    const work = [];
+    if (kind === 'team' && manager(before) && (!manager(after) || generationChanged))
+      work.push(enqueueInvitationSweep(enqueue, { teamId: sourceId, senderUid: uid, eventId: e.id }));
+    if (generationChanged) {
+      work.push(enqueue({type:'reconcile',uid,kind,sourceId}));
+      if (e.data.after.exists) work.push(enqueue({type:'scanConversations',uid,kind,sourceId}));
+    }
+    await Promise.all(work);
   });
 export const onInboxTeamMember = membershipTrigger('teams', 'team');
 export const onInboxServiceMember = membershipTrigger('services', 'service');
@@ -285,8 +305,10 @@ const taskTrigger = (collection, kind) =>
       generation: task.requester.generation
     };
     const work = [jobs.run({ type: 'task', uid: task.requester.uid, ref, taskId: e.params.taskId })];
-    // A reply just held for its Bot's maintainer: its time limit and the maintainer's push. Only a Team holds replies.
-    if (kind === 'team' && becameHeld(e.data.before.data(), e.data.after.data())) work.push(heldReplies.held(e.params.sourceId, e.params.taskId));
+    const before = e.data.before.data(), after = e.data.after.data();
+    if (kind === 'team' && (becameHeld(before, after) ||
+        (before?.state === 'awaiting_approval' && after?.state !== 'awaiting_approval')))
+      work.push(heldReplies.held(e.params.sourceId, e.params.taskId, after?.heldAt ? after : before));
     // A task that opens a reply round, and one that wins it: the round's two timers (`reply-round-jobs.mjs`). Only a Team has rounds.
     if (kind === 'team' && becameCandidate(e.data.before.data(), e.data.after.data())) work.push(replyRounds.candidate(e.params.sourceId, e.params.taskId));
     if (kind === 'team' && becameWinner(e.data.before.data(), e.data.after.data())) work.push(replyRounds.winner(e.params.sourceId, e.params.taskId));
@@ -295,21 +317,62 @@ const taskTrigger = (collection, kind) =>
   });
 export const onInboxTeamTask = taskTrigger('teams', 'team');
 export const onInboxServiceTask = taskTrigger('services', 'service');
+const botNotificationPolicyTrigger = (collection, kind) =>
+  onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/sharedBots/{botId}' }, e => {
+    const before = e.data.before.data()?.identity, after = e.data.after.data()?.identity;
+    if (!before || (before.revision === after?.revision && before.state === after?.state)) return;
+    return enqueue({ type: 'botNotificationPolicy', kind, eventId: e.id, ...e.params },
+      digest('botNotificationPolicy', e.id));
+  });
+export const onInboxTeamBotPolicy = botNotificationPolicyTrigger('teams', 'team');
+export const onInboxServiceBotPolicy = botNotificationPolicyTrigger('services', 'service');
 export const onInboxNotice = onDocumentCreated({ ...triggerOpts, document: 'users/{uid}/inboxNotices/{id}' }, e =>
   delivery.onNotice(e.params.uid, e.params.id)
 );
+export const onNotificationOfferRemoved = onDocumentWritten({
+  ...triggerOpts, document: 'users/{uid}/teamOffers/{offerId}'
+}, async e => {
+  const previous = e.data.before.data(), current = e.data.after.data();
+  if (!previous?.version || current?.version === previous.version) return;
+  return retireRemovedInvitation(teamsDb, e.params.uid, e.params.offerId, previous.version, Date.now());
+});
+export const pruneNotifications = onSchedule({
+  schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
+  memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3
+}, async e => {
+  const cutoff = Date.parse(e.scheduleTime);
+  await Promise.all(['history', 'pending'].map(sweep => jobs.queueNotificationSweep(sweep, cutoff)));
+});
 export const onInboxReadBatch = onDocumentCreated({...triggerOpts,document:'users/{uid}/inboxReadBatches/{id}'},
   e=>enqueue({type:'readBatch',uid:e.params.uid,id:e.params.id}));
 export const onInboxBootstrap = onDocumentCreated(
-  { ...triggerOpts, document: 'users/{uid}/inboxJobs/bootstrap' },
-  e => enqueue({ type: 'bootstrap', uid: e.params.uid })
+  { ...triggerOpts, document: 'users/{uid}/inboxJobs/{jobId}' },
+  e => {
+    const { uid, jobId } = e.params;
+    if (jobId === messageUnreadJobID) return enqueue({ type: 'messageUnreadBackfill', uid });
+    if (['bootstrap', inboxBootstrapID].includes(jobId)) return enqueue({ type: 'bootstrap', uid, jobId });
+  }
 );
 export const onInboxSourceBinding = onDocumentWritten(
   { ...triggerOpts, document: 'users/{uid}/inboxSources/{sourceId}' },
   e => {
-    if (!e.data.after.data()?.enabled) return enqueue({type:'reconcile',uid:e.params.uid,kind:'assistant',sourceId:e.params.sourceId});
+    const before = e.data.before.data(), after = e.data.after.data();
+    if (!after?.enabled && (before?.enabled !== false || !after))
+      return enqueue({ type: 'reconcile', uid: e.params.uid, kind: 'assistant', sourceId: e.params.sourceId },
+        digest('assistantSourceReconcile', e.id));
   }
 );
+export const onInboxAssistantConsent = onDocumentWritten({
+  ...triggerOpts, document: 'users/{uid}/inboxSources/{sourceId}/checkpoints/{conversationId}'
+}, e => {
+  const before = e.data.before.data(), after = e.data.after.data();
+  const revision = after?.notificationPruneConsentRevision;
+  if (revision === undefined || (before?.generation === after.generation &&
+      before?.notificationPruneConsentRevision === revision)) return;
+  return inbox.pruneAssistantConsent(e.params.uid, {
+    ...refOf('assistant', e.params), generation: after.generation
+  }, revision);
+});
 const scopePolicyTrigger = (collection, kind) =>
   onDocumentUpdated(
     {
@@ -320,7 +383,11 @@ const scopePolicyTrigger = (collection, kind) =>
       const before = e.data.before.data(),
         after = e.data.after.data();
       if (before.state === after.state && JSON.stringify(before.audience) === JSON.stringify(after.audience)) return;
-      await enqueue({type:'scanMembers',kind,sourceId:e.params.sourceId});
+      const sourceId = e.params.sourceId;
+      const work = [enqueue({type:'scanMembers',kind,sourceId})];
+      if (kind === 'team' && before.state === 'active' && after.state !== 'active' && before.kind !== 'pair')
+        work.push(enqueueInvitationSweep(enqueue, { teamId: sourceId, eventId: e.id }));
+      await Promise.all(work);
     }
   );
 export const onInboxServicePolicy = scopePolicyTrigger('services', 'service');

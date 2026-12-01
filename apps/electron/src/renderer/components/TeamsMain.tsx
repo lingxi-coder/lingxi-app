@@ -1,15 +1,15 @@
 import { useMemo, useState } from 'react';
 import type { TeamMember } from '../../../../../packages/teams';
 import { InviteFriendsDialog, InviteNotice, MemberFriendDialog } from '../../../../../packages/teams/friend-dialogs';
-import { HostedServices } from '../../../../../packages/teams/HostedServices';
+import { HostedServices, type HostedServicesProps } from '../../../../../packages/teams/HostedServices';
 import { serviceLink, type HostedServicesApi } from '../../../../../packages/teams/hosted-service';
 import { ChannelJoinDialog } from '../../../../../packages/teams/ChannelManagement';
 import type { ChannelInvite } from '../../../../../packages/teams/channel-settings';
 import type { ChannelPostTarget } from '../../../../../packages/teams/share';
+import { DesktopTeamVoice } from './DesktopTeamVoice';
 import { TeamConversationView } from '../../../../../packages/teams/TeamConversationView';
 import { TeamDetailsDrawer } from '../../../../../packages/teams/TeamDetailsDrawer';
-import { TeamSettingsPage } from '../../../../../packages/teams/TeamSettingsPage';
-import { TeamSettingsSurface, type useTeamSettings } from '../../../../../packages/teams/TeamSettingsSurface';
+import { TeamSettingsSurface, type TeamsPanel } from '../../../../../packages/teams/TeamSettingsSurface';
 import type { UseFriends } from '../../../../../packages/teams/useFriendsWorkspace';
 import type { UseTeams } from '../../../../../packages/teams/useTeamsWorkspace';
 import type { TeamsDrawer } from '../bridge/useTeamsDrawer';
@@ -35,9 +35,10 @@ export const renderTeamMarkdown: RenderMarkdown = text => <MarkdownContent text=
  * A member of the team can be added as a friend (D15) and, by a manager, friends can be invited to it (D26) once the window has a
  * Friends workspace. `locale` orders the friends of the picker as the Friends list is ordered (D5).
  */
-export function TeamsMain({ teams, friends, locale, drawer, settings, services, inboxTarget, notificationTarget, sharedPost, onExitPost, channelInvite, onChannelInviteHandled, onCloseServices }: { teams: UseTeams; friends: UseFriends; locale: string; drawer: TeamsDrawer;
-  settings: ReturnType<typeof useTeamSettings>;
+export function TeamsMain({ teams, friends, locale, drawer, panel, services, inboxTarget, notificationTarget, sharedPost, onExitPost, channelInvite, onChannelInviteHandled, onCloseServices, onVisibleService }: { teams: UseTeams; friends: UseFriends; locale: string; drawer: TeamsDrawer;
+  panel: TeamsPanel;
   inboxTarget?: { serviceId: string; sessionId: string };
+  onVisibleService?: HostedServicesProps['onVisibleSession'];
   notificationTarget?: InboxNoticeTarget;
   sharedPost?: ChannelPostTarget; onExitPost?(): void;
   channelInvite?: ChannelInvite; onChannelInviteHandled?(): void;
@@ -60,6 +61,7 @@ export function TeamsMain({ teams, friends, locale, drawer, settings, services, 
           <HostedServices key={snapshot.uid} api={servicesApi} uid={snapshot.uid} locale={locale}
             notificationTarget={notificationTarget}
             initialServiceId={inboxTarget?.serviceId} initialSessionId={inboxTarget?.sessionId}
+            onVisibleSession={onVisibleService}
             renderMarkdown={renderTeamMarkdown} link={id => serviceLink('https://lingxios.net', id)} onBackToTeams={onCloseServices} />
         </div>
       </div>
@@ -69,19 +71,19 @@ export function TeamsMain({ teams, friends, locale, drawer, settings, services, 
   const status = invited ? <InviteNotice names={invited} locale={locale} onDone={() => setInvited(undefined)} /> : null;
   return (
     <div className="teams-page">
-      <TeamSettingsSurface settings={settings.active ? <TeamSettingsPage key={settings.active.id} initialSection={settings.active.section}
-        workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} status={status}
-        onClose={settings.back} onOpenChat={settings.dismiss} onAddFriend={addFriend}
-        onInviteFriends={friends.workspace ? () => setInviting(snapshot.selectedTeamId) : undefined} /> : undefined}>
+      <TeamSettingsSurface controller={panel} panel={panel.hasSession ? <TeamDetailsDrawer controller={panel} workspace={workspace} snapshot={snapshot} locale={locale}
+        renderAvatar={renderTeamAvatar} status={status} width={drawer.width} onWidthChange={drawer.setWidth}
+        onClose={panel.close} onAddFriend={addFriend} onInviteFriends={friends.workspace ? () => setInviting(snapshot.selectedTeamId) : undefined} /> : undefined}>
         <div className="teams-conversation">
-          {!settings.active ? status : null}
-          <TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown}
+          {!panel.open ? status : null}
+          <DesktopTeamVoice><TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown}
             sharedPostId={sharedPost && sharedPost.teamId === snapshot.team?.id && sharedPost.conversationId === snapshot.conversation?.id ? sharedPost.postId : undefined} onExitPost={onExitPost}
-            onOpenTeamSettings={opener => settings.open('general', opener)} covered={!!settings.active}
-            onOpenChannelSettings={drawer.close} detailsOpen={drawer.open} onToggleDetails={drawer.toggle} />
+            panelId={panel.id} covered={panel.covered || !!adding || !!inviting || !!channelInvite}
+            onOpenTeamSettings={opener => panel.show({ scope: 'team', teamId: snapshot.selectedTeamId }, opener)}
+            detailsOpen={panel.open} onToggleDetails={opener => {
+              if (snapshot.conversation) panel.toggle({ scope: 'conversation', teamId: snapshot.selectedTeamId, conversationId: snapshot.conversation.id }, opener);
+            }} /></DesktopTeamVoice>
         </div>
-        {drawer.open && snapshot.conversation ? <TeamDetailsDrawer snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar}
-          width={drawer.width} onWidthChange={drawer.setWidth} onClose={drawer.close} onAddFriend={addFriend} /> : null}
       </TeamSettingsSurface>
       {channelInvite && onChannelInviteHandled ? <ChannelJoinDialog key={channelInvite.code} workspace={workspace} snapshot={snapshot} locale={locale} invite={channelInvite} onClose={onChannelInviteHandled} /> : null}
       {adding && friends.workspace && adding.teamId === snapshot.selectedTeamId ? <MemberFriendDialog workspace={friends.workspace} locale={locale} teamId={adding.teamId} member={adding.member}

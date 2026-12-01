@@ -10,16 +10,23 @@ import java.io.File
 
 /** Local state and pending writes live in no-backup storage, separately from evictable summaries. */
 internal class InboxStorage(context: Context) :
-    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "conversation-inbox.db").path, null, 1) {
+    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "conversation-inbox.db").path, null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE preferences (owner TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, name))")
         db.execSQL("CREATE TABLE pages (owner TEXT NOT NULL, cache_key TEXT NOT NULL, value TEXT NOT NULL, bytes INTEGER NOT NULL, touched INTEGER NOT NULL, PRIMARY KEY(owner, cache_key))")
         db.execSQL("CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, slot TEXT NOT NULL, admission TEXT NOT NULL, value TEXT NOT NULL, bytes INTEGER NOT NULL, failure TEXT)")
         db.execSQL("CREATE INDEX inbox_outbox_owner ON outbox(owner, id)")
-        db.execSQL("CREATE TABLE delivery (owner TEXT NOT NULL, event TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(owner, event))")
+        createNotificationDelivery(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        db.execSQL("DROP TABLE IF EXISTS delivery")
+        createNotificationDelivery(db)
+    }
+
+    private fun createNotificationDelivery(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE notification_delivery (owner TEXT NOT NULL, event TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(owner, event))")
+    }
 
     fun value(owner: String, name: String): String? = readableDatabase.rawQuery(
         "SELECT value FROM preferences WHERE owner = ? AND name = ?", arrayOf(owner, name),
@@ -169,16 +176,18 @@ internal class InboxStorage(context: Context) :
         writableDatabase.delete("outbox", "owner = ? AND failure IS NOT NULL", arrayOf(owner))
     }
 
-    fun admitDelivery(owner: String, event: String, now: Long): Boolean = write { db ->
-        db.delete("delivery", "expires <= ?", arrayOf(now.toString()))
-        db.insertWithOnConflict("delivery", null, ContentValues().apply {
-            put("owner", owner); put("event", event); put("expires", now + 7L * 24 * 60 * 60 * 1_000)
-        }, SQLiteDatabase.CONFLICT_IGNORE) >= 0
-    }
-
-    fun wasAdmitted(owner: String, event: String, now: Long): Boolean = readableDatabase.rawQuery(
-        "SELECT 1 FROM delivery WHERE owner = ? AND event = ? AND expires > ?", arrayOf(owner, event, now.toString()),
+    fun delivered(owner: String, event: String, now: Long): Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM notification_delivery WHERE owner = ? AND event = ? AND expires > ?",
+        arrayOf(owner, event, now.toString()),
     ).use { it.moveToFirst() }
+
+    fun recordDelivery(owner: String, event: String, now: Long) = write { db ->
+        db.delete("notification_delivery", "expires <= ?", arrayOf(now.toString()))
+        db.insertWithOnConflict("notification_delivery", null, ContentValues().apply {
+            put("owner", owner); put("event", event); put("expires", now + 7L * 24 * 60 * 60 * 1_000)
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+        Unit
+    }
 
     private fun <T> write(action: (SQLiteDatabase) -> T): T {
         val db = writableDatabase
@@ -205,6 +214,7 @@ internal fun InboxItem.withLocalState(previous: InboxItem?): InboxItem {
         manualUnread = previous.manualUnread,
         manualUnreadRevision = previous.manualUnreadRevision,
         archived = previous.archived, pinOrder = previous.pinOrder, notificationMode = previous.notificationMode,
+        notificationModeBeforeMute = previous.notificationModeBeforeMute,
         preferencesRevision = previous.preferencesRevision,
         unreadCount = if (ref.kind == "assistant") (sourceCursor - maxOf(baselineCursor, through)).coerceIn(0, 100).toInt() else unreadCount,
     )

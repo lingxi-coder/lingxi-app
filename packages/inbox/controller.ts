@@ -1,11 +1,10 @@
 import {
   freezeRead,
+  INBOX_PAGE_SIZE,
   matchesInboxCategory,
   orderItems,
   type InboxCategory,
   type InboxQueryCategory,
-  type InboxCursor,
-  type InboxNotice,
   type InboxFilter,
   type InboxItem,
   type InboxMutation,
@@ -13,17 +12,20 @@ import {
   type InboxPreferences,
   type InboxRequest,
   type InboxReadBatch,
+  type InboxSignalSnapshot,
+  type InboxSignalVersions,
 } from './contracts.js';
-import { browserInboxStorage, enqueue, type InboxStorage } from './storage.js';
+import { inboxSignalChanges, mergeInboxWindow } from './inbox-sync.js';
+import { browserInboxStorage, enqueue, type InboxRecord, type InboxStorage } from './storage.js';
 
 export interface InboxSnapshot {
-  cloudUnavailable?: boolean;
   items: InboxItem[];
   filter: InboxFilter;
   category?: InboxCategory;
   searchPrefix?: string;
   archived: boolean;
   badge: number;
+  messageBadge: number;
   hasMore: boolean;
   busy: boolean;
   offline: boolean;
@@ -31,12 +33,16 @@ export interface InboxSnapshot {
   pending: number;
   batchBusy?: boolean;
 }
+export type InboxWatch = (dirty: (signals?: InboxSignalSnapshot) => void, badge: (n: number) => void, error: (e: Error) => void,
+  messageBadge?: (n: number | undefined) => void, connection?: (online: boolean) => void) => () => void;
+
 interface Options {
   uid: string;
   request: InboxRequest;
   storage?: InboxStorage;
   scope?: 'messages' | 'assistant';
-  watch?: (dirty: () => void, badge: (n: number) => void, error: (e: Error) => void) => () => void;
+  initialView?: Pick<InboxSnapshot, 'filter' | 'category' | 'archived' | 'searchPrefix'>;
+  watch?: InboxWatch;
 }
 const LEASE_MS = 5 * 60_000;
 const message = (error: unknown) => (error instanceof Error ? error.message : 'INBOX_REQUEST_FAILED');
@@ -50,12 +56,22 @@ const forbidden = (error: string) =>
     'permission-denied',
     'unauthenticated',
   ].includes(error);
+function applyPreferences(row: InboxItem, patch: Partial<InboxPreferences>, expected: number): InboxItem {
+  return {
+    ...row, ...patch,
+    ...(patch.notificationMode === 'none' && row.notificationMode !== 'none'
+      ? { notificationModeBeforeMute: row.notificationMode } : {}),
+    preferencesRevision: expected + 1,
+  };
+}
+
 export class InboxController {
   private state: InboxSnapshot = {
     items: [],
     filter: 'all',
     archived: false,
     badge: 0,
+    messageBadge: 0,
     hasMore: false,
     busy: true,
     offline: false,
@@ -68,6 +84,7 @@ export class InboxController {
   private revision = 0;
   private closed = false;
   private started = false;
+  private outboxOnly = false;
   private running?: Promise<void>;
   private batchTimer?: ReturnType<typeof setTimeout>;
   private retry?: ReturnType<typeof setTimeout>;
@@ -75,12 +92,26 @@ export class InboxController {
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private stop?: () => void;
   private verifiedUntil = 0;
+  private browserOffline = false;
+  private watchOffline = false;
   private partialLocal = new Set<string>();
   private rerun = false;
   private pages = 1;
+  private signalVersions?: InboxSignalVersions;
+  private latestSignals?: InboxSignalSnapshot;
+  private changedKeys = new Set<string>();
+  private headDirty = false;
+  private syncing = false;
+  private syncRetryAt = 0;
   private owner = crypto.randomUUID();
   constructor(private options: Options) {
     this.storage = options.storage ?? browserInboxStorage;
+    if (options.initialView) this.state = { ...this.state, ...options.initialView };
+  }
+  private readStorage<T>(select: (record: Readonly<InboxRecord>) => T) {
+    return this.storage.read
+      ? this.storage.read(this.options.uid, select)
+      : this.storage.update(this.options.uid, select, () => false);
   }
   getSnapshot = () => this.state;
   get scope() {
@@ -102,26 +133,199 @@ export class InboxController {
     clearTimeout(this.expiry);
     this.expiry = setTimeout(
       () => {
-        if (this.state.offline)
-          this.set({ items: this.state.items.filter((i) => this.partialLocal.has(i.key)), hasMore: false });
+        if (this.state.offline) this.enterOffline();
       },
       Math.max(0, verifiedAt + LEASE_MS - Date.now()),
     );
   }
-  private dirty = () => {
-    clearTimeout(this.refreshTimer);
-    this.refreshTimer = setTimeout(() => {
-      void this.refresh();
-      void this.drain();
-    }, 75);
+  private enterOffline(error?: string) {
+    const expired = this.verifiedUntil <= Date.now();
+    if (expired) this.next = undefined;
+    this.set({
+      offline: true,
+      ...(error === undefined ? {} : { error }),
+      ...(expired ? { items: this.state.items.filter(item => this.partialLocal.has(item.key)), hasMore: false } : {}),
+    });
+  }
+  private onOffline = () => {
+    this.browserOffline = true;
+    this.enterOffline();
   };
+  private onOnline = () => {
+    this.browserOffline = false;
+    this.syncRetryAt = 0;
+    void this.drain();
+    if (!this.signalVersions || this.verifiedUntil <= Date.now() || this.state.error) this.dirty();
+    else if (this.headDirty || this.changedKeys.size) this.scheduleSync();
+    else if (!this.watchOffline && this.state.offline) this.set({ offline: false });
+  };
+  private onWatchConnection = (online: boolean) => {
+    const resumed = online && this.watchOffline;
+    this.watchOffline = !online;
+    if (!online) this.enterOffline();
+    if (resumed) {
+      this.syncRetryAt = 0;
+      void this.drain();
+      if (this.verifiedUntil <= Date.now() || this.state.error) this.dirty();
+    }
+  };
+  private dirty = (snapshot?: InboxSignalSnapshot) => {
+    if (snapshot) {
+      this.latestSignals = snapshot;
+      this.receiveSignals(snapshot);
+      if (!this.headDirty && !this.changedKeys.size && !this.watchOffline && !this.browserOffline &&
+          this.state.offline && !this.state.error && this.verifiedUntil > Date.now()) this.set({ offline: false });
+    } else {
+      this.headDirty = true;
+    }
+    this.scheduleSync();
+  };
+
+  private receiveSignals(snapshot: InboxSignalSnapshot) {
+    if (!this.signalVersions) {
+      if (!this.state.busy) this.headDirty = true;
+      return;
+    }
+    const update = inboxSignalChanges(this.signalVersions, snapshot);
+    if (!update) {
+      this.headDirty = true;
+      return;
+    }
+    this.signalVersions = update.versions;
+    for (const key of update.keys) {
+      if (this.scope && (this.scope === 'assistant') !== key.startsWith('assistant:')) continue;
+      this.changedKeys.add(key);
+    }
+    if (this.changedKeys.size > 200) {
+      this.changedKeys.clear();
+      this.headDirty = true;
+    }
+  }
+
+  private scheduleSync() {
+    if (this.closed || this.refreshTimer || this.state.busy || this.syncing || this.browserOffline ||
+        (!this.headDirty && !this.changedKeys.size)) return;
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      if (this.state.busy || this.syncing || this.browserOffline ||
+          (!this.headDirty && !this.changedKeys.size)) return;
+      void this.sync();
+    }, Math.max(25, this.syncRetryAt - Date.now()));
+  }
+
+  private async sync() {
+    const version = this.revision;
+    let keys: string[] = [];
+    this.syncing = true;
+    try {
+      if (this.headDirty || this.state.searchPrefix) {
+        this.headDirty = false;
+        this.changedKeys.clear();
+        await this.load(false);
+        if (this.state.offline && this.state.error && !forbidden(this.state.error)) {
+          this.headDirty = true;
+          this.syncRetryAt = Date.now() + 5000;
+        }
+        return;
+      }
+      keys = [...this.changedKeys].slice(0, INBOX_PAGE_SIZE);
+      for (const key of keys) this.changedKeys.delete(key);
+      const page = await this.options.request<InboxPage>({ action: 'inboxItems', keys });
+      if (this.closed || version !== this.revision || this.headDirty || this.state.searchPrefix) {
+        if (!this.closed && !this.headDirty) for (const key of keys) this.changedKeys.add(key);
+        return;
+      }
+      if (page.partialOffline) throw new Error('INBOX_OFFLINE');
+      const queue = this.state.pending ? await this.readStorage(record => record.queue.map(q => q.command))
+        .catch(() => []) : [];
+      if (this.closed || version !== this.revision || this.headDirty) {
+        if (!this.closed && !this.headDirty) for (const key of keys) this.changedKeys.add(key);
+        return;
+      }
+      const accepted = new Set(keys.filter(key => !this.changedKeys.has(key)));
+      if (!accepted.size) return;
+      const candidates = new Map(page.items.map(row => [row.key, row]));
+      this.applyQueuedPreferences(candidates, queue);
+      const { filter, category, archived } = this.state;
+      const queryCategory = this.queryCategory(category).category;
+      const view = { filter, category: queryCategory, archived };
+      const { items, next } = mergeInboxWindow(this.state.items, [...candidates.values()], accepted,
+        this.next, this.pages * INBOX_PAGE_SIZE, view);
+      this.next = next;
+      this.syncRetryAt = 0;
+      const offline = this.watchOffline || this.browserOffline;
+      if (items !== this.state.items || this.state.hasMore !== !!next || this.state.offline !== offline || this.state.error)
+        this.set({ items, hasMore: !!next, offline, error: '' });
+      // A delta can remove a revoked row, but only a full page can renew its cache lease.
+      await this.storage.update(this.options.uid, record => {
+        const cached = this.scope ? record.scopedCache?.[this.scope] : record.cache;
+        if (!cached) return false;
+        const window = mergeInboxWindow(cached.page.items, page.items, accepted, cached.page.next, INBOX_PAGE_SIZE,
+          { filter: 'all', archived: false, category: this.scope });
+        if (window.items === cached.page.items && window.next === cached.page.next) return false;
+        cached.page = { ...cached.page, ...window };
+        return true;
+      }, changed => changed).catch(() => {});
+    } catch (error) {
+      if (this.closed || version !== this.revision) return;
+      const reason = message(error);
+      if (forbidden(reason)) {
+        this.revision++;
+        this.purge();
+        this.set({ items: [], hasMore: false, offline: true, error: reason, badge: 0, messageBadge: 0 });
+      } else {
+        if (!this.headDirty) for (const key of keys) this.changedKeys.add(key);
+        this.syncRetryAt = Date.now() + 5000;
+        this.enterOffline(reason);
+      }
+    } finally {
+      this.syncing = false;
+      this.scheduleSync();
+    }
+  }
+
+  private purge() {
+    this.signalVersions = undefined;
+    this.latestSignals = undefined;
+    this.changedKeys.clear();
+    this.headDirty = false;
+    this.verifiedUntil = 0;
+    this.next = undefined;
+    this.partialLocal.clear();
+    void this.storage.update(this.options.uid, record => {
+      delete record.cache;
+      delete record.scopedCache;
+    }).catch(() => {});
+  }
+
+  private applyQueuedPreferences(rows: Map<string, InboxItem>, queue: InboxMutation[]) {
+    for (const command of queue) {
+      if (command.action !== 'preferences') continue;
+      const row = rows.get(command.key), expected = command.expectedPreferencesRevision;
+      if (row && row.ref.generation === command.generation && (row.preferencesRevision ?? 0) === expected)
+        rows.set(row.key, applyPreferences(row, command.patch, expected));
+    }
+  }
+  private replayOutbox = () => { void this.drain(); };
+  startOutbox() {
+    if (this.closed || this.started || this.outboxOnly) return;
+    this.outboxOnly = true;
+    globalThis.addEventListener?.('online', this.replayOutbox);
+    this.replayOutbox();
+  }
   async start() {
     if (this.started || this.closed) return;
+    globalThis.removeEventListener?.('online', this.replayOutbox);
+    this.outboxOnly = false;
     this.started = true;
+    this.browserOffline = globalThis.navigator?.onLine === false;
+    globalThis.addEventListener?.('online', this.onOnline);
+    globalThis.addEventListener?.('offline', this.onOffline);
     // Render the last authorized first page before the network request. Source access expires when offline.
     try {
-      const saved = await this.storage.update(this.options.uid, (record) => ({
-        cache: this.scope ? record.scopedCache?.[this.scope] : record.cache,
+      const defaultView = this.state.filter === 'all' && !this.state.archived && !this.state.searchPrefix;
+      const saved = await this.readStorage(record => ({
+        cache: defaultView ? (this.scope ? record.scopedCache?.[this.scope] : record.cache) : undefined,
         batch: record.batch,
         pending: record.queue.length,
       }));
@@ -151,24 +355,18 @@ export class InboxController {
       (error) => {
         if (forbidden(error.message)) {
           this.revision++;
-          this.verifiedUntil = 0;
-          this.next = undefined;
-          this.partialLocal.clear();
-          void this.storage
-            .update(this.options.uid, (record) => {
-              delete record.cache;
-              delete record.scopedCache;
-            })
-            .catch(() => {});
+          this.purge();
         }
-        this.set({
-          offline: true,
-          error: message(error),
-          ...(forbidden(error.message) ? { items: [], badge: 0, hasMore: false } : {}),
-        });
+        if (forbidden(error.message))
+          this.set({ offline: true, error: message(error), items: [], badge: 0, messageBadge: 0, hasMore: false });
+        else this.enterOffline(message(error));
       },
+      (count) => {
+        const messageBadge = count ?? 0;
+        if (this.state.messageBadge !== messageBadge) this.set({ messageBadge });
+      },
+      this.onWatchConnection,
     );
-    globalThis.addEventListener?.('online', this.dirty);
     await Promise.all([this.refresh(), this.drain()]);
   }
   async setFilter(
@@ -208,20 +406,6 @@ export class InboxController {
       return '';
     }
   }
-  notice = async (id: string) => {
-    const { item } = await this.options.request<{ item: InboxNotice }>({ action: 'notice', id });
-    if (this.closed || item.id !== id || item.lastActivityAt <= Date.now() - 30 * 86400000)
-      throw new Error('NOTICE_MISSING');
-    return item;
-  };
-  notices = async (after?: InboxCursor) => {
-    const page = await this.options.request<{ items: InboxNotice[]; next?: InboxCursor | null }>({
-      action: 'notices',
-      ...(after ? { after } : {}),
-    });
-    if (this.closed) throw new Error('INVALID_SESSION');
-    return page;
-  };
   get = async (key: string, generation?: number) => {
     const { item } = await this.options.request<{ item: InboxItem }>({
       action: 'get',
@@ -248,6 +432,7 @@ export class InboxController {
       for (let i = 0; i < requested; i++) {
         page = await this.options.request<InboxPage>({
           action: 'list',
+          ...(!append && i === 0 && this.options.watch ? { includeSignals: true } : {}),
           ...(searchPrefix ? { searchPrefix } : {}),
           filter,
           ...(archived ? { archived } : {}),
@@ -270,30 +455,25 @@ export class InboxController {
         cursor = page.next ?? null;
         if (!cursor) break;
       }
-      const queue = await this.storage
-        .update(this.options.uid, (record) => record.queue.map((q) => q.command))
-        .catch(() => []);
+      const queue = await this.readStorage(record => record.queue.map(q => q.command)).catch(() => []);
       if (this.closed || version !== this.revision) return;
-      for (const command of queue) {
-        if (command.action !== 'preferences') continue;
-        const row = rows.get(command.key),
-          expected = command.expectedPreferencesRevision;
-        if (row && row.ref.generation === command.generation && (row.preferencesRevision ?? 0) === expected) {
-          rows.set(row.key, { ...row, ...command.patch, preferencesRevision: expected + 1 });
-        }
-      }
+      this.applyQueuedPreferences(rows, queue);
       this.next = cursor;
       if (append) this.pages++;
       this.set({
         items: searchPrefix ? [...rows.values()] : [...rows.values()].sort(orderItems),
         hasMore: !!cursor,
         busy: false,
-        offline: !!first?.partialOffline,
-        cloudUnavailable: !!first?.cloudUnavailable,
+        offline: !!first?.partialOffline || this.browserOffline || this.watchOffline,
         error: '',
       });
       if (first?.partialOffline) return;
       this.partialLocal.clear();
+      if (!append && first?.signals) {
+        this.signalVersions = first.signals;
+        this.syncRetryAt = 0;
+        if (this.latestSignals) this.receiveSignals(this.latestSignals);
+      }
       this.expire(Date.now());
       if (first && !append && filter === 'all' && !category && !archived && !searchPrefix) {
         const page = first;
@@ -310,17 +490,15 @@ export class InboxController {
         busy: false,
         offline: true,
         error: reason,
+        ...(forbidden(reason) ? { messageBadge: 0 } : {}),
         ...(forbidden(reason) || this.verifiedUntil <= Date.now()
-          ? { items: [], hasMore: false, badge: 0 }
+          ? { items: forbidden(reason) ? [] : this.state.items.filter(item => this.partialLocal.has(item.key)),
+              hasMore: false, badge: 0 }
           : {}),
       });
-      if (forbidden(reason))
-        await this.storage
-          .update(this.options.uid, (record) => {
-            delete record.cache;
-            delete record.scopedCache;
-          })
-          .catch(() => {});
+      if (forbidden(reason)) this.purge();
+    } finally {
+      this.scheduleSync();
     }
   }
   markRead = (row: InboxItem) => this.mutate({ action: 'markRead', ...freezeRead(row) });
@@ -365,7 +543,7 @@ export class InboxController {
       items: this.state.items
         .map((item) =>
           item.key === row.key && item.ref.generation === row.ref.generation
-            ? { ...item, ...patch, preferencesRevision: expected + 1 }
+            ? applyPreferences(item, patch, expected)
             : item,
         )
         .sort(orderItems),
@@ -523,19 +701,25 @@ export class InboxController {
     clearTimeout(this.retry);
     let changed = false,
       rejected = '';
+    const touched = new Set<string>();
     while (!this.closed) {
+      let claimed = false;
       const head = await this.storage.update(this.options.uid, (record) => {
         const first = record.queue[0];
         if (!first) return;
-        if (!first.lease || first.lease.until <= Date.now() || first.lease.owner === this.owner)
+        if (!first.lease || first.lease.until <= Date.now() || first.lease.owner === this.owner) {
           first.lease = { owner: this.owner, until: Date.now() + 30000 };
+          claimed = true;
+        }
         return first;
-      });
+      }, () => claimed);
       if (!head || this.closed) break;
       if (head.lease?.owner !== this.owner) {
         this.retry = setTimeout(() => void this.drain(), Math.max(1, (head.lease?.until ?? 0) - Date.now()));
         break;
       }
+      if ('key' in head.command) touched.add(head.command.key);
+      else for (const entry of head.command.entries) touched.add(entry.key);
       try {
         const result = await this.options.request<{
           item?: InboxItem;
@@ -562,7 +746,7 @@ export class InboxController {
           await this.storage.update(this.options.uid, (record) => {
             if (record.queue[0]?.lease?.owner === this.owner) delete record.queue[0].lease;
           });
-          this.set({ items: [], hasMore: false, badge: 0, error: reason });
+          this.set({ items: [], hasMore: false, badge: 0, messageBadge: 0, error: reason });
           break;
         }
         if (reason === 'PREFERENCE_REVISION_CONFLICT' && head.command.action === 'preferences') {
@@ -584,7 +768,8 @@ export class InboxController {
         this.set({ error: reason, offline: !forbidden(reason) });
         if (
           !forbidden(reason) &&
-          !['INBOX_ITEM_MISSING', 'INVALID_INPUT', 'INVALID_READ_CURSOR'].includes(reason)
+          !['INBOX_ITEM_MISSING', 'INVALID_INPUT', 'INVALID_READ_CURSOR',
+            'MANUAL_REVISION_REQUIRED', 'MANUAL_REVISION_CONFLICT'].includes(reason)
         ) {
           this.retry = setTimeout(() => void this.drain(), 5000);
           break;
@@ -614,7 +799,12 @@ export class InboxController {
       });
       this.set({ pending });
     }
-    if (changed && !this.closed) await this.refresh();
+    if (changed && !this.closed && !this.outboxOnly) {
+      if (this.signalVersions && touched.size <= 200) {
+        for (const key of touched) this.changedKeys.add(key);
+        this.scheduleSync();
+      } else await this.refresh();
+    }
     if (rejected) this.set({ error: rejected });
   }
   close() {
@@ -625,7 +815,9 @@ export class InboxController {
     clearTimeout(this.batchTimer);
     clearTimeout(this.refreshTimer);
     this.stop?.();
-    globalThis.removeEventListener?.('online', this.dirty);
+    globalThis.removeEventListener?.('online', this.onOnline);
+    globalThis.removeEventListener?.('offline', this.onOffline);
+    globalThis.removeEventListener?.('online', this.replayOutbox);
     this.listeners.clear();
   }
 }

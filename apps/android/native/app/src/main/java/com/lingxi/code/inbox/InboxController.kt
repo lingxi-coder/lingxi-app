@@ -9,11 +9,16 @@ import com.google.firebase.firestore.MetadataChanges
 import com.lingxi.code.teams.TEAMS_API_ROOT
 import com.lingxi.code.teams.TeamHttp
 import com.lingxi.code.teams.TeamMessageFailure
+import com.lingxi.code.settings.NotificationPrefsStore
+import com.lingxi.code.settings.allowsInboxKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,6 +32,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -47,6 +53,9 @@ internal data class InboxState(
 )
 
 internal data class InboxSignalRevisions(val epoch: Long, val shards: Map<String, Long>)
+private data class InboxRowSignal(val revision: Long, val historyFloor: Long?, val changes: List<Change>) {
+    data class Change(val key: String, val revision: Long)
+}
 
 internal class InboxController private constructor(
     private val context: Context,
@@ -55,6 +64,7 @@ internal class InboxController private constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val store = InboxStorage(context)
+    internal val notifications = NotificationsModel(context, scope, ::request)
     private val mutable = MutableStateFlow(InboxState())
     val state = mutable.asStateFlow()
     private val projection = MutableStateFlow<Map<String, InboxItem>>(emptyMap())
@@ -64,8 +74,26 @@ internal class InboxController private constructor(
     val signalRevisions = signals.asStateFlow()
     private var signalEpoch = 0L
     private var lastServerShards: Map<String, Long>? = null
+    private var listVersions: Map<String, Long>? = null
+    private var listSignals: Map<String, InboxRowSignal>? = null
+    private val changedRowKeys = mutableSetOf<String>()
+    private var rowGap = false
+    private var rowRetryAt = 0L
+    private var rowPatchJob: Job? = null
+    private var loadedPages = 0
+    private var listRequest = 0L
     private val badgeCount = MutableStateFlow(0)
+    private val teamUnreadTotals = MutableStateFlow(TeamUnreadTotals())
+    private var teamUnreadRefresh: Job? = null
+    private var teamFullRefresh = false
+    private var teamBaselineExpired = false
+    private val dirtyTeams = mutableSetOf<String>()
+    private var writingTeams = emptySet<String>()
+    private var teamSignalRevisions: Map<String, Long>? = null
+    private var dmReceiptsRevision: Long? = null
+    private val receiptWrites = Mutex()
     private val localAssistant = MutableStateFlow<List<InboxItem>>(emptyList())
+    private val publishedAssistants = MutableStateFlow<Set<String>>(emptySet())
     private val otherAssistant = MutableStateFlow<List<InboxItem>>(emptyList())
     private val pending = MutableStateFlow<List<InboxOperation>>(emptyList())
     private val deviceIdSeed = runCatching { com.lingxi.code.push.PushRegistration.identity(context).id }
@@ -80,6 +108,7 @@ internal class InboxController private constructor(
     private var syncJob: Job? = null
     private var syncRequested = false
     private var presenceJob: Job? = null
+    private var activeAssistantLookup: Job? = null
     private var presenceOwner: Any? = null
     private val primedRefs = mutableSetOf<InboxRef>()
     private var cloudQuery = InboxQuery(category = "messages")
@@ -90,6 +119,9 @@ internal class InboxController private constructor(
     private var cloudRenewalJob: Job? = null
     private var lastCloudRenewalAttempt = 0L
     private var authorityEpoch = 0L
+    private var accountEpoch = 0L
+    private val noticeAccess = MutableStateFlow(0L)
+    val noticeAccessChanges = noticeAccess.asStateFlow()
     private var accountVerifiedAt = 0L
     private val registrations = mutableListOf<ListenerRegistration>()
     private var assistantConsent = AssistantConsent()
@@ -104,20 +136,24 @@ internal class InboxController private constructor(
     private val pendingReadKeys = mutableSetOf<String>()
     private val _foreground = MutableStateFlow(false)
     private val _activeKey = MutableStateFlow<String?>(null)
-    private val _banner = MutableStateFlow<InboxAlert?>(null)
-    val banner = _banner.asStateFlow()
+    private val _alert = MutableStateFlow<InboxAlertPresentation?>(null)
+    val alert = _alert.asStateFlow()
     private val assistantSources = mutableMapOf<String, AssistantCatalogEntry>()
     private var localOwner: String = ""
-    private val assistantPublisher = InboxAssistantPublisher(store, ::request)
+    private val assistantPublisher = InboxAssistantPublisher(store, ::request, notifications::privateNoticeVersions)
 
-    val badge = combine(badgeCount, localAssistant) { count, local ->
-        (count + local.count { it.localOnly && it.needsBadge }).coerceAtMost(100)
+    val badge = combine(badgeCount, localAssistant, projection, publishedAssistants) { count, local, confirmed, published ->
+        val localUnread = local.count { row ->
+            val mirrored = assistantCloudAllowed(row.key) && (row.key in published || confirmed[row.key]?.localOnly == false)
+            row.localOnly && row.needsBadge && !mirrored
+        }
+        (count + localUnread).coerceAtMost(100)
     }.stateIn(scope, SharingStarted.Eagerly, 0)
-    val teamUnread = projectedRows.map { rows ->
-        rows.values.filter { it.category == "team" && !it.archived }
-            .groupingBy { it.ref.sourceId }.fold(0) { count, row -> (count + maxOf(row.unreadCount, if (row.manualUnread) 1 else 0)).coerceAtMost(100) }
-    }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
-    val teamBadge = teamUnread.map { it.values.sum().coerceAtMost(100) }.stateIn(scope, SharingStarted.Eagerly, 0)
+    val teamUnread = combine(teamUnreadTotals, projection, pending, TeamUnreadTotals::badges)
+        .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+    val teamBadge = teamUnread.map { byTeam ->
+        ConversationUnread(byTeam.values.sumOf { it.count }.coerceAtMost(100), byTeam.values.any { it.manual })
+    }.stateIn(scope, SharingStarted.Eagerly, ConversationUnread(0))
 
     init {
         changeAccount(auth.currentUser?.uid)
@@ -125,9 +161,16 @@ internal class InboxController private constructor(
         scope.launch {
             com.lingxi.code.connectivity.ConnectivityObserver(context).isOnline.collect { connected ->
                 networkOnline = connected
+                notifications.networkChanged(connected)
                 mutable.update { it.copy(online = connected) }
                 if (!connected) clearSignalAuthority()
-                else if (owner != null && (state.value.failed || signals.value == null)) refreshSoon()
+                else if (owner != null) {
+                    if (rowGap || changedRowKeys.isNotEmpty()) {
+                        rowRetryAt = 0
+                        scheduleRowPatch()
+                    } else if (state.value.failed ||
+                        !isCloudInboxLeaseFresh(accountVerifiedAt, System.currentTimeMillis())) refreshSoon()
+                }
                 scheduleCloudRenewal()
             }
         }
@@ -140,6 +183,7 @@ internal class InboxController private constructor(
         val serverQuery = query.copy(search = query.searchPrefix)
         if (cloudQuery != serverQuery) {
             cloudQuery = serverQuery
+            resetRowSync()
             cloudItems = emptyList()
             next = null
             load(reset = true, allowCache = true)
@@ -161,17 +205,23 @@ internal class InboxController private constructor(
 
     private fun changeAccount(uid: String?) {
         if (owner == uid && localOwner.isNotEmpty()) return
+        val listenerEpoch = ++accountEpoch
         owner = uid
         localOwner = uid ?: "local:$deviceIdSeed"
+        notifications.accountChanged(uid, localOwner)
         registrations.forEach(ListenerRegistration::remove)
         registrations.clear()
         loadJob?.cancel()
         refreshJob?.cancel()
+        resetRowSync()
+        listSignals = null
+        next = null
         drainJob?.cancel()
         drainTimer?.cancel()
         syncJob?.cancel()
         syncRequested = false
         presenceJob?.cancel()
+        activeAssistantLookup?.cancel()
         pendingReadKeys.clear()
         cloudLeaseJob?.cancel()
         cloudRenewalJob?.cancel()
@@ -180,8 +230,18 @@ internal class InboxController private constructor(
         lastCloudRenewalAttempt = 0
         verifiedAt.clear()
         authorityEpoch++
+        noticeAccess.value++
         accountVerifiedAt = 0
         badgeCount.value = 0
+        teamUnreadRefresh?.cancel()
+        teamFullRefresh = false
+        teamBaselineExpired = false
+        dirtyTeams.clear()
+        writingTeams = emptySet()
+        teamSignalRevisions = null
+        teamUnreadTotals.value = TeamUnreadTotals()
+        publishedAssistants.value = emptySet()
+        dmReceiptsRevision = null
         pending.value = emptyList()
         cloudItems = emptyList()
         projection.value = emptyMap()
@@ -195,7 +255,7 @@ internal class InboxController private constructor(
         consentReady = false
         conversationChoices = emptyMap()
         mutable.value = InboxState(uid = uid, loading = uid != null, online = networkOnline)
-        _banner.value = null
+        _alert.value = null
         _activeKey.value = null
         activeRef = null
         presenceOwner = null
@@ -215,30 +275,64 @@ internal class InboxController private constructor(
             conversationChoices = choices + conversationChoices
             consentReady = true
             mutable.update { it.copy(syncAssistant = remoteEnabled, rejected = rejected) }
+            assistantSources.values.filter { it.route.local != null }.forEach(::reconcileAssistantActions)
             publishRows()
             launch { restoreReadBatch(uid) }
             publishAssistant()
             scheduleDrain(0)
-            launch {
-                val prefs = runCatching { request(uid, JSONObject().put("action", "accountPreferences")) }.getOrNull()
-                if (prefs != null && valid(uid)) mutable.update { it.copy(dmReceipts = prefs.optBoolean("dmReceipts")) }
-            }
+            launch { receiptWrites.withLock { refreshReceipts(uid) } }
         }
         val root = db.collection("users").document(uid)
+        registrations += root.collection("notificationBadges").limit(16).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+            if (!valid(uid) || listenerEpoch != accountEpoch) return@addSnapshotListener
+            if (error?.code in firestoreAuthorityErrors) invalidateCloud(uid)
+            else if (error != null) notifications.listenerUnavailable()
+            else if (snapshot?.metadata?.isFromCache == true) notifications.cachedBadges()
+            else if (snapshot?.metadata?.isFromCache == false && !snapshot.metadata.hasPendingWrites()) {
+                notifications.badges(snapshot.documents.associate { doc ->
+                    val exactSeen = mutableSetOf<String>()
+                    val changes = (doc.get("changes") as? List<*>)?.mapNotNull { value ->
+                        val change = value as? Map<*, *> ?: return@mapNotNull null
+                        val id = change["id"] as? String ?: return@mapNotNull null
+                        val state = change["state"] as? String ?: return@mapNotNull null
+                        if (state == "seen" && (change["seenAt"] as? Number)?.toLong()?.let { it >= 0 } == true) exactSeen.add(id)
+                        id to state
+                    }?.toMap()
+                    doc.id to NotificationShard(doc.getLong("count") ?: 0, doc.getLong("revision") ?: 0, changes, exactSeen)
+                })
+            }
+        }
         registrations += root.collection("inboxSignals").limit(16).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (!valid(uid)) return@addSnapshotListener
+            if (!valid(uid) || listenerEpoch != accountEpoch) return@addSnapshotListener
             if (error != null) {
                 if (error.code in firestoreAuthorityErrors) invalidateCloud(uid)
                 return@addSnapshotListener
             }
             if (snapshot?.metadata?.isFromCache == false) {
-                lastServerShards = snapshot.documents.associate { it.id to (it.getLong("revision") ?: 0) }
+                val teamSignals = snapshot.documents.associate { doc ->
+                    doc.id to TeamUnreadSignal(doc.getLong("teamUnreadRevision") ?: 0, doc.getString("teamSourceId"))
+                }
+                val change = teamUnreadChanges(teamSignalRevisions, teamSignals)
+                teamSignalRevisions = teamSignals.mapValues { it.value.revision }
+                if (change.full || change.teams.isNotEmpty()) refreshTeamUnread(change.full, change.teams)
+                val rowSignals = snapshot.documents.associate { doc ->
+                    val changes = (doc.get("changes") as? List<*>).orEmpty().mapNotNull { entry ->
+                        val data = entry as? Map<*, *> ?: return@mapNotNull null
+                        val key = data["key"] as? String ?: return@mapNotNull null
+                        val revision = (data["revision"] as? Number)?.toLong() ?: return@mapNotNull null
+                        if (InboxRef.fromKey(key, 1) == null) null else InboxRowSignal.Change(key, revision)
+                    }
+                    doc.id to InboxRowSignal(doc.getLong("revision") ?: 0, doc.getLong("historyFloor"), changes)
+                }
+                val revisions = rowSignals.mapValues { it.value.revision }
+                if (lastServerShards != revisions) refreshActiveAssistant()
+                lastServerShards = revisions
                 renewSignalAuthority()
-                refreshSoon()
+                receiveRowSignals(rowSignals)
             }
         }
         registrations += root.collection("inboxBadges").limit(16).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (!valid(uid)) return@addSnapshotListener
+            if (!valid(uid) || listenerEpoch != accountEpoch) return@addSnapshotListener
             if (error != null) {
                 if (error.code in firestoreAuthorityErrors) invalidateCloud(uid)
                 return@addSnapshotListener
@@ -255,11 +349,13 @@ internal class InboxController private constructor(
 
     private fun valid(uid: String): Boolean = owner == uid && auth.currentUser?.uid == uid
 
-    private fun load(reset: Boolean, allowCache: Boolean) {
+    private fun load(reset: Boolean, allowCache: Boolean, repair: Boolean = false) {
         val uid = owner ?: return
         val requestedQuery = cloudQuery
         val epoch = authorityEpoch
         val cursor = if (reset) null else next ?: return
+        val requestedPages = if (repair) loadedPages.coerceAtLeast(1) else 1
+        val currentRequest = ++listRequest
         val cacheKey = JSONArray(listOf(requestedQuery.filter.wire, requestedQuery.category, requestedQuery.search, cursor?.json()?.toString())).toString()
         loadJob?.cancel()
         mutable.update { it.copy(loading = true) }
@@ -280,32 +376,68 @@ internal class InboxController private constructor(
                 }
                 requestedQuery.category?.let { command.put("category", it) }
                 requestedQuery.search.takeIf(String::isNotEmpty)?.let { command.put("searchPrefix", it) }
+                if (reset) command.put("includeSignals", true)
                 cursor?.let { command.put("after", it.json()) }
-                val page = request(uid, command)
-                if (!valid(uid) || requestedQuery != cloudQuery || epoch != authorityEpoch) return@launch
+                val firstPage = request(uid, command)
+                if (!valid(uid) || requestedQuery != cloudQuery || epoch != authorityEpoch || listRequest != currentRequest) return@launch
                 val authorizedAt = System.currentTimeMillis()
+                val allRows = LinkedHashMap<String, JSONObject>()
+                var page = firstPage
+                var pagesRead = 1
+                if (requestedPages > 1) {
+                    command.remove("includeSignals")
+                    while (true) {
+                        val rows = page.getJSONArray("items")
+                        for (index in 0 until rows.length()) {
+                            val row = rows.getJSONObject(index)
+                            allRows[row.getString("key")] = row
+                        }
+                        val after = page.optJSONObject("next") ?: break
+                        if (pagesRead == requestedPages) break
+                        command.put("after", after)
+                        page = request(uid, command)
+                        if (!valid(uid) || requestedQuery != cloudQuery || epoch != authorityEpoch || listRequest != currentRequest) return@launch
+                        pagesRead++
+                    }
+                    page = JSONObject().put("items", JSONArray(allRows.values)).putOpt("next", page.optJSONObject("next"))
+                }
+                check(isCloudInboxLeaseFresh(authorizedAt, System.currentTimeMillis()))
                 accountVerifiedAt = authorizedAt
                 renewSignalAuthority()
-                consumePage(page, reset, offline = false, authorizedAt = authorizedAt)
+                loadedPages = if (reset) pagesRead else loadedPages + pagesRead
+                rowRetryAt = 0
+                if (reset) firstPage.optJSONObject("signals")?.let { revisions ->
+                    listVersions = revisions.keys().asSequence().associateWith(revisions::getLong)
+                    listSignals?.let(::receiveRowSignals)
+                }
+                consumePage(page, reset, offline = false, authorizedAt = authorizedAt, limit = requestedPages * 50)
                 cacheWrites.withLock {
-                    if (valid(uid) && epoch == authorityEpoch) withContext(Dispatchers.IO) { store.cache(uid, cacheKey, page, authorizedAt) }
+                    if (valid(uid) && epoch == authorityEpoch)
+                        withContext(Dispatchers.IO) { store.cache(uid, cacheKey, firstPage, authorizedAt) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (valid(uid) && epoch == authorityEpoch) {
+                if (valid(uid) && epoch == authorityEpoch && listRequest == currentRequest) {
+                    if (repair) {
+                        rowGap = true
+                        rowRetryAt = System.currentTimeMillis() + 5000
+                    }
                     pruneExpired()
                     cloudItems = cloudItems.map { it.copy(offline = true) }
                     mutable.update { it.copy(failed = true, cached = cloudItems.isNotEmpty(), loading = false) }
                     publishRows()
                 }
+            } finally {
+                if (valid(uid) && epoch == authorityEpoch && requestedQuery == cloudQuery && listRequest == currentRequest)
+                    scheduleRowPatch()
             }
         }
     }
 
-    private fun consumePage(page: JSONObject, reset: Boolean, offline: Boolean, authorizedAt: Long) {
+    private fun consumePage(page: JSONObject, reset: Boolean, offline: Boolean, authorizedAt: Long, limit: Int = 50) {
         if (!isCloudInboxLeaseFresh(authorizedAt, System.currentTimeMillis())) return
-        val rows = page.getJSONArray("items").inboxItems().take(50).map { incoming ->
+        val rows = page.getJSONArray("items").inboxItems().take(limit.coerceAtMost(10_000)).map { incoming ->
             verify(incoming.ref, authorizedAt)
             val row = incoming.mergeTeamSnapshot(projection.value[incoming.key])
             if (offline) row.copy(offline = true) else row
@@ -338,19 +470,27 @@ internal class InboxController private constructor(
 
     private fun renewSignalAuthority() {
         if (networkOnline && isCloudInboxLeaseFresh(accountVerifiedAt, System.currentTimeMillis())) {
-            lastServerShards?.let { signals.value = InboxSignalRevisions(signalEpoch, it) }
+            lastServerShards?.let {
+                signals.value = InboxSignalRevisions(signalEpoch, it)
+                if (teamBaselineExpired) {
+                    teamBaselineExpired = false
+                    refreshTeamUnread(true, emptySet())
+                }
+            }
         }
     }
 
     private fun pruneExpired() {
         val now = System.currentTimeMillis()
-        verifiedAt.keys.removeAll { !cloudFresh(it, now) }
+        if (verifiedAt.keys.removeAll { !cloudFresh(it, now) }) noticeAccess.value++
         cloudItems = cloudItems.filter { cloudFresh(it.ref, now) }
         projection.update { rows -> rows.filterValues { cloudFresh(it.ref, now) } }
         primedRefs.removeAll { !cloudFresh(it, now) }
         if (!isCloudInboxLeaseFresh(accountVerifiedAt, now)) {
             clearSignalAuthority()
             badgeCount.value = 0
+            if (accountVerifiedAt > 0) teamBaselineExpired = true
+            teamUnreadTotals.value = TeamUnreadTotals()
             accountVerifiedAt = 0
         }
     }
@@ -383,16 +523,26 @@ internal class InboxController private constructor(
     private fun invalidateCloud(uid: String, ref: InboxRef? = null) = invalidateCloudRefs(uid, ref?.let(::setOf))
 
     fun invalidateTeamRows(uid: String, teamId: String, generation: Long, ids: Set<String>? = null) {
+        if (!valid(uid) || ids?.isEmpty() == true) return
         val removed = verifiedAt.keys.filterTo(mutableSetOf()) {
             it.kind == "team" && it.sourceId == teamId && it.generation == generation && (ids == null || it.conversationId in ids)
         }
-        if (removed.isNotEmpty()) invalidateCloudRefs(uid, removed)
+        notifications.invalidate { ref -> ref?.kind == "team" && ref.sourceId == teamId && ref.generation == generation &&
+            (ids == null || ref.conversationId in ids) }
+        teamUnreadTotals.update { it.invalidate(setOf(teamId)) }
+        invalidateCloudRefs(uid, removed, notify = false)
+        if (ids != null) refreshTeamUnread(false, setOf(teamId))
     }
 
-    private fun invalidateCloudRefs(uid: String, removed: Set<InboxRef>?) {
+    private fun invalidateCloudRefs(uid: String, removed: Set<InboxRef>?, notify: Boolean = true) {
         if (!valid(uid)) return
         authorityEpoch++
+        noticeAccess.value++
+        resetRowSync()
+        if (removed == null) listSignals = null
+        if (notify) notifications.invalidate(if (removed == null) null else { ref -> ref in removed })
         if (removed == null) {
+            teamSignalRevisions = null
             verifiedAt.clear()
             lastServerShards = null
             clearSignalAuthority()
@@ -401,16 +551,24 @@ internal class InboxController private constructor(
             projection.value = emptyMap()
             primedRefs.clear()
             badgeCount.value = 0
+            teamUnreadTotals.value = TeamUnreadTotals()
             accountVerifiedAt = 0
+            dmReceiptsRevision = null
             mutable.update { it.copy(loading = false, hasMore = false, cached = false, failed = true, dmReceipts = false) }
         } else {
+            val teams = removed.filter { it.kind == "team" }.mapTo(mutableSetOf()) { it.sourceId }
+            if (notify && teams.isNotEmpty()) {
+                teamUnreadTotals.update { it.invalidate(teams) }
+                refreshTeamUnread(false, teams)
+            }
             verifiedAt.keys.removeAll(removed)
             cloudItems = cloudItems.filterNot { it.ref in removed }
             projection.update { rows -> rows.filterValues { it.ref !in removed } }
             primedRefs.removeAll(removed)
             mutable.update { it.copy(loading = false) }
         }
-        if (_banner.value?.ref.let { it != null && (removed == null || it in removed) }) _banner.value = null
+        val shown = _alert.value
+        if (shown != null && (removed == null || shown.alert.ref in removed)) dismissAlert(shown)
         publishRows()
         scheduleLeaseExpiry()
         scope.launch {
@@ -428,7 +586,9 @@ internal class InboxController private constructor(
             row.copy(conversationSummarySync = conversationChoices[row.key]?.consent?.enabled ?: true)
         }).associateBy { it.key }
         val rows = local.toMutableMap()
-        for (remote in cloudItems) {
+        val cloudRows = cloudItems.associateBy { it.key } +
+            projection.value.filterValues { it.ref.kind == "assistant" }
+        for (remote in cloudRows.values) {
             if (!cloudFresh(remote.ref)) continue
             val source = local[remote.key]
             if (source == null || remote.ref.kind != "assistant") {
@@ -474,6 +634,10 @@ internal class InboxController private constructor(
                             if (operation.action == "markRead") AssistantInboxAlerts.cancelRead(operation.ref, operation.body.getLong("through"), operation.body.nullableLong("observedPendingActionRevision"),
                                 operation.body.nullableLong("observedFailureRevision"))
                         }
+                    }
+                    if (operation.action == "markRead") {
+                        if (activeRef?.key == item.key) refreshActiveAssistant()
+                        if (assistantCloudAllowed(item.key) && assistantSources[item.key]?.route?.hostId == null) publishAssistant()
                     }
                     return@launch
                 }
@@ -639,19 +803,7 @@ internal class InboxController private constructor(
                     pending.value.asSequence().takeWhile { it.action == "markRead" }.distinctBy { it.ref.key }.take(50).toList()
                 } else listOf(first)
                 try {
-                    if (batch.size == 1) {
-                        val response = request(uid, first.body).optJSONObject("item")?.let(InboxItem::parse)
-                        acknowledge(uid, first, response)
-                    } else {
-                        val reads = JSONArray(batch.map { JSONObject(it.body.toString()).apply { remove("action") } })
-                        val results = request(uid, JSONObject().put("action", "markAllRead").put("entries", reads)).getJSONArray("results")
-                        val byKey = (0 until results.length()).associate { results.getJSONObject(it).let { item -> item.getString("key") to item } }
-                        for (operation in batch) {
-                            val answer = byKey.getValue(operation.ref.key)
-                            if (answer.optBoolean("ok")) acknowledge(uid, operation, null)
-                            else reject(uid, operation, answer.optString("code"))
-                        }
-                    }
+                    sendOperations(uid, batch)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -678,11 +830,49 @@ internal class InboxController private constructor(
         }
     }
 
-    private suspend fun acknowledge(uid: String, operation: InboxOperation, response: InboxItem?) {
+    private suspend fun sendOperations(uid: String, batch: List<InboxOperation>) {
+        val epoch = accountEpoch
+        val before = projection.value
+        // An aggregate can observe a write while its HTTP response is still in flight.
+        writingTeams = batch.mapNotNullTo(mutableSetOf()) { operation ->
+            val ref = operation.ref
+            val row = before[ref.key]?.takeIf { it.ref == ref }
+            ref.sourceId.takeIf { ref.kind == "team" && (row == null || row.category == "team") }
+        }
+        try {
+            if (batch.size == 1) {
+                val operation = batch.single()
+                val response = request(uid, operation.body).optJSONObject("item")?.let(InboxItem::parse)
+                acknowledge(uid, operation, response, before[operation.ref.key])
+            } else {
+                val reads = JSONArray(batch.map { JSONObject(it.body.toString()).apply { remove("action") } })
+                val results = request(uid, JSONObject().put("action", "markAllRead").put("entries", reads)).getJSONArray("results")
+                val byKey = (0 until results.length()).associate { results.getJSONObject(it).let { item -> item.getString("key") to item } }
+                for (operation in batch) {
+                    val answer = byKey.getValue(operation.ref.key)
+                    if (answer.optBoolean("ok")) acknowledge(uid, operation, null, before[operation.ref.key])
+                    else reject(uid, operation, answer.optString("code"))
+                }
+            }
+        } finally {
+            if (epoch == accountEpoch) writingTeams = emptySet()
+        }
+    }
+
+    private suspend fun acknowledge(uid: String, operation: InboxOperation, response: InboxItem?, before: InboxItem?) {
         if (!valid(uid)) return
-        if (response != null && response.ref == operation.ref) {
+        val ref = operation.ref
+        val current = projection.value[ref.key]
+        val after = response?.takeIf { it.ref == ref }?.mergeTeamSnapshot(current) ?: current?.let(operation::apply)
+        val totals = teamUnreadTotals.value
+        val updated = totals.acknowledge(ref, before?.takeIf { it.ref == ref }, after?.takeIf { it.ref == ref })
+        if (updated !== totals) {
+            teamUnreadTotals.value = updated
+            refreshTeamUnread(false, setOf(ref.sourceId))
+        }
+        if (response != null && response.ref == ref && after != null) {
             verify(response.ref)
-            val row = response.mergeTeamSnapshot(projection.value[response.key])
+            val row = after
             if (row.ref == response.ref) primedRefs.add(row.ref)
             projection.update { it + (row.key to row) }
             cloudItems = cloudItems.map { if (it.key == row.key) row else it }
@@ -705,21 +895,210 @@ internal class InboxController private constructor(
         }
     }
 
+    private fun resetRowSync() {
+        rowPatchJob?.cancel()
+        rowPatchJob = null
+        changedRowKeys.clear()
+        listVersions = null
+        rowGap = false
+        rowRetryAt = 0
+        loadedPages = 0
+    }
+
+    private fun receiveRowSignals(snapshot: Map<String, InboxRowSignal>) {
+        listSignals = snapshot
+        val versions = listVersions?.toMutableMap() ?: run {
+            if (!state.value.loading) refreshSoon()
+            return
+        }
+        for ((id, change) in snapshot) {
+            val previous = versions[id] ?: 0
+            if (change.revision <= previous) continue
+            if (change.historyFloor == null || previous < change.historyFloor ||
+                change.changes.lastOrNull()?.revision != change.revision) {
+                rowGap = true
+                break
+            }
+            versions[id] = change.revision
+            change.changes.filter { it.revision > previous && !it.key.startsWith("assistant:") }
+                .forEach { changedRowKeys.add(it.key) }
+        }
+        listVersions = versions
+        if (changedRowKeys.size > 200) rowGap = true
+        scheduleRowPatch()
+    }
+
+    private fun scheduleRowPatch() {
+        val uid = owner ?: return
+        if (state.value.loading || rowPatchJob?.isActive == true || (!rowGap && changedRowKeys.isEmpty()) ||
+            (!networkOnline && rowRetryAt != 0L)) return
+        val query = cloudQuery
+        val epoch = authorityEpoch
+        rowPatchJob = scope.launch {
+            var keys = emptySet<String>()
+            try {
+                delay(maxOf(25, rowRetryAt - System.currentTimeMillis()))
+                if (!valid(uid) || authorityEpoch != epoch || cloudQuery != query || state.value.loading) return@launch
+                if (rowGap || query.search.isNotEmpty()) {
+                    rowGap = false
+                    changedRowKeys.clear()
+                    load(reset = true, allowCache = false, repair = true)
+                    return@launch
+                }
+                val requestVersion = listRequest
+                keys = changedRowKeys.take(50).toSet()
+                changedRowKeys.removeAll(keys)
+                if (keys.isEmpty()) return@launch
+                val response = request(uid, JSONObject().put("action", "inboxItems").put("keys", JSONArray(keys.toList())))
+                if (!valid(uid) || authorityEpoch != epoch || cloudQuery != query) return@launch
+                if (rowGap || state.value.loading || listRequest != requestVersion) {
+                    if (!rowGap) changedRowKeys.addAll(keys)
+                    return@launch
+                }
+                val accepted = keys - changedRowKeys
+                val confirmed = response.getJSONArray("items").inboxItems().filter { it.key in accepted }
+                rowRetryAt = 0
+                applyRowPatch(uid, accepted, confirmed, query)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (valid(uid) && authorityEpoch == epoch && cloudQuery == query) {
+                    changedRowKeys.addAll(keys)
+                    rowRetryAt = System.currentTimeMillis() + 5000
+                    mutable.update { it.copy(failed = true) }
+                }
+            } finally {
+                if (valid(uid) && cloudQuery == query && rowPatchJob == currentCoroutineContext()[Job]) {
+                    rowPatchJob = null
+                    scheduleRowPatch()
+                }
+            }
+        }
+    }
+
+    private suspend fun applyRowPatch(uid: String, keys: Set<String>, confirmed: List<InboxItem>, query: InboxQuery) {
+        if (keys.isEmpty()) return
+        val missing = keys - confirmed.map { it.key }.toSet()
+        val now = System.currentTimeMillis()
+        val previous = projection.value
+        val merged = confirmed.map { row ->
+            verify(row.ref, now)
+            row.mergeTeamSnapshot(previous[row.key])
+        }
+        verifiedAt.keys.removeAll { it.key in missing }
+        primedRefs.removeAll { it.key in missing }
+        projection.update { rows ->
+            val retained = rows.filterKeys { it !in keys }
+            if (retained.size + merged.size > 10_000) retained.filterValues { it.ref in primedRefs } + merged.associateBy { it.key }
+            else retained + merged.associateBy { it.key }
+        }
+        val boundary = next
+        val patch = merged.filter { row -> row.matches(query) && (boundary == null || row.within(boundary)) }
+        val window = (cloudItems.filterNot { it.key in keys } + patch).sortedWith(InboxItem.ordering)
+        val capacity = (loadedPages.coerceAtLeast(1) * 50).coerceAtMost(10_000)
+        cloudItems = window.take(capacity)
+        if (window.size > capacity) {
+            val tail = cloudItems.last()
+            next = InboxCursor(tail.lastActivityAt, tail.key, tail.pinOrder)
+        }
+        mutable.update { it.copy(hasMore = next != null && cloudItems.size < 10_000, failed = false, cached = false) }
+        publishRows()
+        scheduleLeaseExpiry()
+        scheduleCloudRenewal()
+        if (missing.isNotEmpty()) {
+            authorityEpoch++
+            noticeAccess.value++
+            notifications.invalidate { ref -> ref?.key in missing }
+            cacheWrites.withLock { withContext(Dispatchers.IO) { store.purgePages(uid) } }
+        }
+    }
+
+    private fun InboxItem.within(boundary: InboxCursor): Boolean {
+        val rank = pinOrder ?: Long.MAX_VALUE
+        val boundaryRank = boundary.pinOrder ?: Long.MAX_VALUE
+        if (rank != boundaryRank) return rank < boundaryRank
+        if (lastActivityAt != boundary.lastActivityAt) return lastActivityAt > boundary.lastActivityAt
+        return key <= boundary.key
+    }
+
     private fun refreshSoon() {
+        refreshActiveAssistant()
         if (refreshJob?.isActive == true) return
-        refreshJob = scope.launch { delay(250); load(reset = true, allowCache = false) }
+        refreshJob = scope.launch {
+            delay(250)
+            if (loadJob?.isActive != true) load(reset = true, allowCache = false, repair = loadedPages > 1)
+        }
+    }
+
+    private fun refreshTeamUnread(full: Boolean, teams: Set<String>) {
+        val uid = owner ?: return
+        teamFullRefresh = teamFullRefresh || full || !teamUnreadTotals.value.hasBaseline
+        dirtyTeams.addAll(teams)
+        if (teamUnreadRefresh?.isActive == true) return
+        teamUnreadRefresh = scope.launch {
+            while ((teamFullRefresh || dirtyTeams.isNotEmpty()) && valid(uid)) {
+                delay(250)
+                val all = teamFullRefresh
+                val batch = dirtyTeams.asSequence().filterNot { it in writingTeams }.take(30).toSet()
+                if (!all && batch.isEmpty()) continue
+                teamFullRefresh = false
+                if (all) dirtyTeams.clear() else dirtyTeams.removeAll(batch)
+                try {
+                    val command = JSONObject().put("action", "teamUnread")
+                    if (!all) command.put("teamIds", JSONArray(batch))
+                    val since = teamUnreadTotals.value.revision
+                    val counts = request(uid, command).getJSONObject("byTeam")
+                    if (!valid(uid)) return@launch
+                    val updates = counts.keys().asSequence().associateWith { key ->
+                        val total = counts.getJSONObject(key)
+                        TeamUnreadCounts(total.getInt("count"), total.getInt("manualCount"))
+                    }
+                    val refreshed = teamUnreadTotals.value.refresh(updates, batch.takeUnless { all }, since, writingTeams)
+                    teamUnreadTotals.value = refreshed.totals
+                    dirtyTeams.addAll(refreshed.deferred)
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    if (!valid(uid) || teamSignalRevisions == null) return@launch
+                    teamFullRefresh = teamFullRefresh || all
+                    dirtyTeams.addAll(batch)
+                } catch (_: Exception) {
+                    if (!valid(uid) || teamSignalRevisions == null) return@launch
+                    teamFullRefresh = teamFullRefresh || all
+                    dirtyTeams.addAll(batch)
+                    delay(5_000)
+                }
+            }
+        }
+    }
+
+    private fun applyReceipts(uid: String, prefs: JSONObject) {
+        if (!valid(uid)) return
+        dmReceiptsRevision = prefs.nullableLong("dmReceiptsRevision")
+        mutable.update { it.copy(dmReceipts = prefs.optBoolean("dmReceipts"), writeError = null) }
+    }
+
+    private suspend fun refreshReceipts(uid: String) {
+        try { applyReceipts(uid, request(uid, JSONObject().put("action", "accountPreferences"))) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { }
     }
 
     fun setReceipts(enabled: Boolean) {
         val uid = owner ?: return
         scope.launch {
-            try {
-                val response = request(uid, JSONObject().put("action", "accountPreferences").put("dmReceipts", enabled))
-                if (valid(uid)) mutable.update { it.copy(dmReceipts = response.optBoolean("dmReceipts"), writeError = null) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (valid(uid)) mutable.update { it.copy(writeError = "network") }
+            receiptWrites.withLock {
+                if (!valid(uid)) return@withLock
+                val revision = dmReceiptsRevision
+                try {
+                    val command = JSONObject().put("action", "accountPreferences").put("dmReceipts", enabled)
+                    revision?.let { command.put("expectedDMReceiptsRevision", it) }
+                    applyReceipts(uid, request(uid, command))
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) {
+                    val conflict = failure is TeamMessageFailure && failure.code.startsWith("DM_RECEIPTS_REVISION_")
+                    if (conflict) refreshReceipts(uid)
+                    if (valid(uid)) mutable.update { it.copy(writeError = if (conflict) "preferenceConflict" else "network") }
+                }
             }
         }
     }
@@ -735,6 +1114,11 @@ internal class InboxController private constructor(
         val saved = withContext(Dispatchers.IO) { store.changeConsent(uid, enabled) }
         if (!valid(uid)) return@changeAssistantConsent
         assistantConsent = saved
+        if (!saved.enabled) {
+            val localKeys = assistantSources.values.filter { it.route.local != null }.mapTo(mutableSetOf()) { it.item.key }
+            invalidateCloudRefs(uid, verifiedAt.keys.filterTo(mutableSetOf()) { it.key in localKeys && it.kind == "assistant" })
+            notifications.invalidate { it?.kind == "assistant" && it.key in localKeys }
+        }
         mutable.update { it.copy(syncAssistant = saved.enabled, writeError = null) }
     }
 
@@ -762,6 +1146,7 @@ internal class InboxController private constructor(
                     syncJob = null
                     if (!valid(uid)) return@withLock
                     change(uid)
+                    assistantSources.values.filter { it.route.local != null }.forEach(::reconcileAssistantActions)
                     publishRows()
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) {
@@ -782,37 +1167,93 @@ internal class InboxController private constructor(
             else previous.copy(route = current.route, item = previous.item.copy(title = current.item.title, context = current.item.context))
         } + remote.takeIf { remoteUid != null && remoteUid == owner }.orEmpty()
         val next = entries.sortedByDescending { it.route.hostId != null }.associateBy { it.item.key }
-        for (entry in local) {
+        for (entry in entries) {
+            if (entry.route.local == null) continue
             val item = entry.item
             val previous = assistantSources[item.key]?.item
+            reconcileAssistantActions(entry)
             val cloudEnabled = remoteEnabled && conversationChoices[item.key]?.consent?.enabled != false
-            if (!entry.publishable || cloudEnabled || item.sourceRevision <= (previous?.sourceRevision ?: -1)) continue
-            val actionChanged = item.pendingActionRevision != previous?.pendingActionRevision || item.state != previous?.state
-            if (actionChanged) AssistantInboxAlerts.cancelPending(item.ref)
+            if (!entry.publishable || cloudEnabled || owner != null && !consentReady ||
+                item.sourceRevision <= (previous?.sourceRevision ?: -1)) continue
             val newFailure = item.state == "failed" && (item.failureRevision ?: 0) > (previous?.failureRevision ?: 0)
             val kind = when {
-                item.pendingActionCount > 0 && actionChanged -> if (item.state == "waiting_for_approval") "approval" else "input"
                 newFailure -> "failure"
                 previous == null || item.sourceCursor <= previous.sourceCursor -> continue
+                item.pendingActionCount > 0 -> continue
                 item.attentionKind == "failure" -> "failure"
                 else -> "completion"
             }
-            val action = kind in setOf("input", "approval")
-            val eventTime = if (action) item.pendingActionAt ?: 0 else if (newFailure) item.failureAt ?: 0 else item.lastActivityAt
-            if (eventTime <= 0) continue
-            val personal = localAssistant.value.firstOrNull { it.key == item.key }
-            if (personal?.archived == true || personal?.notificationMode == "none") continue
-            val revision = if (action) item.pendingActionRevision ?: item.sourceRevision else if (newFailure) item.failureRevision ?: item.sourceRevision else item.sourceRevision
-            AssistantInboxAlerts.local(context, localOwner, InboxAlert(item.ref, "${item.key}:$revision:$kind",
-                kind, item.sourceCursor, item.title, "", eventTime + 3_600_000, if (action) item.pendingActionRevision else null,
-                deliverAfter = eventTime + if (action) 6_000 else if (kind == "completion") 5_000 else 0,
-                failureRevision = item.failureRevision.takeIf { newFailure }))
+            val eventTime = if (newFailure) item.failureAt ?: 0 else item.lastActivityAt
+            val id = if (newFailure) localAssistantFailureId(item) else localAssistantResultId(item, kind)
+            addAssistantNotice(item, id, kind, eventTime)
         }
         if (next == assistantSources) return
         assistantSources.clear()
         assistantSources.putAll(next)
+        noticeAccess.value++
         refreshAssistantLocal()
         publishAssistant()
+    }
+
+    private fun reconcileAssistantActions(entry: AssistantCatalogEntry) {
+        val item = entry.item
+        val actions = entry.actions ?: return
+        val identities = actions.associateBy { localAssistantNoticeId(item.key, it.key, it.kind) }
+        notifications.reconcileLocalActions(item.key, identities.keys)
+        AssistantInboxAlerts.cancelPending(item.ref, identities.keys)
+        if (owner != null && !consentReady || remoteEnabled && conversationChoices[item.key]?.consent?.enabled != false) return
+        for ((id, action) in identities) addAssistantNotice(item, id, action.kind, item.pendingActionAt ?: 0)
+    }
+
+    private fun addAssistantNotice(item: InboxItem, id: String, kind: String, eventTime: Long, delayMs: Long? = null) {
+        if (eventTime < notifications.startedAt) return
+        val action = kind == "input" || kind == "approval"
+        notifications.addLocal(NotificationEntry(id, item.key, item.ref.generation, item.sourceCursor, kind, item.title,
+            "Assistant", eventTime, false, null, null, null, "pending".takeIf { action }))
+        val personal = localAssistant.value.firstOrNull { it.key == item.key }
+        if (personal?.archived == true || personal?.notificationMode == "none") return
+        AssistantInboxAlerts.local(context, localOwner, InboxAlert(item.ref, id,
+            kind, item.sourceCursor, item.title, "", eventTime + 3_600_000,
+            deliverAfter = eventTime + (delayMs ?: if (action) 6_000 else if (kind == "completion") 5_000 else 0),
+            failureRevision = item.failureRevision.takeIf { kind == "failure" }))
+    }
+
+    fun captureBackgroundAssistant(session: String, spec: com.lingxi.code.conversation.ConversationRecoverySpec, kind: String, delayMs: Long?) {
+        val capturedOwner = localOwner
+        scope.launch {
+            val entry = withContext(Dispatchers.IO) {
+                val home = java.io.File(com.lingxi.code.project.MobileUserStorage.directories(context).configHome)
+                val json = LocalAssistantActivity.summary(home, session)
+                val activity = AssistantActivity.parse(json) ?: return@withContext null
+                val route = InboxAssistantRoute(local = com.lingxi.code.conversation.ConversationLaunchRequest(
+                    session, null, spec.workspaceKey, spec.sessionMode, transcriptPath = spec.transcriptPath), sessionId = session)
+                assistantEntry(route, "", "", localSourceId, activity.at, json, false)
+                    ?.copy(actions = LocalAssistantActivity.actions(home, session, activity))
+            } ?: return@launch
+            if (!isNotificationOwner(capturedOwner)) return@launch
+            val item = entry.item
+            entry.actions?.let { actions ->
+                val ids = actions.mapTo(mutableSetOf()) { localAssistantNoticeId(item.key, it.key, it.kind) }
+                notifications.reconcileLocalActions(item.key, ids)
+                AssistantInboxAlerts.cancelPending(item.ref, ids)
+            }
+            if (owner != null && !consentReady) {
+                val authorized = withContext(Dispatchers.IO) { store.consent(capturedOwner) to store.conversationConsents(capturedOwner) }
+                if (!isNotificationOwner(capturedOwner) ||
+                    authorized.first.enabled && authorized.second[item.key]?.consent?.enabled != false) return@launch
+            } else if (remoteEnabled && conversationChoices[item.key]?.consent?.enabled != false) return@launch
+            if (kind == "input" || kind == "approval") {
+                for (action in entry.actions.orEmpty()) {
+                    if (action.kind == kind) addAssistantNotice(item, localAssistantNoticeId(item.key, action.key, kind),
+                        kind, item.pendingActionAt ?: 0, delayMs)
+                }
+            } else {
+                if (kind == "failure" && item.state != "failed" || kind == "completion" && item.sourceCursor == 0L) return@launch
+                val id = if (kind == "failure") localAssistantFailureId(item) else localAssistantResultId(item, kind)
+                addAssistantNotice(item, id, kind,
+                    if (kind == "failure") item.failureAt ?: 0 else item.lastActivityAt, delayMs)
+            }
+        }
     }
 
     private fun refreshAssistantLocal() {
@@ -841,7 +1282,11 @@ internal class InboxController private constructor(
                 syncRequested = false
                 val entries = assistantSources.values.filter { it.publishable && it.route.hostId == null }
                 try {
-                    if (assistantPublisher.sync(uid, assistantConsent, entries) && valid(uid)) refreshSoon()
+                    val (changed, published) = assistantPublisher.sync(uid, assistantConsent, entries)
+                    if (valid(uid)) {
+                        publishedAssistants.value = published
+                        if (changed) refreshSoon()
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -850,6 +1295,47 @@ internal class InboxController private constructor(
                     syncRequested = true
                 }
             }
+        }
+    }
+
+    private fun assistantCloudAllowed(key: String): Boolean {
+        val entry = assistantSources[key] ?: return false
+        return entry.route.hostId != null || (consentReady && remoteEnabled && conversationChoices[key]?.consent?.enabled != false)
+    }
+
+    private fun refreshActiveAssistant() {
+        val uid = owner ?: return
+        val ref = activeRef?.takeIf { it.kind == "assistant" && assistantCloudAllowed(it.key) } ?: return
+        activeAssistantLookup?.cancel()
+        activeAssistantLookup = scope.launch {
+            delay(150)
+            try {
+                val body = JSONObject().put("action", "get").put("key", ref.key)
+                val cloud = request(uid, body).optJSONObject("item")?.let(InboxItem::parse)
+                    ?.takeIf { it.key == ref.key && it.ref.generation > 0 } ?: return@launch
+                if (!valid(uid) || activeRef?.key != ref.key || !assistantCloudAllowed(ref.key)) return@launch
+                val local = localAssistant.value.firstOrNull { it.key == ref.key }
+                    ?: otherAssistant.value.firstOrNull { it.key == ref.key }
+                verify(cloud.ref)
+                primedRefs.add(cloud.ref)
+                val confirmed = cloud.mergeTeamSnapshot(projection.value[cloud.key])
+                projection.update { it + (confirmed.key to confirmed) }
+                publishRows()
+                scheduleLeaseExpiry()
+                // Reconcile a locally observed cursor from before this summary was reachable.
+                // An independent reminder on another device must survive that reconciliation.
+                val through = minOf(local?.readThrough ?: 0, cloud.sourceCursor)
+                if (through > cloud.readThrough && pending.value.none {
+                    it.ref == cloud.ref && it.action == "markRead" && it.body.optLong("through") >= through
+                }) {
+                    mutate(InboxOperation.read(cloud.ref, through, cloud.manualUnreadRevision, preserveManualUnread = true), automatic = true)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: TeamMessageFailure) {
+                val cached = projection.value[ref.key]?.ref
+                if (valid(uid) && cached?.kind == "assistant" &&
+                    (failure.status == 403 || failure.code in sourceAuthorityErrors)) invalidateCloud(uid, cached)
+            } catch (_: Exception) { }
         }
     }
 
@@ -862,6 +1348,14 @@ internal class InboxController private constructor(
             item.ref.kind == "assistant" && item.ref.conversationId == id &&
                 (item.key == key || item.remoteHostId == hostId)
         }
+    }
+
+    fun friendUnread(ref: InboxRef, count: Int, manual: Boolean, head: Long, through: Long): ConversationUnread {
+        val confirmed = projection.value[ref.key]?.takeIf { it.ref == ref && cloudFresh(ref) }
+            ?: return ConversationUnread(count, manual)
+        val base = confirmed.copy(sourceCursor = head, readThrough = through, unreadCount = count, manualUnread = manual)
+        val row = pending.value.fold(base) { item, operation -> operation.apply(item) }
+        return if (row.archived) ConversationUnread(0) else row.unreadBadge
     }
 
     fun snapshot(ref: InboxRef): InboxItem? =
@@ -905,11 +1399,13 @@ internal class InboxController private constructor(
 
     fun setForeground(foreground: Boolean) {
         _foreground.value = foreground
-        if (!foreground) _banner.value = null else {
+        if (!foreground) _alert.value = null else {
+            notifications.changed()
             pruneExpired()
             publishRows()
             scheduleLeaseExpiry()
             if (owner != null && accountVerifiedAt == 0L) refreshSoon()
+            else scheduleRowPatch()
         }
         scheduleCloudRenewal()
         refreshPresence()
@@ -918,15 +1414,19 @@ internal class InboxController private constructor(
         presenceOwner = owner
         _activeKey.value = ref.key
         activeRef = ref
+        _alert.value?.takeIf { it.disposition == InboxAlertDisposition.Inline && it.alert.ref != ref }?.let(::dismissAlert)
+        refreshActiveAssistant()
         refreshPresence()
     }
 
     fun leave(owner: Any) {
         if (presenceOwner !== owner) return
         _activeKey.value?.let(::flushRead)
+        activeAssistantLookup?.cancel()
         presenceOwner = null
         _activeKey.value = null
         activeRef = null
+        _alert.value?.takeIf { it.disposition == InboxAlertDisposition.Inline }?.let(::dismissAlert)
         refreshPresence()
     }
 
@@ -957,8 +1457,52 @@ internal class InboxController private constructor(
         else -> InboxAlertDisposition.Banner
     }
 
-    fun showBanner(alert: InboxAlert) { _banner.value = alert }
-    fun dismissBanner() { _banner.value = null }
+    fun showAlert(presentation: InboxAlertPresentation) { _alert.value = presentation }
+
+    fun dismissAlert(presentation: InboxAlertPresentation) {
+        _alert.compareAndSet(presentation, null)
+    }
+
+    fun confirmAlertDisplayed(presentation: InboxAlertPresentation) {
+        if (_alert.value == presentation && _foreground.value && isNotificationOwner(presentation.uid) &&
+            !notifications.hasSeen(presentation.alert.event) &&
+            NotificationPrefsStore(context).load().allowsInboxKind(presentation.alert.kind)) {
+            if (presentation.disposition == InboxAlertDisposition.Inline && activeRef != presentation.alert.ref) return
+            presentation.displayed?.complete(Unit)
+            AssistantInboxAlerts.presented(this, presentation)
+        } else {
+            dismissAlert(presentation)
+        }
+    }
+
+    suspend fun interceptCloudAlert(uid: String, id: String, kind: String, expiresAt: Long): Boolean {
+        if (!isNotificationOwner(uid) || notifications.awaitSeen(id)) return true
+        val intended = activeRef?.takeIf { _foreground.value && it.generation > 0 } ?: return false
+        if (withContext(Dispatchers.IO) { runCatching { store.delivered(uid, id, System.currentTimeMillis()) }.getOrDefault(false) }) return true
+        if (!isNotificationOwner(uid) || notifications.hasSeen(id)) return true
+        val entry = try { notifications.peekAuthorized(uid, id) }
+        catch (failure: TeamMessageFailure) {
+            if (failure.status in 400..499 && failure.status != 429) return true
+            return false
+        }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return false }
+        if (!isNotificationOwner(uid) || entry == null || entry.seen || notifications.hasSeen(id)) return true
+        if (entry.kind != kind) return true
+        if (entry.ref != intended || alertDisposition(intended) != InboxAlertDisposition.Inline) return false
+        if (expiresAt <= System.currentTimeMillis() || !NotificationPrefsStore(context).load().allowsInboxKind(kind)) return true
+        val shown = CompletableDeferred<Unit>()
+        val presentation = InboxAlertPresentation(uid, InboxAlert(intended, id, kind, entry.through, entry.title, "",
+            expiresAt, messageId = entry.messageId, taskId = entry.taskId), InboxAlertDisposition.Inline, shown)
+        showAlert(presentation)
+        var displayed = false
+        try {
+            displayed = withTimeoutOrNull(750) { shown.await(); true } ?: false
+        } finally {
+            if (!displayed) dismissAlert(presentation)
+        }
+        return displayed || !isNotificationOwner(uid) || notifications.hasSeen(id)
+    }
     fun isRead(ref: InboxRef, through: Long): Boolean {
         if (through <= 0) return false
         val row = snapshot(ref)
@@ -967,10 +1511,10 @@ internal class InboxController private constructor(
     }
 
     fun isNotificationOwner(uid: String): Boolean =
-        localOwner == uid && (owner == null || valid(uid))
+        localOwner == uid && (if (owner == null) auth.currentUser == null else valid(uid))
 
     suspend fun findCloud(key: String, generation: Long): InboxItem? {
-        if (generation == 0L) return state.value.rows.firstOrNull { it.key == key && it.ref.generation == 0L && it.localOnly }
+        if (generation == 0L) return localAssistantSource(key)
 
         val uid = owner ?: return null
         if (InboxRef.fromKey(key, generation) == null) return null
@@ -978,38 +1522,90 @@ internal class InboxController private constructor(
             .optJSONObject("item")?.let(InboxItem::parse)?.takeIf { it.ref.generation == generation }
     }
 
-    suspend fun openNotice(target: InboxNoticeTarget, assistantPreview: suspend (InboxItem, InboxNoticeTarget) -> List<String>?): InboxNoticePreview? {
+    private fun localAssistantSource(key: String): InboxItem? =
+        assistantSources[key]?.takeIf { it.route.local != null && it.item.ref.generation == 0L }
+            ?.let { entry -> localAssistant.value.firstOrNull { it.ref == entry.item.ref } ?: entry.item }
+
+    private fun assistantPreviewRouteAvailable(row: InboxItem): Boolean {
+        if (localAssistantSource(row.key) != null) return assistantCloudAllowed(row.key)
+        val host = assistantSources[row.key]?.route?.hostId ?: row.remoteHostId ?: row.ref.sourceId
+        return com.lingxi.code.remote.RemoteControl.manager(context).hosts.value.hosts.any { it.hostId == host && it.paired }
+    }
+
+    fun isNoticeAuthorized(preview: InboxNoticePreview): Boolean {
         val now = System.currentTimeMillis()
+        val target = preview.target
+        if (preview.accountEpoch != accountEpoch || !target.isValid(now)) return false
+        if (target.ref.generation == 0L) return localAssistantSource(target.ref.key)?.ref == target.ref
+        val uid = owner ?: return false
+        val grant = notifications.previewLease.value ?: return false
+        if (target.ref.kind == "assistant" && !assistantPreviewRouteAvailable(preview.row)) return false
+        return valid(uid) && grant.id == target.id && grant.ref == target.ref && now < grant.expiresAt && cloudFresh(target.ref, now)
+    }
+
+    suspend fun openNotice(entry: NotificationEntry, assistantPreview: suspend (InboxItem, InboxNoticeTarget) -> List<String>?): InboxNoticePreview? {
+        val now = System.currentTimeMillis()
+        val ref = entry.ref ?: return null
+        val target = InboxNoticeTarget(ref, entry.id, entry.kind, entry.through, entry.lastActivityAt + NOTIFICATION_HISTORY_MS,
+            entry.messageId, entry.taskId)
         if (!target.isValid(now)) return null
         val uid = owner
+        val access = authorityEpoch
+        val account = accountEpoch
         if (target.ref.generation == 0L) {
-            val deviceOwner = localOwner
-            if (!withContext(Dispatchers.IO) { store.wasAdmitted(deviceOwner, target.ledgerKey(), now) } || localOwner != deviceOwner) return null
-            val row = findCloud(target.ref.key, 0) ?: return null
-            val bodies = assistantPreview(row, target) ?: return null
-            if (localOwner != deviceOwner || !target.isValid(System.currentTimeMillis())) return null
-            return InboxNoticePreview(target, row, bodies)
+            val row = localAssistantSource(target.ref.key) ?: return null
+            if (row.sourceCursor < target.through) return null
+            val bodies = assistantPreview(row, target).orEmpty()
+            return InboxNoticePreview(target, row, bodies, account).takeIf(::isNoticeAuthorized)
         }
         if (uid == null || !valid(uid)) return null
-        val doc = request(uid, JSONObject().put("action", "notice").put("id", target.id).put("deviceId", deviceIdSeed))
-            .optJSONObject("item") ?: return null
-        val verified = target.verifiedBy(doc, now) ?: return null
-        val row = findCloud(target.ref.key, target.ref.generation) ?: return null
-        if (row.sourceCursor < verified.through || !valid(uid)) return null
-        val bodies = if (row.ref.kind == "assistant") assistantPreview(row, verified) ?: return null
-        else threadPreview(uid, verified) ?: return null
-        if (!valid(uid) || !verified.isValid(System.currentTimeMillis())) return null
-        return InboxNoticePreview(verified, row, bodies)
+        val online = networkOnline
+        val row = if (online) findCloud(ref.key, ref.generation) else snapshot(ref)
+        if (row == null) {
+            if (online && valid(uid) && authorityEpoch == access) invalidateCloud(uid, ref)
+            return null
+        }
+        if (row.sourceCursor < target.through || !valid(uid)) return null
+        val bodies = try {
+            if (row.ref.kind == "assistant") {
+                if (!assistantPreviewRouteAvailable(row)) return null
+                assistantPreview(row, target) ?: return null
+            }
+            else if (online) threadPreview(uid, target) ?: return null else emptyList()
+        } catch (failure: TeamMessageFailure) {
+            if (failure.status == 403 || failure.code in sourceAuthorityErrors) invalidateCloud(uid, ref)
+            throw failure
+        }
+        if (!valid(uid) || authorityEpoch != access) return null
+        if (online && isCloudInboxLeaseFresh(now, System.currentTimeMillis())) {
+            verify(ref, now)
+            scheduleLeaseExpiry()
+        }
+        return InboxNoticePreview(target, row, bodies, account).takeIf(::isNoticeAuthorized)
     }
 
     private suspend fun threadPreview(uid: String, target: InboxNoticeTarget): List<String>? {
-        // A live task without a message ID is validated by notice lookup.
-        if (target.through == 0L || target.messageId == null && target.taskId != null) return emptyList()
         val ref = target.ref
         val field = if (ref.kind == "service") "serviceId" else "teamId"
         val user = auth.currentUser?.takeIf { it.uid == uid } ?: return null
         val token = user.getIdToken(false).await().token ?: return null
         if (!valid(uid)) return null
+        if (target.taskId != null && (target.through == 0L || target.messageId == null)) {
+            suspend fun execute(action: String, payload: JSONObject): JSONObject =
+                TeamHttp.request("$TEAMS_API_ROOT/v1/teams/messages", token, JSONObject()
+                    .put("schemaVersion", 1).put("commandId", java.util.UUID.randomUUID().toString())
+                    .put(field, ref.sourceId).put("generation", ref.generation).put("action", action).put("payload", payload))
+            val task = execute("getTask", JSONObject().put("taskId", target.taskId))
+            if (task.optString("taskId") != target.taskId || task.optString("conversationId") != ref.conversationId) return null
+            if (ref.kind == "team" && task.optString("state") == "awaiting_approval") {
+                val held = execute("listHeldReplies", JSONObject().put("sharedBotId", task.getString("sharedBotId"))
+                    .put("conversationId", ref.conversationId))
+                return com.lingxi.code.teams.TeamHeldAnswer.parse(held).firstOrNull { it.taskId == target.taskId }
+                    ?.let { listOf(it.text) }.orEmpty()
+            }
+            return emptyList()
+        }
+        if (target.through == 0L) return emptyList()
         val response = TeamHttp.request("$TEAMS_API_ROOT/v1/teams/messages", token,
             JSONObject().put("action", "history").put(field, ref.sourceId).put("generation", ref.generation)
                 .put("conversationId", ref.conversationId).put("before", target.through + 1))
@@ -1039,7 +1635,7 @@ internal class InboxController private constructor(
         } catch (failure: TeamMessageFailure) {
             if (valid(uid)) {
                 val ref = InboxRef.fromKey(body.optString("key"), body.optLong("generation", -1))
-                if (failure.status == 401 || failure.status == 403 && action in setOf("list", "accountPreferences", "markAllRead")) {
+                if (failure.status == 401 || failure.status == 403 && action in setOf("list", "accountPreferences", "markAllRead", "notices", "notificationItems", "notificationCount", "teamUnread")) {
                     invalidateCloud(uid)
                 } else if (ref != null && (failure.status == 403 || failure.code in sourceAuthorityErrors)) {
                     invalidateCloud(uid, ref)
@@ -1047,7 +1643,7 @@ internal class InboxController private constructor(
             }
             throw failure
         }
-        if (!valid(uid) || action in setOf("get", "list", "peerReceipt", "notice") && epoch != authorityEpoch) throw CancellationException()
+        if (!valid(uid) || action in setOf("get", "list", "inboxItems", "teamUnread", "peerReceipt", "notice", "notices", "notificationCount", "notificationItems") && epoch != authorityEpoch) throw CancellationException()
         return result
     }
 

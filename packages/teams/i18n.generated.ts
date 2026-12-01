@@ -137,12 +137,32 @@ export type TeamsKey =
   | 'friends_title'
   | 'friends_unblock'
   | 'friends_unblock_footer'
+  | 'inbox_all'
+  | 'inbox_mute'
+  | 'inbox_notice'
+  | 'inbox_notice_loading'
+  | 'inbox_notice_unavailable'
+  | 'inbox_notification_mentions'
+  | 'inbox_preview_task_completed'
+  | 'inbox_preview_task_failed'
+  | 'inbox_unmute'
   | 'inbox_unread'
   | 'mobile_bots_show_more_fmt'
+  | 'notifications_accepted'
+  | 'notifications_empty'
+  | 'notifications_invite'
+  | 'notifications_mention'
+  | 'notifications_message'
+  | 'notifications_message_count'
+  | 'notifications_processed'
+  | 'notifications_reply'
+  | 'notifications_unavailable'
+  | 'notifications_unseen'
   | 'remote_back'
   | 'remote_bot_new_chat'
   | 'remote_bots'
   | 'remote_files'
+  | 'remote_offline'
   | 'remote_online'
   | 'remote_sign_in'
   | 'services_answer_hint'
@@ -216,6 +236,7 @@ export type TeamsKey =
   | 'services_title'
   | 'services_used'
   | 'settings_group_general'
+  | 'settings_notifications'
   | 'teams_admin'
   | 'teams_approval_add_fmt'
   | 'teams_approval_approve'
@@ -257,6 +278,8 @@ export type TeamsKey =
   | 'teams_bot_delegates_to'
   | 'teams_bot_disabled'
   | 'teams_bot_examples_hint'
+  | 'teams_bot_file_input_limited'
+  | 'teams_bot_media_unsupported'
   | 'teams_bot_message'
   | 'teams_bot_not_permitted'
   | 'teams_bot_not_supported'
@@ -382,6 +405,7 @@ export type TeamsKey =
   | 'teams_file_error_total'
   | 'teams_file_error_type'
   | 'teams_file_error_unsendable'
+  | 'teams_file_error_voice_format'
   | 'teams_file_note_failed'
   | 'teams_file_note_uploading'
   | 'teams_file_remove_fmt'
@@ -448,6 +472,13 @@ export type TeamsKey =
   | 'teams_loading'
   | 'teams_loading_messages'
   | 'teams_make_owner'
+  | 'teams_media_add_video'
+  | 'teams_media_mic_denied'
+  | 'teams_media_play_failed'
+  | 'teams_media_record'
+  | 'teams_media_record_failed'
+  | 'teams_media_stop'
+  | 'teams_media_voice'
   | 'teams_member'
   | 'teams_members'
   | 'teams_members_count_one_fmt'
@@ -512,6 +543,11 @@ export type TeamsKey =
   | 'teams_recall_confirm_detail'
   | 'teams_reconnect'
   | 'teams_replying_to_fmt'
+  | 'teams_report_latest'
+  | 'teams_report_open'
+  | 'teams_report_review'
+  | 'teams_report_review_partition'
+  | 'teams_report_reviewed'
   | 'teams_revoke'
   | 'teams_revoked'
   | 'teams_run_authorization_required'
@@ -727,6 +763,7 @@ export type TeamsKey =
   | 'tw_channel_confirm'
   | 'tw_channel_description'
   | 'tw_channel_details'
+  | 'tw_channel_details_settings'
   | 'tw_channel_dismiss_admin'
   | 'tw_channel_invite_changed'
   | 'tw_channel_invite_copy_manual'
@@ -1095,9 +1132,17 @@ export type TeamsKey =
   | 'tw_nav_remote'
   | 'tw_new_bots_note'
   | 'tw_new_message_label'
+  | 'tw_notification_cached'
+  | 'tw_notification_open_failed'
+  | 'tw_notifications_load_failed'
   | 'tw_off'
   | 'tw_on'
   | 'tw_opening'
+  | 'tw_panel_back_chat'
+  | 'tw_panel_back_home'
+  | 'tw_panel_expand'
+  | 'tw_panel_restore'
+  | 'tw_panel_scope'
   | 'tw_people'
   | 'tw_post_activity_failed'
   | 'tw_post_hide_replies'
@@ -1106,6 +1151,10 @@ export type TeamsKey =
   | 'tw_post_unlike'
   | 'tw_post_views'
   | 'tw_preview_fmt'
+  | 'tw_private_preview_error'
+  | 'tw_private_preview_request'
+  | 'tw_private_preview_scope_note'
+  | 'tw_private_preview_source_bot'
   | 'tw_profile_discovery'
   | 'tw_profile_discovery_hint'
   | 'tw_profile_identity'
@@ -1116,18 +1165,42 @@ export type TeamsKey =
   | 'tw_profile_photo_remove'
   | 'tw_profile_saved'
   | 'tw_profile_saving'
+  | 'tw_report_access_partition'
+  | 'tw_report_access_unavailable'
+  | 'tw_report_aggregates'
+  | 'tw_report_allowed_bots'
+  | 'tw_report_choose_dataset'
+  | 'tw_report_confirm_release'
   | 'tw_report_cost_fmt'
   | 'tw_report_cursor_loop'
+  | 'tw_report_decimal_places'
+  | 'tw_report_destination_audience'
+  | 'tw_report_destination_dataset'
   | 'tw_report_download_csv'
   | 'tw_report_download_json'
   | 'tw_report_export'
   | 'tw_report_generating'
+  | 'tw_report_group_field'
   | 'tw_report_intro'
+  | 'tw_report_measure'
+  | 'tw_report_measure_audience'
   | 'tw_report_missing_fmt'
+  | 'tw_report_name'
   | 'tw_report_no_cost'
+  | 'tw_report_no_visible_data'
   | 'tw_report_partial_fmt'
+  | 'tw_report_preview_publication'
+  | 'tw_report_provenance'
+  | 'tw_report_publish'
+  | 'tw_report_publish_check'
+  | 'tw_report_reader_partitions'
   | 'tw_report_ready_one_fmt'
   | 'tw_report_ready_other_fmt'
+  | 'tw_report_record_count'
+  | 'tw_report_reopen'
+  | 'tw_report_settings'
+  | 'tw_report_share'
+  | 'tw_report_shared'
   | 'tw_report_unpriced_fmt'
   | 'tw_role_channel_admin'
   | 'tw_role_team_admin'
@@ -1375,12 +1448,32 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   friends_title: { en: 'Friends', 'zh-Hans': '好友', 'zh-Hant': '好友', ja: '友だち', ko: '친구' },
   friends_unblock: { en: 'Unblock', 'zh-Hans': '解除屏蔽', 'zh-Hant': '解除封鎖', ja: 'ブロック解除', ko: '차단 해제' },
   friends_unblock_footer: { en: 'Unblocking doesn\'t restore the friendship. Either of you can send a new request.', 'zh-Hans': '解除屏蔽不会恢复好友关系，双方都可以重新发送请求。', 'zh-Hant': '解除封鎖不會恢復好友關係，雙方都可以重新傳送請求。', ja: 'ブロックを解除しても友だち関係は元に戻りません。どちらからでも新しくリクエストを送れます。', ko: '차단을 해제해도 친구 관계는 복원되지 않습니다. 양쪽 모두 새 요청을 보낼 수 있습니다.' },
+  inbox_all: { en: 'All', 'zh-Hans': '全部', 'zh-Hant': '全部', ja: 'すべて', ko: '전체' },
+  inbox_mute: { en: 'Mute', 'zh-Hans': '静音', 'zh-Hant': '靜音', ja: 'ミュート', ko: '알림 끄기' },
+  inbox_notice: { en: 'Conversation update', 'zh-Hans': '对话动态', 'zh-Hant': '對話動態', ja: '会話の更新', ko: '대화 업데이트' },
+  inbox_notice_loading: { en: 'Loading conversation update', 'zh-Hans': '正在加载对话动态', 'zh-Hant': '正在載入對話動態', ja: '会話の更新を読み込んでいます', ko: '대화 업데이트를 불러오는 중' },
+  inbox_notice_unavailable: { en: 'This conversation update is no longer available.', 'zh-Hans': '此对话动态已无法查看。', 'zh-Hant': '此對話動態已無法查看。', ja: 'この会話の更新は表示できなくなりました。', ko: '이 대화 업데이트는 더 이상 볼 수 없습니다.' },
+  inbox_notification_mentions: { en: 'Mentions and replies', 'zh-Hans': '提及和回复', 'zh-Hant': '提及和回覆', ja: 'メンションと返信', ko: '멘션 및 답장' },
+  inbox_preview_task_completed: { en: 'Task completed', 'zh-Hans': '任务已完成', 'zh-Hant': '任務已完成', ja: 'タスクが完了しました', ko: '작업 완료' },
+  inbox_preview_task_failed: { en: 'Task failed', 'zh-Hans': '任务失败', 'zh-Hant': '任務失敗', ja: 'タスクが失敗しました', ko: '작업 실패' },
+  inbox_unmute: { en: 'Unmute', 'zh-Hans': '取消静音', 'zh-Hant': '取消靜音', ja: 'ミュートを解除', ko: '알림 켜기' },
   inbox_unread: { en: 'Unread', 'zh-Hans': '未读', 'zh-Hant': '未讀', ja: '未読', ko: '읽지 않음' },
   mobile_bots_show_more_fmt: { en: 'Show %1$d more', 'zh-Hans': '显示另外 %1$d 个', 'zh-Hant': '顯示另外 %1$d 個', ja: '他の %1$d 件を表示', ko: '%1$d개 더 보기' },
+  notifications_accepted: { en: 'Accepted', 'zh-Hans': '已接受', 'zh-Hant': '已接受', ja: '参加済み', ko: '수락됨' },
+  notifications_empty: { en: 'No notifications', 'zh-Hans': '暂无通知', 'zh-Hant': '暫無通知', ja: '通知はありません', ko: '알림이 없습니다' },
+  notifications_invite: { en: 'Team invitation', 'zh-Hans': '团队邀请', 'zh-Hant': '團隊邀請', ja: 'チームへの招待', ko: '팀 초대' },
+  notifications_mention: { en: 'Mentioned you', 'zh-Hans': '提到了你', 'zh-Hant': '提及你', ja: 'あなたへのメンション', ko: '나를 멘션함' },
+  notifications_message: { en: 'Channel message', 'zh-Hans': '频道消息', 'zh-Hant': '頻道訊息', ja: 'チャンネルメッセージ', ko: '채널 메시지' },
+  notifications_message_count: { en: '%1$d messages', 'zh-Hans': '%1$d 条消息', 'zh-Hant': '%1$d 則訊息', ja: 'メッセージ %1$d 件', ko: '메시지 %1$d개' },
+  notifications_processed: { en: 'Resolved', 'zh-Hans': '已处理', 'zh-Hant': '已處理', ja: '処理済み', ko: '처리됨' },
+  notifications_reply: { en: 'Replied to you', 'zh-Hans': '回复了你', 'zh-Hant': '回覆了你', ja: 'あなたへの返信', ko: '내 메시지에 답장함' },
+  notifications_unavailable: { en: 'Unavailable', 'zh-Hans': '已失效', 'zh-Hant': '已失效', ja: '無効', ko: '만료됨' },
+  notifications_unseen: { en: 'Unseen', 'zh-Hans': '未看', 'zh-Hant': '未看', ja: '未確認', ko: '확인하지 않음' },
   remote_back: { en: 'Back', 'zh-Hans': '返回', 'zh-Hant': '返回', ja: '戻る', ko: '뒤로' },
   remote_bot_new_chat: { en: 'New chat', 'zh-Hans': '新对话', 'zh-Hant': '新對話', ja: '新しいチャット', ko: '새 채팅' },
   remote_bots: { en: 'Bots', 'zh-Hans': 'Bot', 'zh-Hant': 'Bot', ja: 'Bot', ko: 'Bot' },
   remote_files: { en: 'Files', 'zh-Hans': '文件', 'zh-Hant': '檔案', ja: 'ファイル', ko: '파일' },
+  remote_offline: { en: 'Offline', 'zh-Hans': '离线', 'zh-Hant': '離線', ja: 'オフライン', ko: '오프라인' },
   remote_online: { en: 'Online', 'zh-Hans': '在线', 'zh-Hant': '線上', ja: 'オンライン', ko: '온라인' },
   remote_sign_in: { en: 'Sign in', 'zh-Hans': '登录', 'zh-Hant': '登入', ja: 'サインイン', ko: '로그인' },
   services_answer_hint: { en: 'Answer the Bot’s question', 'zh-Hans': '回答 Bot 的问题', 'zh-Hant': '回答 Bot 的問題', ja: 'Bot の質問に回答', ko: 'Bot의 질문에 답하기' },
@@ -1454,6 +1547,7 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   services_title: { en: 'Bot services', 'zh-Hans': 'Bot 服务', 'zh-Hant': 'Bot 服務', ja: 'Bot サービス', ko: 'Bot 서비스' },
   services_used: { en: 'Services you use', 'zh-Hans': '你使用的服务', 'zh-Hant': '你使用的服務', ja: '利用中のサービス', ko: '이용 중인 서비스' },
   settings_group_general: { en: 'General', 'zh-Hans': '通用', 'zh-Hant': '一般', ja: '一般', ko: '일반' },
+  settings_notifications: { en: 'Notifications', 'zh-Hans': '通知', 'zh-Hant': '通知', ja: '通知', ko: '알림' },
   teams_admin: { en: 'Admin', 'zh-Hans': '管理员', 'zh-Hant': '管理員', ja: '管理者', ko: '관리자' },
   teams_approval_add_fmt: { en: 'Add %1$s', 'zh-Hans': '添加%1$s', 'zh-Hant': '新增%1$s', ja: '%1$sを追加', ko: '%1$s 추가' },
   teams_approval_approve: { en: 'Approve', 'zh-Hans': '批准', 'zh-Hant': '核准', ja: '承認', ko: '승인' },
@@ -1495,6 +1589,8 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   teams_bot_delegates_to: { en: 'May delegate to', 'zh-Hans': '可委托给', 'zh-Hant': '可委派給', ja: '委任できる相手', ko: '위임할 수 있는 Bot' },
   teams_bot_disabled: { en: 'Sharing stopped', 'zh-Hans': '已停止共享', 'zh-Hant': '已停止共享', ja: '共有停止中', ko: '공유 중지됨' },
   teams_bot_examples_hint: { en: 'Examples add to your draft. Review and send when ready.', 'zh-Hans': '示例会加入草稿，请检查后自行发送。', 'zh-Hant': '範例會加入草稿，請檢查後自行傳送。', ja: '入力例は下書きに追加されます。内容を確認してから送信してください。', ko: '예시는 초안에 추가됩니다. 내용을 확인한 뒤 직접 보내세요.' },
+  teams_bot_file_input_limited: { en: 'One or more attachments exceeded the Bot’s input size limit.', 'zh-Hans': '部分附件超出了 Bot 的输入大小上限。', 'zh-Hant': '部分附件超出了 Bot 的輸入大小上限。', ja: '一部の添付ファイルが Bot の入力サイズ上限を超えました。', ko: '일부 첨부 파일이 Bot의 입력 크기 한도를 초과했습니다.' },
+  teams_bot_media_unsupported: { en: 'This Bot’s model could not use one or more media attachments.', 'zh-Hans': '此 Bot 的模型无法处理部分或全部媒体附件。', 'zh-Hant': '此 Bot 的模型無法處理部分或全部媒體附件。', ja: 'この Bot のモデルでは一部またはすべての添付メディアを処理できません。', ko: '이 Bot의 모델은 일부 또는 모든 미디어 첨부 파일을 처리할 수 없습니다.' },
   teams_bot_message: { en: 'Message Bot', 'zh-Hans': '与 Bot 对话', 'zh-Hant': '與 Bot 對話', ja: 'Bot とチャット', ko: 'Bot과 대화' },
   teams_bot_not_permitted: { en: 'Not permitted', 'zh-Hans': '无使用权限', 'zh-Hant': '無使用權限', ja: '利用権限がありません', ko: '사용 권한 없음' },
   teams_bot_not_supported: { en: 'Not supported', 'zh-Hans': '不支持', 'zh-Hant': '不支援', ja: '非対応', ko: '지원되지 않음' },
@@ -1618,8 +1714,9 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   teams_file_error_revoked: { en: 'This file was taken back and can no longer be opened.', 'zh-Hans': '此文件已被收回，无法再打开。', 'zh-Hant': '此檔案已被收回，無法再打開。', ja: 'このファイルは取り消されたため、開けません。', ko: '이 파일은 회수되어 더 이상 열 수 없습니다.' },
   teams_file_error_too_large: { en: 'A file can be up to 10 MB.', 'zh-Hans': '单个文件最大 10 MB。', 'zh-Hant': '單一檔案最大 10 MB。', ja: 'ファイルは 1 個 10 MB までです。', ko: '파일 하나는 최대 10MB입니다.' },
   teams_file_error_total: { en: 'The files of one message can be up to 20 MB together.', 'zh-Hans': '一条消息的文件合计最大 20 MB。', 'zh-Hant': '一則訊息的檔案合計最大 20 MB。', ja: '1 件のメッセージのファイルは合計 20 MB までです。', ko: '메시지 하나의 파일은 합쳐서 최대 20MB입니다.' },
-  teams_file_error_type: { en: 'Only PNG and JPEG pictures, PDF documents and plain text files can be sent, and a file must be what its name says.', 'zh-Hans': '只能发送 PNG、JPEG 图片、PDF 文档和纯文本文件，且文件内容须与其名称相符。', 'zh-Hant': '只能傳送 PNG、JPEG 圖片、PDF 文件和純文字檔，且檔案內容須與其名稱相符。', ja: '送信できるのは PNG・JPEG 画像、PDF 文書、プレーンテキストファイルのみで、内容が名前と一致している必要があります。', ko: 'PNG·JPEG 사진, PDF 문서, 일반 텍스트 파일만 보낼 수 있으며 파일 내용이 이름과 일치해야 합니다.' },
+  teams_file_error_type: { en: 'This file format is unsupported here, or the file contents do not match its format.', 'zh-Hans': '此处不支持该文件格式，或文件内容与格式不符。', 'zh-Hant': '此處不支援該檔案格式，或檔案內容與格式不符。', ja: 'この場所ではこのファイル形式を利用できないか、ファイルの内容が形式に一致しません。', ko: '이곳에서 지원하지 않는 형식이거나 파일 내용이 형식과 일치하지 않습니다.' },
   teams_file_error_unsendable: { en: 'This file can no longer be sent. Add it again.', 'zh-Hans': '此文件已无法发送，请重新添加。', 'zh-Hant': '此檔案已無法傳送，請重新加入。', ja: 'このファイルは送信できなくなりました。もう一度追加してください。', ko: '이 파일은 더 이상 보낼 수 없습니다. 다시 추가하세요.' },
+  teams_file_error_voice_format: { en: 'Use a WAV file with 16 kHz mono 16-bit PCM audio, up to 60 seconds.', 'zh-Hans': '请使用不超过 60 秒的 16 kHz 单声道 16 位 PCM WAV 文件。', 'zh-Hant': '請使用不超過 60 秒的 16 kHz 單聲道 16 位元 PCM WAV 檔案。', ja: '60 秒以内の 16 kHz、モノラル、16 ビット PCM の WAV ファイルを使用してください。', ko: '60초 이하의 16 kHz 모노 16비트 PCM WAV 파일을 사용하세요.' },
   teams_file_note_failed: { en: 'Remove the file that could not be uploaded to send.', 'zh-Hans': '移除未能上传的文件后即可发送。', 'zh-Hant': '移除未能上傳的檔案後即可傳送。', ja: 'アップロードできなかったファイルを削除すると送信できます。', ko: '업로드하지 못한 파일을 제거하면 보낼 수 있습니다.' },
   teams_file_note_uploading: { en: 'You can send once the files have uploaded.', 'zh-Hans': '文件上传完成后即可发送。', 'zh-Hant': '檔案上傳完成後即可傳送。', ja: 'ファイルのアップロードが終わると送信できます。', ko: '파일 업로드가 끝나면 보낼 수 있습니다.' },
   teams_file_remove_fmt: { en: 'Remove %1$s', 'zh-Hans': '移除 %1$s', 'zh-Hant': '移除 %1$s', ja: '%1$s を削除', ko: '%1$s 제거' },
@@ -1686,6 +1783,13 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   teams_loading: { en: 'Loading…', 'zh-Hans': '正在加载…', 'zh-Hant': '正在載入…', ja: '読み込み中…', ko: '불러오는 중…' },
   teams_loading_messages: { en: 'Loading messages…', 'zh-Hans': '正在加载消息…', 'zh-Hant': '正在載入訊息…', ja: 'メッセージを読み込んでいます…', ko: '메시지를 불러오는 중…' },
   teams_make_owner: { en: 'Make owner', 'zh-Hans': '设为所有者', 'zh-Hant': '設為擁有者', ja: 'オーナーにする', ko: '소유자로 지정' },
+  teams_media_add_video: { en: 'Choose videos', 'zh-Hans': '选择视频', 'zh-Hant': '選擇影片', ja: '動画を選択', ko: '동영상 선택' },
+  teams_media_mic_denied: { en: 'Allow microphone access to record a voice message.', 'zh-Hans': '允许使用麦克风后即可录制语音。', 'zh-Hant': '允許使用麥克風後即可錄製語音。', ja: '音声を録音するにはマイクへのアクセスを許可してください。', ko: '음성 메시지를 녹음하려면 마이크 접근을 허용하세요.' },
+  teams_media_play_failed: { en: 'This media file could not be played.', 'zh-Hans': '无法播放此媒体文件。', 'zh-Hant': '無法播放此媒體檔案。', ja: 'メディアを再生できませんでした。', ko: '이 미디어 파일을 재생하지 못했습니다.' },
+  teams_media_record: { en: 'Record voice message', 'zh-Hans': '录制语音', 'zh-Hant': '錄製語音', ja: '音声を録音', ko: '음성 메시지 녹음' },
+  teams_media_record_failed: { en: 'Recording could not be saved. Try again.', 'zh-Hans': '录制未能保存，请重试。', 'zh-Hant': '錄製未能儲存，請重試。', ja: '録画または録音を保存できませんでした。もう一度お試しください。', ko: '녹화를 저장하지 못했습니다. 다시 시도하세요.' },
+  teams_media_stop: { en: 'Stop recording', 'zh-Hans': '停止录制', 'zh-Hant': '停止錄製', ja: '録音を停止', ko: '녹음 중지' },
+  teams_media_voice: { en: 'Voice message', 'zh-Hans': '语音消息', 'zh-Hant': '語音訊息', ja: '音声メッセージ', ko: '음성 메시지' },
   teams_member: { en: 'Member', 'zh-Hans': '成员', 'zh-Hant': '成員', ja: 'メンバー', ko: '멤버' },
   teams_members: { en: 'Members', 'zh-Hans': '成员', 'zh-Hant': '成員', ja: 'メンバー', ko: '멤버' },
   teams_members_count_one_fmt: { en: '%1$d member', 'zh-Hans': '%1$d 位成员', 'zh-Hant': '%1$d 位成員', ja: 'メンバー %1$d 人', ko: '멤버 %1$d명' },
@@ -1750,6 +1854,11 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   teams_recall_confirm_detail: { en: 'Everyone in this conversation will see that it was recalled.', 'zh-Hans': '会话中的所有人都会看到此消息已被撤回。', 'zh-Hant': '會話中的所有人都會看到此訊息已被收回。', ja: '会話の全員に、このメッセージが取り消されたことが表示されます。', ko: '대화의 모든 사람에게 이 메시지가 회수되었다고 표시됩니다.' },
   teams_reconnect: { en: 'Reconnect', 'zh-Hans': '重新连接', 'zh-Hant': '重新連線', ja: '再接続', ko: '다시 연결' },
   teams_replying_to_fmt: { en: 'Replying to %1$s', 'zh-Hans': '回复 %1$s', 'zh-Hant': '回覆 %1$s', ja: '%1$s への返信', ko: '%1$s에게 답장' },
+  teams_report_latest: { en: 'Open latest report', 'zh-Hans': '查看最新报表', 'zh-Hant': '查看最新報表', ja: '最新のレポートを開く', ko: '최신 보고서 열기' },
+  teams_report_open: { en: 'Open published report', 'zh-Hans': '查看发布时的报表', 'zh-Hant': '查看發佈時的報表', ja: '公開時のレポートを開く', ko: '게시 시점의 보고서 열기' },
+  teams_report_review: { en: 'Open review case', 'zh-Hans': '打开复核单', 'zh-Hant': '開啟複核單', ja: '確認案件を開く', ko: '검토 건 열기' },
+  teams_report_review_partition: { en: 'Review a partition', 'zh-Hans': '复核分区', 'zh-Hant': '複核分區', ja: '確認する区分', ko: '검토할 파티션' },
+  teams_report_reviewed: { en: 'Review case open', 'zh-Hans': '复核单已打开', 'zh-Hant': '複核單已開啟', ja: '確認案件を開きました', ko: '검토 건을 열었습니다' },
   teams_revoke: { en: 'Revoke', 'zh-Hans': '撤销', 'zh-Hant': '撤銷', ja: '取り消す', ko: '철회' },
   teams_revoked: { en: 'Revoked', 'zh-Hans': '已撤销', 'zh-Hant': '已撤銷', ja: '取り消し済み', ko: '철회됨' },
   teams_run_authorization_required: { en: 'Authorization required', 'zh-Hans': '需要授权', 'zh-Hant': '需要授權', ja: '承認が必要です', ko: '승인 필요' },
@@ -1965,6 +2074,7 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_channel_confirm: { en: 'Confirm', 'zh-Hans': '确认', 'zh-Hant': '確認', ja: '確認', ko: '확인' },
   tw_channel_description: { en: 'Description', 'zh-Hans': '简介', 'zh-Hant': '簡介', ja: '説明', ko: '설명' },
   tw_channel_details: { en: 'Channel details', 'zh-Hans': '频道详情', 'zh-Hant': '頻道詳情', ja: 'チャンネルの詳細', ko: '채널 상세 정보' },
+  tw_channel_details_settings: { en: 'Channel details and settings', 'zh-Hans': '频道详情与设置', 'zh-Hant': '頻道詳細資訊與設定', ja: 'チャンネルの詳細と設定', ko: '채널 세부 정보 및 설정' },
   tw_channel_dismiss_admin: { en: 'Remove administrator', 'zh-Hans': '撤任', 'zh-Hant': '撤換管理員', ja: '管理者から外す', ko: '관리자 해제' },
   tw_channel_invite_changed: { en: 'The invitation link has changed. Refresh and try again.', 'zh-Hans': '邀请链接已变更，请刷新后重试。', 'zh-Hant': '邀請連結已變更，請重新整理後再試。', ja: '招待リンクが変更されました。更新してからやり直してください。', ko: '초대 링크가 변경되었습니다. 새로 고침한 후 다시 시도하세요.' },
   tw_channel_invite_copy_manual: { en: 'Select the link to copy it.', 'zh-Hans': '请选择链接并复制。', 'zh-Hant': '請選取連結並複製。', ja: 'リンクを選択してコピーしてください。', ko: '링크를 선택해 복사하세요.' },
@@ -2333,9 +2443,17 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_nav_remote: { en: 'Remote', 'zh-Hans': '远控', 'zh-Hant': '遠控', ja: 'リモート', ko: '원격' },
   tw_new_bots_note: { en: 'Bots run on their maintainer’s Desktop. The maintainer can read every conversation containing their Bot.', 'zh-Hans': 'Bot 在维护者的 Desktop 上运行。维护者可阅读包含其 Bot 的所有会话。', 'zh-Hant': 'Bot 在維護者的 Desktop 上執行。維護者可閱讀包含其 Bot 的所有對話。', ja: 'Bot はメンテナーの Desktop 上で動作します。メンテナーは自分の Bot を含むすべての会話を読めます。', ko: 'Bot은 메인테이너의 Desktop에서 실행됩니다. 메인테이너는 자신의 Bot이 포함된 모든 대화를 읽을 수 있습니다.' },
   tw_new_message_label: { en: 'Message', 'zh-Hans': '发给', 'zh-Hant': '傳給', ja: '宛先', ko: '받는 사람' },
+  tw_notification_cached: { en: 'Saved notification. Reconnect to open the conversation.', 'zh-Hans': '这是已保存的通知。重新联网后可打开会话。', 'zh-Hant': '這是已儲存的通知。重新連線後可開啟對話。', ja: '保存済みの通知です。会話を開くには再接続してください。', ko: '저장된 알림이에요. 대화를 열려면 다시 연결하세요.' },
+  tw_notification_open_failed: { en: 'Could not open this notification', 'zh-Hans': '无法打开这条通知', 'zh-Hant': '無法開啟這則通知', ja: 'この通知を開けませんでした', ko: '이 알림을 열 수 없어요' },
+  tw_notifications_load_failed: { en: 'Could not load notifications', 'zh-Hans': '无法加载通知', 'zh-Hant': '無法載入通知', ja: '通知を読み込めませんでした', ko: '알림을 불러올 수 없어요' },
   tw_off: { en: 'Off', 'zh-Hans': '已关闭', 'zh-Hant': '已關閉', ja: 'オフ', ko: '꺼짐' },
   tw_on: { en: 'On', 'zh-Hans': '已开启', 'zh-Hant': '已開啟', ja: 'オン', ko: '켜짐' },
   tw_opening: { en: 'Opening…', 'zh-Hans': '正在打开…', 'zh-Hant': '正在開啟…', ja: '開いています…', ko: '여는 중…' },
+  tw_panel_back_chat: { en: 'Back to conversation', 'zh-Hans': '返回会话', 'zh-Hant': '返回對話', ja: '会話に戻る', ko: '대화로 돌아가기' },
+  tw_panel_back_home: { en: 'Back to Team Home', 'zh-Hans': '返回团队主页', 'zh-Hant': '返回團隊首頁', ja: 'チームホームに戻る', ko: '팀 홈으로 돌아가기' },
+  tw_panel_expand: { en: 'Expand panel', 'zh-Hans': '展开面板', 'zh-Hant': '展開面板', ja: 'パネルを展開', ko: '패널 확장' },
+  tw_panel_restore: { en: 'Restore panel size', 'zh-Hans': '恢复面板大小', 'zh-Hant': '還原面板大小', ja: 'パネルのサイズを元に戻す', ko: '패널 크기 복원' },
+  tw_panel_scope: { en: 'Details and settings scope', 'zh-Hans': '详情与设置范围', 'zh-Hant': '詳細資訊與設定範圍', ja: '詳細と設定の範囲', ko: '세부 정보 및 설정 범위' },
   tw_people: { en: 'People', 'zh-Hans': '成员', 'zh-Hant': '成員', ja: 'メンバー', ko: '멤버' },
   tw_post_activity_failed: { en: 'Couldn’t update post activity.', 'zh-Hans': '暂时无法更新帖子互动数据。', 'zh-Hant': '暫時無法更新貼文互動資料。', ja: '投稿の反応を更新できませんでした。', ko: '게시물 반응을 업데이트하지 못했습니다.' },
   tw_post_hide_replies: { en: 'Hide replies', 'zh-Hans': '收起回复', 'zh-Hant': '收合回覆', ja: '返信を閉じる', ko: '댓글 접기' },
@@ -2344,6 +2462,10 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_post_unlike: { en: 'Unlike', 'zh-Hans': '取消点赞', 'zh-Hant': '收回讚', ja: 'いいねを取り消す', ko: '좋아요 취소' },
   tw_post_views: { en: 'Views', 'zh-Hans': '浏览人数', 'zh-Hant': '瀏覽人數', ja: '閲覧者数', ko: '조회한 멤버 수' },
   tw_preview_fmt: { en: '%1$s: %2$s', 'zh-Hans': '%1$s：%2$s', 'zh-Hant': '%1$s：%2$s', ja: '%1$s: %2$s', ko: '%1$s: %2$s' },
+  tw_private_preview_error: { en: 'The request could not be submitted.', 'zh-Hans': '未能提交请求。', 'zh-Hant': '無法送出請求。', ja: 'リクエストを送信できませんでした。', ko: '요청을 제출하지 못했습니다.' },
+  tw_private_preview_request: { en: 'Request private preview', 'zh-Hans': '请求私有预览', 'zh-Hant': '請求私人預覽', ja: '非公開プレビューをリクエスト', ko: '비공개 미리보기 요청' },
+  tw_private_preview_scope_note: { en: 'The selected Bot host and model process the permitted fields. Shared Chat displays the request status.', 'zh-Hans': '选定 Bot 的宿主和模型会处理已授权字段。共享会话只显示请求状态。', 'zh-Hant': '所選 Bot 的主機與模型會處理已授權欄位。共享對話只顯示請求狀態。', ja: '選択した Bot のホストとモデルが、アクセスを許可されたフィールドを処理します。共有チャットにはリクエストの状態だけが表示されます。', ko: '선택한 Bot의 호스트와 모델이 접근이 허용된 필드를 처리합니다. 공유 채팅에는 요청 상태만 표시됩니다.' },
+  tw_private_preview_source_bot: { en: 'Source and processing Bot', 'zh-Hans': '数据源与处理 Bot', 'zh-Hant': '資料來源與處理 Bot', ja: 'データソースと処理を行う Bot', ko: '데이터 소스 및 처리 Bot' },
   tw_profile_discovery: { en: 'Discoverability', 'zh-Hans': '查找方式', 'zh-Hant': '搜尋方式', ja: '見つけやすさ', ko: '검색 허용' },
   tw_profile_discovery_hint: { en: 'These settings control who can find you. Your email address is never shown.', 'zh-Hans': '你可以设置谁能找到你。你的电子邮箱地址不会显示。', 'zh-Hant': '你可以設定誰能找到你。你的電子郵件地址不會顯示。', ja: 'あなたを検索できる条件を設定します。メールアドレスは表示されません。', ko: '다른 사람이 나를 검색할 수 있는 방법을 설정합니다. 이메일 주소는 표시되지 않습니다.' },
   tw_profile_identity: { en: 'Identity', 'zh-Hans': '个人资料', 'zh-Hant': '個人資料', ja: '基本情報', ko: '기본 정보' },
@@ -2354,18 +2476,42 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_profile_photo_remove: { en: 'Remove photo', 'zh-Hans': '移除照片', 'zh-Hant': '移除照片', ja: '写真を削除', ko: '사진 제거' },
   tw_profile_saved: { en: 'Profile saved', 'zh-Hans': '个人资料已保存', 'zh-Hant': '個人資料已儲存', ja: 'プロフィールを保存しました', ko: '프로필이 저장되었습니다' },
   tw_profile_saving: { en: 'Saving…', 'zh-Hans': '正在保存…', 'zh-Hant': '正在儲存…', ja: '保存中…', ko: '저장 중…' },
+  tw_report_access_partition: { en: 'Access partition field', 'zh-Hans': '权限分区字段', 'zh-Hant': '權限分區欄位', ja: 'アクセス制御のパーティションフィールド', ko: '접근 제어 파티션 필드' },
+  tw_report_access_unavailable: { en: 'Report unavailable or access denied.', 'zh-Hans': '报表不可用或无权查看。', 'zh-Hant': '報表無法使用或您沒有查看權限。', ja: 'レポートを利用できないか、閲覧権限がありません。', ko: '보고서를 사용할 수 없거나 열람 권한이 없습니다.' },
+  tw_report_aggregates: { en: 'Aggregates to publish', 'zh-Hans': '将发布的汇总', 'zh-Hant': '將發布的彙總', ja: '公開する集計結果', ko: '게시할 집계 결과' },
+  tw_report_allowed_bots: { en: 'Allowed Bot IDs (space separated)', 'zh-Hans': '可处理报表的 Bot ID（空格分隔）', 'zh-Hant': '可處理報表的 Bot ID（以空格分隔）', ja: '許可する Bot ID（スペース区切り）', ko: '허용할 Bot ID(공백으로 구분)' },
+  tw_report_choose_dataset: { en: 'Choose dataset', 'zh-Hans': '选择数据集', 'zh-Hant': '選擇資料集', ja: 'データセットを選択', ko: '데이터 세트 선택' },
+  tw_report_confirm_release: { en: 'Confirm this release', 'zh-Hans': '确认发布此版本', 'zh-Hant': '確認發布此版本', ja: 'このバージョンの公開を確定', ko: '이 버전 게시 확인' },
   tw_report_cost_fmt: { en: 'Complete priced cost: %1$s %2$s', 'zh-Hans': '完整已定价费用：%1$s %2$s', 'zh-Hant': '完整已定價費用：%1$s %2$s', ja: '使用量が完全で価格が確定した費用: %1$s %2$s', ko: '사용량이 완전하고 가격이 책정된 비용: %1$s %2$s' },
   tw_report_cursor_loop: { en: 'The page cursor repeated. No incomplete report was exported. Retry.', 'zh-Hans': '分页游标重复，未导出不完整报告，请重试。', 'zh-Hant': '分頁游標重複，未匯出不完整的報告，請重試。', ja: 'ページカーソルが繰り返されました。不完全なレポートは書き出していません。もう一度お試しください。', ko: '페이지 커서가 반복되었습니다. 불완전한 보고서는 내보내지 않았습니다. 다시 시도하세요.' },
+  tw_report_decimal_places: { en: 'Sum decimal places', 'zh-Hans': '求和小数位', 'zh-Hant': '加總的小數位數', ja: '合計の小数桁数', ko: '합계의 소수 자릿수' },
+  tw_report_destination_audience: { en: 'Choose destination and audience', 'zh-Hans': '选择发布目标和受众', 'zh-Hant': '選擇發布目標和讀者', ja: '公開先と閲覧者を選択', ko: '게시 위치와 독자 선택' },
+  tw_report_destination_dataset: { en: 'Destination dataset', 'zh-Hans': '目标数据集', 'zh-Hant': '目標資料集', ja: '公開先データセット', ko: '게시할 데이터 세트' },
   tw_report_download_csv: { en: 'Download CSV', 'zh-Hans': '下载 CSV', 'zh-Hant': '下載 CSV', ja: 'CSV をダウンロード', ko: 'CSV 다운로드' },
   tw_report_download_json: { en: 'Download JSON', 'zh-Hans': '下载 JSON', 'zh-Hant': '下載 JSON', ja: 'JSON をダウンロード', ko: 'JSON 다운로드' },
   tw_report_export: { en: 'Export my task summaries', 'zh-Hans': '导出本人的任务摘要', 'zh-Hant': '匯出本人的任務摘要', ja: '自分のタスク概要を書き出す', ko: '내 작업 요약 내보내기' },
   tw_report_generating: { en: 'Generating task summaries', 'zh-Hans': '正在生成任务摘要', 'zh-Hant': '正在產生任務摘要', ja: 'タスク概要を生成中', ko: '작업 요약 생성 중' },
+  tw_report_group_field: { en: 'Group field', 'zh-Hans': '分组字段', 'zh-Hant': '分組欄位', ja: 'グループ化フィールド', ko: '그룹화 필드' },
   tw_report_intro: { en: 'Exports your authorized task summaries for this membership, without message bodies, resources or credentials. Cost totals include only complete priced usage, separated by currency; missing, partial and unpriced usage remain explicit.', 'zh-Hans': '仅导出本人当前成员身份有权访问的任务摘要，不含消息正文、资料或凭据。费用仅汇总完整且已定价的用量，按币种分别计算；缺失、不完整与未定价用量单独保留。', 'zh-Hant': '僅匯出本人目前成員身分有權存取的任務摘要，不含訊息內文、資料或憑證。費用僅彙總完整且已定價的用量，並依幣別分別計算；缺失、不完整與未定價的用量會單獨保留。', ja: '現在のメンバーシップで閲覧できる自分のタスク概要を書き出します。メッセージ本文、リソース、認証情報は含まれません。費用の合計は、使用量が完全で価格が確定しているものだけを通貨別に集計します。使用量なし・使用量が不完全・価格未確定の件数は別に表示されます。', ko: '현재 멤버십으로 접근할 수 있는 내 작업 요약을 내보냅니다. 메시지 본문, 자료, 자격 증명은 포함되지 않습니다. 비용 합계에는 사용량이 완전하고 가격이 책정된 항목만 통화별로 집계되며, 사용량 없음·불완전·가격 미책정 항목은 따로 표시됩니다.' },
+  tw_report_measure: { en: 'Measure', 'zh-Hans': '指标', 'zh-Hant': '指標', ja: '指標', ko: '측정값' },
+  tw_report_measure_audience: { en: 'Measure and audience', 'zh-Hans': '指标与受众', 'zh-Hant': '指標與讀者', ja: '指標と閲覧者', ko: '측정값과 독자' },
   tw_report_missing_fmt: { en: 'Missing usage: %1$d', 'zh-Hans': '用量缺失：%1$d', 'zh-Hant': '缺少用量：%1$d', ja: '使用量なし: %1$d', ko: '사용량 없음: %1$d' },
+  tw_report_name: { en: 'Report title', 'zh-Hans': '报表名称', 'zh-Hant': '報表名稱', ja: 'レポート名', ko: '보고서 제목' },
   tw_report_no_cost: { en: 'No complete priced usage is available.', 'zh-Hans': '暂无完整且已定价的费用。', 'zh-Hant': '暫無完整且已定價的費用。', ja: '使用量が完全で価格が確定した費用はまだありません。', ko: '사용량이 완전하고 가격이 책정된 비용이 아직 없습니다.' },
+  tw_report_no_visible_data: { en: 'No visible data', 'zh-Hans': '没有可见数据', 'zh-Hant': '沒有可查看的資料', ja: '表示できるデータがありません', ko: '볼 수 있는 데이터가 없습니다' },
   tw_report_partial_fmt: { en: 'Partial usage: %1$d', 'zh-Hans': '用量不完整：%1$d', 'zh-Hant': '用量資料不完整：%1$d', ja: '使用量が不完全: %1$d', ko: '사용량 불완전: %1$d' },
+  tw_report_preview_publication: { en: 'Preview publication', 'zh-Hans': '预览发布内容', 'zh-Hant': '預覽發布內容', ja: '公開内容をプレビュー', ko: '게시 내용 미리보기' },
+  tw_report_provenance: { en: 'Data provenance', 'zh-Hans': '数据来源', 'zh-Hant': '資料來源', ja: 'データの出所', ko: '데이터 출처' },
+  tw_report_publish: { en: 'Publish a report', 'zh-Hans': '发布报表', 'zh-Hant': '發布報表', ja: 'レポートを公開', ko: '보고서 게시' },
+  tw_report_publish_check: { en: 'Check fields, access and the release version, then retry.', 'zh-Hans': '请核对字段、权限和发布版本后重试。', 'zh-Hant': '請核對欄位、權限和發布版本後重試。', ja: 'フィールド、権限、公開バージョンを確認し、再試行してください。', ko: '필드, 권한, 게시 버전을 확인한 후 다시 시도해 주세요.' },
+  tw_report_reader_partitions: { en: 'One partition per line. Use * for all or leave blank to omit a reader.', 'zh-Hans': '读者可看的分区，每行一个。* 表示全部，留空不分享。', 'zh-Hant': '讀者可查看的分區，每行一個。* 表示全部，留空即不分享。', ja: '閲覧可能なパーティションを1行に1つ入力します。すべて許可するには * を入力し、共有しない場合は空欄にします。', ko: '열람 가능한 파티션을 한 줄에 하나씩 입력하세요. 모두 허용하려면 *를 입력하고, 공유하지 않으려면 비워 두세요.' },
   tw_report_ready_one_fmt: { en: '%1$d task summary ready.', 'zh-Hans': '已生成 %1$d 项任务摘要。', 'zh-Hant': '已產生 %1$d 項任務摘要。', ja: 'タスク概要を %1$d 件生成しました。', ko: '작업 요약 %1$d개를 생성했습니다.' },
   tw_report_ready_other_fmt: { en: '%1$d task summaries ready.', 'zh-Hans': '已生成 %1$d 项任务摘要。', 'zh-Hant': '已產生 %1$d 項任務摘要。', ja: 'タスク概要を %1$d 件生成しました。', ko: '작업 요약 %1$d개를 생성했습니다.' },
+  tw_report_record_count: { en: 'Record count', 'zh-Hans': '记录数', 'zh-Hant': '記錄筆數', ja: 'レコード数', ko: '레코드 수' },
+  tw_report_reopen: { en: 'Reopen the report.', 'zh-Hans': '请重新打开报表。', 'zh-Hant': '請重新開啟報表。', ja: 'レポートを開き直してください。', ko: '보고서를 다시 열어 주세요.' },
+  tw_report_settings: { en: 'Report publication settings', 'zh-Hans': '报表发布设置', 'zh-Hant': '報表發布設定', ja: 'レポートの公開設定', ko: '보고서 게시 설정' },
+  tw_report_share: { en: 'Share report to chat', 'zh-Hans': '发送报表到对话', 'zh-Hant': '傳送報表至對話', ja: 'チャットにレポートを共有', ko: '채팅에 보고서 공유' },
+  tw_report_shared: { en: 'Shared', 'zh-Hans': '已发送', 'zh-Hant': '已傳送', ja: '共有済み', ko: '공유됨' },
   tw_report_unpriced_fmt: { en: 'Unpriced usage: %1$d', 'zh-Hans': '费用未知：%1$d', 'zh-Hant': '費用未知：%1$d', ja: '価格未確定: %1$d', ko: '가격 미책정: %1$d' },
   tw_role_channel_admin: { en: 'Channel admin', 'zh-Hans': '频道管理员', 'zh-Hant': '頻道管理員', ja: 'チャンネル管理者', ko: '채널 관리자' },
   tw_role_team_admin: { en: 'Team admin', 'zh-Hans': '团队管理员', 'zh-Hant': '團隊管理員', ja: 'チーム管理者', ko: '팀 관리자' },

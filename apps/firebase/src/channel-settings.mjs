@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
+import { prepareChannelInboxChange } from './inbox-store.mjs';
 
 const segment = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
 const uid = z.string().min(1).max(128).regex(/^[^/\u0000-\u001f\u007f]+$/u);
@@ -102,7 +103,7 @@ export const channelFields = value => value.kind === 'channel' ? {
   ...(value.channelAdmins ? { channelAdmins: value.channelAdmins } : {})
 } : {};
 
-export async function executeChannelCommand(db, user, command) {
+export async function executeChannelCommand(db, user, command, clock = Date.now) {
   const { teamId, generation, request } = command;
   const team = db.doc(`teams/${teamId}`), members = team.collection('members'), channels = team.collection('conversations');
   const actor = `user:${user.uid}`;
@@ -137,7 +138,10 @@ export async function executeChannelCommand(db, user, command) {
       if (!current || current.code !== request.code) fail(404, 'CHANNEL_INVITE_INVALID');
       if (!participants.includes(actor)) {
         if (participants.length >= 200) fail(409, 'CHANNEL_MEMBER_LIMIT');
+        const admit = !reads && await prepareChannelInboxChange(tx, ref, user.uid,
+          { ...c, sourceLabel: teamDoc.data().name }, clock(), generation);
         tx.update(ref, { participants: [...participants, actor].sort(), memberUids: [...new Set([...c.memberUids, user.uid])].sort() });
+        if (admit) admit();
       }
       return { conversationId: ref.id };
     }
@@ -194,6 +198,8 @@ export async function executeChannelCommand(db, user, command) {
         const owner = doc.data()?.identity?.maintainer?.uid;
         if (owner && c.memberUids.includes(owner)) readers.add(owner);
       }
+      const removals = await Promise.all(c.memberUids.filter(id => !readers.has(id))
+        .map(id => prepareChannelInboxChange(tx, ref, id, c, clock())));
       const admins = { ...c.channelAdmins };
       delete admins[target];
       const changes = { participants: remaining, memberUids: [...readers].sort(), channelAdmins: admins };
@@ -202,6 +208,7 @@ export async function executeChannelCommand(db, user, command) {
         ...c.autoReply, revision: c.autoReply.revision + 1, targets: c.autoReply.targets.filter(id => id !== request.botId)
       };
       tx.update(ref, changes);
+      for (const remove of removals) remove();
     }
     return { ok: true };
   });

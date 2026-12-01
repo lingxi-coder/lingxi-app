@@ -42,17 +42,19 @@ struct FriendChatView: View {
             // The chat on screen counts as read in the list and the badge (D13); it stops counting when it is hidden or the app leaves.
             .onAppear {
                 friends.clearActionError()
-                friends.reading(uid, visible: scenePhase == .active)
+                friends.reading(uid, visible: sourceVisible)
                 // Back from the Bots or a Bot DM: the workspace selects the friend chat again (D22).
                 friends.chat(for: uid)?.workspace.openConversation(FriendsLogic.chatConversationID)
             }
             .onDisappear { friends.reading(uid, visible: false) }
-            .onChange(of: scenePhase) { _, phase in friends.reading(uid, visible: phase == .active) }
+            .onChange(of: sourceVisible) { _, visible in friends.reading(uid, visible: visible) }
             .onChange(of: friends.authority) { _, _ in pending = nil; viewing = false }
             .onChange(of: friends.chat(for: uid)?.teamID) { _, _ in gone = false }
             // A chat refreshes the friend's name and username once it is known to be theirs (D10).
             .task(id: friends.friend(uid)?.uid) { await friends.refreshProfile(of: uid) }
     }
+
+    private var sourceVisible: Bool { scenePhase == .active && !viewing && pending == nil }
 
     /// What the screen shows: the chat, the wait for it, or the end of the friendship.
     private enum Phase {
@@ -76,7 +78,7 @@ struct FriendChatView: View {
     private var content: some View {
         switch phase {
         case let .chat(friend, chat):
-            TeamConversationView(conversationID: FriendsLogic.chatConversationID, onGone: { gone = true }, onShowProfile: { viewing = true })
+            TeamConversationView(conversationID: FriendsLogic.chatConversationID, onGone: { gone = true }, onShowProfile: { viewing = true }, sourceCovered: !sourceVisible)
                 .environment(chat.workspace)
                 .id(chat.teamID + ":" + String(chat.generation))
                 .toolbar { toolbar(friend) }

@@ -76,21 +76,75 @@ final class TeamAttachmentsTests: XCTestCase {
         XCTAssertEqual(TeamAttachments.admit(draft: [15 * mib], files: [.init(name: "g.pdf", type: "", size: 5 * mib + 1)]).refused.map(\.code), ["ATTACHMENT_TOTAL"])
     }
 
-    func testAFileIsCutIntoPartsAndPutTogetherOnlyWhenItIsWhatTheMessageSays() throws {
-        let data = Data((0..<2500).map { UInt8($0 % 251) })
-        let parts = TeamAttachments.parts(data, partBytes: 1000)
-        XCTAssertEqual(parts.map(\.count), [1000, 1000, 500])
-        XCTAssertEqual(TeamAttachments.parts(Data(), partBytes: 1000), [])
+    func testUploadPlanPreservesGroupBoundariesAndCountsRawBytesOnResume() throws {
+        let part = TeamAttachments.partBytes, byteLength = part * 6 + 3
+        let response: [String: Any] = ["uploadId": "upload_0001", "state": "uploading", "parts": 7, "partBytes": part]
+        func plan(_ received: [Int]? = nil) throws -> (sent: Int, pending: [(indices: Range<Int>, newBytes: Int)]) {
+            var wire = response
+            if let received { wire["received"] = received }
+            let view = try JSONDecoder().decode(TeamUploadView.self, from: JSONSerialization.data(withJSONObject: wire))
+            return try view.uploadPlan(byteLength: byteLength)
+        }
+
+        let fresh = try plan()
+        XCTAssertEqual(fresh.sent, 0)
+        XCTAssertEqual(fresh.pending.map(\.indices), [0..<3, 3..<6, 6..<7])
+        XCTAssertEqual(fresh.pending.map(\.newBytes), [part * 3, part * 3, 3])
+        let resumed = try plan([0, 1, 2, 4, 6])
+        XCTAssertEqual(resumed.sent, part * 4 + 3)
+        XCTAssertEqual(resumed.pending.map(\.indices), [3..<6])
+        XCTAssertEqual(resumed.pending.map(\.newBytes), [part * 2])
+        XCTAssertThrowsError(try plan([7])) { XCTAssertEqual(($0 as? TeamMessageFailure)?.code, "UPLOAD_FAILED") }
+    }
+
+    func testDownloadAssemblesAndChecksEveryBatch() async throws {
         XCTAssertEqual(TeamAttachments.sha256Hex(Data("abc".utf8)), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        let parts = (0..<5).map { Data(repeating: UInt8($0 + 1), count: TeamAttachments.partBytes) } + [Data([6, 7])]
+        var data = Data()
+        for part in parts { data.append(part) }
         let file = TeamMessageAttachment(attachmentId: "upload_0001", name: "a.txt", mime: "text/plain", byteLength: data.count, sha256: TeamAttachments.sha256Hex(data))
         let encoded = parts.map { $0.base64EncodedString() }
-        XCTAssertEqual(try TeamAttachments.assemble(encoded, file: file), data)
-        let damaged: [[String]] = [Array(encoded.dropLast()), [encoded[1], encoded[0], encoded[2]], encoded + ["!"]]
-        for wrong in damaged {
-            XCTAssertThrowsError(try TeamAttachments.assemble(wrong, file: file)) { XCTAssertEqual(($0 as? TeamMessageFailure)?.code, "ATTACHMENT_DAMAGED") }
+
+        func batch(index: Int = 0, id: String = "upload_0001", count: Int = 6, data: [String]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["attachmentId": id, "index": index, "parts": count, "data": data])
         }
-        let other = TeamMessageAttachment(attachmentId: "upload_0001", name: "a.txt", mime: "text/plain", byteLength: data.count, sha256: String(repeating: "0", count: 64))
-        XCTAssertThrowsError(try TeamAttachments.assemble(encoded, file: other))
+        func damaged<T>(_ operation: () async throws -> T, line: UInt = #line) async {
+            do {
+                _ = try await operation()
+                XCTFail("Accepted damaged attachment", line: line)
+            } catch {
+                XCTAssertEqual((error as? TeamMessageFailure)?.code, "ATTACHMENT_DAMAGED", line: line)
+            }
+        }
+
+        let first = Array(encoded.prefix(5)), last = try batch(index: 5, data: [encoded[5]])
+        let download = try TeamAttachments.Download(file: file)
+        let next = try await download.append(batch(data: first))
+        XCTAssertEqual(next, 5)
+        let end = try await download.append(last)
+        XCTAssertNil(end)
+        let complete = try await download.finish()
+        XCTAssertEqual(complete, data)
+
+        let short = try TeamAttachments.Download(file: file)
+        let afterShortBatch = try await short.append(batch(data: Array(first.prefix(2))))
+        XCTAssertEqual(afterShortBatch, 2)
+        for wrong in [
+            try batch(index: 1, data: first),
+            try batch(id: "upload_0002", data: first),
+            try batch(count: 5, data: first),
+            try batch(data: []),
+            try batch(data: encoded),
+            try batch(data: ["!!!!"] + first.dropFirst()),
+        ] {
+            let invalid = try TeamAttachments.Download(file: file)
+            await damaged { try await invalid.append(wrong) }
+        }
+        let changed = try TeamAttachments.Download(file: file)
+        _ = try await changed.append(batch(data: [first[1], first[0]] + first.dropFirst(2)))
+        await damaged { try await changed.finish() }
+        _ = try await changed.append(last)
+        await damaged { try await changed.finish() }
     }
 
     func testOnlyAnswersThatMayChangeAreAskedAgain() {
@@ -151,6 +205,48 @@ final class TeamAttachmentsTests: XCTestCase {
         XCTAssertEqual(recalled.files, [])
     }
 
+    @MainActor
+    func testFirestoreSnapshotKeepsMediaAndBotReadFiles() throws {
+        let message = try TeamMessagingModel.decodeMessage(documentID: "message_001", data: [
+            "seq": 1, "author": ["kind": "user", "uid": "owner"], "kind": "text", "text": "",
+            "changeSeq": 1, "changeId": "change_001",
+            "attachments": [["attachmentId": "upload_001", "name": "clip.mp4", "mime": "video/mp4", "byteLength": 64,
+                             "sha256": String(repeating: "a", count: 64)]],
+            "readFiles": [["attachmentId": "upload_002", "name": "voice.wav"]],
+        ])
+        XCTAssertEqual(message.files.map(\.mime), ["video/mp4"])
+        XCTAssertEqual(message.readFiles, [TeamReadFile(attachmentId: "upload_002", name: "voice.wav")])
+    }
+
+    func testAttachmentSubmitAcceptsFormatsAndMentions() throws {
+        let text = "@Ada play this"
+        let intent = TeamMessageIntent(teamId: "team_0001", generation: 7, conversationId: "chat_0001",
+                                       messageId: "message_0001", changeId: "change_0001", operation: "create", text: text,
+                                       replyTo: nil, attachments: ["upload_0001"],
+                                       mentionEntities: [.init(userId: "member_1", offset: 0, length: 4)],
+                                       formats: [.init(offset: 5, length: 4, style: 1)])
+        XCTAssertNoThrow(try TeamExecutionContract.validate(intent.body))
+        var payload = try XCTUnwrap(intent.body["payload"] as? [String: Any])
+        payload["formats"] = [["offset": 5, "length": 4, "style": true]]
+        refused("submit", payload)
+        payload["formats"] = nil
+        payload["mentionEntities"] = [["userId": "member_1", "offset": 5, "length": 4]]
+        refused("submit", payload)
+    }
+
+    func testPreparationKeepsOnlyValidVoiceAndFilesWithinTheRemainingDraftBudget() throws {
+        let voice = try XCTUnwrap(Data(base64Encoded: "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA=="))
+        XCTAssertTrue(TeamAttachments.isVoiceWav(voice))
+        var stereo = voice; stereo[22] = 2
+        var input = TeamAttachments.Preparation(draft: [10 * mib, 10 * mib - voice.count])
+        input.append(.init(name: "stereo.wav", type: "audio/wav", data: stereo))
+        input.append(.init(name: "voice.wav", type: "audio/wav", data: voice))
+        input.append(.init(name: "notes.txt", type: "text/plain", data: Data([65])))
+        XCTAssertEqual(input.files.map(\.error), ["ATTACHMENT_VOICE_FORMAT", nil, "ATTACHMENT_TOTAL"])
+        XCTAssertEqual(input.files.map { $0.data.count }, [0, voice.count, 0])
+        XCTAssertEqual(input.files.last?.sourceSize, 20 * mib + 1)
+    }
+
     func testAMessageWithFilesIsSubmittedAndMayHaveNoTextAndAskNoBot() throws {
         let intent = TeamMessageIntent(teamId: "team_0001", generation: 7, conversationId: "chat_0001", messageId: "message_0001", changeId: "change_0001",
                                        operation: "create", text: "", replyTo: nil, attachments: ["upload_0001", "upload_0002"], attachmentNames: ["a.png", "b.pdf"])
@@ -193,18 +289,28 @@ final class TeamAttachmentsTests: XCTestCase {
         for wrong in [["name": "dir/a.png"], ["name": " a.png"], ["name": ""], ["mime": "image/gif"], ["byteLength": 0], ["byteLength": 10 * mib + 1], ["sha256": digest.uppercased()], ["uploadId": "short"]] as [[String: Any]] {
             refused("createUpload", create.merging(wrong) { $1 })
         }
-        XCTAssertNoThrow(try TeamExecutionContract.validate(command("putUploadPart", ["uploadId": "upload_0001", "index": 14, "data": "QUJD"])))
-        refused("putUploadPart", ["uploadId": "upload_0001", "index": 15, "data": "QUJD"])
-        refused("putUploadPart", ["uploadId": "upload_0001", "index": 0, "data": "A B="])
-        refused("putUploadPart", ["uploadId": "upload_0001", "index": 0, "data": String(repeating: "A", count: 4 * ((700 * 1024 + 2) / 3) + 4)])
-        XCTAssertNoThrow(try TeamExecutionContract.validate(command("putUploadPart", ["uploadId": "upload_0001", "index": 0, "data": Data(count: 700 * 1024).base64EncodedString()])))
+        let put = "putUploadParts"
+        XCTAssertNoThrow(try TeamExecutionContract.validate(command(put, ["uploadId": "upload_0001", "index": 14, "data": ["QUJD"]])))
+        refused(put, ["uploadId": "upload_0001", "index": 14, "data": ["QUJD", "QUJD"]])
+        refused(put, ["uploadId": "upload_0001", "index": 15, "data": ["QUJD"]])
+        refused(put, ["uploadId": "upload_0001", "index": 0, "data": "QUJD"])
+        refused(put, ["uploadId": "upload_0001", "index": 0, "data": [String]()])
+        refused(put, ["uploadId": "upload_0001", "index": 0, "data": ["QUJD", "A B="]])
+        refused(put, ["uploadId": "upload_0001", "index": 0, "data": Array(repeating: "QUJD", count: 4)])
+        refused(put, ["uploadId": "upload_0001", "index": 0, "data": [String(repeating: "A", count: 4 * ((700 * 1024 + 2) / 3) + 4)]])
+        let fullPart = Data(count: TeamAttachments.partBytes).base64EncodedString()
+        XCTAssertNoThrow(try TeamExecutionContract.validate(command(put, ["uploadId": "upload_0001", "index": 0, "data": Array(repeating: fullPart, count: 3)])))
+        refused("putUploadPart", ["uploadId": "upload_0001", "index": 0, "data": "QUJD"])
         for action in ["finalizeUpload", "cancelUpload"] {
             XCTAssertNoThrow(try TeamExecutionContract.validate(command(action, ["uploadId": "upload_0001"])))
             refused(action, ["uploadId": "upload_0001", "index": 0])
         }
-        XCTAssertNoThrow(try TeamExecutionContract.validate(command("readAttachmentPart", ["attachmentId": "upload_0001", "index": 0])))
-        refused("readAttachmentPart", ["attachmentId": "upload_0001", "index": -1])
-        refused("readAttachmentPart", ["attachmentId": "upload_0001"])
+        let read = "readAttachmentParts"
+        XCTAssertNoThrow(try TeamExecutionContract.validate(command(read, ["attachmentId": "upload_0001", "index": 0])))
+        refused(read, ["attachmentId": "upload_0001", "index": -1])
+        refused(read, ["attachmentId": "upload_0001", "index": 15])
+        refused(read, ["attachmentId": "upload_0001"])
+        refused("readAttachmentPart", ["attachmentId": "upload_0001", "index": 0])
         XCTAssertNoThrow(try TeamExecutionContract.validate(command("revokeAttachment", ["attachmentId": "upload_0001", "changeId": "change_0001"])))
         refused("revokeAttachment", ["attachmentId": "upload_0001"])
     }

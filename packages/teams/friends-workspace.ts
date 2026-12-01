@@ -56,6 +56,7 @@ export interface FriendsSnapshot {
   readonly chat: FriendChat | undefined;
   /** Increments when the Requests section should be scrolled into view (a `friend/requests` link). */
   readonly requestsFocus: number;
+  readonly focusedOffer?: string;
   readonly handleSearchRetryUntil?: number;
 }
 
@@ -110,6 +111,7 @@ export class FriendsWorkspace {
   private handleSearchRetryUntil = 0;
   private handleSearchRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private requestsFocus = 0;
+  private focusedOffer?: string;
   private chat: Chat | undefined;
   // D10: the profile's values for a friend, for the rest of the session. Cards are never written.
   private readonly names = new Map<string, FriendIdentity>();
@@ -159,7 +161,11 @@ export class FriendsWorkspace {
   };
 
   /** Show the root and ask its Requests section to scroll into view. */
-  readonly showRequests = (): void => { this.requestsFocus++; this.show('home'); };
+  readonly showRequests = (offerId?: string): void => {
+    this.focusedOffer = offerId;
+    this.requestsFocus++;
+    this.show('home');
+  };
 
   /** The Friends view was shown (D28): work the badge and the offers' state out against the clock again. */
   readonly recount = (): void => this.publish();
@@ -438,7 +444,7 @@ export class FriendsWorkspace {
       profile: this.profile, profileLoading: this.profileLoading, profileError: this.profileError,
       profileNameUnset: this.profile?.displayName === DEFAULT_MEMBER_NAME,
       chat: chat && { uid: chat.uid, name: chat.name, handle: chat.handle, teamId: chat.teamId, workspace: chat.workspace, ended: chat.ended, joined: chat.joined, botsRequest: chat.botsRequest },
-      requestsFocus: this.requestsFocus, handleSearchRetryUntil: this.handleSearchRetryUntil,
+      requestsFocus: this.requestsFocus, focusedOffer: this.focusedOffer, handleSearchRetryUntil: this.handleSearchRetryUntil,
     };
   }
 }

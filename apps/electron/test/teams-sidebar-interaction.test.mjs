@@ -15,7 +15,11 @@ test('the Teams mode of the sidebar works in the whole window: rail count, conve
   for (const name of ['railBadge', 'teamsMode', 'search', 'stream', 'sends', 'drawer', 'drawerMenu', 'appsWorkspace', 'pageForward', 'badgeFollowsReading', 'focus', 'invite', 'dialogs', 'restored', 'signedOut', 'cappedBadge', 'botAvatar']) assert.equal(result[name], true, name);
 });
 
-test('the Team Bots card discloses secondary details and composer focus keeps the editor background', async () => {
+test('Teams chat bubbles, dataset action and resize affordance work together', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_TEAMS_CHAT_CHROME: '1' })).chatChrome, true);
+});
+
+test('Team Bot rows open details and composer focus keeps the editor background', async () => {
   assert.equal((await runFixture({ LINGXI_TEST_TEAM_BOT_UI: '1' })).teamBotUi, true);
 });
 

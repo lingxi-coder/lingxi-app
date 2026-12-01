@@ -59,7 +59,7 @@ class NotificationPrefsStore(context: Context) {
     }
 
     private companion object {
-        const val PREFERENCES_NAME = "notification_settings"
+        const val PREFERENCES_NAME = "notification_center_settings"
         const val KEY_ENABLED = "enabled"
         const val KEY_IDLE_PROMPT = "idlePromptNotifEnabled"
         const val KEY_INPUT_NEEDED = "inputNeededNotifEnabled"
@@ -67,4 +67,16 @@ class NotificationPrefsStore(context: Context) {
         const val KEY_SCHEDULED_RUN = "scheduledRunNotifEnabled"
         const val KEY_IDLE_THRESHOLD_MS = "messageIdleNotifThresholdMs"
     }
+}
+
+internal fun NotifConfig.allowsInboxKind(kind: String?): Boolean = enabled && when (kind) {
+    "input", "approval", "permission", "question" -> inputNeededNotifEnabled
+    "completion", "failure", "task" -> taskCompleteNotifEnabled
+    "idle" -> idlePromptNotifEnabled
+    else -> true
+}
+
+internal fun NotifConfig.disabledInboxKinds(): List<String> = buildList {
+    if (!inputNeededNotifEnabled) addAll(listOf("input", "approval"))
+    if (!taskCompleteNotifEnabled) addAll(listOf("completion", "failure"))
 }

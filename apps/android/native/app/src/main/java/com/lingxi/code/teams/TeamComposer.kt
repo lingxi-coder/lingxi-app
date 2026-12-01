@@ -78,7 +78,8 @@ internal fun TeamComposer(
     /** The files of the unsent message and the chosen ones that were not taken. Empty while a message is edited or a Bot's question is answered: neither carries files, and the files wait in the draft. */
     files: List<TeamDraftFile> = emptyList(), refusals: List<TeamFileRefusal> = emptyList(),
     /** Null where files cannot be added now. */
-    onChooseFiles: ((List<TeamChosenFile>) -> Unit)? = null, onRemoveFile: (String) -> Unit = {}, onDismissRefusals: () -> Unit = {},
+    onChooseFiles: ((List<TeamChosenFile>) -> Unit)? = null, onRemoveFile: (String) -> Unit = {},
+    onRetryFile: (String) -> Unit = {}, onDismissRefusals: () -> Unit = {},
     /** What the unsent message belongs to (the workspace's draft key). Words spoken into the box are for it alone. Null: no microphone here. */
     voiceTarget: String? = null,
     readDraft: () -> ComposerDraft = { draft },
@@ -195,7 +196,10 @@ internal fun TeamComposer(
     val waitsForHost = conversation.kind != "bot_dm"
     val blockedBots = TeamBotEntry.blockedRequests(requestTargets, bots, editing != null || answeringWait, waitsForHost)
     val validFormats = TeamMessageFormat.valid(formats, text)
-    val canSend = validFormats && TeamAttachments.canSend(text, files) && !messaging.submitting && blockedBots.isEmpty() && (editing != null || (staleTargets.isEmpty() && !staleBotDm))
+    val allowMedia = onChooseFiles != null && TeamAttachments.supportsMedia(conversation.kind)
+    var voiceBusy by remember(conversation.id) { mutableStateOf(false) }
+    var preparingFiles by remember(voiceTarget, conversation.id) { mutableStateOf(false) }
+    val canSend = !voiceBusy && !preparingFiles && validFormats && TeamAttachments.canSend(text, files) && !messaging.submitting && blockedBots.isEmpty() && (editing != null || (staleTargets.isEmpty() && !staleBotDm))
     val hasAskableBots = askable && bots.any { it.selectable && "shared_bot:${it.sharedBotId}" in conversation.participants }
     fun update(value: String, caret: TextRange = TextRange(value.length), targets: Set<String> = draft.targets,
                mentions: List<TeamMentionEntity> = entities, replaced: TextRange? = null) {
@@ -312,7 +316,7 @@ internal fun TeamComposer(
                     }
                 }
             }
-            TeamDraftFiles(files, refusals, onRemoveFile, onDismissRefusals)
+            TeamDraftFiles(files, refusals, onRemoveFile, onRetryFile, onDismissRefusals)
             blockedBots.forEach { bot ->
                 Text(bot.name + " · " + botAvailabilityText(bot), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
@@ -357,41 +361,53 @@ internal fun TeamComposer(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val canInsertMention = canMention && ((roster.isNotEmpty() && entities.size < TeamMentionEntity.LIMIT) ||
                     (editing == null && hasAskableBots && draft.targets.size < TeamsComposeLogic.MAX_TARGETS))
-                TeamAttachButton(
-                    enabled = !messaging.submitting,
-                    onChosen = onChooseFiles,
-                    canAttach = files.size < TeamAttachments.MESSAGE_FILES,
-                    onMention = if (canInsertMention) ({
-                        finishUserEdits()
-                        val currentText = field.text.toString()
-                        val range = field.selection
-                        val before = currentText.substring(0, range.min)
-                        val token = if (before.isEmpty() || before.last().isWhitespace()) "@" else " @"
-                        val shifted = TeamMentionEntity.replacing(entities, range.min, range.max, token.length)
-                        update(before + token + currentText.substring(range.max), TextRange(range.min + token.length),
-                            mentions = shifted, replaced = range)
-                        focus.requestFocus()
-                    }) else null,
-                    onFormat = { style ->
-                        finishUserEdits()
-                        val range = field.selection
-                        if (range.collapsed) {
-                            val current = typingStyle?.takeIf { it.first == range.start }?.second
-                                ?: TeamMessageFormat.styleAt(formats, range.start)
-                            typingStyle = range.start to (current xor style.bit)
-                        } else {
-                            val next = TeamMessageFormat.toggle(formats, range.min, range.max, style.bit)
-                            if (TeamMessageFormat.valid(next, field.text.toString())) {
-                                formats = next
-                                persistDraft(field.text.toString(), readLatestDraft().targets, entities, formats)
+                androidx.compose.runtime.key(voiceTarget, conversation.id) {
+                    TeamAttachButton(
+                        enabled = !messaging.submitting && !voiceBusy,
+                        allowMedia = allowMedia, onDictate = if (allowMedia && voice != null) ({ voice.toggle() }) else null,
+                        onChosen = onChooseFiles,
+                        canAttach = files.size < TeamAttachments.MESSAGE_FILES,
+                        draftSizes = files.map { it.byteLength },
+                        onPreparing = { preparingFiles = it },
+                        onMention = if (canInsertMention) ({
+                            finishUserEdits()
+                            val currentText = field.text.toString()
+                            val range = field.selection
+                            val before = currentText.substring(0, range.min)
+                            val token = if (before.isEmpty() || before.last().isWhitespace()) "@" else " @"
+                            val shifted = TeamMentionEntity.replacing(entities, range.min, range.max, token.length)
+                            update(before + token + currentText.substring(range.max), TextRange(range.min + token.length),
+                                mentions = shifted, replaced = range)
+                            focus.requestFocus()
+                        }) else null,
+                        onFormat = { style ->
+                            finishUserEdits()
+                            val range = field.selection
+                            if (range.collapsed) {
+                                val current = typingStyle?.takeIf { it.first == range.start }?.second
+                                    ?: TeamMessageFormat.styleAt(formats, range.start)
+                                typingStyle = range.start to (current xor style.bit)
+                            } else {
+                                val next = TeamMessageFormat.toggle(formats, range.min, range.max, style.bit)
+                                if (TeamMessageFormat.valid(next, field.text.toString())) {
+                                    formats = next
+                                    persistDraft(field.text.toString(), readLatestDraft().targets, entities, formats)
+                                }
+                                typingStyle = null
                             }
-                            typingStyle = null
-                        }
-                        focus.requestFocus()
-                    },
-                )
+                            focus.requestFocus()
+                        },
+                    )
+                }
                 Spacer(Modifier.weight(1f))
-                if (voice != null) TeamVoiceButton(voice, enabled = !messaging.submitting)
+                if (allowMedia && voice?.listening != true) {
+                    androidx.compose.runtime.key(conversation.id) {
+                        TeamVoiceMessageButton(enabled = !messaging.submitting && !preparingFiles && files.size < TeamAttachments.MESSAGE_FILES,
+                            onBusy = { voiceBusy = it }) { voiceFile ->
+                            onChooseFiles?.invoke(listOf(voiceFile))
+                        }
+                    }
+                } else if (voice != null) TeamVoiceButton(voice, enabled = !messaging.submitting)
                 ComposerSendButton(
                     label = stringResource(if (editing != null) R.string.teams_message_save else R.string.teams_message_send),
                     enabled = canSend,
@@ -424,7 +440,7 @@ internal fun TeamComposer(
         if (!validFormats) Text(stringResource(R.string.teams_format_limit), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         if (tooLong) Text(stringResource(R.string.teams_composer_too_long), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         val note = when {
-            files.any { it.state == TeamDraftFile.State.Failed } -> R.string.teams_file_note_failed
+            files.any { it.state == TeamDraftFile.State.Failed && !it.retryable } -> R.string.teams_file_note_failed
             files.any { it.state == TeamDraftFile.State.Uploading } -> R.string.teams_file_note_uploading
             conversation.kind == "bot_dm" -> R.string.teams_composer_note_bot_dm
             hasAskableBots -> R.string.teams_composer_note_group

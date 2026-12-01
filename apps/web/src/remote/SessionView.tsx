@@ -1,8 +1,11 @@
-import {noticeTargetFromSearch} from '../inbox/route';
+import { noticeTargetFromSearch } from '../inbox/noticeTarget';
+import type { InboxItem, InboxNotice, InboxNoticeTarget } from '../../../../packages/inbox/contracts';
+import { useTeamsText } from '../../../../packages/teams/i18n';
 import {TranscriptBuilder,type Transcript} from './sessionModel';
 import { Files } from './Files';
 import { SendFailureNotice } from '../../../../packages/chat-ui/SendFailureNotice';
 import { ChatTopbarControl } from '../../../../packages/teams/ChatTopbar';
+import { isTranscriptOccluded, watchTranscriptOcclusion } from '../../../../packages/inbox/visibility';
 import type { FileReceipt, ImageGetParams } from '@lingxi/bridge-client/remote';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Locale } from '../utils/locale';
@@ -60,14 +63,32 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
 
   useEffect(() => {
     controller.activate();
-    const report = (): void => controller.setForeground(!preview && document.visibilityState === 'visible');
-    report();
-    document.addEventListener('visibilitychange', report);
-    return () => {
-      document.removeEventListener('visibilitychange', report);
-      controller.deactivate();
+    return () => controller.deactivate();
+  }, [controller]);
+
+  useEffect(() => {
+    let shown: boolean | undefined;
+    const report = (): void => {
+      const next = !preview && !!scroller.current && document.visibilityState === 'visible' &&
+        document.hasFocus() && !isTranscriptOccluded(scroller.current);
+      if (shown === next) return;
+      shown = next;
+      controller.setForeground(next);
     };
-  }, [controller,preview]);
+    report();
+    const stopOcclusion = watchTranscriptOcclusion(report);
+    const window = document.defaultView;
+    document.addEventListener('visibilitychange', report);
+    window?.addEventListener('focus', report);
+    window?.addEventListener('blur', report);
+    return () => {
+      stopOcclusion();
+      document.removeEventListener('visibilitychange', report);
+      window?.removeEventListener('focus', report);
+      window?.removeEventListener('blur', report);
+      if (shown) controller.setForeground(false);
+    };
+  }, [controller, preview]);
 
   // Keeps the chat's title current while it is open: the Bot's list is asked for again as the Bot's activity changes.
   useEffect(() => {
@@ -98,7 +119,7 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
 
   if(preview && target)return <RemoteNoticePreview client={client} sessionId={sessionId} target={target} hostId={hostId} live={live} locale={locale} deviceName={deviceName} onReturn={()=>{
     const url=new URL(location.href);
-    for(const key of ['through','preview','message','messageId','task','taskId','notificationId'])url.searchParams.delete(key);
+    for(const key of ['through','preview','message','messageId','task','taskId','noticeId','kind'])url.searchParams.delete(key);
     history.replaceState(history.state,'',url);setTimeline(true);
   }}/>;
   const retryPrompt = async (id: string) => {
@@ -217,29 +238,56 @@ export function TransportBadge({ locale, transport }: { locale: Locale; transpor
   );
 }
 
-function RemoteNoticePreview({client,sessionId,target,hostId,live,locale,deviceName,onReturn}:{
-  client:RemoteClient;sessionId:string;target:import('../../../../packages/inbox/contracts').InboxNoticeTarget;hostId?:string;live:boolean;locale:Locale;deviceName:string;onReturn():void;
-}){
-  const [body,setBody]=useState<Transcript|null>();
-  useEffect(()=>{
-    let mounted=true;setBody(undefined);
-    if(!live || target.through<1 || !target.key || !hostId){if(live)setBody(null);return;}
-    const key=target.key;
-    async function load(){
-      const [{auth},{webInboxRequest}]=await Promise.all([import('../app/firebase'),import('../inbox/session')]);
-      const user=auth.currentUser;if(!user)throw new Error('SIGN_IN_REQUIRED');
-      const {item}=await webInboxRequest(user)<{item:import('../../../../packages/inbox/contracts').InboxItem}>({action:'get',key,generation:target.generation});
-      if(!mounted || item.ref.kind!=='assistant' || item.ref.conversationId!==sessionId || item.remoteHostId!==hostId || auth.currentUser?.uid!==user.uid)throw new Error('SOURCE_ACCESS_REQUIRED');
-      return client.activityPreview(sessionId,target.through);
-    }
-    void load().then(result=>{
-      if(mounted)setBody(result.available && result.messages.length>0?new TranscriptBuilder(result.messages).snapshot():null);
-    }).catch(()=>{if(mounted)setBody(null);});
-    return ()=>{mounted=false;};
-  },[client,sessionId,target.through,target.key,target.generation,hostId,live]);
-  return <section className="rc-session"><header className="rc-session-head"><h1>{locale==='zh'?'通知预览':'Notification preview'}</h1></header>
-    {body?<TranscriptView locale={locale} transcript={body} running={false} deviceName={deviceName} fetchImage={client.session(sessionId).fetchImage}/>:
-     body===null?<p role="status">{locale==='zh'?'此通知的内容已不可用。':'The content of this notification is no longer available.'}</p>:null}
-    <button type="button" onClick={onReturn}>{locale==='zh'?'返回会话':'Return to conversation'}</button>
+function RemoteNoticePreview({ client, sessionId, target, hostId, live, locale, deviceName, onReturn }: {
+  client: RemoteClient; sessionId: string; target: InboxNoticeTarget; hostId?: string; live: boolean;
+  locale: Locale; deviceName: string; onReturn(): void;
+}) {
+  const tr = useTeamsText(locale);
+  const request = useMemo(() => ({ client, sessionId, target: { ...target }, hostId, live }),
+    [client, sessionId, target.through, target.key, target.generation, target.kind, target.noticeId, hostId, live]);
+  const [result, setResult] = useState<{ request: typeof request; body: Transcript | null; status?: string }>();
+  useEffect(() => {
+    let active = true;
+    if (!request.live) return;
+    const load = async () => {
+      const { client, sessionId, target, hostId } = request;
+      if (!target.key || !hostId || !Number.isSafeInteger(target.generation)) throw new Error('TARGET_UNAVAILABLE');
+      const [{ auth }, { webInboxRequest }] = await Promise.all([import('../app/firebase'), import('../inbox/session')]);
+      const user = auth.currentUser;
+      if (!user) throw new Error('SIGN_IN_REQUIRED');
+      const inbox = webInboxRequest(user);
+      const stillAuthorized = () => active && auth.currentUser?.uid === user.uid;
+      const { item } = await inbox<{ item: InboxItem }>({ action: 'get', key: target.key, generation: target.generation });
+      if (!stillAuthorized() || item.ref.kind !== 'assistant' || item.ref.conversationId !== sessionId ||
+        item.key !== target.key || item.ref.generation !== target.generation || item.remoteHostId !== hostId)
+        throw new Error('SOURCE_ACCESS_REQUIRED');
+      let kind = target.kind;
+      if (target.noticeId) {
+        const { item: notice } = await inbox<{ item: InboxNotice }>({ action: 'notice', id: target.noticeId });
+        if (!stillAuthorized() || notice.id !== target.noticeId || notice.key !== target.key ||
+          notice.generation !== target.generation || notice.through !== target.through || notice.kind !== kind)
+          throw new Error('TARGET_UNAVAILABLE');
+        kind = notice.kind;
+      }
+      if (kind === 'approval' || kind === 'input' || kind === 'failure') return { body: null, status: kind };
+      if (kind !== 'completion' || target.through < 1) throw new Error('TARGET_UNAVAILABLE');
+      const preview = await client.activityPreview(sessionId, target.through);
+      if (!stillAuthorized() || !preview.available || !preview.messages.length) throw new Error('TARGET_UNAVAILABLE');
+      return { body: new TranscriptBuilder(preview.messages).snapshot() };
+    };
+    void load().then(value => { if (active) setResult({ request, ...value }); })
+      .catch(() => { if (active) setResult({ request, body: null }); });
+    return () => { active = false; };
+  }, [request]);
+  const value = result?.request === request ? result : undefined;
+  const status = value?.status === 'approval' ? tr('teams_task_waiting_approval')
+    : value?.status === 'input' ? tr('teams_task_waiting')
+    : value?.status === 'failure' ? tr('inbox_preview_task_failed') : undefined;
+  return <section className="rc-session"><header className="rc-session-head"><h1>{tr('inbox_notice')}</h1></header>
+    {value?.body ? <TranscriptView locale={locale} transcript={value.body} running={false} deviceName={deviceName} fetchImage={client.session(sessionId).fetchImage} />
+      : status ? <p>{status}</p>
+      : value ? <p role="alert">{tr('inbox_notice_unavailable')}</p>
+      : <p role="status">{tr('inbox_notice_loading')}</p>}
+    <button type="button" onClick={onReturn}>{tr('tw_panel_back_chat')}</button>
   </section>;
 }

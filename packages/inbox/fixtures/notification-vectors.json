@@ -1,0 +1,7 @@
+{
+  "kindsNewestFirst": ["mention", "message", "message", "message", "message", "message", "message", "message", "message"],
+  "groups": [1, 8],
+  "initialCount": 9,
+  "seenSameItemCount": 8,
+  "seenDistinctItemsCount": 7
+}

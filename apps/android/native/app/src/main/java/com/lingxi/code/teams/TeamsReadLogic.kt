@@ -17,33 +17,42 @@ internal object TeamsReadLogic {
     }
 }
 
-/** Dwell is per committed message, so a row entering the viewport does not restart its neighbours' clocks. */
+/** Measure each committed row independently using the caller's monotonic clock. */
+internal class MessageDwell<T> {
+    private val since = mutableMapOf<T, Long>()
+
+    fun pause() = since.clear()
+
+    fun observe(visible: Set<T>, nowMs: Long, countDepartures: Boolean = false): Set<T> {
+        val qualified = since.filter { (id, start) -> (countDepartures || id in visible) && nowMs - start >= 300 }.keys.toSet()
+        since.keys.retainAll(visible)
+        visible.forEach { since.putIfAbsent(it, nowMs) }
+        since.keys.removeAll(qualified)
+        return qualified
+    }
+
+    fun nextDelay(nowMs: Long): Long? = since.values.minOrNull()?.let { (it + 300 - nowMs).coerceAtLeast(1) }
+}
+
 internal class TeamReadVisibility {
-    private val visibleSince = mutableMapOf<Long, Long>()
+    private val dwell = MessageDwell<Long>()
     private val seen = sortedSetOf<Long>()
     private var through = 0L
 
-    fun pause() = visibleSince.clear()
+    fun pause() = dwell.pause()
 
     fun observe(readThrough: Long, visible: Set<Long>, nowMs: Long): Long? {
         through = maxOf(through, readThrough)
         val previous = through
         seen.headSet(through, true).clear()
-        val iterator = visibleSince.iterator()
-        while (iterator.hasNext()) {
-            val (seq, since) = iterator.next()
-            val qualified = nowMs - since >= 300
-            if (seq > through && qualified) seen.add(seq)
-            if (seq <= through || qualified || seq !in visible) iterator.remove()
+        val eligible = visible.filterTo(mutableSetOf()) {
+            it > through && it !in seen && (seen.size < 200 || it < seen.last())
         }
+        seen.addAll(dwell.observe(eligible, nowMs, countDepartures = true).filter { it > through })
         while (seen.remove(through + 1)) through++
-        // Match the retained message window, keeping the nearest gaps while browsing ahead.
         while (seen.size > 200) seen.pollLast()
-        for (seq in visible) {
-            if (seq > through && seq !in seen && (seen.size < 200 || seq < seen.last())) visibleSince.putIfAbsent(seq, nowMs)
-        }
         return through.takeIf { it > previous }
     }
 
-    fun nextDelay(nowMs: Long): Long? = visibleSince.values.minOrNull()?.let { (it + 300 - nowMs).coerceAtLeast(1) }
+    fun nextDelay(nowMs: Long) = dwell.nextDelay(nowMs)
 }

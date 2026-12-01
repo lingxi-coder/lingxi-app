@@ -22,8 +22,9 @@ export function messagePreview(text) {
 /** Text wins over files. When the message consists of files, only available files supply a preview. */
 export function contentPreview(text, attachments) {
   const preview = messagePreview(text);
-  if (preview || !Array.isArray(attachments)) return preview;
-  const available = attachments.filter(file => file && !file.revoked && typeof file.name === 'string');
+  if (preview) return preview;
+  const files = Array.isArray(attachments) ? attachments : [];
+  const available = files.filter(file => file && !file.revoked && typeof file.name === 'string');
   return messagePreview(available.map(file => file.name).join(', '));
 }
 

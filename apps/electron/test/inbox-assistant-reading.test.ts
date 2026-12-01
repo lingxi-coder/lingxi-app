@@ -78,6 +78,19 @@ test('noncontiguous results become read only when the intervening result is seen
   assert.equal((h.sent[0] as { through: number }).through, 2);
 });
 
+test('an authoritative read on another device connects already confirmed exposures', () => {
+  const h = harness();
+  const item = row({ sourceCursor: 3, readThrough: 1 });
+  const activity = { ...h.activity, cursor: 3, latestResultUuids: [SECOND] };
+  const entries = [{ cursor: 3, resultUuids: [SECOND] }];
+  const position = { sessionKey: SESSION, visibleMessageUuids: [SECOND], preview: false };
+  h.observe({ item, activity, entries, position });
+  h.advance(330);
+  assert.equal(h.sent.length, 0);
+  h.observe({ item: { ...item, readThrough: 2 }, activity, entries, position });
+  assert.equal((h.sent[0] as { through: number }).through, 3);
+});
+
 test('flushes confirmed positions on leave and retains the original manual-unread revision', () => {
   const h = harness(); h.observe(); h.advance(300);
   h.observe({ item: row({ sourceCursor: 2, readThrough: 1, manualUnread: true, manualUnreadRevision: 9 }),

@@ -6,6 +6,7 @@ import Observation
 
 private struct TeamBotList: Decodable { let bots: [TeamBotCard] }
 private struct TeamBotAck: Decodable {}
+private struct TeamUploadedPartsAck: Decodable { let index: Int }
 private struct TeamTaskList: Decodable, Sendable { let tasks: [TeamTask]; let next: String? }
 private struct TeamTaskCancellation: Decodable, Sendable { let taskId: String; let state: String }
 private struct TeamAutoReplyAck: Decodable, Sendable { let revision: Int }
@@ -28,7 +29,7 @@ final class TeamMessagingModel {
     @ObservationIgnored private var visualizationLeases: [String: (until: ContinuousClock.Instant, results: [VisualizationCard: Bool])] = [:]
 
     static let conversationFields: Set<String> = ["kind", "title", "participants", "lastSeq", "lastChangeSeq", "lastMessage", "sharedBotId", "autoReply", "botScopes"]
-    private static let messageFields: Set<String> = ["seq", "author", "kind", "text", "replyTo", "createdAt", "editedAt", "recalled", "changeSeq", "changeId", "mentions", "mentionEntities", "formats", "targets", "taskId", "taskIds", "artifactId", "waitId", "approval", "decision", "resourceRef", "resourceGrant", "visualization"]
+    private static let messageFields: Set<String> = ["seq", "author", "kind", "text", "replyTo", "createdAt", "editedAt", "recalled", "changeSeq", "changeId", "mentions", "mentionEntities", "formats", "targets", "taskId", "taskIds", "artifactId", "waitId", "approval", "decision", "resourceRef", "resourceGrant", "visualization", "attachments", "readFiles"]
     private(set) var cache: TeamMessageProjection?
     private(set) var offline = true
     private(set) var error = ""
@@ -460,7 +461,7 @@ final class TeamMessagingModel {
                         try await commit { $0.outbox.removeAll { $0.id == intent.id } }
                     } catch {
                         let code = (error as? TeamMessageFailure)?.code ?? "SERVICE_UNAVAILABLE"
-                        let permanent = ["MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "BOT_PARTICIPANT_REQUIRED", "INVALID_BOT_TARGET", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "TASK_REVOKED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "UPLOAD_EXPIRED"].contains(code)
+                        let permanent = ["MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "BOT_PARTICIPANT_REQUIRED", "INVALID_BOT_TARGET", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "TASK_REVOKED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "ATTACHMENT_TYPE", "UPLOAD_EXPIRED"].contains(code)
                         try await commit { value in if let index = value.outbox.firstIndex(where: { $0.id == intent.id }) { value.outbox[index].leaseUntil = nil; if permanent { value.outbox[index].error = code } } }
                         if !permanent { throw error }
                     }
@@ -719,18 +720,38 @@ final class TeamMessagingModel {
         let created: TeamUploadView = try await insist { try await self.execute("createUpload", payload: [
             "conversationId": conversationId, "uploadId": uploadId, "name": name, "mime": mime, "byteLength": data.count, "sha256": digest,
         ], commandId: "\(uploadId)_c", life: life) }
+        guard created.uploadId == uploadId else { throw TeamMessageFailure(code: "UPLOAD_FAILED") }
         if created.state == "verified" { progress(data.count); return }
-        guard created.state == "uploading", created.partBytes > 0 else { throw TeamMessageFailure(code: created.code ?? "UPLOAD_FAILED") }
-        for index in 0..<created.parts {
-            let from = index * created.partBytes
-            guard from < data.count else { throw TeamMessageFailure(code: "UPLOAD_FAILED") }
-            let part = data.subdata(in: from..<min(data.count, from + created.partBytes)).base64EncodedString()
-            let _: TeamBotAck = try await insist { try await self.execute("putUploadPart", payload: ["uploadId": uploadId, "index": index, "data": part],
-                                                                          commandId: "\(uploadId)_p\(index)", life: life, timeout: 90) }
-            progress(min(data.count, from + created.partBytes))
+        let plan = try created.uploadPlan(byteLength: data.count)
+        var sent = plan.sent
+        if sent > 0 { progress(sent) }
+        for (indices, newBytes) in plan.pending {
+            let body = try await Self.encodeUploadParts(data, indices: indices, uploadId: uploadId, teamId: teamId, generation: generation)
+            try await insist {
+                let response = try await self.post(action: "putUploadParts", life: life, timeout: 90) { body }
+                let ack = try JSONDecoder().decode(TeamUploadedPartsAck.self, from: response)
+                guard ack.index == indices.lowerBound else { throw TeamMessageFailure(code: "UPLOAD_FAILED") }
+            }
+            sent += newBytes
+            progress(sent)
         }
         let checked: TeamUploadView = try await insist { try await self.execute("finalizeUpload", payload: ["uploadId": uploadId], commandId: "\(uploadId)_f", life: life, timeout: 60) }
-        guard checked.state == "verified" else { throw TeamMessageFailure(code: checked.code ?? "UPLOAD_FAILED") }
+        guard checked.uploadId == uploadId, checked.state == "verified" else { throw TeamMessageFailure(code: checked.code ?? "UPLOAD_FAILED") }
+    }
+
+    nonisolated private static func encodeUploadParts(_ data: Data, indices: Range<Int>, uploadId: String, teamId: String, generation: Int) async throws -> Data {
+        let parts = try indices.map { index in
+            try Task.checkCancellation()
+            let bytes = TeamAttachments.partRange(index, byteLength: data.count)
+            return data[(data.startIndex + bytes.lowerBound)..<(data.startIndex + bytes.upperBound)].base64EncodedString()
+        }
+        let body: [String: Any] = [
+            "schemaVersion": 1, "commandId": "\(uploadId)_p\(indices.lowerBound)", "teamId": teamId, "generation": generation,
+            "action": "putUploadParts", "payload": ["uploadId": uploadId, "index": indices.lowerBound, "data": parts],
+        ]
+        try TeamExecutionContract.validate(body)
+        // The request cap is based on the encoded part lengths. Escaping slashes in base64 would add bytes.
+        return try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
     }
 
     /// Gives up a file that no message carries. Best effort: one that is not given up here ends by itself after a day.
@@ -742,14 +763,19 @@ final class TeamMessagingModel {
     /// only someone who reads that conversation now is answered.
     func download(_ file: TeamMessageAttachment) async throws -> Data {
         let life = lifecycle
-        func read(_ index: Int) async throws -> TeamAttachmentPart {
+        let download = try TeamAttachments.Download(file: file)
+        var nextIndex: Int? = 0
+        while let index = nextIndex {
             try Task.checkCancellation()
-            return try await execute("readAttachmentPart", payload: ["attachmentId": file.attachmentId, "index": index], life: life, timeout: 90)
+            let batch = try await response([
+                "schemaVersion": 1, "commandId": UUID().uuidString, "action": "readAttachmentParts",
+                "payload": ["attachmentId": file.attachmentId, "index": index],
+            ], life: life, timeout: 90)
+            nextIndex = try await download.append(batch)
         }
-        let first = try await read(0)
-        var parts = [first.data]
-        if first.parts > 1 { for index in 1..<first.parts { parts.append(try await read(index).data) } }
-        return try await Task.detached { try TeamAttachments.assemble(parts, file: file) }.value
+        let data = try await download.finish()
+        try checkSession(life)
+        return data
     }
 
     /// The sender takes a file of their message back: its bytes are deleted and the message says so.
@@ -993,36 +1019,49 @@ final class TeamMessagingModel {
     }
 
     private func response(_ body: [String: Any], life: Int, timeout: TimeInterval = 20, dataConversation: String? = nil, dataset: Bool = false, visualization: Bool = false, sourceConversation: String? = nil) async throws -> Data {
+        try await post(action: body["action"] as? String, life: life, timeout: timeout, dataConversation: dataConversation,
+                       dataset: dataset, visualization: visualization, sourceConversation: sourceConversation) {
+            var body = body
+            if let dataConversation {
+                if visualization {
+                    body["teamId"] = teamId; body["generation"] = generation; body["conversationId"] = dataConversation
+                } else if !dataset {
+                    body["scope"] = ["kind": "team", "teamId": teamId, "generation": generation, "conversationId": dataConversation]
+                }
+            } else {
+                body["teamId"] = teamId; body["generation"] = generation
+            }
+            if body["schemaVersion"] != nil { try TeamExecutionContract.validate(body) }
+            return try JSONSerialization.data(withJSONObject: body)
+        }
+    }
+
+    private func checkSession(_ life: Int) throws {
+        try Task.checkCancellation()
+        guard active, life == lifecycle, auth.currentUser?.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
+    }
+
+    private func post(action: String?, life: Int, timeout: TimeInterval, dataConversation: String? = nil, dataset: Bool = false,
+                      visualization: Bool = false, sourceConversation: String? = nil, prepare: () throws -> Data) async throws -> Data {
         guard active, life == lifecycle, let user = auth.currentUser, user.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
         let dataSelection = selectedRevision
         let token = try await user.getIDToken()
-        guard active, life == lifecycle, auth.currentUser?.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
-        var body = body
+        try checkSession(life)
         let selectedSource = sourceConversation ?? dataConversation
         if let selectedSource, selectedSource != selected || dataSelection != selectedRevision { throw TeamMessageFailure(code: "CONVERSATION_REQUIRED") }
-        if let dataConversation {
-            if visualization {
-                body["teamId"] = teamId; body["generation"] = generation; body["conversationId"] = dataConversation
-            } else if !dataset {
-                body["scope"] = ["kind": "team", "teamId": teamId, "generation": generation, "conversationId": dataConversation]
-            }
-        } else {
-            body["teamId"] = teamId; body["generation"] = generation
-        }
-        if body["schemaVersion"] != nil { try TeamExecutionContract.validate(body) }
         let endpoint = dataConversation == nil ? apiRoot : apiRoot.deletingLastPathComponent().appendingPathComponent(
             visualization ? "visualizations" : dataset ? "datasets" : "data")
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"; request.timeoutInterval = timeout; request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization"); request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try prepare()
         let (data, response) = try await session.data(for: request)
-        guard active, life == lifecycle, auth.currentUser?.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
+        try checkSession(life)
         if let selectedSource, selectedSource != selected || dataSelection != selectedRevision { throw TeamMessageFailure(code: "CONVERSATION_REQUIRED") }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             let code = (object?["error"] as? [String: Any])?["code"] as? String ?? "SERVICE_UNAVAILABLE"
-            let readDenied = body["action"] as? String == "readStates" &&
+            let readDenied = action == "readStates" &&
                 ([401, 403].contains((response as? HTTPURLResponse)?.statusCode ?? 0) || code == "SOURCE_ACCESS_REQUIRED")
             if readDenied || ["MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED", "CONVERSATION_REQUIRED"].contains(code) { invalidate() }
             throw TeamMessageFailure(code: code)

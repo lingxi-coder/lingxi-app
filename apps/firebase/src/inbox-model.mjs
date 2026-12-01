@@ -2,11 +2,14 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { messageMentionRecipients } from './team-mentions.mjs';
 export const DAY = 86400000;
+export const messageUnreadJobID = 'messageUnread';
 export const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const cursor = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const generation = cursor.positive();
 const key = z.string().regex(/^(team|service|assistant):[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$/u);
 const target = { key, generation };
+const noticeId = z.string().regex(/^[a-f0-9]{64}$/u);
+const rowVersion = z.string().regex(/^\d{1,12}\.\d{1,9}$/u);
 const page = {
   after: z
     .object({
@@ -26,7 +29,8 @@ const read = z
     manualUnreadRevision: cursor,
     operationId: id.optional(),
     observedPendingActionRevision: cursor.optional(),
-    observedFailureRevision: cursor.optional()
+    observedFailureRevision: cursor.optional(),
+    preserveManualUnread: z.literal(true).optional()
   })
   .strict();
 const label = max =>
@@ -59,11 +63,23 @@ const listScope = {
   category: z.enum(['team', 'friend', 'service', 'assistant', 'messages']).optional()
 };
 export const command = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('list'), ...page, ...listScope }).strict(),
+  z.object({ action: z.literal('bootstrapMessageUnread') }).strict(),
+  z.object({ action: z.literal('list'), ...page, ...listScope, includeSignals: z.boolean().optional(), includeVersions: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal('inboxItems'), keys: z.array(key).min(1).max(50),
+    known: z.record(key, rowVersion).refine(values => Object.keys(values).length <= 50).optional()
+  }).strict(),
+  z.object({ action: z.literal('teamUnread'), teamIds: z.array(id).max(30).optional() }).strict(),
   z
-    .object({ action: z.literal('notice'), id: z.string().regex(/^[a-f0-9]{64}$/u), deviceId: id.optional() })
+    .object({ action: z.literal('notice'), id: noticeId, deviceId: id.optional(), includeRoute: z.literal(true).optional() })
     .strict(),
   z.object({ action: z.literal('notices'), deviceId: id.optional(), ...page }).strict(),
+  z.object({ action: z.literal('notificationCandidates'), deviceId: id, ...page }).strict(),
+  z.object({ action: z.literal('notificationItems'), ids: z.array(noticeId).min(1).max(50) }).strict(),
+  z.object({ action: z.literal('notificationCount') }).strict(),
+  z.object({ action: z.literal('notificationSeen'), ids: z.array(noticeId).min(1).max(50) }).strict(),
+  z.object({
+    action: z.literal('notificationObserved'), ...target, messageIds: z.array(id).min(1).max(50)
+  }).strict(),
   z.object({ action: z.literal('get'), key, generation: generation.optional() }).strict(),
   z.object({ action: z.literal('markRead'), ...read.shape }).strict(),
   z.object({ action: z.literal('markAllReadSnapshot'), operationId: id, requestedAt: cursor.optional(), ...listScope }).strict(),
@@ -85,7 +101,14 @@ export const command = z.discriminatedUnion('action', [
       patch: preferences
     })
     .strict(),
-  z.object({ action: z.literal('accountPreferences'), dmReceipts: z.boolean().optional() }).strict(),
+  z
+    .object({
+      action: z.literal('accountPreferences'),
+      dmReceipts: z.boolean().optional(),
+      expectedDMReceiptsRevision: cursor.optional(),
+      operationId: id.optional()
+    })
+    .strict(),
   z.object({ action: z.literal('peerReceipt'), ...target }).strict(),
   z
     .object({
@@ -134,6 +157,15 @@ export const command = z.discriminatedUnion('action', [
       pendingActionCount: cursor,
       pendingActionAt: cursor.optional(),
       pendingActionRevision: cursor.optional(),
+      pendingActions: z.array(z.object({
+        id: noticeId,
+        kind: z.enum(['approval', 'input'])
+      }).strict()).max(100).optional(),
+      privateNoticeVersions: z.object({
+        through: cursor.optional(),
+        failureRevision: cursor.optional(),
+        pendingActionIds: z.array(noticeId).max(100).optional()
+      }).strict().optional(),
       title: label(120).optional(),
       sourceLabel: label(80).optional(),
       remoteHostId: z
@@ -146,6 +178,8 @@ export const command = z.discriminatedUnion('action', [
 ]);
 export const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 export const millis = v => v?.toMillis?.() ?? v?.getTime?.() ?? Number(v ?? 0);
+export const inboxMembershipStart = (kind, member) =>
+  kind === 'service' ? (member.enteredAt ?? member.joinedAt) : member.joinedAt;
 export function splitKey(key) {
   const [kind, sourceId, conversationId] = key.split(':');
   return { kind, sourceId, conversationId };
@@ -203,9 +237,9 @@ const visibleHumanKinds = new Set(['text', 'status', 'question', 'task_ref', 'ap
 export function isHumanInboxMessage(message) {
   return message?.author?.kind === 'user' && !message.recalled && visibleHumanKinds.has(message.kind);
 }
-export function messageEvent(m, uid, conversation, reply) {
+export function messageEvent(m, uid, conversation, reply, mentionUids) {
   if (!isHumanInboxMessage(m) || m.author.uid === uid) return null;
-  const mention = messageMentionRecipients(m).includes(uid);
+  const mention = mentionUids ? mentionUids.has(uid) : messageMentionRecipients(m).includes(uid);
   return {
     cursor: m.seq,
     kind: mention

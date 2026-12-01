@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// A file as a Team message carries it (Desktop `packages/teams/attachments.ts`). `revoked`: its sender took
-/// it back and its bytes are gone. The bytes are read through the service every time, so they are only ever
+/// it back and its bytes are inaccessible. The bytes are read through the service every time, so they are only ever
 /// shown to someone who reads that conversation now.
 struct TeamMessageAttachment: Codable, Equatable, Sendable, Identifiable {
     let attachmentId: String
@@ -12,6 +12,7 @@ struct TeamMessageAttachment: Codable, Equatable, Sendable, Identifiable {
     let sha256: String
     var revoked: Bool? = nil
     var id: String { attachmentId }
+    var isMedia: Bool { mime == "audio/wav" || mime == "video/mp4" }
     var isImage: Bool { mime == "image/png" || mime == "image/jpeg" }
 }
 
@@ -32,6 +33,8 @@ struct TeamDraftFile: Equatable, Sendable, Identifiable {
     var sent = 0
     /// The service's code, or a local one, when `state` is `failed`.
     var error: String?
+    var retryable = false
+    var voicePreview: Data? = nil
     var id: String { uploadId }
 }
 
@@ -41,12 +44,14 @@ struct TeamChosenFile: Sendable {
     let type: String
     let data: Data
     var error: String? = nil
+    var sourceSize: Int? = nil
 }
 
 /// A chosen file that did not go into the message, and why.
 struct TeamFileRefusal: Equatable, Sendable, Identifiable {
     let name: String
     let code: String
+    var byteLength: Int? = nil
     var id: String { name + "\u{0}" + code }
 }
 
@@ -56,20 +61,41 @@ struct TeamUploadView: Decodable, Sendable {
     let state: String
     let parts: Int
     let partBytes: Int
+    let received: [Int]?
     var code: String? = nil
-}
 
-/// One part of a file read back.
-struct TeamAttachmentPart: Decodable, Sendable {
-    let parts: Int
-    let data: String
+    func uploadPlan(byteLength: Int) throws -> (sent: Int, pending: [(indices: Range<Int>, newBytes: Int)]) {
+        guard state == "uploading", (1...TeamAttachments.fileBytes).contains(byteLength),
+              partBytes == TeamAttachments.partBytes, parts == TeamAttachments.partCount(byteLength) else {
+            throw TeamMessageFailure(code: code ?? "UPLOAD_FAILED")
+        }
+        let present = Set(received ?? [])
+        guard present.allSatisfy((0..<parts).contains) else { throw TeamMessageFailure(code: "UPLOAD_FAILED") }
+        func bytes(in indices: some Sequence<Int>) -> Int {
+            indices.reduce(0) { $0 + TeamAttachments.partRange($1, byteLength: byteLength).count }
+        }
+        let pending = stride(from: 0, to: parts, by: TeamAttachments.writeParts).compactMap { start -> (Range<Int>, Int)? in
+            let indices = start..<min(start + TeamAttachments.writeParts, parts)
+            let missing = bytes(in: indices.filter { !present.contains($0) })
+            return missing > 0 ? (indices, missing) : nil
+        }
+        return (bytes(in: present), pending)
+    }
 }
 
 /// The rules for files in a Team message. Foundation and CryptoKit only, so they are tested on macOS;
 /// Android has the same in `teams/TeamAttachments.kt`.
 enum TeamAttachments {
     static let partBytes = 700 * 1024, fileBytes = 10 * 1024 * 1024, messageFiles = 5, messageBytes = 20 * 1024 * 1024
-    static let types = ["image/png", "image/jpeg", "application/pdf", "text/plain"]
+    static let writeParts = 3, readParts = 5
+    static let maxParts = (fileBytes + partBytes - 1) / partBytes
+    static func partCount(_ byteLength: Int) -> Int { byteLength > 0 ? (byteLength - 1) / partBytes + 1 : 0 }
+    static func partRange(_ index: Int, byteLength: Int) -> Range<Int> {
+        let start = index * partBytes
+        return start..<min(start + partBytes, byteLength)
+    }
+    static let types = ["image/png", "image/jpeg", "application/pdf", "text/plain", "audio/wav", "video/mp4"]
+    static func supportsMedia(_ kind: String) -> Bool { ["channel", "dm", "bot_dm"].contains(kind) }
     private static let textEndings = ["txt", "md", "markdown", "csv", "log"]
 
     /// The type a file is sent as, from what the system says about it and from its name; `nil` for a kind of
@@ -77,14 +103,17 @@ enum TeamAttachments {
     static func type(name: String, declared: String) -> String? {
         let given = declared.lowercased().split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         switch given {
-        case "image/png", "image/jpeg", "application/pdf": return given
+        case "image/png", "image/jpeg", "application/pdf", "audio/wav", "video/mp4": return given
+        case "audio/x-wav", "audio/wave", "audio/vnd.wave": return "audio/wav"
         case "image/jpg": return "image/jpeg"
         case "text/plain", "text/markdown", "text/csv": return "text/plain"
-        case "": break
+        case "", "application/octet-stream": break
         default: return nil
         }
         let ending = name.split(separator: ".").count > 1 ? name.split(separator: ".").last.map { $0.lowercased() } ?? "" : ""
         switch ending {
+        case "mp4": return "video/mp4"
+        case "wav": return "audio/wav"
         case "png": return "image/png"
         case "jpg", "jpeg": return "image/jpeg"
         case "pdf": return "application/pdf"
@@ -123,10 +152,10 @@ enum TeamAttachments {
     struct Admission: Equatable, Sendable {
         /// Indices into the chosen files, with the name and type each is sent as.
         var accepted: [(index: Int, name: String, mime: String)] = []
-        var refused: [(name: String, code: String)] = []
+        var refused: [TeamFileRefusal] = []
         static func == (a: Admission, b: Admission) -> Bool {
             a.accepted.map { [String($0.index), $0.name, $0.mime] } == b.accepted.map { [String($0.index), $0.name, $0.mime] }
-                && a.refused.map { [$0.name, $0.code] } == b.refused.map { [$0.name, $0.code] }
+                && a.refused == b.refused
         }
     }
 
@@ -139,20 +168,74 @@ enum TeamAttachments {
             let mime = type(name: file.name, declared: file.type), sendName = name(file.name)
             let code: String? = mime == nil ? "ATTACHMENT_TYPE" : file.size == 0 ? "ATTACHMENT_EMPTY" : file.size > fileBytes ? "ATTACHMENT_TOO_LARGE"
                 : count >= messageFiles ? "ATTACHMENT_COUNT" : total + file.size > messageBytes ? "ATTACHMENT_TOTAL" : nil
-            if let code { result.refused.append((sendName, code)); continue }
+            if let code {
+                let size = code == "ATTACHMENT_TOTAL" ? total + file.size : code == "ATTACHMENT_TOO_LARGE" ? file.size : nil
+                result.refused.append(TeamFileRefusal(name: sendName, code: code, byteLength: size))
+                continue
+            }
             result.accepted.append((index, sendName, mime!)); count += 1; total += file.size
         }
         return result
     }
 
-    static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    struct Preparation {
+        private var sizes: [Int]
+        private(set) var files: [TeamChosenFile] = []
+        var full: Bool { sizes.count >= messageFiles }
+
+        init(draft: [Int]) { sizes = draft }
+
+        mutating func append(_ file: TeamChosenFile) {
+            if file.error != nil {
+                files.append(file)
+                return
+            }
+            let admission = admit(draft: sizes, files: [.init(name: file.name, type: file.type, size: file.data.count)])
+            if let refusal = admission.refused.first {
+                files.append(.init(name: file.name, type: file.type, data: Data(), error: refusal.code, sourceSize: refusal.byteLength))
+            } else if admission.accepted.first?.mime == "audio/wav", !isVoiceWav(file.data) {
+                files.append(.init(name: file.name, type: file.type, data: Data(), error: "ATTACHMENT_VOICE_FORMAT"))
+            } else {
+                sizes.append(file.data.count)
+                files.append(file)
+            }
+        }
     }
 
-    /// The parts a file is uploaded in, in order.
-    static func parts(_ data: Data, partBytes: Int) -> [Data] {
-        guard partBytes > 0 else { return [] }
-        return stride(from: 0, to: data.count, by: partBytes).map { data.subdata(in: $0..<min(data.count, $0 + partBytes)) }
+    /// The PCM format shared by the recorder and the upload validator.
+    static func isVoiceWav(_ data: Data) -> Bool {
+        guard data.count >= 46 else { return false }
+        return data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            func u16(_ i: Int) -> Int { Int(bytes[i]) | Int(bytes[i + 1]) << 8 }
+            func u32(_ i: Int) -> Int { u16(i) | u16(i + 2) << 16 }
+            func tag(_ i: Int, _ name: String) -> Bool { bytes[i ..< i + 4].elementsEqual(name.utf8) }
+            guard tag(0, "RIFF"), tag(8, "WAVE"), u32(4) == bytes.count - 8 else { return false }
+            var at = 12, format = false, samples = false
+            while at < bytes.count {
+                guard at + 8 <= bytes.count else { return false }
+                let size = u32(at + 4), start = at + 8
+                guard size + size % 2 <= bytes.count - start else { return false }
+                if tag(at, "fmt ") {
+                    guard !format, size >= 16, u16(start) == 1, u16(start + 2) == 1, u32(start + 4) == 16_000,
+                          u32(start + 8) == 32_000, u16(start + 12) == 2, u16(start + 14) == 16 else { return false }
+                    format = true
+                } else if tag(at, "data") {
+                    guard !samples, format, size > 0, size % 2 == 0, size <= 60 * 32_000 else { return false }
+                    samples = true
+                }
+                at = start + size + size % 2
+            }
+            return format && samples
+        }
+    }
+
+    static func sha256Hex(_ data: Data) -> String {
+        hex(SHA256.hash(data: data))
+    }
+
+    private static func hex(_ digest: SHA256.Digest) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Whether an answer will not change by asking again. Anything else (no connection, a busy service) is tried again.
@@ -161,15 +244,57 @@ enum TeamAttachments {
             || ["CONVERSATION_REQUIRED", "MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "SIGN_IN_REQUIRED", "INVALID_SESSION", "REQUEST_TOO_LARGE", "COMMAND_ID_CONFLICT"].contains(code)
     }
 
-    /// A file of a message put together from its parts and checked against what the message says it is.
-    static func assemble(_ parts: [String], file: TeamMessageAttachment) throws -> Data {
-        var data = Data()
-        for part in parts {
-            guard let bytes = Data(base64Encoded: part) else { throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED") }
-            data.append(bytes)
+    /// Owns the file's assembly buffer and consumes one response at a time off the main actor.
+    actor Download {
+        private struct Batch: Decodable {
+            let attachmentId: String
+            let index: Int
+            let parts: Int
+            let data: [String]
         }
-        guard data.count == file.byteLength, sha256Hex(data) == file.sha256 else { throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED") }
-        return data
+
+        private let file: TeamMessageAttachment
+        private let partCount: Int
+        private var data = Data()
+        private var digest = SHA256()
+        private var nextIndex = 0
+
+        init(file: TeamMessageAttachment) throws {
+            guard (1...TeamAttachments.fileBytes).contains(file.byteLength) else { throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED") }
+            self.file = file
+            partCount = TeamAttachments.partCount(file.byteLength)
+            data.reserveCapacity(file.byteLength)
+        }
+
+        func append(_ response: Data) throws -> Int? {
+            try Task.checkCancellation()
+            guard nextIndex < partCount, let batch = try? JSONDecoder().decode(Batch.self, from: response),
+                  batch.attachmentId == file.attachmentId, batch.index == nextIndex, batch.parts == partCount,
+                  (1...min(TeamAttachments.readParts, partCount - nextIndex)).contains(batch.data.count) else {
+                throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED")
+            }
+            for part in batch.data {
+                try Task.checkCancellation()
+                let count = TeamAttachments.partRange(nextIndex, byteLength: file.byteLength).count
+                guard part.utf8.count == 4 * ((count + 2) / 3),
+                      let bytes = Data(base64Encoded: part), bytes.count == count else {
+                    throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED")
+                }
+                data.append(bytes)
+                digest.update(data: bytes)
+                nextIndex += 1
+            }
+            return nextIndex < partCount ? nextIndex : nil
+        }
+
+        func finish() throws -> Data {
+            try Task.checkCancellation()
+            guard nextIndex == partCount, data.count == file.byteLength,
+                  TeamAttachments.hex(digest.finalize()) == file.sha256 else {
+                throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED")
+            }
+            return data
+        }
     }
 
     /// What a picture's bytes are: `image/png` or `image/jpeg` by their first bytes, `nil` for anything else (which is

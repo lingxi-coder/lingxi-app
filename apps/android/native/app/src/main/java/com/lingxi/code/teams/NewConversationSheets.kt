@@ -59,6 +59,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
+import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.theme.BotAvatar
 import com.lingxi.code.theme.PersonAvatar
 import com.lingxi.code.theme.TeamTile
@@ -82,7 +83,7 @@ internal fun TeamsSheet(title: String, onDismiss: () -> Unit, content: @Composab
 /** Team switcher (SPEC section 6.2): one row per team with its unread sum, then Create / Join / Team details. */
 @Composable
 internal fun TeamSwitcherSheet(
-    teams: List<TeamSummary>, selectedId: String, unreadByTeam: Map<String, Int>,
+    teams: List<TeamSummary>, selectedId: String, unreadByTeam: Map<String, ConversationUnread>,
     onSelect: (String) -> Unit, onCreate: () -> Unit, onJoin: () -> Unit, onDetails: () -> Unit, onDismiss: () -> Unit, onServices: () -> Unit = {},
 ) {
     TeamsSheet(stringResource(R.string.teams_switch_team), onDismiss) {
@@ -97,7 +98,7 @@ internal fun TeamSwitcherSheet(
                     Text(team.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${teamRoleLabel(team.role)} · ${stringResource(if (team.memberCount == 1) R.string.teams_members_count_one_fmt else R.string.teams_members_count_other_fmt, team.memberCount)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                UnreadBadge(unreadByTeam[team.id] ?: 0)
+                unreadByTeam[team.id]?.let { UnreadBadge(it.count, manual = it.manual) }
                 if (team.id == selectedId) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary)
             }
         }

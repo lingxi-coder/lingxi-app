@@ -3,10 +3,10 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sha256File } from './package-support.mjs';
 
 const productRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 export const TEAM_BINARIES = ['harness-team-host', 'harness-team-worker'];
-const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const output = () => resolve(productRoot, process.env.CARGO_TARGET_DIR || 'target');
 const provenancePath = () => join(output(), 'team-runtime-provenance.json');
 function pinnedRevision() {
@@ -27,7 +27,7 @@ export function resolvePackagedTeamBinaries() {
   if (provenance.version !== 2 || provenance.inputs !== buildInputs() || provenance.revision !== pinnedRevision()
     || (provenance.development && process.env.LINGXI_TEAM_RUNTIME_VALIDATION !== '1')) throw new Error('Team binary provenance does not match the product Harness pin');
   const binaries = TEAM_BINARIES.map(name => join(output(), 'release', name));
-  for (const [index, binary] of binaries.entries()) if (!existsSync(binary) || provenance.sha256[TEAM_BINARIES[index]] !== hash(binary)) throw new Error('Team binary changed after its pinned build');
+  for (const [index, binary] of binaries.entries()) if (!existsSync(binary) || provenance.sha256[TEAM_BINARIES[index]] !== sha256File(binary)) throw new Error('Team binary changed after its pinned build');
   return binaries;
 }
 export function buildTeamRuntime() {
@@ -43,6 +43,6 @@ export function buildTeamRuntime() {
     cwd: productRoot, stdio: 'inherit', env: { ...process.env, CARGO_TARGET_DIR: output() },
   });
   writeFileSync(provenancePath(), JSON.stringify({ version: 2, inputs: buildInputs(), revision: source.revision, development: source.development,
-    sha256: Object.fromEntries(TEAM_BINARIES.map(name => [name, hash(join(output(), 'release', name))])) }, null, 2));
+    sha256: Object.fromEntries(TEAM_BINARIES.map(name => [name, sha256File(join(output(), 'release', name))])) }, null, 2));
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) buildTeamRuntime();

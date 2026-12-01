@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -113,13 +114,36 @@ def validate_ios_rootfs(rootfs, sdk, source, source_archive):
     return manifest
 
 
+def prepare_android_rootfs(android, sdk):
+    evidence = android / 'app/build/mobileLinuxRootfs'
+    subprocess.run([sys.executable, str(ROOT / 'scripts/mobile-linux/fetch-sdk-rootfs.py'), '--output', str(evidence)], check=True)
+    runtime = Path(subprocess.check_output([sys.executable, str(ROOT / 'scripts/lib/runtime_source.py'), '--root'], text=True).strip())
+    stager = module('product_rootfs', ROOT / 'apps/android/native/scripts/stage-mobile-linux-assets.py')
+    for variant in ('play', 'direct'):
+        stager.stage(evidence, android / f'app/build/generated/mobileLinux/{variant}/assets/mobile-linux', sdk, runtime,
+                     android / f'app/build/mobileLinuxNative/{variant}/native-support')
+
+
 def prepare(platform, cache):
     resolved = resolve_sdk()
     sdk = Path(resolved['root'])
     config = json.loads((ROOT / 'scripts/lib/mobile-linux-sdk-release.json').read_text())
     rootfs_config = json.loads((ROOT / 'scripts/lib/mobile-linux-rootfs-release.json').read_text())
-    if config['sdk_source_revision'] != resolved['revision'] or config['tag'] != rootfs_config['tag']:
+    if config['tag'] != rootfs_config['tag']:
         raise ValueError('published SDK does not match Cargo.lock or rootfs release')
+    android = ROOT / 'apps/android/native'
+    if config['sdk_source_revision'] != resolved['revision']:
+        if platform != 'android':
+            raise ValueError('published SDK does not match Cargo.lock or rootfs release')
+        # The Android rootfs has its own digest authority in the locked SDK.
+        # Rebuild native support from that same revision when its AARs lag.
+        subprocess.run(['bash', str(android / 'scripts/build-mobile-linux-native.sh'), '--variant', 'direct', '--support-only'],
+                       env={**os.environ, 'PYTHON': sys.executable}, check=True)
+        native_check = module('product_native', android / 'scripts/mobile-linux-native.py')
+        native_check.verify_maven(android / 'build/mobileLinuxSdk/maven', resolved['revision'])
+        prepare_android_rootfs(android, sdk)
+        print(f'Prepared Android native support from locked SDK {resolved["revision"]}.')
+        return
     repository = json.loads((ROOT / 'scripts/lib/mobile-linux-packages.json').read_text())['repository'].removesuffix('.git')
     base = repository + '/releases/download/' + config['tag']
     identity = module('release_identity', sdk / 'scripts/lib/sdk_artifact_identity.py')
@@ -128,8 +152,7 @@ def prepare(platform, cache):
     if cache.is_symlink():
         raise ValueError('symlinked release cache directory')
     native_check = module('product_native', ROOT / 'apps/android/native/scripts/mobile-linux-native.py')
-    rootfs_evidence = (ROOT / 'apps/android/native/app/build/mobileLinuxRootfs'
-                       if platform in ('android', 'all') else cache / 'rootfs')
+    rootfs_evidence = android / 'app/build/mobileLinuxRootfs' if platform == 'all' else cache / 'rootfs'
     with tempfile.TemporaryDirectory(prefix='mobile-linux-release-') as temporary:
         staging = Path(temporary)
         def unpack(key):
@@ -147,17 +170,12 @@ def prepare(platform, cache):
             manifest = json.loads((maven / 'sdk-artifacts.json').read_text())
             if manifest.get('validation_only') is not False or identity.file_hashes(maven, 'sdk-artifacts.json') != manifest['files']:
                 raise ValueError('Maven release cleanliness or file set mismatch')
-            android = ROOT / 'apps/android/native'
             publish(maven, android / 'build/mobileLinuxSdk/maven')
             for variant in ('shared', 'play', 'direct'):
                 destination = android / 'app/build/mobileLinuxNative' / variant
                 publish(native, destination / 'native-support')
                 (destination / 'sdk-source.json').write_text(json.dumps(source, indent=2) + '\n')
-            subprocess.run([sys.executable, str(ROOT / 'scripts/mobile-linux/fetch-sdk-rootfs.py'), '--output', str(rootfs_evidence)], check=True)
-            runtime = subprocess.check_output([sys.executable, str(ROOT / 'scripts/lib/runtime_source.py'), '--root'], text=True).strip()
-            stager = module('product_rootfs', ROOT / 'apps/android/native/scripts/stage-mobile-linux-assets.py')
-            for variant in ('play', 'direct'):
-                stager.stage(rootfs_evidence, android / f'app/build/generated/mobileLinux/{variant}/assets/mobile-linux', sdk, Path(runtime), android / f'app/build/mobileLinuxNative/{variant}/native-support')
+            prepare_android_rootfs(android, sdk)
         if platform in ('ios', 'all'):
             native = unpack('ios_native')
             identity.validate_ios_native(native, native / 'MobileLinuxNativeSupport.xcframework', resolved['revision'], source_root=sdk)

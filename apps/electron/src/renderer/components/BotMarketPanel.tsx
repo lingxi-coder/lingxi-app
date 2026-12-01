@@ -10,12 +10,12 @@ import { BotUpgradeReview } from './BotUpgradeReview';
 export function BotMarketPanel({
   api,
   bot,
-  title,
+  titleId,
   onInstalled,
 }: {
   api: BotsApi;
   bot: BotUi;
-  title: string;
+  titleId: string;
   onInstalled(bot: BotUi): void;
 }) {
   const [copyIntent, setCopyIntent] = useState(() => crypto.randomUUID());
@@ -130,9 +130,8 @@ export function BotMarketPanel({
       );
     });
   return (
-    <section className="bots-market" aria-labelledby={`${id}-title`}>
-      <header className="bots-market-header">
-        <h2 className="bots-detail-section-title" id={`${id}-title`}>{title}</h2>
+    <section className="bots-market" aria-labelledby={titleId}>
+      <header className="bots-settings-card bots-market-header">
         <div className="bots-market-actions">
           <button
             type="button"

@@ -164,6 +164,46 @@ try {
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${tabs}')).filter(tab => tab.tabIndex === 0).map(tab => tab.textContent)`), ['General'], 'only the selected tab is reached by Tab');
   assert.equal(await run(`(() => { const tab = document.querySelector('${tabs}[aria-selected="true"]'); const panel = document.querySelector('[role="tabpanel"]'); return tab.getAttribute('aria-controls') === panel.id && panel.getAttribute('aria-labelledby') === tab.id; })()`), true, 'the tab and its panel name each other');
   assert.equal(await run(`document.querySelectorAll('.bots-tabs [aria-current]').length`), 0, 'selected is aria-selected here, not aria-current');
+  // Exercise classic scrollbars even on macOS with overlay scrollbars enabled.
+  const scrollbarStyle = await win.webContents.insertCSS(`
+    .desktop-content .bots-page { scrollbar-color: auto; scrollbar-width: auto; }
+    .desktop-content .bots-page::-webkit-scrollbar { width: 12px; }
+  `);
+  const selectSettingsTab = name => run(`Array.from(document.querySelectorAll('${tabs}')).find(tab => tab.textContent.trim() === ${JSON.stringify(name)}).click()`);
+  const layout = () => run(`(() => {
+    const nav = document.querySelector('.bots-settings-nav').getBoundingClientRect();
+    const title = document.querySelector('.bots-detail-section-title').getBoundingClientRect();
+    const body = document.querySelector('.bots-tabpanel').children[1];
+    const card = body.querySelector('.bots-general-group, .bots-market-header') ?? body;
+    const { x, width } = card.getBoundingClientRect();
+    return { navX: nav.x, navY: nav.y, titleX: title.x, titleY: title.y, cardX: x, cardWidth: width, padding: getComputedStyle(card).padding };
+  })()`);
+  await wait(`document.querySelector('.bots-general-group')`);
+  const general = await layout();
+  await selectSettingsTab('Tasks');
+  await wait(`document.querySelectorAll('.bots-task').length === 16`);
+  assert.equal(await run(`(() => { const page = document.querySelector('.bots-page'); return page.scrollHeight > page.clientHeight && page.offsetWidth - page.clientWidth >= 12; })()`), true);
+  assert.deepEqual(await layout(), general, 'the Tasks scrollbar and card keep the General layout');
+  await run(`document.querySelector('.bots-page').scrollTop = 120`);
+  assert.equal(await run(`document.querySelector('.bots-page').scrollTop`), 120);
+  assert.equal((await layout()).navY, general.navY, 'scrolling Tasks keeps the navigation anchored');
+  await selectSettingsTab('General');
+  assert.deepEqual(await layout(), general, 'switching back from scrolled Tasks restores the common inset');
+  for (const [width, direction] of [[1280, 'vertical'], [760, 'horizontal']]) {
+    win.setSize(width, 850);
+    await wait(orientation(direction));
+    await selectSettingsTab('General');
+    const sharedLayout = await layout();
+    for (const name of expectedTabs) {
+      await selectSettingsTab(name);
+      assert.deepEqual(await layout(), sharedLayout, `${direction} layout for ${name}`);
+    }
+  }
+  win.setSize(1280, 850);
+  await wait(orientation('vertical'));
+  await selectSettingsTab('General');
+  await win.webContents.removeInsertedCSS(scrollbarStyle);
+
   await run(`document.querySelector('${tabs}[aria-selected="true"]').focus()`);
   await press('ArrowDown');
   await wait(`document.activeElement?.textContent === 'Persona' && document.activeElement.getAttribute('aria-selected') === 'true'`);

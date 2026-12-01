@@ -61,6 +61,8 @@ G1	apps/electron/test/bot-helpers.ts	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/electron/test/bot-launch.test.ts	LINGXI_
 G1	apps/electron/test/bot-service.test.ts	LINGXI_
 G1	apps/electron/test/bot-settings.test.ts	\.lingxi(?![A-Za-z0-9_.\-])
+G1	apps/electron/test/data-host-build.test.mjs	LINGXI_
+G1	apps/electron/test/data-providers-host.test.ts	LINGXI_
 G1	apps/electron/test/fixtures/plan-main.tsx	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/electron/test/fixtures/settings-screen-electron.mjs	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/electron/test/fixtures/settings-screen-main.tsx	\.lingxi(?![A-Za-z0-9_.\-])

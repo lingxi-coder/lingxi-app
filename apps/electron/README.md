@@ -132,7 +132,7 @@ temporary runtime directories and processes.
   all three (`resolvePackagedDataHost()`); `LINGXI_DATA_HOST_REUSE=1` makes the script only verify an existing build and never invoke Cargo.
 
 Both are copied to `Contents/Resources/bin/`, checked for arm64 and for host paths and secrets, signed with the hardened runtime and no entitlements under the identifier
-`<desktop bundle id>.<name>` (for example `com.lingxi.code.development.lingxi-data`), and verified by `verify:package`. A packaged app runs
+`<desktop bundle id>.<name>`, and verified by `verify:package`. A packaged app runs
 `Resources/bin/lingxi-data`; in development, set `LINGXI_DATA_BIN` to an absolute path.
 
 The gitignored `dist/` directory receives:

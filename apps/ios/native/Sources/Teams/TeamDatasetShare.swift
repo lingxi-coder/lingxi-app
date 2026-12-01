@@ -71,6 +71,7 @@ struct TeamDatasetShareSheet: View {
                         if failed { Button("common_retry") { Task { await discover(after: nil) } } }
                         else { Text("teams_dataset_no_rows") }
                     }
+                    NavigationLink("teams_providers_title") { TeamProvidersView(model: context.model, conversation: context.conversation.id) }
                 }
                 if busy { ProgressView() }
             }

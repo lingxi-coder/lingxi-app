@@ -40,8 +40,14 @@ internal fun TeamDatasetButton(reference: DatasetResourceRef, grant: String, con
 
 private data class DatasetRead(val dataset: String, val command: JSONObject)
 private data class EditableDatasetRow(val reference: DatasetResourceRef.Record, val partition: String, val value: String)
-/** The provider of a live dataset, as `describe` names it. Mobile never reads a live dataset's rows. */
-private data class LiveProvider(val name: String?, val online: Boolean?)
+/** The provider of a live dataset, as `describe` names it, and how its rows are read. */
+private data class LiveProvider(val name: String?, val online: Boolean?, val access: LiveAccess)
+private sealed interface LiveAccess {
+    /** The service reads the table: `queryLive`. */
+    data class Cloud(val table: LiveTable) : LiveAccess
+    /** The owner's Mac reads the table, which a phone cannot ask. */
+    data object Desktop : LiveAccess
+}
 private data class DatasetPage(val title: String, val text: String, val next: Any?, val editable: List<EditableDatasetRow> = emptyList(), val live: LiveProvider? = null)
 private data class DatasetEdit(val row: EditableDatasetRow, val value: String = row.value, val operation: String = UUID.randomUUID().toString())
 
@@ -103,6 +109,8 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
     var saving by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<DatasetEdit?>(null) }
     val coroutine = rememberCoroutineScope()
+    // Only a dataset reference can be a live dataset.
+    val liveDataset = (reference as? DatasetResourceRef.Dataset)?.dataset.orEmpty()
 
     fun request(dataset: String, command: JSONObject, operation: String? = null): JSONObject =
         JSONObject().put("protocol", DatasetResourceRef.PROTOCOL_VERSION)
@@ -119,8 +127,12 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
             val description = if (reference is DatasetResourceRef.Dataset) model.dataset(conversation, request(read.dataset, JSONObject().put("action", "describe"))) else null
             if (description?.optString("mode") == "live") {
                 val provider = description.optJSONObject("provider")
+                val access = when (DatasetProviderPlane.parse(provider?.opt("plane"))) {
+                    DatasetProviderPlane.Cloud -> LiveAccess.Cloud(LiveTable.parse(description, read.dataset))
+                    DatasetProviderPlane.Desktop -> LiveAccess.Desktop
+                }
                 page = DatasetPage(description.optJSONObject("schema")?.optString("title")?.takeIf { it.isNotEmpty() } ?: read.dataset, "", null,
-                    live = LiveProvider(provider?.optString("name")?.takeIf { it.isNotEmpty() }, provider?.takeIf { it.has("online") }?.optBoolean("online")))
+                    live = LiveProvider(provider?.optString("name")?.takeIf { it.isNotEmpty() }, provider?.takeIf { it.has("online") }?.optBoolean("online"), access))
                 return@LaunchedEffect
             }
             val editable = description?.optString("access") == "edit"
@@ -175,11 +187,18 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
                         colors = lingxiOutlinedColors())
                 } else if (current?.live != null) {
                     current.live.name?.let { Text(stringResource(R.string.teams_dataset_provider_fmt, it)) }
-                    current.live.online?.let {
-                        Text(stringResource(if (it) R.string.teams_dataset_provider_online else R.string.teams_dataset_provider_offline),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    when (val access = current.live.access) {
+                        is LiveAccess.Cloud -> TeamLiveRecords(access.table) { query ->
+                            model.dataset(conversation, request(liveDataset, JSONObject().put("action", "queryLive").put("query", query)))
+                        }
+                        LiveAccess.Desktop -> {
+                            current.live.online?.let {
+                                Text(stringResource(if (it) R.string.teams_dataset_provider_online else R.string.teams_dataset_provider_offline),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(stringResource(R.string.teams_dataset_open_on_desktop))
+                        }
                     }
-                    Text(stringResource(R.string.teams_dataset_open_on_desktop))
                 } else if (current != null) {
                     SelectionContainer { Text(if (current.text.isEmpty()) stringResource(R.string.teams_dataset_no_rows) else current.text) }
                     current.editable.forEach { row ->

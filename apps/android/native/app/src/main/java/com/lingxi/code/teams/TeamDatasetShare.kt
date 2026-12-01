@@ -56,6 +56,7 @@ private fun TeamDatasetShareDialog(
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var submission by remember { mutableStateOf<JSONObject?>(null) }
+    var providersOpen by remember { mutableStateOf(false) }
 
     suspend fun run(operation: suspend () -> Unit) {
         busy = true
@@ -112,6 +113,7 @@ private fun TeamDatasetShareDialog(
     }
 
     LaunchedEffect(thread) { discover(null) }
+    if (providersOpen) TeamProvidersDialog(thread, model) { providersOpen = false }
     AlertDialog(
         onDismissRequest = { if (!busy) close() },
         title = { Text(stringResource(R.string.teams_dataset_title)) },
@@ -133,6 +135,7 @@ private fun TeamDatasetShareDialog(
                     }
                     if (!busy && available.isEmpty() && !failed) Text(stringResource(R.string.teams_dataset_no_rows))
                     if (failed && available.isEmpty()) TextButton(onClick = { scope.launch { discover(null) } }) { Text(stringResource(R.string.common_retry)) }
+                    TextButton(enabled = !busy, onClick = { providersOpen = true }) { Text(stringResource(R.string.teams_providers_title)) }
                 } else {
                     Text(selected.title)
                     Text(stringResource(R.string.teams_dataset_audience_fmt, selected.people.joinToString(" · ", transform = person)))

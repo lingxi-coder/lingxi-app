@@ -10,14 +10,22 @@ struct TeamDatasetSheet: View {
         let text: String
         let next: Cursor?
         var editable: [EditableRow] = []
-        /// Set for a live dataset: its rows stay with the provider, so there is nothing to list here.
+        /// Set for a live dataset. A cloud one is read here; a desktop one stays with its owner's Mac.
         var live: LiveProvider? = nil
     }
 
-    /// The provider of a live dataset, as `describe` names it. Mobile never reads a live dataset's rows.
+    /// The provider of a live dataset, as `describe` names it.
     private struct LiveProvider {
         let name: String?
         let online: Bool?
+        let access: Access
+
+        enum Access {
+            /// The service reads the table: `queryLive`.
+            case cloud(LiveTable)
+            /// The owner's Mac reads the table, which a phone cannot ask.
+            case desktop
+        }
     }
 
     private struct EditableRow: Identifiable {
@@ -72,8 +80,15 @@ struct TeamDatasetSheet: View {
                     VStack(alignment: .leading, spacing: 16) {
                         if let live = page.live {
                             if let name = live.name { Text("teams_dataset_provider \(name)") }
-                            if let online = live.online { Text(online ? LocalizedStringKey("teams_dataset_provider_online") : LocalizedStringKey("teams_dataset_provider_offline")).foregroundStyle(.secondary) }
-                            Text("teams_dataset_open_on_desktop")
+                            switch live.access {
+                            case let .cloud(table):
+                                TeamLiveRecordsView(table: table) { query in
+                                    try await send(dataset: liveDataset, command: ["action": "queryLive", "query": query])
+                                }
+                            case .desktop:
+                                if let online = live.online { Text(online ? LocalizedStringKey("teams_dataset_provider_online") : LocalizedStringKey("teams_dataset_provider_offline")).foregroundStyle(.secondary) }
+                                Text("teams_dataset_open_on_desktop")
+                            }
                         } else if page.text.isEmpty { Text("teams_dataset_no_rows") }
                         else { Text(page.text).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
                         ForEach(page.editable) { row in
@@ -116,8 +131,13 @@ struct TeamDatasetSheet: View {
                 let description = try await send(dataset: dataset, command: ["action": "describe"])
                 if description["mode"] as? String == "live" {
                     let provider = description["provider"] as? [String: Any]
+                    let access: LiveProvider.Access
+                    switch try DatasetProviderPlane(wire: provider?["plane"]) {
+                    case .cloud: access = .cloud(try LiveTable.parse(describe: description, dataset: dataset))
+                    case .desktop: access = .desktop
+                    }
                     let title = (description["schema"] as? [String: Any])?["title"] as? String ?? dataset
-                    let result = Page(title: title, text: "", next: nil, live: LiveProvider(name: provider?["name"] as? String, online: provider?["online"] as? Bool))
+                    let result = Page(title: title, text: "", next: nil, live: LiveProvider(name: provider?["name"] as? String, online: provider?["online"] as? Bool, access: access))
                     try Task.checkCancellation()
                     page = result
                     return
@@ -136,6 +156,12 @@ struct TeamDatasetSheet: View {
     }
 
     private var invalid: TeamMessageFailure { TeamMessageFailure(code: "INVALID_DATA") }
+
+    /// The dataset whose rows are read live; only a dataset reference can be one.
+    private var liveDataset: String {
+        if case let .dataset(dataset) = reference { return dataset }
+        return ""
+    }
 
     private var editValue: Binding<String> {
         Binding(get: { edit?.value ?? "" }, set: { value in

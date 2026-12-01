@@ -240,14 +240,6 @@ function projectInboxKey(session?: Pick<SessionRowDto, 'uuid' | 'activity_json'>
   return activity && session ? `assistant:${activity.sourceId}:${session.uuid}` : undefined;
 }
 
-function unreadLabel(count: number) {
-  return count > 0 ? `${tr('inbox_unread')} (${count})` : tr('inbox_unread');
-}
-
-function ProjectUnread({ count }: { count: number }) {
-  return <span className="sidebar-project-unread" data-dot={count === 0 || undefined} aria-hidden="true">{unreadBadgeText(count)}</span>;
-}
-
 export function SessionRow({ projectPath, session, active, pinned, opening, status, metadata, pinnedSection = false, onClick, onPin, onArchive, onRename, onMenu, readStatus, reorderable = false, sortableIndex = 0, roving }: {
   projectPath: string;
   session: Pick<SessionRowDto, 'uuid' | 'title' | 'modified_rfc3339' | 'message_count'>;
@@ -406,7 +398,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
         tabIndex={roving ? (roving.tabStop ? 0 : -1) : undefined}
         aria-current={active ? 'page' : undefined}
         title={pinnedSection ? `${title}\n${projectPath}` : title}
-        aria-label={`${title}, ${sessionMetadata}${needsInput ? `, ${tr('desktop_chat_needs_input')}` : ''}${readStatus?.unread ? `, ${unreadLabel(readStatus.unread.unreadCount)}` : ''}`}
+        aria-label={`${title}, ${sessionMetadata}${needsInput ? `, ${tr('desktop_chat_needs_input')}` : ''}`}
         data-session-project-path={projectPath}
         style={{
           width: '100%', minHeight: 34, display: 'flex', alignItems: 'center', gap: pinnedSection ? 5 : 10,
@@ -428,7 +420,6 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
             : attention?.kind === 'running' ? <SidebarSessionProgress label={tr('desktop_apps_running')} />
             : !needsInput && attention && (pinnedSection || attention.kind !== 'error') ? <span aria-label={attention.label} title={attention.label} style={{ flexShrink: 0, width: 6, height: 6, marginLeft: 7, borderRadius: 99, background: attention.color }} /> : null}
         </span>
-        {readStatus?.unread ? <ProjectUnread count={readStatus.unread.unreadCount} /> : null}
         <span className="sidebar-session-metadata" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: active ? t.text3OnActive : t.text4, fontSize: 11 }}>
           {sessionMetadata}
         </span>
@@ -915,22 +906,6 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
     const unread = projectReads.rows.get(key);
     return { unread, toggle: () => { void projectReads.toggle(key, unread); } };
   };
-  const unreadProjects = useMemo(() => {
-    const byProject = new Map<string, number>(), counted = new Set<string>();
-    let count = 0;
-    if (!projectReads?.rows.size) return { byProject, count, any: false };
-    const collect = (session: SessionRowDto, projectId?: string) => {
-      const key = projectInboxKey(session);
-      const unread = key ? projectReads.rows.get(key) : undefined;
-      if (!unread || counted.has(unread.key)) return;
-      counted.add(unread.key);
-      count += unread.unreadCount;
-      if (projectId) byProject.set(projectId, (byProject.get(projectId) ?? 0) + unread.unreadCount);
-    };
-    for (const { session, projectId } of allProjectSessions) collect(session, projectId);
-    for (const { session } of globalSessions) collect(session);
-    return { byProject, count, any: counted.size > 0 };
-  }, [projectReads?.rows, allProjectSessions, globalSessions]);
   const searchedProjectSessions = normalizedSearch
     ? allProjectSessions.filter(({ projectId, session }) => matchesSearch(basename(projectId)) || matchesSearch(session.title || tr('remote_untitled')))
     : allProjectSessions;
@@ -1038,10 +1013,9 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
           {notifications.count ? <span className="desktop-rail-count" aria-hidden="true">{unreadBadgeText(notifications.count)}</span> : null}
         </button> : null}
         <button type="button" id={`${homeViewId}-projects`} className="desktop-rail-button desktop-rail-workspace desktop-rail-projects" aria-current={projectsMarked ? 'page' : undefined}
-          aria-label={unreadProjects.any ? `${tr('drawer_entry_projects')}, ${unreadLabel(unreadProjects.count)}` : tr('drawer_entry_projects')}
+          aria-label={tr('drawer_entry_projects')}
           title={tr('drawer_entry_projects')} onClick={() => selectHomeView('projects')}>
           <DesktopIcon name="folder" size={20} />
-          {unreadProjects.any ? <span className="desktop-rail-count" data-kind="unread" data-dot={unreadProjects.count === 0 || undefined} aria-hidden="true">{unreadBadgeText(unreadProjects.count)}</span> : null}
         </button>
         {botsAvailable && <button type="button" className="desktop-rail-button" data-active={modeMarked('bots') || undefined} aria-current={modeMarked('bots') ? 'page' : undefined} aria-label={tr('bots_title')} title={tr('bots_title')} onClick={() => selectMode('bots')}><Icon name="bot" size={21} stroke={1.7} /></button>}
         <button type="button" className="desktop-rail-button desktop-rail-teams" data-active={modeMarked('teams') || undefined} aria-current={modeMarked('teams') ? 'page' : undefined} aria-label={teamsRailLabel} title={teamsRailLabel} onClick={() => selectMode('teams')}>
@@ -1278,7 +1252,6 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
             const visibleSessions = normalizedSearch
               ? allSessions.filter(({ session }) => matchesSearch(basename(projectPath)) || matchesSearch(session.title || tr('remote_untitled')))
               : showAllSessions[projectPath] ? allSessions : allSessions.filter(({ session }, index) => index < 5 || !!unreadRow(session));
-            const projectUnread = unreadProjects.byProject.get(projectPath);
             const projectHasActiveWork = (bridge.bootstrap?.runtimes ?? []).some((runtime) => {
               if (runtime.projectPath !== projectPath) return false;
               const status = bridge.sessionRuntimeStatus(runtime.sessionId);
@@ -1291,7 +1264,6 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
                     type="button"
                     aria-expanded={open}
                     aria-controls={open ? `project-sessions-${encodeURIComponent(projectPath)}` : undefined}
-                    aria-label={projectUnread === undefined ? undefined : `${basename(projectPath)}, ${unreadLabel(projectUnread)}`}
                     title={projectPath}
                     onClick={() => {
                       const switchingProject = bridge.activeSession?.projectId !== projectPath || bridge.activeBotId !== undefined;
@@ -1313,7 +1285,6 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
                   >
                     <DesktopIcon name="folder" size={16} color={active ? t.text2 : t.text3} />
                     <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13, fontWeight: active ? 600 : 500 }}>{basename(projectPath)}</span>
-                    {projectUnread === undefined ? null : <ProjectUnread count={projectUnread} />}
                   </button>
                   <button
                     type="button"

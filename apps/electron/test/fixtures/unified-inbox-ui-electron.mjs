@@ -61,7 +61,7 @@ async function main() {
     };
 
     await wait(selectedView('projects'));
-    await wait(`${projectsBadge}?.textContent === '1'`);
+    assert.equal(await run(`Boolean(${projectsBadge})`), false);
     await clickRail('chats');
     await waitChats();
     await wait(rowCount(2));
@@ -288,8 +288,11 @@ async function main() {
 
     await wait(selectedView('projects'));
     const projectRow = "document.querySelector('[data-session-id=assistant-result]')";
+    const assertNoProjectUnreadBadges = async () => {
+      assert.equal(await run(`Boolean(${projectsBadge} || document.querySelector('.sidebar-project-unread'))`), false);
+    };
     await wait(`${projectRow} && ${projectRow}.offsetWidth > 0`);
-    await wait(`${projectRow}.querySelector('.sidebar-project-unread')?.textContent === '1'`);
+    await assertNoProjectUnreadBadges();
     const activatedAt = await run(`(() => { const at = Date.now(); ${projectRow}.click(); return at; })()`);
     await run('window.inboxFixture.resumeAssistant()');
     await wait(visible('assistant', 1));
@@ -297,15 +300,17 @@ async function main() {
     const elapsed = await run(`${request('markRead', 'assistant')}.at - ${activatedAt}`);
     assert.ok(elapsed >= 295, `committed result became read after only ${elapsed}ms`);
 
-    await wait(`!${projectRow}.querySelector('.sidebar-project-unread') && !${projectsBadge}`);
-    const projectContextMenu = () => run(`${projectRow}.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true}))`);
-    await projectContextMenu();
-    await clickButton('Mark as unread');
-    await wait(`${projectRow}.querySelector('.sidebar-project-unread[data-dot=true]') && ${projectsBadge}?.dataset.dot === 'true'`);
-    await projectContextMenu();
-    await clickButton('Mark as read');
-    await wait(`!${projectRow}.querySelector('.sidebar-project-unread') && !${projectsBadge}`);
-    assert.ok(await run(request('markUnread', 'assistant', 'command.expectedManualUnreadRevision === 0')));
+    const clickProjectReadAction = async name => {
+      await run(`${projectRow}.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true}))`);
+      await wait(`[...document.querySelectorAll('.session-actions-menu button')].some(button => button.textContent.trim() === ${JSON.stringify(name)})`);
+      await assertNoProjectUnreadBadges();
+      await clickButton(name);
+    };
+    await clickProjectReadAction('Mark as unread');
+    await wait(request('markUnread', 'assistant', 'command.expectedManualUnreadRevision === 0'));
+    await clickProjectReadAction('Mark as read');
+    await wait(request('markRead', 'assistant', 'command.manualUnreadRevision === 1 && !command.preserveManualUnread'));
+    await assertNoProjectUnreadBadges();
 
     await run("document.querySelector('.desktop-nav-rail button[title=\"Scheduled tasks\"]').click()");
     await wait("window.inboxFixture.visible.at(-1)?.key === null && window.inboxFixture.visible.at(-1)?.sessionId === null");

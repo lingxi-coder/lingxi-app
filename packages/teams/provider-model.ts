@@ -1,3 +1,4 @@
+import { CA_MAX_CHARACTERS } from './data-providers.js';
 import type {
   CatalogColumn, CatalogTable, CloudProviderRow, DataQuery, ObjectsStyle, PickedPath, ProviderConnectionInput, ProviderForm, ProviderKind, ProviderRow,
   QueryCapabilities, QueryScalar, ProviderPlane, ProviderTls, RegisterDatasetInput, ReportSpec,
@@ -315,15 +316,26 @@ export function missingFields(form: ProviderForm, values: FormValues): string[] 
 function text(values: FormValues, name: string): string { const value = values[name]; return typeof value === 'string' ? value.trim() : ''; }
 function secret(values: FormValues, name: string): string { const value = values[name]; return typeof value === 'string' ? value : ''; }
 
+/** Whether a CA certificate the person entered can be sent: PEM text of a certificate, and at most 16 KB. Empty is fine (there is none). */
+export type CaProblem = 'size' | 'format';
+export function caProblem(ca: string): CaProblem | undefined {
+  const pem = ca.trim();
+  if (!pem) return undefined;
+  if (pem.length > CA_MAX_CHARACTERS) return 'size';
+  return /-----BEGIN CERTIFICATE-----[\s\S]*-----END CERTIFICATE-----/u.test(pem) && !/-----BEGIN (?!CERTIFICATE-----)/u.test(pem) ? undefined : 'format';
+}
+
 /** The connection the main process takes. Empty optional fields are left out so the provider's own default applies. */
 export function connectionOf(kind: ProviderKind, values: FormValues): ProviderConnectionInput {
   const tls = text(values, 'tls');
   const tlsPart: { tls?: ProviderTls } = tls === 'verify' || tls === 'local' ? { tls } : {};
+  const caText = text(values, 'ca');
+  const caPart: { ca?: string } = caText ? { ca: caText } : {};
   switch (kind) {
     case 'postgres': case 'mysql': {
       const port = text(values, 'port');
       return { kind, host: text(values, 'host'), ...(port ? { port: Number(port) } : {}), database: text(values, 'database'), user: text(values, 'user'),
-        password: secret(values, 'password'), ...tlsPart };
+        password: secret(values, 'password'), ...caPart, ...tlsPart };
     }
     case 'sqlite': case 'files': return { kind, location: { pick: (values.location as PickedPath).pick } };
     case 'objects': {
@@ -334,11 +346,11 @@ export function connectionOf(kind: ProviderKind, values: FormValues): ProviderCo
     }
     case 'mongodb': {
       const database = text(values, 'database');
-      return { kind, uri: secret(values, 'uri').trim(), ...(database ? { database } : {}), ...tlsPart };
+      return { kind, uri: secret(values, 'uri').trim(), ...(database ? { database } : {}), ...caPart, ...tlsPart };
     }
     case 'redis': {
       const value = text(values, 'value');
-      return { kind, url: secret(values, 'url').trim(), prefix: text(values, 'prefix'), ...(value === 'json' || value === 'hash' ? { value } : {}), ...tlsPart };
+      return { kind, url: secret(values, 'url').trim(), prefix: text(values, 'prefix'), ...(value === 'json' || value === 'hash' ? { value } : {}), ...caPart, ...tlsPart };
     }
   }
 }

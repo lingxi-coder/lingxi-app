@@ -192,6 +192,69 @@ test('the registry connection of every kind is what the host reads, with a crede
   assert.deepEqual(registryPlan('p1', { kind: 'files', location: { pick: 'x' } }, '/data/csv'), { connection: { root: '/data/csv' }, secrets: [] });
 });
 
+test('a CA certificate is part of the registry connection of a network kind, not of the keychain, and a test connection takes none', () => {
+  const pem = '-----BEGIN CERTIFICATE-----\nMIIBgjCCASig\n-----END CERTIFICATE-----';
+  const ref = (account: string) => ({ keychain: { service: 'com.lingxi.data.p1', account } });
+  const pg = registryPlan('p1', { kind: 'postgres', host: 'db.example.supabase.co', database: 'postgres', user: 'ro', password: 'pw', ca: pem });
+  assert.deepEqual(pg.connection, { dsn: ref('dsn'), ca: pem });
+  assert.deepEqual(pg.secrets.map(secret => secret.account), ['dsn'], 'only the DSN is a credential');
+  assert.ok(!pg.secrets.some(secret => secret.value.includes('BEGIN')));
+  assert.deepEqual(registryPlan('p1', { kind: 'mysql', host: 'h.example.com', database: 'd', user: 'u', password: '', ca: pem }).connection, { dsn: ref('dsn'), ca: pem });
+  assert.deepEqual(registryPlan('p1', { kind: 'mongodb', uri: 'mongodb://u:p@h.example.com/', database: 'app', ca: pem }).connection, { uri: ref('uri'), database: 'app', ca: pem });
+  assert.deepEqual(registryPlan('p1', { kind: 'redis', url: 'rediss://:pw@h.example.com:6380', prefix: 'o:', ca: pem }).connection,
+    { url: ref('url'), prefixes: ['o:'], value: 'json', ca: pem });
+  assert.deepEqual(registryPlan('p1', { kind: 'postgres', host: 'h.example.com', database: 'd', user: 'u', password: 'p' }).connection, { dsn: ref('dsn') }, 'no CA, none written');
+  assert.throws(() => registryPlan('p1', { kind: 'postgres', host: '127.0.0.1', database: 'd', user: 'u', password: 'p', ca: pem, tls: 'local' }), /INVALID_INPUT/u);
+  assert.throws(() => registryPlan('p1', { kind: 'redis', url: 'redis://localhost:6379', prefix: 'o:', ca: pem, tls: 'local' }), /INVALID_INPUT/u);
+});
+
+test('only PEM text of a certificate, 16 KB at most, is a CA certificate; a private key, text or an object storage field is refused', () => {
+  const pem = '-----BEGIN CERTIFICATE-----\nMIIBgjCCASig\n-----END CERTIFICATE-----';
+  const base = { action: 'add', name: 'x', connection: { kind: 'postgres', host: 'h', database: 'd', user: 'u', password: 'p' } };
+  const withCa = (ca: unknown, connection: Record<string, unknown> = base.connection) => ({ ...base, connection: { ...connection, ca } });
+  assert.doesNotThrow(() => parseCommand(withCa(pem)));
+  assert.doesNotThrow(() => parseCommand(withCa(`${pem}\n${pem}`)));
+  for (const bad of ['', 'junk', 7, `${pem}\n-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----`, `${pem}${'A'.repeat(16 * 1024)}`, `${pem}\u0000`]) {
+    assert.throws(() => parseCommand(withCa(bad)), /INVALID_INPUT/u, String(bad).slice(0, 30));
+  }
+  assert.throws(() => parseCommand(withCa(pem, { kind: 'objects', endpoint: 'https://s3.example.com', region: 'r', bucket: 'bkt', style: 'path', accessKeyId: 'a', secretAccessKey: 'b' })), /INVALID_INPUT/u);
+  assert.throws(() => parseCommand(withCa(pem, { kind: 'sqlite', location: { pick: 'x' } })), /INVALID_INPUT/u);
+  assert.deepEqual(parseCommand({ action: 'pickCertificate' }), { action: 'pickCertificate' });
+  assert.throws(() => parseCommand({ action: 'pickCertificate', path: '/etc/passwd' }), /INVALID_INPUT/u);
+});
+
+test('the system dialog for a certificate answers its name and PEM text, reads a regular file of 16 KB at most, and leaves the registry alone', async t => {
+  const folder = shortDirectory('ldc-');
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const pem = '-----BEGIN CERTIFICATE-----\nMIIBgjCCASig\n-----END CERTIFICATE-----\n';
+  const write = (name: string, text: string) => { const path = join(folder, name); writeFileSync(path, text); return path; };
+  const chosen = { path: write('supabase.crt', pem) as string | null };
+  const r = rig(t);
+  (r.providers as unknown as { options: { pickCertificatePath: () => Promise<string | null> } }).options.pickCertificatePath = async () => chosen.path;
+  const ask = () => r.providers.execute(UID, { action: 'pickCertificate' });
+  assert.deepEqual(await ask(), { name: 'supabase.crt', pem: pem.trim() });
+  chosen.path = null;
+  assert.equal(await ask(), null, 'a cancelled dialog answers nothing');
+  for (const [name, text] of [['big.pem', `${pem}${'A'.repeat(16 * 1024)}`], ['key.pem', '-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n'], ['text.crt', 'hello']]) {
+    chosen.path = write(name!, text!);
+    await assert.rejects(ask(), /INVALID_INPUT/u, name);
+  }
+  chosen.path = folder;
+  await assert.rejects(ask(), /INVALID_INPUT|EISDIR/u, 'a folder is not a certificate');
+  assert.equal(r.keychain.writes.length, 0);
+});
+
+test('a CA certificate goes to the registry file and the host with the connection, and no certificate is in the keychain', async t => {
+  const pem = '-----BEGIN CERTIFICATE-----\nMIIBgjCCASig\n-----END CERTIFICATE-----';
+  const r = rig(t);
+  const row = await r.providers.execute(UID, { action: 'add', name: 'Supabase', connection: { kind: 'postgres', host: 'db.example.supabase.co', database: 'postgres', user: 'ana', password: PASSWORD, ca: pem } }) as { provider: string };
+  const file = JSON.parse(readFileSync(join(r.registry(), `${row.provider}.json`), 'utf8'));
+  assert.deepEqual(file.connection, { dsn: { keychain: { service: `com.lingxi.data.${row.provider}`, account: 'dsn' } }, ca: pem });
+  assert.equal(r.keychain.writes.length, 1);
+  assert.ok(!r.keychain.writes[0]![2].includes('BEGIN CERTIFICATE'));
+  assert.ok(!JSON.stringify(r.gateway).includes('BEGIN CERTIFICATE'), 'the Data service is told of a Mac provider without it');
+});
+
 test('an object storage provider is core\'s ObjectsConnection, with both keys in the keychain and only references in the file', () => {
   const service = 'com.lingxi.data.p1';
   const ref = (account: string) => ({ keychain: { service, account } });
@@ -408,6 +471,39 @@ test('updating sends the version it was read at, and a changed connection that c
   await r.providers.execute(UID, { action: 'update', provider: row.provider, expectedVersion: 1, connection: { kind: 'postgres', host: 'db2.example.com', database: 'shop', user: 'ana', password: 'new-password' } });
   assert.ok(r.keychain.writes.at(-1)![2].includes('new-password'));
   assert.ok(!everything(r).includes('new-password'));
+});
+
+test('changing the connection of a provider on this Mac keeps its saved CA certificate unless the update replaces or removes it', async t => {
+  const pem = '-----BEGIN CERTIFICATE-----\nMIIBgjCCASig\n-----END CERTIFICATE-----';
+  const other = pem.replace('MIIB', 'MIID');
+  const r = rig(t, { gateway: (request, current) => {
+    const action = (request.command as { action: string }).action;
+    if (action === 'listProviders') return { providers: [{ provider: readdirSync(current.registry())[0]!.replace(/\.json$/u, ''), plane: 'desktop', kind: 'postgres', name: 'Supabase', device: 'Test-Mac', version: 1, enabled: true, online: false,
+      capabilities: { catalog: true, query: { aggregate: true, or: true, startsWith: true, keyset: true }, snapshot: true, write: null } }] };
+    if (action === 'updateProvider') return { version: 2 };
+    return undefined;
+  } });
+  const connection = { kind: 'postgres' as const, host: 'db.example.supabase.co', database: 'postgres', user: 'ana', password: 'pw' };
+  const row = await r.providers.execute(UID, { action: 'add', name: 'Supabase', connection: { ...connection, ca: pem } }) as { provider: string; ca?: string };
+  assert.equal(row.ca, pem, 'the saved certificate is part of the row, so the form can show it');
+  const saved = () => JSON.parse(readFileSync(join(r.registry(), `${row.provider}.json`), 'utf8')).connection.ca as string | undefined;
+  const update = (input: Record<string, unknown>) => r.providers.execute(UID, { action: 'update', provider: row.provider, expectedVersion: 1,
+    connection: { ...connection, host: 'db2.example.supabase.co', ...input } }) as Promise<{ ca?: string }>;
+  // Saying nothing of it keeps it, in the file and in the row; a rename or a switch-off never touched it.
+  assert.equal((await update({})).ca, pem);
+  assert.equal(saved(), pem);
+  // Text replaces it, null removes it, and then nothing is kept.
+  assert.equal((await update({ ca: other })).ca, other);
+  assert.equal(saved(), other);
+  assert.equal((await update({ ca: null })).ca, undefined);
+  assert.equal(saved(), undefined);
+  assert.equal((await update({})).ca, undefined, 'a removed certificate does not come back');
+  // A plain-text test connection has none to keep.
+  await update({ ca: pem });
+  await update({ host: '127.0.0.1', tls: 'local' });
+  assert.equal(saved(), undefined);
+  const plan = (ca: string | null | undefined, saved?: string) => registryPlan('p1', { ...connection, ...(ca === undefined ? {} : { ca }) }, undefined, saved ? { ca: saved } : undefined).connection.ca;
+  assert.deepEqual([plan(undefined, pem), plan(other, pem), plan(null, pem), plan(undefined), plan(null)], [pem, other, undefined, undefined, undefined]);
 });
 
 // ------------------------------------------------------------------------------------------------------------------------ the host

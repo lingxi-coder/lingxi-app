@@ -22,10 +22,12 @@ export type ProviderTls = 'verify' | 'local';
 export interface PickedLocation { pick: string }
 /** What the dialog answers: the token to send back, and the chosen path to show. */
 export interface PickedPath extends PickedLocation { path: string }
+/** A certificate file the person chose in the system dialog, read by the main process: the file name to show and its PEM text. */
+export interface PickedCertificate { name: string; pem: string }
 
 export interface ProviderFormField {
   name: string;
-  type: 'text' | 'number' | 'password' | 'select' | 'file' | 'folder';
+  type: 'text' | 'number' | 'password' | 'select' | 'file' | 'folder' | 'certificate';
   required: boolean;
   /** The value is a credential: it is stored in the keychain and never returned. */
   secret: boolean;
@@ -34,6 +36,14 @@ export interface ProviderFormField {
 }
 export interface ProviderForm { kind: ProviderKind; name: string; fields: readonly ProviderFormField[] }
 
+/**
+ * The optional CA certificate of a network provider: PEM text of the root that signed the server's certificate, for a server whose
+ * certificate does not chain to a public root (Supabase's). It is not a credential. The server's host name is still verified.
+ */
+export const caField: ProviderFormField = { name: 'ca', type: 'certificate', required: false, secret: false };
+/** The most PEM text a CA certificate may be, in characters (the Data service refuses more). */
+export const CA_MAX_CHARACTERS = 16 * 1024;
+
 const tls: ProviderFormField = { name: 'tls', type: 'select', required: false, secret: false, options: ['verify', 'local'], default: 'verify' };
 const sql = (port: number): ProviderFormField[] => [
   { name: 'host', type: 'text', required: true, secret: false },
@@ -41,6 +51,7 @@ const sql = (port: number): ProviderFormField[] => [
   { name: 'database', type: 'text', required: true, secret: false },
   { name: 'user', type: 'text', required: true, secret: false },
   { name: 'password', type: 'password', required: false, secret: true },
+  caField,
   tls,
 ];
 /** The bucket and the two keys of S3-compatible object storage, on either plane. */
@@ -60,20 +71,20 @@ export const PROVIDER_FORMS: readonly ProviderForm[] = [
   { kind: 'sqlite', name: PROVIDER_KIND_NAMES.sqlite, fields: [{ name: 'location', type: 'file', required: true, secret: false }] },
   { kind: 'mongodb', name: PROVIDER_KIND_NAMES.mongodb, fields: [
     { name: 'uri', type: 'password', required: true, secret: true },
-    { name: 'database', type: 'text', required: false, secret: false }, tls] },
+    { name: 'database', type: 'text', required: false, secret: false }, caField, tls] },
   { kind: 'redis', name: PROVIDER_KIND_NAMES.redis, fields: [
     { name: 'url', type: 'password', required: true, secret: true },
     { name: 'prefix', type: 'text', required: true, secret: false },
-    { name: 'value', type: 'select', required: false, secret: false, options: ['json', 'hash'], default: 'json' }, tls] },
+    { name: 'value', type: 'select', required: false, secret: false, options: ['json', 'hash'], default: 'json' }, caField, tls] },
   { kind: 'files', name: PROVIDER_KIND_NAMES.files, fields: [{ name: 'location', type: 'folder', required: true, secret: false }] },
   { kind: 'objects', name: PROVIDER_KIND_NAMES.objects, fields: [...objectsFields, tls] },
 ];
 
 export type ProviderConnectionInput =
-  | { kind: 'postgres' | 'mysql'; host: string; port?: number; database: string; user: string; password: string; tls?: ProviderTls }
+  | { kind: 'postgres' | 'mysql'; host: string; port?: number; database: string; user: string; password: string; ca?: string | null; tls?: ProviderTls }
   | { kind: 'sqlite' | 'files'; location: PickedLocation }
-  | { kind: 'mongodb'; uri: string; database?: string; tls?: ProviderTls }
-  | { kind: 'redis'; url: string; prefix: string; value?: 'json' | 'hash'; tls?: ProviderTls }
+  | { kind: 'mongodb'; uri: string; database?: string; ca?: string | null; tls?: ProviderTls }
+  | { kind: 'redis'; url: string; prefix: string; value?: 'json' | 'hash'; ca?: string | null; tls?: ProviderTls }
   | { kind: 'objects'; endpoint: string; region: string; bucket: string; prefix?: string; style: ObjectsStyle; accessKeyId: string; secretAccessKey: string; tls?: ProviderTls };
 
 /** `virtual`: `https://<bucket>.<endpoint host>/<key>`. `path`: `https://<endpoint host>/<bucket>/<key>`. */
@@ -106,6 +117,8 @@ export interface ProviderRow {
   location?: string;
   /** A network provider's credential is in the keychain. */
   secretSet?: boolean;
+  /** The PEM text of the CA certificate saved with the provider. It is not a credential. Changing the connection keeps it unless the update replaces it (`ca` text) or removes it (`ca: null`). */
+  ca?: string;
   /** The host's own view of the provider; absent when the host is not running or does not know it. */
   host?: { connected: boolean; error: string | null; served: number };
 }
@@ -217,6 +230,7 @@ export type DataProviderCommand =
   | { action: 'forms' }
   | { action: 'list' }
   | { action: 'pick'; kind: 'sqlite' | 'files' }
+  | { action: 'pickCertificate' }
   | { action: 'add'; name: string; connection: ProviderConnectionInput }
   | { action: 'update'; provider: string; expectedVersion: number; name?: string; enabled?: boolean; connection?: ProviderConnectionInput }
   | { action: 'remove'; provider: string }
@@ -233,6 +247,8 @@ export interface DataProvidersApi {
   list(): Promise<ProviderList>;
   /** Opens the system dialog; `null` when the person cancels. */
   pick(kind: 'sqlite' | 'files'): Promise<PickedPath | null>;
+  /** Opens the system dialog for a CA certificate file; the main process reads it (16 KB at most). `null` when the person cancels. */
+  pickCertificate(): Promise<PickedCertificate | null>;
   add(input: { name: string; connection: ProviderConnectionInput }): Promise<ProviderRow>;
   update(input: { provider: string; expectedVersion: number; name?: string; enabled?: boolean; connection?: ProviderConnectionInput }): Promise<ProviderRow>;
   remove(provider: string): Promise<void>;
@@ -250,6 +266,7 @@ export function createDataProvidersApi(send: (command: DataProviderCommand) => P
     forms: () => send({ action: 'forms' }) as Promise<ProviderForms>,
     list: () => send({ action: 'list' }) as Promise<ProviderList>,
     pick: kind => send({ action: 'pick', kind }) as Promise<PickedPath | null>,
+    pickCertificate: () => send({ action: 'pickCertificate' }) as Promise<PickedCertificate | null>,
     add: input => send({ action: 'add', ...input }) as Promise<ProviderRow>,
     update: input => send({ action: 'update', ...input }) as Promise<ProviderRow>,
     remove: async provider => { await send({ action: 'remove', provider }); },

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactElement } from 'react';
 import { Confirm, Modal } from './DatasetDialog.js';
 import {
   CLOUD_FORMS, cloudConnectionOf, cloudForm, cloudSecretOf, connectionFields, connectionValues, isCloudKind, sameConnection, secretFields,
@@ -6,13 +6,13 @@ import {
 } from './cloud-providers.js';
 import { codeOf, cellText, randomId } from './dataset-workspace-model.js';
 import {
-  PROVIDER_KIND_NAMES, type CatalogTable, type CloudProviderRow, type DataProvidersApi, type ProviderCheck, type ProviderForm, type ProviderFormField,
+  CA_MAX_CHARACTERS, PROVIDER_KIND_NAMES, type ProviderConnectionInput, type CatalogTable, type CloudProviderRow, type DataProvidersApi, type ProviderCheck, type ProviderForm, type ProviderFormField,
   type ProviderForms, type ProviderKind, type ProviderPlane, type ProviderRow, type QueryCapabilities, type QueryPage, type QueryScalar,
 } from './data-providers.js';
 import { dataText, type DataKey, type DataText } from './data-text.js';
 import { useTeamsText } from './i18n.js';
 import {
-  canPage, columnKind, connectionOf, filterOps, filterValue, formDefaults, gridQuery, isSupported, keyCandidates, liveFailure, missingFields,
+  caProblem, canPage, columnKind, connectionOf, filterOps, filterValue, formDefaults, gridQuery, isSupported, keyCandidates, liveFailure, missingFields,
   partitionCandidates, providerFailure, registerDraftOf, registerInput, registerProblem, supportedColumns, withColumns, withoutSecrets,
   type ColumnKind, type FilterOp, type FormValues, type GridFilter, type GridSort, type ProviderNode, type RegisterDraft,
 } from './provider-model.js';
@@ -34,7 +34,7 @@ const TABLE_KIND_KEYS = {
 const FIELD_KEYS: Record<string, DataKey> = {
   host: 'f_host', port: 'f_port', database: 'f_database', user: 'f_user', password: 'f_password', tls: 'f_tls', uri: 'f_uri', url: 'f_url',
   prefix: 'f_prefix', value: 'f_value', endpoint: 'f_endpoint', region: 'f_region', bucket: 'f_bucket', style: 'f_style', accessKeyId: 'f_access_key',
-  secretAccessKey: 'f_secret_key',
+  secretAccessKey: 'f_secret_key', ca: 'f_ca',
 };
 const OPTION_KEYS: Record<string, DataKey> = { verify: 'o_verify', local: 'o_local', json: 'o_json', hash: 'o_hash', virtual: 'o_virtual', path: 'o_path' };
 
@@ -185,11 +185,34 @@ function fieldLabel(form: ProviderForm, name: string, d: DataText): string {
   return FIELD_KEYS[name] ? d(FIELD_KEYS[name]!) : name;
 }
 
+/** The Desktop's dialog for a certificate file, as the form's `onChooseCertificate`; the Web has none and reads the file in the page. */
+function certificateDialog(providers: DataProvidersApi | undefined): (() => Promise<string | null>) | undefined {
+  return providers && (async () => (await providers.pickCertificate())?.pem ?? null);
+}
+
+/**
+ * The connection of a change to a provider on this Mac, told what to do with its saved CA certificate: the box as it was is `undefined`
+ * (the main process keeps the saved one), text is a new one, and an emptied box is `null`, which removes it.
+ */
+function keepingCertificate(connection: ProviderConnectionInput, saved: string | undefined): ProviderConnectionInput {
+  if (!['postgres', 'mysql', 'mongodb', 'redis'].includes(connection.kind)) return connection;
+  const { ca, ...rest } = connection as ProviderConnectionInput & { ca?: string };
+  const next = ca === saved ? rest : ca === undefined ? { ...rest, ca: null } : { ...rest, ca };
+  return next as ProviderConnectionInput;
+}
+
+/** The refusal of a CA certificate the person entered, as text; `undefined` when there is none or it can be sent. */
+function certificateProblem(values: FormValues, d: DataText): string | undefined {
+  const problem = caProblem(typeof values.ca === 'string' ? values.ca : '');
+  return problem && d(problem === 'size' ? 'ca_too_large' : 'ca_invalid');
+}
+
 /** The hints under a field: examples of what to enter, and what becomes of a credential on each plane. */
 function fieldHints(form: ProviderForm, field: ProviderFormField, plane: ProviderPlane, d: DataText): string[] {
   const hints: string[] = [];
   if (form.kind === 'objects' && field.name === 'endpoint') hints.push(d('h_endpoint'));
   if (form.kind === 'objects' && field.name === 'region') hints.push(d('h_region'));
+  if (field.name === 'ca') hints.push(d('h_ca'));
   if (plane === 'cloud' && form.kind === 'mongodb' && field.name === 'uri') hints.push(d('h_cloud_mongo'));
   if (plane === 'cloud' && form.kind === 'redis' && field.name === 'url') hints.push(d('h_cloud_redis'));
   if (plane === 'desktop' && field.name === 'password') hints.push(d('secret_blank_hint'));
@@ -197,16 +220,61 @@ function fieldHints(form: ProviderForm, field: ProviderFormField, plane: Provide
   return hints;
 }
 
+/**
+ * The CA certificate of a provider, as PEM text: pasted, or read from a file the person chooses. On the Desktop the system dialog and the
+ * main process read the file (`choose`); on the Web the browser's file input does. Nothing here is a credential, so the text stays in the form.
+ */
+function CertificateField({ label, hint, value, busy, d, choose, onChange }: {
+  label: string; hint: string[]; value: string; busy: boolean; d: DataText; choose?(): Promise<string | null>; onChange(value: string): void;
+}): ReactElement {
+  const file = useRef<HTMLInputElement>(null);
+  const mounted = useRef(true);
+  /** What went wrong with a file, as opposed to the text in the box. */
+  const [failure, setFailure] = useState<'size' | 'unreadable'>();
+  useEffect(() => () => { mounted.current = false; }, []);
+  const set = (next: string): void => { setFailure(undefined); onChange(next); };
+  async function fromDialog(): Promise<void> {
+    try { const pem = await choose?.(); if (mounted.current && pem !== undefined && pem !== null) set(pem); }
+    catch { if (mounted.current) setFailure('unreadable'); }
+  }
+  async function fromFile(event: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const picked = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!picked) return;
+    if (picked.size > CA_MAX_CHARACTERS) { setFailure('size'); return; }
+    try { const text = await picked.text(); if (mounted.current) set(text); } catch { if (mounted.current) setFailure('unreadable'); }
+  }
+  const problem = failure ?? caProblem(value);
+  return <div className="tw-dp-ca">
+    <label>{label}
+      <textarea className="tw-dp-ca-text" rows={4} spellCheck={false} autoComplete="off" placeholder="-----BEGIN CERTIFICATE-----" value={value} disabled={busy}
+        onChange={event => set(event.currentTarget.value)} />
+      {hint.map(text => <span key={text} className="tw-hint">{text}</span>)}
+    </label>
+    <div className="tw-dp-ca-actions">
+      <button type="button" disabled={busy} onClick={choose ? () => void fromDialog() : () => file.current?.click()}>{d('ca_choose')}</button>
+      {!choose && <input ref={file} type="file" accept=".crt,.pem,.cer" hidden tabIndex={-1} aria-hidden="true" onChange={event => void fromFile(event)} />}
+      {value.trim() !== '' && !problem && <span className="tw-hint">{d('ca_added')}</span>}
+      {value !== '' && <button type="button" disabled={busy} onClick={() => set('')}>{d('ca_remove')}</button>}
+    </div>
+    {problem && <p role="alert" className="tw-error">{d(problem === 'unreadable' ? 'ca_unreadable' : problem === 'size' ? 'ca_too_large' : 'ca_invalid')}</p>}
+  </div>;
+}
+
 /** The inputs of a form's fields. A credential is a password input that is never pre-filled. */
-function ProviderFields({ form, fields, values, plane, busy, d, onChange, onPick }: {
+function ProviderFields({ form, fields, values, plane, busy, d, onChange, onPick, onChooseCertificate }: {
   form: ProviderForm; fields: readonly ProviderFormField[]; values: FormValues; plane: ProviderPlane; busy: boolean; d: DataText;
   onChange(name: string, value: string): void; onPick?(name: string, type: 'file' | 'folder'): void;
+  /** The Desktop's system dialog for a certificate file; without it, a file input of the page reads one. */
+  onChooseCertificate?(): Promise<string | null>;
 }): ReactElement {
   const id = useId();
   return <>{fields.map(field => {
     const label = fieldLabel(form, field.name, d);
     const value = values[field.name];
     const fieldId = `${id}-${field.name}`;
+    if (field.type === 'certificate') return <CertificateField key={field.name} label={label} hint={fieldHints(form, field, plane, d)} value={typeof value === 'string' ? value : ''}
+      busy={busy} d={d} {...(onChooseCertificate ? { choose: onChooseCertificate } : {})} onChange={text => onChange(field.name, text)} />;
     if (field.type === 'file' || field.type === 'folder') {
       const picked = typeof value === 'object' ? value : undefined;
       return <div key={field.name} className="tw-dp-pick">
@@ -266,7 +334,8 @@ export function ProviderDialog({ providers, cloud, locale, row, onClose, onSaved
   const plane: ProviderPlane = row || !cloud ? 'desktop' : chosen ?? (desktopUsable ? 'desktop' : 'cloud');
   const forms = plane === 'cloud' ? CLOUD_FORMS : catalog?.forms;
   const form = forms?.find(entry => entry.kind === kind);
-  useEffect(() => { attempt.current = undefined; if (form) setValues(formDefaults(form)); }, [form]);
+  // The saved CA certificate of a provider on this Mac comes back into the form (it is not a credential); the rest starts empty.
+  useEffect(() => { attempt.current = undefined; if (form) setValues({ ...formDefaults(form), ...(row?.ca ? { ca: row.ca } : {}) }); }, [form, row]);
 
   const choosePlane = (next: ProviderPlane): void => {
     setChosen(next); setProblem(''); setError('');
@@ -291,6 +360,8 @@ export function ProviderDialog({ providers, cloud, locale, row, onClose, onSaved
     if (change) {
       const missing = missingFields(form, values);
       if (missing.length) { setProblem(d('form_missing_fmt', missing.map(field => fieldLabel(form, field, d)).join(', '))); return; }
+      const certificate = certificateProblem(values, d);
+      if (certificate) { setProblem(certificate); return; }
     }
     setBusy(true); setError(''); setProblem('');
     try {
@@ -299,7 +370,7 @@ export function ProviderDialog({ providers, cloud, locale, row, onClose, onSaved
         if (!providers) return;
         saved = (await providers.update({ provider: row.provider, expectedVersion: row.version,
           ...(label === row.name ? {} : { name: label }), ...(enabled === row.enabled ? {} : { enabled }),
-          ...(change ? { connection: connectionOf(row.kind, values) } : {}) })).provider;
+          ...(change ? { connection: keepingCertificate(connectionOf(row.kind, values), row.ca) } : {}) })).provider;
       } else if (plane === 'cloud' && cloud && isCloudKind(kind)) {
         const same = attempt.current ??= { provider: randomId('p'), operation: randomId('op') };
         saved = (await cloud.add({ ...same, name: label, kind, connection: cloudConnectionOf(kind, values), secret: cloudSecretOf(kind, values) })).provider;
@@ -331,7 +402,9 @@ export function ProviderDialog({ providers, cloud, locale, row, onClose, onSaved
       {row && <label className="tw-check"><input type="checkbox" checked={enabled} disabled={busy} onChange={event => setEnabled(event.target.checked)} /> {d('form_enabled')}</label>}
       {row && <label className="tw-check"><input type="checkbox" checked={change} disabled={busy} onChange={event => setChange(event.target.checked)} /> {d('form_change_connection')}</label>}
       {row?.secretSet !== undefined && <p className="tw-hint">{row.secretSet ? d('secret_saved') : d('secret_none')}. {change && d('form_change_hint')}</p>}
-      {change && form && <ProviderFields form={form} fields={form.fields} values={values} plane={plane} busy={busy} d={d} onChange={set} onPick={(field, type) => void pick(field, type)} />}
+      {row?.ca && !change && <p className="tw-hint">{d('p_ca')}: {d('ca_added')}</p>}
+      {change && form && <ProviderFields form={form} fields={form.fields} values={values} plane={plane} busy={busy} d={d} onChange={set} onPick={(field, type) => void pick(field, type)}
+        {...(providers ? { onChooseCertificate: certificateDialog(providers)! } : {})} />}
       {problem && <p role="alert" className="tw-error">{problem}</p>}
       {error && <p role="alert" className="tw-error">{providerErrorText(error, d)}</p>}
       <div className="tw-dialog-actions">
@@ -346,8 +419,8 @@ export function ProviderDialog({ providers, cloud, locale, row, onClose, onSaved
  * Replace the credential of a cloud provider, or change its connection (the stored credential stays). The credential is sent once;
  * its fields are cleared as soon as the service has it.
  */
-export function CloudEditDialog({ cloud, locale, row, mode, onClose, onSaved }: {
-  cloud: CloudProvidersApi; locale: string; row: CloudProviderRow; mode: 'credential' | 'connection'; onClose(): void; onSaved(): void;
+export function CloudEditDialog({ cloud, providers, locale, row, mode, onClose, onSaved }: {
+  cloud: CloudProvidersApi; providers?: DataProvidersApi; locale: string; row: CloudProviderRow; mode: 'credential' | 'connection'; onClose(): void; onSaved(): void;
 }): ReactElement {
   const t = useTeamsText(locale), d = dataText(locale);
   const full = cloudForm(row.kind);
@@ -369,6 +442,8 @@ export function CloudEditDialog({ cloud, locale, row, mode, onClose, onSaved }: 
     if (missing.length) { setProblem(d('form_missing_fmt', missing.map(field => fieldLabel(form, field, d)).join(', '))); return; }
     const label = name.trim();
     if (mode === 'connection' && !label) { setProblem(d('form_missing_fmt', d('form_name'))); return; }
+    const certificate = mode === 'connection' ? certificateProblem(values, d) : undefined;
+    if (certificate) { setProblem(certificate); return; }
     const connection = mode === 'connection' ? cloudConnectionOf(row.kind, values) : undefined;
     const changed = connection && !sameConnection(connection, row.connection);
     if (mode === 'connection' && !changed && label === row.name) { onClose(); return; }
@@ -389,7 +464,8 @@ export function CloudEditDialog({ cloud, locale, row, mode, onClose, onSaved }: 
       <p className="tw-hint">{d(mode === 'credential' ? 'cf_replace_hint' : 'cf_change_hint')}</p>
       {mode === 'connection' && <label>{d('form_name')}<input value={name} maxLength={80} disabled={busy} onChange={event => { edit(); setName(event.currentTarget.value); }} /></label>}
       <ProviderFields form={form} fields={form.fields} values={values} plane="cloud" busy={busy} d={d}
-        onChange={(field, value) => { edit(); setValues(previous => ({ ...previous, [field]: value })); }} />
+        onChange={(field, value) => { edit(); setValues(previous => ({ ...previous, [field]: value })); }}
+        {...(providers ? { onChooseCertificate: certificateDialog(providers)! } : {})} />
       {problem && <p role="alert" className="tw-error">{problem}</p>}
       {error && <p role="alert" className="tw-error">{providerErrorText(error, d)}</p>}
       <div className="tw-dialog-actions">
@@ -465,12 +541,14 @@ export function ProviderPage({ providers, cloud, locale, node, autoTest, onChang
     [d('p_status'), nodeStateText(node, d)],
     [d('p_hint'), hosted.hint],
     [d('p_credential'), hosted.secretSet ? d('secret_set') : d('secret_unset')],
+    ...(typeof hosted.connection.ca === 'string' ? [[d('p_ca'), d('ca_added')] as [string, string]] : []),
   ] : row ? [
     [d('form_kind'), PROVIDER_KIND_NAMES[row.kind]],
     [d('p_status'), providerStateText(node.state, d)],
     [d('p_computer'), row.device],
     ...(row.location ? [[d('p_location'), row.location] as [string, string]] : []),
     ...(row.secretSet !== undefined ? [[d('p_credential'), row.secretSet ? d('secret_saved') : d('secret_none')] as [string, string]] : []),
+    ...(row.ca ? [[d('p_ca'), d('ca_added')] as [string, string]] : []),
   ] : [];
   return <section className="tw-dsw-detail tw-dp-provider" aria-labelledby={`${id}-title`}>
     <header className="tw-dsw-detail-head">
@@ -502,7 +580,7 @@ export function ProviderPage({ providers, cloud, locale, node, autoTest, onChang
     {error && <p role="alert" className="tw-error">{providerErrorText(error, d)}</p>}
     {editing && providers && row && <ProviderDialog providers={providers} locale={locale} row={row} onClose={() => setEditing(false)}
       onSaved={() => { setEditing(false); setCheck(undefined); onChanged(); }} />}
-    {cloudEdit && cloud && hosted && <CloudEditDialog cloud={cloud} locale={locale} row={hosted} mode={cloudEdit} onClose={() => setCloudEdit(undefined)}
+    {cloudEdit && cloud && hosted && <CloudEditDialog cloud={cloud} {...(providers ? { providers } : {})} locale={locale} row={hosted} mode={cloudEdit} onClose={() => setCloudEdit(undefined)}
       onSaved={() => { setCloudEdit(undefined); setCheck(undefined); setNotice(d(cloudEdit === 'credential' ? 'p_replaced' : 'p_changed')); onChanged(); }} />}
     {confirm && <Confirm title={d('p_remove_title_fmt', node.name)} body={d(hosted ? 'p_remove_body_cloud' : 'p_remove_body')} action={d('p_remove')} danger busy={removing} locale={locale}
       message={removeError ? providerErrorText(removeError, d) : undefined} onConfirm={() => void remove()} onClose={() => setConfirm(false)} />}

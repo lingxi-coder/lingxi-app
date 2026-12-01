@@ -21,15 +21,20 @@ test('each cloud kind has a form: databases ask for their credential, and there 
   assert.deepEqual(CLOUD_FORMS.map(form => form.kind), [...CLOUD_KINDS]);
   assert.ok(CLOUD_FORMS.every(form => form.fields.every(field => field.name !== 'tls' && field.type !== 'file' && field.type !== 'folder')));
   const names = (kind: Parameters<typeof cloudForm>[0]) => cloudForm(kind).fields.map(field => field.name);
-  assert.deepEqual(names('postgres'), ['host', 'port', 'database', 'user', 'password']);
-  assert.deepEqual(names('mysql'), ['host', 'port', 'database', 'user', 'password']);
-  assert.deepEqual(names('mongodb'), ['uri', 'database']);
-  assert.deepEqual(names('redis'), ['url', 'prefix', 'value']);
+  assert.deepEqual(names('postgres'), ['host', 'port', 'database', 'user', 'password', 'ca']);
+  assert.deepEqual(names('mysql'), ['host', 'port', 'database', 'user', 'password', 'ca']);
+  assert.deepEqual(names('mongodb'), ['uri', 'database', 'ca']);
+  assert.deepEqual(names('redis'), ['url', 'prefix', 'value', 'ca']);
   assert.deepEqual(names('objects'), ['endpoint', 'region', 'bucket', 'prefix', 'style', 'accessKeyId', 'secretAccessKey']);
   // The password of a database in the cloud is required: the service refuses an empty one.
   assert.deepEqual(missingFields(cloudForm('postgres'), formDefaults(cloudForm('postgres'))), ['host', 'database', 'user', 'password']);
   assert.deepEqual(secretFields(cloudForm('objects')).map(field => field.name), ['accessKeyId', 'secretAccessKey']);
-  assert.deepEqual(connectionFields(cloudForm('mongodb')).map(field => field.name), ['database']);
+  assert.deepEqual(connectionFields(cloudForm('mongodb')).map(field => field.name), ['database', 'ca'], 'the CA certificate is part of the connection, not a credential');
+  // The optional CA certificate is on every network database and not on object storage, and it is never a secret.
+  const certificate = (kind: Parameters<typeof cloudForm>[0]) => cloudForm(kind).fields.filter(field => field.type === 'certificate');
+  for (const kind of ['postgres', 'mysql', 'mongodb', 'redis'] as const) assert.deepEqual(certificate(kind), [{ name: 'ca', type: 'certificate', required: false, secret: false }], kind);
+  assert.deepEqual(certificate('objects'), []);
+  assert.deepEqual(PROVIDER_FORMS.filter(form => form.fields.some(field => field.type === 'certificate')).map(form => form.kind), ['postgres', 'mysql', 'mongodb', 'redis']);
   // The Mac's own form for object storage is the same fields, plus the connection security a local server needs.
   assert.deepEqual(PROVIDER_FORMS.find(form => form.kind === 'objects')!.fields.map(field => field.name), [...names('objects'), 'tls']);
   assert.equal(isCloudKind('redis'), true);
@@ -59,7 +64,7 @@ test('the connection and the credential are what the service takes of each kind,
 
 test('changing a connection starts from what is saved, with no credential, and an unchanged one is not sent again', () => {
   const row = { kind: 'postgres', connection: { host: 'db.example.com', port: 5432, database: 'app', user: 'reader' } } as CloudProviderRow;
-  assert.deepEqual(connectionValues(row), { host: 'db.example.com', port: '5432', database: 'app', user: 'reader' });
+  assert.deepEqual(connectionValues(row), { host: 'db.example.com', port: '5432', database: 'app', user: 'reader', ca: '' });
   assert.deepEqual(connectionValues({ kind: 'objects', connection: { endpoint: 'https://s3.amazonaws.com', region: 'us-east-1', bucket: 'b' } } as unknown as CloudProviderRow),
     { endpoint: 'https://s3.amazonaws.com', region: 'us-east-1', bucket: 'b', prefix: '', style: 'virtual' });
   assert.equal(sameConnection(cloudConnectionOf('postgres', connectionValues(row)), row.connection), true);
@@ -111,4 +116,27 @@ test('a live dataset over a cloud table takes the schema the service builds and 
     backing: { kind: 'table', provider: 'c1', namespace: 'public', table: 'orders', key: ['id'], partition: 'status' } } });
   await api.createLive({ dataset: 'ds_2', operation: 'op2', schema, backing: { provider: 'c1', namespace: 'public', table: 'orders', key: ['id'] } });
   assert.equal((sent[2]!.command.backing as Record<string, unknown>).partition, undefined, 'no partition, none sent');
+});
+
+test('a CA certificate is part of the connection when there is one, and the saved one comes back into the form', () => {
+  const pem = '-----BEGIN CERTIFICATE-----\nMIIBgjCCASig\n-----END CERTIFICATE-----';
+  const sql = { host: 'db.example.supabase.co', port: '', database: 'postgres', user: 'ro', password: 'pw', ca: `  ${pem}\n` };
+  assert.deepEqual(cloudConnectionOf('postgres', sql), { host: 'db.example.supabase.co', port: 5432, database: 'postgres', user: 'ro', ca: pem });
+  assert.deepEqual(cloudConnectionOf('mysql', { ...sql, port: '3307' }), { host: 'db.example.supabase.co', port: 3307, database: 'postgres', user: 'ro', ca: pem });
+  assert.deepEqual(cloudConnectionOf('mongodb', { uri: 'mongodb://h/', database: '', ca: pem }), { ca: pem });
+  assert.deepEqual(cloudConnectionOf('mongodb', { uri: 'mongodb://h/', database: 'app', ca: pem }), { database: 'app', ca: pem });
+  assert.deepEqual(cloudConnectionOf('redis', { url: 'rediss://h', prefix: 'o:', value: 'hash', ca: pem }), { prefix: 'o:', value: 'hash', ca: pem });
+  // Without one nothing is sent, and a blank box is without one; object storage never has one.
+  for (const kind of ['postgres', 'mysql', 'mongodb', 'redis'] as const) assert.equal('ca' in cloudConnectionOf(kind, { ...sql, ca: ' \n' }), false, kind);
+  assert.equal('ca' in cloudConnectionOf('objects', { endpoint: 'https://s3.example.com', region: 'r', bucket: 'bkt', prefix: '', style: 'path', ca: pem }), false);
+  // The credential never carries it.
+  assert.equal(cloudSecretOf('postgres', sql), 'pw');
+  assert.equal(cloudSecretOf('mongodb', { uri: 'mongodb://h/', ca: pem }), 'mongodb://h/');
+  // The saved certificate is in the form again; removing it is a different connection, and so is replacing it.
+  const row = { kind: 'postgres', connection: { host: 'db.example.supabase.co', port: 5432, database: 'postgres', user: 'ro', ca: pem } } as CloudProviderRow;
+  assert.equal(connectionValues(row).ca, pem);
+  assert.equal(sameConnection(cloudConnectionOf('postgres', connectionValues(row)), row.connection), true);
+  assert.equal(sameConnection(cloudConnectionOf('postgres', { ...connectionValues(row), ca: '' }), row.connection), false);
+  assert.equal(sameConnection(cloudConnectionOf('postgres', { ...connectionValues(row), ca: pem.replace('MIIB', 'MIID') }), row.connection), false);
+  assert.equal(sameConnection(cloudConnectionOf('postgres', { ...connectionValues(row), ca: '' }), { ...row.connection, ca: undefined }), true);
 });

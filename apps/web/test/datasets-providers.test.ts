@@ -22,6 +22,9 @@ const cloudProvider = (patch: Partial<CloudProviderRow> = {}): CloudProviderRow 
   provider: 'c1', plane: 'cloud', kind: 'postgres', name: 'Analytics DB', version: 2, enabled: true, online: true, capabilities: capabilities(),
   connection: { host: 'db.example.com', port: 5432, database: 'app', user: 'reader' }, secretSet: true, hint: 'reader@db.example.com', ...patch,
 });
+/** The shape of a CA certificate; the page only checks the shape, and the Data service parses it. */
+const ROOT = '-----BEGIN CERTIFICATE-----\nMIIBgjCCASigAwIBAgIUZqFoaN2bMB33A6LoEqKxlfR2ybswCgYIKoZIzj0EAwIw\n-----END CERTIFICATE-----';
+const OTHER_ROOT = ROOT.replace('MIIBgj', 'MIIDXz');
 const orders: CatalogTable = {
   name: 'orders', kind: 'table', key: ['id'],
   columns: [
@@ -105,6 +108,7 @@ function fake(options: Options = {}) {
       forms: () => answer('forms', undefined, () => ({ available: true, forms: PROVIDER_FORMS })),
       list: () => answer('list', undefined, () => ({ available: true, device: 'Mac A', providers: [...rows, ...added], rejected: [] })),
       pick: (kind: string) => answer('pick', kind, () => ({ pick: 'token1', path: '/Users/me/shop.sqlite' })),
+      pickCertificate: () => answer('pickCertificate', undefined, () => ({ name: 'supabase.crt', pem: ROOT })),
       add: (input: unknown) => answer('add', input, () => { const row = provider('p3', { name: 'Shop', kind: 'sqlite', secretSet: undefined }); added.push(row); return row; }),
       update: (input: unknown) => answer('update', input, () => provider('p1')),
       remove: (input: unknown) => answer('remove', input, () => undefined),
@@ -922,4 +926,181 @@ scenario('a failed cloud report is retried as the same report, whatever the serv
   assert.equal(sent.length, 3);
   assert.deepEqual(new Set(sent.map(request => request.operation)).size, 1, 'a retry is the same report');
   assert.match(page.text(), /The report is published/u);
+});
+
+// ---------------------------------------------------------------------------------------------------- the CA certificate
+
+const certificateBox = (page: Page) => inputIn(fieldOf(page, 'CA certificate'), 'textarea');
+const fileInput = (page: Page) => page.find(node => node.type === 'input' && node.props.type === 'file')[0];
+
+scenario('a CA certificate is optional, pasted or read from a file in the page, checked before anything is sent, and sent with the connection and never with the credential', async context => {
+  withDom(context);
+  const { api, asked } = fake({ desktop: false });
+  const page = await mount(still, workspace(api));
+  await page.click(page.button('+Add provider'));
+  const form = page.find(node => node.type === 'form' && classes(node).includes('tw-dp-form'))[0];
+  assert.match(page.text(), /Needed when the server's certificate is signed by the provider's own CA, for example Supabase \(download its CA from the Supabase dashboard\)\./u);
+  assert.ok(textOf(fieldOf(page, 'CA certificate')).startsWith('CA certificate (optional)'));
+  assert.equal(page.find(node => node.type === 'button' && textOf(node) === 'Remove certificate').length, 0, 'nothing to remove yet');
+  await page.type(inputIn(fieldOf(page, 'Name')), 'Supabase');
+  await page.type(inputIn(fieldOf(page, 'Host')), 'db.example.supabase.co');
+  await page.type(inputIn(fieldOf(page, 'Database')), 'postgres');
+  await page.type(inputIn(fieldOf(page, 'User')), 'reader');
+  await page.type(inputIn(fieldOf(page, 'Password')), 'pw');
+  // Text that is not a certificate, a private key and a file that is too big are refused in the page.
+  await page.type(certificateBox(page), 'not a certificate');
+  assert.match(page.text(), /Enter a CA certificate as PEM text, starting with -----BEGIN CERTIFICATE-----\./u);
+  await page.submit(form);
+  await page.type(certificateBox(page), `${ROOT}\n-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----`);
+  await page.submit(form);
+  await page.type(certificateBox(page), `${ROOT}\n${'A'.repeat(17_000)}`);
+  assert.match(page.text(), /The certificate is larger than 16 KB\./u);
+  await page.submit(form);
+  assert.equal(commands(asked, 'registerProvider').length, 0, 'nothing was sent');
+  // A file bigger than 16 KB is not read at all.
+  let read = 0;
+  await page.during(() => fileInput(page).props.onChange({ currentTarget: { files: [{ size: 20_000, text: async () => { read++; return ROOT; } }], value: 'C:\\fakepath\\big.pem' } }));
+  assert.match(page.text(), /The certificate is larger than 16 KB\./u);
+  assert.equal(read, 0);
+  // A file in the page is read as text.
+  await page.during(() => fileInput(page).props.onChange({ currentTarget: { files: [{ size: ROOT.length, text: async () => ROOT }], value: 'C:\\fakepath\\supabase.crt' } }));
+  assert.equal(certificateBox(page).props.value, ROOT);
+  assert.match(page.text(), /Certificate added/u);
+  await page.during(() => fileInput(page).props.onChange({ currentTarget: { files: [{ size: 10, text: async () => { throw new Error('unreadable'); } }], value: 'x' } }));
+  assert.match(page.text(), /The certificate file could not be read\./u);
+  // Pasting also works, and so does taking it away again.
+  await page.type(certificateBox(page), `  ${ROOT}\n`);
+  await page.click(page.button('Remove certificate'));
+  assert.equal(certificateBox(page).props.value, '');
+  await page.type(certificateBox(page), ROOT);
+  await page.submit(form);
+  const [register] = commands(asked, 'registerProvider') as Req[];
+  assert.deepEqual({ ...register!.command, provider: undefined }, { action: 'registerProvider', provider: undefined, plane: 'cloud', kind: 'postgres', name: 'Supabase',
+    connection: { host: 'db.example.supabase.co', port: 5432, database: 'postgres', user: 'reader', ca: ROOT }, secret: 'pw' });
+});
+
+scenario('on Desktop a certificate is chosen in the system dialog, for a provider on this Mac and for one in the cloud, and is not a secret of the keychain', async context => {
+  withDom(context);
+  const { api, calls, asked } = fake();
+  const page = await mount(still, workspace(api));
+  await page.click(page.button('+Add provider'));
+  const form = page.find(node => node.type === 'form' && classes(node).includes('tw-dp-form'))[0];
+  assert.equal(fileInput(page), undefined, 'the dialog of the Mac reads the file, not the page');
+  await page.type(inputIn(fieldOf(page, 'Name')), 'Supabase');
+  await page.type(inputIn(fieldOf(page, 'Host')), 'db.example.supabase.co');
+  await page.type(inputIn(fieldOf(page, 'Database')), 'postgres');
+  await page.type(inputIn(fieldOf(page, 'User')), 'reader');
+  await page.type(inputIn(fieldOf(page, 'Password')), 'pw');
+  await page.click(page.button('Choose certificate file…'));
+  assert.equal(calls('pickCertificate').length, 1);
+  assert.equal(certificateBox(page).props.value, ROOT);
+  assert.match(page.text(), /Certificate added/u);
+  await page.submit(form);
+  assert.deepEqual(calls('add'), [{ name: 'Supabase', connection: { kind: 'postgres', host: 'db.example.supabase.co', port: 5432, database: 'postgres', user: 'reader', password: 'pw', ca: ROOT, tls: 'verify' } }]);
+  assert.equal(commands(asked, 'registerProvider').length, 0, 'the Mac is asked, not the service');
+
+  // The same dialog serves the cloud form: the main process reads the file, and the page sends the text to the service.
+  await page.click(page.button('+Add provider'));
+  const radios = page.find(node => node.type === 'input' && node.props.type === 'radio');
+  await page.check(radios[1], true);
+  await page.type(inputIn(fieldOf(page, 'Name')), 'Cloud Supabase');
+  await page.type(inputIn(fieldOf(page, 'Host')), 'db.example.supabase.co');
+  await page.type(inputIn(fieldOf(page, 'Database')), 'postgres');
+  await page.type(inputIn(fieldOf(page, 'User')), 'reader');
+  await page.type(inputIn(fieldOf(page, 'Password')), 'pw');
+  await page.click(page.button('Choose certificate file…'));
+  assert.equal(calls('pickCertificate').length, 2);
+  await page.submit(page.find(node => node.type === 'form' && classes(node).includes('tw-dp-form'))[0]);
+  const [register] = commands(asked, 'registerProvider') as Req[];
+  assert.deepEqual(register!.command.connection, { host: 'db.example.supabase.co', port: 5432, database: 'postgres', user: 'reader', ca: ROOT });
+  assert.equal(register!.command.secret, 'pw');
+
+  // A dialog that cannot read the file says so and leaves the box as it was.
+  const failing = fake({ providers: { pickCertificate: () => { throw new Error('INVALID_INPUT'); } } });
+  const second = await mount(still, workspace(failing.api));
+  await second.click(second.button('+Add provider'));
+  await second.click(second.button('Choose certificate file…'));
+  assert.match(second.text(), /The certificate file could not be read\./u);
+  assert.equal(certificateBox(second).props.value, '');
+});
+
+scenario('a cloud provider shows that a CA certificate is set, and its connection can add, replace and remove it', async context => {
+  withDom(context);
+  const { api, asked } = fake({ desktop: false, cloud: [cloudProvider({ connection: { host: 'db.example.com', port: 5432, database: 'app', user: 'reader', ca: ROOT } })], datasets: cloudDiscovery });
+  const page = await mount(still, workspace(api));
+  await page.click(providerHead(page, 'Analytics DB'));
+  const facts = page.oneByClass('tw-dp-facts').findAll((node: any) => node.type === 'div').map(textOf);
+  assert.deepEqual(facts, ['TypePostgreSQL', 'StatusAlways available', 'Connected toreader@db.example.com', 'CredentialCredential set', 'CA certificateCertificate added']);
+  const update = async (change: (page: Page) => Promise<void>) => {
+    await page.click(page.button('Change connection'));
+    await change(page);
+    await page.submit(page.find(node => node.type === 'form' && classes(node).includes('tw-dp-form'))[0]);
+  };
+  // The saved certificate is in the box, the credential is not asked for, and an unchanged connection sends nothing.
+  await page.click(page.button('Change connection'));
+  assert.equal(certificateBox(page).props.value, ROOT);
+  assert.equal(page.find(node => node.type === 'label' && textOf(node).startsWith('Password')).length, 0);
+  await page.submit(page.find(node => node.type === 'form' && classes(node).includes('tw-dp-form'))[0]);
+  assert.equal(commands(asked, 'updateProvider').length, 0);
+  // Replace it.
+  await page.click(page.button('Change connection'));
+  await page.type(certificateBox(page), OTHER_ROOT);
+  await page.submit(page.find(node => node.type === 'form' && classes(node).includes('tw-dp-form'))[0]);
+  const connection = { host: 'db.example.com', port: 5432, database: 'app', user: 'reader' };
+  assert.deepEqual(commands(asked, 'updateProvider')[0]!.command, { action: 'updateProvider', provider: 'c1', expectedVersion: 2, connection: { ...connection, ca: OTHER_ROOT } });
+  // Remove it: the whole connection again, without `ca`.
+  await update(async current => { await current.click(current.button('Remove certificate')); });
+  assert.deepEqual(commands(asked, 'updateProvider')[1]!.command, { action: 'updateProvider', provider: 'c1', expectedVersion: 2, connection });
+  assert.equal(JSON.stringify(commands(asked, 'updateProvider')).includes('secret'), false, 'a connection change never carries the credential');
+  // Add one to a provider that has none.
+  const bare = fake({ desktop: false, cloud: [cloudProvider()], datasets: cloudDiscovery });
+  const other = await mount(still, workspace(bare.api));
+  await other.click(providerHead(other, 'Analytics DB'));
+  assert.equal(other.oneByClass('tw-dp-facts').findAll((node: any) => node.type === 'div').length, 4, 'no certificate, no row');
+  await other.click(other.button('Change connection'));
+  await other.type(certificateBox(other), ROOT);
+  await other.submit(other.find(node => node.type === 'form' && classes(node).includes('tw-dp-form'))[0]);
+  assert.deepEqual(commands(bare.asked, 'updateProvider')[0]!.command, { action: 'updateProvider', provider: 'c1', expectedVersion: 2, connection: { ...connection, ca: ROOT } });
+});
+
+scenario('editing a provider on this Mac shows its saved CA certificate and keeps it unless it is replaced or removed', async context => {
+  withDom(context);
+  const { api, calls } = fake({ rows: [provider('p1', { ca: ROOT })] });
+  const page = await mount(still, workspace(api));
+  await page.click(page.find(node => node.type === 'button' && classes(node).includes('tw-dp-head-item') && textOf(node).startsWith('Warehouse'))[0]);
+  assert.match(textOf(page.oneByClass('tw-dp-facts')), /CA certificateCertificate added/u);
+  const open = async () => {
+    await page.click(page.button('Edit'));
+    return page.find(node => node.type === 'form' && classes(node).includes('tw-dp-form'))[0];
+  };
+  const fill = async () => {
+    await page.check(page.find(node => node.type === 'input' && node.props.type === 'checkbox' && textOf(node.parent).includes('Change the connection'))[0], true);
+    await page.type(inputIn(fieldOf(page, 'Host')), 'db2.local');
+    await page.type(inputIn(fieldOf(page, 'Database')), 'shop');
+    await page.type(inputIn(fieldOf(page, 'User')), 'ro');
+  };
+  // Not changing the connection says so, and sends nothing of the certificate.
+  let form = await open();
+  assert.match(page.text(), /CA certificate: Certificate added/u);
+  await page.type(inputIn(fieldOf(page, 'Name')), 'Warehouse 2');
+  await page.submit(form);
+  assert.deepEqual(calls('update'), [{ provider: 'p1', expectedVersion: 3, name: 'Warehouse 2' }]);
+  // Changing the connection with the box left alone does not mention the certificate, so the Mac keeps it.
+  form = await open();
+  await fill();
+  assert.equal(certificateBox(page).props.value, ROOT);
+  assert.match(page.text(), /Certificate added/u);
+  await page.submit(form);
+  assert.equal('ca' in calls('update')[1].connection, false);
+  // A new one replaces it, and an emptied box removes it.
+  form = await open();
+  await fill();
+  await page.type(certificateBox(page), OTHER_ROOT);
+  await page.submit(form);
+  assert.equal(calls('update')[2].connection.ca, OTHER_ROOT);
+  form = await open();
+  await fill();
+  await page.click(page.button('Remove certificate'));
+  await page.submit(form);
+  assert.equal(calls('update')[3].connection.ca, null);
 });

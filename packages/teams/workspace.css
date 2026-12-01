@@ -1304,6 +1304,9 @@ button.tw-lookup-who { text-align: start; }
 .tw-dp-grid p, .tw-dp-live p { margin: 0; }
 .tw-dp-pick { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: .5rem; align-items: center; }
 .tw-dp-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tw-dp-ca { display: grid; gap: .5rem; }
+.tw-dp-ca-text { inline-size: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8125rem; resize: vertical; }
+.tw-dp-ca-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .tw-dp-form, .tw-dp-register, .tw-dp-report { max-inline-size: 36rem; }
 .tw-dp-report fieldset, .tw-dp-register fieldset { display: grid; gap: .375rem; border: 1px solid var(--tw-line); border-radius: .5rem; }
 @media (max-width: 40rem) {

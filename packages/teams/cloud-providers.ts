@@ -1,5 +1,5 @@
 import {
-  CLOUD_KINDS, PROVIDER_KIND_NAMES, objectsFields,
+  CLOUD_KINDS, PROVIDER_KIND_NAMES, caField, objectsFields,
   type CloudKind, type CloudProviderRow, type DataQuery, type ProviderCatalog, type ProviderCheck, type ProviderForm,
   type ProviderFormField, type QueryPage, type TableDescription,
 } from './data-providers.js';
@@ -95,7 +95,7 @@ const field = (name: string, type: ProviderFormField['type'], required: boolean,
   ({ name, type, required, secret, ...extra });
 const sql = (port: number): ProviderFormField[] => [
   field('host', 'text', true), field('port', 'number', false, false, { default: port }), field('database', 'text', true), field('user', 'text', true),
-  field('password', 'password', true, true),
+  field('password', 'password', true, true), caField,
 ];
 
 /**
@@ -105,9 +105,9 @@ const sql = (port: number): ProviderFormField[] => [
 export const CLOUD_FORMS: readonly ProviderForm[] = [
   { kind: 'postgres', name: PROVIDER_KIND_NAMES.postgres, fields: sql(5432) },
   { kind: 'mysql', name: PROVIDER_KIND_NAMES.mysql, fields: sql(3306) },
-  { kind: 'mongodb', name: PROVIDER_KIND_NAMES.mongodb, fields: [field('uri', 'password', true, true), field('database', 'text', false)] },
+  { kind: 'mongodb', name: PROVIDER_KIND_NAMES.mongodb, fields: [field('uri', 'password', true, true), field('database', 'text', false), caField] },
   { kind: 'redis', name: PROVIDER_KIND_NAMES.redis, fields: [
-    field('url', 'password', true, true), field('prefix', 'text', true), field('value', 'select', false, false, { options: ['json', 'hash'], default: 'json' })] },
+    field('url', 'password', true, true), field('prefix', 'text', true), field('value', 'select', false, false, { options: ['json', 'hash'], default: 'json' }), caField] },
   { kind: 'objects', name: PROVIDER_KIND_NAMES.objects, fields: objectsFields },
 ];
 
@@ -122,15 +122,17 @@ export function isCloudKind(kind: string): kind is CloudKind { return (CLOUD_KIN
 function text(values: FormValues, name: string): string { const value = values[name]; return typeof value === 'string' ? value.trim() : ''; }
 function secret(values: FormValues, name: string): string { const value = values[name]; return typeof value === 'string' ? value : ''; }
 
-/** The connection the service takes: every value the kind needs and nothing else, with the kind's default port. */
+/** The connection the service takes: every value the kind needs and nothing else, with the kind's default port. A CA certificate is part of it, and left out when there is none. */
 export function cloudConnectionOf(kind: CloudKind, values: FormValues): CloudConnection {
+  const ca = text(values, 'ca');
+  const certificate: CloudConnection = ca ? { ca } : {};
   switch (kind) {
     case 'postgres': case 'mysql': {
       const port = text(values, 'port');
-      return { host: text(values, 'host'), port: port ? Number(port) : kind === 'postgres' ? 5432 : 3306, database: text(values, 'database'), user: text(values, 'user') };
+      return { host: text(values, 'host'), port: port ? Number(port) : kind === 'postgres' ? 5432 : 3306, database: text(values, 'database'), user: text(values, 'user'), ...certificate };
     }
-    case 'mongodb': { const database = text(values, 'database'); return database ? { database } : {}; }
-    case 'redis': return { prefix: text(values, 'prefix'), value: text(values, 'value') === 'hash' ? 'hash' : 'json' };
+    case 'mongodb': { const database = text(values, 'database'); return { ...(database ? { database } : {}), ...certificate }; }
+    case 'redis': return { prefix: text(values, 'prefix'), value: text(values, 'value') === 'hash' ? 'hash' : 'json', ...certificate };
     case 'objects': return { endpoint: text(values, 'endpoint'), region: text(values, 'region'), bucket: text(values, 'bucket'), prefix: text(values, 'prefix'),
       style: text(values, 'style') === 'path' ? 'path' : 'virtual' };
   }

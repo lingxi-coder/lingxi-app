@@ -4,7 +4,7 @@ import type { CatalogColumn, CatalogTable, CloudProviderRow, ProviderForm, Provi
 import { PROVIDER_FORMS } from '../../../packages/teams/data-providers.js';
 import { DATA_KEYS, DATA_ROWS, dataText } from '../../../packages/teams/data-text.js';
 import {
-  canPage, columnKind, connectionOf, discoveredDataset, filterOps, filterValue, formDefaults, gridQuery, keyCandidates, liveFailure, missingFields,
+  caProblem, canPage, columnKind, connectionOf, discoveredDataset, filterOps, filterValue, formDefaults, gridQuery, keyCandidates, liveFailure, missingFields,
   parseSelection, partitionCandidates, partitionList, partitionsOffered, providerFailure, providerNodes, providerState, registerDraftOf, registerInput,
   registerProblem, reportColumns, reportProblem, reportSpecOf, selectionKey, shareModes, withColumns, withoutSecrets, cloudState, type ReportDraft,
 } from '../../../packages/teams/provider-model.js';
@@ -229,7 +229,7 @@ test('removing a provider that live datasets read through is told apart from eve
 const formOf = (kind: ProviderForm['kind']): ProviderForm => PROVIDER_FORMS.find(form => form.kind === kind)!;
 
 test('a form starts from the defaults of its fields, never from a stored secret, and names the required fields still empty', () => {
-  assert.deepEqual(formDefaults(formOf('postgres')), { host: '', port: '5432', database: '', user: '', password: '', tls: 'verify' });
+  assert.deepEqual(formDefaults(formOf('postgres')), { host: '', port: '5432', database: '', user: '', password: '', ca: '', tls: 'verify' });
   assert.deepEqual(missingFields(formOf('postgres'), formDefaults(formOf('postgres'))), ['host', 'database', 'user']);
   assert.deepEqual(missingFields(formOf('postgres'), { ...formDefaults(formOf('postgres')), host: 'db', database: 'shop', user: 'ro' }), [], 'the password is optional');
   assert.deepEqual(missingFields(formOf('sqlite'), {}), ['location']);
@@ -315,4 +315,23 @@ test('Traditional Chinese uses Taiwan vocabulary, not the Simplified wording', (
     const text = DATA_ROWS[key][2]!;
     assert.doesNotMatch(text, /数据|服务器|文件夹|软件|信息|设置|默认|网络|[确认消删]/u, key);
   }
+});
+
+test('a CA certificate is sent with the connection of each network kind when there is one, and checked before it is sent', () => {
+  const pem = '-----BEGIN CERTIFICATE-----\nMIIBgjCCASig\n-----END CERTIFICATE-----';
+  assert.deepEqual(connectionOf('postgres', { host: 'h', port: '', database: 'd', user: 'u', password: 'p', ca: ` ${pem}\n`, tls: 'verify' }),
+    { kind: 'postgres', host: 'h', database: 'd', user: 'u', password: 'p', ca: pem, tls: 'verify' });
+  assert.deepEqual(connectionOf('mysql', { host: 'h', port: '', database: 'd', user: 'u', password: '', ca: pem, tls: 'verify' }),
+    { kind: 'mysql', host: 'h', database: 'd', user: 'u', password: '', ca: pem, tls: 'verify' });
+  assert.deepEqual(connectionOf('mongodb', { uri: 'mongodb://h/', database: '', ca: pem, tls: 'verify' }), { kind: 'mongodb', uri: 'mongodb://h/', ca: pem, tls: 'verify' });
+  assert.deepEqual(connectionOf('redis', { url: 'rediss://h', prefix: 'a:', value: 'json', ca: pem, tls: 'verify' }), { kind: 'redis', url: 'rediss://h', prefix: 'a:', value: 'json', ca: pem, tls: 'verify' });
+  assert.equal('ca' in connectionOf('postgres', { host: 'h', port: '', database: 'd', user: 'u', password: 'p', ca: '  ', tls: 'verify' }), false);
+  assert.equal(caProblem(''), undefined);
+  assert.equal(caProblem(' \n'), undefined);
+  assert.equal(caProblem(pem), undefined);
+  assert.equal(caProblem(`${pem}\n${pem}`), undefined);
+  assert.equal(caProblem('junk'), 'format');
+  assert.equal(caProblem('-----BEGIN CERTIFICATE-----\nAAAA'), 'format', 'no end');
+  assert.equal(caProblem(`${pem}\n-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----`), 'format', 'a key is not a certificate');
+  assert.equal(caProblem(`${pem}${'A'.repeat(16 * 1024)}`), 'size');
 });

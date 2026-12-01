@@ -1,15 +1,15 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { homedir, hostname, tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { z } from 'zod';
 import type { BrowserWindow } from 'electron';
 import {
-  PROVIDER_FORMS, PROVIDER_KINDS,
-  type DataProviderCommand, type DataQuery, type PickedLocation, type PickedPath, type ProviderCapabilities, type ProviderCatalog, type ProviderCheck,
+  CA_MAX_CHARACTERS, PROVIDER_FORMS, PROVIDER_KINDS,
+  type DataProviderCommand, type DataQuery, type PickedCertificate, type PickedLocation, type PickedPath, type ProviderCapabilities, type ProviderCatalog, type ProviderCheck,
   type ProviderConnectionInput, type ProviderForms, type ProviderKind, type ProviderList, type ProviderRow, type QueryPage,
   type RegisteredDataset, type SignedCapture, type TableDescription,
 } from '../../../../../packages/teams/data-providers.js';
@@ -192,16 +192,18 @@ const text = (max: number, min = 1) => z.string().min(min).max(max).refine(noCon
 const label = z.string().trim().min(1).max(80).refine(noControl);
 const tls = z.enum(['verify', 'local']).optional();
 const picked = z.object({ pick: idText }).strict();
+/** The PEM text of a CA certificate: certificates only. The Data service checks the rest, and is the one that refuses a bad one. */
+const caText = z.string().min(1).max(CA_MAX_CHARACTERS).refine(value => /-----BEGIN CERTIFICATE-----/u.test(value) && !/-----BEGIN (?!CERTIFICATE-----)|\u0000/u.test(value));
 const nativeName = text(128);
 const columnName = z.string().min(1).max(256).refine(noControl);
 const keyColumns = z.array(columnName).min(1).max(8);
 
 const connectionInput = z.discriminatedUnion('kind', [
   z.object({ kind: z.enum(['postgres', 'mysql']), host: text(253), port: z.number().int().min(1).max(65535).optional(), database: text(128),
-    user: text(256), password: z.string().max(512).refine(noControl), tls }).strict(),
+    user: text(256), password: z.string().max(512).refine(noControl), ca: caText.nullable().optional(), tls }).strict(),
   z.object({ kind: z.enum(['sqlite', 'files']), location: picked }).strict(),
-  z.object({ kind: z.literal('mongodb'), uri: text(MAX_SECRET), database: text(64).optional(), tls }).strict(),
-  z.object({ kind: z.literal('redis'), url: text(MAX_SECRET), prefix: text(128), value: z.enum(['json', 'hash']).optional(), tls }).strict(),
+  z.object({ kind: z.literal('mongodb'), uri: text(MAX_SECRET), database: text(64).optional(), ca: caText.nullable().optional(), tls }).strict(),
+  z.object({ kind: z.literal('redis'), url: text(MAX_SECRET), prefix: text(128), value: z.enum(['json', 'hash']).optional(), ca: caText.nullable().optional(), tls }).strict(),
   z.object({ kind: z.literal('objects'), endpoint: text(512), region: text(64), bucket: text(222), prefix: text(512).optional(), style: z.enum(['virtual', 'path']),
     accessKeyId: text(MAX_SECRET), secretAccessKey: text(MAX_SECRET), tls }).strict(),
 ]);
@@ -233,6 +235,7 @@ const commandInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('forms') }).strict(),
   z.object({ action: z.literal('list') }).strict(),
   z.object({ action: z.literal('pick'), kind: z.enum(['sqlite', 'files']) }).strict(),
+  z.object({ action: z.literal('pickCertificate') }).strict(),
   z.object({ action: z.literal('add'), name: label, connection: connectionInput }).strict(),
   z.object({ action: z.literal('update'), provider: idText, expectedVersion: z.number().int().min(1), name: label.optional(),
     enabled: z.boolean().optional(), connection: connectionInput.optional() }).strict(),
@@ -275,9 +278,16 @@ function urlHost(host: string): string {
 }
 
 /** The registry `connection` of one kind (the files of `tests/acceptance.py`) and the secrets that go into the keychain. */
-export function registryPlan(provider: string, input: ProviderConnectionInput, location?: string): RegistryPlan {
+export function registryPlan(provider: string, input: ProviderConnectionInput, location?: string, saved?: { ca?: string }): RegistryPlan {
   const ref = (account: string) => ({ keychain: { service: keychainService(provider), account } });
   const isolated = (local: boolean) => local ? { isolatedLoopback: true } : {};
+  // A CA certificate is part of the registry connection, not a credential. A plain-text test connection has no use for one.
+  // On a change, a connection that says nothing of it keeps the saved one (`saved.ca`), text replaces it and `null` removes it.
+  const certificate = (ca: string | null | undefined, local: boolean) => {
+    if (typeof ca === 'string' && local) throw invalid();
+    const next = typeof ca === 'string' ? ca : ca === undefined && !local ? saved?.ca : undefined;
+    return next === undefined ? {} : { ca: next };
+  };
   switch (input.kind) {
     case 'postgres': case 'mysql': {
       const host = urlHost(input.host);
@@ -286,19 +296,19 @@ export function registryPlan(provider: string, input: ProviderConnectionInput, l
       const port = input.port ?? (input.kind === 'postgres' ? 5432 : 3306);
       const auth = input.password ? `${encodeURIComponent(input.user)}:${encodeURIComponent(input.password)}` : encodeURIComponent(input.user);
       const dsn = `${input.kind}://${auth}@${host}:${port}/${encodeURIComponent(input.database)}`;
-      return { connection: { dsn: ref('dsn'), ...isolated(local) }, secrets: [{ account: 'dsn', value: dsn }] };
+      return { connection: { dsn: ref('dsn'), ...isolated(local), ...certificate(input.ca, local) }, secrets: [{ account: 'dsn', value: dsn }] };
     }
     case 'mongodb': {
       const local = input.tls === 'local';
       checkUrl(input.uri, ['mongodb:', 'mongodb+srv:'], local);
-      return { connection: { uri: ref('uri'), ...(input.database ? { database: input.database } : {}), ...isolated(local) },
+      return { connection: { uri: ref('uri'), ...(input.database ? { database: input.database } : {}), ...isolated(local), ...certificate(input.ca, local) },
         secrets: [{ account: 'uri', value: input.uri }] };
     }
     case 'redis': {
       const local = input.tls === 'local';
       checkUrl(input.url, local ? ['redis:', 'rediss:'] : ['rediss:'], local);
       if (!PREFIX.test(input.prefix)) throw invalid();
-      return { connection: { url: ref('url'), prefixes: [input.prefix], value: input.value ?? 'json', ...isolated(local) },
+      return { connection: { url: ref('url'), prefixes: [input.prefix], value: input.value ?? 'json', ...isolated(local), ...certificate(input.ca, local) },
         secrets: [{ account: 'url', value: input.url }] };
     }
     case 'objects': {
@@ -343,6 +353,8 @@ interface LocalProvider {
   kind: ProviderKind;
   enabled: boolean;
   location?: string;
+  /** The CA certificate of the connection, as PEM text. */
+  ca?: string;
   secrets: { service: string; account: string }[];
   /** The file as it is on disk, to put back when a change fails. */
   text: string;
@@ -359,7 +371,7 @@ function localProvider(file: string, text: string): LocalProvider | undefined {
     });
     const place = connection.path ?? connection.root;
     return { provider: value.provider, kind: value.kind as ProviderKind, enabled: value.enabled !== false, secrets, text,
-      ...(typeof place === 'string' ? { location: place } : {}) };
+      ...(typeof place === 'string' ? { location: place } : {}), ...(typeof connection.ca === 'string' ? { ca: connection.ca } : {}) };
   } catch { return undefined; }
 }
 
@@ -406,6 +418,7 @@ export interface DataProvidersOptions {
   runtimeRoot?: string;
   device?: string;
   pickPath?: (kind: 'sqlite' | 'files', parent: BrowserWindow | undefined) => Promise<string | null>;
+  pickCertificatePath?: (parent: BrowserWindow | undefined) => Promise<string | null>;
   /** Isolated tests only: keep the host key in this private file instead of the keychain. */
   testHostKeyFile?: string;
   backoff?: { baseMs: number; maxMs: number };
@@ -473,6 +486,7 @@ export class DataProviders {
     if (!context || context.uid !== uid) throw new Error('INVALID_SESSION');
     switch (request.action) {
       case 'pick': return this.pick(request.kind, parent);
+      case 'pickCertificate': return this.pickCertificate(parent);
       case 'list': return this.exclusive(() => this.list(context));
       case 'add': return this.exclusive(() => this.add(context, request.name, request.connection));
       case 'update': return this.exclusive(() => this.update(context, request));
@@ -537,6 +551,7 @@ export class DataProviders {
       enabled: file ? file.enabled && entry.enabled !== false : entry.enabled === true, online: entry.online === true,
       capabilities: entry.capabilities as ProviderCapabilities, mine: file !== undefined,
       ...(file?.location ? { location: file.location } : {}),
+      ...(file?.ca ? { ca: file.ca } : {}),
       ...(secretSet === undefined ? {} : { secretSet }),
       ...(live ? { host: { connected: live.connected, error: live.error ?? null, served: live.served } } : {}),
     };
@@ -564,7 +579,7 @@ export class DataProviders {
       const status = await this.hostStatus(context).catch(() => undefined);
       return await this.row({ provider, kind: input.kind, name, device, version: 1, enabled: true, online: false, capabilities: check.capabilities },
         { provider, kind: input.kind, enabled: true, secrets: plan.secrets.map(item => ({ service: keychainService(provider), account: item.account })),
-          text: JSON.stringify(body), ...(location ? { location } : {}) }, status);
+          text: JSON.stringify(body), ...(location ? { location } : {}), ...(typeof plan.connection.ca === 'string' ? { ca: plan.connection.ca } : {}) }, status);
     } catch (error) {
       await this.discard(context, provider, plan.secrets.map(item => item.account));
       throw error;
@@ -604,7 +619,7 @@ export class DataProviders {
         if (input.connection) {
           if (input.connection.kind !== local.kind) throw invalid();
           await this.ensureHost(context);
-          const plan = registryPlan(provider, input.connection, this.consumePick(input.connection));
+          const plan = registryPlan(provider, input.connection, this.consumePick(input.connection), local);
           for (const secret of plan.secrets) {
             previous.push({ account: secret.account, value: await this.keychain.read(keychainService(provider), secret.account) });
             await this.keychain.write(keychainService(provider), secret.account, secret.value);
@@ -615,8 +630,10 @@ export class DataProviders {
         const body = { provider, owner: context.uid, kind: local.kind, connection, ...(enabled ? {} : { enabled: false }) };
         changed = true;
         await writeAtomic(path, JSON.stringify(body));
-        file = { ...local, enabled, secrets, text: JSON.stringify(body),
-          ...(typeof (connection.path ?? connection.root) === 'string' ? { location: String(connection.path ?? connection.root) } : {}) };
+        const { ca: _previous, ...rest } = local;
+        file = { ...rest, enabled, secrets, text: JSON.stringify(body),
+          ...(typeof (connection.path ?? connection.root) === 'string' ? { location: String(connection.path ?? connection.root) } : {}),
+          ...(typeof connection.ca === 'string' ? { ca: connection.ca } : {}) };
         await this.ensureHost(context);
         await this.reload(context, provider);
         if (input.connection) capabilities = (await this.request(context, { cmd: 'check', provider }) as ProviderCheck).capabilities;
@@ -941,6 +958,25 @@ export class DataProviders {
     return { pick, path };
   }
 
+  /**
+   * A CA certificate file the person chose: read here, at most 16 KB and only a regular file, and answered as its name and PEM text. It is
+   * not a credential, so the text goes to the renderer, which sends it with the connection (to this module for a provider on this Mac, to
+   * the Data service for one in the cloud).
+   */
+  private async pickCertificate(parent: BrowserWindow | undefined): Promise<PickedCertificate | null> {
+    const chosen = await (this.options.pickCertificatePath ?? pickCertificateWithDialog)(parent);
+    if (!chosen) return null;
+    const path = await realpath(chosen);
+    const handle = await open(path, 'r');
+    try {
+      const entry = await handle.stat();
+      if (!entry.isFile() || entry.size > CA_MAX_CHARACTERS) throw invalid();
+      const pem = (await handle.readFile('utf8')).trim();
+      if (!caText.safeParse(pem).success) throw invalid();
+      return { name: basename(path), pem };
+    } finally { await handle.close(); }
+  }
+
   /** The path behind a token the renderer holds, for a `sqlite` or `files` form; the renderer never names a path. */
   private consumePick(input: ProviderConnectionInput): string | undefined {
     if (input.kind !== 'sqlite' && input.kind !== 'files') return undefined;
@@ -954,6 +990,13 @@ interface HostStatus {
   hostKey: string;
   providers: { provider: string; kind: string; enabled: boolean; connected: boolean; error: string | null; served: number }[];
   rejected: { file: string; reason: string }[];
+}
+
+async function pickCertificateWithDialog(parent: BrowserWindow | undefined): Promise<string | null> {
+  const { dialog } = await import('electron');
+  const options = { properties: ['openFile' as const], filters: [{ name: 'Certificate', extensions: ['crt', 'pem', 'cer'] }, { name: '*', extensions: ['*'] }] };
+  const selection = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+  return selection.canceled || selection.filePaths.length !== 1 ? null : selection.filePaths[0]!;
 }
 
 async function pickWithDialog(kind: 'sqlite' | 'files', parent: BrowserWindow | undefined): Promise<string | null> {

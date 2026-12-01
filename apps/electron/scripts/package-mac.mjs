@@ -53,6 +53,7 @@ import {
 import { prepareModBun, sealModBun, stageModBun } from './mod-bun.mjs';
 import { stageCrashlytics, signCrashlytics } from './desktop-crashlytics.mjs';
 import { prepareMacGStreamerRuntime, verifyMacGStreamerRuntime } from './gstreamer-macos.mjs';
+import { DATA_HOST_BINARY, resolvePackagedDataHost } from './data-host.mjs';
 import { resolvePackagedTeamBinaries, TEAM_BINARIES } from './team-runtime.mjs';
 
 function log(message) {
@@ -168,6 +169,7 @@ function signApplication(appPath, contents, appContainer, packagedSidecar, broke
   sealModBun(join(contents, 'Resources'));
   signBinary(packagedSidecar, identity, identifiers.bridgeServerIdentifier);
   for (const name of TEAM_BINARIES) signBinary(join(contents, 'Resources', 'bin', name), identity, `${identifiers.desktopBundleId}.${name}`);
+  signBinary(join(contents, 'Resources', 'bin', DATA_HOST_BINARY), identity, `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`);
   signBinary(join(brokerResourceRoot, 'bin', 'lingxi-credential-client'), identity, identifiers.clientIdentifier);
   signAppBundle(audioHelperAppPath, identity, audioEntitlementsPath);
   signAppBundle(join(brokerResourceRoot, 'LingXiCredentialBroker.app'), identity, brokerEntitlementsPath);
@@ -175,6 +177,7 @@ function signApplication(appPath, contents, appContainer, packagedSidecar, broke
   signAppBundle(appPath, identity, appEntitlementsPath);
   verifyIdentifier(packagedSidecar, identifiers.bridgeServerIdentifier, teamId);
   for (const name of TEAM_BINARIES) verifyIdentifier(join(contents, 'Resources', 'bin', name), `${identifiers.desktopBundleId}.${name}`, teamId);
+  verifyIdentifier(join(contents, 'Resources', 'bin', DATA_HOST_BINARY), `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`, teamId);
   verifyIdentifier(modCompilerPath, `${identifiers.desktopBundleId}.mod-compiler`, teamId);
   verifyIdentifier(join(brokerResourceRoot, 'bin', 'lingxi-credential-client'), identifiers.clientIdentifier, teamId);
   verifyIdentifier(audioHelperAppPath, audioIdentifiers.bundleId, teamId);
@@ -217,6 +220,9 @@ async function main() {
   assertArm64Executable(sidecar, 'release bridge-server sidecar');
   const teamBinaries = resolvePackagedTeamBinaries();
   for (const path of teamBinaries) { assertArm64Executable(path, 'Team runtime sidecar'); scanTreeForForbiddenContent(path); }
+  const dataHost = resolvePackagedDataHost();
+  assertArm64Executable(dataHost, 'LingXi Data host');
+  scanTreeForForbiddenContent(dataHost);
   const modCompiler = await prepareModBun({ platform: 'darwin', arch: TARGET_ARCH });
   assertArm64Executable(modCompiler.executable, 'Mod Bun compiler');
   try {
@@ -273,6 +279,10 @@ async function main() {
     const target = join(binDir, TEAM_BINARIES[index]);
     copyFileSync(path, target); chmodSync(target, 0o755);
   }
+  const packagedDataHost = join(binDir, DATA_HOST_BINARY);
+  copyFileSync(dataHost, packagedDataHost);
+  chmodSync(packagedDataHost, 0o755);
+  assertArm64Executable(packagedDataHost, 'packaged LingXi Data host');
   prepareMacGStreamerRuntime(packagedSidecar, join(contents, 'Frameworks'), 'arm64');
   stageModBun(resources, modCompiler);
   const brokerResourceRoot = join(resources, BROKER_RESOURCE_DIRNAME);

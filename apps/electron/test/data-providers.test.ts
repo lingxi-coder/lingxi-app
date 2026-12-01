@@ -396,6 +396,14 @@ test('the host program is only known on macOS and by an absolute path', () => {
   assert.equal(dataBinary({}, 'darwin'), undefined);
 });
 
+test('a packaged app runs the program it ships and ignores the development variable', () => {
+  const app = { isPackaged: true, resourcesPath: '/Applications/LingXi Code.app/Contents/Resources' };
+  assert.equal(dataBinary({ LINGXI_DATA_BIN: '/opt/lingxi-data' }, 'darwin', app), '/Applications/LingXi Code.app/Contents/Resources/bin/lingxi-data');
+  assert.equal(dataBinary({}, 'darwin', app), '/Applications/LingXi Code.app/Contents/Resources/bin/lingxi-data');
+  assert.equal(dataBinary({}, 'linux', app), undefined);
+  assert.equal(dataBinary({ LINGXI_DATA_BIN: '/opt/lingxi-data' }, 'darwin', { isPackaged: false, resourcesPath: '/x' }), '/opt/lingxi-data');
+});
+
 test('the token file is replaced whole, never half written', async t => {
   let token = 'first';
   const r = rig(t);

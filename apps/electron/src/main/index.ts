@@ -28,7 +28,7 @@ import { FriendsService } from './teams/friends.js';
 import { installFriendsIpc } from './teams/friendsIpc.js';
 import { TeamConnector } from './teams/connector.js';
 import { TeamPrivateStore } from './teams/privateStore.js';
-import { DataProviders } from './teams/dataProviders.js';
+import { DataProviders, dataBinary } from './teams/dataProviders.js';
 import { resolveTeamBinaries } from './teams/process.js';
 import { accountSessionStore } from './account-storage.js';
 import { accountSessionDiagnosticScope, brokerAccountSessionStore } from './account-broker-storage.js';
@@ -897,7 +897,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const stopInboxInvalidation = sessionCatalog.onInvalidated(() => inboxService?.invalidateLocal());
   // Friends listens in the Teams service's Firestore session, so it stops first.
   const stopFriendsIpc = installFriendsIpc(new FriendsService(account, teamsService), () => [...mainWindows]);
-  const dataProviders = new DataProviders(account, teamsService, { userData, endpoint: teamsService.datasetsUrl });
+  const dataProviders = new DataProviders(account, teamsService, {
+    userData, endpoint: teamsService.datasetsUrl,
+    binary: dataBinary(process.env, process.platform, { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
+  });
   const stopTeamsIpc = installTeamsIpc(teamsService, () => [...mainWindows], dataProviders, datasetTasks, scheduled);
   stopTeams = () => {
     stopInboxInvalidation();

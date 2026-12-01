@@ -52,7 +52,7 @@ test('a SQLite provider is added, checked, discovered, described, queried and re
   });
 
   const picked = await providers.execute(UID, { action: 'pick', kind: 'sqlite' }) as { pick: string };
-  const row = await providers.execute(UID, { action: 'add', name: 'Shop', connection: { kind: 'sqlite', location: picked } }) as { provider: string; host?: { connected: boolean }; location: string; version: number };
+  const row = await providers.execute(UID, { action: 'add', name: 'Shop', connection: { kind: 'sqlite', location: { pick: picked.pick } } }) as { provider: string; host?: { connected: boolean }; location: string; version: number };
   assert.equal(row.version, 1);
   assert.equal(row.location, realpathSync(database));
   const register = calls.find(call => (call.command as { action: string }).action === 'registerProvider')!;

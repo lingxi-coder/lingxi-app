@@ -118,6 +118,23 @@ onboarding copy, renderer security invariants, and a keyless bundled-sidecar
 session/listing flow, then verifies the app and sidecar cleaned up their exact
 temporary runtime directories and processes.
 
+### Private executables: Team runtime and LingXi Data host
+
+`package:mac:flare` builds two groups of private executables before packaging, and `package:mac` refuses to run without them:
+
+- The Team runtime (`harness-team-host`, `harness-team-worker`): `npm run build:team-runtime`, pinned by the `harness-runtime` revision in `Cargo.toml`.
+- The LingXi Data host (`lingxi-data`, which runs the signed-in account's data providers): `npm run build:data-host` (`scripts/data-host.mjs`).
+  It is built in release mode from exactly the Core commit in `apps/firebase/deploy/core-revision.txt`, the commit the cloud Data service ships.
+  The Core checkout is `LINGXI_DATA_CHECKOUT` (default `../lingxi-data`) and must hold that commit. Only `Cargo.toml`, `Cargo.lock` and `src` of
+  that commit are `git archive`d into `<target>/data-host-source` and built with `cargo build --locked --release`, so a dirty checkout never
+  reaches the package. The target directory is `CARGO_TARGET_DIR` or `<repo>/target`. The build remaps host paths out of the binary, and
+  `<target>/data-host-provenance.json` records the revision, a digest of the archived inputs and the binary's SHA-256. Packaging re-verifies
+  all three (`resolvePackagedDataHost()`); `LINGXI_DATA_HOST_REUSE=1` makes the script only verify an existing build and never invoke Cargo.
+
+Both are copied to `Contents/Resources/bin/`, checked for arm64 and for host paths and secrets, signed with the hardened runtime and no entitlements under the identifier
+`<desktop bundle id>.<name>` (for example `com.lingxi.code.development.lingxi-data`), and verified by `verify:package`. A packaged app runs
+`Resources/bin/lingxi-data`; in development, set `LINGXI_DATA_BIN` to an absolute path.
+
 The gitignored `dist/` directory receives:
 
 - `LingXi-Code-<version>-mac-arm64/LingXi Code.app`

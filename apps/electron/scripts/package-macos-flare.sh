@@ -420,6 +420,9 @@ fi
 log 'building private Team host and worker from the authoritative Harness pin'
 node "${SCRIPT_DIR}/team-runtime.mjs"
 
+log 'building the LingXi Data host from the pinned Core revision'
+node "${SCRIPT_DIR}/data-host.mjs"
+
 log 'packaging and signing the Electron app'
 (
   cd "$ELECTRON_DIR"

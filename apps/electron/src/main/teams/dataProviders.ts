@@ -42,10 +42,18 @@ const invalid = (): DataProviderError => new DataProviderError('INVALID_INPUT');
 
 // ------------------------------------------------------------------------------------------------------------------------ the program
 
-/** The `lingxi-data` program: an absolute path in `LINGXI_DATA_BIN`, and macOS (the host reads the macOS keychain). */
-export function dataBinary(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
+/** Where a packaged app keeps the program: `Contents/Resources/bin/lingxi-data`, signed with the app. */
+export interface PackagedApp { isPackaged: boolean; resourcesPath: string }
+
+/**
+ * The `lingxi-data` program, on macOS only (the host reads the macOS keychain). A packaged app runs the one it ships; in development
+ * it is the absolute path in `LINGXI_DATA_BIN`.
+ */
+export function dataBinary(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, app?: PackagedApp): string | undefined {
+  if (platform !== 'darwin') return undefined;
+  if (app?.isPackaged) return join(app.resourcesPath, 'bin', 'lingxi-data');
   const bin = env.LINGXI_DATA_BIN;
-  return platform === 'darwin' && bin && isAbsolute(bin) ? bin : undefined;
+  return bin && isAbsolute(bin) ? bin : undefined;
 }
 
 export interface RunResult { code: number | null; stdout: string; timedOut: boolean }

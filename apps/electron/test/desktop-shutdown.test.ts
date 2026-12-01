@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -18,6 +19,44 @@ function findShutdown(node: ts.Node): void {
 findShutdown(source);
 assert.ok(shutdown, 'the real Desktop shutdown completion must be exercised');
 const script = ts.transpileModule(`(${shutdown.getText(source)})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+test('a cancelled quit keeps IPC alive and repeated quit requests wait for the same drain', async () => {
+  let registration: ts.Node | undefined = shutdown;
+  while (registration && !(ts.isCallExpression(registration) && registration.expression.getText(source) === 'app.on')) {
+    registration = registration.parent;
+  }
+  assert.ok(registration);
+  const app = new EventEmitter();
+  const emitQuit = (name: string) => {
+    let prevented = false;
+    app.emit(name, { preventDefault() { prevented = true; } });
+    return prevented;
+  };
+  let disposals = 0, quits = 0;
+  let release!: () => void;
+  const drain = new Promise<void>(resolve => { release = resolve; });
+  runInNewContext(ts.transpileModule(registration.getText(source), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText, {
+    app: Object.assign(app, { quit() { if (!emitQuit('will-quit')) quits++; } }),
+    shutdownState: 'running', host: { dispose() { disposals++; return drain; } },
+    marketplaceSeed: new AbortController(), clearInterval, sanitizeDiagnostic,
+    stopTeams: undefined, teamConnector: undefined, desktopUpdates: undefined,
+    disposeProviderAccounts: undefined, notifier: undefined, localApps: undefined,
+    git: undefined, terminals: undefined, nativeAudio: undefined, bridge: undefined, browserIntegration: undefined,
+    remoteControl: undefined, remotePolicyTimer: undefined, remoteGateway: undefined, botRouter: undefined,
+    marketplaceSeedStopped: undefined, flushConversationSpaces: undefined, shutdownDiagnostics: undefined,
+  });
+  emitQuit('before-quit'); // A window can veto quit here. Electron then skips will-quit.
+  assert.equal(disposals, 0);
+  assert.equal(emitQuit('will-quit'), true);
+  assert.equal(emitQuit('will-quit'), true);
+  assert.equal(disposals, 1);
+  assert.equal(quits, 0);
+  release();
+  await setImmediate();
+  assert.equal(quits, 1);
+});
 
 test('a failed shutdown phase cannot quit before delayed provider cleanup settles', async t => {
   let release!: () => void;

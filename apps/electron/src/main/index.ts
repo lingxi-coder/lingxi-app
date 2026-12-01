@@ -152,7 +152,7 @@ let notifier: HostNotifier | null = null;
 let inboxService: InboxService | null = null;
 let notificationAccountUid: string | null = null;
 let notificationAccountEpoch = 0;
-let quitting = false;
+let shutdownState: 'running' | 'draining' | 'drained' = 'running';
 let shutdownDiagnostics: DiagnosticBuffer | undefined;
 let disposeProviderAccounts: (() => Promise<void>) | undefined;
 let flushConversationSpaces: (() => Promise<void>) | undefined;
@@ -182,7 +182,7 @@ let desktopUpdates: ReturnType<typeof installDesktopUpdates> | null = null;
 // Elsewhere it quits with its last window, unless a background app or a
 // connected phone or browser still needs it.
 function quitIfNothingNeedsTheApp(): void {
-  if (process.platform === 'darwin' || quitting) return;
+  if (process.platform === 'darwin' || shutdownState !== 'running') return;
   void (async () => {
     const background = await localApps?.hasBackgroundApps();
     const viewers = (remoteControl?.status().connections.length ?? 0) > 0;
@@ -274,7 +274,8 @@ function isHttpsUrl(raw: string): boolean {
   } catch { return false; }
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(): BrowserWindow | undefined {
+  if (shutdownState !== 'running') return;
   const target = rendererTarget();
   const mainWindow = new BrowserWindow({
     icon: join(app.isPackaged ? process.resourcesPath : join(moduleDirectory, '../../assets/icons'), 'icon.png'),
@@ -380,6 +381,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const refreshApplicationMenu = () => Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenuTemplate(process.platform, (action) => {
     if (action === 'open-link') { deepLinks.openClipboard(); return; }
     const window = getMainWindow() ?? createWindow();
+    if (!window) return;
     const send = () => {
       if (window.isDestroyed()) return;
       if (window.isMinimized()) window.restore();
@@ -558,7 +560,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     }
   }, 5_000);
   catalogConnectivity.unref();
-  app.once('before-quit', () => clearInterval(catalogConnectivity));
+  app.once('will-quit', () => clearInterval(catalogConnectivity));
   powerMonitor.on('resume', () => {
     codexTokens?.check();
     bridge?.refreshProviderCatalog('foreground');
@@ -586,7 +588,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       void Promise.resolve(shown).then(() => {
         if (!host) return;
         const created = getMainWindow() ?? createWindow();
-        created.show(); created.focus();
+        if (created) { created.show(); created.focus(); }
       });
     });
     notification.show();
@@ -899,7 +901,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         if (current) { current.show(); current.focus(); }
         else {
           const opened = createWindow();
-          opened.once('ready-to-show', () => { opened.show(); opened.focus(); });
+          opened?.once('ready-to-show', () => { opened.show(); opened.focus(); });
         }
       });
       notification.show();
@@ -1279,6 +1281,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       onMcpChanged: () => agentExecutor.invalidateCatalog(),
       edit: async request => {
         const window = getMainWindow() ?? createWindow();
+        if (!window) throw new Error('Desktop is quitting');
         window.show(); window.focus();
         // The renderer owns navigation and must apply the selected chat's bootstrap
         // before placing an edit request in its session-bound composer draft.
@@ -1379,7 +1382,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   // stuck restore cannot hold the schedule.
   let scheduledStarted = false;
   const startScheduled = (): void => {
-    if (scheduledStarted || quitting) return;
+    if (scheduledStarted || shutdownState !== 'running') return;
     scheduledStarted = true;
     scheduled?.start();
   };
@@ -1406,10 +1409,13 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
 
   app.on('window-all-closed', quitIfNothingNeedsTheApp);
 
-  app.on('before-quit', (event) => {
-  if (quitting) return;
+  // Renderers can still invoke IPC or cancel the quit while their windows close.
+  // Electron emits will-quit only after those windows have finished closing.
+  app.on('will-quit', (event) => {
+  if (shutdownState === 'drained') return;
   event.preventDefault();
-  quitting = true;
+  if (shutdownState === 'draining') return;
+  shutdownState = 'draining';
   marketplaceSeed.abort();
   // Quitting ends the service, unlike closing the window: the published Bots are said to be offline first, then Teams stops.
   const currentStopTeams = stopTeams, currentTeamConnector = teamConnector;
@@ -1482,7 +1488,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       shutdownDiagnostics?.add('error', 'host', `Conversation state flush failed: ${sanitizeDiagnostic(error)}`);
     } finally {
       try { await shutdownDiagnostics?.flush(); }
-      finally { app.quit(); }
+      finally {
+        shutdownState = 'drained';
+        app.quit();
+      }
     }
   });
   });

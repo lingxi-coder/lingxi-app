@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { finished } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
@@ -720,6 +721,14 @@ async function closePackagedApp(browser, child, bundleId) {
     }
     throw error;
   }
+}
+
+export async function assertPackagedIpcHandlers({ child, output }, phase) {
+  // A child can emit 'exit' before the last shutdown messages reach the pipe.
+  await finished(child.stderr, { cleanup: true, signal: AbortSignal.timeout(10_000) });
+  const missing = new Set(Array.from(output.stderr.matchAll(/No handler registered for ['"]([^'"\r\n]+)['"]/g), match => match[1]));
+  assert.ok(missing.size === 0, `${phase} missing IPC handlers: ${[...missing].join(', ')}`);
+  log(`${phase} IPC handler check passed`);
 }
 
 
@@ -2073,6 +2082,7 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
     await waitForTemporaryCredentialBroker(tempHome, brokerManifest.channel, protectedBrokerProcessIds);
 
     await closePackagedApp(browser, child, copiedAppBundleId);
+    await assertPackagedIpcHandlers(launch, 'initial launch');
     child = null;
     await browser.close();
     await page.close();
@@ -2098,6 +2108,7 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
         await waitForPackagedAppExit(activation.child, async () => {});
         assert.equal(activation.child.exitCode, 0, 'second launch must hand off to the existing instance');
         assert.equal(child.exitCode, null, 'second launch must preserve the original packaged process');
+        await assertPackagedIpcHandlers(activation, 'second-instance handoff');
       } finally {
         if (activation.child.exitCode === null && activation.child.signalCode === null) activation.child.kill('SIGTERM');
       }
@@ -2110,6 +2121,7 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
     assertNoRendererErrors();
     await waitForTemporaryCredentialBroker(tempHome, brokerManifest.channel, protectedBrokerProcessIds);
     await closePackagedApp(browser, child, copiedAppBundleId);
+    await assertPackagedIpcHandlers(relaunch, 'relaunch');
     child = null;
     await browser.close();
     await page.close();
@@ -2185,8 +2197,6 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
     if (survivors.length > 0) {
       throw new Error(`tracked packaged processes survived cleanup: ${survivors.join(' | ')}`);
     }
-    assert.doesNotMatch(output.stderr, /No handler registered for ['"]lingxi:sessionRecovery['"]/,
-      'late recovery diagnostics must be harmless after IPC teardown');
   }
 }
 

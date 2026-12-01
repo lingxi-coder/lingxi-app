@@ -3,12 +3,14 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, test } from 'node:test';
 import vm from 'node:vm';
 
 import {
   APP_USER_DATA_SUBPATH,
   assertPackagedAnonymousAccount,
+  assertPackagedIpcHandlers,
   assertTemporaryBrokerLaunchdIdentity,
   unregisterCredentialBrokerForColdStart,
   assertCustomProviderTurn,
@@ -45,7 +47,7 @@ function launchFixture() {
   const spawnProcess = (executable, args, options) => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
+    child.stderr = new PassThrough();
     calls.push({ executable, args, options, child });
     return child;
   };
@@ -258,6 +260,21 @@ test('packaged exit observes a clean process exit delivered during the quit requ
   const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
   await waitForPackagedAppExit(child, async () => { child.exitCode = 0; child.emit('exit', 0, null); });
   assert.equal(child.listenerCount('exit'), 0);
+});
+
+test('packaged IPC verification includes the final stderr chunks and reports every missing channel', async () => {
+  const launcher = createPackagedAppLauncher('/signed/app', {}, {
+    credentialChannel: 'development', spawnProcess: launchFixture().spawnProcess,
+  });
+  const launch = launcher.launch(9300, '/isolated/profile');
+  const checked = assertPackagedIpcHandlers(launch, 'initial launch');
+  launch.child.stderr.write("Error: No handler registered for 'lingxi:local-apps'\nError: No handler reg");
+  launch.child.stderr.end('istered for "lingxi:terminal:request"\n');
+  await assert.rejects(checked, /initial launch missing IPC handlers: lingxi:local-apps, lingxi:terminal:request/);
+
+  const restart = launcher.launch(9300, '/isolated/profile');
+  restart.child.stderr.end("Error occurred in handler for 'lingxi:terminal:request': Error: use the active session for this workspace\n");
+  await assertPackagedIpcHandlers(restart, 'relaunch');
 });
 
 test('packaged exit waits for the observed slow native profile flush and still requires a real exit', async t => {

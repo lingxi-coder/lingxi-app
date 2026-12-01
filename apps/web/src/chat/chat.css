@@ -273,5 +273,5 @@
 .chat-main > .lx-inbox { min-height: 0; flex: 1; }
 @media (max-width: 760px) {
   .chat-main > .lx-notification-center h1,
-  .chat-main > .lx-inbox .lx-inbox-title { padding-inline-start: 2.75rem; }
+  .chat-main > .lx-inbox .lx-inbox-heading h1 { padding-inline-start: 2.75rem; }
 }

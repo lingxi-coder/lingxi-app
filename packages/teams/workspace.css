@@ -1,3 +1,5 @@
+@import './conversation-row.css';
+
 /*
  * Teams workspace (TeamSidebar, TeamConversationView, TeamDetailsDrawer and their dialogs).
  *
@@ -255,21 +257,24 @@
 .tw-conn-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .tw-conn-label { font-weight: 600; }
 .tw-conn-detail { overflow-wrap: anywhere; }
-.tw-sections { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 6px 16px; }
+.tw-sections { flex: 1; min-height: 0; overflow-y: auto; padding: .125rem .375rem 1rem; }
 .tw-section-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 4px 8px; }
 .tw-section-head h3 { font-size: 12px; font-weight: 700; color: var(--tw-muted); letter-spacing: 0.02em; }
-.tw-row { position: relative; }
-.tw-scope :is(.tw-row-main, .tw-me-main) { width: 100%; min-height: 44px; padding: 6px 8px; justify-content: flex-start; align-items: center; gap: 10px; text-align: left; border-color: transparent; border-radius: 8px; }
+.tw-row { position: relative; --row-divider: var(--tw-line); --row-muted: var(--tw-muted); }
+.tw-scope .tw-me-main { width: 100%; min-height: 44px; padding: 6px 8px; justify-content: flex-start; gap: 10px; text-align: start; border-color: transparent; }
+.tw-scope .tw-row-main {
+  width: 100%; min-height: var(--row-height); padding: .45rem var(--row-inset);
+  justify-content: flex-start; gap: var(--row-gap); border: 0; border-radius: 6px; transition: none;
+}
 :is(.tw-row[data-selected='true'] .tw-row-main, .tw-friend-me[data-selected='true'] .tw-me-main) { background: var(--tw-selected); }
-.tw-row-lead { width: 40px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
-.tw-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.tw-row-top, .tw-row-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.tw-row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.tw-row[data-unread='true'] .tw-row-title { font-weight: 700; }
-.tw-row-time { flex: none; font-size: 11px; color: var(--tw-muted); }
-.tw-row-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--tw-muted); }
-.tw-scope .tw-row-more { position: absolute; top: 8px; right: 8px; opacity: 0; background: var(--tw-hover); border-radius: 6px; transition: opacity 0.12s; }
-.tw-row:hover .tw-row-more, .tw-row:focus-within .tw-row-more, .tw-row-more[aria-expanded='true'] { opacity: 1; }
+.tw-scope .tw-row-main:focus-visible { background: color-mix(in srgb, var(--tw-accent) 14%, var(--tw-sidebar-bg)); }
+.tw-scope .tw-row-main:active:enabled { background: color-mix(in srgb, var(--tw-accent) 21%, var(--tw-sidebar-bg)); filter: none; }
+.tw-scope .tw-row-more {
+  position: absolute; inset-inline-start: calc(var(--row-inset) + var(--row-face) - 22px); inset-block-end: 4px;
+  width: 28px; height: 28px; padding: 0; border-radius: 50%; border: 0; background: var(--tw-surface);
+  opacity: 0; pointer-events: none;
+}
+.tw-row:hover .tw-row-more, .tw-row:focus-within .tw-row-more, .tw-row-more[aria-expanded='true'] { opacity: 1; pointer-events: auto; }
 .tw-scope .tw-more { margin: 2px 8px; justify-content: flex-start; }
 
 /* ── Conversation ── */
@@ -424,7 +429,7 @@
   .tw-msg:not([data-mine='true']) .tw-msg-actions { inset-inline-start: 100%; inset-inline-end: auto; }
 }
 @media (hover: none) {
-  .tw-scope .tw-row-more { opacity: 1; }
+  .tw-scope .tw-row-more { opacity: 1; pointer-events: auto; }
 }
 @media (any-pointer: coarse), (hover: none) {
   .tw-msg-actions { opacity: 1; pointer-events: auto; position: static; width: fit-content; margin-block-start: 3px; margin-inline-start: auto; box-shadow: none; border: 0; padding: 0; background: transparent; }

@@ -168,6 +168,17 @@ async function main() {
     await wait(`!${search} && document.activeElement === ${searchToggle} && ${rowCount(2)}`);
     assert.deepEqual(await run("[...document.querySelectorAll('.lx-inbox-row strong')].map(node => node.textContent)"),
       ['Bob', 'general']);
+    // Larger type moves time below the title; the virtualizer must measure this taller layout too.
+    await run("document.documentElement.style.fontSize = '32px'");
+    await wait(`(() => {
+      const row = ${row('friend')};
+      const title = row.querySelector('strong').getBoundingClientRect();
+      const time = row.querySelector('time').getBoundingClientRect();
+      return title.width > 100 && time.top >= title.bottom - 1
+        && row.offsetHeight === document.querySelector('.lx-inbox-probe').offsetHeight
+        && row.scrollWidth === row.clientWidth && row.scrollHeight === row.clientHeight;
+    })()`);
+    await run("document.documentElement.style.fontSize = ''");
     assert.equal(await run(`${messagesBadge}?.textContent`), '4');
     assert.equal(await run(`(() => {
       const home = document.querySelector('.desktop-rail-chats');

@@ -61,7 +61,7 @@ test('Avatar draws initials, or the host\'s avatar when it supplies one', () => 
   const identity = { kind: 'bot' as const, id: 'b1', name: 'Fixture Bot' };
   const plain = renderToStaticMarkup(createElement(Avatar, { identity, size: 32 }));
   assert.match(plain, /class="tw-avatar"/); assert.match(plain, /data-kind="bot"/); assert.match(plain, />FB</); assert.match(plain, /aria-hidden="true"/);
-  assert.match(plain, new RegExp(`background:${avatarColor('b1')}`));
+  assert.match(plain, new RegExp(`background-color:${avatarColor('b1')}`));
   const custom = renderToStaticMarkup(createElement(Avatar, { identity, size: 32, render: () => createElement('img', { src: 'bot.png', alt: '' }) }));
   assert.match(custom, /tw-avatar-custom/); assert.match(custom, /<img src="bot.png"/); assert.doesNotMatch(custom, />FB</);
   const declined = renderToStaticMarkup(createElement(Avatar, { identity, size: 32, render: () => undefined }));
@@ -266,7 +266,9 @@ test('the default palette meets contrast in light and dark, and the stylesheet k
   const sizes = [...css.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)].map(match => Number(match[1]));
   assert.ok(sizes.length > 10 && Math.min(...sizes) >= 11, `no text below 11px (smallest ${Math.min(...sizes)})`);
   assert.match(css, /\.tw-scope\s*\{[^}]*font:\s*13px\//, 'body text is 13px');
-  assert.match(css, /\.tw-row-preview\s*\{[^}]*font-size:\s*12px/, 'previews are 12px');
+  const rows = readFileSync(new URL('../../../packages/teams/conversation-row.css', import.meta.url), 'utf8');
+  assert.match(rows, /\.tw-row-preview\s*\{[^}]*-webkit-line-clamp:\s*2/, 'incoming previews can use two lines');
+  assert.match(rows, /\.tw-row-byline \+ \.tw-row-preview\s*\{[^}]*-webkit-line-clamp:\s*1/, 'a sender and a preview share the two available lines');
   assert.match(css, /\.tw-scope button, \.tw-dialog button\s*\{[^}]*min-height:\s*28px/, 'controls are at least 28px tall');
   assert.match(css, /\.tw-scope \.tw-icon-btn[^{]*\{[^}]*width:\s*28px/, 'icon buttons are 28px wide');
   assert.match(css, /\.tw-scope :focus-visible[^{]*\{[^}]*outline:\s*none/, 'keyboard focus does not draw an outer ring');
@@ -291,7 +293,7 @@ test('the stylesheet: tokens reach dialogs, an outline is one token that clears 
   assert.match(touch, /\.tw-icon-btn[^{]*\{[^}]*min-width:\s*44px/, 'and icon buttons 44px wide');
   assert.match(touch, /\.tw-row-more[^{]*\{[^}]*min-width:\s*44px/, 'and so is the more button of a row');
   assert.match(touch, /select[^{]*\{[^}]*min-height:\s*44px/, 'and so are the fields');
-  assert.match(css, /\.tw-row-lead\s*\{[^}]*(width|height):\s*40px/, 'a conversation leads with the avatar at the 40 step of the scale');
+  assert.match(readFileSync(new URL('../../../packages/teams/conversation-row.css', import.meta.url), 'utf8'), /--row-face:\s*56px/, 'a conversation leads with the 56px face');
   const botCards = readFileSync(new URL('../../../packages/chat-ui/bot-card.css', import.meta.url), 'utf8');
   assert.match(botCards, /:is\(\.bots-page, \.tw-scope\) \.bot-card-surface\s*\{[^}]*border-radius:/, 'personal and shared Bots use one card surface');
   assert.equal([...css.matchAll(/^\.tw-friends-card, \.tw-lookup \{[^}\n]*border-radius:\s*10px/gm)].length, 1, 'and the friends cards and the lookup share theirs');
@@ -357,8 +359,8 @@ test('sidebar: team switcher, three sections with their add buttons, rows with p
   for (const add of ['New channel', 'New message', 'Message a Bot']) assert.match(markup, new RegExp(`aria-label="${add}"`));
   assert.match(markup, /class="tw-row-title">general</); assert.match(markup, /class="tw-row-title">Bob</, 'a dm is named after the other person, not its stored title');
   assert.match(markup, /class="tw-row-title">Fixture Bot</); assert.match(markup, /class="tw-row-title">Bob, Owner</, 'a group without a chosen name lists the others');
-  assert.match(markup, /class="tw-row-preview">Bob: Ship it</, 'channels name the sender'); assert.match(markup, /class="tw-row-preview">You: Lunch\?</);
-  assert.match(markup, /class="tw-chan"[^>]*>#</, 'channels have a # mark');
+  assert.match(markup, /class="tw-row-byline">Bob<\/span><span class="tw-row-preview">Ship it</, 'channels name the sender'); assert.match(markup, /class="tw-row-byline">You<\/span><span class="tw-row-preview">Lunch\?</);
+  assert.match(markup, /class="tw-row-lead"[^>]*><span class="tw-avatar"[^>]*>G</, 'channels have a named avatar');
   assert.match(markup, /role="img" aria-label="4 unread">4</, 'unread = lastSeq - lastReadSeq');
   assert.match(markup, /<time class="tw-row-time" dateTime="[^"]+">11:40/, 'a row shows its newest message time'); assert.doesNotMatch(markup, /aria-label="0 unread"/);
   assert.match(markup, /data-unread="true" data-kind="channel"/); assert.match(markup, /Teams connected/);
@@ -381,7 +383,7 @@ test('sidebar: unread rows have a row menu, zh text, and details when the host o
   assert.equal(count(unreadOnly, /class="tw-row-more"/g), 4, 'with details every row has the menu');
   const zh = html(sidebar(workspace, snapshot(), { locale: 'zh-Hans' }));
   for (const text of ['频道', '私信', 'Bot 对话', '新建频道', '与 Bot 对话', '已连接']) assert.ok(zh.includes(text), text);
-  assert.match(zh, /aria-label="4 条未读"/); assert.match(zh, /class="tw-row-preview">你：Lunch\?</);
+  assert.match(zh, /aria-label="4 条未读"/); assert.match(zh, /class="tw-row-byline">你<\/span><span class="tw-row-preview">Lunch\?</);
   // The details panel has one button, the conversation header's. The sidebar reaches the panel through the team menu (an entry that
   // needs a host to open it, driven in teams-workspace-interaction.test.ts) and has no second always-visible button for it.
   const withHost = html(sidebar(workspace, snapshot(), { onOpenSettings() {} }));

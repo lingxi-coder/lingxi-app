@@ -49,7 +49,8 @@ scenario('the root: requests first, then friends by last activity with their pre
   const rows = page.byClass('tw-row');
   assert.deepEqual(rows.map(row => textOf(row.findAll((node: any) => classes(node).includes('tw-row-title'))[0])), ['Carol', 'Bob', 'Dave'], 'the newest message first, the friend with none last');
   const preview = (row: any) => textOf(row.findAll((node: any) => classes(node).includes('tw-row-preview'))[0]);
-  assert.deepEqual(rows.map(preview), ['You: Thanks!', 'See you at 3', 'No messages yet']);
+  assert.deepEqual(page.byClass('tw-row-byline').map(textOf), ['You']);
+  assert.deepEqual(rows.map(preview), ['Thanks!', 'See you at 3', 'No messages yet']);
   assert.deepEqual(rows.map(row => row.props['data-unread']), [false, true, true]);
   const badges = page.byClass('tw-badge');
   assert.deepEqual(badges.map(textOf), ['2', '']);

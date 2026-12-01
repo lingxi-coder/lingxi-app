@@ -5,7 +5,8 @@ import { matchesFilter, friendCollator, LEGACY_FRIEND_VERSION, offerExpiry, sect
 import type { FriendsSnapshot, FriendsWorkspace } from './friends-workspace.js';
 import { formatListTime } from './stream.js';
 import { Avatar, Icon, PopupMenu, rovingKeys, TeamMark, UnreadBadge, useDocumentShown, type MenuItem, type RenderAvatar } from './ui';
-import { pointerPreview } from './workspace.js';
+import { ConversationRowContent, conversationAvatarSize } from './ConversationRowContent';
+import { pointerPreviewParts } from './workspace.js';
 import { intlTag, useTeamsText } from './i18n.js';
 
 /** What every Friends view takes. */
@@ -155,16 +156,13 @@ function FriendRow({ card, uid, locale, tag, now, renderAvatar, selected, tabSto
   const open = (from: 'main' | 'more') => { origin.current = from; onMenu(menuOpen ? '' : card.uid); };
   return <li className="tw-row" data-selected={selected} data-unread={unread > 0 || card.manualUnread === true}>
     {/* The browser raises `contextmenu` for the Menu key and Shift+F10 on the focused row too. */}
-    <button ref={mainRef} type="button" className="tw-row-main" data-row={card.uid} aria-current={selected ? 'page' : undefined} tabIndex={tabStop ? 0 : -1}
+    <button ref={mainRef} type="button" className="tw-row-main" data-row={card.uid} title={card.displayName} aria-current={selected ? 'page' : undefined} tabIndex={tabStop ? 0 : -1}
       onClick={onOpen} onFocus={() => onFocusRow(card.uid)} onContextMenu={event => { event.preventDefault(); open('main'); }}>
-      <span className="tw-row-lead"><Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={40} render={renderAvatar} photo={card.avatar} /></span>
-      <span className="tw-row-text">
-        <span className="tw-row-top"><span className="tw-row-title">{card.displayName}</span>{time ? <time className="tw-row-time" dateTime={card.lastMessage?.at ?? undefined}>{time}</time> : null}</span>
-        <span className="tw-row-bottom">
-          <span className="tw-row-preview">{card.lastMessage ? pointerPreview(card.lastMessage, uid, locale) : t('teams_preview_none')}</span>
-          <UnreadBadge count={unread} manual={card.manualUnread} locale={locale} />
-        </span>
-      </span>
+      <ConversationRowContent
+        avatar={<Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={conversationAvatarSize} render={renderAvatar} photo={card.avatar} />}
+        title={card.displayName} time={time} dateTime={card.lastMessage?.at}
+        {...pointerPreviewParts(card.lastMessage, uid, locale)}
+        badges={<UnreadBadge count={unread} manual={card.manualUnread} locale={locale} />} />
     </button>
     <button ref={moreRef} type="button" className="tw-row-more" aria-label={`${t('tw_more')}: ${card.displayName}`} title={t('tw_more')}
       aria-haspopup="menu" aria-expanded={menuOpen} tabIndex={tabStop ? 0 : -1} onClick={() => open('more')}><Icon name="more" /></button>

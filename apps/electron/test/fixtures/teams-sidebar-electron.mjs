@@ -361,10 +361,19 @@ try {
   assert.equal(await run(`document.querySelector('${sidebar} .tw-switcher-name').textContent`), 'Acme');
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} h3')).map(heading => heading.textContent)`), ['Channels', 'Direct messages', 'Bot chats']);
   assert.deepEqual(await rows(), ['chan-general', 'chan-design', 'dm-bob', 'bot-chat']);
-  assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} .tw-row-preview')).map(preview => preview.textContent)`),
-    ['Bob: Ship it', 'Bob: Mockups are in the folder', 'You: Lunch?', 'Done: the summary is ready']);
+  assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} .tw-row-excerpt'), excerpt =>
+    [excerpt.querySelector('.tw-row-byline')?.textContent, excerpt.querySelector('.tw-row-preview').textContent])`),
+    [['Bob', 'Ship it'], ['Bob', 'Mockups are in the folder'], ['You', 'Lunch?'], [undefined, 'Done: the summary is ready']]);
   assert.equal(await run(`Boolean(document.querySelector('${row('chan-general')}').closest('.tw-row').querySelector('[role="img"][aria-label="4 unread"]'))`), true, 'the unread count of the row');
   assert.equal(await run(`Boolean(document.querySelector('${row('bot-chat')} .tw-avatar-custom img'))`), true, 'a Bot wears its avatar');
+  await run("document.documentElement.style.fontSize = '32px'");
+  await wait(`(() => {
+    const item = document.querySelector('${row('chan-general')}');
+    const title = item.querySelector('strong').getBoundingClientRect();
+    const time = item.querySelector('time').getBoundingClientRect();
+    return title.width > 100 && time.top >= title.bottom - 1 && item.scrollWidth === item.clientWidth;
+  })()`);
+  await run("document.documentElement.style.fontSize = ''");
   assert.match(await run(`document.querySelector('.teams-page').textContent`), /Team Bots/);
   assert.equal(await run(`Boolean(document.querySelector('.sidebar-new-chat'))`), false, 'the projects belong to their own view');
   assert.deepEqual((await writes()).at(-1), ['updateSettings', { sidebar: { mode: 'teams' } }]);

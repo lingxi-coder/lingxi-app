@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -55,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -69,6 +69,7 @@ import com.lingxi.code.R
 import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.tabs.TabLogic
 import com.lingxi.code.theme.BotAvatar
+import com.lingxi.code.theme.PersonAvatar
 import com.lingxi.code.theme.ConversationLead
 import com.lingxi.code.theme.TeamTile
 import com.lingxi.code.theme.lingxiOutlinedColors
@@ -229,7 +230,7 @@ internal fun TeamsListScreen(
                         if (!isCollapsed) items(rows, key = { "row-${it.id}" }) { conversation ->
                             val unread = unreadOf(conversation)
                             val last = conversation.lastMessage
-                            val preview = TeamsListLogic.conversationPreview(conversation, uid, strings) { message ->
+                            val preview = TeamsListLogic.conversationPreviewParts(conversation, uid, strings) { message ->
                                 if (message.authorKind == "task") message.authorTaskName.orEmpty()
                                 else if (message.authorKind == "shared_bot") bots.firstOrNull { it.sharedBotId == message.authorSharedBotId }?.name ?: strings.bot
                                 else members.firstOrNull { it.uid == message.authorUid }?.displayName?.takeIf { it.isNotEmpty() } ?: strings.member
@@ -279,32 +280,19 @@ private fun TeamBotRow(bot: TeamBotCard, enabled: Boolean, onClick: () -> Unit) 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationRow(
-    conversation: TeamMessageConversation, label: String, preview: String, time: String, unread: ConversationUnread, selected: Boolean, canMarkRead: Boolean,
+    conversation: TeamMessageConversation, label: String, preview: ConversationPreview, time: String, unread: ConversationUnread, selected: Boolean, canMarkRead: Boolean,
     members: List<TeamMember>, bots: List<TeamBotCard>, uid: String, strings: TeamsListStrings, onClick: () -> Unit, onMarkRead: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val markRead = stringResource(R.string.teams_mark_read)
-    val weight = if (unread.active) FontWeight.Bold else FontWeight.Normal
     Box {
-        Row(
-            Modifier.fillMaxWidth()
-                .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                .combinedClickable(onClick = onClick, onLongClick = if (canMarkRead) ({ menu = true }) else null)
-                .semantics { if (canMarkRead) customActions = listOf(CustomAccessibilityAction(markRead) { onMarkRead(); true }) }
-                .padding(horizontal = 16.dp, vertical = 10.dp).testTag(TeamsTags.row(conversation.id)),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            ConversationLead(conversation, members, bots, uid, strings, 40.dp, label)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = if (unread.active) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (time.isNotEmpty()) Text(time, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = if (unread.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(preview, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = weight, color = if (unread.active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (unread.active) { Spacer(Modifier.width(8.dp)); UnreadBadge(unread.count, manual = unread.manual) }
-                }
-            }
+        ConversationListRow(label, preview, time, unread, modifier = Modifier
+            .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+            .combinedClickable(onClick = onClick, onLongClick = if (canMarkRead) ({ menu = true }) else null)
+            .semantics { if (canMarkRead) customActions = listOf(CustomAccessibilityAction(markRead) { onMarkRead(); true }) }
+            .testTag(TeamsTags.row(conversation.id))) { size ->
+            if (conversation.kind == "channel" || conversation.kind == "group") PersonAvatar(conversation.id, label, size)
+            else ConversationLead(conversation, members, bots, uid, strings, size, label)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(markRead) }, onClick = { menu = false; onMarkRead() })
@@ -314,17 +302,22 @@ private fun ConversationRow(
 
 /** The unread pill; the number stops at `99+`. */
 @Composable
-internal fun UnreadBadge(count: Int, modifier: Modifier = Modifier, manual: Boolean = false) {
+internal fun UnreadBadge(
+    count: Int, modifier: Modifier = Modifier, manual: Boolean = false,
+    containerColor: Color = MaterialTheme.colorScheme.primary, contentColor: Color = MaterialTheme.colorScheme.onPrimary,
+) {
     if (count == 0 && manual) {
         val label = stringResource(R.string.inbox_unread)
-        Box(modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape).semantics { contentDescription = label })
+        Box(modifier.size(8.dp).background(containerColor, CircleShape).semantics { contentDescription = label })
         return
     }
     val text = TabLogic.tabBadgeText(count) ?: return
+    val label = stringResource(R.string.tabs_badge_unread_fmt, count)
     Box(
-        modifier.defaultMinSize(minWidth = 20.dp, minHeight = 20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).padding(horizontal = 6.dp),
+        modifier.defaultMinSize(minWidth = 20.dp, minHeight = 20.dp).clip(CircleShape).background(containerColor).padding(horizontal = 6.dp)
+            .clearAndSetSemantics { contentDescription = label },
         contentAlignment = Alignment.Center,
-    ) { Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+    ) { Text(text, style = MaterialTheme.typography.labelSmall, color = contentColor, fontWeight = FontWeight.SemiBold, maxLines = 1) }
 }
 
 /** A conversation being created: kept in the command journal and retried until the server answers. */

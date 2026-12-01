@@ -274,51 +274,20 @@ struct FriendsListView: View {
 
     private func friendRow(_ card: FriendCard, strings: TeamsListStrings) -> some View {
         let unread = friends.unread(of: card)
-        let preview = TeamsListLogic.pointerPreview(card.lastMessage, uid: friends.uid ?? "", strings: strings)
+        let preview = TeamsListLogic.pointerPreviewParts(card.lastMessage, uid: friends.uid ?? "", strings: strings)
         return Button {
             onOpen(card.uid)
         } label: {
-            FriendRow(card: card, unread: unread, preview: preview, time: TeamsTimeText.listTime(atMs: card.lastAtMs, locale: locale))
+            ConversationListRow(title: card.displayName, preview: preview, time: TeamsTimeText.listTime(atMs: card.lastAtMs, locale: locale), unread: unread.isUnread) {
+                PersonAvatar(id: card.uid, name: card.displayName, size: 56)
+            } badges: {
+                TeamsUnreadBadge(count: unread.count, manual: unread.manual, color: .conversationUnread)
+            }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ConversationRowButtonStyle())
         .listRowBackground(card.uid == selectedChat ? Color.accentColor.opacity(0.12) : Color.clear)
         .accessibilityAddTraits(card.uid == selectedChat ? .isSelected : [])
         .accessibilityIdentifier("friends.row.\(card.uid)")
-    }
-}
-
-/// One friend in the list: the face, the name and time, the preview and the unread badge. Unread rows have a bold
-/// name and preview.
-private struct FriendRow: View {
-    let card: FriendCard
-    let unread: InboxUnread
-    let preview: String
-    let time: String
-
-    var body: some View {
-        HStack(spacing: 12) {
-            PersonAvatar(id: card.uid, name: card.displayName, size: 40)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: card.displayName)
-                        .font(.body.weight(unread.isUnread ? .bold : .regular))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(time).font(.caption).foregroundStyle(unread.isUnread ? Color.primary : Color.secondary)
-                }
-                HStack(alignment: .center, spacing: 8) {
-                    Text(verbatim: preview)
-                        .font(.subheadline.weight(unread.isUnread ? .semibold : .regular))
-                        .foregroundStyle(unread.isUnread ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    TeamsUnreadBadge(count: unread.count, manual: unread.manual)
-                }
-            }
-        }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
     }
 }
 

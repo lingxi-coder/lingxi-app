@@ -3117,7 +3117,8 @@
     <string name="teams_file_take_back_detail">今後、この会話からは誰も開いたり保存したりできなくなり、Bot も読み取らなくなります。すでに保存されたコピーは各自の端末に残ります。この操作は取り消せません。</string>
     <string name="teams_file_taken_back">送信者が取り消しました</string>
     <string name="teams_files_read_fmt">読み取り済み: %1$s</string>
-    <string name="teams_file_error_type">送信できるのは PNG・JPEG 画像、PDF 文書、プレーンテキストファイルのみで、内容が名前と一致している必要があります。</string>
+    <string name="teams_file_error_type">この場所ではこのファイル形式を利用できないか、ファイルの内容が形式に一致しません。</string>
+    <string name="teams_file_error_voice_format">60 秒以内の 16 kHz、モノラル、16 ビット PCM の WAV ファイルを使用してください。</string>
     <string name="teams_file_error_empty">このファイルは空です。</string>
     <string name="teams_bot_file_input_limited">一部の添付ファイルが Bot の入力サイズ上限を超えました。</string>
     <string name="teams_bot_media_unsupported">この Bot のモデルでは一部またはすべての添付メディアを処理できません。</string>

@@ -645,7 +645,8 @@ private fun ConversationBody(
             },
             files = files, refusals = if (carriesFiles) fileRefusals[fileKey].orEmpty() else emptyList(),
             onChooseFiles = if (carriesFiles) ({ chosen -> workspace.addFiles(conversationId, chosen) }) else null,
-            onRemoveFile = { workspace.removeFile(conversationId, it) }, onDismissRefusals = { workspace.dismissRefusals(conversationId) },
+            onRemoveFile = { workspace.removeFile(conversationId, it) }, onRetryFile = { workspace.retryFile(conversationId, it) },
+            onDismissRefusals = { workspace.dismissRefusals(conversationId) },
         )
     }
 }

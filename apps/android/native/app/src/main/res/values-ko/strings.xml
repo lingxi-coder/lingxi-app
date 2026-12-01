@@ -3117,7 +3117,8 @@
     <string name="teams_file_take_back_detail">이제 이 대화에서 누구도 열거나 저장할 수 없으며 Bot도 다시 읽지 않습니다. 이미 저장한 사본은 각자의 기기에 남습니다. 이 작업은 되돌릴 수 없습니다.</string>
     <string name="teams_file_taken_back">보낸 사람이 회수함</string>
     <string name="teams_files_read_fmt">읽음: %1$s</string>
-    <string name="teams_file_error_type">PNG·JPEG 사진, PDF 문서, 일반 텍스트 파일만 보낼 수 있으며 파일 내용이 이름과 일치해야 합니다.</string>
+    <string name="teams_file_error_type">이곳에서 지원하지 않는 형식이거나 파일 내용이 형식과 일치하지 않습니다.</string>
+    <string name="teams_file_error_voice_format">60초 이하의 16 kHz 모노 16비트 PCM WAV 파일을 사용하세요.</string>
     <string name="teams_file_error_empty">이 파일은 비어 있습니다.</string>
     <string name="teams_bot_file_input_limited">일부 첨부 파일이 Bot의 입력 크기 한도를 초과했습니다.</string>
     <string name="teams_bot_media_unsupported">이 Bot의 모델은 일부 또는 모든 미디어 첨부 파일을 처리할 수 없습니다.</string>

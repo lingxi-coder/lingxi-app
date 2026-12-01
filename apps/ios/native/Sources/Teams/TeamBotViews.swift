@@ -217,8 +217,6 @@ struct TeamTaskCard: View {
     /// The one line under the Bot's name. Waiting and Needs checking write their own, since they know the person: who the task waits
     /// for, and why the outcome of an action outside the chat is unknown. A queued task waiting for a Desktop that is off says so.
     private func detailLine(_ words: TeamsBotText.UsageStrings) -> String? {
-        if task.fileInputLimited == true { return TeamsText.localized("teams_bot_file_input_limited") }
-        if task.mediaUnsupported == true { return TeamsText.localized("teams_bot_media_unsupported") }
         return switch task.state {
         case "waiting": waitLine
         case "needs_reconciliation": TeamsText.localized(canResolve ? "teams_task_needs_checking_maintainer" : "teams_task_needs_checking_hint")
@@ -257,6 +255,8 @@ struct TeamTaskCard: View {
         let state = TeamsText.localized(stateKey)
         let detail = detailLine(words)
         let chain = chainLine
+        let unsupported = task.mediaUnsupported == true ? TeamsText.localized("teams_bot_media_unsupported") : nil
+        let limited = task.fileInputLimited == true ? TeamsText.localized("teams_bot_file_input_limited") : nil
         VStack(alignment: .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -269,14 +269,14 @@ struct TeamTaskCard: View {
                         .font(.footnote).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let detail {
-                    Text(verbatim: detail)
+                ForEach([detail, unsupported, limited].compactMap { $0 }, id: \.self) { line in
+                    Text(verbatim: line)
                         .font(.footnote).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: TeamsStreamLogic.spokenLine([botName, state, chain, detail])))
+            .accessibilityLabel(Text(verbatim: TeamsStreamLogic.spokenLine([botName, state, chain, detail, unsupported, limited])))
             .accessibilityValue(Text(verbatim: showsUsage ? (TeamsBotText.tokenSplit(task.usage, strings: words) ?? "") : ""))
             .accessibilityIdentifier(textIdentifier)
             if hasActions { actions }

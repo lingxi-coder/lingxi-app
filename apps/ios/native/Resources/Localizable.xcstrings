@@ -114033,31 +114033,65 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "只能发送 PNG、JPEG 图片、PDF 文档和纯文本文件，且文件内容须与其名称相符。"
+            "value": "此处不支持该文件格式，或文件内容与格式不符。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "只能傳送 PNG、JPEG 圖片、PDF 文件和純文字檔，且檔案內容須與其名稱相符。"
+            "value": "此處不支援該檔案格式，或檔案內容與格式不符。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Only PNG and JPEG pictures, PDF documents and plain text files can be sent, and a file must be what its name says."
+            "value": "This file format is unsupported here, or the file contents do not match its format."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "送信できるのは PNG・JPEG 画像、PDF 文書、プレーンテキストファイルのみで、内容が名前と一致している必要があります。"
+            "value": "この場所ではこのファイル形式を利用できないか、ファイルの内容が形式に一致しません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "PNG·JPEG 사진, PDF 문서, 일반 텍스트 파일만 보낼 수 있으며 파일 내용이 이름과 일치해야 합니다."
+            "value": "이곳에서 지원하지 않는 형식이거나 파일 내용이 형식과 일치하지 않습니다."
+          }
+        }
+      }
+    },
+    "teams_file_error_voice_format": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用不超过 60 秒的 16 kHz 单声道 16 位 PCM WAV 文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請使用不超過 60 秒的 16 kHz 單聲道 16 位元 PCM WAV 檔案。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use a WAV file with 16 kHz mono 16-bit PCM audio, up to 60 seconds."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "60 秒以内の 16 kHz、モノラル、16 ビット PCM の WAV ファイルを使用してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "60초 이하의 16 kHz 모노 16비트 PCM WAV 파일을 사용하세요."
           }
         }
       }

@@ -2,6 +2,7 @@ import { InboxStore } from '../src/inbox-store.mjs';
 // Bot v3 B6a: a Bot's reply that its maintainer approves before it is posted. The host sends `holdReply` instead of `completeTask`; the service keeps the
 // reply as a draft only it reads, the maintainer approves (as it is or edited), rejects or lets it time out, and a newer message of the Chat ends it.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -337,6 +338,38 @@ test('supersede: a Bot\'s own message and a message of another Chat leave it; a 
   // A member asking the other Bot is a message of this Chat: it goes through `submit`, not the ordinary message path.
   await ask(other, trip, 2, otherBotId);
   assert.deepEqual([(await taskData(held.taskId)).state, (await taskData(held.taskId)).declineReason], ['declined', 'superseded']);
+});
+
+test('supersede: a media-only channel message closes held replies and open rounds without creating a Bot task', options, async () => {
+  const channel = 'chat_held_channel';
+  await execute('createConversation', { conversationId: channel, kind: 'channel', title: 'Channel',
+    participantUids: [member.uid, other.uid], sharedBotIds: [botId, otherBotId] }, member);
+  await execute('setConversationAutoReply', { conversationId: channel, expectedRevision: 0, targets: [botId, otherBotId] }, member);
+  const held = await heldUnasked(1, channel);
+  const { wav } = await import('./support/team-media-fixtures.mjs');
+  const bytes = wav(16), sha256 = createHash('sha256').update(bytes).digest('hex');
+  const sendVoice = async n => {
+    const uploadId = `voice_upload_${n}`;
+    await execute('createUpload', { conversationId: channel, uploadId, name: 'voice.wav', mime: 'audio/wav',
+      byteLength: bytes.length, sha256 }, member);
+    await execute('putUploadPart', { uploadId, index: 0, data: bytes.toString('base64') }, member);
+    await execute('finalizeUpload', { uploadId }, member);
+    return execute('submit', { conversationId: channel, messageId: messageId(channel, n),
+      changeId: `change_voice${n}`, text: '', targets: [], attachments: [uploadId] }, member);
+  };
+  const first = await sendVoice(2);
+  assert.deepEqual(first.tasks, []);
+  const ended = await taskData(held.taskId);
+  assert.deepEqual([ended.state, ended.declineReason], ['declined', 'superseded']);
+  assert.equal((await draftRef(held.taskId).get()).exists, false);
+  assert.equal(await taskData(taskOf(channel, 2)), undefined);
+
+  await say(member, channel, 3);
+  const round = n => db.doc(`teams/${teamId}/replyRounds/${messageId(channel, n)}`).get();
+  assert.equal((await round(3)).data().state, 'open');
+  assert.deepEqual((await sendVoice(4)).tasks, []);
+  assert.equal((await round(3)).data().state, 'voided');
+  assert.equal((await round(4)).exists, false);
 });
 
 test('supersede: a member\'s answer to a Bot\'s question is a new message of the Chat too', options, async () => {

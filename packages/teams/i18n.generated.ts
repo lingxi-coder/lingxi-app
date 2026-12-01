@@ -384,6 +384,7 @@ export type TeamsKey =
   | 'teams_file_error_total'
   | 'teams_file_error_type'
   | 'teams_file_error_unsendable'
+  | 'teams_file_error_voice_format'
   | 'teams_file_note_failed'
   | 'teams_file_note_uploading'
   | 'teams_file_remove_fmt'
@@ -1668,8 +1669,9 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   teams_file_error_revoked: { en: 'This file was taken back and can no longer be opened.', 'zh-Hans': '此文件已被收回，无法再打开。', 'zh-Hant': '此檔案已被收回，無法再打開。', ja: 'このファイルは取り消されたため、開けません。', ko: '이 파일은 회수되어 더 이상 열 수 없습니다.' },
   teams_file_error_too_large: { en: 'A file can be up to 10 MB.', 'zh-Hans': '单个文件最大 10 MB。', 'zh-Hant': '單一檔案最大 10 MB。', ja: 'ファイルは 1 個 10 MB までです。', ko: '파일 하나는 최대 10MB입니다.' },
   teams_file_error_total: { en: 'The files of one message can be up to 20 MB together.', 'zh-Hans': '一条消息的文件合计最大 20 MB。', 'zh-Hant': '一則訊息的檔案合計最大 20 MB。', ja: '1 件のメッセージのファイルは合計 20 MB までです。', ko: '메시지 하나의 파일은 합쳐서 최대 20MB입니다.' },
-  teams_file_error_type: { en: 'Only PNG and JPEG pictures, PDF documents and plain text files can be sent, and a file must be what its name says.', 'zh-Hans': '只能发送 PNG、JPEG 图片、PDF 文档和纯文本文件，且文件内容须与其名称相符。', 'zh-Hant': '只能傳送 PNG、JPEG 圖片、PDF 文件和純文字檔，且檔案內容須與其名稱相符。', ja: '送信できるのは PNG・JPEG 画像、PDF 文書、プレーンテキストファイルのみで、内容が名前と一致している必要があります。', ko: 'PNG·JPEG 사진, PDF 문서, 일반 텍스트 파일만 보낼 수 있으며 파일 내용이 이름과 일치해야 합니다.' },
+  teams_file_error_type: { en: 'This file format is unsupported here, or the file contents do not match its format.', 'zh-Hans': '此处不支持该文件格式，或文件内容与格式不符。', 'zh-Hant': '此處不支援該檔案格式，或檔案內容與格式不符。', ja: 'この場所ではこのファイル形式を利用できないか、ファイルの内容が形式に一致しません。', ko: '이곳에서 지원하지 않는 형식이거나 파일 내용이 형식과 일치하지 않습니다.' },
   teams_file_error_unsendable: { en: 'This file can no longer be sent. Add it again.', 'zh-Hans': '此文件已无法发送，请重新添加。', 'zh-Hant': '此檔案已無法傳送，請重新加入。', ja: 'このファイルは送信できなくなりました。もう一度追加してください。', ko: '이 파일은 더 이상 보낼 수 없습니다. 다시 추가하세요.' },
+  teams_file_error_voice_format: { en: 'Use a WAV file with 16 kHz mono 16-bit PCM audio, up to 60 seconds.', 'zh-Hans': '请使用不超过 60 秒的 16 kHz 单声道 16 位 PCM WAV 文件。', 'zh-Hant': '請使用不超過 60 秒的 16 kHz 單聲道 16 位元 PCM WAV 檔案。', ja: '60 秒以内の 16 kHz、モノラル、16 ビット PCM の WAV ファイルを使用してください。', ko: '60초 이하의 16 kHz 모노 16비트 PCM WAV 파일을 사용하세요.' },
   teams_file_note_failed: { en: 'Remove the file that could not be uploaded to send.', 'zh-Hans': '移除未能上传的文件后即可发送。', 'zh-Hant': '移除未能上傳的檔案後即可傳送。', ja: 'アップロードできなかったファイルを削除すると送信できます。', ko: '업로드하지 못한 파일을 제거하면 보낼 수 있습니다.' },
   teams_file_note_uploading: { en: 'You can send once the files have uploaded.', 'zh-Hans': '文件上传完成后即可发送。', 'zh-Hant': '檔案上傳完成後即可傳送。', ja: 'ファイルのアップロードが終わると送信できます。', ko: '파일 업로드가 끝나면 보낼 수 있습니다.' },
   teams_file_remove_fmt: { en: 'Remove %1$s', 'zh-Hans': '移除 %1$s', 'zh-Hant': '移除 %1$s', ja: '%1$s を削除', ko: '%1$s 제거' },

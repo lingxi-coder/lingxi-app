@@ -22,6 +22,7 @@ struct TeamComposerView: View {
     /// `nil` where files cannot be added now.
     var onChooseFiles: (([TeamChosenFile]) -> Void)?
     var onRemoveFile: (String) -> Void = { _ in }
+    var onRetryFile: (String) -> Void = { _ in }
     var onDismissRefusals: () -> Void = {}
     /// Whether the microphone is taking words for this box now.
     var listening = false
@@ -33,6 +34,8 @@ struct TeamComposerView: View {
     let onCancelReply: () -> Void
 
     @State private var voiceBusy = false
+    @State private var preparingConversation: String?
+    private var preparingFiles: Bool { preparingConversation == conversation.id }
     private var canSendMedia: Bool { onChooseFiles != nil && !answeringWait && editing == nil && TeamAttachments.supportsMedia(conversation.kind) }
 
     @State private var selection: NSRange?
@@ -130,7 +133,7 @@ struct TeamComposerView: View {
                     ComposerInputSurface(focused: focused) {
                         contextBars
                         chips
-                        TeamDraftFilesView(files: files, refusals: refusals, onRemove: onRemoveFile, onDismissRefusals: onDismissRefusals)
+                        TeamDraftFilesView(files: files, refusals: refusals, onRemove: onRemoveFile, onRetry: onRetryFile, onDismissRefusals: onDismissRefusals)
                         editor
                         toolbar
                     }
@@ -406,7 +409,7 @@ struct TeamComposerView: View {
     private var editor: some View {
         ComposerTextInput(text: $draft.text, isFocused: $focused, placeholder: placeholder,
                           textColor: theme.text, hintColor: theme.text4, argumentHint: { _, _ in nil },
-                          onSubmit: { if !voiceBusy { onSend() } }, onAcceptSuggestion: nil, selection: $selection, onEdit: updateText,
+                          onSubmit: { if !voiceBusy && !preparingFiles { onSend() } }, onAcceptSuggestion: nil, selection: $selection, onEdit: updateText,
                           styledText: styledEditor, submitsOnReturn: false, maxLines: 6, accessibilityIdentifier: "teams.composer.input")
             .padding(.horizontal, 6).padding(.vertical, 2)
             .onChange(of: draft.text) { _, _ in dismissedMention = -1 }
@@ -416,12 +419,21 @@ struct TeamComposerView: View {
         HStack(spacing: 0) {
             let canInsertMention = canMention && ((!roster.isEmpty && (draft.mentionEntities?.count ?? 0) < TeamMentionEntity.limit)
                 || (askable && draft.targets.count < TeamsComposeLogic.maxTargets))
+            let conversationID = conversation.id
+            let preparing = Binding(
+                get: { preparingConversation == conversationID },
+                set: { active in
+                    if active { preparingConversation = conversationID }
+                    else if preparingConversation == conversationID { preparingConversation = nil }
+                }
+            )
             TeamAttachButton(disabled: busy || voiceBusy, canAttach: files.count < TeamAttachments.messageFiles,
-                             media: canSendMedia, onDictate: canSendMedia ? onVoice : nil,
+                             draftSizes: files.map(\.byteLength), preparing: preparing, media: canSendMedia, onDictate: canSendMedia ? onVoice : nil,
                              onChosen: onChooseFiles, onMention: canInsertMention ? insertAt : nil, onFormat: applyFormat)
+                .id(conversationID)
             Spacer(minLength: 4)
             if canSendMedia && !listening {
-                TeamVoiceButton(disabled: busy || files.count >= TeamAttachments.messageFiles, onBusy: { voiceBusy = $0 }) { voice in
+                TeamVoiceButton(disabled: busy || preparingFiles || files.count >= TeamAttachments.messageFiles, onBusy: { voiceBusy = $0 }) { voice in
                     onChooseFiles?([voice])
                 }
                 .id(conversation.id)
@@ -433,7 +445,7 @@ struct TeamComposerView: View {
             .accessibilityLabel(Text(LocalizedStringKey(listening ? "composer_stop_recording" : "composer_record")))
             .accessibilityIdentifier("teams.composer.voice")
             }
-            let canSend = !voiceBusy && !busy && availabilityBlock == nil && TeamMessageFormat.isValid(draft.formats ?? [], in: draft.text) && TeamAttachments.canSend(text: draft.text, files: files)
+            let canSend = !voiceBusy && !preparingFiles && !busy && availabilityBlock == nil && TeamMessageFormat.isValid(draft.formats ?? [], in: draft.text) && TeamAttachments.canSend(text: draft.text, files: files)
             Button(action: onSend) {
                 ComposerTurnActionIcon(systemName: editing != nil ? "checkmark" : "arrow.up", symbolSize: 15, background: theme.accent)
             }
@@ -463,7 +475,7 @@ struct TeamComposerView: View {
         } else if bytes > Int(Double(TeamsComposeLogic.messageBytes) * 0.9) {
             Text(verbatim: "\(bytes) / \(TeamsComposeLogic.messageBytes)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
-        if files.contains(where: { $0.state == .failed }) {
+        if files.contains(where: { $0.state == .failed && !$0.retryable }) {
             Text("teams_file_note_failed").font(.caption2).foregroundStyle(.secondary)
         } else if files.contains(where: { $0.state == .uploading }) {
             Text("teams_file_note_uploading").font(.caption2).foregroundStyle(.secondary)

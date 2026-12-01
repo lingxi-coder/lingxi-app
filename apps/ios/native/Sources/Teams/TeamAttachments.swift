@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// A file as a Team message carries it (Desktop `packages/teams/attachments.ts`). `revoked`: its sender took
-/// it back and its bytes are gone. The bytes are read through the service every time, so they are only ever
+/// it back and its bytes are inaccessible. The bytes are read through the service every time, so they are only ever
 /// shown to someone who reads that conversation now.
 struct TeamMessageAttachment: Codable, Equatable, Sendable, Identifiable {
     let attachmentId: String
@@ -33,6 +33,7 @@ struct TeamDraftFile: Equatable, Sendable, Identifiable {
     var sent = 0
     /// The service's code, or a local one, when `state` is `failed`.
     var error: String?
+    var retryable = false
     var voicePreview: Data? = nil
     var id: String { uploadId }
 }
@@ -155,6 +156,58 @@ enum TeamAttachments {
             result.accepted.append((index, sendName, mime!)); count += 1; total += file.size
         }
         return result
+    }
+
+    struct Preparation {
+        private var sizes: [Int]
+        private(set) var files: [TeamChosenFile] = []
+        var full: Bool { sizes.count >= messageFiles }
+
+        init(draft: [Int]) { sizes = draft }
+
+        mutating func append(_ file: TeamChosenFile) {
+            if file.error != nil {
+                files.append(file)
+                return
+            }
+            let admission = admit(draft: sizes, files: [.init(name: file.name, type: file.type, size: file.data.count)])
+            if let refusal = admission.refused.first {
+                files.append(.init(name: file.name, type: file.type, data: Data(), error: refusal.code, sourceSize: refusal.byteLength))
+            } else if admission.accepted.first?.mime == "audio/wav", !isVoiceWav(file.data) {
+                files.append(.init(name: file.name, type: file.type, data: Data(), error: "ATTACHMENT_VOICE_FORMAT"))
+            } else {
+                sizes.append(file.data.count)
+                files.append(file)
+            }
+        }
+    }
+
+    /// The PCM format shared by the recorder and the upload validator.
+    static func isVoiceWav(_ data: Data) -> Bool {
+        guard data.count >= 46 else { return false }
+        return data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            func u16(_ i: Int) -> Int { Int(bytes[i]) | Int(bytes[i + 1]) << 8 }
+            func u32(_ i: Int) -> Int { u16(i) | u16(i + 2) << 16 }
+            func tag(_ i: Int, _ name: String) -> Bool { bytes[i ..< i + 4].elementsEqual(name.utf8) }
+            guard tag(0, "RIFF"), tag(8, "WAVE"), u32(4) == bytes.count - 8 else { return false }
+            var at = 12, format = false, samples = false
+            while at < bytes.count {
+                guard at + 8 <= bytes.count else { return false }
+                let size = u32(at + 4), start = at + 8
+                guard size + size % 2 <= bytes.count - start else { return false }
+                if tag(at, "fmt ") {
+                    guard !format, size >= 16, u16(start) == 1, u16(start + 2) == 1, u32(start + 4) == 16_000,
+                          u32(start + 8) == 32_000, u16(start + 12) == 2, u16(start + 14) == 16 else { return false }
+                    format = true
+                } else if tag(at, "data") {
+                    guard !samples, format, size > 0, size % 2 == 0, size <= 60 * 32_000 else { return false }
+                    samples = true
+                }
+                at = start + size + size % 2
+            }
+            return format && samples
+        }
     }
 
     static func sha256Hex(_ data: Data) -> String {

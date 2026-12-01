@@ -230,7 +230,8 @@ struct TeamConversationView: View {
                 context: context, draft: $draft, editing: editing, answeringWait: answering(context) != nil, replying: replying(context, messages: messages), busy: workspace.messageBusy,
                 files: carrying ? workspace.files(for: conversationID) : [], refusals: carrying ? workspace.refusals(for: conversationID) : [],
                 onChooseFiles: carrying ? { workspace.addFiles($0, to: conversationID) } : nil,
-                onRemoveFile: { workspace.removeFile($0, from: conversationID) }, onDismissRefusals: { workspace.dismissRefusals(for: conversationID) },
+                onRemoveFile: { workspace.removeFile($0, from: conversationID) },
+                onRetryFile: { workspace.retryFile($0, in: conversationID) }, onDismissRefusals: { workspace.dismissRefusals(for: conversationID) },
                 listening: voice?.capturePhase == .listening, onVoice: toggleVoice,
                 focused: $composerFocused, onSend: { Task { await send(context) } },
                 onCancelEdit: endEdit, onCancelReply: { draft.replyToID = nil })

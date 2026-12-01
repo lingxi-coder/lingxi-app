@@ -101,6 +101,16 @@ test('attachments: an upload goes in parts under stable command ids, so a step r
   assert.deepEqual(stopped.seen.map(command => command.action), ['createUpload', 'putUploadPart']);
 });
 
+test('media: nonconforming WAV is refused before the upload creates a draft on the server', async () => {
+  const { voiceWav } = await import('../../../packages/teams/voice-capture.js');
+  const bytes = new Uint8Array(await voiceWav([new Float32Array(16)], 16_000).arrayBuffer());
+  new DataView(bytes.buffer).setUint16(22, 2, true);
+  let calls = 0;
+  await assert.rejects(uploadAttachment({ messages: async () => { calls++; throw new Error('UNEXPECTED'); } },
+    scope, 'test-chat', 'upload-0001', { name: 'stereo.wav', mime: 'audio/wav', bytes }), /ATTACHMENT_VOICE_FORMAT/);
+  assert.equal(calls, 0);
+});
+
 test('attachments: a file is read back whole and must be the bytes its message names (L2)', async () => {
   const bytes = bytesOf(ATTACHMENT_PART_BYTES + 5), file = attachment('photo.png', 'image/png', bytes), calls: string[] = [];
   const read = reader(new Map([[file.attachmentId, bytes]]), calls), api = { messages: async <T>(command: MessageCommand) => await read(command) as T };
@@ -163,7 +173,7 @@ scenario('Files are chosen, upload at once, and go out with the message; what ca
   await until(() => workspace.getSnapshot().draftFiles.every(file => file.state === 'ready') && workspace.getSnapshot().draftFiles.length === 2, 'both uploads');
   await page.during(() => {});
   assert.deepEqual(chips(), ['photo.png5 KB', 'notes.txt14 B']);
-  assert.match(textOf(page.oneByClass('tw-file-refusals')), /clip\.mov: Only PNG and JPEG pictures, PDF documents and plain text files can be sent/);
+  assert.match(textOf(page.oneByClass('tw-file-refusals')), /clip\.mov: This file format is unsupported here/);
   // Files alone are a message: nothing is typed.
   assert.equal(sendButton().props.disabled, false);
   await page.type(box(), 'Boarding passes'); await page.submit();
@@ -204,7 +214,7 @@ scenario('A message waits for its files, a file can be taken out again, and a fa
   fail = 'UPLOAD_TYPE_MISMATCH';
   await choose(picked('fake.png', 'image/png', bytesOf(50)));
   await until(() => workspace.getSnapshot().draftFiles.some(file => file.state === 'failed'), 'the refusal'); await page.during(() => {});
-  assert.match(chips()[1]!, /fake\.pngOnly PNG and JPEG pictures.*a file must be what its name says/);
+  assert.match(chips()[1]!, /fake\.pngThis file format is unsupported here/);
   assert.equal(sendButton().props.disabled, true); assert.match(page.text(), /Remove the file that could not be uploaded to send/);
   await page.click(page.oneByLabel('Remove fake.png'));
   await page.submit(); await until(() => submits().length === 1, 'the message');
@@ -233,9 +243,29 @@ scenario('A file belongs to the conversation it was added in: switching while it
   workspace.close();
 });
 
+scenario('Retrying a draft attachment after reconnect uses the same upload and part commands', async context => {
+  let offline = true;
+  const { workspace, page, service, choose, sent } = await openGroup(context, [], command => {
+    if (offline && command.action === 'putUploadPart') throw new Error('SERVICE_UNAVAILABLE');
+  });
+  const content = bytesOf(23);
+  await choose(picked('retry.png', 'image/png', content));
+  await new Promise(resolve => setTimeout(resolve, 3_500));
+  await until(() => workspace.getSnapshot().draftFiles[0]?.retryable === true, 'the upload is retryable');
+  await page.during(() => {});
+  const id = workspace.getSnapshot().draftFiles[0]!.uploadId;
+  offline = false;
+  await page.click(page.button('Retry'));
+  await until(() => workspace.getSnapshot().draftFiles[0]?.state === 'ready', 'the same draft is ready');
+  assert.deepEqual([...service.files.keys()], [id]);
+  assert.equal(sha(service.whole(id)), sha(content));
+  assert.equal(new Set(sent.filter(c => c.action === 'putUploadPart').map(c => 'commandId' in c ? c.commandId : '')).size, 1);
+});
+
 scenario('A voice draft can still be previewed after switching conversations', async context => {
   const { workspace, page } = await openGroup(context, []);
-  const voice = new File([new ArrayBuffer(96)], 'voice.wav', { type: 'audio/wav' });
+  const { voiceWav } = await import('../../../packages/teams/voice-capture.js');
+  const voice = new File([voiceWav([new Float32Array(16)], 16_000)], 'voice.wav', { type: 'audio/wav' });
   await page.during(() => { workspace.addFiles('test-chat', [voice]); });
   await page.during(() => workspace.selectConversation('other-chat'));
   await until(() => workspace.getSnapshot().selectedConversationId === 'other-chat', 'the other chat');

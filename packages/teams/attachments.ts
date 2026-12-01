@@ -16,11 +16,11 @@ export type AttachmentType = typeof ATTACHMENT_TYPES[number];
 /** What a file picker is asked for. */
 export const PHOTO_ATTACHMENT_ACCEPT = 'image/png,image/jpeg,.png,.jpg,.jpeg';
 export const ATTACHMENT_ACCEPT = `${PHOTO_ATTACHMENT_ACCEPT},application/pdf,text/plain,.pdf,.txt,.md,.csv,.log`;
-/** A file as a message carries it. `revoked`: its sender took it back and its bytes are gone. */
+/** A file as a message carries it. `revoked`: its sender took it back and its bytes are inaccessible. */
 export interface MessageAttachment { attachmentId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string; revoked?: boolean }
-export interface UploadView { uploadId: string; state: 'uploading' | 'verified' | 'attached' | 'failed' | 'revoked'; parts: number; partBytes: number; expiresAt?: number; code?: string }
+export interface UploadView { uploadId: string; state: 'uploading' | 'verified' | 'attached' | 'failed' | 'cancelled' | 'revoked'; parts: number; partBytes: number; expiresAt?: number; code?: string }
 /** A file in an unsent message. `sent` is how many of its bytes the service has. */
-export interface DraftFile { uploadId: string; name: string; mime: AttachmentType; byteLength: number; state: 'uploading' | 'ready' | 'failed'; sent: number; error?: string; voicePreview?: Blob }
+export interface DraftFile { uploadId: string; name: string; mime: AttachmentType; byteLength: number; state: 'uploading' | 'ready' | 'failed'; sent: number; error?: string; retryable?: boolean; voicePreview?: Blob }
 export type FileRefusal = 'ATTACHMENT_TYPE' | 'ATTACHMENT_EMPTY' | 'ATTACHMENT_TOO_LARGE' | 'ATTACHMENT_COUNT' | 'ATTACHMENT_TOTAL';
 
 const TEXT_NAMES = /\.(txt|md|markdown|csv|log)$/iu;
@@ -81,6 +81,31 @@ export function admitFiles<F extends { name: string; type: string; size: number 
   return { accepted, refused };
 }
 
+/** The PCM format shared by the recorder and the upload validator. */
+export function isTeamVoiceWav(bytes: Uint8Array): boolean {
+  if (bytes.length < 46) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u16 = (at: number) => view.getUint16(at, true), u32 = (at: number) => view.getUint32(at, true);
+  if (view.getUint32(0) !== 0x52494646 || view.getUint32(8) !== 0x57415645 || u32(4) !== bytes.length - 8) return false;
+  let format = false, samples = false;
+  for (let at = 12; at < bytes.length;) {
+    if (at + 8 > bytes.length) return false;
+    const kind = view.getUint32(at), size = u32(at + 4), start = at + 8;
+    at = start + size + size % 2;
+    if (at > bytes.length) return false;
+    if (kind === 0x666d7420) {
+      if (format || size < 16 || u16(start) !== 1 || u16(start + 2) !== 1 || u32(start + 4) !== 16_000 ||
+        u32(start + 8) !== 32_000 || u16(start + 12) !== 2 || u16(start + 14) !== 16) return false;
+      format = true;
+    }
+    if (kind === 0x64617461) {
+      if (samples || !format || !size || size % 2 || size > 60 * 32_000) return false;
+      samples = true;
+    }
+  }
+  return format && samples;
+}
+
 const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, '0')).join('');
 /** A view of `bytes` whose buffer is exactly those bytes, as WebCrypto wants it. */
 const exact = (bytes: Uint8Array): ArrayBuffer => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
@@ -97,16 +122,16 @@ function fromBase64(text: string): Uint8Array {
 }
 /** Answers that will not change by asking again. Anything else (no connection, a busy service) is tried again. */
 const FINAL = /^(UPLOAD_|ATTACHMENT_|CONVERSATION_REQUIRED$|MEMBERSHIP_REQUIRED$|STALE_MEMBERSHIP$|INVALID_|SIGN_IN_REQUIRED$|REQUEST_TOO_LARGE$|COMMAND_ID_CONFLICT$)/u;
-const codeOf = (error: unknown) => error instanceof Error ? error.message : '';
+export const isFinalUploadError = (error: unknown): boolean => error instanceof Error && FINAL.test(error.message);
 async function insist<T>(signal: AbortSignal | undefined, wait: (ms: number) => Promise<void>, step: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     signal?.throwIfAborted();
     try { return await step(); }
-    catch (error) { if (attempt >= 3 || FINAL.test(codeOf(error)) || signal?.aborted) throw error; await wait(500 * 2 ** attempt); }
+    catch (error) { if (attempt >= 3 || isFinalUploadError(error) || signal?.aborted) throw error; await wait(500 * 2 ** attempt); }
   }
 }
 type Api = Pick<MessageApi, 'messages'>;
-export interface UploadOptions { signal?: AbortSignal; onProgress?(sent: number): void; /** Test seam: the pause before a step is tried again. */ wait?(ms: number): Promise<void> }
+export interface UploadOptions { signal?: AbortSignal; onCreated?(): void; onProgress?(sent: number): void; /** Test seam: the pause before a step is tried again. */ wait?(ms: number): Promise<void> }
 
 /**
  * Upload one file for one conversation and have it checked. Each step has its own stable command id, so a step repeated after a lost
@@ -115,10 +140,12 @@ export interface UploadOptions { signal?: AbortSignal; onProgress?(sent: number)
  */
 export async function uploadAttachment(api: Api, scope: ExecutionScope, conversationId: string, uploadId: string,
   file: { name: string; mime: AttachmentType; bytes: Uint8Array }, options: UploadOptions = {}): Promise<void> {
-  const { signal, onProgress } = options, wait = options.wait ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const { signal, onCreated, onProgress } = options, wait = options.wait ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  if (file.mime === 'audio/wav' && !isTeamVoiceWav(file.bytes)) throw new Error('ATTACHMENT_VOICE_FORMAT');
   const sha256 = await sha256Hex(file.bytes);
   const created = await insist(signal, wait, () => api.messages<UploadView>(executionCommand(scope, 'createUpload',
     { conversationId, uploadId, name: file.name, mime: file.mime, byteLength: file.bytes.length, sha256 }, `${uploadId}_c`)));
+  onCreated?.();
   if (created.state === 'verified') { onProgress?.(file.bytes.length); return; }
   if (created.state !== 'uploading') throw new Error(created.code ?? 'UPLOAD_FAILED');
   for (let index = 0; index < created.parts; index += 1) {

@@ -35,7 +35,9 @@ export function saveFile(file: MessageAttachment, bytes: Uint8Array): void {
 }
 
 /** The files of an unsent message: what each is, how far its upload is, and a way to take it out again. */
-export function DraftFiles({ files, locale, onRemove }: { files: readonly DraftFile[]; locale: string; onRemove(uploadId: string): void }): ReactElement | null {
+export function DraftFiles({ files, locale, onRemove, onRetry }: {
+  files: readonly DraftFile[]; locale: string; onRemove(uploadId: string): void; onRetry(uploadId: string): void;
+}): ReactElement | null {
   const t = useTeamsText(locale);
   if (!files.length) return null;
   return <ul className="tw-files tw-draft-files" aria-label={t('tw_file_to_send')}>
@@ -45,6 +47,7 @@ export function DraftFiles({ files, locale, onRemove }: { files: readonly DraftF
         <small role="status">{file.state === 'failed' ? messageErrorText(file.error ?? 'UPLOAD_FAILED', locale)
           : file.state === 'uploading' ? t('tw_file_uploading_fmt', Math.floor(file.sent / file.byteLength * 100))
           : fileSize(file.byteLength, locale)}</small>{file.voicePreview && <DraftVoicePreview file={file.voicePreview} name={file.name} />}</span>
+      {file.retryable && <button type="button" className="tw-link" onClick={() => onRetry(file.uploadId)}>{t('common_retry')}</button>}
       <button type="button" className="tw-icon-btn" aria-label={t('teams_file_remove_fmt', file.name)} onClick={() => onRemove(file.uploadId)}><Icon name="x" size={12} /></button>
     </li>)}
   </ul>;

@@ -415,7 +415,8 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
           {targets.map(key => <li key={key} className="tw-target">@{botName(key)}
             <button type="button" className="tw-icon-btn" aria-label={t('teams_composer_remove_bot_fmt', botName(key))} onClick={() => setTargets(old => old.filter(value => value !== key))}><Icon name="x" size={12} /></button></li>)}
         </ul> : null}
-        <DraftFiles files={files} locale={locale} onRemove={uploadId => workspace.removeFile(conversation.id, uploadId)} />
+        <DraftFiles files={files} locale={locale} onRemove={uploadId => workspace.removeFile(conversation.id, uploadId)}
+          onRetry={uploadId => workspace.retryFile(conversation.id, uploadId)} />
         {refused.length ? <ul className="tw-file-refusals" role="alert">
           {refused.map((item, index) => <li key={`${item.name}:${index}`}><b>{item.name}</b>: {messageErrorText(item.code, locale)}{item.byteLength !== undefined ?
             ` (${fileSize(item.byteLength, locale)} / ${fileSize(item.code === 'ATTACHMENT_TOTAL' ? ATTACHMENT_MESSAGE_BYTES : ATTACHMENT_FILE_BYTES, locale)})` : ''}</li>)}
@@ -481,7 +482,8 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
       {unavailable ? `${t('tw_composer_unavailable')} ` : ''}
       {!editing && !answering ? requestedBots.filter(hostWaiting).map(id => `${t('teams_bot_offline_wait_fmt', botName(id))} `).join('') : ''}
       {editing && conversation.kind !== 'dm' ? `${t('teams_edit_no_notify_hint')} ` : ''}
-      {files.length && !filesSettled ? `${files.some(file => file.state === 'failed') ? t('teams_file_note_failed') : t('teams_file_note_uploading')} ` : ''}
+      {files.some(file => file.state === 'failed' && !file.retryable) ? `${t('teams_file_note_failed')} `
+        : files.some(file => file.state === 'uploading') ? `${t('teams_file_note_uploading')} ` : ''}
       {answering ? t('tw_composer_reply_note')
         : conversation.kind === 'bot_dm' ? t('teams_composer_note_bot_dm')
         : askable && !editing ? t('teams_composer_note_group')

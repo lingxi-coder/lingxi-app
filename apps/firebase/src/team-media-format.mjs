@@ -149,23 +149,79 @@ function validVideoSamples(bytes, table, descriptions, media, budget) {
   return sample === sampleCount && picture;
 }
 
-function validVideoFragments(bytes, moov, track, descriptions, media, fragments, budget) {
-  const header = child(bytes, track, 'tkhd'), mvex = child(bytes, moov, 'mvex');
-  if (!header || header.end - header.start < 24 || !mvex) return false;
-  const trackId = bytes.readUInt32BE(header.start + (bytes[header.start] === 1 ? 20 : 12));
-  const defaults = [...boxes(bytes, mvex.start, mvex.end)].find(box =>
-    box.kind === 'trex' && box.end - box.start === 24 && bytes.readUInt32BE(box.start + 4) === trackId);
-  if (!defaults) return false;
-  let picture = false;
+function findDescriptor(bytes, start, end, kind) {
+  while (start < end) {
+    const tag = bytes[start++];
+    let size = 0;
+    for (let i = 0; ; i++) {
+      if (i === 4 || start >= end) throw new Error('invalid elementary stream descriptor');
+      const next = bytes[start++];
+      size = 128 * size + (next & 127);
+      if (!(next & 128)) break;
+    }
+    if (size > end - start) throw new Error('truncated elementary stream descriptor');
+    if (tag === kind) return { start, end: start + size };
+    start += size;
+  }
+}
+
+function aacSampleEntry(bytes, entry) {
+  if (entry.kind !== 'mp4a' || entry.end - entry.start <= 28) return false;
+  const version = bytes.readUInt16BE(entry.start + 8);
+  const headerSize = [28, 44, 64][version];
+  if (!headerSize || entry.start + headerSize >= entry.end) return false;
+  const extensions = { start: entry.start + headerSize, end: entry.end };
+  const esds = child(bytes, extensions, 'esds') ?? child(bytes, child(bytes, extensions, 'wave'), 'esds');
+  if (!esds || esds.end - esds.start < 4 || bytes[esds.start] !== 0) return false;
+  const es = findDescriptor(bytes, esds.start + 4, esds.end, 0x03);
+  if (!es || es.end - es.start < 3) return false;
+  const flags = bytes[es.start + 2];
+  let at = es.start + 3;
+  if (flags & 0x80) at += 2; // stream dependency
+  if (flags & 0x40) {
+    if (at >= es.end) return false;
+    at += 1 + bytes[at]; // URL
+  }
+  if (flags & 0x20) at += 2; // OCR stream
+  const config = findDescriptor(bytes, at, es.end, 0x04);
+  if (!config || config.end - config.start < 13 || bytes[config.start + 1] >> 2 !== 5) return false;
+  const indication = bytes[config.start];
+  if ([0x66, 0x67, 0x68].includes(indication)) return true; // MPEG-2 AAC
+  if (indication !== 0x40) return false;
+  const specific = findDescriptor(bytes, config.start + 13, config.end, 0x05);
+  if (!specific || specific.end - specific.start < 2) return false;
+  const first = bytes[specific.start] >> 3;
+  const objectType = first === 31 ? 32 + ((bytes[specific.start] & 7) << 3) + (bytes[specific.start + 1] >> 5) : first;
+  return [1, 2, 3, 4, 5, 6, 17, 19, 20, 23, 29, 39].includes(objectType);
+}
+
+function movieTrackId(bytes, track) {
+  const header = child(bytes, track, 'tkhd');
+  if (!header || header.start === header.end) return 0;
+  const offset = bytes[header.start] === 1 ? 20 : 12;
+  return header.end - header.start >= offset + 4 ? bytes.readUInt32BE(header.start + offset) : 0;
+}
+
+function validFragments(bytes, moov, videoTracks, media, fragments, budget) {
+  const mvex = child(bytes, moov, 'mvex');
+  if (!mvex) return false;
+  const defaults = new Map();
+  for (const box of boxes(bytes, mvex.start, mvex.end)) {
+    if (box.kind !== 'trex') continue;
+    if (box.end - box.start !== 24) return false;
+    const id = bytes.readUInt32BE(box.start + 4);
+    if (!id || defaults.has(id)) return false;
+    defaults.set(id, { description: bytes.readUInt32BE(box.start + 8), size: bytes.readUInt32BE(box.start + 16) });
+  }
   for (const fragment of fragments) {
-    let firstTrack = true;
+    // Without an explicit base, an older fragment chains each track after the preceding track's data.
+    let previousEnd = fragment.offset;
     for (const traf of boxes(bytes, fragment.start, fragment.end)) {
       if (traf.kind !== 'traf') continue;
       const tfhd = child(bytes, traf, 'tfhd');
       if (!tfhd || tfhd.end - tfhd.start < 8) return false;
-      const first = firstTrack;
-      firstTrack = false;
-      if (bytes.readUInt32BE(tfhd.start + 4) !== trackId) continue;
+      const id = bytes.readUInt32BE(tfhd.start + 4), track = videoTracks.get(id), fallback = defaults.get(id);
+      if (!fallback) return false;
       const flags = bytes.readUIntBE(tfhd.start + 1, 3);
       let cursor = tfhd.start + 8;
       function take(width = 4) {
@@ -174,15 +230,14 @@ function validVideoFragments(bytes, moov, track, descriptions, media, fragments,
         cursor += width;
         return value;
       }
-      const base = flags & 1 ? take(8) : (flags & 0x020000 || first) ? fragment.offset : undefined;
-      if (base === undefined) return false;
-      const description = flags & 2 ? take() : bytes.readUInt32BE(defaults.start + 8);
+      const base = flags & 1 ? take(8) : flags & 0x020000 ? fragment.offset : previousEnd;
+      const description = flags & 2 ? take() : fallback.description;
       if (flags & 8) take();
-      const defaultSize = flags & 16 ? take() : bytes.readUInt32BE(defaults.start + 16);
+      const defaultSize = flags & 16 ? take() : fallback.size;
       if (flags & 32) take();
-      const nalWidth = descriptions[description - 1];
-      if (!nalWidth) return false;
-      let at = base;
+      const nalWidth = track?.descriptions[description - 1];
+      if (cursor !== tfhd.end || base > bytes.length || (track && !nalWidth)) return false;
+      let at = base, dataEnd;
       for (const run of boxes(bytes, traf.start, traf.end)) {
         if (run.kind !== 'trun') continue;
         if (run.end - run.start < 8) return false;
@@ -199,21 +254,31 @@ function validVideoFragments(bytes, moov, track, descriptions, media, fragments,
         if (!count) continue;
         const region = mediaRegion(media, at);
         if (!region) return false;
-        for (let i = 0; i < count; i++, position += width) {
-          const size = options & 0x200 ? bytes.readUInt32BE(position + (options & 0x100 ? 4 : 0)) : defaultSize;
-          const end = at + size;
-          picture = videoSample(bytes, at, end, nalWidth, region, budget) || picture;
-          at = end;
+        const explicitSize = options & 0x200, sizeOffset = options & 0x100 ? 4 : 0;
+        if (!track && !explicitSize) {
+          at += count * defaultSize;
+          if (at > region.end) return false;
+        } else {
+          for (let i = 0; i < count; i++, position += width) {
+            const size = explicitSize ? bytes.readUInt32BE(position + sizeOffset) : defaultSize;
+            const end = at + size;
+            if (end > region.end) return false;
+            if (track) track.picture = videoSample(bytes, at, end, nalWidth, region, budget) || track.picture;
+            at = end;
+          }
         }
+        dataEnd = Math.max(dataEnd ?? at, at);
       }
+      previousEnd = dataEnd ?? base;
     }
   }
-  return picture;
+  return true;
 }
 
 function mp4(bytes) {
   try {
-    let ftyp, moov, video = false;
+    let ftyp, moov;
+    const videoTracks = new Map();
     const media = [], fragments = [];
     for (const box of boxes(bytes, 0, bytes.length)) {
       if (box.kind === 'ftyp' && box.end - box.start >= 8) ftyp = box;
@@ -241,19 +306,21 @@ function mp4(bytes) {
           const avc = child(bytes, { start: entry.start + 78, end: entry.end }, 'avcC');
           if (!avc || !validAvcConfiguration(bytes, avc, entry.kind === 'avc3')) return false;
           descriptions.push((bytes[avc.start + 4] & 3) + 1);
-        } else if (entry.kind !== 'mp4a' || entry.end - entry.start < 28) return false;
+        } else if (!aacSampleEntry(bytes, entry)) return false;
         count++;
       }
       if (!count || count !== expected) return false;
       if (type === 'vide') {
         const sizes = child(bytes, table, 'stsz') ?? child(bytes, table, 'stz2');
-        const fragmented = fragments.length && sizes && sizes.end - sizes.start >= 12 && bytes.readUInt32BE(sizes.start + 8) === 0;
-        if (!(fragmented ? validVideoFragments(bytes, moov, track, descriptions, media, fragments, budget)
-          : validVideoSamples(bytes, table, descriptions, media, budget))) return false;
-        video = true;
+        const id = movieTrackId(bytes, track);
+        if (!sizes || sizes.end - sizes.start < 12 || !id || videoTracks.has(id)) return false;
+        const samples = bytes.readUInt32BE(sizes.start + 8);
+        if (samples && !validVideoSamples(bytes, table, descriptions, media, budget)) return false;
+        videoTracks.set(id, { descriptions, picture: samples > 0 });
       }
     }
-    return video;
+    if (fragments.length && !validFragments(bytes, moov, videoTracks, media, fragments, budget)) return false;
+    return videoTracks.size > 0 && [...videoTracks.values()].every(track => track.picture);
   } catch {
     return false;
   }

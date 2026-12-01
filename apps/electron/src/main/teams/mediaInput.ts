@@ -23,3 +23,13 @@ export function teamModelAcceptsMedia(route: TeamModelRoute, mime: string): bool
   }
   return false;
 }
+
+// The worker puts at most this many UTF-8 bytes from a text file in the model prompt.
+const FILE_TEXT_BYTES = 256 * 1024;
+
+export function geminiTeamTextFileBytes(bytes: Uint8Array): number {
+  let end = Math.min(bytes.length, FILE_TEXT_BYTES);
+  while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, end).toString('utf8');
+  return Buffer.byteLength(JSON.stringify(text));
+}

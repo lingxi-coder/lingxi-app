@@ -195,11 +195,11 @@ export interface MemberExecutionPayloads {
   /** A message that asks Bots, carries files (`attachments`: checked uploads of this sender for this conversation), or both. */
   submit: { channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; privateDataSource?: string; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[] };
   createUpload: { conversationId: string; uploadId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string };
-  putUploadPart: { uploadId: string; index: number; data: string };
+  putUploadParts: { uploadId: string; index: number; data: string[] };
   finalizeUpload: { uploadId: string };
   /** Take a file out of an unsent message. */
   cancelUpload: { uploadId: string };
-  readAttachmentPart: { attachmentId: string; index: number };
+  readAttachmentParts: { attachmentId: string; index: number };
   /** The sender takes a file back out of a sent message. */
   revokeAttachment: { attachmentId: string; changeId: string };
   pauseSharedBot: { sharedBotId: string; expectedRevision: number };

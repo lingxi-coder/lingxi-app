@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { messageFormatsSchema, validMessageFormats } from './team-message-format.mjs';
 import { mentionEntitiesSchema, validMentionEntities } from './team-mentions.mjs';
 import { botComputer, deploymentRecord, memberRef, usePolicy } from './team-execution-contract.mjs';
-import { attachmentLimits, attachmentTypes } from './team-attachments.mjs';
+import { attachmentLimits, attachmentTypes } from './team-attachment-limits.mjs';
 import { narrowing, publishedScope } from './bot-scope.mjs';
 import { delegationAccept, delegationBots, delegationRequestBytes } from './delegations.mjs';
 
@@ -166,10 +166,10 @@ const payloads = {
   // Files in a message (detailed design 19): uploaded for one Chat in parts of at most 700 KiB, checked as a whole, then carried by a message.
   createUpload: z.object({ ...thread, uploadId: executionId, name: fileName, mime: z.enum(attachmentTypes),
     byteLength: z.number().int().min(1).max(attachmentLimits.fileBytes), sha256: digest }).strict(),
-  putUploadPart: z.object({ uploadId: executionId, index: partIndex, data: base64Part }).strict(),
+  putUploadParts: z.object({ uploadId: executionId, index: partIndex, data: z.array(base64Part).min(1).max(attachmentLimits.writeParts) }).strict(),
   finalizeUpload: z.object({ uploadId: executionId }).strict(),
   cancelUpload: z.object({ uploadId: executionId }).strict(),
-  readAttachmentPart: z.object({ attachmentId: executionId, index: partIndex }).strict(),
+  readAttachmentParts: z.object({ attachmentId: executionId, index: partIndex }).strict(),
   revokeAttachment: z.object({ attachmentId: executionId, changeId: executionId }).strict(),
   publishChannelMessage: z.object({ ...host, ...thread, text, channelMode: z.enum(['chat', 'posts']) }).strict(),
   listHostTasks: z.object({ ...host, after: executionId.optional() }).strict(),

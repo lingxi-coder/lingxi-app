@@ -479,15 +479,20 @@ enum TeamExecutionContract {
                   let mime = payload["mime"] as? String, TeamAttachments.types.contains(mime),
                   let length = integer(payload["byteLength"], minimum: 1), length <= Double(TeamAttachments.fileBytes),
                   let digest = payload["sha256"] as? String, digest.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { try fail() }
-        case "putUploadPart":
+        case "putUploadParts":
             try shape(["uploadId", "index", "data"]); try id("uploadId")
-            guard let index = integer(payload["index"], minimum: 0), index <= Double((TeamAttachments.fileBytes - 1) / TeamAttachments.partBytes),
-                  let data = payload["data"] as? String, data.utf8.count >= 4, data.utf8.count <= 4 * ((TeamAttachments.partBytes + 2) / 3),
-                  data.range(of: "^[A-Za-z0-9+/]+={0,2}$", options: .regularExpression) != nil else { try fail() }
+            guard let index = integer(payload["index"], minimum: 0),
+                  let parts = payload["data"] as? [String], (1...TeamAttachments.writeParts).contains(parts.count),
+                  index + Double(parts.count) <= Double(TeamAttachments.maxParts) else { try fail() }
+            let encodedLimit = 4 * ((TeamAttachments.partBytes + 2) / 3)
+            for part in parts {
+                guard (4...encodedLimit).contains(part.utf8.count),
+                      part.range(of: "^[A-Za-z0-9+/]+={0,2}$", options: .regularExpression) != nil else { try fail() }
+            }
         case "finalizeUpload", "cancelUpload": try shape(["uploadId"]); try id("uploadId")
-        case "readAttachmentPart":
+        case "readAttachmentParts":
             try shape(["attachmentId", "index"]); try id("attachmentId")
-            guard let index = integer(payload["index"], minimum: 0), index <= Double((TeamAttachments.fileBytes - 1) / TeamAttachments.partBytes) else { try fail() }
+            guard let index = integer(payload["index"], minimum: 0), index < Double(TeamAttachments.maxParts) else { try fail() }
         case "revokeAttachment": try shape(["attachmentId", "changeId"]); try id("attachmentId"); try id("changeId")
         case "createConversation":
             try shape(["conversationId", "kind", "title", "participantUids", "sharedBotIds"]); try id("conversationId"); try ids("sharedBotIds")

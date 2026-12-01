@@ -31,6 +31,7 @@ import { createPushHandler, PushStore } from './push.mjs';
 import { PAIR_CONVERSATION_ID, createTeamsHandler, datasetBodyLimit, teamProfileBodyLimit, TeamsStore } from './teams.mjs';
 import { FriendsStore, friendNotifier } from './friends.mjs';
 import { sweepUploads } from './team-attachments.mjs';
+import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
 import { OAuth2Client } from 'google-auth-library';
 import { deliverDatasetTaskOutput } from './dataset-task-delivery.mjs';
 import { createPrivateDatasetFetch } from './dataset-cloud-run.mjs';
@@ -146,7 +147,8 @@ export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxI
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
   const url = new URL(req.url, 'https://teams.internal');
-  const limit = teamProfileBodyLimit(url.pathname) ?? datasetBodyLimit(url.pathname);
+  const limit = teamProfileBodyLimit(url.pathname) ?? datasetBodyLimit(url.pathname)
+    ?? (req.method === 'POST' && url.pathname === '/v1/teams/messages' ? attachmentWriteRequestBytes : undefined);
   if (limit && req.rawBody?.byteLength > limit) {
     res.status(413).json({ error: { code: 'REQUEST_TOO_LARGE' } });
     return;

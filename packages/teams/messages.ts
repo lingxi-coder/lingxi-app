@@ -84,7 +84,7 @@ export type MessageCommand = MessageMutation | MemberExecutionCommand | ChannelC
   | MessageScope & { action: 'read'; conversationId: string; lastReadSeq: number };
 export interface MessageSignal { bots?: boolean; conversationId?: string }
 export interface MessageApi {
-  messages<T>(command: MessageCommand): Promise<T>;
+  messages<T>(command: MessageCommand, signal?: AbortSignal): Promise<T>;
   historyPage?(scope: MessageScope, conversationId: string, beforeSeq:number):Promise<TeamMessage[]>;
   peerReceipt?(scope:MessageScope,id:string):Promise<{readThrough:number|null}>;
   readVisible?(scope:MessageScope,conversationId:string,through:number,manualUnreadRevision:number,observedPendingActionRevision?:number,observedFailureRevision?:number):Promise<unknown>;

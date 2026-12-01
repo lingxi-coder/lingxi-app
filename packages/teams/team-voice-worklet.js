@@ -1,14 +1,36 @@
 class TeamVoiceProcessor extends AudioWorkletProcessor {
-  process(inputs, outputs) {
+  constructor({ processorOptions: { maxFrames } }) {
+    super();
+    this.samples = new Float32Array(maxFrames);
+    this.frames = 0;
+    this.port.onmessage = ({ data }) => { if (data === 'stop') this.finish(); };
+  }
+
+  finish() {
+    if (!this.samples) return;
+    const result = this.samples.subarray(0, this.frames);
+    this.samples = null;
+    this.port.postMessage(result, [result.buffer]);
+  }
+
+  process(inputs) {
+    if (!this.samples) return false;
     const channels = inputs[0];
     if (!channels?.length) return true;
-    const mono = new Float32Array(channels[0].length);
-    for (const channel of channels) {
-      for (let i = 0; i < mono.length; i++) mono[i] += channel[i] / channels.length;
+    const count = Math.min(channels[0].length, this.samples.length - this.frames);
+    if (channels.length === 1) {
+      const channel = channels[0];
+      this.samples.set(count === channel.length ? channel : channel.subarray(0, count), this.frames);
+    } else {
+      for (let i = 0; i < count; i++) {
+        let sum = 0;
+        for (const channel of channels) sum += channel[i];
+        this.samples[this.frames + i] = sum / channels.length;
+      }
     }
-    this.port.postMessage(mono, [mono.buffer]);
-    for (const channel of outputs[0]) channel.fill(0);
-    return true;
+    this.frames += count;
+    if (this.frames === this.samples.length) this.finish();
+    return this.samples !== null;
   }
 }
 registerProcessor('lingxi-team-voice', TeamVoiceProcessor);

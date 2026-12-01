@@ -5,10 +5,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import { TeamsStore } from '../src/teams.mjs';
+import { createTeamsHandler, TeamsStore } from '../src/teams.mjs';
 import { SharedBotsStore } from '../src/shared-bots.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
-import { attachmentLimits, sweepUploads } from '../src/team-attachments.mjs';
+import { attachmentLimits } from '../src/team-attachment-limits.mjs';
+import { sweepUploads } from '../src/team-attachments.mjs';
 import { sharedBotCommand } from '../src/shared-bot-commands.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 120000 };
@@ -25,15 +26,22 @@ const slices = bytes => Array.from({ length: Math.ceil(bytes.length / attachment
   bytes.subarray(index * attachmentLimits.partBytes, (index + 1) * attachmentLimits.partBytes).toString('base64'));
 const facts = (bytes, more = {}) => ({ conversationId: chat, uploadId: `upload_${++serial}`, name: 'photo.png', mime: 'image/png', byteLength: bytes.length, sha256: sha(bytes), ...more });
 /** A member's whole upload of one file, to the point where a message can carry it. */
-async function upload(bytes, more = {}, actor = member) {
-  const file = facts(bytes, more), created = await execute('createUpload', file, actor);
-  assert.deepEqual([created.state, created.parts, created.partBytes], ['uploading', slices(bytes).length, attachmentLimits.partBytes]);
-  for (const [index, data] of slices(bytes).entries()) await execute('putUploadPart', { uploadId: file.uploadId, index, data }, actor);
-  return { ...file, result: await execute('finalizeUpload', { uploadId: file.uploadId }, actor) };
+async function upload(bytes, more = {}, actor = member, call = execute) {
+  const file = facts(bytes, more), created = await call('createUpload', file, actor);
+  const parts = slices(bytes);
+  assert.deepEqual([created.state, created.parts, created.partBytes], ['uploading', parts.length, attachmentLimits.partBytes]);
+  for (let index = 0; index < parts.length; index += attachmentLimits.writeParts) {
+    await call('putUploadParts', { uploadId: file.uploadId, index, data: parts.slice(index, index + attachmentLimits.writeParts) }, actor);
+  }
+  return { ...file, result: await call('finalizeUpload', { uploadId: file.uploadId }, actor) };
 }
-async function download(attachmentId, actor) {
-  const first = await execute('readAttachmentPart', { attachmentId, index: 0 }, actor), parts = [first.data];
-  for (let index = 1; index < first.parts; index += 1) parts.push((await execute('readAttachmentPart', { attachmentId, index }, actor)).data);
+async function download(attachmentId, actor, call = execute) {
+  const first = await call('readAttachmentParts', { attachmentId, index: 0 }, actor), parts = first.data.slice();
+  for (let index = parts.length; index < first.parts; index += attachmentLimits.readParts) {
+    const page = await call('readAttachmentParts', { attachmentId, index }, actor);
+    assert.deepEqual([page.attachmentId, page.index, page.parts], [attachmentId, index, first.parts]);
+    parts.push(...page.data);
+  }
   return Buffer.concat(parts.map(part => Buffer.from(part, 'base64')));
 }
 const send = (attachments, more = {}, actor = member, id = ++serial) => execute('submit',
@@ -76,7 +84,7 @@ test('attachments: a picture and a document are uploaded in parts, sent, and rea
   const first = await upload(picture), second = await upload(notes, { name: '行程 notes.txt', mime: 'text/plain' });
   assert.deepEqual([first.result.state, second.result.state, first.result.parts, second.result.parts], ['verified', 'verified', 3, 1]);
   // Before a message carries it, a file is nobody's to read, its sender included: the sender has it on their own device.
-  await assert.rejects(execute('readAttachmentPart', { attachmentId: first.uploadId, index: 0 }, member), { code: 'ATTACHMENT_REQUIRED' });
+  await assert.rejects(execute('readAttachmentParts', { attachmentId: first.uploadId, index: 0 }, member), { code: 'ATTACHMENT_REQUIRED' });
   const sent = await send([first.uploadId, second.uploadId], { text: 'Boarding passes' });
   assert.deepEqual(sent.tasks, []);
   const message = await messageData(sent.messageId);
@@ -91,10 +99,10 @@ test('attachments: a picture and a document are uploaded in parts, sent, and rea
     assert.equal((await download(second.uploadId, reader)).toString('utf8'), notes.toString('utf8'));
   }
   // A member of the team who does not read this Chat, and someone outside the team.
-  await assert.rejects(execute('readAttachmentPart', { attachmentId: first.uploadId, index: 0 }, other), { code: 'CONVERSATION_REQUIRED' });
-  await assert.rejects(execute('readAttachmentPart', { attachmentId: first.uploadId, index: 0 }, { uid: 'stranger' }), { code: 'MEMBERSHIP_REQUIRED' });
-  await assert.rejects(execute('readAttachmentPart', { attachmentId: first.uploadId, index: 3 }, owner), { code: 'UPLOAD_PART_INVALID' });
-  await assert.rejects(execute('readAttachmentPart', { attachmentId: 'upload_unknown', index: 0 }, owner), { code: 'ATTACHMENT_REQUIRED' });
+  await assert.rejects(execute('readAttachmentParts', { attachmentId: first.uploadId, index: 0 }, other), { code: 'CONVERSATION_REQUIRED' });
+  await assert.rejects(execute('readAttachmentParts', { attachmentId: first.uploadId, index: 0 }, { uid: 'stranger' }), { code: 'MEMBERSHIP_REQUIRED' });
+  await assert.rejects(execute('readAttachmentParts', { attachmentId: first.uploadId, index: 3 }, owner), { code: 'UPLOAD_PART_INVALID' });
+  await assert.rejects(execute('readAttachmentParts', { attachmentId: 'upload_unknown', index: 0 }, owner), { code: 'ATTACHMENT_REQUIRED' });
   // Files alone are a message too, listed by their names.
   const ticket = await upload(pdf(2048), { name: 'tickets.pdf', mime: 'application/pdf' });
   const alone = await send([ticket.uploadId]);
@@ -145,20 +153,22 @@ test('attachments: a file that is not what it says, is cut short or was changed 
   }
   // Not the bytes that were announced.
   const changed = facts(picture, { sha256: sha('something else') });
-  await execute('createUpload', changed); await execute('putUploadPart', { uploadId: changed.uploadId, index: 0, data: picture.toString('base64') });
+  await execute('createUpload', changed); await execute('putUploadParts', { uploadId: changed.uploadId, index: 0, data: [picture.toString('base64')] });
   assert.deepEqual((({ state, code }) => [state, code])(await execute('finalizeUpload', { uploadId: changed.uploadId })), ['failed', 'UPLOAD_DIGEST_MISMATCH']);
   // A part of the wrong size never gets in, and a missing part is not a failure: the upload goes on.
   const large = png(attachmentLimits.partBytes + 10), file = facts(large);
   await execute('createUpload', file);
-  await assert.rejects(execute('putUploadPart', { uploadId: file.uploadId, index: 0, data: large.subarray(0, 100).toString('base64') }), { code: 'UPLOAD_PART_INVALID' });
-  await assert.rejects(execute('putUploadPart', { uploadId: file.uploadId, index: 2, data: large.subarray(0, 12).toString('base64') }), { code: 'UPLOAD_PART_INVALID' });
-  await execute('putUploadPart', { uploadId: file.uploadId, index: 1, data: slices(large)[1] });
+  await assert.rejects(execute('putUploadParts', { uploadId: file.uploadId, index: 0, data: [slices(large)[0], 'eA=='] }), { code: 'UPLOAD_PART_INVALID' });
+  assert.equal(await partCount(file.uploadId), 0, 'a rejected batch makes no part visible');
+  await assert.rejects(execute('putUploadParts', { uploadId: file.uploadId, index: 0, data: [large.subarray(0, 100).toString('base64')] }), { code: 'UPLOAD_PART_INVALID' });
+  await assert.rejects(execute('putUploadParts', { uploadId: file.uploadId, index: 2, data: [large.subarray(0, 12).toString('base64')] }), { code: 'UPLOAD_PART_INVALID' });
+  await execute('putUploadParts', { uploadId: file.uploadId, index: 1, data: [slices(large)[1]] });
   await assert.rejects(execute('finalizeUpload', { uploadId: file.uploadId }), { code: 'UPLOAD_INCOMPLETE' });
   await assert.rejects(send([file.uploadId]), { code: 'ATTACHMENT_REQUIRED' }, 'an unchecked file cannot be sent');
-  await assert.rejects(execute('putUploadPart', { uploadId: file.uploadId, index: 0, data: slices(large)[0] }, owner), { code: 'UPLOAD_REQUIRED' }, 'only its sender adds to it');
-  await execute('putUploadPart', { uploadId: file.uploadId, index: 0, data: slices(large)[0] });
+  await assert.rejects(execute('putUploadParts', { uploadId: file.uploadId, index: 0, data: [slices(large)[0]] }, owner), { code: 'UPLOAD_REQUIRED' }, 'only its sender adds to it');
+  await execute('putUploadParts', { uploadId: file.uploadId, index: 0, data: [slices(large)[0]] });
   assert.equal((await execute('finalizeUpload', { uploadId: file.uploadId })).state, 'verified');
-  await assert.rejects(execute('putUploadPart', { uploadId: file.uploadId, index: 0, data: slices(large)[0] }), { code: 'UPLOAD_SEALED' });
+  await assert.rejects(execute('putUploadParts', { uploadId: file.uploadId, index: 0, data: [slices(large)[0]] }), { code: 'UPLOAD_SEALED' });
   // What the service will not take at all: other kinds of file, more than 10 MiB, a path for a name, six files in a message.
   const parses = (action, payload) => sharedBotCommand.safeParse(command(action, payload)).success;
   assert.equal(parses('createUpload', facts(picture)), true);
@@ -185,14 +195,17 @@ test('attachments: files of more than 20 MiB together do not go into one message
 test('attachments: every step asked again gives the same answer, and one file goes into one message once (L3)', options, async () => {
   const picture = png(3000), file = facts(picture);
   const created = await execute('createUpload', file, member, 'command_create1');
-  assert.deepEqual(await execute('createUpload', file, member, 'command_create1'), created, 'the same command');
-  assert.deepEqual(await execute('createUpload', file, member, 'command_create2'), created, 'the same upload under a new command');
+  assert.deepEqual(await execute('createUpload', file, member, 'command_create1'), { ...created, received: [] }, 'the same command');
+  assert.deepEqual(await execute('createUpload', file, member, 'command_create2'), { ...created, received: [] }, 'the same upload under a new command');
+  await assert.rejects(execute('createUpload', { ...file, name: 'other.png' }, member, 'command_create1'), { code: 'COMMAND_ID_CONFLICT' });
   await assert.rejects(execute('createUpload', { ...file, name: 'other.png' }), { code: 'UPLOAD_ID_CONFLICT' });
   await assert.rejects(execute('createUpload', file, owner), { code: 'UPLOAD_ID_CONFLICT' }, 'an id belongs to the member who took it');
-  for (let i = 0; i < 2; i += 1) assert.deepEqual(await execute('putUploadPart', { uploadId: file.uploadId, index: 0, data: picture.toString('base64') }), { index: 0 });
+  for (let i = 0; i < 2; i += 1) assert.deepEqual(await execute('putUploadParts', { uploadId: file.uploadId, index: 0, data: [picture.toString('base64')] }, member, 'command_part001'), { index: 0 });
+  assert.deepEqual(await execute('createUpload', file, member, 'command_create1'), { ...created, received: [0] });
   const checked = await execute('finalizeUpload', { uploadId: file.uploadId }, member, 'command_final01');
   assert.deepEqual(await execute('finalizeUpload', { uploadId: file.uploadId }, member, 'command_final01'), checked);
   assert.deepEqual(await execute('finalizeUpload', { uploadId: file.uploadId }, member, 'command_final02'), checked);
+  assert.deepEqual(await execute('createUpload', file, member, 'command_create1'), checked);
   assert.equal(await partCount(file.uploadId), 1);
   // Someone else's file, a file uploaded for another Chat, and a file that is already in a message.
   await assert.rejects(send([file.uploadId], {}, owner), { code: 'ATTACHMENT_REQUIRED' });
@@ -221,7 +234,7 @@ test('attachments: a cancelled or expired draft frees quota and the sweep reclai
   // A day later: none of it can be sent or added to.
   now += 24 * 60 * 60 * 1000;
   await assert.rejects(send([kept[1].uploadId]), { code: 'UPLOAD_EXPIRED' });
-  await assert.rejects(execute('putUploadPart', { uploadId: waiting.uploadId, index: 0, data: small.toString('base64') }), { code: 'UPLOAD_EXPIRED' });
+  await assert.rejects(execute('putUploadParts', { uploadId: waiting.uploadId, index: 0, data: [small.toString('base64')] }), { code: 'UPLOAD_EXPIRED' });
   await assert.rejects(execute('finalizeUpload', { uploadId: waiting.uploadId }), { code: 'UPLOAD_EXPIRED' });
   assert.deepEqual((({ state, code }) => [state, code])(await execute('finalizeUpload', { uploadId: kept[1].uploadId })), ['failed', 'UPLOAD_EXPIRED']);
   // The member's next upload releases their expired quota. The sweep reclaims everyone's parts.
@@ -253,19 +266,19 @@ test('attachments: a file taken back, a recalled message and a member who left e
   const change = (await db.doc(`teams/${teamId}/conversations/${chat}/changes/change_revoke1`).get()).data();
   assert.deepEqual([change.operation, change.messageId, change.actorUid, change.seq], ['edit', sent.messageId, member.uid, after.lastChangeSeq]);
   assert.equal((await uploadData(first.uploadId)).state, 'revoked');
-  for (const reader of [owner, member]) await assert.rejects(execute('readAttachmentPart', { attachmentId: first.uploadId, index: 0 }, reader), { code: 'ATTACHMENT_REVOKED' });
+  for (const reader of [owner, member]) await assert.rejects(execute('readAttachmentParts', { attachmentId: first.uploadId, index: 0 }, reader), { code: 'ATTACHMENT_REVOKED' });
   assert.equal((await download(second.uploadId, owner)).toString(), 'notes');
   // Recalled through the service: its files go with it.
   await messages.execute(member, { action: 'mutate', teamId, generation: 1, conversationId: chat, messageId: sent.messageId, changeId: 'change_recall1', operation: 'recall', text: '' });
   assert.equal((await uploadData(second.uploadId)).state, 'revoked');
-  await assert.rejects(execute('readAttachmentPart', { attachmentId: second.uploadId, index: 0 }, owner), { code: 'ATTACHMENT_REVOKED' });
+  await assert.rejects(execute('readAttachmentParts', { attachmentId: second.uploadId, index: 0 }, owner), { code: 'ATTACHMENT_REVOKED' });
   await sweepUploads(db, now);
   assert.deepEqual([await partCount(first.uploadId), await partCount(second.uploadId)], [0, 0]);
   // A member who was removed reads nothing more, with the id they already know; back in the team as a new member they are a reader again like for the messages.
   const fourth = await upload(picture, {}, owner), kept = await send([fourth.uploadId], {}, owner);
   assert.equal(sha(await download(fourth.uploadId, member)), sha(picture));
   await teams.execute(owner, { action: 'remove', teamId, uid: member.uid, generation: 1 });
-  await assert.rejects(execute('readAttachmentPart', { attachmentId: fourth.uploadId, index: 0 }, member), { code: 'MEMBERSHIP_REQUIRED' });
+  await assert.rejects(execute('readAttachmentParts', { attachmentId: fourth.uploadId, index: 0 }, member), { code: 'MEMBERSHIP_REQUIRED' });
   assert.equal((await messageData(kept.messageId)).attachments.length, 1);
 });
 
@@ -278,7 +291,7 @@ test('attachments: a request to a Bot carries its files, and the Bot’s maintai
   const message = await messageData(asked.messageId, botChat);
   assert.deepEqual([message.attachments[0].sha256, message.taskIds, message.mentions], [sha(picture), [asked.tasks[0].taskId], [`shared_bot:${botId}`]]);
   assert.equal(sha(await download(file.uploadId, owner)), sha(picture), 'the maintainer’s host');
-  await assert.rejects(execute('readAttachmentPart', { attachmentId: file.uploadId, index: 0 }, other), { code: 'CONVERSATION_REQUIRED' });
+  await assert.rejects(execute('readAttachmentParts', { attachmentId: file.uploadId, index: 0 }, other), { code: 'CONVERSATION_REQUIRED' });
   // A Bot DM takes no message without its Bot, with or without a file.
   const second = await upload(picture, { conversationId: botChat });
   await assert.rejects(send([second.uploadId], { conversationId: botChat }), { code: 'INVALID_BOT_TARGET' });
@@ -378,13 +391,29 @@ test('media: recall at the video size limit seals all shards and concurrent swee
   clip.copy(video);
   video.writeUInt32BE(video.length - clip.length, clip.length);
   video.write('free', clip.length + 4);
-  const file = await upload(video, { conversationId, name: 'limit.mp4', mime: 'video/mp4' });
+  const handle = createTeamsHandler({ store: teams, verifyToken: async token => ({ uid: token }) });
+  const post = (body, actor) => handle(new Request('https://fixture.invalid/v1/teams/messages', {
+    method: 'POST', headers: { Authorization: `Bearer ${actor.uid}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }));
+  const requests = [];
+  const call = async (action, payload, actor) => {
+    requests.push(action);
+    const response = await post(command(action, payload), actor), body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body.error ?? {}));
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    return body;
+  };
+  const tooLong = await post(command('finalizeUpload', { uploadId: 'x'.repeat(1024 * 1024) }), member);
+  assert.deepEqual([tooLong.status, (await tooLong.json()).error?.code], [413, 'REQUEST_TOO_LARGE']);
+  const file = await upload(video, { conversationId, name: 'limit.mp4', mime: 'video/mp4' }, member, call);
   assert.equal(file.result.state, 'verified');
   const sent = await send([file.uploadId], { conversationId });
+  assert.equal(sha(await download(file.uploadId, owner, call)), sha(video));
+  assert.deepEqual(requests, ['createUpload', ...Array(5).fill('putUploadParts'), 'finalizeUpload', ...Array(3).fill('readAttachmentParts')]);
   await messages.execute(member, { action: 'mutate', teamId, generation: 1, conversationId,
     messageId: sent.messageId, changeId: 'change_recall_limit', operation: 'recall', text: '' });
   assert.equal((await uploadData(file.uploadId)).state, 'revoked');
-  await assert.rejects(download(file.uploadId, owner), { code: 'ATTACHMENT_REVOKED' });
+  await assert.rejects(execute('readAttachmentParts', { attachmentId: file.uploadId, index: 5 }, owner), { code: 'ATTACHMENT_REVOKED' });
   assert.equal(await partCount(file.uploadId), file.result.parts);
   await Promise.all([sweepUploads(db, now), sweepUploads(db, now)]);
   assert.equal(await partCount(file.uploadId), 0);

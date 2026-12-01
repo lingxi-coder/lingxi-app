@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { TeamConversationError, conversationRecord } from './team-conversations.mjs';
 import { ChannelError } from './channel-settings.mjs';
 import { TeamMessagesStore, TeamMessageError } from './team-messages.mjs';
+import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
 import { SharedBotError, SharedBotsStore } from './shared-bots.mjs';
 import { HostedBotServiceError, HostedBotServices, SERVICE_PREFIX } from './hosted-bot-service.mjs';
 
@@ -351,7 +352,7 @@ export function teamProfileBodyLimit(path) {
   return TEAM_PROFILE_PATH.test(path) ? 80 * 1024 : undefined;
 }
 
-async function boundedDatasetBody(request, limit) {
+async function boundedBody(request, limit) {
   if (Number(request.headers.get('Content-Length')) > limit) fail(413, 'REQUEST_TOO_LARGE');
   const reader = request.body?.getReader();
   let raw = '';
@@ -405,7 +406,7 @@ export function createTeamsHandler({ store, friends, inbox, data, datasets, data
       if (path === '/v1/teams/visualizations' && request.method === 'POST') {
         if (!visualizations) fail(404, 'VISUALIZATION_UNAVAILABLE');
         const user = await identity();
-        const raw = await boundedDatasetBody(request, 3 * 1024 * 1024);
+        const raw = await boundedBody(request, 3 * 1024 * 1024);
         let body;
         try { body = JSON.parse(raw); } catch { fail(400, 'INVALID_JSON'); }
         return reply(await visualizations.execute(user, bearer[1], body));
@@ -413,7 +414,7 @@ export function createTeamsHandler({ store, friends, inbox, data, datasets, data
       // Core authenticates forwarded commands. Product-side operations still
       // require the full verified identity before touching product resources.
       if (datasets && !inbox && (path === datasetPath || path === capturePath) && request.method === 'POST') {
-        const raw = await boundedDatasetBody(request, datasetBodyLimit(path));
+        const raw = await boundedBody(request, datasetBodyLimit(path));
         let body;
         try { body = JSON.parse(raw); } catch { fail(400, 'INVALID_JSON'); }
         if (path === capturePath && body?.command?.action !== 'publishCapture') fail(400, 'INVALID_DATA_REQUEST');
@@ -443,19 +444,22 @@ export function createTeamsHandler({ store, friends, inbox, data, datasets, data
       if (detail && detail[1] !== 'session' && request.method === 'GET') return reply(await store.detail(user.uid, detail[1]));
       const profile = TEAM_PROFILE_PATH.exec(path);
       if (profile && request.method === 'POST') {
-        const raw = await boundedDatasetBody(request, teamProfileBodyLimit(path));
+        const raw = await boundedBody(request, teamProfileBodyLimit(path));
         let body;
         try { body = JSON.parse(raw); } catch { fail(400, 'INVALID_JSON'); }
         if (body?.teamId !== profile[1]) fail(400, 'INVALID_INPUT');
         return reply(await store.updateProfile(user.uid, body));
       }
       if (request.method !== 'POST' || !['/v1/teams', '/v1/teams/session', '/v1/teams/messages', '/v1/services', ...(data ? ['/v1/teams/data'] : []), ...(datasetPages ? ['/v1/teams/dataset-pages'] : []), ...(friends ? ['/v1/friends'] : [])].includes(path)) fail(404, 'NOT_FOUND');
-      const raw = path === pagesPath ? await boundedDatasetBody(request, datasetBodyLimit(path)) : await request.text();
-      const size = Buffer.byteLength(raw);
+      const messagesPath = path === '/v1/teams/messages';
       const limit = { '/v1/teams/dataset-pages': 3 * 1024 * 1024, '/v1/teams/data': 3 * 1024 * 1024, '/v1/teams/messages': 1048576 }[path] ?? 16384;
-      if (size > limit) fail(413, 'REQUEST_TOO_LARGE');
+      const raw = messagesPath ? await boundedBody(request, attachmentWriteRequestBytes)
+        : path === pagesPath ? await boundedBody(request, datasetBodyLimit(path)) : await request.text();
+      const size = Buffer.byteLength(raw);
+      if (!messagesPath && size > limit) fail(413, 'REQUEST_TOO_LARGE');
       let body;
-      try { body = JSON.parse(raw); } catch { fail(400, 'INVALID_JSON'); }
+      try { body = JSON.parse(raw); } catch { fail(size > limit ? 413 : 400, size > limit ? 'REQUEST_TOO_LARGE' : 'INVALID_JSON'); }
+      if (messagesPath && size > limit && (body?.action !== 'putUploadParts' || body.serviceId !== undefined)) fail(413, 'REQUEST_TOO_LARGE');
       if (path === '/v1/teams/session') {
         z.object({}).strict().parse(body);
         return reply({ uid: user.uid, customToken: await createCustomToken(user.uid) });

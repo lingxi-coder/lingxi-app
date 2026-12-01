@@ -61,6 +61,10 @@ internal data class TeamFileRefusal(val name: String, val code: String, val byte
 internal object TeamAttachments {
     const val PART_BYTES = 700 * 1024
     const val FILE_BYTES = 10 * 1024 * 1024
+    const val MAX_PARTS = (FILE_BYTES + PART_BYTES - 1) / PART_BYTES
+    const val ENCODED_PART_BYTES = 4 * ((PART_BYTES + 2) / 3)
+    const val UPLOAD_BATCH_PARTS = 3
+    const val DOWNLOAD_BATCH_PARTS = 5
     const val MESSAGE_FILES = 5
     const val MESSAGE_BYTES = 20 * 1024 * 1024
     val TYPES = listOf("image/png", "image/jpeg", "application/pdf", "text/plain", "audio/wav", "video/mp4")
@@ -214,13 +218,49 @@ internal object TeamAttachments {
     fun isFinal(code: String): Boolean = code.startsWith("UPLOAD_") || code.startsWith("ATTACHMENT_") || code.startsWith("INVALID_") ||
         code in setOf("CONVERSATION_REQUIRED", "MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "SIGN_IN_REQUIRED", "REQUEST_TOO_LARGE", "COMMAND_ID_CONFLICT")
 
-    /** A file of a message put together from its parts and checked against what the message says it is. */
-    fun assemble(parts: List<String>, file: TeamMessageAttachment): ByteArray {
-        val out = java.io.ByteArrayOutputStream(file.byteLength)
-        for (part in parts) out.write(try { Base64.getDecoder().decode(part) } catch (_: IllegalArgumentException) { throw TeamMessageFailure("ATTACHMENT_DAMAGED") })
-        val bytes = out.toByteArray()
-        if (bytes.size != file.byteLength || sha256Hex(bytes) != file.sha256) throw TeamMessageFailure("ATTACHMENT_DAMAGED")
-        return bytes
+    fun boundedInt(value: Any?, range: IntRange): Int? {
+        val number = value as? Number ?: return null
+        val integer = number.toInt()
+        return integer.takeIf { it in range && number.toDouble() == it.toDouble() }
+    }
+
+    /** Assembles each page into the same exact-sized buffer and checks the whole file against the message. */
+    class Download(private val file: TeamMessageAttachment) {
+        private val bytes = ByteArray(file.byteLength.takeIf { it in 1..FILE_BYTES } ?: damaged())
+        private var totalParts: Int? = null
+        private var written = 0
+        var nextIndex = 0
+            private set
+        val complete get() = nextIndex == totalParts
+
+        fun append(page: JSONObject) {
+            val parts = boundedInt(page.opt("parts"), 1..MAX_PARTS) ?: damaged()
+            val index = boundedInt(page.opt("index"), 0 until parts) ?: damaged()
+            val data = page.optJSONArray("data") ?: damaged()
+            if (page.opt("attachmentId") != file.attachmentId || index != nextIndex ||
+                (totalParts != null && parts != totalParts) ||
+                data.length() !in 1..minOf(DOWNLOAD_BATCH_PARTS, parts - index)
+            ) damaged()
+
+            val decoder = Base64.getDecoder()
+            for (partIndex in 0 until data.length()) {
+                val encoded = data.opt(partIndex) as? String ?: damaged()
+                if (encoded.length !in 4..ENCODED_PART_BYTES) damaged()
+                val part = try { decoder.decode(encoded) } catch (_: IllegalArgumentException) { damaged() }
+                if (part.size !in 1..minOf(PART_BYTES, bytes.size - written)) damaged()
+                part.copyInto(bytes, written)
+                written += part.size
+            }
+            totalParts = parts
+            nextIndex += data.length()
+        }
+
+        fun finish(): ByteArray {
+            if (!complete || written != bytes.size || sha256Hex(bytes) != file.sha256) damaged()
+            return bytes
+        }
+
+        private fun damaged(): Nothing = throw TeamMessageFailure("ATTACHMENT_DAMAGED")
     }
 
     /** What a picture's bytes are: `image/png` or `image/jpeg` by their first bytes, null for anything else (which is made into a JPEG before it is sent). */

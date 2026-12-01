@@ -12,7 +12,7 @@ import { contentPreview, messagePreview } from './team-message-preview.mjs';
 import { channelMessageFields, countPostReply, mayPost } from './channel-settings.mjs';
 import { prepareSharedConversation } from './team-conversations.mjs';
 import { effectiveScope, emptyScope, scopeSize, withinPublished } from './bot-scope.mjs';
-import { attachable, cancelUpload, createUpload, finalizeUpload, putUploadPart, readAttachmentPart, revokeAttachment, taskFiles } from './team-attachments.mjs';
+import { attachable, cancelUpload, createUpload, finalizeUpload, putUploadParts, readAttachmentParts, revokeAttachment, taskFiles } from './team-attachments.mjs';
 import { approvalMs, approvalOutcome, approveReply, endSuperseded, listHeldReplies, rejectReply, supersedable } from './held-replies.mjs';
 import { bidReply, openRound, openRounds, roundState, voidRounds } from './reply-rounds.mjs';
 import { addressedBots } from './bot-address.mjs';
@@ -31,7 +31,7 @@ const grantPermit = (command, targetEpoch) => command.payload.permitNonce === un
     command.payload.deploymentId, command.payload.taskId, targetEpoch, command.payload.permitNonce);
 const nowDay = now => new Date(now).toISOString().slice(0, 10);
 const memberIdentity = (uid, member) => ({ uid, generation: member.generation });
-const readActions = new Set(['getTask', 'listTasks', 'listTriage', 'listHeldReplies', 'readArtifact', 'listArtifactRevisions', 'listSharedBots', 'listHostTasks', 'prepareTask', 'validateTask', 'listOperations', 'readTaskList', 'readList', 'listHistory', 'getTransfer', 'readTransferPart', 'readAttachmentPart']);
+const readActions = new Set(['getTask', 'listTasks', 'listTriage', 'listHeldReplies', 'readArtifact', 'listArtifactRevisions', 'listSharedBots', 'listHostTasks', 'prepareTask', 'validateTask', 'listOperations', 'readTaskList', 'readList', 'listHistory', 'getTransfer', 'readTransferPart', 'readAttachmentParts']);
 /** An offer to hand a Bot over is open for seven days. */
 const transferMs = 7 * 24 * 60 * 60 * 1000, openTransfer = state => state === 'offered' || state === 'accepted';
 const revisionLimit = 200;
@@ -170,13 +170,15 @@ export class SharedBotsStore {
         // A start/continue grant is an unrepeatable capability, never a replayable receipt.
         if (grantsCapability(action) && receipt.granted === true) return { execute: false, taskId: p.taskId };
         // Reads recheck current ACL below; a cached read receipt must not bypass revocation.
-        if (!grantsCapability(action) && !readActions.has(action)) return receipt.response;
+        // Reopening an upload reports its current state and committed part indices.
+        if (action !== 'createUpload' && !grantsCapability(action) && !readActions.has(action)) return receipt.response;
       }
       if (privateTaskBlocked.has(action) && (await tx.get(team.collection('tasks').doc(p.taskId))).data()?.privateDataSource) {
         deny(403, 'DATA_PRIVATE_TASK');
       }
       const teamDirectory = !service && teamDoc.data().kind !== 'pair';
-      const context = { tx, team, self, identity, user, command, now, service, teamDirectory, datasetShare, fromPage: Boolean(pageAuthority), visualizationOutput };
+      const context = { tx, team, self, identity, user, command, now, service, teamDirectory, datasetShare, fromPage: Boolean(pageAuthority), visualizationOutput,
+        replayed: Boolean(receipt) };
       // A service takes only the commands its scope lists and applies its own gates; what it returns runs after the command.
       const leave = service ? await serviceScope.enter({ tx, root: team, service: teamDoc.data(), self, identity, action, payload: p, now,
         liveState: task => taskView(task, now).state }) : undefined;
@@ -237,14 +239,14 @@ export class SharedBotsStore {
       else if (action === 'bidReply') response = await bidReply(this, context);
       else if (action === 'listTriage') response = await this.triageLog(context);
       else if (action === 'createUpload') response = await createUpload(this, context);
-      else if (action === 'putUploadPart') response = await putUploadPart(this, context);
+      else if (action === 'putUploadParts') response = await putUploadParts(this, context);
       else if (action === 'finalizeUpload') response = await finalizeUpload(this, context);
       else if (action === 'cancelUpload') response = await cancelUpload(this, context);
-      else if (action === 'readAttachmentPart') response = await readAttachmentPart(this, context);
+      else if (action === 'readAttachmentParts') response = await readAttachmentParts(this, context);
       else if (action === 'revokeAttachment') response = await revokeAttachment(this, context);
       else deny(400, 'INVALID_INPUT');
       leave?.(response);
-      if (!readActions.has(action)) {
+      if (!readActions.has(action) && !(action === 'createUpload' && receipt)) {
         const saved = { schemaVersion: 1, requestDigest,
           response: grantsCapability(action) ? { execute: false, taskId: p.taskId } : response, at: now,
           ...(grantsCapability(action) ? { granted: response.execute === true } : {}) };

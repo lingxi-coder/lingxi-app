@@ -352,7 +352,7 @@ test('supersede: a media-only channel message closes held replies and open round
     const uploadId = `voice_upload_${n}`;
     await execute('createUpload', { conversationId: channel, uploadId, name: 'voice.wav', mime: 'audio/wav',
       byteLength: bytes.length, sha256 }, member);
-    await execute('putUploadPart', { uploadId, index: 0, data: bytes.toString('base64') }, member);
+    await execute('putUploadParts', { uploadId, index: 0, data: [bytes.toString('base64')] }, member);
     await execute('finalizeUpload', { uploadId }, member);
     return execute('submit', { conversationId: channel, messageId: messageId(channel, n),
       changeId: `change_voice${n}`, text: '', targets: [], attachments: [uploadId] }, member);

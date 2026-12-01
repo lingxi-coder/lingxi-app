@@ -32,9 +32,9 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
     stops.set(key, onSnapshot(collection(db, path[0]!, ...path.slice(1)), { includeMetadataChanges: true },
       snapshot => emit(snapshot.metadata.fromCache), () => { stops.get(key)?.(); stops.delete(key); failed.set(key, generation); emit(true); }));
   };
-  const checked = async <T>(path = '', body?: unknown): Promise<T> => {
+  const checked = async <T>(path = '', body?: unknown, signal?: AbortSignal): Promise<T> => {
     if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');
-    const result = await request<T>(path, body);
+    const result = await request<T>(path, body, signal);
     if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');
     return result;
   };
@@ -56,7 +56,7 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
     datasets: <T>(request: Record<string, unknown>) => request.action === 'page' ? checked<T>('/dataset-pages', request.request)
       : request.action === 'teamVisualization' ? checked<T>('/visualizations', request.request) : checked<T>('/datasets', request),
     data: <T>(input: DataRequest) => checked<T>('/data', input),
-    messages: <T>(command: MessageCommand) => checked<T>('/messages', command),
+    messages: <T>(command: MessageCommand, signal?: AbortSignal) => checked<T>('/messages', command, signal),
     async historyPage(scope,conversationId,beforeSeq) {
       if(closed || currentUid()!==user.uid) throw new Error('INVALID_SESSION');
       const rows=await readFirestoreMessagePage(firestore,db,scope,conversationId,beforeSeq,user.uid);

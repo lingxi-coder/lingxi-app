@@ -61,19 +61,39 @@ struct TeamUploadView: Decodable, Sendable {
     let state: String
     let parts: Int
     let partBytes: Int
+    let received: [Int]?
     var code: String? = nil
-}
 
-/// One part of a file read back.
-struct TeamAttachmentPart: Decodable, Sendable {
-    let parts: Int
-    let data: String
+    func uploadPlan(byteLength: Int) throws -> (sent: Int, pending: [(indices: Range<Int>, newBytes: Int)]) {
+        guard state == "uploading", (1...TeamAttachments.fileBytes).contains(byteLength),
+              partBytes == TeamAttachments.partBytes, parts == TeamAttachments.partCount(byteLength) else {
+            throw TeamMessageFailure(code: code ?? "UPLOAD_FAILED")
+        }
+        let present = Set(received ?? [])
+        guard present.allSatisfy((0..<parts).contains) else { throw TeamMessageFailure(code: "UPLOAD_FAILED") }
+        func bytes(in indices: some Sequence<Int>) -> Int {
+            indices.reduce(0) { $0 + TeamAttachments.partRange($1, byteLength: byteLength).count }
+        }
+        let pending = stride(from: 0, to: parts, by: TeamAttachments.writeParts).compactMap { start -> (Range<Int>, Int)? in
+            let indices = start..<min(start + TeamAttachments.writeParts, parts)
+            let missing = bytes(in: indices.filter { !present.contains($0) })
+            return missing > 0 ? (indices, missing) : nil
+        }
+        return (bytes(in: present), pending)
+    }
 }
 
 /// The rules for files in a Team message. Foundation and CryptoKit only, so they are tested on macOS;
 /// Android has the same in `teams/TeamAttachments.kt`.
 enum TeamAttachments {
     static let partBytes = 700 * 1024, fileBytes = 10 * 1024 * 1024, messageFiles = 5, messageBytes = 20 * 1024 * 1024
+    static let writeParts = 3, readParts = 5
+    static let maxParts = (fileBytes + partBytes - 1) / partBytes
+    static func partCount(_ byteLength: Int) -> Int { byteLength > 0 ? (byteLength - 1) / partBytes + 1 : 0 }
+    static func partRange(_ index: Int, byteLength: Int) -> Range<Int> {
+        let start = index * partBytes
+        return start..<min(start + partBytes, byteLength)
+    }
     static let types = ["image/png", "image/jpeg", "application/pdf", "text/plain", "audio/wav", "video/mp4"]
     static func supportsMedia(_ kind: String) -> Bool { ["channel", "dm", "bot_dm"].contains(kind) }
     private static let textEndings = ["txt", "md", "markdown", "csv", "log"]
@@ -211,13 +231,11 @@ enum TeamAttachments {
     }
 
     static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        hex(SHA256.hash(data: data))
     }
 
-    /// The parts a file is uploaded in, in order.
-    static func parts(_ data: Data, partBytes: Int) -> [Data] {
-        guard partBytes > 0 else { return [] }
-        return stride(from: 0, to: data.count, by: partBytes).map { data.subdata(in: $0..<min(data.count, $0 + partBytes)) }
+    private static func hex(_ digest: SHA256.Digest) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Whether an answer will not change by asking again. Anything else (no connection, a busy service) is tried again.
@@ -226,15 +244,57 @@ enum TeamAttachments {
             || ["CONVERSATION_REQUIRED", "MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "SIGN_IN_REQUIRED", "INVALID_SESSION", "REQUEST_TOO_LARGE", "COMMAND_ID_CONFLICT"].contains(code)
     }
 
-    /// A file of a message put together from its parts and checked against what the message says it is.
-    static func assemble(_ parts: [String], file: TeamMessageAttachment) throws -> Data {
-        var data = Data()
-        for part in parts {
-            guard let bytes = Data(base64Encoded: part) else { throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED") }
-            data.append(bytes)
+    /// Owns the file's assembly buffer and consumes one response at a time off the main actor.
+    actor Download {
+        private struct Batch: Decodable {
+            let attachmentId: String
+            let index: Int
+            let parts: Int
+            let data: [String]
         }
-        guard data.count == file.byteLength, sha256Hex(data) == file.sha256 else { throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED") }
-        return data
+
+        private let file: TeamMessageAttachment
+        private let partCount: Int
+        private var data = Data()
+        private var digest = SHA256()
+        private var nextIndex = 0
+
+        init(file: TeamMessageAttachment) throws {
+            guard (1...TeamAttachments.fileBytes).contains(file.byteLength) else { throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED") }
+            self.file = file
+            partCount = TeamAttachments.partCount(file.byteLength)
+            data.reserveCapacity(file.byteLength)
+        }
+
+        func append(_ response: Data) throws -> Int? {
+            try Task.checkCancellation()
+            guard nextIndex < partCount, let batch = try? JSONDecoder().decode(Batch.self, from: response),
+                  batch.attachmentId == file.attachmentId, batch.index == nextIndex, batch.parts == partCount,
+                  (1...min(TeamAttachments.readParts, partCount - nextIndex)).contains(batch.data.count) else {
+                throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED")
+            }
+            for part in batch.data {
+                try Task.checkCancellation()
+                let count = TeamAttachments.partRange(nextIndex, byteLength: file.byteLength).count
+                guard part.utf8.count == 4 * ((count + 2) / 3),
+                      let bytes = Data(base64Encoded: part), bytes.count == count else {
+                    throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED")
+                }
+                data.append(bytes)
+                digest.update(data: bytes)
+                nextIndex += 1
+            }
+            return nextIndex < partCount ? nextIndex : nil
+        }
+
+        func finish() throws -> Data {
+            try Task.checkCancellation()
+            guard nextIndex == partCount, data.count == file.byteLength,
+                  TeamAttachments.hex(digest.finalize()) == file.sha256 else {
+                throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED")
+            }
+            return data
+        }
     }
 
     /// What a picture's bytes are: `image/png` or `image/jpeg` by their first bytes, `nil` for anything else (which is

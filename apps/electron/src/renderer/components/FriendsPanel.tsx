@@ -25,7 +25,7 @@ export function FriendsPanel({ friends, locale, initialCode, onCodeHandled, onSh
   return (
     // The capture sees the press before the control does, so the page is already the Friends page when the control opens a chat or a dialog.
     <div className="no-drag friends-sidebar" style={hostStyle} onClickCapture={onShowFriends}>
-      <FriendsSidebar workspace={workspace} snapshot={snapshot} locale={locale} />
+      <FriendsSidebar workspace={workspace} snapshot={snapshot} locale={locale} compactSentRequests />
       {initialCode ? <FriendLinkDialog key={initialCode} workspace={workspace} locale={locale} code={initialCode} onClose={() => onCodeHandled(initialCode)} /> : null}
     </div>
   );

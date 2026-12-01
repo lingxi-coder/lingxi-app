@@ -21,6 +21,7 @@ export interface FriendsViewProps {
 export interface FriendsSidebarProps extends FriendsViewProps {
   /** The current time, for the "Yesterday" and weekday labels. Defaults to now. */
   now?: number | Date;
+  compactSentRequests?: boolean;
 }
 
 /**
@@ -29,7 +30,7 @@ export interface FriendsSidebarProps extends FriendsViewProps {
  * The friends are one tab stop: the arrow keys, Home and End move between the rows, and a row's menu (View profile, Shared Bots, Remove friend)
  * opens from its more button, a right click, the Menu key or Shift+F10.
  */
-export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now }: FriendsSidebarProps): ReactElement {
+export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now, compactSentRequests }: FriendsSidebarProps): ReactElement {
   const t = useTeamsText(locale);
   const tag = intlTag(locale);
   const collator = useMemo(() => friendCollator(tag), [tag]);
@@ -118,7 +119,7 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now 
           <div className="tw-section-head"><h3 id="tw-friends-requests">{t('friends_section_requests')}</h3></div>
           <Requests title={t('friends_requests_received')} cards={sections.received} kind="received" workspace={workspace} locale={locale} renderAvatar={renderAvatar}
             onAccepted={name => setNotice(t('friends_now_friends_fmt', name))} />
-          <Requests title={t('friends_requests_sent')} cards={sections.sent} kind="sent" workspace={workspace} locale={locale} renderAvatar={renderAvatar} />
+          <Requests title={t('friends_requests_sent')} cards={sections.sent} kind="sent" workspace={workspace} locale={locale} renderAvatar={renderAvatar} compact={compactSentRequests} />
         </section> : null}
         <input type="search" className="tw-friends-filter" aria-label={t('friends_filter_placeholder')} placeholder={t('friends_filter_placeholder')}
           value={query} onChange={event => setQuery(event.target.value)} />
@@ -173,8 +174,8 @@ function FriendRow({ card, uid, locale, tag, now, renderAvatar, selected, tabSto
 }
 
 /** One group of requests (D4): at most 20 rows, then "Show all (n)". A row is disabled while one of its actions runs. */
-function Requests({ title, cards, kind, workspace, locale, renderAvatar, onAccepted }: {
-  title: string; cards: FriendCard[]; kind: 'received' | 'sent'; workspace: FriendsWorkspace; locale: string; renderAvatar?: RenderAvatar; onAccepted?(name: string): void;
+function Requests({ title, cards, kind, workspace, locale, renderAvatar, compact, onAccepted }: {
+  title: string; cards: FriendCard[]; kind: 'received' | 'sent'; workspace: FriendsWorkspace; locale: string; renderAvatar?: RenderAvatar; compact?: boolean; onAccepted?(name: string): void;
 }): ReactElement | null {
   const t = useTeamsText(locale);
   const [all, setAll] = useState(false);
@@ -188,23 +189,25 @@ function Requests({ title, cards, kind, workspace, locale, renderAvatar, onAccep
     setBusy(undefined);
     if (code) setFailed({ uid: card.uid, code }); else if (action === 'accept') onAccepted?.(card.displayName);
   };
-  return <div className="tw-friends-requests">
+  return <div className="tw-friends-requests tw-friend-request-group">
     <h4 className="tw-friends-group">{title}</h4>
     <ul className="tw-people" aria-label={title}>
-      {shown.map(card => <li key={card.uid} className="tw-request" aria-busy={busy === card.uid}>
-        <Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={40} render={renderAvatar} />
+      {shown.map(card => <li key={card.uid} className="tw-request" data-compact={compact || undefined} aria-busy={busy === card.uid}>
+        <Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={32} render={renderAvatar} photo={card.avatar} />
         <div className="tw-person-text">
           <b>{card.displayName}</b>
-          {card.handle ? <small>@{card.handle}</small> : null}
-          {card.note ? <small className="tw-request-note">{card.note}</small> : null}
-          {kind === 'sent' ? <small>{t('friends_request_sent')}</small> : null}
+          {card.handle ? <small className="tw-request-handle" title={`@${card.handle}`}>@{card.handle}</small> : null}
+          {card.note ? <small className="tw-request-note" title={card.note}>{card.note}</small> : null}
+          {kind === 'sent' && !compact ? <small>{t('friends_request_sent')}</small> : null}
           {failed?.uid === card.uid ? <small role="alert" className="tw-error">{friendsErrorText(failed.code, locale)}</small> : null}
         </div>
         <div className="tw-person-actions">
           {kind === 'received' ? <>
             <button type="button" className="tw-primary" disabled={busy === card.uid} onClick={() => void act(card, 'accept')}>{t('friends_request_accept')}</button>
             <button type="button" disabled={busy === card.uid} onClick={() => void act(card, 'decline')}>{t('friends_request_decline')}</button>
-          </> : <button type="button" disabled={busy === card.uid} onClick={() => void act(card, 'cancel')}>{t('friends_request_cancel')}</button>}
+          </> : <button type="button" title={compact ? t('friends_request_cancel') : undefined} disabled={busy === card.uid} onClick={() => void act(card, 'cancel')}>
+            {t(compact ? 'common_cancel' : 'friends_request_cancel')}
+          </button>}
         </div>
       </li>)}
     </ul>

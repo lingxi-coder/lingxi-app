@@ -62,8 +62,13 @@ export type ProviderConnectionInput =
 export interface QueryCapabilities { aggregate: boolean; or: boolean; startsWith: boolean; keyset: boolean }
 export interface ProviderCapabilities { catalog: boolean; query: QueryCapabilities; snapshot: boolean; write: boolean | null }
 
+/** Where a provider runs. `desktop`: the owner's Mac, with the credential in its keychain. `cloud`: the Data service, with the credential sealed there. */
+export type ProviderPlane = 'desktop' | 'cloud';
+
 export interface ProviderRow {
   provider: string;
+  /** The Desktop lists and manages only its own plane here; a cloud provider is a `CloudProviderRow`. */
+  plane: 'desktop';
   kind: ProviderKind;
   name: string;
   /** The computer the provider was added on. */
@@ -83,6 +88,24 @@ export interface ProviderRow {
   secretSet?: boolean;
   /** The host's own view of the provider; absent when the host is not running or does not know it. */
   host?: { connected: boolean; error: string | null; served: number };
+}
+/**
+ * A provider the Data service runs for its owner. It has no host key, no device and no keychain item: it is always online, the
+ * credential is never returned (only `secretSet`), and `hint` is the part of it a person may see (a host, a user or a bucket).
+ */
+export interface CloudProviderRow {
+  provider: string;
+  plane: 'cloud';
+  kind: ProviderKind;
+  name: string;
+  version: number;
+  enabled: boolean;
+  online: true;
+  capabilities: ProviderCapabilities;
+  /** The connection without its credential. */
+  connection: Record<string, unknown>;
+  secretSet: boolean;
+  hint: string;
 }
 export interface ProviderList {
   /** Whether this computer can run the host (macOS with the LingXi Data program). */

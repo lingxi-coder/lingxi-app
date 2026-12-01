@@ -9,8 +9,17 @@ import { TeamMessagesStore } from './team-messages.mjs';
 /** Every Core call has this long; a host's `liveHost` waits for an offer up to 20 s, so it alone is given 5 s more than that. */
 const commandTimeoutMs = 30_000;
 const liveHostTimeoutMs = 25_000;
-/** Core's provider and live-session refusals (contract `live.errors` and `backing.liveDataset`): the one thing a client must tell apart from a plain 4xx or 503. */
-const coreRefusals = new Set(['PROVIDER_OFFLINE', 'LIVE_GRANT_CHANGED', 'PROVIDER_IN_USE', 'LIVE_DATASET', 'NOT_LIVE_DATASET', 'LIVE_PARTITION_UNAVAILABLE']);
+/**
+ * Core's refusals (contract `providers.errors`, `live.errors`, `backing.liveDataset` and `query.errors`): each keeps its own code and status, because a client must tell it from a plain 4xx or 503.
+ * The uppercase codes are the service's; the lowercase ones are a query's (422) or a provider server that could not be reached or answered (502). None carries text.
+ */
+const coreRefusals = new Set([
+  'PROVIDER_OFFLINE', 'LIVE_GRANT_CHANGED', 'PROVIDER_IN_USE', 'LIVE_DATASET', 'NOT_LIVE_DATASET', 'LIVE_PARTITION_UNAVAILABLE',
+  'PROVIDER_BUSY', 'PROVIDER_DISABLED', 'PROVIDER_ADDRESS', 'PROVIDER_CREDENTIAL', 'PROVIDER_PLANE',
+  'USE_OPEN_LIVE', 'USE_QUERY_LIVE', 'USE_CAPTURE_REPORT', 'USE_PREPARE_CAPTURE',
+  'invalid_query', 'limit_exceeded', 'projection_exceeds_grant', 'unsupported_by_provider', 'partition_empty', 'scan_budget_exceeded',
+  'provider_unavailable',
+]);
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
 const projection = z.object({ fields: z.array(id).min(1).max(64).optional(),
@@ -45,6 +54,7 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
     }
     verifiedUntil = Date.now() + 60_000;
   }
+  /** `body` may carry a cloud provider's credential (`registerProvider`, `updateProvider`): it goes to Core as it is, and neither it nor Core's reply is ever logged or put in an error. */
   async function forward(path, authorization, body, signal, delegated = false, timeoutMs = commandTimeoutMs) {
     checking ??= checkContract().finally(() => { checking = undefined; });
     await checking;

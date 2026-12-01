@@ -13,7 +13,7 @@ const caps = (query: Partial<QueryCapabilities> = {}): ProviderRow['capabilities
   catalog: true, query: { aggregate: true, or: true, startsWith: true, keyset: true, ...query }, snapshot: false, write: null,
 });
 const row = (provider: string, patch: Partial<ProviderRow> = {}): ProviderRow => ({
-  provider, kind: 'postgres', name: provider, device: 'Mac A', version: 1, registered: true, enabled: true, online: true, capabilities: caps(), mine: true, ...patch,
+  provider, plane: 'desktop', kind: 'postgres', name: provider, device: 'Mac A', version: 1, registered: true, enabled: true, online: true, capabilities: caps(), mine: true, ...patch,
 });
 const column = (name: string, shape: Record<string, unknown>, patch: Partial<CatalogColumn> = {}): CatalogColumn => ({ name, shape, nullable: false, native: 'x', ...patch });
 const orders: CatalogTable = {
@@ -35,20 +35,20 @@ test('a provider is online, offline, off, on another computer or never registere
 test('provider groups are listed by name; only one configured here, registered and on can be browsed; providers only live datasets name come last', () => {
   const nodes = providerNodes(
     [row('p2', { name: 'Warehouse' }), row('p1', { name: 'Analytics', mine: false }), row('p3', { name: 'Archive', enabled: false })],
-    new Map([['p9', { id: 'p9', name: 'Friend DB', online: true }], ['p2', { id: 'p2', name: 'Warehouse', online: true }]]),
+    new Map([['p9', { id: 'p9', name: 'Friend DB', plane: 'desktop', online: true }], ['p2', { id: 'p2', name: 'Warehouse', plane: 'desktop', online: true }]]),
   );
   assert.deepEqual(nodes.map(node => [node.name, node.state, node.browsable]), [
     ['Analytics', 'elsewhere', false], ['Archive', 'disabled', false], ['Warehouse', 'online', true], ['Friend DB', 'online', false],
   ]);
   assert.equal(nodes.at(-1)!.kind, undefined, 'a provider known only from a live dataset has no configuration to show');
   // Web lists no providers: the live datasets still name theirs.
-  assert.deepEqual(providerNodes(undefined, new Map([['p9', { id: 'p9', name: 'Friend DB', online: false }]])).map(node => [node.name, node.state, node.browsable]), [['Friend DB', 'offline', false]]);
+  assert.deepEqual(providerNodes(undefined, new Map([['p9', { id: 'p9', name: 'Friend DB', plane: 'desktop', online: false }]])).map(node => [node.name, node.state, node.browsable]), [['Friend DB', 'offline', false]]);
 });
 
 test('a discovered row is an own dataset, live when it names the provider it reads through; shared rows are not listed', () => {
   assert.deepEqual(discoveredDataset({ reference: { kind: 'dataset', dataset: 'd1' }, via: null }), { dataset: 'd1', live: false });
-  assert.deepEqual(discoveredDataset({ reference: { kind: 'dataset', dataset: 'd2' }, mode: 'live', provider: { id: 'p', name: 'Shop', online: true } }),
-    { dataset: 'd2', live: true, provider: { id: 'p', name: 'Shop', online: true } });
+  assert.deepEqual(discoveredDataset({ reference: { kind: 'dataset', dataset: 'd2' }, mode: 'live', provider: { id: 'p', name: 'Shop', plane: 'desktop', online: true } }),
+    { dataset: 'd2', live: true, provider: { id: 'p', name: 'Shop', plane: 'desktop', online: true } });
   assert.deepEqual(discoveredDataset({ reference: { kind: 'dataset', dataset: 'd3' }, mode: 'live', provider: null }), { dataset: 'd3', live: false }, 'no provider name, no group');
   assert.equal(discoveredDataset({ reference: { kind: 'dataset', dataset: 'd4' }, via: 'grant' }), undefined);
   assert.equal(discoveredDataset({ reference: { kind: 'record' } }), undefined);

@@ -488,6 +488,8 @@ export class DataProviders {
     const rows: ProviderRow[] = [];
     const seen = new Set<string>();
     for (const entry of registered) {
+      // A cloud provider lives in the Data service: nothing of it is here, so it is neither a registry file nor a keychain item, and this list does not show it.
+      if (entry.plane === 'cloud') continue;
       const id = String(entry.provider);
       seen.add(id);
       rows.push(await this.row(entry, local.get(id), status));
@@ -506,7 +508,7 @@ export class DataProviders {
     const live = status?.providers.find(item => item.provider === id);
     const secretSet = file?.secrets.length ? (await Promise.all(file.secrets.map(item => this.keychain.exists(item.service, item.account).catch(() => false)))).every(Boolean) : undefined;
     return {
-      provider: id, kind: entry.kind as ProviderKind, name: String(entry.name), device: String(entry.device), version: Number(entry.version),
+      provider: id, plane: 'desktop', kind: entry.kind as ProviderKind, name: String(entry.name), device: String(entry.device), version: Number(entry.version),
       registered: Number(entry.version) > 0,
       enabled: file ? file.enabled && entry.enabled !== false : entry.enabled === true, online: entry.online === true,
       capabilities: entry.capabilities as ProviderCapabilities, mine: file !== undefined,
@@ -532,7 +534,7 @@ export class DataProviders {
       await writeAtomic(file, JSON.stringify(body));
       await this.reload(context, provider);
       const check = await this.request(context, { cmd: 'check', provider }) as ProviderCheck;
-      await this.gateway(context, { operation: newOperation(), command: { action: 'registerProvider', provider, kind: input.kind, name, hostKey, device,
+      await this.gateway(context, { operation: newOperation(), command: { action: 'registerProvider', provider, kind: input.kind, name, plane: 'desktop', hostKey, device,
         capabilities: check.capabilities } });
       this.picks.delete(input.kind === 'sqlite' || input.kind === 'files' ? input.location.pick : '');
       const status = await this.hostStatus(context).catch(() => undefined);
@@ -551,6 +553,7 @@ export class DataProviders {
     const { providers } = await this.gateway<{ providers: Array<Record<string, unknown>> }>(context, { command: { action: 'listProviders' } });
     const entry = providers.find(item => item.provider === provider);
     if (!entry) throw new DataProviderError('PROVIDER_NOT_FOUND');
+    if (entry.plane === 'cloud') throw new DataProviderError('PROVIDER_PLANE');
     if (Number(entry.version) !== input.expectedVersion) throw new DataProviderError('DATA_CONFLICT');
     const local = (await this.readLocal(context.uid)).get(provider);
     if (!local && (input.connection !== undefined || input.enabled !== undefined)) throw new DataProviderError('PROVIDER_NOT_FOUND');

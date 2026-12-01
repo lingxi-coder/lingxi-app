@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore as adminFirestore } from 'firebase-admin/firestore';
-import { collection, deleteDoc, deleteField, doc, getDoc, getDocs, orderBy, query,
+import { collection, collectionGroup, deleteDoc, deleteField, doc, getDoc, getDocs, orderBy, query,
   runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { createTeamConversation, prepareSharedConversation } from '../src/team-conversations.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
@@ -234,6 +234,8 @@ test('data: providers, their live-dataset index and receipts, and live sessions 
     'dataProviders/orders_db': { owner: 'alice', kind: 'postgres', name: 'Orders', hostKey: 'k', device: 'Mac', version: 1, enabled: true },
     'dataProviders/orders_db/liveDatasets/orders': { dataset: 'orders' },
     'dataProviders/orders_db/datasetV2Operations/receipt01': { digest: 'd' },
+    'dataProviders/orders_db/dataProviderAudit/audit01': { at: 1, actor: 'alice', action: 'register', expiresAt: new Date(Date.now() + 86400000) },
+    'dataProviderSecrets/orders_db': { owner: 'alice', kid: 'k1', dek: 'd', data: 'c', hint: 'db.example.com', updatedAt: 1 },
     'datasetV2LiveSessions/session_01': { dataset: 'orders', provider: 'orders_db', requester: 'bob', status: 'waiting', expires: Date.now() + 300000 },
     'datasetV2/orders': { owner: { kind: 'user', id: 'alice' }, mode: 'live' },
   };
@@ -249,9 +251,15 @@ test('data: providers, their live-dataset index and receipts, and live sessions 
     await assertFails(getDocs(query(collection(db, 'dataProviders'), where('owner', '==', 'alice'))));
     await assertFails(getDocs(query(collection(db, 'datasetV2LiveSessions'), where('requester', '==', 'bob'))));
     await assertFails(getDocs(query(collection(db, 'dataProviders/orders_db/liveDatasets'))));
+    await assertFails(getDocs(query(collection(db, 'dataProviders/orders_db/dataProviderAudit'))));
+    await assertFails(getDocs(collectionGroup(db, 'dataProviderAudit')));
+    await assertFails(getDocs(collection(db, 'dataProviderSecrets')));
+    await assertFails(getDocs(query(collection(db, 'dataProviderSecrets'), where('owner', '==', 'alice'))));
   }
   assert.equal((await admin.doc('dataProviders/orders_db').get()).data().enabled, true);
   assert.equal((await admin.doc('datasetV2LiveSessions/session_01').get()).data().status, 'waiting');
+  assert.equal((await admin.doc('dataProviderSecrets/orders_db').get()).data().kid, 'k1');
+  assert.equal((await admin.doc('dataProviders/orders_db/dataProviderAudit/audit01').get()).data().action, 'register');
 });
 test('teams: durable wait records are server-only, even for the recipient and the Bot maintainer', options, async () => {
   const wait = { schemaVersion: 1, waitId: 'wait_0001', taskId: 'task_0001', conversationId: 'bot-chat', sharedBotId, kind: 'human_input',

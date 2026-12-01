@@ -59,7 +59,7 @@ if (reportFixture) {
     const action = { action: 'invoke', page: reference.page, version: reference.version, alias: 'report' };
     const first = await invoke(reader, 'dataset-pages', { ...action, parameters: { limit: 1 } });
     assert.deepEqual(first.reference, { kind: 'reportRelease', dataset, release });
-    assert.deepEqual(first.groups, [{ group: 'Tools', units: '10000' }]);
+    assert.deepEqual(first.groups, [{ group: 'Tools', units: '1011' }]);
     assert.deepEqual((await invoke(reader, 'dataset-pages', { ...action, parameters: { after: 'Tools' } })).groups, []);
   }
   console.log('PASS scheduled report page ' + (revoked ? 'revokes access with its task share' : 'reads immutable reader-scoped report'));
@@ -67,7 +67,7 @@ if (reportFixture) {
   process.exit(0);
 }
 const destination = { team: 'friends_01', conversation: 'friend_chat' };
-const command = (action, fields = {}, via) => ({ protocol: 3, dataset: 'orders', via, command: { action, ...fields } });
+const command = (action, fields = {}, via) => ({ protocol: 4, dataset: 'orders', via, command: { action, ...fields } });
 const audience = await invoke(owner, 'datasets', command('audience', { destination }));
 const share = { action: 'share', dataset: 'orders', operation: 'gateway-share', destination, generation: 1,
   audienceDigest: audience.audienceDigest, text: 'Orders at publication', projection: { fields: ['qty'], partitions: ['north'] } };
@@ -112,7 +112,7 @@ console.log('PASS product Teams API delivers a pinned Dataset once, and recallin
 
 const dataset = 'editable-page-fixture';
 const seed = { record: 'example', partition: 'north', schemaVersion: 1 };
-const action = (name, fields, operation) => ({ protocol: 3, dataset, operation, command: { action: name, ...fields } });
+const action = (name, fields, operation) => ({ protocol: 4, dataset, operation, command: { action: name, ...fields } });
 await invoke(owner, 'datasets', action('create', { schema: { type: 'object', properties: { qty: { type: 'integer' } },
   required: ['qty'], additionalProperties: false } }, 'create'));
 await invoke(owner, 'datasets', action('put', { ...seed, expectedRevision: 0, value: { qty: 7 } }, 'seed'));

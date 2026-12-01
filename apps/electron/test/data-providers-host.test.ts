@@ -35,7 +35,7 @@ test('a SQLite provider is added, checked, discovered, described, queried and re
         if (action === 'listProviders') return { providers: registered } as T;
         if (action === 'registerProvider') {
           const body = request.command as Record<string, unknown>;
-          registered.push({ provider: body.provider, kind: body.kind, name: body.name, device: body.device, version: 1, enabled: true, online: false, capabilities: body.capabilities });
+          registered.push({ provider: body.provider, plane: body.plane, kind: body.kind, name: body.name, device: body.device, version: 1, enabled: true, online: false, capabilities: body.capabilities });
           return { version: 1 } as T;
         }
         return {} as T;

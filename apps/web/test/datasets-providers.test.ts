@@ -15,7 +15,7 @@ type Req = { protocol: number; dataset: string; operation?: string; via?: string
 
 const capabilities = (keyset = true) => ({ catalog: true, query: { aggregate: true, or: true, startsWith: true, keyset }, snapshot: false, write: null });
 const provider = (id: string, patch: Partial<ProviderRow> = {}): ProviderRow => ({
-  provider: id, kind: 'postgres', name: id === 'p1' ? 'Warehouse' : 'Laptop files', device: 'Mac A', version: 3, registered: true, enabled: true, online: true,
+  provider: id, plane: 'desktop', kind: 'postgres', name: id === 'p1' ? 'Warehouse' : 'Laptop files', device: 'Mac A', version: 3, registered: true, enabled: true, online: true,
   capabilities: capabilities(), mine: true, secretSet: true, ...patch,
 });
 const orders: CatalogTable = {
@@ -34,7 +34,7 @@ const schema = {
 const live = (patch: Record<string, unknown> = {}) => ({
   reference: { kind: 'dataset', dataset: 'live1' }, schemaVersion: 1, schema, access: 'live', canManage: true, canShare: true, mode: 'live',
   backing: { kind: 'table', provider: 'p1', namespace: 'main', table: 'orders', key: ['id'], partition: 'region' },
-  provider: { id: 'p1', name: 'Warehouse', online: true }, ...patch,
+  provider: { id: 'p1', name: 'Warehouse', plane: 'desktop', online: true }, ...patch,
 });
 const stored = { reference: { kind: 'dataset', dataset: 'notes' }, schemaVersion: 1, schema: { type: 'object', title: 'Notes', additionalProperties: false, properties: { note: { type: 'string' } } },
   access: 'edit', canManage: true, canShare: true };
@@ -72,7 +72,7 @@ function fake(options: Options = {}) {
       switch (request.command.action) {
         case 'discover': return { cursor: null, resources: [
           { reference: { kind: 'dataset', dataset: 'notes' }, via: null, access: 'edit', canShare: true, mode: 'stored' },
-          { reference: { kind: 'dataset', dataset: 'live1' }, via: null, access: 'live', canShare: true, mode: 'live', provider: { id: 'p1', name: 'Warehouse', online: true } },
+          { reference: { kind: 'dataset', dataset: 'live1' }, via: null, access: 'live', canShare: true, mode: 'live', provider: { id: 'p1', name: 'Warehouse', plane: 'desktop', online: true } },
         ] };
         case 'describe': return request.dataset === 'live1' ? live() : stored;
         case 'list': return { records: [], cursor: null };

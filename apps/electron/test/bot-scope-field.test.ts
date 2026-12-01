@@ -239,8 +239,8 @@ test('the desktop sources are the Local App host and the datasets of the signed-
   assert.deepEqual(await sources.data!.datasets(), [{ dataset: 'ds_1', access: 'edit' }, { dataset: 'ds_2', access: 'read' }],
     'a person\'s own datasets are Dataset v2\'s, paged to the end');
   assert.deepEqual(calls, [
-    ['datasets', 'u1', { protocol: 3, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25 } }],
-    ['datasets', 'u1', { protocol: 3, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25, after: 'next' } }],
+    ['datasets', 'u1', { protocol: 4, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25 } }],
+    ['datasets', 'u1', { protocol: 4, dataset: '', command: { action: 'discover', scope: { kind: 'mine' }, limit: 25, after: 'next' } }],
   ]);
 
   assert.equal(desktopScopeSources(host as never, undefined).data, undefined, 'no account, no data');

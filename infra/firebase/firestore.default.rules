@@ -169,6 +169,9 @@ service cloud.firestore {
 
     // Dataset v3 data providers and live-session handshakes (docs: apps/firebase/deploy/DATA_API.md). Only the Data API reads or writes them.
     match /dataProviders/{provider}/{document=**} { allow read, write: if false; }
+    // Sealed credentials of cloud providers and the audit of every write or check of them (90-day TTL on expiresAt). Named on their own so that no later edit of the wildcard above opens them.
+    match /dataProviderSecrets/{provider} { allow read, write: if false; }
+    match /dataProviders/{provider}/dataProviderAudit/{entry} { allow read, write: if false; }
     match /datasetV2LiveSessions/{session} { allow read, write: if false; }
 
     // Model-provider keys, sealed. Only llmApi reads or writes them; no client, not even the owner, reads a record.

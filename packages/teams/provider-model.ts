@@ -1,6 +1,6 @@
 import type {
   CatalogColumn, CatalogTable, DataQuery, PickedPath, ProviderConnectionInput, ProviderForm, ProviderKind, ProviderRow, QueryCapabilities,
-  QueryScalar, ProviderTls, RegisterDatasetInput, ReportSpec,
+  QueryScalar, ProviderPlane, ProviderTls, RegisterDatasetInput, ReportSpec,
 } from './data-providers.js';
 
 /**
@@ -15,7 +15,7 @@ import type {
 export type ProviderState = 'online' | 'offline' | 'disabled' | 'elsewhere' | 'unregistered';
 
 /** A provider as a live dataset's `describe` and `discover` name it. */
-export interface LiveProvider { id: string; name: string; online: boolean }
+export interface LiveProvider { id: string; name: string; plane: ProviderPlane; online: boolean }
 
 export interface ProviderNode {
   id: string;
@@ -56,8 +56,8 @@ export function discoveredDataset(resource: { reference?: { kind?: string; datas
   const { reference, via } = resource;
   if (reference?.kind !== 'dataset' || via || typeof reference.dataset !== 'string') return undefined;
   const provider = resource.provider;
-  const named = provider && typeof provider.id === 'string' && typeof provider.name === 'string'
-    ? { id: provider.id, name: provider.name, online: provider.online === true } : undefined;
+  const named = provider && typeof provider.id === 'string' && typeof provider.name === 'string' && (provider.plane === 'desktop' || provider.plane === 'cloud')
+    ? { id: provider.id, name: provider.name, plane: provider.plane, online: provider.online === true } : undefined;
   return resource.mode === 'live' && named ? { dataset: reference.dataset, live: true, provider: named } : { dataset: reference.dataset, live: false };
 }
 

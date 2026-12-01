@@ -31,7 +31,7 @@ async function send(token, path, body) {
 }
 const friend = (actor, body) => send(actor, '/v1/friends', body);
 const data = (actor, body) => send(actor, '/v1/teams/datasets', body);
-const command = (action, fields, via) => ({ protocol: 3, dataset, via, command: { action, ...fields } });
+const command = (action, fields, via) => ({ protocol: 4, dataset, via, command: { action, ...fields } });
 try {
   const peer = await auth.verifyIdToken(reader);
   if (mode === 'remove') {

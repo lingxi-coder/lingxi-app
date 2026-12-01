@@ -220,7 +220,7 @@ test('adding a provider writes the keychain item and a private registry file, ch
   const register = r.gateway.find(request => (request.command as { action: string }).action === 'registerProvider')!;
   assert.equal(register.dataset, undefined, 'a provider command carries no dataset');
   assert.match(String(register.operation), /^[0-9a-f-]{36}$/u);
-  assert.deepEqual(register.command, { action: 'registerProvider', provider, kind: 'postgres', name: 'Orders', hostKey: HOST_KEY, device: 'Test-Mac',
+  assert.deepEqual(register.command, { action: 'registerProvider', provider, kind: 'postgres', name: 'Orders', plane: 'desktop', hostKey: HOST_KEY, device: 'Test-Mac',
     capabilities: { catalog: true, query: { aggregate: true, or: true, startsWith: true, keyset: true }, snapshot: true, write: null } });
   assert.equal(row.provider, provider);
   assert.equal(row.secretSet, true);
@@ -233,7 +233,7 @@ test('adding a provider writes the keychain item and a private registry file, ch
 });
 
 test('a credential is in no argument list, no registry file, no request to the service and no answer to the renderer', async t => {
-  const r = rig(t, { gateway: request => (request.command as { action: string }).action === 'listProviders' ? { providers: [{ provider: 'x', kind: 'postgres', name: 'n', device: 'Test-Mac', version: 1, enabled: true, online: false,
+  const r = rig(t, { gateway: request => (request.command as { action: string }).action === 'listProviders' ? { providers: [{ provider: 'x', plane: 'desktop', kind: 'postgres', name: 'n', device: 'Test-Mac', version: 1, enabled: true, online: false,
     capabilities: { catalog: true, query: { aggregate: false, or: false, startsWith: false, keyset: false }, snapshot: false, write: null } }] } : undefined });
   const added = await r.providers.execute(UID, { action: 'add', name: 'Orders', connection: { kind: 'postgres', host: 'db.example.com', database: 'shop', user: 'ana', password: PASSWORD } });
   const listed = await r.providers.execute(UID, { action: 'list' });
@@ -245,6 +245,20 @@ test('a credential is in no argument list, no registry file, no request to the s
   const token = r.spawned[0]![r.spawned[0]!.indexOf('--auth-file') + 1]!;
   assert.equal(readFileSync(token, 'utf8'), 'id-token-value');
   assert.equal(statSync(token).mode & 0o777, 0o600);
+});
+
+test('a cloud provider the service lists is not here: no row, no registry file, no keychain item', async t => {
+  const caps = { catalog: true, query: { aggregate: true, or: true, startsWith: true, keyset: true }, snapshot: false, write: false };
+  const r = rig(t, { gateway: request => (request.command as { action: string }).action === 'listProviders' ? { providers: [
+    { provider: 'cloud1', plane: 'cloud', kind: 'postgres', name: 'Warehouse', version: 2, enabled: true, online: true, capabilities: caps,
+      connection: { host: 'db.example.com', port: 5432, database: 'app', user: 'reader' }, secretSet: true, hint: 'db.example.com' }] } : undefined });
+  const listed = await r.providers.execute(UID, { action: 'list' }) as { providers: unknown[] };
+  assert.deepEqual(listed.providers, []);
+  assert.equal(r.keychain.items.size, 0);
+  assert.equal(r.keychain.writes.length, 0);
+  assert.ok(!existsSync(r.registry()) || readdirSync(r.registry()).length === 0);
+  await assert.rejects(r.providers.execute(UID, { action: 'update', provider: 'cloud1', expectedVersion: 2, name: 'Renamed' }), /PROVIDER_PLANE/u);
+  assert.ok(!r.events.includes('gateway:updateProvider'));
 });
 
 test('a failed check takes back the keychain item and the file, and the service never hears of the provider', async t => {
@@ -319,7 +333,7 @@ test('a provider the service no longer knows is cleaned up here, and any other r
 test('updating sends the version it was read at, and a changed connection that cannot be reloaded is put back', async t => {
   const r = rig(t, { gateway: (request, current) => {
     const action = (request.command as { action: string }).action;
-    if (action === 'listProviders') return { providers: [{ provider: current.registry() && readdirSync(current.registry())[0]?.replace(/\.json$/u, ''), kind: 'postgres', name: 'Orders', device: 'Test-Mac', version: 1, enabled: true, online: false,
+    if (action === 'listProviders') return { providers: [{ provider: current.registry() && readdirSync(current.registry())[0]?.replace(/\.json$/u, ''), plane: 'desktop', kind: 'postgres', name: 'Orders', device: 'Test-Mac', version: 1, enabled: true, online: false,
       capabilities: { catalog: true, query: { aggregate: true, or: true, startsWith: true, keyset: true }, snapshot: true, write: null } }] };
     if (action === 'updateProvider') return { version: 2 };
     return undefined;

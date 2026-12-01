@@ -68,6 +68,7 @@ type BadgeChange = NonNullable<NotificationBadgeSnapshot['shards'][string]['chan
 const badgeContribution = (row: InboxItem) => Number(!row.archived && (isUnread(row) || needsAttention(row)));
 const allowed = new Set([
   'list',
+  'inboxItems',
   'get',
   'notices',
   'notice',
@@ -289,9 +290,9 @@ export class InboxService {
           sdk,
           db,
           uid,
-          () => {
+          inboxSignals => {
             if (this.closed || epoch !== this.epoch || revision !== this.watchRevision) return;
-            this.signal('dirty');
+            this.events.emit('signal', { uid, type: 'dirty', inboxSignals } satisfies InboxSignal);
           },
           (count) => {
             if (this.closed || epoch !== this.epoch || revision !== this.watchRevision) return;
@@ -311,6 +312,10 @@ export class InboxService {
                 if (transient(err)) error(err);
               });
             }
+          },
+          online => {
+            if (this.closed || epoch !== this.epoch || revision !== this.watchRevision) return;
+            this.events.emit('signal', { uid, type: 'connection', online } satisfies InboxSignal);
           },
         );
         const watchNotices = this.opts.watchNotifications ?? (this.opts.watch ? undefined : watchNotifications);
@@ -385,7 +390,7 @@ export class InboxService {
   }
   private changed(resetProjection = true) {
     if (resetProjection) this.projection = undefined;
-    this.signal('dirty');
+    if (!this.closed) this.events.emit('signal', { uid: this.uid, type: 'dirty', local: true } satisfies InboxSignal);
     this.emitBadge();
     this.queueLocalAlerts();
   }
@@ -869,7 +874,7 @@ export class InboxService {
     return { items, next: page.length > INBOX_PAGE_SIZE ? noticePosition(items.at(-1)!) : null,
       localIds: items.map(item => item.id), partialOffline: Boolean(uid) };
   }
-  private async notificationCloud<T>(uid: string | null, epoch: number, command: object, empty: T) {
+  private async cloudResult<T>(uid: string | null, epoch: number, command: object, empty: T) {
     if (!uid) return { value: empty, offline: false };
     try { return { value: await this.post<T>(uid, epoch, command), offline: false }; }
     catch (error) {
@@ -908,7 +913,7 @@ export class InboxService {
           if (uid && remote.length) return this.post<T>(uid, epoch, { ...c, ids: remote });
           return { ok: true } as T;
         }
-        const cloud = remote.length ? await this.notificationCloud<{ items: InboxNotice[] }>(
+        const cloud = remote.length ? await this.cloudResult<{ items: InboxNotice[] }>(
           uid, epoch, { action: 'notificationItems', ids: remote }, { items: [] },
         ) : { value: { items: [] }, offline: false };
         this.check(uid, epoch);
@@ -918,14 +923,14 @@ export class InboxService {
         return { items: [...items, ...cloud.value.items], localIds: items.map(row => row.id),
           ...(cloud.offline ? { partialOffline: true } : {}) } as T;
       } else if (c.action === 'notificationCount') {
-        const cloud = await this.notificationCloud(uid, epoch, c, { count: 0 });
+        const cloud = await this.cloudResult(uid, epoch, c, { count: 0 });
         this.check(uid, epoch);
         const snapshot = await this.notificationSnapshot(uid);
         return { count: cloud.value.count + snapshot.localCount!, ...(uid ? { localCount: snapshot.localCount } : {}),
           ...(cloud.offline ? { partialOffline: true } : {}) } as T;
       } else {
         if (c.after && (!validNoticeId(c.after.key) || !ordinal(c.after.lastActivityAt))) throw new Error('INVALID_INPUT');
-        const cloud = await this.notificationCloud<NotificationPage>(uid, epoch, c, { items: [], next: null });
+        const cloud = await this.cloudResult<NotificationPage>(uid, epoch, c, { items: [], next: null });
         this.check(uid, epoch);
         const current = (await this.localProjection()).local;
         this.check(uid, epoch);
@@ -943,6 +948,28 @@ export class InboxService {
     if (c.action === 'markAllReadSnapshot' || c.action === 'readBatchStatus')
       return (await this.snapshotBatch(uid, epoch, c)) as T;
     if (c.action === 'list') return (await this.list(uid, epoch, c)) as T;
+    if (c.action === 'inboxItems') {
+      if (!Array.isArray(c.keys) || c.keys.length < 1 || c.keys.length > INBOX_PAGE_SIZE ||
+          c.keys.some(key => typeof key !== 'string' || !/^(assistant|service|team):[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$/u.test(key)))
+        throw new Error('INVALID_INPUT');
+      const cloud = await this.cloudResult(uid, epoch, c, { items: [] as InboxItem[] });
+      const projection = c.keys.some(key => key.startsWith('assistant:')) ? await this.localProjection() : undefined;
+      this.check(uid, epoch);
+      const items = new Map<string, InboxItem>();
+      for (const item of cloud.value.items) {
+        const entry = projection?.entries.get(item.key);
+        if (!entry) items.set(item.key, item);
+        else if (projection?.mirrored.get(item.key) === item.ref.generation) {
+          const merged = this.store.rememberMirror(scope, item);
+          if (merged) items.set(item.key, { ...merged, title: entry.item.title });
+        }
+      }
+      for (const key of c.keys) {
+        const local = projection?.local.get(key);
+        if (local) items.set(key, local);
+      }
+      return { items: [...items.values()], partialOffline: cloud.offline } as T;
+    }
     if (c.action === 'markAllRead') {
       if (!Array.isArray(c.entries) || !c.entries.length || c.entries.length > 50) throw new Error('INVALID_INPUT');
       const commands = c.entries.map((e) => ({ ...e, action: 'markRead' as const }));
@@ -1060,7 +1087,7 @@ export class InboxService {
     const prefix = normalizeTitle(c.searchPrefix ?? ''),
       compare = prefix ? byTitle : byPosition;
     let partialOffline = false;
-    const cloudPage = uid
+    const cloudPage: InboxPage | Promise<InboxPage> = uid
       ? this.post<InboxPage>(uid, epoch, c).catch((error) => {
           if (!transient(error)) throw error;
           partialOffline = true;
@@ -1113,7 +1140,7 @@ export class InboxService {
             ...(prefix ? { titleSort: titleOf(last) } : { pinOrder: last.pinOrder }),
           }
         : (cloud.next ?? null);
-    return { items, next, ...(partialOffline ? { partialOffline: true } : {}) };
+    return { items, next, signals: cloud.signals, ...(partialOffline ? { partialOffline: true } : {}) };
   }
   close() {
     this.closed = true;

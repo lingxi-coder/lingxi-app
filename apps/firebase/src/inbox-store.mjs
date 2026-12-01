@@ -35,6 +35,10 @@ import {
   prefixEnd
 } from './inbox-model.mjs';
 
+const rowVersion = doc => doc.updateTime && String(doc.updateTime.seconds) + '.' + doc.updateTime.nanoseconds;
+const rowVersions = (docs, items) => Object.fromEntries(docs.flatMap((doc, index) =>
+  items[index] && doc.updateTime ? [[doc.id, rowVersion(doc)]] : []));
+
 // All consumers in one read phase enqueue their document paths before the
 // microtask runs. Later ACL/target phases reuse the same transaction snapshots.
 function batchDocumentReads(tx) {
@@ -150,7 +154,9 @@ const messageUnread = row =>
   row && !row.archived && messageCategories.includes(row.category) ? row.unreadCount ?? 0 : 0;
 const unreadBackfill = account => account.collection('inboxJobs').doc(messageUnreadJobID);
 
-export function writeRow(tx, account, doc, before, next, now) {
+// Each shard retains the most recent write for up to sixteen distinct keys.
+const signalHistorySize = 16;
+export async function prepareInboxRow(tx, account, doc, before, next, now) {
   if (next)
     next = {
       ...next,
@@ -162,43 +168,54 @@ export function writeRow(tx, account, doc, before, next, now) {
   const contribution = messageUnread(next);
   if (contribution) next.messageUnreadContribution = contribution;
   else if (next) delete next.messageUnreadContribution;
-  if (isDeepStrictEqual(before, next)) return null;
+  if ((!before && !next) || isDeepStrictEqual(before, next)) return () => null;
   const index = shard(doc.id),
     change = Number(badge(next)) - Number(badge(before)),
     messageChange = contribution - (before?.messageUnreadContribution ?? 0);
-  if (change || messageChange)
-    tx.set(account.collection('inboxBadges').doc(index), {
-      ...(change ? { count: FieldValue.increment(change) } : {}),
-      ...(messageChange ? { messageUnreadCount: FieldValue.increment(messageChange) } : {})
-    }, { merge: true });
+  const signal = account.collection('inboxSignals').doc(index);
+  const previous = (await tx.get(signal)).data();
+  const priorRevision = previous?.revision ?? 0;
+  const revision = priorRevision + 1;
+  const changes = (previous?.changes ?? []).filter(change => change.key !== doc.id);
+  const dropped = changes.length === signalHistorySize ? changes.shift() : undefined;
+  changes.push({ key: doc.id, revision });
   const teamBefore = before?.category === 'team' ? before : null;
   const teamAfter = next?.category === 'team' ? next : null;
   const teamChanged = teamBefore?.ref.generation !== teamAfter?.ref.generation ||
     messageUnread(teamBefore) !== messageUnread(teamAfter) ||
     Boolean(teamBefore && !teamBefore.archived && teamBefore.manualUnread) !==
       Boolean(teamAfter && !teamAfter.archived && teamAfter.manualUnread);
-  tx.set(account.collection('inboxSignals').doc(index), {
-    revision: FieldValue.increment(1),
-    ...(teamChanged ? {
-      teamUnreadRevision: FieldValue.increment(1), teamSourceId: (teamAfter ?? teamBefore).ref.sourceId
-    } : {})
-  }, { merge: true });
-  if (next) tx.set(doc, next);
-  else if (before) {
-    tx.delete(doc);
-    if (before.ref.kind !== 'assistant')
-      tx.set(doc.collection('metadata').doc('checkpoint'), {
-        generation: before.ref.generation,
-        sourceRevision: before.sourceRevision,
-        sourceCursor: before.sourceCursor,
-        readThrough: before.readThrough
+  return () => {
+    if (change || messageChange)
+      tx.set(account.collection('inboxBadges').doc(index), {
+        ...(change ? { count: FieldValue.increment(change) } : {}),
+        ...(messageChange ? { messageUnreadCount: FieldValue.increment(messageChange) } : {})
       }, { merge: true });
-    tx.set(account.collection('inboxTombstones').doc(doc.id), {
-      generation: before.ref.generation,
-      expiresAt: new Date(now + 30 * DAY)
-    });
-  }
-  return { rowWrites: 1, signalWrites: 1, badgeWrites: Number(Boolean(change || messageChange)) };
+    tx.set(signal, {
+      revision, changes,
+      historyFloor: dropped?.revision ?? previous?.historyFloor ?? priorRevision,
+      ...(doc.id.startsWith('assistant:') ? { assistantRevision: FieldValue.increment(1) } : {}),
+      ...(teamChanged ? {
+        teamUnreadRevision: FieldValue.increment(1), teamSourceId: (teamAfter ?? teamBefore).ref.sourceId
+      } : {})
+    }, { merge: true });
+    if (next) tx.set(doc, next);
+    else if (before) {
+      tx.delete(doc);
+      if (before.ref.kind !== 'assistant')
+        tx.set(doc.collection('metadata').doc('checkpoint'), {
+          generation: before.ref.generation,
+          sourceRevision: before.sourceRevision,
+          sourceCursor: before.sourceCursor,
+          readThrough: before.readThrough
+        }, { merge: true });
+      tx.set(account.collection('inboxTombstones').doc(doc.id), {
+        generation: before.ref.generation,
+        expiresAt: new Date(now + 30 * DAY)
+      });
+    }
+    return { rowWrites: 1, signalReads: 1, signalWrites: 1, badgeWrites: Number(Boolean(change || messageChange)) };
+  };
 }
 const inboxCheckpoint = doc => doc.collection('metadata').doc('checkpoint');
 // Clients can project one personal version per queued operation before acknowledgement.
@@ -238,23 +255,26 @@ export async function prepareChannelInboxChange(tx, channel, uid, chat, now, gen
   const previousFloor = Math.max(saved.data()?.channelAdmission?.floor ?? 0, before?.manualUnreadRevision ?? 0,
     before?.preferencesRevision ?? 0, before?.stateRevision ?? 0);
   const floor = generation === undefined || before ? previousFloor + offlinePersonalRevisionRange : previousFloor;
-  return () => {
-    if (generation === undefined) {
-      if (before) writeRow(tx, account, doc, before, null, now);
+  if (generation === undefined) {
+    const write = await prepareInboxRow(tx, account, doc, before, null, now);
+    return () => {
+      write();
       tx.set(checkpoint, { channelAdmission: { floor } }, { mergeFields: ['channelAdmission'] });
-      return;
-    }
-    const admission = { generation, floor, baseline: chat.lastSeq, sourceRevision: chat.lastChangeSeq };
-    const row = admissionRow(ref, admission);
-    row.title = messagePreview(chat.title) || 'Chat';
-    row.sourceLabel = messagePreview(chat.sourceLabel) || row.title;
-    row.conversationKind = 'channel';
-    row.preview = chat.lastMessage?.recalled ? '' : messagePreview(chat.lastMessage?.preview);
-    if (chat.lastMessage?.recalled) row.previewRecalled = true;
-    row.lastActivityAt = millis(chat.lastMessage?.at);
+    };
+  }
+  const admission = { generation, floor, baseline: chat.lastSeq, sourceRevision: chat.lastChangeSeq };
+  const row = admissionRow(ref, admission);
+  row.title = messagePreview(chat.title) || 'Chat';
+  row.sourceLabel = messagePreview(chat.sourceLabel) || row.title;
+  row.conversationKind = 'channel';
+  row.preview = chat.lastMessage?.recalled ? '' : messagePreview(chat.lastMessage?.preview);
+  if (chat.lastMessage?.recalled) row.previewRecalled = true;
+  row.lastActivityAt = millis(chat.lastMessage?.at);
+  const write = await prepareInboxRow(tx, account, doc, before, row, now);
+  return () => {
     tx.set(checkpoint, { channelAdmission: admission }, { mergeFields: ['channelAdmission'] });
     tx.set(channel.collection('reads').doc(uid), { generation, lastReadSeq: admission.baseline });
-    writeRow(tx, account, doc, before, row, now);
+    write();
   };
 }
 
@@ -410,8 +430,11 @@ export async function mirrorHttpRead(tx, db, uid, ref, through, now, joinedAt, c
       actualReadRevision: (current.actualReadRevision ?? 0) + 1
     }
   );
-  writeFriendCount(tx, await friendCard(tx, account, row), row);
-  writeRow(tx, account, doc, before, row, now);
+  const [card, write] = await Promise.all([
+    friendCard(tx, account, row), prepareInboxRow(tx, account, doc, before, row, now)
+  ]);
+  writeFriendCount(tx, card, row);
+  write();
 }
 export async function captureTiming(tx, account, now, metrics) {
   const present = await tx.get(
@@ -480,14 +503,41 @@ export class InboxStore {
       return this.db.runTransaction(
         async tx => {
           const d = await tx.get(notifications(account).doc(p.id));
-          const item = await this.noticeItem(batchDocumentReads(tx), uid, d, true, p.deviceId);
+          const reader = batchDocumentReads(tx);
+          const item = await this.noticeItem(reader, uid, d, true, p.deviceId);
           if (!item) deny(404, 'NOTICE_MISSING');
+          if (p.includeRoute && !item.offerId) {
+            const doc = await reader.get(account.collection('inbox').doc(item.key));
+            const ref = { ...splitKey(item.key), generation: item.generation };
+            const stored = doc.data();
+            const row = stored?.ref.generation === ref.generation ? stored : emptyRow(ref);
+            item.route = { key: item.key, ref, category: row.category,
+              ...(row.peerUid ? { peerUid: row.peerUid } : {}),
+              ...(row.remoteHostId ? { remoteHostId: row.remoteHostId } : {}) };
+          }
           return { item };
         },
         { readOnly: true }
       );
     if (p.action === 'notificationCount')
       return this.db.runTransaction(async tx => ({ count: await notificationCount(tx, account) }), { readOnly: true });
+    if (p.action === 'inboxItems')
+      return this.db.runTransaction(async tx => {
+        const docs = await tx.getAll(...[...new Set(p.keys)].map(key => account.collection('inbox').doc(key)));
+        const reader = batchDocumentReads(tx);
+        const items = await Promise.all(docs.map(doc => this.inboxItem(reader, uid, doc)));
+        if (!p.known) return { items: items.filter(Boolean) };
+        const versions = rowVersions(docs, items), unchanged = [];
+        const changed = items.filter(item => {
+          if (!item) return false;
+          const version = versions[item.key];
+          if (!version || version !== p.known[item.key]) return true;
+          unchanged.push(item.key);
+          delete versions[item.key];
+          return false;
+        });
+        return { items: changed, unchanged, versions };
+      }, { readOnly: true });
     if (p.action === 'notificationItems')
       return this.db.runTransaction(async tx => {
         const docs = await tx.getAll(...[...new Set(p.ids)].map(id => notifications(account).doc(id)));
@@ -711,6 +761,13 @@ export class InboxStore {
     }, { readOnly: true });
   }
 
+  async inboxItem(reader, uid, doc) {
+    const row = doc.data();
+    if (!row) return null;
+    const acl = await access(reader, this.db, uid, row.ref);
+    return acl?.generation === row.ref.generation ? publicRow(row) : null;
+  }
+
   async list(uid, p) {
     const candidates = p.action === 'notificationCandidates', notices = p.action === 'notices' || candidates,
       account = owner(this.db, uid);
@@ -751,18 +808,20 @@ export class InboxStore {
             q = q.startAfter(pin ?? Number.MAX_SAFE_INTEGER, p.after.lastActivityAt, p.after.key);
           }
         }
-        const docs = (await tx.get(q.limit(51))).docs,
-          slice = docs.slice(0, 50), reader = batchDocumentReads(tx);
-        const items = await Promise.all(
-          slice.map(async d => {
-            if (notices) return this.noticeItem(reader, uid, d, candidates, p.deviceId);
-            const v = d.data(),
-              acl = await access(reader, this.db, uid, v.ref);
-            return acl?.generation === v.ref.generation ? publicRow(v) : null;
-          })
-        );
+        const [page, signalDocs] = await Promise.all([
+          tx.get(q.limit(51)),
+          p.action === 'list' && p.includeSignals
+            ? tx.get(account.collection('inboxSignals').limit(16).select('revision'))
+            : undefined
+        ]);
+        const docs = page.docs, slice = docs.slice(0, 50), reader = batchDocumentReads(tx);
+        const items = await Promise.all(slice.map(doc => notices
+          ? this.noticeItem(reader, uid, doc, candidates, p.deviceId)
+          : this.inboxItem(reader, uid, doc)));
         return {
           items: items.filter(item => item && (!candidates || item.deliverable)),
+          ...(p.includeVersions && !notices ? { versions: rowVersions(slice, items) } : {}),
+          ...(signalDocs ? { signals: Object.fromEntries(signalDocs.docs.map(doc => [doc.id, doc.data().revision])) } : {}),
           next:
             docs.length > 50
               ? {
@@ -794,6 +853,7 @@ export class InboxStore {
       let row = current ? { ...current } : await initialChatInboxRow(tx, doc, { ...ref, generation: acl.generation }, acl.chat);
       if (p.action === 'get') return { item: publicRow(row) };
       if (p.action === 'peerReceipt') return this.receipt(tx, uid, acl);
+      let card, readUpdate;
       if (p.action === 'preferences') {
         if (p.expectedPreferencesRevision !== (row.preferencesRevision ?? 0))
           deny(409, 'PREFERENCE_REVISION_CONFLICT');
@@ -820,7 +880,7 @@ export class InboxStore {
           manualUnreadRevision: row.manualUnreadRevision + 1,
           stateRevision: row.stateRevision + 1
         };
-        writeFriendCount(tx, await friendCard(tx, account, row, acl), row);
+        card = await friendCard(tx, account, row, acl);
       } else if (p.action === 'markRead') {
         if (p.manualUnreadRevision < (row.readRevisionFloor ?? 0)) return { item: publicRow(row) };
         if (p.through > (acl.chat?.lastSeq ?? row.sourceCursor)) deny(409, 'INVALID_READ_CURSOR');
@@ -865,11 +925,14 @@ export class InboxStore {
           row.lastActualReadAt = now;
           row.actualReadRevision = (row.actualReadRevision ?? 0) + 1;
         }
-        writeFriendCount(tx, await friendCard(tx, account, row, acl), row);
+        card = await friendCard(tx, account, row, acl);
         if (readRef && (previousRead?.generation !== acl.generation || previousRead.lastReadSeq !== row.readThrough))
-          tx.set(readRef, { lastReadSeq: row.readThrough, generation: acl.generation });
+          readUpdate = readRef;
       }
-      writeRow(tx, account, doc, before, row, now);
+      const write = await prepareInboxRow(tx, account, doc, before, row, now);
+      if (readUpdate) tx.set(readUpdate, { lastReadSeq: row.readThrough, generation: acl.generation });
+      writeFriendCount(tx, card, row);
+      write();
       return { item: publicRow(row) };
     });
   }
@@ -959,6 +1022,7 @@ export class InboxStore {
       if (p.action === 'assistantRemove') {
         if (p.sourceRevision < (saved?.sourceRevision ?? 0) && newConsent <= oldConsent)
           deny(409, 'STALE_SOURCE_REVISION');
+        const write = await prepareInboxRow(tx, account, doc, before, null, now);
         tx.set(watermark, {
           generation: p.generation,
           sourceRevision: Math.max(p.sourceRevision, saved?.sourceRevision ?? 0),
@@ -968,7 +1032,7 @@ export class InboxStore {
           conversationConsentRevision: newConsent,
           readThrough: Math.max(before?.readThrough ?? 0, saved?.readThrough ?? 0)
         });
-        if (before) writeRow(tx, account, doc, before, null, now);
+        write();
         return { removed: true, sourceRevision: Math.max(p.sourceRevision, saved?.sourceRevision ?? 0) };
       }
       if (saved?.removed && (oldConsent || saved.generation === p.generation) && newConsent <= oldConsent)
@@ -977,15 +1041,10 @@ export class InboxStore {
       // An enable can arrive before the intervening offline disable. Commit its
       // newer consent and fences even when the semantic snapshot is unchanged.
       if (advancedConsent && (p.sourceRevision <= current.sourceRevision || p.sourceCursor < current.sourceCursor)) {
+        const write = await prepareInboxRow(tx, account, doc, before,
+          { ...current, ...personalAfterPrivacyChange(current), conversationConsentRevision: newConsent }, now);
         tx.set(watermark, { conversationConsentRevision: newConsent }, { merge: true });
-        writeRow(
-          tx,
-          account,
-          doc,
-          before,
-          { ...current, ...personalAfterPrivacyChange(current), conversationConsentRevision: newConsent },
-          now
-        );
+        write();
         return { sourceRevision: current.sourceRevision, sourceCursor: current.sourceCursor };
       }
       if (saved && (p.sourceRevision < saved.sourceRevision || p.sourceCursor < saved.sourceCursor)) {
@@ -1070,6 +1129,7 @@ export class InboxStore {
           });
         writeNotice = await prepareNotifications(tx, account, [notice], now, this.notificationsStartAt);
       }
+      const write = await prepareInboxRow(tx, account, doc, before, row, now);
       if (handled?.data()?.result === 'pending') markNotificationSeen(tx, account, handled, now, 'processed');
       writeNotice?.();
       tx.set(watermark, {
@@ -1080,7 +1140,7 @@ export class InboxStore {
         removed: false,
         conversationConsentRevision: newConsent
       });
-      writeRow(tx, account, doc, before, row, now);
+      write();
       return { sourceRevision: row.sourceRevision, sourceCursor: row.sourceCursor };
     });
     if (revoke) await this.pruneNotificationSource(uid, ref);
@@ -1118,6 +1178,7 @@ export class InboxStore {
       cost = {
         logicalCanonicalReads: ref.kind === 'assistant' ? 0 : 4,
         rowWrites: 0,
+        signalReads: 0,
         signalWrites: 0,
         badgeWrites: 0,
         recountQueries: 0
@@ -1143,16 +1204,17 @@ export class InboxStore {
       revoke = !acl || (before && before.ref.generation !== acl.generation);
       if (ref.kind === 'assistant') {
         if (before && before.ref.generation !== acl?.generation) {
+          const write = await prepareInboxRow(tx, account, doc, before, null, now);
           tx.set(source(this.db, uid, ref).collection('checkpoints').doc(ref.conversationId), {
             readThrough: before.readThrough,
             personal: personalAfterPrivacyChange(before)
           }, { merge: true });
-          Object.assign(cost, writeRow(tx, account, doc, before, null, now));
+          Object.assign(cost, write());
         }
         return false;
       }
       if (!acl) {
-        if (before) Object.assign(cost, writeRow(tx, account, doc, before, null, now));
+        if (before) Object.assign(cost, (await prepareInboxRow(tx, account, doc, before, null, now))());
         return false;
       }
       const current = before?.ref.generation === acl.generation ? before : null;
@@ -1268,14 +1330,17 @@ export class InboxStore {
         notifications(account).doc(notificationId(account, row.key, acl.generation, 0, id)))) : [];
       metrics.notificationReads += withdrawals.length;
       metrics.notificationWrites += withdrawals.filter(doc => isNotification(doc.data())).length;
-      const writeNotices = await prepareNotifications(tx, account,
-        admitted.map(e => conversationNotice(account, row, { ...e, timing })), now, this.notificationsStartAt, metrics);
+      const [writeNotices, write] = await Promise.all([
+        prepareNotifications(tx, account,
+          admitted.map(e => conversationNotice(account, row, { ...e, timing })), now, this.notificationsStartAt, metrics),
+        prepareInboxRow(tx, account, doc, before, row, now)
+      ]);
       withdrawals.forEach(doc => retireNotification(tx, account, doc));
       if ((row.unreadBaseline ?? 0) > (seen?.generation === acl.generation ? seen.lastReadSeq : 0))
         tx.set(read.ref, { generation: acl.generation, lastReadSeq: row.unreadBaseline });
       writeFriendCount(tx, card, row);
       writeNotices();
-      Object.assign(cost, writeRow(tx, account, doc, before, row, now));
+      Object.assign(cost, write());
       return !caughtUp;
     }, undefined, metrics => Object.assign(cost, metrics));
     if (revoke) await this.pruneNotificationSource(uid, ref);
@@ -1298,24 +1363,26 @@ export class InboxStore {
       else await this.reconcileOwner(uid, kind, sourceId, next);
     }
   }
-  async fanout(ref, previous = []) {
+  async fanout(ref, previous = [], headSnapshot) {
     const started = Date.now(),
       stats = {
         sourceKind: ref.kind,
         sourceHash: digest(makeKey(ref)),
         recipientCount: 0,
-        logicalCanonicalReads: 1,
+        logicalCanonicalReads: headSnapshot ? 0 : 1,
         normalizedEventWrites: 0,
         notificationReads: 0, notificationWrites: 0, notificationReceiptReads: 0,
         notificationReceiptWrites: 0, notificationBadgeWrites: 0, notificationPresenceReads: 0, transactionRetries: 0,
         rowWrites: 0,
+        signalReads: 0,
         signalWrites: 0,
         badgeWrites: 0,
         recountQueries: 0
       };
     const root = source(this.db, '_', ref),
       thread = root.collection('conversations').doc(ref.conversationId);
-    const conv = (await thread.get()).data();
+    const conversation = headSnapshot ?? await thread.get();
+    const conv = conversation.data();
     if ((conv?.memberUids?.length ?? 0) > 200) deny(503, 'RECIPIENT_LIMIT');
     const uids = [...new Set([...(conv?.memberUids ?? []), ...previous])];
     stats.recipientCount = uids.length;
@@ -1341,14 +1408,30 @@ export class InboxStore {
         pages.set(revision, { ...page, visualizationsAfter });
       });
     }
+    const priority = new Set(), seenChanges = new Set();
+    for (const page of pages.values()) {
+      for (const change of page.entries) {
+        if (change.operation !== 'create' || seenChanges.has(change.messageId)) continue;
+        seenChanges.add(change.messageId);
+        const message = page.byId.get(change.messageId);
+        if (!isHumanInboxMessage(message) || message.recalled) continue;
+        for (const uid of page.mentions.get(change.messageId) ?? []) priority.add(uid);
+        const replyAuthor = page.byId.get(message.replyTo)?.author;
+        if (replyAuthor?.kind === 'user' && replyAuthor.uid !== message.author.uid) priority.add(replyAuthor.uid);
+      }
+    }
+    const recipients = uids.map((uid, i) => ({ uid, page: pages.get(after[i]) }));
+    recipients.sort((a, b) => Number(priority.has(b.uid)) - Number(priority.has(a.uid)));
     let more = false;
     await pooled(
-      uids.map((uid, i) => ({ uid, page: pages.get(after[i]) })),
+      recipients,
       async ({ uid, page }) => {
         if (await this.fold(uid, ref, page, stats)) more = true;
       }
     );
-    this.observe?.({ ...stats, durationMs: Date.now() - started, more });
+    const sourceCommitAt = conversation.updateTime?.toMillis();
+    this.observe?.({ ...stats, durationMs: Date.now() - started, more,
+      ...(sourceCommitAt === undefined ? {} : { sourceAgeMs: Math.max(0, Date.now() - sourceCommitAt) }) });
     return more;
   }
 }

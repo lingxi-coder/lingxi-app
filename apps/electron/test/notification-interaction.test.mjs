@@ -18,7 +18,8 @@ test('notifications render in both themes and support dismissal, reading and dis
     root: fixtureRoot, cacheDir: viteCacheDir, configFile: false, logLevel: 'error',
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     plugins: [react()],
-    resolve: { alias: { '@renderer': resolve(electronRoot, 'src/renderer') }, dedupe: ['react', 'react-dom'] },
+    optimizeDeps: { entries: ['notification-fixture.html'] },
+    resolve: { alias: { '@renderer': resolve(electronRoot, 'src/renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] },
   });
   let child;
   try {

@@ -160,7 +160,7 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/users/$(uid)/inboxSources/$(tid)).data.generation == r.generation);
     }
     // Collection lists and service sessions use inboxApi, which checks every
-    // source at the same snapshot. Watchers subscribe to opaque change signals.
+    // source at the same snapshot. Watchers receive keys and revisions only.
     match /users/{uid}/inbox/{key} { allow get: if isSelf(uid) && activeInboxSource(uid,resource.data.ref); }
     match /users/{uid}/inboxBadges/{shard} { allow read: if isSelf(uid); }
     match /users/{uid}/inboxSignals/{shard} { allow read: if isSelf(uid); }

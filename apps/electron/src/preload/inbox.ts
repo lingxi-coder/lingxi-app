@@ -18,12 +18,16 @@ export const inboxApi: DesktopInboxApi = {
   activityPreview: (key, through) => call({ type: 'activityPreview', key, through }),
   activityPage: (key, after) => call({ type: 'activityPage', key, after }),
   request: (uid, command) => call({ type: 'request', uid, command }),
-  watch(uid, dirty, badge, error, messageBadge) {
+  watch(uid, dirty, badge, error, messageBadge, localDirty = dirty, connection) {
     let receivedMessageBadge = false;
     const signal = (_: IpcRendererEvent, event: InboxSignal) => {
       if (event.uid !== uid) return;
       if (event.type === 'badge') badge(event.count ?? 0);
-      if (event.type === 'dirty') dirty();
+      if (event.type === 'dirty') {
+        if (event.local) localDirty();
+        else dirty(event.inboxSignals);
+      }
+      if (event.type === 'connection') connection?.(event.online === true);
       if (event.type === 'messageBadge') {
         receivedMessageBadge = true;
         messageBadge?.(event.count);

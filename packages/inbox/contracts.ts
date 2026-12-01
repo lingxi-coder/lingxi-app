@@ -66,6 +66,7 @@ export interface InboxNoticeTarget {
   key?: string;
   generation?: number;
 }
+export type InboxRoute = Pick<InboxItem, 'key' | 'ref' | 'category' | 'remoteHostId' | 'peerUid'>;
 export interface InboxNotice extends InboxNoticeTarget {
   id: string;
   key: string;
@@ -79,6 +80,7 @@ export interface InboxNotice extends InboxNoticeTarget {
   lastActivityAt: number;
   deliverAfter?: number;
   deliverable?: boolean;
+  route?: InboxRoute;
 }
 export interface NotificationItems {
   items: InboxNotice[];
@@ -96,6 +98,8 @@ export interface NotificationCount {
 export interface NotificationBadgeChange {
   id: string;
   state: 'changed' | 'seen' | 'removed';
+  /** Present when this is a pure read receipt with no other field updates. */
+  seenAt?: number;
 }
 export interface NotificationBadgeSnapshot extends NotificationCount {
   shards: Record<string, { revision: number; changes?: NotificationBadgeChange[] }>;
@@ -103,7 +107,19 @@ export interface NotificationBadgeSnapshot extends NotificationCount {
 export type NotificationMutation =
   | { action: 'notificationSeen'; ids: string[] }
   | { action: 'notificationObserved'; key: string; generation: number; messageIds: string[] };
+export type InboxSignalVersions = Record<string, number>;
+export interface InboxRowChange { key: string; revision: number }
+export type InboxSignalSnapshot = Record<string, {
+  revision: number;
+  historyFloor?: number;
+  changes?: InboxRowChange[];
+  assistantRevision?: number;
+}>;
 export interface InboxPage {
+  /** Revisions read from the same server snapshot as this page. */
+  signals?: InboxSignalVersions;
+  versions?: Record<string, string>;
+  unchanged?: string[];
   partialOffline?: boolean;
   items: InboxItem[];
   next?: InboxCursor | null;
@@ -145,6 +161,7 @@ export type InboxFilter = 'all' | 'unread' | 'attention';
 export type InboxCommand =
   | InboxMutation
   | NotificationMutation
+  | { action: 'inboxItems'; keys: string[]; known?: Record<string, string> }
   | { action: 'notificationCount' }
   | { action: 'notificationItems'; ids: string[] }
   | { action: 'notificationCandidates'; after?: InboxCursor; deviceId: string }
@@ -160,6 +177,8 @@ export type InboxCommand =
   | { action: 'readBatchStatus'; jobId: string }
   | {
       action: 'list';
+      includeSignals?: boolean;
+      includeVersions?: boolean;
       searchPrefix?: string;
       after?: InboxCursor;
       filter?: InboxFilter;
@@ -215,7 +234,7 @@ export type InboxCommand =
   | { action: 'peerReceipt'; key: string; generation: number }
   | { action: 'presence'; deviceId: string; key: string | null; generation?: number; foreground: boolean }
   | { action: 'get'; key: string; generation?: number }
-  | { action: 'notice'; id: string; deviceId?: string }
+  | { action: 'notice'; id: string; includeRoute?: true; deviceId?: string }
   | { action: 'notices'; after?: InboxCursor; deviceId?: string };
 export interface InboxAccountPreferences { dmReceipts: boolean; dmReceiptsRevision: number }
 export type InboxRequest = <T>(command: InboxCommand, options?: { signal?: AbortSignal }) => Promise<T>;

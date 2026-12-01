@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { InboxNoticeTarget } from '../../../../../packages/inbox/contracts';
 import type { TeamMember } from '../../../../../packages/teams';
 import type { FriendsApi } from '../../../../../packages/teams/friends';
 import { TeamConversationView } from '../../../../../packages/teams/TeamConversationView';
@@ -17,6 +18,7 @@ interface Props {
   teamId: string;
   conversationId: string;
   postId?: string;
+  notificationTarget?: InboxNoticeTarget;
   locale: string;
   friends?: FriendsApi;
   covered?: boolean;
@@ -25,7 +27,7 @@ interface Props {
 }
 
 /** One conversation of one team. A team the viewer is not in shows that, never another team. */
-export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationId, postId, locale, friends, covered, onFollow }: Props) {
+export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationId, postId, notificationTarget, locale, friends, covered, onFollow }: Props) {
   const t = useTeamsText(locale);
   const zh = locale === 'zh';
   const [adding, setAdding] = useState<TeamMember>();
@@ -67,6 +69,7 @@ export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationI
       renderAvatar={renderTeamAvatar} onClose={panel.close} onAddFriend={friends ? setAdding : undefined} /> : undefined}>
       <div className="chat-pane-conversation">
         <TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown}
+          notificationTarget={selected === conversationId ? notificationTarget : undefined}
           sharedPostId={selected === conversationId ? postId : undefined} onExitPost={() => onFollow({ kind: 'team', teamId, conversationId })}
           panelId={panel.id} detailsOpen={panel.open} onToggleDetails={opener => panel.toggle({ scope: 'conversation', teamId, conversationId }, opener)}
           covered={covered || panel.covered || !!adding}

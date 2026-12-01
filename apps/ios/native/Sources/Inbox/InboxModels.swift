@@ -183,9 +183,13 @@ struct InboxListRequest {
     let archived: Bool
     let searchPrefix: String?
     let after: InboxCursor?
+    var includeSignals = false
+    var includeVersions = false
 
     var requestValues: [String: Any] {
         var values: [String: Any] = ["action": "list", "filter": filter.rawValue, "archived": archived]
+        if includeSignals { values["includeSignals"] = true }
+        if includeVersions { values["includeVersions"] = true }
         values["category"] = category?.rawValue ?? "messages"
         if let searchPrefix { values["searchPrefix"] = searchPrefix }
         if let after { values["after"] = after.requestValues }
@@ -196,6 +200,8 @@ struct InboxListRequest {
 struct InboxPage: Codable, Sendable {
     let items: [InboxRow]
     let next: InboxCursor?
+    var signals: [String: Int]?
+    var versions: [String: String]?
 }
 
 struct InboxRead: Codable, Equatable, Sendable {

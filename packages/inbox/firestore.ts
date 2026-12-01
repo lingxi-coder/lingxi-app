@@ -1,12 +1,13 @@
+import type { InboxWatch } from './controller.js';
 import type { Firestore } from 'firebase/firestore';
-import type { NotificationBadgeChange, NotificationBadgeSnapshot } from './contracts.js';
+import type { InboxRowChange, InboxSignalSnapshot, NotificationBadgeChange, NotificationBadgeSnapshot } from './contracts.js';
 
 /** Each account has sixteen dirty stamps and sixteen badge shards. Rows are served through the authorized list endpoint. */
 export function watchInbox(
   sdk: typeof import('firebase/firestore'),
   db: Firestore,
   uid: string,
-  dirty: () => void,
+  dirty: (signals?: InboxSignalSnapshot) => void,
   badge: (count: number) => void,
   error: (e: Error) => void,
   messageBadge?: (count: number | undefined) => void,
@@ -20,7 +21,19 @@ export function watchInbox(
     (snap) => {
       const online = !snap.metadata.fromCache;
       connection?.(online);
-      if (online) dirty();
+      if (!online || snap.metadata.hasPendingWrites) return;
+      const signals: InboxSignalSnapshot = {};
+      for (const doc of snap.docs) {
+        const { revision, historyFloor, changes, assistantRevision } = doc.data();
+        if (Number.isSafeInteger(revision) && revision >= 0)
+          signals[doc.id] = { revision,
+            ...(Number.isSafeInteger(historyFloor) && historyFloor >= 0 ? { historyFloor } : {}),
+            ...(Array.isArray(changes) && changes.every((change): change is InboxRowChange =>
+              typeof change?.key === 'string' && Number.isSafeInteger(change.revision)) ? { changes } : {}),
+            ...(Number.isSafeInteger(assistantRevision) && assistantRevision >= 0 ? { assistantRevision } : {}),
+          };
+      }
+      dirty(signals);
     },
     fail,
   );
@@ -41,6 +54,54 @@ export function watchInbox(
   return () => {
     stopSignals();
     stopBadges();
+  };
+}
+
+/** Replay the latest account snapshots to new views while using one Firestore listener per query. */
+export function shareInboxWatch(watch: InboxWatch): InboxWatch {
+  type View = Parameters<InboxWatch>;
+  const views = new Set<View>();
+  let stop: (() => void) | undefined;
+  let signals: InboxSignalSnapshot | undefined;
+  let badge: number | undefined, messageBadge: number | undefined, connection: boolean | undefined;
+  let heardMessageBadge = false, failure: Error | undefined;
+  return (...view) => {
+    views.add(view);
+    if (!stop) {
+      stop = watch(
+        value => { signals = value; for (const listener of views) listener[0](value); },
+        value => { badge = value; for (const listener of views) listener[1](value); },
+        error => { failure = error; for (const listener of views) listener[2](error); },
+        value => {
+          messageBadge = value;
+          heardMessageBadge = true;
+          for (const listener of views) listener[3]?.(value);
+        },
+        online => {
+          connection = online;
+          if (online) failure = undefined;
+          for (const listener of views) listener[4]?.(online);
+        },
+      );
+    } else {
+      if (connection !== undefined) view[4]?.(connection);
+      if (signals) view[0](signals);
+      if (badge !== undefined) view[1](badge);
+      if (heardMessageBadge) view[3]?.(messageBadge);
+      if (failure) view[2](failure);
+    }
+    return () => {
+      views.delete(view);
+      if (!views.size) {
+        stop?.();
+        stop = undefined;
+        signals = undefined;
+        badge = messageBadge = undefined;
+        connection = undefined;
+        failure = undefined;
+        heardMessageBadge = false;
+      }
+    };
   };
 }
 

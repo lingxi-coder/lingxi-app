@@ -149,11 +149,45 @@ class NotificationsPerformanceTest {
         runCurrent()
         assertEquals(List(10) { "notices" } + "notificationItems", calls)
         assertEquals(500, model.state.value.entries.size)
+        val receipt = entry(8).id
+        model.badges(mapOf("a" to NotificationShard(98, 3, mapOf(receipt to "seen"), setOf(receipt))))
+        runCurrent()
+        assertTrue(model.state.value.entries.single { it.id == receipt }.seen)
+        assertEquals(98, model.count.value)
+        assertEquals(1, calls.count { it == "notificationItems" })
         model.badges(mapOf("a" to NotificationShard(96, 5, mapOf(entry(8).id to "seen"))))
         runCurrent()
         assertEquals(50, model.state.value.entries.size)
         assertEquals(11, calls.count { it == "notices" })
         assertEquals(96, model.count.value)
+    }
+
+    @Test fun exactReceiptForAnUnloadedRowMergesIntoTheInFlightPage() = runTest {
+        val head = entry(10)
+        val older = entry(1)
+        val incoming = CompletableDeferred<JSONObject>()
+        val calls = mutableListOf<String>()
+        val model = NotificationsModel(Disk(), 1, backgroundScope, { _, cmd ->
+            val action = cmd.getString("action")
+            calls.add(action)
+            when (action) {
+                "notices" -> if (cmd.has("after")) incoming.await()
+                    else result(head).put("next", JSONObject().put("key", head.id))
+                else -> error(cmd.toString())
+            }
+        }, StandardTestDispatcher(testScheduler)) { 1_000 + testScheduler.currentTime }
+        model.accountChanged("alice", "device")
+        model.badges(mapOf("0" to NotificationShard(2, 1, emptyMap())))
+        model.show(true)
+        runCurrent()
+        model.more()
+        runCurrent()
+        model.badges(mapOf("0" to NotificationShard(1, 2, mapOf(older.id to "seen"), setOf(older.id))))
+        incoming.complete(result(older))
+        runCurrent()
+        assertTrue(model.state.value.entries.single { it.id == older.id }.seen)
+        assertEquals(1, model.count.value)
+        assertEquals(listOf("notices", "notices"), calls)
     }
 
     @Test fun stalePageCannotReopenAnAlreadyResolvedSeenItem() = runTest {

@@ -1,11 +1,11 @@
-import { useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { signOut, type User } from 'firebase/auth';
 import * as sdk from 'firebase/firestore';
 import { InboxController, type InboxSnapshot } from '../../../../packages/inbox/controller';
-import { watchInbox } from '../../../../packages/inbox/firestore';
+import { shareInboxWatch, watchInbox } from '../../../../packages/inbox/firestore';
 import { NotificationCenter } from '../../../../packages/inbox/NotificationCenter';
 import { NotificationsContext } from '../../../../packages/inbox/notification-context';
-import type { InboxNotice } from '../../../../packages/inbox/contracts';
+import { inboxKey, orderItems, type InboxNotice, type InboxNoticeTarget } from '../../../../packages/inbox/contracts';
 import '../../../../packages/teams/styles';
 import { useFriendsWorkspace } from '../../../../packages/teams/useFriendsWorkspace';
 import { useTeamsWorkspace } from '../../../../packages/teams/useTeamsWorkspace';
@@ -14,7 +14,7 @@ import { chatRoute, navigateTo, resolveRoute, type ChatTarget } from '../app/rou
 import { webFriendsApi } from '../friends/api';
 import { webInboxRequest } from '../inbox/session';
 import { sourceRoute } from '../inbox/route';
-import { SignedInInbox } from '../pages/InboxPage';
+import { SignedInInbox, type SharedMessages } from '../pages/InboxPage';
 import { webTeamsApi } from '../teams/api';
 import { teamsDatabase } from '../teams/firestore';
 import { cameViaLink, sharedPrompt, withoutViaLink } from '../pages/openLinkTarget';
@@ -50,14 +50,17 @@ export interface ChatWorkspaceProps {
 export function openChat(target: ChatTarget, replace = false): void {
   const route = chatRoute(target);
   if (!replace) { navigateTo(route); return; }
-  if (resolveRoute(window.location.pathname) === route) return;
+  if (resolveRoute(window.location.pathname + window.location.search) === route) return;
   window.history.replaceState({}, '', route);
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
 export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onThemeToggle, listAgentChats, renderAgent }: ChatWorkspaceProps) {
   const zh = locale === 'zh';
-  const [startedApis, setApis] = useState<{ uid: string; teams: ReturnType<typeof webTeamsApi>; friends: ReturnType<typeof webFriendsApi>; inbox: InboxController }>();
+  const [startedApis, setApis] = useState<{
+    uid: string; teams: ReturnType<typeof webTeamsApi>; friends: ReturnType<typeof webFriendsApi>;
+    messages: SharedMessages; assistant: InboxController;
+  }>();
   const apis = startedApis?.uid === user.uid ? startedApis : undefined;
   const [agentChats, setAgentChats] = useState<AgentChatSummary[]>([]);
   const [drawer, setDrawer] = useState(false);
@@ -97,24 +100,30 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
         }, 5_000);
       });
     };
-    const inbox = new InboxController({ uid: user.uid, request,
-      watch: (dirty, badge, error, messageBadge, connection) => watchInbox(sdk, db, user.uid, dirty, badge, error, count => {
+    const watch = shareInboxWatch((dirty, badge, error, messageBadge, connection) =>
+      watchInbox(sdk, db, user.uid, dirty, badge, error, count => {
         messageBadge?.(count);
         badgeReady = count !== undefined;
         if (badgeReady) clearTimeout(retryBackfill);
         else startBackfill();
-      }, connection),
-    });
-    const current = { uid: user.uid, teams: webTeamsApi(user, db), friends: webFriendsApi(user, db), inbox };
+      }, connection));
+    const inbox = new InboxController({ uid: user.uid, scope: 'messages', request, watch });
+    const assistant = new InboxController({ uid: user.uid, scope: 'assistant', request, watch });
+    const messages = { controller: inbox, watch, request };
+    const current = { uid: user.uid, teams: webTeamsApi(user, db), friends: webFriendsApi(user, db), messages, assistant };
     setApis(current);
     void inbox.start();
+    void assistant.start();
     return () => {
       live = false;
       clearTimeout(retryBackfill);
-      inbox.close(); current.teams.close(); current.friends.close();
+      inbox.close(); assistant.close(); current.teams.close(); current.friends.close();
     };
   }, [user]);
-  const inbox = useSyncExternalStore(apis ? apis.inbox.subscribe : noInbox, apis ? apis.inbox.getSnapshot : noSnapshot);
+  const messages = apis?.messages.controller;
+  const inbox = useSyncExternalStore(messages?.subscribe ?? noInbox, messages?.getSnapshot ?? noSnapshot);
+  const assistant = useSyncExternalStore(apis?.assistant.subscribe ?? noInbox, apis?.assistant.getSnapshot ?? noSnapshot);
+  const sidebarRows = useMemo(() => [...(inbox?.items ?? []), ...(assistant?.items ?? [])].sort(orderItems), [inbox?.items, assistant?.items]);
   const notifications = useContext(NotificationsContext);
   const [openError, setOpenError] = useState(false);
   const openNotice = useCallback(async (notice: InboxNotice, replace = false) => {
@@ -124,16 +133,28 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
       else if (notice.result === 'accepted') navigate('/teams?team=' + encodeURIComponent(notice.offerId));
       return;
     }
-    if (!apis) throw new Error('SOURCE_UNAVAILABLE');
-    const path = sourceRoute(await apis.inbox.get(notice.key, notice.generation), notice);
+    const route = notice.route;
+    if (!route || route.key !== notice.key || inboxKey(route.ref) !== notice.key || route.ref.generation !== notice.generation)
+      throw new Error('SOURCE_UNAVAILABLE');
+    const preview: InboxNoticeTarget = { key: notice.key, generation: notice.generation, through: notice.through,
+      messageId: notice.messageId, taskId: notice.taskId };
+    if (route.ref.kind === 'team') {
+      setDrawer(false);
+      const destination: ChatTarget = route.category === 'friend' && route.peerUid
+        ? { kind: 'friend', uid: route.peerUid, preview }
+        : { kind: 'team', teamId: route.ref.sourceId, conversationId: route.ref.conversationId, preview };
+      openChat(destination, replace);
+      return;
+    }
+    const path = sourceRoute(route, preview);
     if (!path) throw new Error('SOURCE_UNAVAILABLE');
     navigate(path);
-  }, [apis]);
+  }, []);
   const noticeId = target.kind === 'notifications' ? target.id : undefined;
   useEffect(() => {
     if (!noticeId || !notifications || !apis) return;
     let active = true;
-    void notifications.open(noticeId).then(async notice => {
+    void notifications.open(noticeId, true).then(async notice => {
       if (active) await openNotice(notice, true);
     }).catch(() => {
       if (active) setOpenError(true);
@@ -155,21 +176,25 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
   const follow = useCallback((next: ChatTarget) => openChat(next, true), []);
 
   let pane: ReactNode;
-  if (target.kind === 'messages') pane = <SignedInInbox user={user} locale={locale} title={zh ? '消息' : 'Messages'} projects={false} />;
+  if (target.kind === 'messages') pane = apis
+    ? <SignedInInbox key={user.uid} shared={apis.messages} user={user} locale={locale} title={zh ? '消息' : 'Messages'} projects={false} />
+    : null;
   else if (target.kind === 'notifications') pane = notifications ? <>
     {openError ? <p role="alert">{zh ? '无法打开这条通知' : 'Could not open this notification'}</p> : null}
-    <NotificationCenter controller={notifications} locale={locale} onOpen={openNotice} />
+    <NotificationCenter controller={notifications} locale={locale} onOpen={openNotice} includeRoute />
   </> : null;
-  else if (pair) pane = <FriendPane friends={friends} pairTeamId={target.teamId} locale={locale} covered={drawer} />;
-  else if (target.kind === 'team') pane = <TeamPane teams={teams} teamId={target.teamId} conversationId={target.conversationId} postId={target.postId} locale={locale} friends={apis?.friends} covered={drawer} onFollow={follow} />;
-  else if (target.kind === 'friend') pane = <FriendPane friends={friends} uid={target.uid} locale={locale} covered={drawer} />;
+  else if (pair) pane = <FriendPane friends={friends} pairTeamId={target.teamId} notificationTarget={target.kind === "team" ? target.preview : undefined} locale={locale} covered={drawer} />;
+  else if (target.kind === 'team') pane = <TeamPane teams={teams} teamId={target.teamId} conversationId={target.conversationId} postId={target.postId} notificationTarget={target.preview} locale={locale} friends={apis?.friends} covered={drawer} onFollow={follow} />;
+  else if (target.kind === 'friend') pane = <FriendPane friends={friends} uid={target.uid} notificationTarget={target.preview} locale={locale} covered={drawer} />;
   else if (target.kind === 'bot') pane = <BotPane teams={teams} teamId={target.teamId} botId={target.botId} locale={locale} onFollow={open} />;
   else pane = renderAgent({ target, onAgentChats: setAgentChats, open });
 
   return <div className="chat-shell teams-web" data-drawer={drawer ? 'open' : undefined}>
-    <ChatSidebar locale={locale} theme={theme} target={target} rows={inbox?.items ?? []} rowsError={inbox?.error || undefined} agentChats={agentChats}
+    <ChatSidebar locale={locale} theme={theme} target={target} rows={sidebarRows} rowsError={inbox?.error || assistant?.error || undefined} agentChats={agentChats}
       messageBadge={inbox?.messageBadge ?? 0}
-      loadingRows={inbox?.busy} onMoreRows={inbox?.hasMore ? apis?.inbox.more : undefined}
+      loadingRows={inbox?.busy || assistant?.busy} onMoreRows={inbox?.hasMore || assistant?.hasMore
+        ? () => { if (inbox?.hasMore) void messages?.more(); if (assistant?.hasMore) void apis?.assistant.more(); }
+        : undefined}
       account={user.displayName || user.email || (zh ? '我的账号' : 'My account')}
       onNewChat={() => open({ kind: 'home' })} onOpenAgent={id => open({ kind: 'agent', id })}
       onOpenRow={destination => destination.kind === 'chat' ? open(destination.target) : window.location.assign(destination.href)}

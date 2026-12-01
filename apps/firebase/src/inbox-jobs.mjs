@@ -1,13 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { runReadBatch } from './inbox-batch.mjs';
 import { projectTask } from './inbox-tasks.mjs';
-import { owner, pooled } from './inbox-store.mjs';
-import { digest } from './inbox-model.mjs';
+import { owner, pooled, source } from './inbox-store.mjs';
+import { digest, makeKey } from './inbox-model.mjs';
 import { expirePendingNotifications, notificationExpiry } from './notifications.mjs';
 
 export const inboxBootstrapID = 'bootstrap-v2';
 const sweepPageSize = 200;
 const sweepPageBudget = 20;
 const sweepTimeBudget = 240_000;
+const foldLease = 10 * 60_000;
+const maxFoldPasses = 4;
+
+const commitVersion = time => time ? time.seconds * 1_000_000 + Math.floor(time.nanoseconds / 1000) : 0;
 
 export class InboxJobs {
   constructor(store, delivery, enqueue, held, rounds) {
@@ -17,18 +22,94 @@ export class InboxJobs {
     this.held = held;
     this.rounds = rounds;
   }
-  async wake(ref, commitSecond) {
-    const now = this.store.clock();
-    const bucket = Number.isInteger(commitSecond) ? commitSecond : Math.floor(now / 1000);
-    // The fold reads the canonical ledger after the bucket closes. A late event
-    // or retry can reuse its task ID because the commit was already visible.
-    const delay = Math.max(1, Math.ceil(((bucket + 1) * 1000 - now) / 1000));
-    return this.enqueue({ type: 'fold', ref }, digest('fold', ref, bucket), delay);
+  foldLease(ref) {
+    return this.store.db.collection('inboxFoldJobs').doc(digest(makeKey(ref)));
   }
-  async conversation(ref, before, after, commitSecond) {
-    const removed = (before?.memberUids ?? []).filter(uid => !after?.memberUids?.includes(uid));
-    await pooled(removed, uid => this.store.fold(uid, ref));
-    await this.wake(ref, commitSecond);
+
+  async dispatchFold(ref, job) {
+    await this.enqueue({ type: 'fold', ref, ticket: job.ticket, pass: job.pass },
+      digest('fold', makeKey(ref), job.ticket, job.pass));
+    const lease = this.foldLease(ref);
+    await this.store.db.runTransaction(async tx => {
+      const current = (await tx.get(lease)).data();
+      if (current?.ticket === job.ticket && current.pass === job.pass && !current.worker && !current.dispatched)
+        tx.update(lease, { dispatched: true });
+    });
+  }
+
+  async wake(ref, sourceVersion = 0) {
+    const { db } = this.store, lease = this.foldLease(ref);
+    const job = await db.runTransaction(async tx => {
+      const current = (await tx.get(lease)).data(), now = this.store.clock();
+      const completedThrough = current?.completedThrough ?? 0;
+      if (sourceVersion && sourceVersion <= completedThrough) return null;
+      if (current?.ticket && current.expiresAt > now) return current.worker || current.dispatched ? null : current;
+      const pending = { ticket: randomUUID(), pass: 0, expiresAt: now + foldLease, completedThrough };
+      tx.set(lease, pending);
+      return pending;
+    });
+    if (job) await this.dispatchFold(ref, job);
+  }
+
+  async conversation(ref, before, after, updateTime) {
+    const members = new Set(after?.memberUids);
+    const removed = (before?.memberUids ?? []).filter(uid => !members.has(uid));
+    await Promise.all([pooled(removed, uid => this.store.fold(uid, ref)),
+      after && this.wake(ref, commitVersion(updateTime))]);
+  }
+
+  async fold({ ref, ticket, pass }) {
+    if (!ticket) return this.wake(ref);
+    const { db } = this.store, lease = this.foldLease(ref);
+    const thread = source(db, '_', ref).collection('conversations').doc(ref.conversationId);
+    const worker = randomUUID();
+    const claimed = await db.runTransaction(async tx => {
+      const [job, head] = await tx.getAll(lease, thread);
+      const current = job.data();
+      if (current?.ticket !== ticket) return null;
+      // A retry of the previous pass recovers a continuation whose enqueue was interrupted.
+      if (current.pass !== pass)
+        return !current.worker && !current.dispatched && current.pass > pass ? { continuation: current } : null;
+      const now = this.store.clock();
+      // A duplicate must leave the task retryable while the owner is still running.
+      if (current.worker && current.expiresAt > now) throw new Error('INBOX_FOLD_IN_PROGRESS');
+      tx.update(lease, { worker, expiresAt: now + foldLease });
+      return { head };
+    });
+    if (!claimed) return;
+    if (claimed.continuation) return this.dispatchFold(ref, claimed.continuation);
+    try {
+      let head = claimed.head;
+      for (let i = 0; i < maxFoldPasses; i++) {
+        const more = await this.store.fanout(ref, [], head);
+        const next = await db.runTransaction(async tx => {
+          const [job, latest] = await tx.getAll(lease, thread);
+          const current = job.data();
+          if (current?.ticket !== ticket || current.pass !== pass || current.worker !== worker) return null;
+          const advanced = head.updateTime
+            ? !latest.updateTime?.isEqual(head.updateTime) : latest.exists;
+          if (!more && !advanced) {
+            tx.set(lease, { completedThrough: Math.max(current.completedThrough, commitVersion(head.updateTime)) });
+            return null;
+          }
+          if (i + 1 < maxFoldPasses) return { head: latest };
+          const continuation = { ticket, pass: pass + 1, expiresAt: this.store.clock() + foldLease,
+            completedThrough: current.completedThrough };
+          tx.set(lease, continuation);
+          return { continuation };
+        });
+        if (!next) return;
+        if (next.continuation) return await this.dispatchFold(ref, next.continuation);
+        head = next.head;
+      }
+    } catch (error) {
+      await db.runTransaction(async tx => {
+        const current = (await tx.get(lease)).data();
+        if (current?.ticket === ticket && current.pass === pass && current.worker === worker)
+          tx.update(lease, { worker: null });
+      });
+      throw error;
+    }
   }
   async queueNotificationSweep(sweep, cutoff, continuation = 0) {
     const payload = { type: 'notificationSweep', sweep, cutoff, continuation };
@@ -88,10 +169,7 @@ export class InboxJobs {
     if (p.type === 'replyRound') return this.rounds.settle(p);
     if (p.type === 'notificationDeliver') return this.delivery.deliver(p);
     if (p.type === 'notificationRetention') return this.delivery.retain(p.uid);
-    if (p.type === 'fold') {
-      if (await this.store.fanout(p.ref)) await this.enqueue(p);
-      return;
-    }
+    if (p.type === 'fold') return this.fold(p);
     if (p.type === 'bootstrap') {
       const db = this.store.db,
         job = owner(db, p.uid).collection('inboxJobs').doc(p.jobId ?? 'bootstrap');

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { avatarColor, Icon, initials } from '../teams/ui.js';
 import { teamsText } from '../teams/i18n.js';
 import {
@@ -17,6 +17,7 @@ export interface InboxListProps {
   activeKey?: string;
   heading: ReactNode;
   settings?: ReactNode;
+  onFilter?: InboxController['setFilter'];
 }
 const filters: InboxFilter[] = ['all', 'unread', 'attention'];
 const en = {
@@ -50,8 +51,10 @@ function statusText(row: InboxItem, cn: boolean) {
   return '';
 }
 
-export function InboxList({ controller, onOpen, activeKey, locale = 'en', heading: title, settings }: InboxListProps) {
+export function InboxList({ controller, onOpen, activeKey, locale = 'en', heading: title, settings, onFilter }: InboxListProps) {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+  const setFilter = useCallback<InboxController['setFilter']>((...args) =>
+    onFilter ? onFilter(...args) : controller.setFilter(...args), [controller, onFilter]);
   const cn = locale.startsWith('zh'),
     labels = cn ? zh : en;
   const date = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }), [locale]);
@@ -91,11 +94,11 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
   );
   useEffect(() => {
     const timer = setTimeout(
-      () => void controller.setFilter(state.filter, undefined, state.archived, prefix),
+      () => void setFilter(state.filter, undefined, state.archived, prefix),
       250,
     );
     return () => clearTimeout(timer);
-  }, [controller, state.filter, state.archived, prefix]);
+  }, [setFilter, state.filter, state.archived, prefix]);
   const firstRecent = useMemo(() => rows.findIndex((row) => row.pinOrder === null), [rows]);
   const grouped = !prefix && !!rows.length && firstRecent !== 0;
   const sections = grouped ? (firstRecent > 0 ? 2 : 1) : 0;
@@ -208,7 +211,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                     key={filter}
                     type="button"
                     aria-pressed={filter === state.filter}
-                    onClick={() => run(() => controller.setFilter(filter, undefined, state.archived))}
+                    onClick={() => run(() => setFilter(filter, undefined, state.archived))}
                   >
                     {filter === 'attention' ? (cn ? '待处理' : 'Attention') : labels[filter]}
                   </button>
@@ -217,7 +220,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
               <button
                 type="button"
                 aria-pressed={state.archived}
-                onClick={() => run(() => controller.setFilter(state.filter, undefined, !state.archived))}
+                onClick={() => run(() => setFilter(state.filter, undefined, !state.archived))}
               >
                 {cn ? '已归档' : 'Archived'}
               </button>

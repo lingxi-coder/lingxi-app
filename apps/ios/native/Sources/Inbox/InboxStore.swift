@@ -5,6 +5,26 @@ import Foundation
 import Observation
 import UserNotifications
 
+private struct InboxListSignal: Sendable {
+    struct Change: Sendable {
+        let key: String
+        let revision: Int
+    }
+    let revision: Int
+    let historyFloor: Int?
+    let changes: [Change]
+
+    init(_ data: [String: Any]) {
+        revision = (data["revision"] as? NSNumber)?.intValue ?? 0
+        historyFloor = (data["historyFloor"] as? NSNumber)?.intValue
+        changes = (data["changes"] as? [[String: Any]] ?? []).compactMap { change in
+            guard let key = change["key"] as? String, let revision = (change["revision"] as? NSNumber)?.intValue,
+                  InboxRef(key: key, generation: 1) != nil else { return nil }
+            return Change(key: key, revision: revision)
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class InboxStore {
@@ -59,6 +79,13 @@ final class InboxStore {
     @ObservationIgnored private var cloudRenewal: Task<Void, Never>?
     @ObservationIgnored private var lastCloudRenewal: Int64?
     @ObservationIgnored private var loadedCloudPages = 0
+    @ObservationIgnored private var listVersions: [String: Int]?
+    @ObservationIgnored private var listSignals: [String: InboxListSignal]?
+    @ObservationIgnored private var listListenerReady = false
+    @ObservationIgnored private var changedKeys: Set<String> = []
+    @ObservationIgnored private var listGap = false
+    @ObservationIgnored private var listRetryAt: Int64 = 0
+    @ObservationIgnored private var rowVersions: [String: String] = [:]
     @ObservationIgnored private var readBatchTask: Task<Void, Never>?
     @ObservationIgnored private var readBatchTaskRevision = 0
     private(set) var cloudAuthorityRevision = 0
@@ -126,6 +153,7 @@ final class InboxStore {
         route = nil; notificationPreview = nil; notice = nil; inlineNotice = nil; current = nil
         assistantSync = false; dmReceipts = false; dmReceiptsReady = false; markingAllRead = false; stagedRead = nil; issue = nil
         lastCloudRenewal = nil; loadedCloudPages = 0
+        listVersions = nil; listSignals = nil; listListenerReady = false; changedKeys = []; listGap = false; listRetryAt = 0; rowVersions = [:]
         badgeFromServer = 0; unreadBadge = 0; offline = true; visible = []
         notificationOffer = nil
         recentNotifications.removeAll()
@@ -208,10 +236,12 @@ final class InboxStore {
             let signals = documents?.map { doc in
                 let data = doc.data()
                 return (doc.documentID, (data["revision"] as? NSNumber)?.intValue ?? 0,
-                        (data["teamUnreadRevision"] as? NSNumber)?.intValue ?? 0, data["teamSourceId"] as? String)
+                        (data["teamUnreadRevision"] as? NSNumber)?.intValue ?? 0, data["teamSourceId"] as? String,
+                        InboxListSignal(data))
             }
             Task { @MainActor in
                 guard let self, self.epoch == life, Auth.auth().currentUser?.uid == uid else { return }
+                self.listListenerReady = signals != nil
                 if self.subscriptionUnauthorized(error) { self.purgeCloud(); return }
                 guard let signals else { return }
                 let revisions = Dictionary(uniqueKeysWithValues: signals.map { ($0.0, $0.1) })
@@ -221,9 +251,11 @@ final class InboxStore {
                 } else { self.refreshTeamUnread() }
                 self.teamSignals = teams
                 if !self.dmReceiptsReady { self.refreshAccountPreferences() }
-                guard revisions != self.signalRevisions else { return }
+                let changes = Dictionary(uniqueKeysWithValues: signals.map { ($0.0, $0.4) })
+                let previous = self.signalRevisions
                 self.signalRevisions = revisions
-                self.requestRefresh(); self.refreshActive()
+                self.receiveListSignals(changes)
+                if previous != revisions { self.refreshActive() }
             }
         }
         notificationBadges = account.collection("notificationBadges").addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
@@ -350,7 +382,10 @@ final class InboxStore {
         }
         updatePresence()
         if value {
-            rebuild(); requestRefresh(); refreshActive(); flushSoon()
+            rebuild()
+            if listListenerReady && !remote.isEmpty { renewListLease() }
+            else { requestRefresh() }
+            refreshActive(); flushSoon()
             notifications.changed(); resumeReadBatch(); refreshTeamUnread(); refreshAccountPreferences()
         } else { pauseReadBatch() }
         scheduleCloudExpiration()
@@ -389,6 +424,11 @@ final class InboxStore {
         query &+= 1
         refresh?.cancel(); refresh = nil
         refreshDirty = false
+        listVersions = nil
+        changedKeys.removeAll()
+        listGap = false
+        listRetryAt = 0
+        rowVersions.removeAll()
         loadMorePending = false
         loading = false
     }
@@ -409,26 +449,138 @@ final class InboxStore {
         startListRefresh(after: nil, delay: delay)
     }
 
-    private func startListRefresh(after: InboxCursor?, delay: Duration) {
+    private func startListRefresh(after: InboxCursor?, delay: Duration, repairing: Bool = false) {
         let currentQuery = query
         refresh = Task { [weak self] in
             guard let self else { return }
             do { try await Task.sleep(for: delay) } catch { return }
             await self.fetch(after: after, query: currentQuery)
             guard self.query == currentQuery else { return }
-            self.refresh = nil
-            if self.loadMorePending {
-                self.loadMorePending = false
-                if let next = self.next {
-                    self.startListRefresh(after: next, delay: .zero)
-                    return
-                }
+            if !self.offline {
+                self.listRetryAt = 0
+            } else if repairing {
+                self.listGap = true
+                self.listRetryAt = InboxPush.now + 5000
             }
-            if self.refreshDirty {
-                self.refreshDirty = false
-                self.requestRefresh()
+            self.finishListRefresh()
+        }
+    }
+
+    private func finishListRefresh() {
+        refresh = nil
+        if loadMorePending {
+            loadMorePending = false
+            if let next { startListRefresh(after: next, delay: .zero); return }
+        }
+        if refreshDirty {
+            refreshDirty = false
+            requestRefresh()
+        } else {
+            scheduleListChanges()
+        }
+    }
+
+    private func receiveListSignals(_ snapshot: [String: InboxListSignal]) {
+        listSignals = snapshot
+        guard var versions = listVersions else {
+            if refresh == nil { requestRefresh(delay: .zero) }
+            return
+        }
+        for (shard, change) in snapshot {
+            let previous = versions[shard] ?? 0
+            guard change.revision > previous else { continue }
+            guard let floor = change.historyFloor, previous >= floor,
+                  change.changes.last?.revision == change.revision else {
+                listGap = true
+                break
+            }
+            versions[shard] = change.revision
+            for entry in change.changes where entry.revision > previous && !entry.key.hasPrefix("assistant:") {
+                changedKeys.insert(entry.key)
             }
         }
+        listVersions = versions
+        if changedKeys.count > 200 { listGap = true }
+        scheduleListChanges()
+    }
+
+    private func scheduleListChanges() {
+        guard refresh == nil, let uid, listGap || !changedKeys.isEmpty else { return }
+        let delay = Duration.milliseconds(max(25, listRetryAt - InboxPush.now))
+        if listGap || searchPrefix != nil {
+            listGap = false
+            changedKeys.removeAll()
+            startListRefresh(after: nil, delay: delay, repairing: true)
+            return
+        }
+        let expected = query, life = epoch
+        refresh = Task { [weak self] in
+            guard let self else { return }
+            do { try await Task.sleep(for: delay) } catch { return }
+            let keys = Set(self.changedKeys.sorted().prefix(Self.pageSize))
+            guard !keys.isEmpty else { self.finishListRefresh(); return }
+            self.changedKeys.subtract(keys)
+            do {
+                let response = try await InboxTransport(uid: uid).inboxItems(keys.sorted(), known: [:])
+                guard self.epoch == life, self.query == expected, !Task.isCancelled else { return }
+                if !self.listGap {
+                    let current = keys.subtracting(self.changedKeys)
+                    self.listRetryAt = 0
+                    self.applyListChanges(current, rows: response.items, versions: response.versions ?? [:])
+                }
+            } catch {
+                guard self.epoch == life, self.query == expected, !Task.isCancelled else { return }
+                if (error as? InboxTransportError)?.authority != nil {
+                    self.purgeCloud()
+                    return
+                }
+                self.changedKeys.formUnion(keys)
+                self.listRetryAt = InboxPush.now + 5000
+                self.offline = true
+                self.rebuild()
+            }
+            self.finishListRefresh()
+        }
+    }
+
+    private func applyListChanges(_ keys: Set<String>, rows: [InboxRow], versions: [String: String],
+                                  unchanged: Set<String> = []) {
+        let confirmed = rows.filter { $0.valid && keys.contains($0.key) }
+        for key in keys { rowVersions[key] = versions[key] }
+        let removed = keys.subtracting(confirmed.map(\.key))
+        if !removed.isEmpty {
+            dropCloud { removed.contains($0.key) }
+            notifications.revoke { removed.contains($0.key) }
+        }
+        verifyCloud(confirmed + remote.filter { unchanged.contains($0.key) })
+        if keys.isEmpty {
+            persistCloudCache()
+            if offline { offline = false; rebuild() }
+            return
+        }
+        remote.removeAll { keys.contains($0.key) }
+        remote.append(contentsOf: confirmed.filter { row in
+            guard matches(row) else { return false }
+            guard let next else { return true }
+            let rank = row.pinOrder ?? Int64.max, boundaryRank = next.pinOrder ?? Int64.max
+            if rank != boundaryRank { return rank < boundaryRank }
+            if row.lastActivityAt != next.lastActivityAt { return row.lastActivityAt > next.lastActivityAt }
+            return row.key <= next.key
+        })
+        remote.sort(by: InboxRow.ordered)
+        let capacity = max(1, loadedCloudPages) * Self.pageSize
+        if remote.count > capacity {
+            remote.removeLast(remote.count - capacity)
+            if let tail = remote.last { next = InboxCursor(lastActivityAt: tail.lastActivityAt, key: tail.key, pinOrder: tail.pinOrder) }
+        }
+        let cachedKeys = Set(cached.map(\.key))
+        cached.removeAll { keys.contains($0.key) }
+        cached.append(contentsOf: confirmed.filter { cachedKeys.contains($0.key) && !$0.archived })
+        let visibleKeys = Set(remote.map(\.key))
+        rowVersions = rowVersions.filter { visibleKeys.contains($0.key) }
+        persistCloudCache()
+        offline = false
+        rebuild()
     }
 
     func loadMore() {
@@ -506,9 +658,60 @@ final class InboxStore {
             do { try await Task.sleep(for: .milliseconds(max(1, due - InboxPush.now))) } catch { return }
             guard let self, self.epoch == life, self.foreground else { return }
             self.lastCloudRenewal = InboxPush.now
-            if !self.loading { self.requestRefresh(delay: .zero) }
+            self.renewListLease()
             self.refreshActive()
             self.scheduleCloudExpiration()
+        }
+    }
+
+    private func renewListLease() {
+        guard refresh == nil, let uid else { return }
+        if !listListenerReady || remote.isEmpty {
+            requestRefresh(delay: .zero)
+            return
+        }
+        let keys = remote.map(\.key), known = rowVersions
+        let expected = query, life = epoch
+        refresh = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let batches = stride(from: 0, to: keys.count, by: Self.pageSize).map {
+                    Array(keys[$0..<min(keys.count, $0 + Self.pageSize)])
+                }
+                let pages = try await withThrowingTaskGroup(of: InboxTransport.Rows.self) { group in
+                    var remaining = batches.makeIterator()
+                    func add(_ batch: [String]) {
+                        let stamps = Dictionary(uniqueKeysWithValues: batch.compactMap { key in
+                            known[key].map { (key, $0) }
+                        })
+                        group.addTask { try await InboxTransport(uid: uid).inboxItems(batch, known: stamps) }
+                    }
+                    for _ in 0..<4 { if let batch = remaining.next() { add(batch) } }
+                    var pages: [InboxTransport.Rows] = []
+                    while let page = try await group.next() {
+                        pages.append(page)
+                        if let batch = remaining.next() { add(batch) }
+                    }
+                    return pages
+                }
+                guard self.query == expected, self.epoch == life, !Task.isCancelled else { return }
+                if !self.listGap {
+                    let applicable = Set(keys).subtracting(self.changedKeys)
+                    let unchanged = Set(pages.flatMap { $0.unchanged ?? [] }).intersection(applicable)
+                    let versions = pages.reduce(into: [String: String]()) {
+                        $0.merge($1.versions ?? [:]) { _, latest in latest }
+                    }
+                    self.applyListChanges(applicable.subtracting(unchanged), rows: pages.flatMap(\.items),
+                                          versions: versions, unchanged: unchanged)
+                }
+            } catch {
+                guard self.query == expected, self.epoch == life, !Task.isCancelled else { return }
+                if (error as? InboxTransportError)?.authority != nil {
+                    self.purgeCloud()
+                    return
+                }
+            }
+            self.finishListRefresh()
         }
     }
 
@@ -555,6 +758,8 @@ final class InboxStore {
             dropCloud(where: rejected)
             refreshTeamUnread()
         } else {
+            listSignals = nil
+            listListenerReady = false
             dropCloud { _ in true }
             badgeFromServer = 0
             offline = true
@@ -578,12 +783,17 @@ final class InboxStore {
         let revalidating = after == nil && !remote.isEmpty
         var failures: Error?
         var successfulPages = 0
+        var versions: [String: Int]?
+        var stamps = after == nil ? [:] : rowVersions
         for _ in 0..<pages {
             let body = InboxListRequest(filter: filter, category: nil, archived: showArchived,
-                                        searchPrefix: prefix, after: more).requestValues
+                                        searchPrefix: prefix, after: more, includeSignals: more == nil,
+                                        includeVersions: true).requestValues
             do {
                 let page: InboxPage = try await session.request(body)
                 guard epoch == life, query == expected else { return }
+                if let signals = page.signals { versions = signals }
+                stamps.merge(page.versions ?? [:]) { _, latest in latest }
                 let confirmed = page.items.filter(\.valid)
                 rows.append(contentsOf: confirmed)
                 if revalidating {
@@ -616,6 +826,11 @@ final class InboxStore {
         } else {
             offline = false
             remote = rows
+            rowVersions = stamps
+            if let versions {
+                listVersions = versions
+                if let listSignals { receiveListSignals(listSignals) }
+            }
             loadedCloudPages = after == nil ? successfulPages : loadedCloudPages + successfulPages
             next = more
             // A continuation response only renewed the newly appended page.

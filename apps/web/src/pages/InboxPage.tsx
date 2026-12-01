@@ -1,35 +1,44 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { type User } from 'firebase/auth';
 import { useAuthUser } from '../app/useAuthUser';
 import * as sdk from 'firebase/firestore';
 import { InboxList, inboxErrorText } from '../../../../packages/inbox/InboxList';
 import { webInboxRequest } from '../inbox/session';
-import { InboxController } from '../../../../packages/inbox/controller';
+import { InboxController, type InboxWatch } from '../../../../packages/inbox/controller';
 import { watchInbox } from '../../../../packages/inbox/firestore';
 import { auth } from '../app/firebase';
 import { teamsDatabase } from '../teams/firestore';
 import { SignInCard } from '../teams/SignInCard';
-import type { InboxAccountPreferences } from '../../../../packages/inbox/contracts';
+import type { InboxAccountPreferences, InboxRequest } from '../../../../packages/inbox/contracts';
 import { sourceRoute } from '../inbox/route';
 import type { Locale } from '../utils/locale';
 import '../teams/teams-web.css';
 
-export function SignedInInbox({ user, locale, focusKey, projects, title }: { user: User; locale: Locale; focusKey?: string; projects: boolean; title: string }) {
-  const [controller, setController] = useState<InboxController>();
+export interface SharedMessages {
+  controller: InboxController;
+  watch: InboxWatch;
+  request: InboxRequest;
+}
+
+export function SignedInInbox({ user, locale, focusKey, projects, title, shared }: {
+  user: User; locale: Locale; focusKey?: string; projects: boolean; title: string; shared?: SharedMessages;
+}) {
+  const [standalone, setController] = useState<InboxController>();
+  const [filtered, setFiltered] = useState<InboxController>();
+  const filterModel = useRef<InboxController>();
+  const controller = filtered ?? shared?.controller ?? standalone;
   const [receipts, setReceipts] = useState<InboxAccountPreferences>(),
     [preferenceError, setError] = useState('');
   useEffect(() => {
     let live = true;
-    const request = webInboxRequest(user);
-    const db = teamsDatabase(auth.app);
-    const model = new InboxController({
+    const request = shared?.request ?? webInboxRequest(user);
+    const model = shared?.controller ?? new InboxController({
       uid: user.uid,
       scope: projects ? 'assistant' : 'messages',
       request,
-      watch: (...args) => watchInbox(sdk, db, user.uid, ...args),
+      watch: (...args) => watchInbox(sdk, teamsDatabase(auth.app), user.uid, ...args),
     });
-    setController(model);
-    void model.start();
+    if (!shared) { setController(model); void model.start(); }
     if(focusKey){
       const resolve=async()=>{
         const row=await model.get(focusKey);
@@ -47,13 +56,37 @@ export function SignedInInbox({ user, locale, focusKey, projects, title }: { use
       });
     return () => {
       live = false;
-      model.close();
+      if (!shared) model.close();
+      filterModel.current?.close();
+      filterModel.current = undefined;
     };
-  }, [user, focusKey, projects]);
+  }, [user, focusKey, projects, shared]);
+  const setView = useCallback<InboxController['setFilter']>(async (filter, category, archived = false, search) => {
+    if (!shared) return;
+    const old = filterModel.current;
+    const searchPrefix = (search ?? old?.getSnapshot().searchPrefix)?.trim().normalize('NFKC').toLowerCase() || undefined;
+    if (filter === 'all' && !category && !archived && !searchPrefix) {
+      if (old) {
+        old.close();
+        filterModel.current = undefined;
+        setFiltered(undefined);
+      }
+      return;
+    }
+    if (old) return old.setFilter(filter, category, archived, searchPrefix ?? '');
+    const model = new InboxController({
+      uid: user.uid, scope: 'messages', request: shared.request, watch: shared.watch,
+      initialView: { filter, category, archived, searchPrefix },
+    });
+    filterModel.current = model;
+    setFiltered(model);
+    await model.start();
+  }, [shared, user.uid]);
   return controller ? (
     <>
       <InboxList
         controller={controller}
+        onFilter={shared ? setView : undefined}
         locale={locale}
         heading={<h1>{title}</h1>}
         onOpen={(row) => {

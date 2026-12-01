@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import { DatasetActivity } from './DatasetActivity.js';
-import { DatasetShareForm, type Destination } from './DatasetConversation.js';
+import { DatasetShareForm } from './DatasetConversation.js';
+import { Confirm, Modal } from './DatasetDialog.js';
+import { DestinationPicker, type Target } from './DatasetDestination.js';
 import { DatasetPagePublisher } from './DatasetPage.js';
+import { ProviderDialog, ProviderPage, TableBrowser, providerStateText } from './DatasetProviders.js';
+import { DesktopOnly, LiveRecords, LiveStructure, PublishReportTab } from './LiveDataset.js';
 import { datasetErrorText } from './dataset-errors.js';
+import type { CatalogTable, ProviderRow } from './data-providers.js';
+import { dataText } from './data-text.js';
+import {
+  discoveredDataset, parseSelection, providerNodes, selectionKey, type LiveProvider, type ProviderNode, type Selection,
+} from './provider-model.js';
 import {
   DEFAULT_PARTITION, IMPORT_CONCURRENCY, LIST_LIMIT, changedFields, cellText, classify, codeOf, datasetRequest, defaultsNeeded, discoverRequest,
   fieldProblem, fieldsOf, foldPreview, importOperation, importRecords, inBatches, inferCsv, labelOf, mappingOf, migrationOperation, newField,
@@ -10,20 +19,28 @@ import {
   type CsvImport, type Described, type FieldDraft, type FieldKind, type MigrationAttempt, type MigrationState, type ObjectShape,
   type PreviewPage, type RecordPage, type Row, type Preview,
 } from './dataset-workspace-model.js';
+import { PROVIDER_KIND_NAMES } from './data-providers.js';
 import { tk, useTeamsText, type TeamsText } from './i18n.js';
 import type { TeamSummary, TeamsApi } from './index.js';
-import type { TeamConversation } from './messages.js';
 import { rovingIndex } from './roving.js';
 
 type Call = <T>(dataset: string, action: string, fields?: Record<string, unknown>, operation?: string) => Promise<T>;
 type Status = 'loading' | 'ready' | 'error';
 
-export type DatasetItem = { dataset: string; title: string };
-/** One provider's datasets in the left list. "LingXi Cloud" is the only provider until D1 adds more. */
-export type DatasetGroup = { id: string; label: string; status: Status; items: DatasetItem[]; hasMore: boolean };
+/** One line of the left list; `key` is what `onSelect` gets back (`selectionKey`). */
+export type DatasetItem = { key: string; title: string };
+/**
+ * One provider's entries in the left list: "LingXi Cloud" (the stored datasets) first, then each provider with its live datasets and,
+ * once shown, its tables.
+ */
+export type DatasetGroup = {
+  id: string; label: string; status: Status; items: DatasetItem[]; hasMore: boolean;
+  /** Absent for LingXi Cloud. */
+  provider?: { node: ProviderNode; key: string; expanded: boolean; tables: { status: Status; items: DatasetItem[] } };
+};
 export type DatasetCatalog = {
   groups: DatasetGroup[]; selected: string; busy: boolean;
-  onSelect(dataset: string): void; onRetry(group: string): void; onMore(group: string): void;
+  onSelect(key: string): void; onRetry(group: string): void; onMore(group: string): void; onToggle(group: string): void;
 };
 
 export type DatasetsPage = {
@@ -58,27 +75,47 @@ const CSV_KEYS = {
 
 /** The provider groups with their datasets. A host with a sidebar renders this inside it. */
 export function DatasetList({ catalog, icon, locale, className }: { catalog: DatasetCatalog; icon?: ReactNode; locale: string; className?: string }): ReactElement {
-  const t = useTeamsText(locale);
+  const t = useTeamsText(locale), d = dataText(locale);
   const heading = useId();
   const unavailable = catalog.busy || catalog.groups.some(group => group.status === 'loading');
+  const item = (entry: DatasetItem, live?: boolean) => <li key={entry.key}>
+    <button type="button" className="tw-dsw-item" title={entry.title} data-live={live || undefined}
+      aria-current={catalog.selected === entry.key ? 'page' : undefined} aria-disabled={unavailable || undefined}
+      onClick={() => { if (!unavailable && catalog.selected !== entry.key) catalog.onSelect(entry.key); }}>
+      {icon}<span>{entry.title}</span>
+    </button>
+  </li>;
   return <nav className={className ?? 'tw-dsw-list'} aria-label={t('tw_dsw_list_label')}>
-    {catalog.groups.map(group => <section key={group.id} aria-labelledby={`${heading}-${group.id}`}>
-      <h3 id={`${heading}-${group.id}`}>{group.label}</h3>
-      {group.status === 'loading' && !group.items.length && <p role="status">{t('tw_dsw_loading')}</p>}
-      {group.status === 'error' && <div className="tw-dsw-list-error">
-        <p role="alert">{t('tw_dsw_load_failed')}</p>
-        <button type="button" disabled={catalog.busy} onClick={() => catalog.onRetry(group.id)}>{t('common_retry')}</button>
-      </div>}
-      {group.status === 'ready' && !group.items.length && <p>{t('tw_dsw_none')}</p>}
-      {group.items.length > 0 && <ul>{group.items.map(item => <li key={item.dataset}>
-        <button type="button" className="tw-dsw-item" title={item.title}
-          aria-current={catalog.selected === item.dataset ? 'page' : undefined} aria-disabled={unavailable || undefined}
-          onClick={() => { if (!unavailable && catalog.selected !== item.dataset) catalog.onSelect(item.dataset); }}>
-          {icon}<span>{item.title}</span>
-        </button>
-      </li>)}</ul>}
-      {group.hasMore && <button type="button" className="tw-dsw-more" disabled={unavailable} onClick={() => catalog.onMore(group.id)}>{t('tw_dataset_more')}</button>}
-    </section>)}
+    {catalog.groups.map(group => {
+      const provider = group.provider;
+      return <section key={group.id} aria-labelledby={`${heading}-${group.id}`} data-provider={provider ? provider.node.state : undefined}>
+        {provider ? <div className="tw-dp-group-head">
+          <button type="button" className="tw-dp-toggle" aria-expanded={provider.expanded} disabled={!provider.node.browsable}
+            aria-label={d(provider.expanded ? 'hide_fmt' : 'show_fmt', group.label)} onClick={() => catalog.onToggle(group.id)}>{provider.expanded ? '▾' : '▸'}</button>
+          <h3 id={`${heading}-${group.id}`}>
+            <button type="button" className="tw-dp-head-item" title={group.label} aria-current={catalog.selected === provider.key ? 'page' : undefined}
+              aria-disabled={unavailable || undefined} onClick={() => { if (!unavailable && catalog.selected !== provider.key) catalog.onSelect(provider.key); }}>
+              <span>{group.label}</span><small>{provider.node.kind ? `${PROVIDER_KIND_NAMES[provider.node.kind]} · ` : ''}{providerStateText(provider.node.state, d)}</small>
+            </button>
+          </h3>
+        </div> : <h3 id={`${heading}-${group.id}`}>{group.label}</h3>}
+        {group.status === 'loading' && !group.items.length && <p role="status">{t('tw_dsw_loading')}</p>}
+        {group.status === 'error' && <div className="tw-dsw-list-error">
+          <p role="alert">{t('tw_dsw_load_failed')}</p>
+          <button type="button" disabled={catalog.busy} onClick={() => catalog.onRetry(group.id)}>{t('common_retry')}</button>
+        </div>}
+        {!provider && group.status === 'ready' && !group.items.length && <p>{t('tw_dsw_none')}</p>}
+        {group.items.length > 0 && <ul>{group.items.map(entry => item(entry, true))}</ul>}
+        {group.hasMore && <button type="button" className="tw-dsw-more" disabled={unavailable} onClick={() => catalog.onMore(group.id)}>{t('tw_dataset_more')}</button>}
+        {provider?.expanded && <div className="tw-dp-tables">
+          <h4>{d('group_tables')}</h4>
+          {provider.tables.status === 'loading' && <p role="status">{d('tables_loading')}</p>}
+          {provider.tables.status === 'error' && <p role="alert">{d('tables_failed')}</p>}
+          {provider.tables.status === 'ready' && !provider.tables.items.length && <p>{d('tables_none')}</p>}
+          {provider.tables.items.length > 0 && <ul>{provider.tables.items.map(entry => item(entry))}</ul>}
+        </div>}
+      </section>;
+    })}
   </nav>;
 }
 
@@ -97,36 +134,49 @@ export function DatasetsWorkspace({ api, uid, teams, locale, page, schemaDraft }
   return datasets ? <WorkspaceBody api={api} request={datasets} uid={uid} teams={teams} locale={locale} page={page} schemaDraft={schemaDraft} /> : null;
 }
 
+type Tables = { status: Status; items: { namespace: string; table: CatalogTable }[] };
+
 function WorkspaceBody({ api, request, uid, teams, locale, page, schemaDraft }: {
   api: TeamsApi; request: NonNullable<TeamsApi['datasets']>; uid: string; teams: TeamSummary[]; locale: string; page?: DatasetsPage; schemaDraft?: string;
 }): ReactElement {
-  const t = useTeamsText(locale);
+  const t = useTeamsText(locale), d = dataText(locale);
+  const providers = api.providers;
   const life = useRef(0);
   const selection = useRef('');
   const [ids, setIds] = useState<string[]>([]);
   const [titles, setTitles] = useState<Record<string, string>>({});
+  /** The provider each live dataset reads through. */
+  const [liveOf, setLiveOf] = useState<Record<string, LiveProvider>>({});
   const [cursor, setCursor] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>('loading');
   const [selected, setSelected] = useState('');
   const [creating, setCreating] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [locked, setLocked] = useState(false);
+  const [rows, setRows] = useState<ProviderRow[]>();
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [tables, setTables] = useState<Record<string, Tables>>({});
+  const [fresh, setFresh] = useState('');
   const heading = useId();
 
   const call = useCallback<Call>((dataset, action, fields, operation) => request(datasetRequest(dataset, action, fields, operation)), [request]);
 
-  const choose = useCallback((dataset: string) => { selection.current = dataset; setSelected(dataset); }, []);
+  const choose = useCallback((key: string) => { selection.current = key; setSelected(key); }, []);
+  const chooseDataset = useCallback((dataset: string) => choose(selectionKey({ kind: 'dataset', dataset })), [choose]);
 
   const load = useCallback(async (after?: string, keep = false): Promise<void> => {
     const mark = life.current;
     if (!after) setStatus('loading');
     try {
-      const result = await request<{ resources: { reference: { kind: string; dataset: string }; via?: string | null }[]; cursor: string | null }>(discoverRequest(after));
+      const result = await request<{ resources: { reference: { kind: string; dataset: string }; via?: string | null; mode?: string; provider?: Partial<LiveProvider> | null }[]; cursor: string | null }>(discoverRequest(after));
       if (life.current !== mark) return;
-      const found = result.resources.flatMap(({ reference, via }) => reference.kind === 'dataset' && !via ? [reference.dataset] : []);
+      const own = result.resources.flatMap(resource => { const found = discoveredDataset(resource); return found ? [found] : []; });
+      const found = own.map(entry => entry.dataset);
       setIds(previous => after ? [...previous, ...found.filter(id => !previous.includes(id))] : found);
+      setLiveOf(previous => ({ ...(after ? previous : {}), ...Object.fromEntries(own.flatMap(entry => entry.provider ? [[entry.dataset, entry.provider] as const] : [])) }));
       setCursor(result.cursor);
       setStatus('ready');
-      if (!keep && !selection.current && found[0]) choose(found[0]);
+      if (!keep && !selection.current && found[0]) chooseDataset(found[0]);
       void inBatches(found, IMPORT_CONCURRENCY, async dataset => {
         try {
           const described = await call<Described>(dataset, 'describe');
@@ -134,7 +184,7 @@ function WorkspaceBody({ api, request, uid, teams, locale, page, schemaDraft }: 
         } catch { /* The list falls back to the ID. */ }
       });
     } catch { if (life.current === mark) setStatus('error'); }
-  }, [request, call, choose]);
+  }, [request, call, chooseDataset]);
 
   useEffect(() => {
     life.current++;
@@ -142,13 +192,60 @@ function WorkspaceBody({ api, request, uid, teams, locale, page, schemaDraft }: 
     return () => { life.current++; };
   }, [load]);
 
+  const refreshProviders = useCallback(async (): Promise<void> => {
+    if (!providers) return;
+    const mark = life.current;
+    try { const list = await providers.list(); if (life.current === mark) setRows(list.providers); }
+    catch { if (life.current === mark) setRows(previous => previous ?? []); }
+  }, [providers]);
+  useEffect(() => { void refreshProviders(); }, [refreshProviders]);
+
+  const loadTables = useCallback(async (provider: string): Promise<void> => {
+    if (!providers) return;
+    const mark = life.current;
+    setTables(previous => ({ ...previous, [provider]: { status: 'loading', items: [] } }));
+    try {
+      const catalog = await providers.discover(provider);
+      if (life.current !== mark) return;
+      const items = catalog.namespaces.flatMap(namespace => namespace.tables.map(table => ({ namespace: namespace.name, table })));
+      setTables(previous => ({ ...previous, [provider]: { status: 'ready', items } }));
+    } catch { if (life.current === mark) setTables(previous => ({ ...previous, [provider]: { status: 'error', items: [] } })); }
+  }, [providers]);
+
+  const seen = useMemo(() => new Map(Object.values(liveOf).map(provider => [provider.id, provider])), [liveOf]);
+  const nodes = useMemo(() => providerNodes(rows, seen), [rows, seen]);
+  const nodeOf = (id: string): ProviderNode | undefined => nodes.find(node => node.id === id);
+  const current: Selection | undefined = parseSelection(selected);
+
+  const stored = ids.filter(id => !liveOf[id]);
+  const groups: DatasetGroup[] = [
+    { id: 'cloud', label: t('tw_dsw_provider_cloud'), status, hasMore: cursor !== null,
+      items: stored.map(dataset => ({ key: selectionKey({ kind: 'dataset', dataset }), title: titles[dataset] ?? dataset })) },
+    ...nodes.map((node): DatasetGroup => {
+      const open = expanded.has(node.id) && node.browsable;
+      const loaded = tables[node.id] ?? { status: 'loading' as Status, items: [] };
+      const spaces = new Set(loaded.items.map(entry => entry.namespace));
+      return {
+        id: `provider:${node.id}`, label: node.name, status: 'ready', hasMore: false,
+        items: ids.filter(id => liveOf[id]?.id === node.id).map(dataset => ({ key: selectionKey({ kind: 'dataset', dataset }), title: titles[dataset] ?? dataset })),
+        provider: { node, key: selectionKey({ kind: 'provider', provider: node.id }), expanded: open,
+          tables: { status: loaded.status, items: loaded.items.map(({ namespace, table }) => ({
+            key: selectionKey({ kind: 'table', provider: node.id, namespace, table: table.name }),
+            title: spaces.size > 1 && namespace ? `${namespace}.${table.name}` : table.name })) } },
+      };
+    }),
+  ];
   const catalog: DatasetCatalog = {
-    groups: [{ id: 'cloud', label: t('tw_dsw_provider_cloud'), status, hasMore: cursor !== null,
-      items: ids.map(dataset => ({ dataset, title: titles[dataset] ?? dataset })) }],
-    selected, busy: locked,
+    groups, selected, busy: locked,
     onSelect: choose,
     onRetry: () => void load(),
     onMore: () => { if (cursor) void load(cursor); },
+    onToggle: group => {
+      const id = group.replace(/^provider:/u, '');
+      const open = !expanded.has(id);
+      setExpanded(previous => { const next = new Set(previous); if (open) next.add(id); else next.delete(id); return next; });
+      if (open) void loadTables(id);
+    },
   };
   const left = page?.renderCatalog ? page.renderCatalog(catalog)
     : <DatasetList catalog={catalog} locale={locale} icon={page?.icon} />;
@@ -156,7 +253,7 @@ function WorkspaceBody({ api, request, uid, teams, locale, page, schemaDraft }: 
   function created(dataset: string, title: string): void {
     setTitles(previous => ({ ...previous, [dataset]: title }));
     setIds(previous => previous.includes(dataset) ? previous : [dataset, ...previous]);
-    choose(dataset);
+    chooseDataset(dataset);
   }
 
   function removed(dataset: string): void {
@@ -166,14 +263,21 @@ function WorkspaceBody({ api, request, uid, teams, locale, page, schemaDraft }: 
     void load();
   }
 
+  async function registered(dataset: string): Promise<void> {
+    await load(undefined, true);
+    chooseDataset(dataset);
+  }
+
   const createForm = <CreateDataset call={call} locale={locale} schemaDraft={schemaDraft} onLock={setLocked} onChanged={() => void load(undefined, true)}
     onCreated={(dataset, title) => { setCreating(false); created(dataset, title); }} onCancel={() => setCreating(false)} />;
 
+  const node = current && current.kind !== 'dataset' ? nodeOf(current.provider) : undefined;
   return <div className="tw-dsw" aria-labelledby={page?.heading ? undefined : heading}>
     <header className="personal-dataset-header">
       {page?.heading ?? <h2 id={heading}>{t('tw_dsw_title')}</h2>}
       <div className="personal-dataset-header-actions">
         {page?.actions}
+        {providers && <button type="button" disabled={rows === undefined} onClick={() => setAdding(true)}><span aria-hidden="true">+</span>{d('add_provider')}</button>}
         <button type="button" className="personal-dataset-primary tw-primary" disabled={status === 'loading' && !ids.length}
           onClick={() => setCreating(true)}><span aria-hidden="true">+</span>{t('tw_dsw_new')}</button>
       </div>
@@ -182,7 +286,7 @@ function WorkspaceBody({ api, request, uid, teams, locale, page, schemaDraft }: 
       {!page?.renderCatalog && <aside className="tw-dsw-aside">{left}</aside>}
       {page?.renderCatalog && left}
       <main className="tw-dsw-main">
-        {status === 'ready' && !ids.length && <div className="personal-dataset-empty">
+        {status === 'ready' && !ids.length && !nodes.length && <div className="personal-dataset-empty">
           {page?.icon && <span className="personal-dataset-empty-icon">{page.icon}</span>}
           <h2>{t('tw_dsw_empty')}</h2><p>{t('tw_dsw_empty_hint')}</p>
         </div>}
@@ -190,50 +294,29 @@ function WorkspaceBody({ api, request, uid, teams, locale, page, schemaDraft }: 
           <p role="alert">{t('tw_dsw_load_failed')}</p>
           <button type="button" onClick={() => void load()}>{t('common_retry')}</button>
         </div>}
-        {selected && <DatasetDetail key={selected} api={api} call={call} uid={uid} teams={teams} locale={locale} dataset={selected}
-          title={titles[selected] ?? selected} onTitle={title => setTitles(previous => ({ ...previous, [selected]: title }))}
-          onDeleted={() => removed(selected)} />}
+        {current?.kind === 'dataset' && <DatasetDetail key={current.dataset} api={api} call={call} uid={uid} teams={teams} locale={locale} dataset={current.dataset}
+          title={titles[current.dataset] ?? current.dataset} rows={rows} onTitle={title => setTitles(previous => ({ ...previous, [current.dataset]: title }))}
+          onDeleted={() => removed(current.dataset)} />}
+        {current?.kind === 'provider' && node && <ProviderPage key={node.id} providers={providers} locale={locale} node={node} autoTest={fresh === node.id}
+          onChanged={() => void refreshProviders()}
+          onRemoved={() => { selection.current = ''; setSelected(''); void refreshProviders(); }} />}
+        {current?.kind === 'table' && node && providers && <TableBrowser key={selected} providers={providers} locale={locale} node={node}
+          namespace={current.namespace} table={current.table} onRegistered={dataset => void registered(dataset)} />}
       </main>
     </div>
     {creating && <Modal title={t('tw_dsw_new')} locked={locked} onClose={() => setCreating(false)}>
       {page?.renderCreate ? page.renderCreate({ form: createForm, busy: locked, close: () => setCreating(false) }) : createForm}
     </Modal>}
+    {adding && providers && <ProviderDialog providers={providers} locale={locale} onClose={() => setAdding(false)}
+      onSaved={row => {
+        setAdding(false); setFresh(row.provider);
+        void refreshProviders();
+        choose(selectionKey({ kind: 'provider', provider: row.provider }));
+      }} />}
   </div>;
 }
 
 // ---------------------------------------------------------------------------------------------------- shared
-
-function Modal({ title, locked, onClose, children }: { title: string; locked?: boolean; onClose(): void; children: ReactNode }): ReactElement {
-  const ref = useRef<HTMLDialogElement>(null);
-  const heading = useId();
-  useEffect(() => {
-    const dialog = ref.current;
-    if (dialog && !dialog.open) dialog.showModal();
-    return () => { if (dialog?.open) dialog.close(); };
-  }, []);
-  return <dialog ref={ref} className="tw-dialog tw-dsw-dialog no-drag" aria-labelledby={heading}
-    onCancel={event => { if (locked) event.preventDefault(); }}
-    onClose={event => { if (event.currentTarget === event.target) onClose(); }}>
-    <div className="tw-dialog-panel">
-      <h2 id={heading} className="tw-dialog-title">{title}</h2>
-      {children}
-    </div>
-  </dialog>;
-}
-
-function Confirm({ title, body, action, busy, error, danger, onConfirm, onClose, locale }: {
-  title: string; body: string; action: string; busy: boolean; error?: string; danger?: boolean; onConfirm(): void; onClose(): void; locale: string;
-}): ReactElement {
-  const t = useTeamsText(locale);
-  return <Modal title={title} locked={busy} onClose={onClose}>
-    <p>{body}</p>
-    {error && <p role="alert" className="tw-error">{datasetErrorText(error, locale)}</p>}
-    <div className="tw-dialog-actions">
-      <button type="button" disabled={busy} onClick={onClose}>{t('common_cancel')}</button>
-      <button type="button" className={danger ? 'tw-danger-btn' : 'tw-primary'} disabled={busy} onClick={onConfirm}>{action}</button>
-    </div>
-  </Modal>;
-}
 
 function FieldEditor({ fields, onChange, disabled, locked, t }: {
   fields: FieldDraft[]; onChange(next: FieldDraft[]): void; disabled?: boolean; locked?: boolean; t: TeamsText;
@@ -392,14 +475,23 @@ function CreateDataset({ call, locale, schemaDraft, onLock, onChanged, onCreated
 
 // ---------------------------------------------------------------------------------------------------- detail
 
-type Tab = 'records' | 'structure' | 'activity' | 'share' | 'pages';
-const TABS: Tab[] = ['records', 'structure', 'activity', 'share', 'pages'];
+type Tab = 'records' | 'structure' | 'activity' | 'share' | 'pages' | 'report';
+const STORED_TABS: Tab[] = ['records', 'structure', 'activity', 'share', 'pages'];
 
-function DatasetDetail({ api, call, uid, teams, locale, dataset, title, onTitle, onDeleted }: {
-  api: TeamsApi; call: Call; uid: string; teams: TeamSummary[]; locale: string; dataset: string; title: string;
+/**
+ * The tabs of a dataset. A live dataset has no editable structure and no interactive pages; its owner, on the Mac that can run the
+ * provider, publishes reports instead.
+ */
+function tabsOf(described: Described | undefined, reports: boolean): Tab[] {
+  if (described?.mode !== 'live') return STORED_TABS;
+  return reports && described.canManage ? ['records', 'structure', 'activity', 'share', 'report'] : ['records', 'structure', 'activity', 'share'];
+}
+
+function DatasetDetail({ api, call, uid, teams, locale, dataset, title, rows, onTitle, onDeleted }: {
+  api: TeamsApi; call: Call; uid: string; teams: TeamSummary[]; locale: string; dataset: string; title: string; rows?: ProviderRow[];
   onTitle(title: string): void; onDeleted(): void;
 }): ReactElement {
-  const t = useTeamsText(locale);
+  const t = useTeamsText(locale), d = dataText(locale);
   const id = useId();
   const [tab, setTab] = useState<Tab>('records');
   const [described, setDescribed] = useState<Described>();
@@ -409,6 +501,9 @@ function DatasetDetail({ api, call, uid, teams, locale, dataset, title, onTitle,
   const [deleting, setDeleting] = useState(false);
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const life = useRef(0);
+  const live = described?.mode === 'live';
+  const TABS = tabsOf(described, !!api.providers);
+  const provider = live ? rows?.find(row => row.provider === described?.provider?.id) : undefined;
 
   const describe = useCallback(async (): Promise<void> => {
     const mark = ++life.current;
@@ -450,7 +545,7 @@ function DatasetDetail({ api, call, uid, teams, locale, dataset, title, onTitle,
     <div role="tablist" aria-label={title} className="tw-dsw-tabs" onKeyDown={keys}>
       {TABS.map((value, index) => <button key={value} ref={element => { tabs.current[index] = element; }} type="button" role="tab" className="tw-dsw-tab"
         id={`${id}-tab-${value}`} aria-selected={tab === value} aria-controls={`${id}-panel`} tabIndex={tab === value ? 0 : -1}
-        onClick={() => setTab(value)}>{t(TAB_KEYS[value])}</button>)}
+        onClick={() => setTab(value)}>{value === 'report' ? d('v_tab_report') : t(TAB_KEYS[value])}</button>)}
     </div>
     <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab-${tab}`} className="tw-dsw-panel">
       {status === 'loading' && <p role="status">{t('tw_dsw_opening')}</p>}
@@ -458,13 +553,18 @@ function DatasetDetail({ api, call, uid, teams, locale, dataset, title, onTitle,
         <p role="alert">{datasetErrorText(error, locale)}</p>
         <button type="button" onClick={() => void describe()}>{t('common_retry')}</button>
       </div>}
-      {described && tab === 'records' && <RecordsTab call={call} locale={locale} dataset={dataset} described={described} onStale={() => void describe()} />}
-      {described && tab === 'structure' && <StructureTab call={call} uid={uid} locale={locale} dataset={dataset} described={described} onChanged={() => void describe()} />}
+      {described && live && tab === 'records' && (api.providers
+        ? <LiveRecords providers={api.providers} locale={locale} dataset={dataset} described={described} capabilities={provider?.capabilities.query} owner={described.canManage} />
+        : <DesktopOnly locale={locale} provider={described.provider?.name} />)}
+      {described && live && tab === 'structure' && <LiveStructure locale={locale} described={described} provider={provider} />}
+      {described && live && tab === 'report' && <PublishReportTab api={api} uid={uid} teams={teams} locale={locale} dataset={dataset} described={described} provider={provider} />}
+      {described && !live && tab === 'records' && <RecordsTab call={call} locale={locale} dataset={dataset} described={described} onStale={() => void describe()} />}
+      {described && !live && tab === 'structure' && <StructureTab call={call} uid={uid} locale={locale} dataset={dataset} described={described} onChanged={() => void describe()} />}
       {described && tab === 'activity' && <DatasetActivity api={api} dataset={dataset} locale={locale} />}
       {described && tab === 'share' && <ShareTab api={api} uid={uid} teams={teams} locale={locale} dataset={dataset} described={described} />}
-      {described && tab === 'pages' && <PagesTab api={api} uid={uid} teams={teams} locale={locale} dataset={dataset} />}
+      {described && !live && tab === 'pages' && <PagesTab api={api} uid={uid} teams={teams} locale={locale} dataset={dataset} />}
     </div>
-    {confirm && <Confirm title={t('tw_dsw_delete_title_fmt', title)} body={t('tw_dsw_delete_body')} action={t('tw_dsw_delete')} danger busy={deleting}
+    {confirm && <Confirm title={t('tw_dsw_delete_title_fmt', title)} body={live ? d('v_delete_body') : t('tw_dsw_delete_body')} action={t('tw_dsw_delete')} danger busy={deleting}
       error={error} locale={locale} onConfirm={() => void remove()} onClose={() => setConfirm(false)} />}
   </section>;
 }
@@ -769,49 +869,6 @@ function StructureTab({ call, uid, locale, dataset, described, onChanged }: {
 }
 
 // ----------------------------------------------------------------------------------- share and pages
-
-type Target = { destination: Destination; generation: number; names: Map<string, string> };
-
-/** A Team and one of its conversations the person is in: where a dataset is shared or a page is published. */
-function DestinationPicker({ api, uid, teams, locale, onChange }: {
-  api: TeamsApi; uid: string; teams: TeamSummary[]; locale: string; onChange(target?: Target): void;
-}): ReactElement {
-  const t = useTeamsText(locale);
-  const [team, setTeam] = useState('');
-  const [room, setRoom] = useState('');
-  const [rooms, setRooms] = useState<TeamConversation[]>([]);
-  const [names, setNames] = useState<Map<string, string>>(new Map());
-  const generation = teams.find(entry => entry.id === team)?.generation;
-
-  useEffect(() => {
-    if (!team || generation === undefined) return;
-    let current = true;
-    void api.detail(team).then(detail => { if (current) setNames(new Map(detail.members.map(member => [member.uid, member.displayName]))); }, () => undefined);
-    const stop = api.watchMessages({ teamId: team, generation }, '', snapshot => {
-      if (snapshot.kind === 'directory' && !snapshot.fromCache) {
-        setRooms(snapshot.conversations.filter(entry => entry.kind !== 'channel' && entry.participants.includes('user:' + uid)));
-      }
-    });
-    return () => { current = false; stop(); };
-  }, [api, team, generation, uid]);
-
-  useEffect(() => {
-    onChange(team && room && generation !== undefined ? { destination: { team, conversation: room }, generation, names } : undefined);
-    // The parent only needs the picked target.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [team, room, generation, names]);
-
-  return <div className="tw-form tw-dsw-destination">
-    <label>{t('tw_dsw_team')}<select value={team} onChange={event => { setTeam(event.currentTarget.value); setRoom(''); setRooms([]); }}>
-      <option value="">{t('tw_dsw_choose_team')}</option>
-      {teams.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-    </select></label>
-    <label>{t('tw_dsw_conversation')}<select value={room} disabled={!team} onChange={event => setRoom(event.currentTarget.value)}>
-      <option value="">{t('tw_dsw_choose_conversation')}</option>
-      {rooms.map(entry => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
-    </select></label>
-  </div>;
-}
 
 function ShareTab({ api, uid, teams, locale, dataset, described }: {
   api: TeamsApi; uid: string; teams: TeamSummary[]; locale: string; dataset: string; described: Described;

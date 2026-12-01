@@ -36,7 +36,7 @@ export function LocalAppDatasets({ workspace, locale, teamsTheme, sidebarTarget,
       {workspace?.api.datasets
         ? <DatasetsWorkspace key={workspace.uid} {...workspace} locale={locale} schemaDraft={schemaDraft} page={{ heading: title, icon, renderCatalog }} />
         : <>
-            {renderCatalog?.({ groups: [], selected: '', busy: false, onSelect: () => undefined, onRetry: () => undefined, onMore: () => undefined })}
+            {renderCatalog?.({ groups: [], selected: '', busy: false, onSelect: () => undefined, onRetry: () => undefined, onMore: () => undefined, onToggle: () => undefined })}
             <header className="personal-dataset-header">{title}</header>
             <div className="personal-dataset-empty">
               <span className="personal-dataset-empty-icon">{icon}</span>

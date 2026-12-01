@@ -266,3 +266,11 @@
 .local-app-datasets .tw-dsw-table tbody th { background: var(--apps-surface); }
 .local-app-datasets-panel .tw-dsw-row-actions button { min-block-size: 0; padding: 0 .25rem; background: transparent; color: var(--tw-accent-text); }
 .local-app-datasets-panel .tw-dsw-bar > button:not(.tw-primary) { background: var(--apps-hover); }
+
+.dataset-sidebar .tw-dp-group-head { gap: 0; margin-block-end: .125rem; }
+.dataset-sidebar .tw-dp-group-head h3 { margin: 0; }
+.dataset-sidebar .tw-dp-toggle { flex: none; inline-size: 1.5rem; min-block-size: 2rem; padding: 0; justify-content: center; color: var(--apps-muted); }
+.dataset-sidebar .tw-dp-head-item { display: grid; inline-size: 100%; gap: 0; padding: .25rem .5rem; font-weight: 600; }
+.dataset-sidebar .tw-dp-head-item small { color: var(--apps-muted); font-size: .6875rem; font-weight: 400; }
+.dataset-sidebar .tw-dp-tables { padding-inline-start: .75rem; }
+.dataset-sidebar .tw-dp-tables h4 { margin: .25rem .5rem; color: var(--apps-muted); font-size: .6875rem; font-weight: 600; }

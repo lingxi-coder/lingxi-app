@@ -36,6 +36,11 @@ export type Described = {
   access: 'pinned' | 'live' | 'edit';
   canManage: boolean;
   canShare: boolean;
+  /** `live` for a dataset read from a provider's table; stored datasets leave it out. */
+  mode?: 'stored' | 'live';
+  /** The owner sees the table and partition of a live dataset; a reader sees only its kind, provider and key. */
+  backing?: { kind: 'stored' } | { kind: 'table'; provider: string; key: string[]; namespace?: string; table?: string; partition?: string };
+  provider?: { id: string; name: string; online: boolean };
 };
 export type RecordRef = { kind: 'record'; dataset: string; record: string; revision: number; schemaVersion: number };
 export type Row = { reference: RecordRef; value: Record<string, unknown>; partition: string; archived: boolean };

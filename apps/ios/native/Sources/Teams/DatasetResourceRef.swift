@@ -3,7 +3,7 @@ import Foundation
 
 enum DatasetResourceRef: Codable, Equatable, Sendable {
     static let protocolVersion = 3
-    static let contractSHA256 = "dd8c57ffd306fff545a7e74654350bdf058d1be693d0239524f98cacb23431c2"
+    static let contractSHA256 = "aa21f6f4a4d95e72fc705b573c14a0ece9ed385d9d35033dbc8a88cc2f3ca093"
 
     case dataset(dataset: String)
     case record(dataset: String, record: String, revision: Int64, schemaVersion: Int64)

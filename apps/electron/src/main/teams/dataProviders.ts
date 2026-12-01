@@ -9,9 +9,9 @@ import { z } from 'zod';
 import type { BrowserWindow } from 'electron';
 import {
   PROVIDER_FORMS, PROVIDER_KINDS,
-  type DataProviderCommand, type DataQuery, type PickedLocation, type ProviderCapabilities, type ProviderCatalog, type ProviderCheck,
+  type DataProviderCommand, type DataQuery, type PickedLocation, type PickedPath, type ProviderCapabilities, type ProviderCatalog, type ProviderCheck,
   type ProviderConnectionInput, type ProviderForms, type ProviderKind, type ProviderList, type ProviderRow, type QueryPage,
-  type RegisteredDataset, type TableDescription,
+  type RegisteredDataset, type SignedCapture, type TableDescription,
 } from '../../../../../packages/teams/data-providers.js';
 import { DATA_PROTOCOL_VERSION } from '../../../../../packages/teams/dataset-resource.js';
 import type { TeamAccountContext } from './service.js';
@@ -214,6 +214,10 @@ const dataQuery = z.object({
   aggregates: z.array(z.object({ fn: z.enum(['count', 'sum', 'min', 'max', 'avg']), field: queryField.optional(), as: queryField }).strict()).max(16).optional(),
 }).strict();
 
+const reportSpec = z.object({
+  title: text(160), partition: columnName, group: columnName,
+  metric: z.union([z.object({ kind: z.literal('count') }).strict(), z.object({ kind: z.literal('sum'), field: columnName, scale: z.number().int().min(0).max(12) }).strict()]),
+}).strict();
 const relation = { provider: idText, namespace: nativeName, table: nativeName };
 const commandInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('forms') }).strict(),
@@ -227,6 +231,8 @@ const commandInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('discover'), provider: idText }).strict(),
   z.object({ action: z.literal('describeTable'), ...relation, key: keyColumns.optional(), columns: z.array(columnName).min(1).max(1024).optional() }).strict(),
   z.object({ action: z.literal('registerDataset'), ...relation, key: keyColumns, columns: z.array(columnName).min(1).max(1024).optional(), partition: columnName.optional() }).strict(),
+  z.object({ action: z.literal('capture'), provider: idText, dataset: idText, binding: z.string().regex(/^[0-9a-f]{64}$/u), spec: reportSpec,
+    relation: z.object({ namespace: nativeName, table: nativeName, key: keyColumns }).strict() }).strict(),
 ]);
 
 // A second `query` action cannot join the union above, which is keyed by `action`.
@@ -446,6 +452,7 @@ export class DataProviders {
         ? this.queryTable(context, request.provider, request.namespace, request.table, request.key, request.query)
         : this.queryDataset(context, request.dataset, request.via, request.query);
       case 'registerDataset': return this.registerDataset(context, request);
+      case 'capture': return this.capture(context, request);
       default: throw invalid();
     }
   }
@@ -665,6 +672,25 @@ export class DataProviders {
     return value as QueryPage;
   }
 
+  /**
+   * The owner's host runs the report's grouped query on this computer and signs the result. The table comes from the dataset's own
+   * backing, so a renderer cannot sign a report of one table under another dataset's name.
+   */
+  private async capture(context: TeamAccountContext, input: Extract<DataProviderCommand, { action: 'capture' }>): Promise<SignedCapture> {
+    const described = await this.gateway<{ mode?: string; canManage?: boolean; backing?: { kind?: string; provider?: string; namespace?: string; table?: string; key?: string[] } }>(
+      context, { dataset: input.dataset, command: { action: 'describe' } });
+    const backing = described.backing, { relation } = input;
+    if (described.mode !== 'live' || backing?.kind !== 'table') throw new DataProviderError('NOT_LIVE_DATASET');
+    if (described.canManage !== true || backing.provider !== input.provider || backing.namespace !== relation.namespace || backing.table !== relation.table
+      || JSON.stringify(backing.key) !== JSON.stringify(relation.key)) throw new DataProviderError('PROVIDER_DENIED');
+    await this.ensureHost(context);
+    if (!(await this.readLocal(context.uid)).has(input.provider)) throw new DataProviderError('PROVIDER_NOT_FOUND');
+    const signed = await this.request(context, { cmd: 'capture', provider: input.provider, dataset: input.dataset, binding: input.binding,
+      spec: input.spec, relation }, 120_000) as Partial<SignedCapture>;
+    if (typeof signed?.payload !== 'string' || typeof signed.signature !== 'string') throw new DataProviderError('DATA_UNAVAILABLE');
+    return { payload: signed.payload, signature: signed.signature };
+  }
+
   private async registerDataset(context: TeamAccountContext, input: Extract<DataProviderCommand, { action: 'registerDataset' }>): Promise<RegisteredDataset> {
     await this.ensureHost(context);
     const described = await this.request(context, { cmd: 'describeTable', provider: input.provider, namespace: input.namespace, table: input.table,
@@ -866,7 +892,7 @@ export class DataProviders {
 
   // -------------------------------------------------------------------------------------------------------------------- native dialogs
 
-  private async pick(kind: 'sqlite' | 'files', parent: BrowserWindow | undefined): Promise<PickedLocation | null> {
+  private async pick(kind: 'sqlite' | 'files', parent: BrowserWindow | undefined): Promise<PickedPath | null> {
     const chosen = await (this.options.pickPath ?? pickWithDialog)(kind, parent);
     if (!chosen) return null;
     const path = await realpath(chosen);
@@ -877,7 +903,7 @@ export class DataProviders {
     while (this.picks.size >= 8) this.picks.delete(this.picks.keys().next().value!);
     const pick = randomBytes(16).toString('base64url');
     this.picks.set(pick, { path, kind, expires: now + PICK_TTL_MS });
-    return { pick };
+    return { pick, path };
   }
 
   /** The path behind a token the renderer holds, for a `sqlite` or `files` form; the renderer never names a path. */

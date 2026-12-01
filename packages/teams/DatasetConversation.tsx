@@ -4,6 +4,9 @@ import { messageErrorText } from './errors.js';
 import type { TeamsApi } from './index.js';
 import { useTeamsText } from './i18n.js';
 import { DatasetActivity } from './DatasetActivity.js';
+import { DesktopOnly, LiveRecords } from './LiveDataset.js';
+import { dataText } from './data-text.js';
+import { partitionsOffered, shareModes } from './provider-model.js';
 
 type Mode = 'pinned' | 'live' | 'edit';
 export type Destination = { team: string; conversation: string };
@@ -11,7 +14,13 @@ type DataRef = Exclude<ResourceRef, { kind: 'pageVersion' | 'provider' }>;
 type DatasetRef = Extract<DataRef, { kind: 'dataset' }>;
 export type Resource = { reference: DataRef; via?: string | null; access: Mode; canShare: boolean };
 type Discovery = { resources: Resource[]; cursor: string | null };
-type Description = { schemaVersion: number; access: Mode; schema: { title?: string; properties?: Record<string, unknown> } };
+type Description = {
+  schemaVersion: number; access: Mode; schema: { title?: string; properties?: Record<string, unknown> };
+  /** A live dataset is read from the owner's provider, not stored. */
+  mode?: 'stored' | 'live';
+  backing?: { kind: string; partition?: string } | null;
+  provider?: { id: string; name: string; online: boolean };
+};
 type Row = { reference: Extract<ResourceRef, { kind: 'record' }>; value: Record<string, unknown>; partition: string; archived: boolean };
 type Page = { records: Row[]; cursor?: string | null; nextBlock?: number | null };
 type ReportPage = {
@@ -88,8 +97,8 @@ export function DatasetShareForm({ api, resource, destination, generation, local
   api: TeamsApi; resource: Resource; destination: Destination; generation: number; locale: string; participantName(uid: string): string;
   sharedBot?: string; onBusy?(busy: boolean): void; onPublished(): void;
 }) {
-  const t = useTeamsText(locale);
-  const [choice, setChoice] = useState<{ fields: string[]; text: string; audience: string[]; digest: string }>();
+  const t = useTeamsText(locale), d = dataText(locale);
+  const [choice, setChoice] = useState<{ fields: string[]; text: string; audience: string[]; digest: string; live: boolean; partitions: boolean }>();
   const [fields, setFields] = useState<string[]>([]);
   const [partitions, setPartitions] = useState('');
   const [mode, setMode] = useState<Mode>('pinned');
@@ -111,8 +120,10 @@ export function DatasetShareForm({ api, resource, destination, generation, local
     ]).then(([desc, audience]) => {
       if (current !== sequence.current) return;
       const choices = Object.keys(desc.schema.properties ?? {});
-      setChoice({ fields: choices, text: desc.schema.title || reference.dataset, audience: Object.keys(audience.audience), digest: audience.audienceDigest });
-      setFields(choices); setPartitions(''); setMode('pinned');
+      const live = desc.mode === 'live';
+      setChoice({ fields: choices, text: desc.schema.title || reference.dataset, audience: Object.keys(audience.audience), digest: audience.audienceDigest,
+        live, partitions: partitionsOffered({ live, backing: desc.backing }) });
+      setFields(choices); setPartitions(''); setMode(live ? 'live' : 'pinned');
     }, failure => { if (current === sequence.current) setError(codeOf(failure)); })
       .finally(() => { if (current === sequence.current) setBusy(false); });
     return () => { ++sequence.current; setBusy(false); };
@@ -142,11 +153,11 @@ export function DatasetShareForm({ api, resource, destination, generation, local
     {choice && <form onSubmit={event => void publish(event)}>
       <h3>{choice.text}</h3>
       <p>{t('tw_dataset_audience_fmt', choice.audience.map(participantName).join(' · '))}</p>
-      <label>{t('tw_dataset_access')} <select value={mode} disabled={busy || !!intent} onChange={event => setMode(event.currentTarget.value as Mode)}>
-        <option value="pinned">{t('tw_dataset_fixed')}</option>
-        {reference.kind === 'dataset' && resource.access !== 'pinned' && <option value="live">{t('tw_dataset_live')}</option>}
-        {reference.kind === 'dataset' && resource.access === 'edit' && <option value="edit">{t('tw_dataset_edit')}</option>}
-      </select></label>
+      {choice.live ? <p className="tw-hint">{d('v_share_hint')} {d('v_live_only')}</p>
+        : <label>{t('tw_dataset_access')} <select value={mode} disabled={busy || !!intent} onChange={event => setMode(event.currentTarget.value as Mode)}>
+          {shareModes({ kind: reference.kind, access: resource.access, live: false }).map(value =>
+            <option key={value} value={value}>{t(value === 'pinned' ? 'tw_dataset_fixed' : value === 'live' ? 'tw_dataset_live' : 'tw_dataset_edit')}</option>)}
+        </select></label>}
       <fieldset disabled={busy || !!intent}>
         <legend>{t('tw_dataset_fields')}</legend>
         {choice.fields.map(field => <label key={field}>
@@ -154,8 +165,8 @@ export function DatasetShareForm({ api, resource, destination, generation, local
             onChange={event => setFields(current => event.target.checked ? [...current, field] : current.filter(id => id !== field))} /> {field}
         </label>)}
       </fieldset>
-      <label>{t('tw_dataset_partitions')} <input disabled={busy || !!intent} value={partitions}
-        onChange={event => setPartitions(event.currentTarget.value)} placeholder={t('tw_dataset_partition_hint')} /></label>
+      {choice.partitions && <label>{t('tw_dataset_partitions')} <input disabled={busy || !!intent} value={partitions}
+        onChange={event => setPartitions(event.currentTarget.value)} placeholder={t('tw_dataset_partition_hint')} /></label>}
       <button type="submit" className="tw-primary" disabled={busy || !fields.length}>
         {intent ? t('tw_dataset_continue') : t('tw_dataset_share')}
       </button>
@@ -272,6 +283,11 @@ export function SharedDatasetCard({ api, reference, via, locale }: {
         return;
       }
       const desc = await api.datasets!<Description>(describeRequest);
+      if (reference.kind === 'dataset' && desc.mode === 'live') {
+        // A live dataset has no stored rows to list: its records are read through the owner's host.
+        if (current === sequence.current) { describe(desc); setEditing(undefined); }
+        return;
+      }
       const rows = await (async (): Promise<Page> => {
         switch (reference.kind) {
           case 'dataset': return api.datasets!<Page>(request(reference.dataset, 'list', typeof next === 'string' ? { after: next } : {}, via));
@@ -316,6 +332,9 @@ export function SharedDatasetCard({ api, reference, via, locale }: {
       <div className="tw-dialog-panel">
         <h3 id={heading}>{report?.title ?? (desc?.schema.title || reference.dataset)}</h3>
         {error && <p role="alert">{messageErrorText(error, locale)}</p>}
+        {reference.kind === 'dataset' && desc?.mode === 'live' && (api.providers
+          ? <LiveRecords providers={api.providers} locale={locale} dataset={reference.dataset} via={via} described={desc} owner={false} />
+          : <DesktopOnly locale={locale} provider={desc.provider?.name} />)}
         {page && <DatasetRows page={page} fields={tableFields} title={desc?.schema.title || reference.dataset}
           editLabel={t('tw_dataset_edit_record')} onEdit={reference.kind === 'dataset' && desc?.access === 'edit' && !busy
             ? editRow : undefined} />}
@@ -342,7 +361,7 @@ export function SharedDatasetCard({ api, reference, via, locale }: {
           {(page ? (page.cursor ?? page.nextBlock) != null : report?.cursor != null) && <button type="button" className="tw-link" disabled={busy}
             onClick={() => go((page ? (page.cursor ?? page.nextBlock) : report?.cursor)!, [...back, at.current])}>{t('tw_dataset_next')}</button>}
         </div>}
-        {!busy && !editing && reference.kind === 'dataset' && <button type="button" className="tw-link" onClick={() => go(undefined, [])}>{t('tw_dataset_refresh')}</button>}
+        {!busy && !editing && reference.kind === 'dataset' && desc?.mode !== 'live' && <button type="button" className="tw-link" onClick={() => go(undefined, [])}>{t('tw_dataset_refresh')}</button>}
         {reference.kind === 'dataset' && desc && <DatasetActivity api={api} dataset={reference.dataset} via={via} locale={locale} lazy />}
         <form method="dialog"><button type="submit" className="tw-btn">{t('common_close')}</button></form>
       </div>

@@ -15,6 +15,8 @@ export type ProviderTls = 'verify' | 'local';
 
 /** A file or folder the person chose in the system dialog. The main process holds the path; the renderer holds this token. */
 export interface PickedLocation { pick: string }
+/** What the dialog answers: the token to send back, and the chosen path to show. */
+export interface PickedPath extends PickedLocation { path: string }
 
 export interface ProviderFormField {
   name: string;
@@ -151,6 +153,19 @@ export interface RegisterDatasetInput {
 }
 export interface RegisteredDataset { dataset: string }
 
+/** What a report states: its groups, its partition and one metric. `sum` carries its decimal scale. */
+export interface ReportSpec {
+  title: string;
+  partition: string;
+  group: string;
+  metric: { kind: 'count' } | { kind: 'sum'; field: string; scale: number };
+}
+/** The table a live dataset is backed by, as its owner sees it. */
+export interface CaptureRelation { namespace: string; table: string; key: string[] }
+/** A report the owner's host computed on this computer and signed with the provider's host key. */
+export interface SignedCapture { payload: string; signature: string }
+export interface CaptureInput { provider: string; dataset: string; binding: string; spec: ReportSpec; relation: CaptureRelation }
+
 /** The errors the renderer tells apart, besides the Data service's own codes. */
 export const DATA_PROVIDER_ERRORS = ['OWNER_OFFLINE', 'DATA_HOST_UNAVAILABLE', 'PROVIDER_IN_USE', 'PROVIDER_NOT_FOUND', 'PROVIDER_DENIED', 'PROVIDER_UNAVAILABLE', 'NOT_LIVE_DATASET', 'INVALID_QUERY', 'LIMIT_EXCEEDED', 'CREDENTIAL_STORE_UNAVAILABLE'] as const;
 
@@ -165,14 +180,15 @@ export type DataProviderCommand =
   | { action: 'discover'; provider: string }
   | { action: 'describeTable'; provider: string; namespace: string; table: string; key?: string[]; columns?: string[] }
   | ({ action: 'query'; query: DataQuery } & QueryTarget)
-  | ({ action: 'registerDataset' } & RegisterDatasetInput);
+  | ({ action: 'registerDataset' } & RegisterDatasetInput)
+  | ({ action: 'capture' } & CaptureInput);
 
 /** The typed face of the main process's provider host, as the shared Datasets UI uses it. */
 export interface DataProvidersApi {
   forms(): Promise<ProviderForms>;
   list(): Promise<ProviderList>;
   /** Opens the system dialog; `null` when the person cancels. */
-  pick(kind: 'sqlite' | 'files'): Promise<PickedLocation | null>;
+  pick(kind: 'sqlite' | 'files'): Promise<PickedPath | null>;
   add(input: { name: string; connection: ProviderConnectionInput }): Promise<ProviderRow>;
   update(input: { provider: string; expectedVersion: number; name?: string; enabled?: boolean; connection?: ProviderConnectionInput }): Promise<ProviderRow>;
   remove(provider: string): Promise<void>;
@@ -181,13 +197,15 @@ export interface DataProvidersApi {
   describeTable(input: { provider: string; namespace: string; table: string; key?: string[]; columns?: string[] }): Promise<TableDescription>;
   query(input: QueryTarget & { query: DataQuery }): Promise<QueryPage>;
   registerDataset(input: RegisterDatasetInput): Promise<RegisteredDataset>;
+  /** Owner only: the host runs the report on this computer and signs it, for `publishCapture`. */
+  capture(input: CaptureInput): Promise<SignedCapture>;
 }
 
 export function createDataProvidersApi(send: (command: DataProviderCommand) => Promise<unknown>): DataProvidersApi {
   return {
     forms: () => send({ action: 'forms' }) as Promise<ProviderForms>,
     list: () => send({ action: 'list' }) as Promise<ProviderList>,
-    pick: kind => send({ action: 'pick', kind }) as Promise<PickedLocation | null>,
+    pick: kind => send({ action: 'pick', kind }) as Promise<PickedPath | null>,
     add: input => send({ action: 'add', ...input }) as Promise<ProviderRow>,
     update: input => send({ action: 'update', ...input }) as Promise<ProviderRow>,
     remove: async provider => { await send({ action: 'remove', provider }); },
@@ -196,5 +214,6 @@ export function createDataProvidersApi(send: (command: DataProviderCommand) => P
     describeTable: input => send({ action: 'describeTable', ...input }) as Promise<TableDescription>,
     query: input => send({ action: 'query', ...input }) as Promise<QueryPage>,
     registerDataset: input => send({ action: 'registerDataset', ...input }) as Promise<RegisteredDataset>,
+    capture: input => send({ action: 'capture', ...input }) as Promise<SignedCapture>,
   };
 }

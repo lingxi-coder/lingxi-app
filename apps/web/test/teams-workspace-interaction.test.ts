@@ -72,7 +72,8 @@ scenario('a task report is opened by its immutable release and paged within its 
   assert.match(page.text(), /Morning orders.*9007199254740993\.01/);
   await page.click(page.button('Next page'));
   assert.match(page.text(), /south-0\.05/);
-  assert.deepEqual(calls.map(({ dataset, via, command }) => [dataset, via, command]), [
+  // The message toolbar also asks the visualization service who could see a page; only the Dataset requests are the report's.
+  assert.deepEqual(calls.filter(request => request.action !== 'teamVisualization').map(({ dataset, via, command }) => [dataset, via, command]), [
     ['orders', 'grant', { action: 'openReport', release: 'morning' }],
     ['orders', 'grant', { action: 'openReport', release: 'morning', after: 'north' }],
   ]);

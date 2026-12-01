@@ -268,7 +268,8 @@ test('a file or folder is named by a token from the dialog, once, and the render
   (r.providers as unknown as { options: { pickPath: () => Promise<string | null> } }).options.pickPath = async () => database;
   await assert.rejects(r.providers.execute(UID, { action: 'add', name: 'x', connection: { kind: 'sqlite', location: { pick: 'not-a-token' } } }), /INVALID_INPUT/u);
   await assert.rejects(r.providers.execute(UID, { action: 'add', name: 'x', connection: { kind: 'sqlite', location: '/etc/passwd' } }), /INVALID_INPUT/u);
-  const picked = await r.providers.execute(UID, { action: 'pick', kind: 'sqlite' }) as { pick: string };
+  const { pick } = await r.providers.execute(UID, { action: 'pick', kind: 'sqlite' }) as { pick: string; path: string };
+  const picked = { pick };
   await assert.rejects(r.providers.execute(UID, { action: 'add', name: 'x', connection: { kind: 'files', location: picked } }), /INVALID_INPUT/u, 'a file is not a folder');
   const row = await r.providers.execute(UID, { action: 'add', name: 'Shop', connection: { kind: 'sqlite', location: picked } }) as { provider: string; location: string };
   assert.equal(row.location.endsWith('shop.sqlite'), true);
@@ -513,7 +514,8 @@ test('the owner on the computer that holds the provider reads through the local 
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const database = join(folder, 'shop.sqlite'); writeFileSync(database, '');
   (r.providers as unknown as { options: { pickPath: () => Promise<string | null> } }).options.pickPath = async () => database;
-  const picked = await r.providers.execute(UID, { action: 'pick', kind: 'sqlite' });
+  const { pick } = await r.providers.execute(UID, { action: 'pick', kind: 'sqlite' }) as { pick: string };
+  const picked = { pick };
   (r.providers as unknown as { reload(): Promise<void> }).reload = async () => undefined;
   await r.providers.execute(UID, { action: 'add', name: 'Shop', connection: { kind: 'sqlite', location: picked } }).catch(() => undefined);
   const result = await r.providers.execute(UID, { action: 'query', target: 'dataset', dataset: 'ds1', query: { limit: 1 } });
@@ -521,6 +523,38 @@ test('the owner on the computer that holds the provider reads through the local 
   assert.equal(r.argv.filter(call => call[1] === 'live-query').length, 0);
   const query = r.sockets[0]!.lines.map(line => JSON.parse(line)).find(line => line.cmd === 'query');
   assert.deepEqual(query.relation, { namespace: 'main', table: 'orders', key: ['id'] });
+});
+
+test('the owner\'s host runs and signs a report of the table the dataset is backed by, and a renderer cannot sign another table', async t => {
+  const signed = { payload: 'eyJmYWN0cyI6W119', signature: 'S'.repeat(86) };
+  const spec = { title: 'Orders by status', partition: 'region', group: 'status', metric: { kind: 'count' } };
+  const binding = 'a'.repeat(64);
+  const table = 'orders';
+  let self: Rig | undefined;
+  const r = self = rig(t, {
+    gateway: (request, current) => {
+      if ((request.command as { action: string }).action !== 'describe') return undefined;
+      return liveDescribe({ canManage: true, backing: { kind: 'table', provider: readdirSync(current.registry())[0]!.slice(0, -5), namespace: 'main', table, key: ['id'] } });
+    },
+    host: command => command.cmd === 'capture' ? signed : command.cmd === 'reload' ? { providers: readdirSync(self!.registry()).map(name => name.slice(0, -5)), rejected: [] } : command.cmd === 'check'
+      ? { version: '1', readOnly: true, capabilities: { catalog: true, query: { aggregate: true, or: true, startsWith: true, keyset: true }, snapshot: false, write: null } }
+      : { hostKey: HOST_KEY, providers: [], rejected: [] },
+  });
+  const folder = shortDirectory('ldf-');
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const database = join(folder, 'shop.sqlite'); writeFileSync(database, '');
+  (r.providers as unknown as { options: { pickPath: () => Promise<string | null> } }).options.pickPath = async () => database;
+  const picked = await r.providers.execute(UID, { action: 'pick', kind: 'sqlite' }) as { pick: string; path: string };
+  assert.equal(picked.path.endsWith('shop.sqlite'), true, 'the dialog answers the path to show with the token to send back');
+  const row = await r.providers.execute(UID, { action: 'add', name: 'Shop', connection: { kind: 'sqlite', location: { pick: picked.pick } } }) as { provider: string };
+  const input = { action: 'capture', provider: row.provider, dataset: 'ds1', binding, spec, relation: { namespace: 'main', table: 'orders', key: ['id'] } };
+  assert.deepEqual(await r.providers.execute(UID, input), signed);
+  const sent = r.sockets[0]!.lines.map(line => JSON.parse(line)).find(line => line.cmd === 'capture');
+  assert.deepEqual({ ...sent, id: undefined }, { id: undefined, cmd: 'capture', provider: row.provider, dataset: 'ds1', binding, spec, relation: input.relation });
+  await assert.rejects(r.providers.execute(UID, { ...input, relation: { namespace: 'main', table: 'secrets', key: ['id'] } }), /PROVIDER_DENIED/u);
+  await assert.rejects(r.providers.execute(UID, { ...input, provider: 'other' }), /PROVIDER_DENIED/u);
+  await assert.rejects(r.providers.execute(UID, { ...input, binding: 'xyz' }), /INVALID_INPUT/u);
+  await assert.rejects(r.providers.execute(UID, { ...input, spec: { ...spec, extra: 1 } }), /INVALID_INPUT/u);
 });
 
 test('a dataset is registered live from the table the host described, with the key and the partition', async t => {

@@ -187,7 +187,10 @@ export class TeamsService {
   get datasetsUrl(): string { return `${this.base}/v1/teams/datasets`; }
   async datasets<T>(expectedUid: string, request: Record<string, unknown>): Promise<T> {
     if (request.action === 'teamVisualization') return this.checked<T>(expectedUid, '/visualizations', request.request);
-    return request.action === 'page' ? this.checked<T>(expectedUid, '/dataset-pages', request.request) : this.checked<T>(expectedUid, '/datasets', request);
+    if (request.action === 'page') return this.checked<T>(expectedUid, '/dataset-pages', request.request);
+    // A signed report is larger than a dataset command, so it has its own route.
+    const command = request.command as { action?: unknown } | undefined;
+    return this.checked<T>(expectedUid, command?.action === 'publishCapture' ? '/dataset-captures' : '/datasets', request);
   }
   async list(expectedUid: string): Promise<{ teams: TeamSummary[] }> { await this.connect(expectedUid); return this.checked(expectedUid); }
   async detail(teamId: string, expectedUid: string): Promise<TeamDetail> {

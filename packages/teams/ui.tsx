@@ -71,7 +71,7 @@ export function Avatar({ identity, size, render, photo }: { identity: Identity; 
     return <span className="tw-avatar tw-avatar-custom" data-kind={identity.kind} style={{ width: size, height: size }} aria-hidden="true">{custom}</span>;
   }
   return <span className="tw-avatar" data-kind={identity.kind} aria-hidden="true"
-    style={{ width: size, height: size, fontSize: Math.max(10, Math.round(size * 0.42)), background: avatarColor(identity.id) }}>
+    style={{ width: size, height: size, fontSize: Math.max(10, Math.round(size * 0.42)), backgroundColor: avatarColor(identity.id) }}>
     {initials(identity.name)}
     {photo ? <img key={photo} className="tw-avatar-photo" src={photo} alt="" onError={event => { event.currentTarget.hidden = true; }} /> : null}
   </span>;

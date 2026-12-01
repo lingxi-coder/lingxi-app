@@ -145,22 +145,31 @@ export function defaultConversationTitle(uids: readonly string[], members: reado
  * messages get a label. "You: " prefixes the viewer's own message; `author` names the sender in groups and channels.
  */
 export function conversationPreview(conversation: TeamConversation, uid: string, locale: string, author?: (message: NonNullable<TeamConversation['lastMessage']>) => string): string {
-  const t = teamsText(locale);
-  const last = conversation.lastMessage;
-  if (!last) return t('teams_preview_none');
-  return pointerPreview(last, uid, locale, conversation.kind === 'group' || conversation.kind === 'channel' ? author : undefined);
+  return formatPreview(conversationPreviewParts(conversation, uid, locale, author), locale);
 }
 
-/** The message part of {@link conversationPreview}: a Friends row prints the same text from the card's `lastMessage`. */
+export interface MessagePreview { byline?: string; preview: string }
+
+export function formatPreview(parts: MessagePreview, locale: string): string {
+  return parts.byline ? teamsText(locale)('tw_preview_fmt', parts.byline, parts.preview) : parts.preview;
+}
+
+export function conversationPreviewParts(conversation: TeamConversation, uid: string, locale: string, author?: (message: NonNullable<TeamConversation['lastMessage']>) => string): MessagePreview {
+  return pointerPreviewParts(conversation.lastMessage, uid, locale, conversation.kind === 'group' || conversation.kind === 'channel' ? author : undefined);
+}
+
 export function pointerPreview(last: NonNullable<TeamConversation['lastMessage']>, uid: string, locale: string, author?: (message: NonNullable<TeamConversation['lastMessage']>) => string): string {
+  return formatPreview(pointerPreviewParts(last, uid, locale, author), locale);
+}
+
+/** Keep the sender separate from message text, which can itself contain colons in any language. */
+export function pointerPreviewParts(last: TeamConversation['lastMessage'], uid: string, locale: string, author?: (message: NonNullable<TeamConversation['lastMessage']>) => string): MessagePreview {
   const t = teamsText(locale);
-  const mine = last.author.kind === 'user' && last.author.uid === uid;
-  const who = mine ? t('teams_you') : author?.(last);
-  const line = (text: string) => who ? t('tw_preview_fmt', who, text) : text;
-  if (last.recalled) return line(t('teams_message_recalled'));
-  // A shared Bot's text is Markdown (the conversation renders it); a person's is plain text and stays as stored.
+  if (!last) return { preview: t('teams_preview_none') };
+  const byline = last.author.kind === 'user' && last.author.uid === uid ? t('teams_you') : author?.(last);
+  if (last.recalled) return { byline, preview: t('teams_message_recalled') };
   const text = last.author.kind === 'shared_bot' ? markdownPlainText(last.preview) : last.preview;
-  return line(text || t('teams_preview_non_text'));
+  return { byline, preview: text || t('teams_preview_non_text') };
 }
 
 /** Markdown reduced to one plain line for a sidebar row: block markers and emphasis marks dropped, links and images kept as their text. */

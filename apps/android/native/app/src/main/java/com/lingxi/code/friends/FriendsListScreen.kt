@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -65,7 +64,8 @@ import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
 import com.lingxi.code.teams.TeamsListLogic
 import com.lingxi.code.teams.TeamsMessageState
-import com.lingxi.code.teams.UnreadBadge
+import com.lingxi.code.teams.ConversationListRow
+import com.lingxi.code.teams.ConversationPreview
 import com.lingxi.code.teams.listTimeText
 import com.lingxi.code.teams.rememberNowMs
 import com.lingxi.code.teams.rememberTeamsListStrings
@@ -245,7 +245,7 @@ internal fun FriendsListScreen(
                             val unread = projectedUnread?.get(card.uid) ?: com.lingxi.code.inbox.ConversationUnread(
                                 if (projectedUnread == null) FriendsLogic.unreadShown(card, state.openChatUid) else FriendsLogic.unreadOf(card), card.manualUnread)
                             FriendRow(
-                                card, TeamsListLogic.pointerPreview(card.lastMessage, uid, strings), listTimeText(card.lastAtMs, now), unread,
+                                card, TeamsListLogic.pointerPreviewParts(card.lastMessage, uid, strings), listTimeText(card.lastAtMs, now), unread,
                                 selected = card.uid == openChatUid, onClick = { onOpenChat(card.uid) },
                             )
                         }
@@ -280,28 +280,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.requestGroup(
 }
 
 @Composable
-private fun FriendRow(card: FriendCard, preview: String, time: String, unread: com.lingxi.code.inbox.ConversationUnread, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth()
-            .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp).testTag(FriendsTags.row(card.uid)),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        PersonAvatar(card.uid, card.displayName, 40.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(card.displayName.ifEmpty { stringResource(R.string.teams_member) }, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = if (unread.active) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (time.isNotEmpty()) Text(time, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = if (unread.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    preview, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = if (unread.active) FontWeight.Bold else FontWeight.Normal,
-                    color = if (unread.active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                if (unread.active) { Spacer(Modifier.width(8.dp)); UnreadBadge(unread.count, manual = unread.manual) }
-            }
-        }
+private fun FriendRow(card: FriendCard, preview: ConversationPreview, time: String, unread: com.lingxi.code.inbox.ConversationUnread, selected: Boolean, onClick: () -> Unit) {
+    ConversationListRow(card.displayName.ifEmpty { stringResource(R.string.teams_member) }, preview, time, unread,
+        modifier = Modifier.background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+            .clickable(onClick = onClick).testTag(FriendsTags.row(card.uid))) { size ->
+        PersonAvatar(card.uid, card.displayName, size)
     }
 }
 

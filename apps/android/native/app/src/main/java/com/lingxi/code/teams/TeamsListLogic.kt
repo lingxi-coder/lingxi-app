@@ -27,6 +27,10 @@ internal data class TeamIdentity(val kind: String, val id: String, val name: Str
 
 internal data class TeamConversationGroups(val channels: List<TeamMessageConversation>, val direct: List<TeamMessageConversation>, val botDirect: List<TeamMessageConversation>)
 
+internal data class ConversationPreview(val text: String, val byline: String? = null) {
+    fun joined(strings: TeamsListStrings) = byline?.let { it + strings.authorSeparator + text } ?: text
+}
+
 /** Mirrors `packages/teams/workspace.ts`: same ordering, grouping, labels and previews as the Desktop. */
 internal object TeamsListLogic {
     /** Edits and recalls never advance `lastSeq`, so this is the number of messages written since the watermark. */
@@ -112,23 +116,20 @@ internal object TeamsListLogic {
 
     /** One line for the newest message: label for none / recalled / non-text, "You" prefix, author prefix in groups and channels. */
     fun conversationPreview(conversation: TeamMessageConversation, uid: String, strings: TeamsListStrings, author: (TeamLastMessage) -> String): String =
-        pointerPreview(conversation.lastMessage, uid, strings, author.takeIf { conversation.kind == "group" || conversation.kind == "channel" })
+        conversationPreviewParts(conversation, uid, strings, author).joined(strings)
 
-    /**
-     * The message part of a preview (a shared Bot's Markdown reads as plain text), which a Friends row prints from the pointer on its card (docs/FRIENDS-CLIENTS.md D3): [author] names
-     * someone else's message only where the caller wants a prefix (groups and channels); the viewer's own always reads "You".
-     */
-    fun pointerPreview(last: TeamLastMessage?, uid: String, strings: TeamsListStrings, author: ((TeamLastMessage) -> String)? = null): String {
-        if (last == null) return strings.noMessages
-        val mine = last.authorKind == "user" && last.authorUid == uid
-        val prefix = when {
-            mine -> strings.you + strings.authorSeparator
-            author != null -> author(last) + strings.authorSeparator
-            else -> ""
-        }
-        if (last.recalled) return prefix + strings.recalled
+    fun conversationPreviewParts(conversation: TeamMessageConversation, uid: String, strings: TeamsListStrings, author: (TeamLastMessage) -> String): ConversationPreview =
+        pointerPreviewParts(conversation.lastMessage, uid, strings, author.takeIf { conversation.kind == "group" || conversation.kind == "channel" })
+
+    fun pointerPreview(last: TeamLastMessage?, uid: String, strings: TeamsListStrings, author: ((TeamLastMessage) -> String)? = null): String =
+        pointerPreviewParts(last, uid, strings, author).joined(strings)
+
+    fun pointerPreviewParts(last: TeamLastMessage?, uid: String, strings: TeamsListStrings, author: ((TeamLastMessage) -> String)? = null): ConversationPreview {
+        if (last == null) return ConversationPreview(strings.noMessages)
+        val byline = if (last.authorKind == "user" && last.authorUid == uid) strings.you else author?.invoke(last)
+        if (last.recalled) return ConversationPreview(strings.recalled, byline)
         val text = if (TeamsBotText.rendersMarkdown(last.authorKind, last.recalled)) TeamsBotText.plainText(last.preview) else last.preview
-        return prefix + text.ifEmpty { strings.nonText }
+        return ConversationPreview(text.ifEmpty { strings.nonText }, byline)
     }
 
     /** Case-insensitive contains on the label; a blank query matches everything. */

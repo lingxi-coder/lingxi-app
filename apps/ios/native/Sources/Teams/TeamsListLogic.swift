@@ -51,6 +51,15 @@ struct TeamConversationGroups: Equatable, Sendable {
     var botDirect: [TeamMessageConversation]
 }
 
+struct ConversationPreview {
+    let text: String
+    var byline: String?
+
+    func joined(using strings: TeamsListStrings) -> String {
+        byline.map { $0 + strings.authorSeparator + text } ?? text
+    }
+}
+
 enum TeamsListLogic {
     /// `max(0, lastSeq - lastReadSeq)`; edits and recalls never advance `lastSeq`.
     static func unreadCount(_ conversation: TeamMessageConversation) -> Int {
@@ -170,24 +179,23 @@ enum TeamsListLogic {
     /// One line of the newest message. No `lastMessage`: no messages yet. Recalled and non-text messages get
     /// a label. "You: " prefixes the viewer's own message; `author` names the sender in groups and channels.
     static func conversationPreview(_ conversation: TeamMessageConversation, uid: String, strings: TeamsListStrings, author: ((TeamLastMessage) -> String)? = nil) -> String {
-        pointerPreview(conversation.lastMessage, uid: uid, strings: strings, author: conversation.kind == "group" || conversation.kind == "channel" ? author : nil)
+        conversationPreviewParts(conversation, uid: uid, strings: strings, author: author).joined(using: strings)
     }
 
-    /// The message part of that line (a shared Bot's Markdown reads as plain text), from the newest-message pointer alone: a friend's card carries one too
-    /// (docs/FRIENDS-CLIENTS.md D3), so a Friends row reads like a Teams row. `author` names someone else's
-    /// message where the caller wants a prefix (groups and channels); the viewer's own always reads "You: ".
+    static func conversationPreviewParts(_ conversation: TeamMessageConversation, uid: String, strings: TeamsListStrings, author: ((TeamLastMessage) -> String)? = nil) -> ConversationPreview {
+        pointerPreviewParts(conversation.lastMessage, uid: uid, strings: strings, author: conversation.kind == "group" || conversation.kind == "channel" ? author : nil)
+    }
+
     static func pointerPreview(_ last: TeamLastMessage?, uid: String, strings: TeamsListStrings, author: ((TeamLastMessage) -> String)? = nil) -> String {
-        guard let last else { return strings.noMessages }
-        let mine = last.authorKind == "user" && last.authorUid == uid
-        var prefix = ""
-        if mine {
-            prefix = strings.you + strings.authorSeparator
-        } else if let author {
-            prefix = author(last) + strings.authorSeparator
-        }
-        if last.recalled { return prefix + strings.recalled }
+        pointerPreviewParts(last, uid: uid, strings: strings, author: author).joined(using: strings)
+    }
+
+    static func pointerPreviewParts(_ last: TeamLastMessage?, uid: String, strings: TeamsListStrings, author: ((TeamLastMessage) -> String)? = nil) -> ConversationPreview {
+        guard let last else { return ConversationPreview(text: strings.noMessages) }
+        let byline = last.authorKind == "user" && last.authorUid == uid ? strings.you : author?(last)
+        if last.recalled { return ConversationPreview(text: strings.recalled, byline: byline) }
         let text = TeamsBotText.rendersMarkdown(authorKind: last.authorKind, recalled: last.recalled) ? TeamsBotText.plainText(last.preview) : last.preview
-        return prefix + (text.isEmpty ? strings.nonText : text)
+        return ConversationPreview(text: text.isEmpty ? strings.nonText : text, byline: byline)
     }
 
     /// The search box: the trimmed query matches when empty, or when the label contains it ignoring case.

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The root of the Teams tab (spec §6.1): the conversations of the selected team in three collapsible
-/// groups, with the unread state, a one-line preview and the time of each. The data is the selected team's
+/// groups, with the unread state, a message preview and the time of each. The data is the selected team's
 /// `TeamMessagingModel`; the rules (grouping, order, labels, previews, search) are `TeamsListLogic`.
 struct TeamsListView: View {
     @Environment(TeamsWorkspace.self) private var workspace
@@ -285,7 +285,7 @@ struct TeamsListView: View {
         let label = context.labels[conversation.id] ?? ""
         let unread = context.unread(conversation)
         let strings = context.strings
-        let preview = TeamsListLogic.conversationPreview(conversation, uid: uid, strings: strings) { last in
+        let preview = TeamsListLogic.conversationPreviewParts(conversation, uid: uid, strings: strings) { last in
             if last.authorKind == "task", let name = last.authorTaskName { return name }
             if last.authorKind == "shared_bot" {
                 let name = context.bots.first { $0.sharedBotId == last.authorSharedBotId }?.name ?? ""
@@ -298,11 +298,18 @@ struct TeamsListView: View {
         return Button {
             onOpen(conversation.id)
         } label: {
-            TeamConversationRow(
-                conversation: conversation, label: label, preview: preview, unread: unread, participants: participants,
-                time: TeamsTimeText.listTime(atMs: conversation.lastMessage?.atMs, locale: locale))
+            ConversationListRow(title: label, preview: preview,
+                                time: TeamsTimeText.listTime(atMs: conversation.lastMessage?.atMs, locale: locale), unread: unread.isUnread) {
+                if conversation.kind == "channel" || conversation.kind == "group" {
+                    PersonAvatar(id: conversation.id, name: label, size: 56)
+                } else {
+                    ConversationLead(conversation: conversation, label: label, participants: participants, size: 56)
+                }
+            } badges: {
+                TeamsUnreadBadge(count: unread.count, manual: unread.manual, color: .conversationUnread)
+            }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ConversationRowButtonStyle())
         .listRowBackground(conversation.id == selectedConversation ? Color.accentColor.opacity(0.12) : Color.clear)
         .accessibilityAddTraits(conversation.id == selectedConversation ? .isSelected : [])
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -314,42 +321,5 @@ struct TeamsListView: View {
             }
         }
         .accessibilityIdentifier("teams.row.\(conversation.id)")
-    }
-}
-
-/// One conversation in the list: the lead, the label and time, the preview and the unread badge. Unread
-/// rows have a bold label and preview.
-struct TeamConversationRow: View {
-    let conversation: TeamMessageConversation
-    let label: String
-    let preview: String
-    let unread: InboxUnread
-    let participants: [TeamIdentity]
-    let time: String
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ConversationLead(conversation: conversation, label: label, participants: participants, size: 40)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(label)
-                        .font(.body.weight(unread.isUnread ? .bold : .regular))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(time).font(.caption).foregroundStyle(unread.isUnread ? Color.primary : Color.secondary)
-                }
-                HStack(alignment: .center, spacing: 8) {
-                    Text(preview)
-                        .font(.subheadline.weight(unread.isUnread ? .semibold : .regular))
-                        .foregroundStyle(unread.isUnread ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    TeamsUnreadBadge(count: unread.count, manual: unread.manual)
-                }
-            }
-        }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
     }
 }

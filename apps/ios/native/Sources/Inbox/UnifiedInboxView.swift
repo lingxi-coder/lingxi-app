@@ -47,7 +47,7 @@ struct UnifiedInboxView: View {
                         ? teams.teams.first(where: { $0.id == row.ref.sourceId })?.name : nil,
                         selection: selecting ? selection.contains(row.key) : nil)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ConversationRowButtonStyle())
                 .accessibilityIdentifier("inbox.row." + row.key)
                 .contextMenu { rowActions(row) }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
@@ -207,40 +207,30 @@ struct UnifiedInboxView: View {
 }
 
 private struct InboxConversationRow: View {
-    @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.locale) private var locale
     let row: InboxRow
     let teamName: String?
     let selection: Bool?
 
     var body: some View {
-        let layout = dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .top))
-        layout {
+        let title = row.title.isEmpty ? String(localized: "inbox_untitled") : row.title
+        let source = [row.context, teamName, row.sourceLabel].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty && $0 != title }
+        let message = row.previewRecalled == true ? String(localized: "teams_message_recalled") : row.preview
+        HStack(spacing: 8) {
             if let selection {
                 Image(systemName: selection ? "checkmark.circle.fill" : "circle").accessibilityHidden(true)
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(row.title.isEmpty ? String(localized: "inbox_untitled") : row.title)
-                    .font(.headline.weight(row.isUnread ? .bold : .regular))
-                context
-                if row.previewRecalled == true || !row.preview.isEmpty {
-                    Text(row.previewRecalled == true ? String(localized: "teams_message_recalled") : row.preview)
-                        .font(.subheadline).foregroundStyle(.secondary)
-                        .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            status
+            ConversationListRow(title: title, preview: ConversationPreview(text: message.isEmpty ? source ?? category : message,
+                                                                           byline: message.isEmpty ? nil : source),
+                                time: TeamsTimeText.listTime(atMs: row.lastActivityAt > 0 ? row.lastActivityAt : nil, locale: locale),
+                                unread: row.isUnread) {
+                PersonAvatar(id: row.peerUid ?? row.ref.conversationId, name: title, size: 56)
+            } badges: { status }
         }
-        .padding(.vertical, 5)
-        .contentShape(.rect)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selection == true ? .isSelected : [])
-    }
-
-    private var context: some View {
-        let context = row.context ?? teamName ?? row.sourceLabel
-        return Text(context.map { category + " · " + $0 } ?? category)
-            .font(.caption).foregroundStyle(.secondary)
     }
 
     private var category: String {
@@ -253,13 +243,13 @@ private struct InboxConversationRow: View {
     }
 
     private var status: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        HStack(spacing: 4) {
             if row.pinOrder != nil { Image(systemName: "pin").accessibilityLabel("inbox_pinned") }
             if row.notificationMode == .none { Image(systemName: "bell.slash").accessibilityLabel("inbox_muted") }
-            if row.offline { Label("teams_bot_avail_offline", systemImage: "wifi.slash") }
-            if row.needsAttention { Label("inbox_attention", systemImage: "exclamationmark.circle") }
+            if row.offline { Image(systemName: "wifi.slash").accessibilityLabel("teams_bot_avail_offline") }
+            if row.needsAttention { Image(systemName: "exclamationmark.circle").accessibilityLabel("inbox_attention") }
             if row.isUnread {
-                TeamsUnreadBadge(count: row.unreadCount, manual: row.manualUnread)
+                TeamsUnreadBadge(count: row.unreadCount, manual: row.manualUnread, color: .conversationUnread)
             }
         }
         .font(.caption)

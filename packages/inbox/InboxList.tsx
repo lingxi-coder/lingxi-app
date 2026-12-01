@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { ConversationRowContent } from '../teams/ConversationRowContent';
 import { avatarColor, Icon, initials } from '../teams/ui.js';
+import { formatListTime } from '../teams/stream.js';
 import { teamsText } from '../teams/i18n.js';
 import {
   isUnread,
@@ -58,11 +60,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
     onFilter ? onFilter(...args) : controller.setFilter(...args), [controller, onFilter]);
   const cn = locale.startsWith('zh'),
     labels = cn ? zh : en;
-  const date = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }), [locale]);
-  const time = useMemo(
-    () => new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }),
-    [locale],
-  );
+  const now = Date.now();
   const [search, setSearch] = useState(''),
     [scroll, setScroll] = useState(0),
     [viewport, setViewport] = useState(560);
@@ -70,7 +68,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
   const searchToggle = useRef<HTMLButtonElement>(null);
   const [actionKey, setActionKey] = useState(''),
     [error, setError] = useState('');
-  const [height, setHeight] = useState(64),
+  const [height, setHeight] = useState(74),
     [heading, setHeading] = useState(23);
   const probe = useRef<HTMLDivElement>(null),
     groupProbe = useRef<HTMLDivElement>(null),
@@ -122,7 +120,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
     if (!node || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       setViewport(node.clientHeight);
-      if (probe.current) setHeight(probe.current.offsetHeight || 64);
+      if (probe.current) setHeight(probe.current.offsetHeight || 74);
       if (groupProbe.current) setHeading(groupProbe.current.offsetHeight || 23);
     });
     if (probe.current) observer.observe(probe.current);
@@ -179,8 +177,6 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
   }
   return (
     <section className="lx-inbox">
-      <div className="lx-inbox-probe" ref={probe} aria-hidden="true" />
-      <div className="lx-inbox-group-probe" ref={groupProbe} aria-hidden="true" />
       <div className="lx-inbox-tools">
         <header className="lx-inbox-heading">
           {title}
@@ -291,6 +287,8 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
         ref={box}
         onScroll={(event) => setScroll(event.currentTarget.scrollTop)}
       >
+        <div className="lx-inbox-probe" ref={probe} aria-hidden="true" />
+        <div className="lx-inbox-group-probe" ref={groupProbe} aria-hidden="true" />
         <ol
           role="list"
           aria-label={cn ? '会话' : 'Conversations'}
@@ -317,24 +315,25 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
           {rows.slice(start, end).map((row, i) => {
             const status = statusText(row, cn),
               draft = drafts.get(row.key);
-            const message = row.previewRecalled ? teamsText(locale)('teams_message_recalled') : row.preview;
+            const message = row.previewRecalled ? t('teams_message_recalled') : row.preview;
             const title = row.title || labels[row.category];
             const source = row.sourceLabel?.trim();
             const preview = [status, draft ? (cn ? '草稿 ' : 'Draft: ') + draft : message].filter(Boolean).join(' · ');
-            const showSource = source && source !== title.trim() && preview;
+            const byline = source && source !== title.trim() && preview ? source : undefined;
+            const displayedPreview = preview || source || labels[row.category];
+            const at = row.lastActivityAt > 0 ? new Date(row.lastActivityAt).toISOString() : undefined;
             const unread = isUnread(row);
             const context = [
-              row.sourceLabel || labels[row.category],
+              source || labels[row.category],
               row.notificationMode === 'none' ? (cn ? '已静音' : 'Muted') : '',
-            ]
-              .filter(Boolean)
-              .join(' · ');
+            ].filter(part => part && part !== byline && part !== title && part !== displayedPreview).join(' · ');
             return (
               <li
                 key={row.key}
                 aria-posinset={start + i + 1}
                 aria-setsize={rows.length}
                 className="lx-inbox-entry"
+                data-divider={start + i > 0 && !(grouped && start + i === firstRecent) || undefined}
                 data-current={row.key === activeKey || undefined}
                 style={{ height, top: topOf(start + i) }}
               >
@@ -344,7 +343,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                   data-row-key={row.key}
                   data-unread={unread || undefined}
                   aria-current={row.key === activeKey ? 'page' : undefined}
-                  title={[title, context, preview].filter(Boolean).join(' · ')}
+                  title={[title, byline, displayedPreview, context].filter(Boolean).join(' · ')}
                   onKeyDown={(event) => {
                     const idx = start + i;
                     const next = { ArrowDown: idx + 1, ArrowUp: idx - 1, Home: 0, End: rows.length - 1 }[
@@ -357,63 +356,53 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                   }}
                   onClick={() => run(() => onOpen(row))}
                 >
-                  <span className="lx-inbox-avatar" aria-hidden="true" style={{ backgroundColor: avatarColor(row.key) }}>
-                    {initials(title)}
-                  </span>
-                  <span className="lx-inbox-line lx-inbox-headline">
-                    <strong className="lx-inbox-title">{title}</strong>
-                    {row.lastActivityAt > 0 ? (
-                      <time dateTime={new Date(row.lastActivityAt).toISOString()}>
-                        {(new Date(row.lastActivityAt).toDateString() === new Date().toDateString()
-                          ? time
-                          : date
-                        ).format(row.lastActivityAt)}
-                      </time>
-                    ) : null}
-                  </span>
-                  <span className="lx-inbox-line lx-inbox-subline">
-                    {showSource ? <span className="lx-inbox-context" aria-hidden="true">{source}: </span> : null}
-                    <span
-                      className="lx-inbox-preview"
-                      data-attention={
-                        Boolean(status && status !== 'Running' && status !== '进行中') || undefined
-                      }
-                    >
-                      {preview || source || labels[row.category]}
-                    </span>
-                    {row.mentionCount > 0 ? (
-                      <span
-                        className="lx-inbox-chip"
-                        aria-label={(cn ? '提及 ' : 'Mentions ') + cappedCount(row.mentionCount)}
-                      >
-                        @{cappedCount(row.mentionCount)}
-                      </span>
-                    ) : null}
-                    {row.pendingActionCount > 0 ? (
-                      <span
-                        className="lx-inbox-chip"
-                        data-action=""
-                        aria-label={
-                          (cn ? '待处理 ' : 'Pending actions ') + cappedCount(row.pendingActionCount)
-                        }
-                      >
-                        !{cappedCount(row.pendingActionCount)}
-                      </span>
-                    ) : null}
-                    {unread ? (
-                      <b
-                        className="lx-inbox-chip"
-                        data-unread=""
-                        aria-label={
-                          row.unreadCount
-                            ? (cn ? '未读 ' : 'Unread ') + cappedCount(row.unreadCount)
-                            : labels.unread
-                        }
-                      >
-                        {row.unreadCount ? cappedCount(row.unreadCount) : '•'}
-                      </b>
-                    ) : null}
-                  </span>
+                  <ConversationRowContent
+                    avatar={<span className="lx-inbox-avatar" style={{ backgroundColor: avatarColor(row.peerUid || row.ref.conversationId) }}>{initials(title)}</span>}
+                    title={title}
+                    time={formatListTime(at, now, locale)}
+                    dateTime={at}
+                    byline={byline}
+                    preview={displayedPreview}
+                    attention={Boolean(status && status !== 'Running' && status !== '进行中')}
+                    badges={<>
+                      {row.mentionCount > 0 ? (
+                        <span
+                          className="lx-inbox-chip"
+                          role="img"
+                          aria-label={(cn ? '提及 ' : 'Mentions ') + row.mentionCount}
+                        >
+                          @{cappedCount(row.mentionCount)}
+                        </span>
+                      ) : null}
+                      {row.pendingActionCount > 0 ? (
+                        <span
+                          className="lx-inbox-chip"
+                          role="img"
+                          data-action=""
+                          aria-label={
+                            (cn ? '待处理 ' : 'Pending actions ') + row.pendingActionCount
+                          }
+                        >
+                          !{cappedCount(row.pendingActionCount)}
+                        </span>
+                      ) : null}
+                      {unread ? (
+                        <b
+                          className="lx-inbox-chip"
+                          role="img"
+                          data-unread=""
+                          data-dot={!row.unreadCount || undefined}
+                          aria-label={
+                            row.unreadCount
+                              ? (cn ? '未读 ' : 'Unread ') + row.unreadCount
+                              : labels.unread
+                          }
+                        >
+                          {row.unreadCount ? cappedCount(row.unreadCount) : null}
+                        </b>
+                      ) : null}
+                    </>}
+                  />
                   <span className="lx-inbox-sr">{context}</span>
                 </button>
                 <button

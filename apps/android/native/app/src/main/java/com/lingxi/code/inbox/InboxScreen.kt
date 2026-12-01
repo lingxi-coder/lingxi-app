@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Badge
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -46,9 +45,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.boundsInWindow
@@ -56,17 +52,16 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lingxi.code.R
 import kotlinx.coroutines.delay
 import org.json.JSONObject
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
+import com.lingxi.code.teams.ConversationListRow
+import com.lingxi.code.teams.ConversationPreview
+import com.lingxi.code.teams.listTimeText
+import com.lingxi.code.teams.rememberNowState
+import com.lingxi.code.theme.PersonAvatar
 import com.lingxi.code.theme.lingxiOutlinedColors
 
 @Composable
@@ -214,18 +209,18 @@ internal fun InboxScreenContent(
             }
             val pinned = remember(state.rows) { state.rows.filter { it.category != "assistant" && !it.archived && it.pinOrder != null }.sortedWith(InboxItem.ordering) }
             val pinPositions = remember(pinned) { pinned.mapIndexed { index, row -> row.key to index }.toMap() }
+            val now = rememberNowState(60_000L)
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("inbox.rows")) {
                 items(rows, key = { it.key }, contentType = { "conversation" }) { row ->
                     val pinIndex = pinPositions[row.key]
                     InboxRow(
-                        row, onOpen = { onOpen(row) }, onMutation = { controller.mutate(it, row) },
+                        row, now.value, onOpen = { onOpen(row) }, onMutation = { controller.mutate(it, row) },
                         onSummarySync = if (state.uid != null && row.conversationSummarySync != null) {
                             { controller.setConversationSummarySync(row, !row.conversationSummarySync) }
                         } else null,
                         onMoveUp = if (pinIndex != null && pinIndex > 0) ({ controller.movePin(row, -1) }) else null,
                         onMoveDown = if (pinIndex != null && pinIndex < pinned.lastIndex) ({ controller.movePin(row, 1) }) else null,
                     )
-                    HorizontalDivider()
                 }
                 if (state.hasMore) {
                     item("load-more") {
@@ -245,7 +240,7 @@ internal fun InboxScreenContent(
 
 @Composable
 private fun InboxRow(
-    row: InboxItem,
+    row: InboxItem, now: Long,
     onOpen: () -> Unit,
     onMutation: (InboxOperation) -> Unit,
     onSummarySync: (() -> Unit)?,
@@ -267,64 +262,42 @@ private fun InboxRow(
         }
         else -> ""
     }
-    val detail = listOf(row.context.ifBlank { source }, stateLabel, preview).filter { it.isNotBlank() }.joinToString(" · ")
-    val time = remember(row.lastActivityAt) {
-        row.lastActivityAt.takeIf { it > 0 }?.let {
-            Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT))
-        }.orEmpty()
-    }
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(onClick = onOpen).padding(start = 16.dp, end = 4.dp)
-            .testTag("inbox.row.${row.key}"),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(row.title.ifBlank { fallback }, Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyLarge, fontWeight = if (row.unread) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (time.isNotBlank()) Text(time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (row.unread) {
-            val modifier = Modifier.padding(start = 8.dp)
-            val unreadLabel = stringResource(R.string.inbox_unread)
-            if (row.unreadCount > 0) {
-                val count = if (row.unreadCount >= 100) "99+" else row.unreadCount.toString()
-                Badge(modifier.clearAndSetSemantics { contentDescription = "$unreadLabel, $count" }) { Text(count) }
-            } else {
-                Badge(modifier.semantics { contentDescription = unreadLabel })
-            }
-        }
-        Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.inbox_conversation_options)) }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                fun change(operation: InboxOperation) { menu = false; onMutation(operation) }
-                if (row.unread || row.attention) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.inbox_mark_read)) }, onClick = { change(InboxOperation.read(row)) })
+    val title = row.title.ifBlank { fallback }
+    val byline = row.context.takeIf { it.isNotBlank() && it != title }
+    val message = listOf(stateLabel, preview).filter { it.isNotBlank() }.joinToString(" · ")
+    ConversationListRow(
+        title, ConversationPreview(message.ifBlank { byline ?: source }, byline.takeIf { message.isNotBlank() }),
+        listTimeText(row.lastActivityAt.takeIf { it > 0 }, now), row.unreadBadge,
+        modifier = Modifier.clickable(onClick = onOpen).testTag("inbox.row.${row.key}"), action = {
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.inbox_conversation_options)) }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    fun change(operation: InboxOperation) { menu = false; onMutation(operation) }
+                    if (row.unread || row.attention) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.inbox_mark_read)) }, onClick = { change(InboxOperation.read(row)) })
+                    }
+                    if (!row.unread) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.inbox_mark_unread)) }, onClick = { change(InboxOperation.unread(row)) })
+                    }
+                    DropdownMenuItem(text = { Text(stringResource(if (row.pinOrder == null) R.string.inbox_pin else R.string.inbox_unpin)) },
+                        onClick = { change(InboxOperation.preferences(row, JSONObject().put("pinOrder", if (row.pinOrder == null) System.currentTimeMillis() else JSONObject.NULL))) })
+                    onMoveUp?.let { move -> DropdownMenuItem(text = { Text(stringResource(R.string.inbox_pin_move_up)) }, onClick = { menu = false; move() }) }
+                    onMoveDown?.let { move -> DropdownMenuItem(text = { Text(stringResource(R.string.inbox_pin_move_down)) }, onClick = { menu = false; move() }) }
+                    onSummarySync?.let { update ->
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.inbox_sync_conversation_summary)) },
+                            trailingIcon = { Switch(row.conversationSummarySync == true, onCheckedChange = null) },
+                            onClick = { menu = false; update() },
+                        )
+                    }
+                    DropdownMenuItem(text = { Text(stringResource(if (row.notificationMode == "none") R.string.inbox_unmute else R.string.inbox_mute)) },
+                        onClick = { change(InboxOperation.preferences(row, JSONObject().put("notificationMode", if (row.notificationMode == "none") row.restoredNotificationMode else "none"))) })
+                    DropdownMenuItem(text = { Text(stringResource(if (row.archived) R.string.inbox_unarchive else R.string.inbox_archive)) },
+                        onClick = { change(InboxOperation.preferences(row, JSONObject().put("archived", !row.archived))) })
                 }
-                if (!row.unread) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.inbox_mark_unread)) }, onClick = { change(InboxOperation.unread(row)) })
-                }
-                DropdownMenuItem(text = { Text(stringResource(if (row.pinOrder == null) R.string.inbox_pin else R.string.inbox_unpin)) },
-                    onClick = { change(InboxOperation.preferences(row, JSONObject().put("pinOrder", if (row.pinOrder == null) System.currentTimeMillis() else JSONObject.NULL))) })
-                onMoveUp?.let { move -> DropdownMenuItem(text = { Text(stringResource(R.string.inbox_pin_move_up)) }, onClick = { menu = false; move() }) }
-                onMoveDown?.let { move -> DropdownMenuItem(text = { Text(stringResource(R.string.inbox_pin_move_down)) }, onClick = { menu = false; move() }) }
-                onSummarySync?.let { update ->
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.inbox_sync_conversation_summary)) },
-                        trailingIcon = { Switch(row.conversationSummarySync == true, onCheckedChange = null) },
-                        onClick = { menu = false; update() },
-                    )
-                }
-                DropdownMenuItem(text = { Text(stringResource(if (row.notificationMode == "none") R.string.inbox_unmute else R.string.inbox_mute)) },
-                    onClick = { change(InboxOperation.preferences(row, JSONObject().put("notificationMode", if (row.notificationMode == "none") row.restoredNotificationMode else "none"))) })
-                DropdownMenuItem(text = { Text(stringResource(if (row.archived) R.string.inbox_unarchive else R.string.inbox_archive)) },
-                    onClick = { change(InboxOperation.preferences(row, JSONObject().put("archived", !row.archived))) })
             }
-        }
-    }
+        },
+    ) { size -> PersonAvatar(row.peerUid ?: row.ref.conversationId, title, size) }
 }
 
 private fun inboxCategoryRes(category: String): Int = when (category) {

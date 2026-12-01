@@ -1,0 +1,140 @@
+/* Team, friend and Messages lists share the same text and metadata columns. */
+.tw-rows, .lx-inbox-scroll { container: conversation-list / inline-size; font-size: .8125rem; }
+.tw-row, .lx-inbox {
+  --row-face: 56px;
+  --row-gap: .625rem;
+  --row-inset: .5rem;
+  --row-height: max(72px, 4.65rem);
+}
+.tw-row + .tw-row::before, .lx-inbox-entry[data-divider]::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: calc(var(--row-inset) + var(--row-face) + var(--row-gap)) var(--row-inset);
+  border-block-start: 1px solid var(--row-divider);
+  pointer-events: none;
+}
+.tw-row-lead {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: var(--row-face);
+  block-size: var(--row-face);
+  border-radius: 50%;
+  overflow: hidden;
+}
+.tw-row-lead :is(.tw-avatar:not(.tw-avatar-custom), .lx-inbox-avatar) {
+  background-image: linear-gradient(155deg, rgb(255 255 255 / 16%), transparent 70%);
+}
+.tw-row-text {
+  flex: 1;
+  min-inline-size: 0;
+  display: grid;
+  gap: .125rem;
+  text-align: start;
+}
+.tw-row-top, .tw-row-bottom {
+  display: flex;
+  min-inline-size: 0;
+  column-gap: .4rem;
+}
+.tw-row-top { align-items: baseline; }
+.tw-row-bottom {
+  align-items: flex-end;
+  min-block-size: 2.5em;
+  font-size: .8125rem;
+  line-height: 1.25;
+}
+.tw-row-title, .tw-row-byline {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tw-row-title {
+  flex: 1;
+  min-inline-size: 0;
+  font-size: .9375rem;
+  line-height: 1.25;
+  font-weight: 600;
+}
+[data-unread='true'] .tw-row-title { font-weight: 700; }
+.tw-row-time {
+  flex: none;
+  color: var(--row-muted);
+  font-size: .75rem;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tw-row-excerpt { flex: 1; min-inline-size: 0; align-self: flex-start; }
+.tw-row-byline { display: block; font-weight: 500; }
+.tw-row-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  color: var(--row-muted);
+}
+.tw-row-byline + .tw-row-preview { -webkit-line-clamp: 1; }
+.tw-row-preview[data-attention] { font-weight: 600; color: inherit; }
+.tw-row-bottom :is(.tw-badge, .lx-inbox-chip[data-unread]) {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  box-sizing: border-box;
+  min-inline-size: 1.25rem;
+  block-size: 1.25rem;
+  padding-inline: .3rem;
+  border-radius: 1rem;
+  font-size: .75rem;
+  line-height: 1;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  background: #096fc1;
+  color: #fff;
+}
+.tw-row-bottom :is(.tw-badge-dot, .lx-inbox-chip[data-dot]) {
+  min-inline-size: 0;
+  inline-size: .55rem;
+  block-size: .55rem;
+  padding: 0;
+}
+@container conversation-list (min-width: 24em) {
+  .tw-row, .lx-inbox-entry, .lx-inbox-probe {
+    --row-inset: .75rem;
+    --row-gap: .75rem;
+    --row-height: max(80px, 5.125rem);
+  }
+  .tw-row-title { font-size: 1.0625rem; }
+  .tw-row-bottom { font-size: .9375rem; }
+  .tw-row-time { font-size: .8125rem; }
+}
+/* In a narrow column or with enlarged text, give the name its own line and the excerpt the full width. */
+@container conversation-list (max-width: 15em) {
+  .tw-row, .lx-inbox-entry, .lx-inbox-probe {
+    --row-inset: .25rem;
+    --row-gap: .35rem;
+    --row-height: calc(max(var(--row-face), 2.4rem) + 3.2rem);
+  }
+  .tw-rows .tw-row > .tw-row-main, .lx-inbox .lx-inbox-entry > .lx-inbox-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: center;
+    gap: .15rem var(--row-gap);
+  }
+  .tw-row-text { display: contents; }
+  .tw-row-top { display: grid; gap: 0; }
+  .tw-row-time { overflow: hidden; text-overflow: ellipsis; }
+  .tw-row-bottom { grid-column: 1 / -1; text-align: start; }
+  .tw-row + .tw-row::before, .lx-inbox-entry[data-divider]::before { inset-inline-start: var(--row-inset); }
+  .tw-row .tw-row-more, .lx-inbox .lx-inbox-entry .lx-inbox-actions {
+    inset-block-end: auto;
+    inset-block-start: .45rem;
+  }
+}
+@media (forced-colors: active) {
+  .tw-row-bottom :is(.tw-badge, .lx-inbox-chip[data-unread]) { border: 1px solid ButtonText; }
+  .tw-row-bottom :is(.tw-badge-dot, .lx-inbox-chip[data-dot]) { background: CanvasText; forced-color-adjust: none; }
+}

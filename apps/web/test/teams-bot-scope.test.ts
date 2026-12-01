@@ -9,7 +9,7 @@ import { watchFirestoreMessages } from '../../../packages/teams/firestore';
 import { emptyProjection, mergeConversation, mergeDirectory, type MessageSnapshot, type TeamConversation } from '../../../packages/teams/messages';
 
 const scope = { teamId: 'test-team', generation: 1 }, uid = 'alice';
-const row = (dataset: string, more: Partial<PublishedBotScope['datasets'][number]> = {}) => ({ source: 'orders', dataset, write: false, reportReview: false, ...more });
+const row = (dataset: string, more: Partial<PublishedBotScope['datasets'][number]> = {}) => ({ dataset, write: false, reportReview: false, ...more });
 const published: PublishedBotScope = { localApps: [{ id: 'calendar', name: 'Calendar' }, { id: 'notes', name: 'Notes' }], datasets: [row('dataset_01', { write: true, reportReview: true }), row('dataset_02')] };
 
 test('effective scope: the clients compute what the service computes, for every shared vector', () => {
@@ -29,10 +29,10 @@ test('effective scope: the published value is left alone and the result never al
 });
 
 test('decoding a Chat: well-formed entries are kept as plain ids, the rest is left out, and a Chat with none has none', () => {
-  assert.deepEqual(decodeBotScopes({ bot_one: { revision: 2, localApps: ['notes'], datasets: [{ source: 'orders', dataset: 'dataset_02', extra: 1 }], stray: true }, bot_two: { revision: 1 } }),
-    { bot_one: { revision: 2, localApps: ['notes'], datasets: [{ source: 'orders', dataset: 'dataset_02' }] }, bot_two: { revision: 1 } });
+  assert.deepEqual(decodeBotScopes({ bot_one: { revision: 2, localApps: ['notes'], datasets: [{ dataset: 'dataset_02', extra: 1 }], stray: true }, bot_two: { revision: 1 } }),
+    { bot_one: { revision: 2, localApps: ['notes'], datasets: [{ dataset: 'dataset_02' }] }, bot_two: { revision: 1 } });
   assert.deepEqual(decodeBotScopes({ good: { revision: 1, localApps: [] }, zero: { revision: 0 }, fraction: { revision: 1.5 }, text: { revision: '1' }, none: {}, apps: { revision: 1, localApps: [7] },
-    rows: { revision: 1, datasets: [{ source: 'orders' }] }, list: { revision: 1, datasets: 'all' }, array: [], nothing: null }), { good: { revision: 1, localApps: [] } });
+    rows: { revision: 1, datasets: [{ extra: 1 }] }, list: { revision: 1, datasets: 'all' }, array: [], nothing: null }), { good: { revision: 1, localApps: [] } });
   for (const value of [undefined, null, 0, 'scopes', [], {}, { bad: { revision: 0 } }]) assert.equal(decodeBotScopes(value), undefined, JSON.stringify(value));
 });
 
@@ -51,15 +51,15 @@ test('what is sent: a published scope and a narrowing are checked the way the se
   for (const good of [published, { localApps: [], datasets: [] }, { localApps: apps(BOT_SCOPE_ENTRIES), datasets: sets(BOT_SCOPE_ENTRIES) }]) assert.equal(isPublishedBotScope(good), true);
   for (const bad of [undefined, null, [], {}, { localApps: [] }, { datasets: [] }, { ...published, paths: [] },
     { localApps: apps(BOT_SCOPE_ENTRIES + 1), datasets: [] }, { localApps: [], datasets: sets(BOT_SCOPE_ENTRIES + 1) },
-    { localApps: [{ id: 'a', name: 'A' }, { id: 'a', name: 'B' }], datasets: [] }, { localApps: [], datasets: [row('d'), row('d', { source: 'other' })] },
+    { localApps: [{ id: 'a', name: 'A' }, { id: 'a', name: 'B' }], datasets: [] }, { localApps: [], datasets: [row('d'), row('d', { write: true })] },
     { localApps: [{ id: 'a b', name: 'A' }], datasets: [] }, { localApps: [{ id: 'a', name: '  ' }], datasets: [] }, { localApps: [{ id: 'a', name: 'x'.repeat(101) }], datasets: [] },
-    { localApps: [{ id: 'a', name: 'A', path: '/tmp' }], datasets: [] }, { localApps: [], datasets: [{ source: 's', dataset: 'd', write: true }] },
-    { localApps: [], datasets: [{ source: 's', dataset: 'd', write: 'yes', reportReview: false }] }, { localApps: [], datasets: [{ ...row('d'), token: 'x' }] }]) {
+    { localApps: [{ id: 'a', name: 'A', path: '/tmp' }], datasets: [] }, { localApps: [], datasets: [{ dataset: 'd', write: true }] },
+    { localApps: [], datasets: [{ dataset: 'd', write: 'yes', reportReview: false }] }, { localApps: [], datasets: [{ ...row('d'), token: 'x' }] }]) {
     assert.equal(isPublishedBotScope(bad), false, JSON.stringify(bad)?.slice(0, 80));
   }
-  for (const good of [{}, { localApps: [] }, { datasets: [] }, { localApps: ['calendar'], datasets: [{ source: 'orders', dataset: 'dataset_01' }] }]) assert.equal(isBotScopeNarrowing(good), true, JSON.stringify(good));
-  for (const bad of [null, [], 'all', { localApps: ['a', 'a'] }, { localApps: ['a b'] }, { localApps: [{ id: 'a' }] }, { datasets: [{ source: 's', dataset: 'd' }, { source: 't', dataset: 'd' }] },
-    { datasets: [{ source: 's', dataset: 'd', write: true }] }, { datasets: ['d'] }, { stray: [] }]) assert.equal(isBotScopeNarrowing(bad), false, JSON.stringify(bad));
+  for (const good of [{}, { localApps: [] }, { datasets: [] }, { localApps: ['calendar'], datasets: [{ dataset: 'dataset_01' }] }]) assert.equal(isBotScopeNarrowing(good), true, JSON.stringify(good));
+  for (const bad of [null, [], 'all', { localApps: ['a', 'a'] }, { localApps: ['a b'] }, { localApps: [{ id: 'a' }] }, { datasets: [{ dataset: 'd' }, { source: 't', dataset: 'd' }] },
+    { datasets: [{ dataset: 'd', write: true }] }, { datasets: ['d'] }, { stray: [] }]) assert.equal(isBotScopeNarrowing(bad), false, JSON.stringify(bad));
 });
 
 test('setting a Chat narrowing: the web client says what the service says about every shared vector', () => {
@@ -118,12 +118,12 @@ function watch() {
 test('Firestore listener: each Chat row carries the narrowings the document holds, as plain ids, and a Chat without any has no key', () => {
   const { received, directory, document, stop } = watch();
   directory([
-    document('narrowed', { botScopes: { bot_one: { revision: 3, localApps: ['notes'], datasets: [{ source: 'orders', dataset: 'dataset_02' }] }, bot_two: { revision: 1 }, broken: { revision: 0 } } }),
+    document('narrowed', { botScopes: { bot_one: { revision: 3, localApps: ['notes'], datasets: [{ dataset: 'dataset_02' }] }, bot_two: { revision: 1 }, broken: { revision: 0 } } }),
     document('plain', {}), document('junk', { botScopes: 'oops' }),
   ]);
   stop();
   const rows = new Map(received.find((value): value is Extract<MessageSnapshot, { kind: 'directory' }> => value.kind === 'directory')!.conversations.map(value => [value.id, value]));
-  assert.deepEqual(rows.get('narrowed')!.botScopes, { bot_one: { revision: 3, localApps: ['notes'], datasets: [{ source: 'orders', dataset: 'dataset_02' }] }, bot_two: { revision: 1 } });
+  assert.deepEqual(rows.get('narrowed')!.botScopes, { bot_one: { revision: 3, localApps: ['notes'], datasets: [{ dataset: 'dataset_02' }] }, bot_two: { revision: 1 } });
   assert.ok(!('botScopes' in rows.get('plain')!)); assert.ok(!('botScopes' in rows.get('junk')!));
   assert.ok(!received.some(value => value.kind === 'error'));
 });

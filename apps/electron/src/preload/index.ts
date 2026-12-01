@@ -573,8 +573,7 @@ const api: LingxiApi = {
     approveDatasetTask: (uid, draft) => teamsRequest({ type: 'approveDatasetTask', uid, draft }),
     revokeScheduledDatasetTask: (uid, task) => teamsRequest({ type: 'revokeScheduledDatasetTask', uid, task }),
     revokeBotDatasetTask: (uid, scope) => teamsRequest({ type: 'revokeBotDatasetTask', uid, scope }),
-    data: (uid, request) => teamsRequest({ type: 'data', uid, request }),
-    localDataSource: (uid, request) => teamsRequest({ type: 'localDataSource', uid, request }),
+    dataProviders: (uid, request) => teamsRequest({ type: 'dataProviders', uid, request }),
     messages: (uid, command) => teamsRequest({ type: 'messages', uid, command }),
     services: (uid, command) => teamsRequest({ type: 'services', uid, command }),
     serviceMessages: (uid, command) => teamsRequest({ type: 'serviceMessages', uid, command }),
@@ -671,7 +670,7 @@ const api: LingxiApi = {
     },
     reach: {
       localApp: appId => ipcRenderer.invoke(CH_BOTS_REACH_LOCAL_APP, appId),
-      dataset: (source, dataset) => ipcRenderer.invoke(CH_BOTS_REACH_DATASET, source, dataset),
+      dataset: (dataset) => ipcRenderer.invoke(CH_BOTS_REACH_DATASET, dataset),
     },
   } satisfies BotsApi,
   bootstrap: () => ipcRenderer.invoke(CH_BOOTSTRAP) as Promise<BootstrapState>,

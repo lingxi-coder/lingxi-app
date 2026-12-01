@@ -10,7 +10,7 @@ import { parseVisualizationArtifact, type VisualizationArtifact } from '../../..
 export interface BotChatScope { teamId: string; sharedBotId: string; conversationId: string; sessionEpoch: number }
 export interface BotChatCursor { scope: BotChatScope | null; sessionRevision: number; lastMessageSeq: number; lastChangeSeq: number; bootstrapFromSeq: number }
 export type TeamChatQuery = { kind: 'before'; before_seq: number; limit: number } | { kind: 'range'; from_seq_exclusive: number; to_seq_inclusive: number } | { kind: 'by_id'; message_id: string };
-export interface TeamDatasetOffer { dataset: string; version: number; write: boolean; reportReview?: true; handoffTargets?: string[] }
+export interface TeamDatasetOffer { dataset: string; version: number; write: boolean; reportReview?: true }
 export interface TeamDataProof {
   teamId: string; generation: number; deploymentId: string; hostId: string; accountEpoch: number;
   taskId: string; permitId: string; expectedLastChangeSeq: number;
@@ -79,7 +79,6 @@ export type TeamOperation = { tool: 'list_read' }
   | { tool: 'list_write'; logicalStepId: string; approvalRef?: string; arguments: Record<string, unknown> }
   | { tool: 'data_read'; offer: TeamDatasetOffer; arguments: Record<string, unknown> }
   | { tool: 'data_write'; offer: TeamDatasetOffer; logicalStepId: string; arguments: Record<string, unknown> }
-  | { tool: 'data_handoff'; offer: TeamDatasetOffer; logicalStepId: string; arguments: Record<string, unknown> }
   /** The tools of one offered Local App, as its MCP server lists them now. */
   | { tool: 'local_app_tools'; arguments: { app: string } }
   /** One call of a tool of an offered Local App. Its step is its identity: a process that continues the task sends the same step again and is given the recorded result, not a second call. */
@@ -182,16 +181,12 @@ export async function runTeamHost(options: TeamHostProcessOptions): Promise<Team
             const stableStep = typeof step === 'string' && step.startsWith(`${taskId}/t`)
               && /^\/t[0-9]{1,10}\/c[0-9]{1,10}$/u.test(step.slice(taskId.length)) ? step : undefined;
             let operation: TeamOperation;
-            if (tool === 'data_read' || tool === 'data_write' || tool === 'data_handoff') {
-              const dataset = ['get', 'handoff'].includes(args.action as string) && object(args.reference) ? args.reference.dataset : args.dataset;
+            if (tool === 'data_read' || tool === 'data_write') {
+              const dataset = args.action === 'get' && object(args.reference) ? args.reference.dataset : args.dataset;
               const offer = sharedData?.find(entry => entry.dataset === dataset);
               if (!offer || approval !== undefined) throw new Error('TEAM_HOST_PROTOCOL');
               if (tool === 'data_write' && stableStep && offer.write
                 && (args.action === 'put' || (args.action === 'openReportReview' && offer.reportReview))) {
-                operation = { tool, offer, arguments: args, logicalStepId: stableStep };
-              } else if (tool === 'data_handoff' && stableStep && args.action === 'handoff'
-                && typeof args.sharedBotId === 'string' && offer.handoffTargets?.includes(args.sharedBotId)) {
-                exact(args, ['action', 'sharedBotId', 'reference']);
                 operation = { tool, offer, arguments: args, logicalStepId: stableStep };
               } else if (tool === 'data_read' && step === undefined && ['describe', 'get', 'list', 'getReport'].includes(args.action as string)) {
                 operation = { tool, offer, arguments: args };

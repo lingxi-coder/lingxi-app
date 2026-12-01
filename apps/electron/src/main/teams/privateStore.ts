@@ -35,7 +35,6 @@ export interface SavedGrantIntent {
  * Replaced in place as the task moves on: a new attempt, a question, an answer. */
 export interface SavedExecution { schemaVersion: 2; scope: BotChatScope; teamId: string; generation: number; taskId: string;
   grant?: SavedGrantIntent;
-  privateData?: { source: string; requesterUid: string };
   visualizations?: true;
   /** End of the current attempt's active budget. */ deadlineAt: number; commandId: string;
   /** Host fields, the current permit and the input grants: the base of every host command for the task. */ payload: Record<string, unknown>;

@@ -362,7 +362,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
       if (!changing && targets.some(key => !snapshot.bots.some(bot => bot.sharedBotId === key && sharedBotUsable(bot)))) throw new Error('BOT_USE_REQUIRED');
       const mentions = entities.filter(entity => participants.has(`user:${entity.userId}`));
       await model.queue(changing ? 'edit' : 'create', body, changing?.id, replied?.id, changing ? [] : targets, carried,
-        undefined, mentions.length || changing?.mentionEntities?.length ? mentions : undefined,
+        mentions.length || changing?.mentionEntities?.length ? mentions : undefined,
         formats.length || changing?.formats?.length ? formats : undefined);
     });
     if (!ok) {

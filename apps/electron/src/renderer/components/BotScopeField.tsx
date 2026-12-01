@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { DATA_SOURCE_KINDS } from '../../../../../packages/teams/lingxi-data.js';
 import { tr } from '../i18n/locale';
 import { useI18n } from '../i18n/useI18n';
 import { desktopHost } from '../bridge/bridgeConnection';
@@ -22,7 +21,7 @@ interface ScopeFieldProps {
 
 /**
  * The Scope tab as the page shows it: it reads what the owner has each time it is opened, so an app installed
- * or a data source added meanwhile is there to choose, and the Bot's scope is shown against it.
+ * or a dataset added meanwhile is there to choose, and the Bot's scope is shown against it.
  */
 export function BotScopeTab(props: ScopeFieldProps) {
   const { state, readError } = useAccountState();
@@ -31,7 +30,7 @@ export function BotScopeTab(props: ScopeFieldProps) {
   uidRef.current = uid;
   const [controller] = useState(() => new BotScopeChoicesController(() => desktopScopeSources(desktopHost(), uidRef.current)));
   const choices = useObservable(controller);
-  // Whether there is an account is not known until the account has answered: asking before would show the data sources as unreadable for a moment.
+  // Whether there is an account is not known until the account has answered: asking before would show the datasets as unreadable for a moment.
   const settled = desktopHost()?.account === undefined || state !== null || readError !== '';
   useEffect(() => { if (settled) void controller.load(); }, [controller, settled, uid]);
   return <BotScopeField {...props} choices={choices} />;
@@ -91,34 +90,16 @@ function BotScopeApps({ view, choices, draft, disabled, setScope }: SectionProps
 
 function BotScopeData({ view, choices, draft, disabled, setScope }: SectionProps) {
   const { scope } = draft;
-  const nothingToShow = view.groups.length === 0 && view.leftover.length === 0;
   return <fieldset className="bots-fields bots-scope-section" disabled={disabled}>
     <legend className="bots-label">{tr('bots_scope_data_title')}</legend>
     <p className="bots-hint">{tr('bots_scope_data_hint')}</p>
     {choices.data === 'idle' || choices.data === 'loading' ? <p role="status" className="bots-muted">{tr('bots_scope_data_loading')}</p> : null}
     {choices.data === 'unavailable' ? <p role="status" className="bots-muted">{tr('bots_scope_data_unavailable')}</p> : null}
-    {choices.data === 'ready' && nothingToShow ? <p className="bots-empty-line">{tr('bots_scope_data_empty')}</p> : null}
-    {view.groups.map((group) => <div key={group.source} className="bots-scope-group">
-      <h3 className="bots-scope-source">
-        <span>{group.name}</span>
-        <span className="bots-tag">{DATA_SOURCE_KINDS[group.kind as keyof typeof DATA_SOURCE_KINDS] ?? group.kind}</span>
-      </h3>
-      {!group.readable ? <p role="status" className="bots-muted">{tr('bots_scope_source_unreadable')}</p> : null}
-      {group.readable && group.datasets.length === 0 ? <p className="bots-empty-line">{tr('bots_scope_source_empty')}</p> : null}
-      {group.datasets.length > 0 ? <ul className="bots-rows">
-        {group.datasets.map((row) => <DatasetRow key={row.dataset} source={group.source} title={row.dataset} row={row} disabled={disabled}
-          note={row.gone ? tr('bots_scope_data_gone') : undefined} scope={scope} setScope={setScope} />)}
-      </ul> : null}
-    </div>)}
-    {view.leftover.length > 0 ? <div className="bots-scope-group">
-      <h3 className="bots-scope-source">{tr('bots_scope_data_other')}</h3>
-      <ul className="bots-rows">
-        {view.leftover.map((entry) => <DatasetRow key={`${entry.source}\u0000${entry.dataset}`} source={entry.source} title={`${entry.source} / ${entry.dataset}`}
-          row={{ dataset: entry.dataset, access: undefined, chosen: true, write: entry.write, reportReview: entry.reportReview, gone: entry.status === 'missing' }}
-          note={entry.status === 'missing' ? tr('bots_scope_source_gone') : choices.data === 'unavailable' ? tr('bots_scope_data_unchecked') : undefined}
-          disabled={disabled} scope={scope} setScope={setScope} />)}
-      </ul>
-    </div> : null}
+    {choices.data === 'ready' && view.datasets.length === 0 ? <p className="bots-empty-line">{tr('bots_scope_data_empty')}</p> : null}
+    {view.datasets.length > 0 ? <ul className="bots-rows">
+      {view.datasets.map((row) => <DatasetRow key={row.dataset} title={row.dataset} row={row} disabled={disabled}
+        note={row.gone ? tr('bots_scope_data_gone') : choices.data === 'unavailable' ? tr('bots_scope_data_unchecked') : undefined} scope={scope} setScope={setScope} />)}
+    </ul> : null}
   </fieldset>;
 }
 
@@ -126,8 +107,7 @@ function BotScopeData({ view, choices, draft, disabled, setScope }: SectionProps
  * One dataset. Chosen and still there, it has its switch and what the Bot may do with it; the owner's own access caps that,
  * since a Bot is not given more than its owner has. Chosen and gone, it is greyed and can only be removed.
  */
-function DatasetRow({ source, title, row, note, scope, disabled, setScope }: {
-  source: string;
+function DatasetRow({ title, row, note, scope, disabled, setScope }: {
   title: string;
   row: ScopeDatasetRow;
   note: string | undefined;
@@ -141,7 +121,7 @@ function DatasetRow({ source, title, row, note, scope, disabled, setScope }: {
         <span className="bots-row-title">{title}</span>
         {note ? <span className="bots-row-text">{note}</span> : null}
       </div>
-      <RemoveButton name={title} onRemove={() => setScope(withDataset(scope, source, row.dataset, false))} />
+      <RemoveButton name={title} onRemove={() => setScope(withDataset(scope, row.dataset, false))} />
     </li>;
   }
   const readOnly = row.access === 'read';
@@ -154,15 +134,15 @@ function DatasetRow({ source, title, row, note, scope, disabled, setScope }: {
         <li>
           <span>{tr('bots_scope_data_write')}</span>
           <Toggle value={row.write} disabled={disabled || (readOnly && !row.write)} label={`${tr('bots_scope_data_write')}: ${title}`}
-            onChange={(on) => setScope(withDatasetAccess(scope, source, row.dataset, { write: on }))} />
+            onChange={(on) => setScope(withDatasetAccess(scope, row.dataset, { write: on }))} />
         </li>
         <li>
           <span>{tr('bots_scope_data_review')}</span>
           <Toggle value={row.reportReview} disabled={disabled || (readOnly && !row.reportReview)} label={`${tr('bots_scope_data_review')}: ${title}`}
-            onChange={(on) => setScope(withDatasetAccess(scope, source, row.dataset, { reportReview: on }))} />
+            onChange={(on) => setScope(withDatasetAccess(scope, row.dataset, { reportReview: on }))} />
         </li>
       </ul> : null}
     </div>
-    <Toggle value={row.chosen} disabled={disabled} label={title} onChange={(on) => setScope(withDataset(scope, source, row.dataset, on))} />
+    <Toggle value={row.chosen} disabled={disabled} label={title} onChange={(on) => setScope(withDataset(scope, row.dataset, on))} />
   </li>;
 }

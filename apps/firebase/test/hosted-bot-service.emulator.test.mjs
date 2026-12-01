@@ -159,7 +159,7 @@ test('service: a caller enters by agreeing, asks in a session of their own, and 
 
 test('service: a service Bot reaches nothing of its publisher\'s Desktop: an empty scope is the same as none, anything else is refused', options, async () => {
   await online();
-  const row = { source: 'orders', dataset: 'dataset_01', write: false, reportReview: false };
+  const row = { dataset: 'dataset_01', write: false, reportReview: false };
   const again = (scope, revision = 1) => ledger('publishSharedBot', publication({ expectedRevision: revision, scope, deployment: { ...publication().deployment, revision: revision + 1 } }), publisher);
   await assert.rejects(again({ localApps: [{ id: 'calendar', name: 'Calendar' }], datasets: [] }), { code: 'SCOPE_UNSUPPORTED' });
   await assert.rejects(again({ localApps: [], datasets: [row] }), { code: 'SCOPE_UNSUPPORTED' });

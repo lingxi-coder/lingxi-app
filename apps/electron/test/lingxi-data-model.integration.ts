@@ -12,8 +12,7 @@ if (!fixturePath) throw new Error('Data model fixture required');
 const { endpoint, ownerFile, folder, offer, proof, scope, desired } = JSON.parse(await readFile(fixturePath, 'utf8')) as {
   endpoint: string; ownerFile: string; folder: string; offer: TeamDatasetOffer; proof: TeamDataProof; scope: BotChatScope;
   desired: { action: 'put'; record: string }
-    | { action: 'openReportReview'; release: string; partition: string; group: string }
-    | { action: 'handoff'; reference: unknown; sharedBotId: string };
+    | { action: 'openReportReview'; release: string; partition: string; group: string };
 };
 const modelEndpoint = process.env.LINGXI_TEST_MODEL_ENDPOINT;
 const modelId = process.env.LINGXI_TEST_MODEL_ID;
@@ -46,8 +45,7 @@ const profile = { provider_id: 'fixture', profile_name: profileName, base_url: m
   credential: { source: 'host_managed', key: 'team-selected-model' },
   models: [{ display_model: modelId, request_model: modelId, billing_model: modelId,
     capability_support: { streaming: 'supported', tools: 'supported' } }], extra: {} };
-const handoff = desired.action === 'handoff';
-const tool = handoff ? 'TeamDataHandoff' : 'TeamDataWrite';
+const tool = 'TeamDataWrite';
 const message = { messageId: 'model-message', seq: 1, changeSeq: 1, changeId: 'model-change',
   author: { kind: 'user', uid: 'fixture-requester', displayName: 'Requester' }, createdAt: Date.now(),
   text: `请用 ${tool} 执行一次操作。字段和值如下。\n` + JSON.stringify(desired) + '\n/no_think' };
@@ -81,12 +79,10 @@ const result = await runTeamHost({ executable: host, home: paths.home, tmp: path
     limits: { max_turns: 3, context_window_tokens: 8192, output_tokens_per_request: 768, physical_dispatches: 3 },
   },
   operate: async operation => {
-    assert.equal(operation.tool, handoff ? 'data_handoff' : 'data_write');
+    assert.equal(operation.tool, 'data_write');
     assert.deepEqual(operation.arguments, desired);
     stepId = createHash('sha256').update(operation.logicalStepId).digest('hex');
-    const saved = await callProduct(desired.action === 'handoff'
-      ? { action: 'botDataHandoff', ...proof, accessVersion: offer.version, stepId, reference: desired.reference, sharedBotId: desired.sharedBotId }
-      : { action: 'botDataOperation', ...proof, accessVersion: offer.version, operation: operation.arguments, stepId });
+    const saved = await callProduct({ action: 'botDataOperation', ...proof, accessVersion: offer.version, operation: operation.arguments, stepId });
     effects.push(saved);
     return { established: true, succeeded: true, result: saved };
   },
@@ -102,12 +98,9 @@ if (desired.action === 'openReportReview') {
 }
 if (desired.action === 'put') {
   assert.deepEqual(effects[0], { dataset: offer.dataset, record: desired.record, schemaVersion: 1, revision: 1 });
-} else if (desired.action === 'openReportReview') {
+} else {
   const key = createHash('sha256').update(JSON.stringify([desired.release, desired.partition, desired.group, 'review'])).digest('hex');
   assert.deepEqual(effects[0], { review: key, state: 'open' });
-} else {
-  assert.equal(typeof effects[0]?.taskId, 'string');
-  assert.deepEqual(effects[0]?.reference, desired.reference);
 }
 console.log(JSON.stringify({ model: modelId, tool, action: desired.action, calls: effects.length,
   task: proof.taskId, stepId, result: effects[0] }));

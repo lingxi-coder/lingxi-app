@@ -64,7 +64,7 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
   // The most the local Bot's own scope allows, and what is ticked of it. A write or a report review is offered only where the Bot has it.
   const bound = selected?.scope ?? emptyBotScope();
   const shared: PublishedBotScope = { localApps: bound.localApps.filter(app => scopeApps.includes(app.id)),
-    datasets: bound.datasets.filter(row => scopeData[row.dataset]).map(({ source, dataset, write, reportReview }) => ({ source, dataset, write: write && scopeData[dataset]!.write, reportReview: reportReview && scopeData[dataset]!.reportReview })) };
+    datasets: bound.datasets.filter(row => scopeData[row.dataset]).map(({ dataset, write, reportReview }) => ({ dataset, write: write && scopeData[dataset]!.write, reportReview: reportReview && scopeData[dataset]!.reportReview })) };
   const scoped = shared.localApps.length > 0 || shared.datasets.length > 0, scopeInput = scoped ? { scope: shared } : {};
   /** What is published now that the Bot's own scope no longer has: publishing again stops sharing it. */
   const outside = [...(existing?.scope?.localApps ?? []).filter(app => !bound.localApps.some(own => own.id === app.id)).map(app => app.name),

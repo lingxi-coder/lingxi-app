@@ -78,9 +78,8 @@ export interface BotSandbox {
   allowedDomains: string[];
 }
 
-/** One dataset of a data source the Bot may be given. */
+/** One dataset the Bot may be given. */
 export interface BotDatasetScope {
-  source: string;
   dataset: string;
   write: boolean;
   reportReview: boolean;
@@ -370,16 +369,15 @@ export function parseScope(value: unknown): BotScope {
   if (!Array.isArray(datasets) || datasets.length > MAX_SCOPE_ENTRIES) throw new Error('invalid scope datasets');
   const parsed = datasets.map((entry: unknown): BotDatasetScope => {
     const dataset = plainObject(entry, 'scope dataset');
-    exactKeys(dataset, ['source', 'dataset', 'write', 'reportReview'], [], 'scope dataset');
+    exactKeys(dataset, ['dataset', 'write', 'reportReview'], [], 'scope dataset');
     if (typeof dataset['write'] !== 'boolean' || typeof dataset['reportReview'] !== 'boolean') throw new Error('invalid scope dataset');
     return {
-      source: singleLine(dataset['source'], 'scope dataset source', MAX_REFERENCE_CHARS),
       dataset: singleLine(dataset['dataset'], 'scope dataset', MAX_REFERENCE_CHARS),
       write: dataset['write'],
       reportReview: dataset['reportReview'],
     };
   });
-  if (new Set(parsed.map((dataset) => `${dataset.source}\0${dataset.dataset}`)).size !== parsed.length) throw new Error('invalid scope datasets');
+  if (new Set(parsed.map((dataset) => dataset.dataset)).size !== parsed.length) throw new Error('invalid scope datasets');
   return { localApps: [...apps] as string[], datasets: parsed };
 }
 

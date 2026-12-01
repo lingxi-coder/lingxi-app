@@ -1031,9 +1031,9 @@ export class BotService {
     return this.botsWhere((scope) => scope.localApps.includes(appId));
   }
 
-  /** The Bots whose scope names the dataset of the data source, or any dataset of it, oldest first. */
-  botsReachingDataset(source: string, dataset?: string): BotReachUi[] {
-    return this.botsWhere((scope) => scope.datasets.some((entry) => entry.source === source && (dataset === undefined || entry.dataset === dataset)));
+  /** The Bots whose scope names the dataset, oldest first. */
+  botsReachingDataset(dataset: string): BotReachUi[] {
+    return this.botsWhere((scope) => scope.datasets.some((entry) => entry.dataset === dataset));
   }
 
   /** A Bot that cannot be read, or is being deleted, reaches nothing. */

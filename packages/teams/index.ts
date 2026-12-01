@@ -1,5 +1,5 @@
 import type { DatasetBindingDraft, DatasetBotScope } from './dataset-run.js';
-import type { DataRequest, LocalDataSourceAnswer, LocalDataSourceCommand } from './lingxi-data.js';
+import type { DataProviderCommand, DataProvidersApi } from './data-providers.js';
 import type { MessageApi, MessageCommand, MessageScope, TeamMessage } from './messages';
 import type { LocalPublishableBot, SelectedSharedFile, PublishLocalBotInput, PublishedKnowledge, SharedHostStatus, OfferSharedBotInput, AcceptSharedBotInput, TriageLogPage, TriageLogRequest, TriageTarget } from './execution';
 export * from './execution';
@@ -36,7 +36,8 @@ export interface TeamsApi extends MessageApi {
   approveDatasetTask?(draft: DatasetBindingDraft): Promise<{ permit: string; planDigest: string }>;
   revokeBotDatasetTask?(scope: DatasetBotScope): Promise<void>;
 
-  data?<T>(request: DataRequest): Promise<T>;
+  /** The Data providers on this computer (Desktop only): databases and folders behind live datasets. */
+  providers?: DataProvidersApi;
   openBotMarket?(): Promise<void>;
   localBots?(): Promise<LocalPublishableBot[]>;
   selectSharedFiles?(instanceId: string): Promise<SelectedSharedFile[]>;
@@ -68,8 +69,7 @@ export interface DesktopTeamsApi {
   revokeScheduledDatasetTask(uid: string, task: string): Promise<void>;
   revokeBotDatasetTask(uid: string, scope: DatasetBotScope): Promise<void>;
 
-  localDataSource(uid: string, request: LocalDataSourceCommand): Promise<LocalDataSourceAnswer>;
-  data<T>(uid: string, request: DataRequest): Promise<T>;
+  dataProviders(uid: string, command: DataProviderCommand): Promise<unknown>;
   openBotMarket(uid: string): Promise<void>;
   localBots(uid: string): Promise<LocalPublishableBot[]>;
   selectSharedFiles(uid: string, instanceId: string): Promise<SelectedSharedFile[]>;

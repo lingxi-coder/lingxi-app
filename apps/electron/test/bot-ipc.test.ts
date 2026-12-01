@@ -438,7 +438,7 @@ test('the window gives a folder a label, and the folders it sends again keep the
 test('the sandbox, the scope and the automatic replies go through whole, and are checked by the store, not by guesswork here', async (t) => {
   const s = setup(t);
   const sandbox = { enabled: false, allowedDomains: ['example.com'] };
-  const scope = { localApps: ['app-one'], datasets: [{ source: 'warehouse', dataset: 'orders', write: false, reportReview: true }] };
+  const scope = { localApps: ['app-one'], datasets: [{ dataset: 'orders', write: false, reportReview: true }] };
   const autoReply = { policy: 'Answer politely.', keywords: ['refund'], cooldownSec: 30, thresholds: { decline: 0.2, run: 0.9 }, approval: 'uncertain' as const };
   const bot = await s.call(CH_BOTS_CREATE, { name: 'Configured', sandbox, scope, autoReply });
   assert.deepEqual([bot.sandbox, bot.scope, bot.autoReply], [sandbox, scope, autoReply]);
@@ -457,31 +457,29 @@ test('the sandbox, the scope and the automatic replies go through whole, and are
   assert.equal((await s.call(CH_BOTS_GET, bot.botId)).revision, 2, 'nothing above changed the Bot');
 });
 
-test('the pages of a Local App and of a data source ask which Bots reach them, and are told the names of those and nothing of their scope', async (t) => {
+test('the pages of a Local App and of a dataset ask which Bots reach them, and are told the names of those and nothing of their scope', async (t) => {
   const s = setup(t);
   const app = 'app-one';
-  const order = { source: 'warehouse', dataset: 'orders', write: false, reportReview: false };
+  const order = { dataset: 'orders', write: false, reportReview: false };
   const first = await s.call(CH_BOTS_CREATE, { name: 'First', scope: { localApps: [app], datasets: [order] } });
   const second = await s.call(CH_BOTS_CREATE, { name: 'Second', scope: { localApps: ['app-two'], datasets: [{ ...order, dataset: 'returns', write: true, reportReview: true }] } });
   await s.call(CH_BOTS_CREATE, { name: 'Neither' });
-  const third = await s.call(CH_BOTS_CREATE, { name: 'Third', scope: { localApps: [app, 'app-two'], datasets: [{ source: 'crm', dataset: 'orders', write: false, reportReview: false }] } });
+  const third = await s.call(CH_BOTS_CREATE, { name: 'Third', scope: { localApps: [app, 'app-two'], datasets: [{ dataset: 'invoices', write: false, reportReview: false }] } });
   const names = (list: Array<{ botId: string; name: string }>) => list.map((bot) => bot.name);
   assert.deepEqual(await s.call(CH_BOTS_REACH_LOCAL_APP, app), [{ botId: first.botId, name: 'First' }, { botId: third.botId, name: 'Third' }], 'only the id and the name, oldest first');
   assert.deepEqual(names(await s.call(CH_BOTS_REACH_LOCAL_APP, 'app-two')), ['Second', 'Third']);
   assert.deepEqual(await s.call(CH_BOTS_REACH_LOCAL_APP, 'app-nobody'), []);
-  assert.deepEqual(names(await s.call(CH_BOTS_REACH_DATASET, 'warehouse')), ['First', 'Second'], 'any dataset of the source');
-  assert.deepEqual(names(await s.call(CH_BOTS_REACH_DATASET, 'warehouse', 'orders')), ['First']);
-  assert.deepEqual(names(await s.call(CH_BOTS_REACH_DATASET, 'warehouse', 'returns')), ['Second']);
-  assert.deepEqual(names(await s.call(CH_BOTS_REACH_DATASET, 'crm', 'orders')), ['Third'], 'a dataset of the same name in another source is another dataset');
-  assert.deepEqual(await s.call(CH_BOTS_REACH_DATASET, 'warehouse', 'invoices'), []);
+  assert.deepEqual(names(await s.call(CH_BOTS_REACH_DATASET, 'orders')), ['First']);
+  assert.deepEqual(names(await s.call(CH_BOTS_REACH_DATASET, 'returns')), ['Second']);
+  assert.deepEqual(names(await s.call(CH_BOTS_REACH_DATASET, 'invoices')), ['Third']);
+  assert.deepEqual(await s.call(CH_BOTS_REACH_DATASET, 'nothing'), []);
   // A Bot whose record is damaged reaches nothing, and does not keep the others from being found.
   writeFileSync(join(s.store.botDir(second.botId), 'bot.json'), '{ damaged');
   assert.deepEqual(names(await s.call(CH_BOTS_REACH_LOCAL_APP, 'app-two')), ['Third']);
   for (const bad of [undefined, '', 5, null, {}, 'x'.repeat(129), 'a\nb']) {
     await assert.rejects(s.call(CH_BOTS_REACH_LOCAL_APP, bad), /invalid Local App id/, JSON.stringify(bad));
-    await assert.rejects(s.call(CH_BOTS_REACH_DATASET, bad), /invalid data source/, JSON.stringify(bad));
+    await assert.rejects(s.call(CH_BOTS_REACH_DATASET, bad), /invalid dataset/, JSON.stringify(bad));
   }
-  for (const bad of ['', 5, null, {}, 'x'.repeat(129)]) await assert.rejects(s.call(CH_BOTS_REACH_DATASET, 'warehouse', bad), /invalid dataset/, JSON.stringify(bad));
 });
 
 test('a chat is started in the folder the window names, and a name that is no folder id is refused before the Bot is asked', async (t) => {

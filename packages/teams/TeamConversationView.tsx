@@ -18,11 +18,8 @@ import { snippet } from './compose.js';
 import { Composer, composerLock } from './Composer';
 import { heldReplyErrorText, messageErrorText } from './errors.js';
 import { ApprovalCard } from './ApprovalCard';
-import { PrivatePreviewRequest } from './PrivatePreviewRequest.js';
 import { DatasetConversationPicker, SharedDatasetCard } from './DatasetConversation.js';
 import { DatasetPageCard, DatasetPagePublisher } from './DatasetPage.js';
-import { ReportCard } from './ReportViews.js';
-import { parseReportLink } from './reports.js';
 import { MessageFiles } from './MessageFiles';
 import { PostActions } from './PostActions';
 import type { MessageAttachment } from './attachments.js';
@@ -607,10 +604,6 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         {participant && !snapshot.offline && maintainedBot && <BotDatasetTaskSettings
           key={conversation.id + ':' + maintainedBot.revision} api={workspace.api} locale={locale} name={maintainedBot.name}
           scope={{ team: team.id, conversation: conversation.id, bot: maintainedBot.sharedBotId }} />}
-        {!channel && !friend && participant && !lock && !snapshot.offline && <PrivatePreviewRequest key={conversation.id}
-          api={workspace.api} scope={{ kind: 'team', ...scope, conversationId: conversation.id }} locale={locale}
-          request={offer => workspace.run(() => model.queue('create', 'Private data preview requested.', undefined,
-            undefined, [offer.sharedBotId], [], offer.source))} />}
         {auto.bots.length ? <button type="button" className="tw-icon-btn" aria-pressed={auto.on.length > 0} aria-label={t('teams_auto_reply_title')} title={t('teams_auto_reply_title')} onClick={() => setAutoReplyOpen(true)}><Icon name="bot" /></button> : null}
         {limitable.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_bot_scope_title')} title={t('teams_bot_scope_title')} onClick={() => setBotScopeOpen(true)}><Icon name="sliders" /></button> : null}
         {logBots.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_triage_title')} title={t('teams_triage_title')} onClick={() => setTriageOpen(true)}><Icon name="clock" /></button> : null}
@@ -687,7 +680,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
               onReply={!canReply || message.channelPost ? undefined : answering ? () => startAnswer(answering) : answer} onEdit={!pending && mine && participant && !message.decision && message.kind !== 'visualization' ? edit : undefined} onRecall={!pending && mine && participant && !message.decision ? setRecall : undefined}>
               {message.readFiles?.length && !message.recalled ? <p className="tw-msg-sources" title={message.readFiles.map(file => file.name).join('\n')}>
                 <Icon name="clip" size={12} /> {t('tw_conv_read_files_fmt', message.readFiles.map(file => file.name).join(t('tw_list_separator')))}</p> : null}
-              {message.resourceRef && message.resourceRef.kind !== 'pageVersion' && message.resourceGrant && !message.recalled
+              {message.resourceRef && message.resourceRef.kind !== 'pageVersion' && message.resourceRef.kind !== 'provider' && message.resourceGrant && !message.recalled
                 ? <SharedDatasetCard api={workspace.api} reference={message.resourceRef} via={message.resourceGrant} locale={locale} /> : null}
               {message.resourceRef?.kind === 'pageVersion' && !message.recalled &&
                 <DatasetPageCard api={workspace.api} reference={message.resourceRef} locale={locale} />}
@@ -698,12 +691,10 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
                 participantName={uid => snapshot.directory.find(member => member.uid === uid)?.displayName ?? uid} />}
               {(mine || (message.author.kind === 'task' && message.resourceRef?.kind === 'reportRelease')) &&
                 participant && !lock && !snapshot.offline && conversation.kind !== 'bot_dm' &&
-                message.resourceRef && message.resourceRef.kind !== 'pageVersion' &&
+                message.resourceRef && message.resourceRef.kind !== 'pageVersion' && message.resourceRef.kind !== 'provider' &&
                 message.resourceGrant && !message.recalled &&
                 <DatasetPagePublisher api={workspace.api} destination={{ team: team.id, conversation: conversation.id }}
                   generation={team.generation} dataset={message.resourceRef.dataset} via={message.resourceGrant} locale={locale} />}
-              {!message.recalled && parseReportLink(message.text) && <ReportCard key={message.text} api={workspace.api}
-                scope={{ kind: 'team', ...scope, conversationId: conversation.id }} reference={parseReportLink(message.text)!} locale={locale} />}
               {message.attachments?.length && !message.recalled ? <MessageFiles api={workspace.api} scope={scope} files={message.attachments}
                 locale={locale} layout={message.channelPost ? 'gallery' : undefined} onRevoke={mine && participant ? file => setTakeBack(file) : undefined} /> : null}
               {approval ? <div className="tw-embed"><ApprovalCard api={workspace.api} scope={scope} conversationId={conversation.id} message={message} approval={approval} locale={locale} onChanged={runs.refresh} {...approvalOf(message, waiting)} /></div> : null}

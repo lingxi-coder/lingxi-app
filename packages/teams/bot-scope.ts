@@ -6,12 +6,12 @@
  */
 export interface PublishedBotScope {
   localApps: Array<{ id: string; name: string }>;
-  datasets: Array<{ source: string; dataset: string; write: boolean; reportReview: boolean }>;
+  datasets: Array<{ dataset: string; write: boolean; reportReview: boolean }>;
 }
 /** A Chat's narrowing of one Bot: a list that is left out does not narrow that kind of thing. */
 export interface BotScopeNarrowing {
   localApps?: string[];
-  datasets?: Array<{ source: string; dataset: string }>;
+  datasets?: Array<{ dataset: string }>;
 }
 /** The narrowing as the Chat holds it, with the revision of this Bot's entry (written back as `expectedRevision`). A lifted narrowing keeps only its revision. */
 export type BotScopeEntry = BotScopeNarrowing & { revision: number };
@@ -26,7 +26,7 @@ export function effectiveBotScope(published: PublishedBotScope | undefined, narr
   return {
     localApps: have.localApps.filter(app => narrowing?.localApps === undefined || narrowing.localApps.includes(app.id)),
     datasets: have.datasets.filter(row => narrowing?.datasets === undefined
-      || narrowing.datasets.some(entry => entry.source === row.source && entry.dataset === row.dataset)),
+      || narrowing.datasets.some(entry => entry.dataset === row.dataset)),
   };
 }
 
@@ -44,7 +44,7 @@ export const choiceOf = (allowed: PublishedBotScope): BotScopeChoice => ({ local
  */
 export function narrowingOf(published: PublishedBotScope, choice: BotScopeChoice): BotScopeNarrowing | null {
   const apps = published.localApps.filter(app => choice.localApps.includes(app.id)).map(app => app.id);
-  const rows = published.datasets.filter(row => choice.datasets.includes(row.dataset)).map(({ source, dataset }) => ({ source, dataset }));
+  const rows = published.datasets.filter(row => choice.datasets.includes(row.dataset)).map(({ dataset }) => ({ dataset }));
   const narrowApps = apps.length < published.localApps.length, narrowRows = rows.length < published.datasets.length;
   return narrowApps || narrowRows ? { ...(narrowApps ? { localApps: apps } : {}), ...(narrowRows ? { datasets: rows } : {}) } : null;
 }
@@ -61,10 +61,10 @@ export function decodeBotScopes(value: unknown): Record<string, BotScopeEntry> |
     if (!record(entry) || !Number.isSafeInteger(entry.revision) || (entry.revision as number) < 1) continue;
     const apps = entry.localApps, rows = entry.datasets;
     if (apps !== undefined && !(Array.isArray(apps) && apps.every(text))) continue;
-    if (rows !== undefined && !(Array.isArray(rows) && rows.every(row => record(row) && text(row.source) && text(row.dataset)))) continue;
+    if (rows !== undefined && !(Array.isArray(rows) && rows.every(row => record(row) && text(row.dataset)))) continue;
     entries[sharedBotId] = { revision: entry.revision as number,
       ...(apps === undefined ? {} : { localApps: apps as string[] }),
-      ...(rows === undefined ? {} : { datasets: (rows as Array<{ source: string; dataset: string }>).map(({ source, dataset }) => ({ source, dataset })) }) };
+      ...(rows === undefined ? {} : { datasets: (rows as Array<{ dataset: string }>).map(({ dataset }) => ({ dataset })) }) };
   }
   return Object.keys(entries).length ? entries : undefined;
 }

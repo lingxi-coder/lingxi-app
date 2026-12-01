@@ -9,7 +9,7 @@ import { z } from 'zod';
  */
 const entries = 64;
 const appId = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/u);
-// A dataset id, and the `source` the clients still send with it, have the shape of every Data id.
+// A dataset id has the shape of every Data id.
 const dataId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
 const label = z.string().trim().min(1).max(100).refine(value => !/[\u0000-\u001f\u007f]/u.test(value));
 const unique = values => new Set(values).size === values.length;
@@ -18,24 +18,24 @@ const distinct = (rows, key) => unique(rows.map(row => row[key]));
 
 export const publishedScope = z.object({
   localApps: z.array(z.object({ id: appId, name: label }).strict()).max(entries).refine(rows => distinct(rows, 'id'), 'Duplicate Local App'),
-  datasets: z.array(z.object({ source: dataId, dataset: dataId, write: z.boolean(), reportReview: z.boolean() }).strict())
+  datasets: z.array(z.object({ dataset: dataId, write: z.boolean(), reportReview: z.boolean() }).strict())
     .max(entries).refine(rows => distinct(rows, 'dataset'), 'Duplicate dataset'),
 }).strict();
 
 /** A Chat's narrowing of one Bot: a list that is left out does not narrow that kind of thing. */
 export const narrowing = z.object({
   localApps: z.array(appId).max(entries).refine(unique, 'Duplicate Local App').optional(),
-  datasets: z.array(z.object({ source: dataId, dataset: dataId }).strict()).max(entries).refine(rows => distinct(rows, 'dataset'), 'Duplicate dataset').optional(),
+  datasets: z.array(z.object({ dataset: dataId }).strict()).max(entries).refine(rows => distinct(rows, 'dataset'), 'Duplicate dataset').optional(),
 }).strict();
 
 export const emptyScope = Object.freeze({ localApps: [], datasets: [] });
 export const scopeSize = scope => (scope?.localApps.length ?? 0) + (scope?.datasets.length ?? 0);
 
-/** A narrowing asks for no more than the Bot published: every Local App and every (source, dataset) it names is in `published`. */
+/** A narrowing asks for no more than the Bot published: every Local App and every dataset it names is in `published`. */
 export function withinPublished(published, wanted) {
   const have = published ?? emptyScope;
   return (wanted.localApps ?? []).every(id => have.localApps.some(app => app.id === id))
-    && (wanted.datasets ?? []).every(({ source, dataset }) => have.datasets.some(row => row.source === source && row.dataset === dataset));
+    && (wanted.datasets ?? []).every(({ dataset }) => have.datasets.some(row => row.dataset === dataset));
 }
 
 /** What a Bot may use in a Chat: what it published, cut down to what the Chat allows. A Bot published without a scope has none. */
@@ -44,6 +44,6 @@ export function effectiveScope(published, narrowed) {
   return {
     localApps: have.localApps.filter(app => narrowed?.localApps === undefined || narrowed.localApps.includes(app.id)),
     datasets: have.datasets.filter(row => narrowed?.datasets === undefined
-      || narrowed.datasets.some(entry => entry.source === row.source && entry.dataset === row.dataset)),
+      || narrowed.datasets.some(entry => entry.dataset === row.dataset)),
   };
 }

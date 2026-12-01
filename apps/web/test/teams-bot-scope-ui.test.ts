@@ -19,7 +19,7 @@ const { messageErrorText } = loadTeamsModule<typeof import('../../../packages/te
 const { teamsText } = loadTeamsModule<typeof import('../../../packages/teams/i18n')>('i18n');
 
 const calendar = { id: 'calendar', name: 'Calendar' }, notes = { id: 'notes', name: 'Notes' };
-const orders = { source: 'orders', dataset: 'orders-2026', write: true, reportReview: false }, leads = { source: 'orders', dataset: 'leads', write: false, reportReview: false };
+const orders = { dataset: 'orders-2026', write: true, reportReview: false }, leads = { dataset: 'leads', write: false, reportReview: false };
 const published: PublishedBotScope = { localApps: [calendar, notes], datasets: [orders, leads] };
 /** A Bot of another member that shares Local Apps and datasets of their computer. */
 const scopedBot = (more: Partial<SharedBotCard> = {}) => botCard({ scope: published, ...more });
@@ -74,7 +74,7 @@ test('what is ticked becomes the narrowing: a kind with nothing left out is not 
   assert.deepEqual(all, { localApps: ['calendar', 'notes'], datasets: ['orders-2026', 'leads'] });
   assert.equal(narrowingOf(published, all), null, 'everything allowed lifts the limit');
   assert.deepEqual(narrowingOf(published, { localApps: ['calendar'], datasets: all.datasets }), { localApps: ['calendar'] }, 'datasets are not narrowed, so what is published of them later is allowed too');
-  assert.deepEqual(narrowingOf(published, { localApps: all.localApps, datasets: ['leads'] }), { datasets: [{ source: 'orders', dataset: 'leads' }] });
+  assert.deepEqual(narrowingOf(published, { localApps: all.localApps, datasets: ['leads'] }), { datasets: [{ dataset: 'leads' }] });
   assert.deepEqual(narrowingOf(published, { localApps: [], datasets: [] }), { localApps: [], datasets: [] }, 'nothing allowed is said as empty lists, not as no narrowing');
   assert.deepEqual(narrowingOf(published, { localApps: ['notes', 'mail'], datasets: ['orders-2026', 'removed', 'leads'] }), { localApps: ['notes'] }, 'what is not published is never named');
   assert.deepEqual(narrowingOf({ localApps: [calendar], datasets: [] }, { localApps: [], datasets: [] }), { localApps: [] }, 'a kind with nothing published is left out');
@@ -113,7 +113,7 @@ scenario('In a Chat the Bot is shown with what that Chat leaves of it: narrowed 
   const { page, hold } = await chat(context, { kind: 'bot_dm', participants: ['user:alice', `shared_bot:${ASSISTANT}`] });
   const details = () => textOf(page.oneByClass('tw-bot-member-details'));
   assert.match(details(), /Local AppsCalendarNotes/); assert.match(details(), /Datasetsorders-2026Can editleads/); assert.doesNotMatch(details(), /Limited in this chat/);
-  await hold({ [ASSISTANT]: { revision: 1, localApps: ['calendar'], datasets: [{ source: 'orders', dataset: 'leads' }] } });
+  await hold({ [ASSISTANT]: { revision: 1, localApps: ['calendar'], datasets: [{ dataset: 'leads' }] } });
   assert.match(details(), /Local AppsCalendar(?!Notes)/); assert.doesNotMatch(details(), /Notes|orders-2026|Can edit/); assert.match(details(), /Datasetsleads/); assert.match(details(), /Limited in this chat/);
   await hold({ [ASSISTANT]: { revision: 2, localApps: [], datasets: [] } });
   assert.match(details(), /Uses nothing from its maintainer’s computer/); assert.match(details(), /Limited in this chat/, 'the Chat is why it uses nothing');
@@ -169,8 +169,8 @@ scenario('Limiting a Bot in a Chat: each thing starts ticked where the Chat allo
   assert.equal(page.button('Save').props.disabled, true); assert.equal(page.button('Allow everything shared').props.disabled, false, 'there is a limit to lift now');
   // The next change is written over revision 1: a dataset not allowed adds its entry, and the apps keep what they were.
   await page.check(box(page, 'leads'), false); await page.click(page.button('Save'));
-  assert.deepEqual(sent().at(-1), { conversationId: 'test-chat', sharedBotId: ASSISTANT, expectedRevision: 1, scope: { localApps: ['calendar'], datasets: [{ source: 'orders', dataset: 'orders-2026' }] } });
-  await hold({ [ASSISTANT]: { revision: 2, localApps: ['calendar'], datasets: [{ source: 'orders', dataset: 'orders-2026' }] } });
+  assert.deepEqual(sent().at(-1), { conversationId: 'test-chat', sharedBotId: ASSISTANT, expectedRevision: 1, scope: { localApps: ['calendar'], datasets: [{ dataset: 'orders-2026' }] } });
+  await hold({ [ASSISTANT]: { revision: 2, localApps: ['calendar'], datasets: [{ dataset: 'orders-2026' }] } });
   // Allowing all of it again is no limit at all.
   await page.check(box(page, 'Notes')); await page.check(box(page, 'leads')); assert.equal(page.button('Save').props.disabled, false);
   await page.click(page.button('Save'));
@@ -183,7 +183,7 @@ scenario('Limiting a Bot in a Chat: each thing starts ticked where the Chat allo
 });
 
 scenario('Allowing everything shared again writes no limit, whatever the Chat held before', async context => {
-  const { page, sent } = await chat(context, { botScopes: { [ASSISTANT]: { revision: 4, localApps: ['notes'], datasets: [{ source: 'orders', dataset: 'leads' }] } } });
+  const { page, sent } = await chat(context, { botScopes: { [ASSISTANT]: { revision: 4, localApps: ['notes'], datasets: [{ dataset: 'leads' }] } } });
   await page.click(page.oneByLabel(BUTTON));
   assert.deepEqual(['Calendar', 'Notes', 'orders-2026Can edit', 'leads'].map(name => ticked(page, name)), [false, true, false, true]);
   await page.click(page.button('Allow everything shared'));
@@ -255,12 +255,12 @@ scenario('A limit set in the Chat names ids only: no path, token or secret goes 
   await page.check(box(page, 'Calendar'), false); await page.check(box(page, 'leads'), false); await page.click(page.button('Save'));
   const [payload] = sent(); assert.ok(payload);
   assert.deepEqual(Object.keys(payload!).sort(), ['conversationId', 'expectedRevision', 'scope', 'sharedBotId']);
-  assert.deepEqual(payload!.scope, { localApps: ['notes'], datasets: [{ source: 'orders', dataset: 'orders-2026' }] });
+  assert.deepEqual(payload!.scope, { localApps: ['notes'], datasets: [{ dataset: 'orders-2026' }] });
 });
 
 // ───────────────────────────── publishing with what the Bot may use ─────────────────────────────
 
-const own: PublishedBotScope = { localApps: [calendar, notes], datasets: [{ source: 'orders', dataset: 'orders-2026', write: true, reportReview: true }, leads] };
+const own: PublishedBotScope = { localApps: [calendar, notes], datasets: [{ dataset: 'orders-2026', write: true, reportReview: true }, leads] };
 const plainLocal: LocalPublishableBot = { instanceId: 'plain', name: 'Plain', description: '', model: 'Configured model' };
 const sharingLocal = (more: Partial<LocalPublishableBot> = {}): LocalPublishableBot => ({ instanceId: 'local-new', name: 'Travel', description: '', model: 'Configured model', scope: own, ...more });
 async function wizard(context: Parameters<Parameters<typeof scenario>[1]>[0], locals: LocalPublishableBot[], cards: SharedBotCard[] = [], friend?: string) {
@@ -323,8 +323,8 @@ scenario('Publishing with a scope: the review lists it, the consent covers it, a
   assert.match(page.text(), /I have permission to share the role, examples, selected resources and their derived results with this audience, to let the Bot use what is shared from this computer, and to confirm model costs and quotas\./);
   await page.check(consent()); await page.click(page.button('Publish Bot'));
   assert.equal(sentInputs.length, 1);
-  assert.deepEqual(sentInputs[0]!.scope, { localApps: [{ id: 'calendar', name: 'Calendar' }], datasets: [{ source: 'orders', dataset: 'orders-2026', write: true, reportReview: false }] });
-  assert.deepEqual(Object.keys(sentInputs[0]!.scope!.datasets[0]!).sort(), ['dataset', 'reportReview', 'source', 'write']);
+  assert.deepEqual(sentInputs[0]!.scope, { localApps: [{ id: 'calendar', name: 'Calendar' }], datasets: [{ dataset: 'orders-2026', write: true, reportReview: false }] });
+  assert.deepEqual(Object.keys(sentInputs[0]!.scope!.datasets[0]!).sort(), ['dataset', 'reportReview', 'write']);
 });
 
 scenario('Publishing with a scope: a change after the review asks for the review again, and a review case needs the edit it comes with', async context => {
@@ -337,7 +337,7 @@ scenario('Publishing with a scope: a change after the review asks for the review
   assert.match(page.text(), /Publication inputs or memberships changed\. Review again before publishing\./); assert.equal(page.button('Publish Bot').props.disabled, true);
   await page.submit(); await page.check(consent()); await page.click(page.button('Publish Bot'));
   assert.equal(sentInputs.length, 1);
-  assert.deepEqual(sentInputs[0]!.scope, { localApps: [{ id: 'notes', name: 'Notes' }], datasets: [{ source: 'orders', dataset: 'orders-2026', write: true, reportReview: true }] });
+  assert.deepEqual(sentInputs[0]!.scope, { localApps: [{ id: 'notes', name: 'Notes' }], datasets: [{ dataset: 'orders-2026', write: true, reportReview: true }] });
 });
 
 scenario('Publishing: what the Bot\'s own scope loses while the form is open is not sent, however it was ticked', async context => {
@@ -346,30 +346,30 @@ scenario('Publishing: what the Bot\'s own scope loses while the form is open is 
   await choose('local-new');
   await page.check(box(page as Page, 'Calendar')); await page.check(box(page as Page, 'orders-2026')); await page.check(box(page as Page, 'Can edit'));
   // Its own scope is changed on this computer, and the Bots are loaded again: no Calendar, and no editing of the dataset.
-  locals[0] = sharingLocal({ scope: { localApps: [notes], datasets: [{ source: 'orders', dataset: 'orders-2026', write: false, reportReview: false }] } });
+  locals[0] = sharingLocal({ scope: { localApps: [notes], datasets: [{ dataset: 'orders-2026', write: false, reportReview: false }] } });
   await page.click(page.button('Load local Bots'));
   assert.deepEqual(['Notes', 'orders-2026'].map(name => ticked(page as Page, name)), [false, true]); assert.doesNotMatch(page.text(), /Calendar/);
   assert.equal(page.find(node => node.type === 'input' && node.props.type === 'checkbox' && /^Can /.test(textOf(node.parent))).length, 0, 'the Bot cannot edit it any more');
   await review(); await page.check(consent()); await page.click(page.button('Publish Bot'));
-  assert.deepEqual(sentInputs[0]!.scope, { localApps: [], datasets: [{ source: 'orders', dataset: 'orders-2026', write: false, reportReview: false }] });
+  assert.deepEqual(sentInputs[0]!.scope, { localApps: [], datasets: [{ dataset: 'orders-2026', write: false, reportReview: false }] });
 });
 
 scenario('Publishing again ticks what is published now, as far as the Bot still has it, and says what stops being shared', async context => {
   const card = botCard({ maintainer: { uid: 'alice', generation: 1 }, instanceId: 'local-new', revision: 3, scope: {
-    localApps: [calendar, { id: 'gone', name: 'Old app' }], datasets: [{ source: 'orders', dataset: 'orders-2026', write: true, reportReview: true }, { source: 'orders', dataset: 'removed', write: false, reportReview: false }] } });
-  const lowered = sharingLocal({ instanceId: 'local-lowered', scope: { localApps: [calendar], datasets: [{ source: 'orders', dataset: 'orders-2026', write: true, reportReview: false }] } });
+    localApps: [calendar, { id: 'gone', name: 'Old app' }], datasets: [{ dataset: 'orders-2026', write: true, reportReview: true }, { dataset: 'removed', write: false, reportReview: false }] } });
+  const lowered = sharingLocal({ instanceId: 'local-lowered', scope: { localApps: [calendar], datasets: [{ dataset: 'orders-2026', write: true, reportReview: false }] } });
   const { page, sentInputs, choose, review, consent } = await wizard(context, [sharingLocal(), lowered], [card, { ...card, sharedBotId: 'lowered-bot', instanceId: 'local-lowered' }]);
   await choose('local-new');
   assert.deepEqual(['Calendar', 'Notes', 'orders-2026', 'leads'].map(name => ticked(page as Page, name)), [true, false, true, false]);
   assert.deepEqual(['Can edit', 'Can open review cases'].map(name => ticked(page as Page, name)), [true, true], 'what the Bot may do in it is as it was published');
   assert.match(page.text(), /No longer in this Bot’s own scope, so it stops being shared: Old app, removed/);
   await review(); await page.check(consent()); await page.click(page.button('Publish Bot'));
-  assert.deepEqual(sentInputs[0]!.scope, { localApps: [{ id: 'calendar', name: 'Calendar' }], datasets: [{ source: 'orders', dataset: 'orders-2026', write: true, reportReview: true }] });
+  assert.deepEqual(sentInputs[0]!.scope, { localApps: [{ id: 'calendar', name: 'Calendar' }], datasets: [{ dataset: 'orders-2026', write: true, reportReview: true }] });
   // The Bot may no longer open review cases: publishing again does not ask for it.
   await choose('local-lowered');
   assert.deepEqual(['Can edit'].map(name => ticked(page as Page, name)), [true]); assert.equal(page.find(node => node.type === 'input' && node.props.type === 'checkbox' && /^Can open review/.test(textOf(node.parent))).length, 0);
   await review(); await page.check(consent()); await page.click(page.button('Publish Bot'));
-  assert.deepEqual(sentInputs[1]!.scope!.datasets, [{ source: 'orders', dataset: 'orders-2026', write: true, reportReview: false }]);
+  assert.deepEqual(sentInputs[1]!.scope!.datasets, [{ dataset: 'orders-2026', write: true, reportReview: false }]);
 });
 
 scenario('Publishing again a Bot that has nothing left to share says what stops, shows that it uses nothing, and sends no scope', async context => {

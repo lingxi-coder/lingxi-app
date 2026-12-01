@@ -544,7 +544,6 @@
             ],
             "datasets": [
               {
-                "source": "source_01",
                 "dataset": "dataset_01"
               }
             ]
@@ -643,11 +642,9 @@
           "scope": {
             "datasets": [
               {
-                "source": "source_01",
                 "dataset": "dataset_01"
               },
               {
-                "source": "source_02",
                 "dataset": "dataset_01"
               }
             ]
@@ -671,7 +668,6 @@
           "scope": {
             "datasets": [
               {
-                "source": "source_01",
                 "dataset": "dataset_01",
                 "write": true
               }

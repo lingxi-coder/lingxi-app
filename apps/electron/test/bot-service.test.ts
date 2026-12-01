@@ -1211,7 +1211,7 @@ test('the chats a routine can target are the Bot\'s in every folder it has, and 
 
 const APP_A = `a${'a'.repeat(32)}`;
 const APP_B = `a${'b'.repeat(32)}`;
-const DATASET = { source: 'source-1', dataset: 'dataset-1', write: false, reportReview: false };
+const DATASET = { dataset: 'dataset-1', write: false, reportReview: false };
 
 /** What the Local Apps' gateway is told, and what the Bots' folders looked like when it was. */
 function localAppsFixture(options: { publishFails?: boolean; revokeFails?: boolean } = {}) {

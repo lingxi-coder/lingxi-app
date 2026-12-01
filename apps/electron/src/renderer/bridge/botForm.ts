@@ -298,13 +298,13 @@ function sameSandbox(left: BotSandboxUi, right: BotSandboxUi): boolean {
 
 /** A copy of the scope with what is sent of it: the apps, and the four things that are said of each dataset. */
 function scopeInput(scope: BotScopeUi): BotScopeUi {
-  return { localApps: [...scope.localApps], datasets: scope.datasets.map((entry) => ({ source: entry.source, dataset: entry.dataset, write: entry.write, reportReview: entry.reportReview })) };
+  return { localApps: [...scope.localApps], datasets: scope.datasets.map((entry) => ({ dataset: entry.dataset, write: entry.write, reportReview: entry.reportReview })) };
 }
 
 /** The same Local Apps, and the same datasets with the same things allowed in each, in whatever order. */
 export function sameScope(left: BotScopeUi, right: BotScopeUi): boolean {
   const within = (from: readonly BotDatasetScopeUi[], among: readonly BotDatasetScopeUi[]) => from.every((entry) => among.some((other) =>
-    other.source === entry.source && other.dataset === entry.dataset && other.write === entry.write && other.reportReview === entry.reportReview));
+    other.dataset === entry.dataset && other.write === entry.write && other.reportReview === entry.reportReview));
   return sameIds(left.localApps, right.localApps) && left.datasets.length === right.datasets.length
     && within(left.datasets, right.datasets) && within(right.datasets, left.datasets);
 }

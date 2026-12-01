@@ -320,7 +320,7 @@ test('handover: a document made before it stays readable, and a later publicatio
 });
 
 test('handover: what the earlier maintainer shared of their own Desktop does not go with the Bot; the new one publishes their own', options, async () => {
-  const scope = { localApps: [{ id: 'calendar', name: 'Calendar' }], datasets: [{ source: 'orders', dataset: 'dataset_01', write: true, reportReview: false }] };
+  const scope = { localApps: [{ id: 'calendar', name: 'Calendar' }], datasets: [{ dataset: 'dataset_01', write: true, reportReview: false }] };
   await execute('publishSharedBot', publish({ expectedRevision: 1, scope, deployment: { ...deployment(oldHost, owner), revision: 2 } }));
   await execute('heartbeatDeployment', { ...oldHost, ready: true });
   await execute('setConversationBotScope', { conversationId: oldChat, sharedBotId: botId, expectedRevision: 0, scope: { localApps: ['calendar'] } }, member);

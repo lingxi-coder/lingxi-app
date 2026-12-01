@@ -25,7 +25,7 @@ export interface LocalAppProcess extends LocalAppStep {
 export type LocalAppMcpServer = ({ type: 'stdio' } & LocalAppStep) | { type: 'http'; process: string; path: string };
 export interface LocalAppMcpStatus { server: string; state: 'connecting' | 'connected' | 'reconnecting'; tools: number }
 export interface LocalAppDataBinding {
-  reference: Exclude<ResourceRef, { kind: 'pageVersion' }>;
+  reference: Exclude<ResourceRef, { kind: 'pageVersion' | 'provider' }>;
   via?: string;
 }
 export interface DesktopAppManifest {

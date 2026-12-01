@@ -4,6 +4,7 @@ import { browserInboxStorage, enqueue } from '../../../../../packages/inbox/stor
 import type { DesktopInboxApi } from '../../shared/inbox';
 import { DESKTOP_BRIDGE_GLOBAL } from '../../shared/desktopBridge';
 import type { DesktopTeamsApi, TeamsApi } from '../../../../../packages/teams';
+import { createDataProvidersApi } from '../../../../../packages/teams/data-providers';
 
 /** The two switches of the Bots page that keep this Mac serving, as the Teams pages change them. */
 export interface HostBackground {
@@ -98,7 +99,7 @@ export function desktopTeamsApi(
     datasets: (request) => desktop.datasets(uid, request),
     approveDatasetTask: (draft) => desktop.approveDatasetTask(uid, draft),
     revokeBotDatasetTask: (scope) => desktop.revokeBotDatasetTask(uid, scope),
-    data: (request) => desktop.data(uid, request),
+    providers: createDataProvidersApi(command => desktop.dataProviders(uid, command)),
     messages: (command) => desktop.messages(uid, command),
     onMessagesChanged: (callback) => desktop.onMessagesChanged(callback),
     onChanged: (callback) => desktop.onChanged(callback),

@@ -6,7 +6,6 @@ import { InboxController } from '../../../../packages/inbox/controller';
 import { createInboxRequest } from '../../../../packages/inbox/client';
 import { prefetchFirestoreMessages, readFirestoreMessagePage, watchFirestoreMessages } from '../../../../packages/teams/firestore.js';
 import type { MessageSignal, MessageCommand } from '../../../../packages/teams/messages';
-import type { DataRequest } from '../../../../packages/teams/lingxi-data.js';
 import { getAuth, type User } from 'firebase/auth';
 
 export function webTeamsApi(user: User, db: Firestore, currentUid: () => string | undefined = () => getAuth(db.app).currentUser?.uid): TeamsApi & { close(): void } {
@@ -50,7 +49,6 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
     execute: (command: TeamCommand) => checked<TeamResult>(teamCommandPath(command), command),
     datasets: <T>(request: Record<string, unknown>) => request.action === 'page' ? checked<T>('/dataset-pages', request.request)
       : request.action === 'teamVisualization' ? checked<T>('/visualizations', request.request) : checked<T>('/datasets', request),
-    data: <T>(input: DataRequest) => checked<T>('/data', input),
     messages: <T>(command: MessageCommand) => checked<T>('/messages', command),
     async historyPage(scope,conversationId,beforeSeq) {
       if(closed || currentUid()!==user.uid) throw new Error('INVALID_SESSION');

@@ -140,7 +140,7 @@ test('the record is read strictly: one version, exact fields, nothing more', (t)
   reject((record) => { record.sandbox = { enabled: true, allowedDomains: ['not a domain'] }; }, /invalid sandbox domain/);
   reject((record) => { record.sandbox = { enabled: true }; }, /sandbox has unsupported fields/);
   reject((record) => { record.scope = { localApps: ['a b'], datasets: [] }; }, /invalid scope apps/);
-  reject((record) => { record.scope = { localApps: [], datasets: [{ source: 's', dataset: 'd', write: 'no', reportReview: false }] }; }, /invalid scope dataset/);
+  reject((record) => { record.scope = { localApps: [], datasets: [{ dataset: 'd', write: 'no', reportReview: false }] }; }, /invalid scope dataset/);
   reject((record) => { record.autoReply.approval = 'sometimes'; }, /invalid reply approval/);
   reject((record) => { record.autoReply.thresholds = { decline: 0.9, run: 0.2 }; }, /invalid reply thresholds/);
   reject((record) => { record.autoReply.cooldownSec = -1; }, /invalid reply cooldown/);
@@ -696,7 +696,7 @@ test('the sandbox, scope and automatic replies are kept as given, checked, and c
     policy: 'Answer questions about billing.', keywords: ['refund', 'invoice'], cooldownSec: 60,
     quietHours: { start: '22:00', end: '07:30', timeZone: 'Asia/Shanghai' }, thresholds: { decline: 0.2, run: 0.8 }, approval: 'uncertain' as const,
   };
-  const scope = { localApps: ['app.one', 'app:two'], datasets: [{ source: 'warehouse', dataset: 'orders', write: false, reportReview: true }] };
+  const scope = { localApps: ['app.one', 'app:two'], datasets: [{ dataset: 'orders', write: false, reportReview: true }] };
   const bot = f.store.create({ name: 'Configured', sandbox: { enabled: false, allowedDomains: ['Example.com', '*.docs.example.com'] }, scope, autoReply });
   assert.deepEqual(bot.sandbox, { enabled: false, allowedDomains: ['example.com', '*.docs.example.com'] }, 'domains are kept lower case');
   assert.deepEqual(bot.scope, scope);
@@ -723,8 +723,8 @@ test('the sandbox, scope and automatic replies are checked before anything is ma
     [{ sandbox: { enabled: true, allowedDomains: Array.from({ length: 65 }, (_, index) => `h${index}.example.com`) } }, /invalid sandbox domains/],
     [{ sandbox: { enabled: true, allowedDomains: [], extra: 1 } }, /unsupported fields/],
     [{ scope: { localApps: ['ok', 'ok'], datasets: [] } }, /invalid scope apps/],
-    [{ scope: { localApps: [], datasets: [{ source: 's', dataset: 'd', write: false, reportReview: false }, { source: 's', dataset: 'd', write: true, reportReview: false }] } }, /invalid scope datasets/],
-    [{ scope: { localApps: [], datasets: [{ source: '', dataset: 'd', write: false, reportReview: false }] } }, /invalid scope dataset source/],
+    [{ scope: { localApps: [], datasets: [{ dataset: 'd', write: false, reportReview: false }, { dataset: 'd', write: true, reportReview: false }] } }, /invalid scope datasets/],
+    [{ scope: { localApps: [], datasets: [{ source: 's', dataset: 'd', write: false, reportReview: false }] } }, /unsupported fields/],
     [{ autoReply: reply({ policy: 'x'.repeat(4001) }) }, /invalid reply policy/],
     [{ autoReply: reply({ keywords: ['a', 'A'] }) }, /invalid reply keywords/],
     [{ autoReply: reply({ keywords: Array.from({ length: 33 }, (_, index) => `k${index}`) }) }, /invalid reply keywords/],

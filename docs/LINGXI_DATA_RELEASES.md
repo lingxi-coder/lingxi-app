@@ -27,13 +27,12 @@
 
 ## Bot、四端与验收
 
-共享 Bot 同时受任务许可、部署版本、数据集授权和发布者的报表 Bot 名单限制。计算输入取会话成员当前均可接收的分区交集。创建复核单另外要求显式授予该动作。私有源预览任务仍受独立执行边界约束。Local App 通过已绑定的数据集别名调用同一服务，受应用声明的读写级别和当前账号约束。
+共享 Bot 同时受任务许可、部署版本、数据集授权和发布者的报表 Bot 名单限制。计算输入取会话成员当前均可接收的分区交集。创建复核单另外要求显式授予该动作。Local App 通过已绑定的数据集别名调用同一服务，受应用声明的读写级别和当前账号约束。
 
 验收使用隔离的 Firebase 与 MySQL。LingXi Data 自身的 `tests/acceptance.py` 和 `tests/providers.py` 对 PostgreSQL、SQLite、Redis 和 MongoDB 各启动一个真实服务。检查超过一个记录页的输入、超出 JavaScript 安全整数的金额、并发发布、读者权限变化、原始快照和最新版本、源离线、Bot 任务与独立业务回执。Web、Desktop 和原生移动端均从消息中的引用打开报表。移动端 Local App 通过系统默认浏览器进入。
 
-签名 Desktop 联验使用 Flare 的 development 通道。构建时将 `LINGXI_SIGNED_REPORT_STAGING` 指向 staging 输出的端点日志。运行验收时设置 `LINGXI_DATA_SIGNED_REPORT_QA=1`、`LINGXI_DATA_STAGING_ENDPOINTS`、已发到 Chat 的 `LINGXI_TEST_REPORT_LINK` 和数据源启动参数。验收包只在独立诊断账号槽位中连接本机 demo 项目。测试先以读者和所有者各打开一次 Chat 报表，再用系统钥匙串里的临时签名密钥生成一个新版本，并独立检查持久复核单。
-
 移动端原有的 v1 实机验收工具已在 Dataset v2 收敛（D0）中删除，因为它们依赖已移除的 v1 数据集命令。删除的内容包括：
+- 签名 Desktop 的 `lingxi-data-signed-report.mjs` 联验：它通过 Desktop 数据源生成报表捕获，数据源已被 Provider 取代；
 - USB iPhone 的 `com.lingxi.data.reportqa` 开发包和 `test-data-staging-usb.py`；
 - Android 的 `LingxiData*StagingTest`。
 

@@ -33,7 +33,7 @@ function fakeService(){
  else if(command.action==='getTask')result={...tasks.find(t=>t.taskId===p.taskId)};
  else if(command.action==='prepareTask'||command.action==='validateTask'||command.action==='startTask'){const task=tasks.find(t=>t.taskId===p.taskId);
   if(command.action==='validateTask'&&(task.state==='queued'||task._permit&&task._permit!==p.permitId))throw new TeamsApiError('EXECUTION_PERMIT_REQUIRED',403);
-  result={task:{...task},messageId:task.messageId,messageSeq:task.messageSeq,inputs,deployment,...(task.privateDataSource?{privateDataSource:task.privateDataSource,sourceLastChangeSeq:task.messageSeq}:{})};if(command.action==='startTask'){if(task.state==='running')return {execute:false,taskId:task.taskId} as T;task.state='running';task.epoch=1;task._permit=commandPermit(command,1);result={...result,task:{...task},execute:true,permitId:task._permit};}}
+  result={task:{...task},messageId:task.messageId,messageSeq:task.messageSeq,inputs,deployment};if(command.action==='startTask'){if(task.state==='running')return {execute:false,taskId:task.taskId} as T;task.state='running';task.epoch=1;task._permit=commandPermit(command,1);result={...result,task:{...task},execute:true,permitId:task._permit};}}
  else if(command.action==='completeTask'){const task=tasks.find(t=>t.taskId===p.taskId);if(task)task.state='completed';}
  else if(command.action==='holdReply'){const task=tasks.find(t=>t.taskId===p.taskId);if(task)task.state='awaiting_approval';}
  return result as T;},
@@ -146,65 +146,6 @@ test('Bot model preflight uses its isolated run and commits admission before wor
   assert.ok(reference && !existsSync(reference.path));
   const paths = await f.privateStore.owner('owner');
   assert.ok(reference && !reference.path.startsWith(paths.runtime));
-});
-
-for (const restart of [false, true]) for (const approval of ['never', 'always'] as const) test(`a private source run delivers only a redacted receipt (${restart ? 'host restarted before model' : 'uninterrupted'}, approval ${approval}: nothing of it is held)`, async t => {
-  const taskId = 'private-task01';
-  let modelReads = 0;
-  let pageReads = 0;
-  const f = fixture(t, async options => {
-    const boot = options.bootstrap;
-    if (boot.type === 'inspect_result') return { status: 'not_found', cursor };
-    if (boot.type === 'inspect_task') return { status: 'task_checkpoint', taskId, phase: 'absent',
-      cursor, attempts: 0, dispatchesObserved: 0, continuable: false, checkpointDigest: 'a'.repeat(64) };
-    assert.equal(boot.type, 'run_private');
-    await options.authorize?.();
-    assert.equal(options.operate, undefined);
-    assert.equal(options.readChat, undefined);
-    assert.match(readFileSync(boot.inputBatchRef!.path, 'utf8'), /PRIVATE_PROJECTED_ROW/u);
-    modelReads++;
-    return { status: 'completed', cursor, text: 'PRIVATE_DRAFT', finishedAt: Date.now() };
-  });
-  f.mock.service.hostPrivatePreviewPermit = async (_context, proof) => {
-    assert.equal(proof.taskId, taskId);
-    assert.ok(proof.permitId);
-    return { token: 'x'.repeat(43), expires: Date.now() + 10000 };
-  };
-  f.mock.service.hostPrivatePreviewPage = async (_context, proof, directory) => {
-    assert.equal(proof.source, 'private-orders');
-    assert.ok(existsSync(join(directory, 'admission.json')));
-    const [execution] = await f.privateStore.executions('owner');
-    assert.equal(execution?.grant?.phase, 'validated');
-    assert.doesNotMatch(readFileSync(execution!.batch.path, 'utf8'), /PRIVATE_PROJECTED_ROW/u);
-    pageReads++;
-    if (restart && pageReads === 1) f.connector.close();
-    return { rows: [{ title: 'PRIVATE_PROJECTED_ROW' }], cursor: null, truncated: false };
-  };
-  // A receipt has no reply to approve: the maintainer's setting does not reach a run on private data.
-  const own = f.store.get(f.bot.bot_id);
-  f.store.update(own.bot_id, own.revision, { autoReply: { ...own.autoReply, approval } } as never);
-  await f.connector.publishLocalBot('owner', f.input);
-  f.mock.tasks.push({ taskId, conversationId, sharedBotId, requester: { uid: 'member', generation: 1 }, state: 'queued',
-    messageId: 'message000001', messageSeq: 1, createdAt: Date.now(), deadline: Date.now() + 300000, privateDataSource: 'private-orders' });
-  f.mock.wake();
-  if (restart) {
-    await settle(() => pageReads === 1 && (f.connector as any).active.size === 0);
-    assert.equal(modelReads, 0);
-    const restarted = new TeamConnector({ ...(f.connector as any).options, retryMs: 10 });
-    t.after(() => restarted.close());
-    await finished({ ...f, connector: restarted });
-  }
-  await settle(() => completions(f).length === 1);
-  assert.equal(modelReads, 1);
-  assert.equal(pageReads, restart ? 2 : 1);
-  assert.equal(f.mock.commands.filter(command => command.action === 'startTask').length, 1);
-  const completion = completions(f)[0].payload;
-  assert.equal(completion.text, '');
-  assert.equal(completion.privateData, true);
-  assert.equal(completion.document, undefined);
-  assert.equal(f.mock.commands.filter(command => command.action === 'holdReply').length, 0);
-  assert.doesNotMatch(JSON.stringify(f.mock.commands), /PRIVATE_PROJECTED_ROW|PRIVATE_DRAFT/u);
-  assert.deepEqual(f.mock.reads, []);
 });
 
 test('delivery outbox is immutable and account-private',async t=>{
@@ -2175,7 +2116,7 @@ test('approval: an execution the host left behind with its result is held as the
 
 // ---- Bot v3 B4a: what a run may use of this computer: the Local Apps and datasets in the Bot's own scope, its publication and its Chat ----
 type OwnDataset={source:string;dataset:string;write:boolean;reportReview:boolean};
-const ownData=(dataset:string,more:Partial<OwnDataset>={}):OwnDataset=>({source:'orders',dataset,write:false,reportReview:false,...more});
+const ownData=(dataset:string,more:Partial<OwnDataset>={}):OwnDataset=>({dataset,write:false,reportReview:false,...more});
 const toolOf=(name:string,more:Record<string,unknown>={})=>({name,description:`Does ${name}`,inputSchema:{type:'object',properties:{q:{type:'string'}}},...more});
 /** The Local Apps of this computer: which are installed, the tools of the running ones, and every request the host got. */
 function appHost(installed:Array<{id:string;name:string;summary?:string}>,tools:Record<string,Array<ReturnType<typeof toolOf>>>){
@@ -2206,20 +2147,20 @@ test('publishing a scope: only ids, names and flags go to the service, only with
  const empty=fixture(t);empty.store.update(empty.bot.bot_id,empty.bot.revision,{scope:bound});await empty.connector.publishLocalBot('owner',{...empty.input,scope:{localApps:[],datasets:[]}});
  assert.equal('scope' in empty.mock.commands.find(c=>c.action==='publishSharedBot').payload,false,'an empty scope is no scope');
  const f=fixture(t);f.store.update(f.bot.bot_id,f.bot.revision,{scope:bound});
- const scope={localApps:[{id:'calendar',name:'  Calendar '}],datasets:[{source:'orders',dataset:'d1',write:true,reportReview:false},{source:'orders',dataset:'d2',write:false,reportReview:true}]};
+ const scope={localApps:[{id:'calendar',name:'  Calendar '}],datasets:[{dataset:'d1',write:true,reportReview:false},{dataset:'d2',write:false,reportReview:true}]};
  await f.connector.publishLocalBot('owner',{...f.input,scope});
  assert.deepEqual(f.mock.commands.find(c=>c.action==='publishSharedBot').payload.scope,{localApps:[{id:'calendar',name:'Calendar'}],datasets:scope.datasets});
  // Not wider than the local Bot's own scope: an app, a dataset or a write or review it does not have. Nothing is sent and nothing is bound.
  const g=fixture(t);g.store.update(g.bot.bot_id,g.bot.revision,{scope:bound});
- for(const wider of [{localApps:[{id:'mail',name:'Mail'}],datasets:[]},{localApps:[],datasets:[{source:'orders',dataset:'d9',write:false,reportReview:false}]},
-  {localApps:[],datasets:[{source:'elsewhere',dataset:'d1',write:false,reportReview:false}]},{localApps:[],datasets:[{source:'orders',dataset:'d3',write:true,reportReview:false}]},
-  {localApps:[],datasets:[{source:'orders',dataset:'d1',write:true,reportReview:true}]},{localApps:[],datasets:[{source:'orders',dataset:'d3',write:false,reportReview:true}]}])
+ for(const wider of [{localApps:[{id:'mail',name:'Mail'}],datasets:[]},{localApps:[],datasets:[{dataset:'d9',write:false,reportReview:false}]},
+  {localApps:[],datasets:[{dataset:'d3',write:true,reportReview:false}]},
+  {localApps:[],datasets:[{dataset:'d1',write:true,reportReview:true}]},{localApps:[],datasets:[{dataset:'d3',write:false,reportReview:true}]}])
   await assert.rejects(g.connector.publishLocalBot('owner',{...g.input,scope:wider}),/SCOPE_OUTSIDE_BOT/,JSON.stringify(wider));
  assert.equal(g.mock.commands.filter(c=>c.action==='publishSharedBot').length,0);assert.deepEqual(await g.privateStore.bindings('owner'),[]);
- const row={source:'orders',dataset:'d1',write:false,reportReview:false};
- for(const bad of [null,[],{localApps:[]},{datasets:[]},{localApps:[{id:'calendar',name:'Calendar'},{id:'calendar',name:'Again'}],datasets:[]},{localApps:[],datasets:[row,{...row,source:'other'}]},
+ const row={dataset:'d1',write:false,reportReview:false};
+ for(const bad of [null,[],{localApps:[]},{datasets:[]},{localApps:[{id:'calendar',name:'Calendar'},{id:'calendar',name:'Again'}],datasets:[]},{localApps:[],datasets:[row,{...row,write:true}]},
   {localApps:[{id:'calendar',name:'Calendar',path:'/Users/owner/Calendar'}],datasets:[]},{localApps:[{id:'calendar',name:' '}],datasets:[]},{localApps:[],datasets:[{...row,token:'secret'}]},
-  {localApps:[],datasets:[{source:'orders',dataset:'d1',write:true}]},{localApps:[],datasets:[],extra:1}])
+  {localApps:[],datasets:[{dataset:'d1',write:true}]},{localApps:[],datasets:[],extra:1}])
   await assert.rejects(g.connector.publishLocalBot('owner',{...g.input,scope:bad} as any),/INVALID_INPUT/,JSON.stringify(bad));
  assert.equal(g.mock.commands.filter(c=>c.action==='publishSharedBot').length,0);
 });
@@ -2228,10 +2169,10 @@ test('the Bots this computer can publish say the most of it each may share: its 
  const installed=[{id:'calendar',name:'Calendar',summary:'Your private events'},{id:'notes',name:'  Notes\n(work)  '},{id:'mail',name:'Mail'}];
  const apps=appHost(installed,{}),f=fixture(t);Object.assign((f.connector as any).options,{localApps:apps.host});
  const dataset=(id:string,more:Partial<OwnDataset>={})=>ownData(id,more);
- f.store.update(f.bot.bot_id,f.bot.revision,{scope:{localApps:['notes','missing','calendar'],datasets:[dataset('d1',{write:true}),dataset('d2',{write:true,reportReview:true}),dataset('d1',{source:'elsewhere'}),dataset('d3')]}});
+ f.store.update(f.bot.bot_id,f.bot.revision,{scope:{localApps:['notes','missing','calendar'],datasets:[dataset('d1',{write:true}),dataset('d2',{write:true,reportReview:true}),dataset('d3')]}});
  const none=f.store.create({name:'Keeps to itself'});
  const bots=await f.connector.localBots('owner'),mine=bots.find(bot=>bot.instanceId===f.bot.bot_id)!;
- // An app that is not installed cannot be offered; a name is what the app calls itself here, with line breaks and padding gone; a dataset appears once.
+ // An app that is not installed cannot be offered; a name is what the app calls itself here, with line breaks and padding gone.
  assert.deepEqual(mine.scope,{localApps:[{id:'notes',name:'Notes (work)'},{id:'calendar',name:'Calendar'}],
   datasets:[dataset('d1',{write:true}),dataset('d2',{write:true,reportReview:true}),dataset('d3')]});
  assert.equal(JSON.stringify(bots).includes('private events'),false,'the summary of an app is not offered');
@@ -2381,7 +2322,7 @@ test('a run stops being able to use a Local App the moment its Bot, its publicat
 
 test('dataset offers are cut to this Bot\'s own scope as it is now, and a data operation outside it is refused on this computer without a request',async t=>{
  const outcomes:any[]=[],dataCalls:any[]=[];
- const offers=[{dataset:'d1',version:1,write:true,reportReview:true as const,handoffTargets:['sharedbot002']},{dataset:'d2',version:1,write:true},{dataset:'d3',version:1,write:false},{dataset:'d4',version:2,write:true,reportReview:true as const}];
+ const offers=[{dataset:'d1',version:1,write:true,reportReview:true as const},{dataset:'d2',version:1,write:true},{dataset:'d3',version:1,write:false},{dataset:'d4',version:2,write:true,reportReview:true as const}];
  const f=scoped(t,async o=>{if(o.bootstrap.type==='inspect_task')return checkpoint();await o.authorize();
   const read=(offer:typeof offers[number],dataset=offer.dataset)=>({tool:'data_read' as const,offer,arguments:{action:'describe',dataset}});
   const write=(offer:typeof offers[number],action:string,logicalStepId:string)=>({tool:'data_write' as const,offer,logicalStepId,arguments:{action,dataset:offer.dataset}});
@@ -2392,8 +2333,8 @@ test('dataset offers are cut to this Bot\'s own scope as it is now, and a data o
  f.mock.service.hostDataOffers=async()=>structuredClone(offers);
  f.mock.service.hostDataOperation=async(_c,proof,version,operation,stepId)=>{dataCalls.push({proof,version,operation,stepId});return {ok:true};};
  await f.connector.publishLocalBot('owner',f.input);f.mock.tasks.push(queued());f.mock.wake();await finished(f);
- // d4 is not in the Bot's own scope; d1 is offered without the review it has no right to and with its handoff; d2 and d3 are read only.
- assert.deepEqual(f.launches[0]!.bootstrap.sharedData,[{dataset:'d1',version:1,write:true,handoffTargets:['sharedbot002']},{dataset:'d2',version:1,write:false},{dataset:'d3',version:1,write:false}]);
+ // d4 is not in the Bot's own scope; d1 is offered without the review it has no right to; d2 and d3 are read only.
+ assert.deepEqual(f.launches[0]!.bootstrap.sharedData,[{dataset:'d1',version:1,write:true},{dataset:'d2',version:1,write:false},{dataset:'d3',version:1,write:false}]);
  const refused={established:true,succeeded:false,result:{error:'DATA_ACCESS_REQUIRED'}};
  assert.deepEqual(outcomes,[{established:true,succeeded:true,result:{ok:true}},refused,refused,refused,{established:true,succeeded:true,result:{ok:true}},refused]);
  assert.deepEqual(dataCalls.map(call=>[call.operation.action,call.operation.dataset,call.version,call.stepId]),[['describe','d1',1,undefined],['put','d1',1,digest('task00001/t0/c3')]]);

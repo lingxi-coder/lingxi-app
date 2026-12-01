@@ -1,6 +1,6 @@
 import type { DatasetBindingDraft, DatasetBotScope } from '../../../../../packages/teams/dataset-run.js';
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron';
-import type { DesktopDataSources } from './dataSources.js';
+import type { DataProviders } from './dataProviders.js';
 import { scheduledDatasetProgram, taskRecipeDigest, teamBotDatasetKey, type DatasetTaskHost } from './datasetTasks.js';
 import type { TeamsService } from './service.js';
 import type { ScheduledTaskService } from '../scheduled.js';
@@ -13,7 +13,7 @@ function botScope(input: Partial<DatasetBotScope>): DatasetBotScope {
   return { team: input.team, bot: input.bot, conversation: input.conversation };
 }
 
-export function installTeamsIpc(service: TeamsService, windows: () => readonly BrowserWindow[], sources?: DesktopDataSources, taskHost?: DatasetTaskHost,
+export function installTeamsIpc(service: TeamsService, windows: () => readonly BrowserWindow[], providers?: DataProviders, taskHost?: DatasetTaskHost,
   schedules?: ScheduledTaskService): () => void {
   const channel = 'lingxi:teams';
   const senders = new Map<number, () => void>();
@@ -26,9 +26,9 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
     try {
       let value: unknown;
       switch (command.type) {
-        case 'localDataSource':
-          if (!sources || !command.request || typeof command.request !== 'object') throw new Error('INVALID_INPUT');
-          value = await sources.execute(command.uid, command.request as Parameters<DesktopDataSources['execute']>[1], window);
+        case 'dataProviders':
+          if (!providers) throw new Error('DATA_UNAVAILABLE');
+          value = await providers.execute(command.uid, command.request, window);
           break;
         case 'watchMessages':
         case 'unwatchMessages': {
@@ -152,10 +152,6 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
           await taskHost.revoke(program, command.uid);
           break;
         }
-        case 'data':
-          if (!command.request || typeof command.request !== 'object') throw new Error('INVALID_INPUT');
-          value = await service.data(command.request as Parameters<TeamsService['data']>[0], command.uid);
-          break;
         case 'messages':
           if (!command.command || typeof command.command !== 'object') throw new Error('INVALID_INPUT');
           value = await service.messages(command.command as Parameters<TeamsService['messages']>[0], command.uid);

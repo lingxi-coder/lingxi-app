@@ -136,7 +136,7 @@ export function PublishVisualization({ sessionId, reference, kind = 'visualizati
           {messages.map(item => <option value={item.id} key={item.id}>{item.text || item.id}</option>)}
         </select></label>}
         {!channel && historyReady && !messages.length && <p>{t('tw_dataset_empty')}</p>}
-        {!channel && api && team && selected?.resourceGrant && selected.resourceRef && selected.resourceRef.kind !== 'pageVersion' &&
+        {!channel && api && team && selected?.resourceGrant && selected.resourceRef && selected.resourceRef.kind !== 'pageVersion' && selected.resourceRef.kind !== 'provider' &&
           <DatasetPagePublisher key={selected.id} api={api} dataset={selected.resourceRef.dataset} via={selected.resourceGrant}
             locale={locale} generation={team.generation} destination={{ team: team.id, conversation: chat }} initialPackage={source} />}
         <form method="dialog"><button type="submit" className="tw-btn" disabled={busy}>{t('common_close')}</button></form>

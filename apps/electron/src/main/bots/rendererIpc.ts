@@ -96,7 +96,7 @@ function taskId(value: unknown): string {
   return value;
 }
 
-/** The id of a Local App, or of a data source or dataset, as a stranger might spell it: a short single line. */
+/** The id of a Local App, or of a dataset, as a stranger might spell it: a short single line. */
 function reference(value: unknown, what: string): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 128 || /[\u0000-\u001f\u007f]/.test(value)) throw new Error(`invalid ${what}`);
   return value;
@@ -331,7 +331,7 @@ export class BotsUi {
       },
       [CH_BOTS_LOGIN_ITEMS_OPEN]: (): Promise<void> => loginItem.openSettings(),
       [CH_BOTS_REACH_LOCAL_APP]: (appId): BotReachUi[] => service.botsReachingLocalApp(reference(appId, 'Local App id')),
-      [CH_BOTS_REACH_DATASET]: (source, dataset): BotReachUi[] => service.botsReachingDataset(reference(source, 'data source'), dataset === undefined ? undefined : reference(dataset, 'dataset')),
+      [CH_BOTS_REACH_DATASET]: (dataset): BotReachUi[] => service.botsReachingDataset(reference(dataset, 'dataset')),
     };
     // Where Bots cannot run, nothing but the question whether they can is answered.
     return {

@@ -3,7 +3,7 @@ import type { LocalAppDataBinding } from '../../shared/localApps.js';
 
 const id = /^[A-Za-z0-9_-]{1,64}$/u;
 
-type ReadReference = Exclude<ResourceRef, { kind: 'pageVersion' }>;
+type ReadReference = Exclude<ResourceRef, { kind: 'pageVersion' | 'provider' }>;
 type DataAccess = 'read' | 'edit';
 
 function object(value: unknown): Record<string, unknown> {
@@ -24,7 +24,7 @@ function version(value: unknown, min: number): number {
 export function parseLocalAppDataBinding(input: unknown): LocalAppDataBinding {
   const raw = object(input);
   if (Object.keys(raw).some(key => key !== 'reference' && key !== 'via')) throw new Error('Unknown data binding property');
-  if (!isResourceRef(raw.reference) || raw.reference.kind === 'pageVersion') throw new Error('Invalid data binding reference');
+  if (!isResourceRef(raw.reference) || raw.reference.kind === 'pageVersion' || raw.reference.kind === 'provider') throw new Error('Invalid data binding reference');
   return { reference: raw.reference, ...(raw.via === undefined ? {} : { via: identifier(raw.via) }) };
 }
 

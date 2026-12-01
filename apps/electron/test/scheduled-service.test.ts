@@ -56,8 +56,8 @@ test('Dataset approval survives a host restart, stays tied to the saved recipe a
   assert.equal((await host().open(program, 'today'))?.finished, true);
   // The caller is shown the approved dataset before the run opens, and may stop it.
   const shown: string[] = [];
-  assert.equal((await host().open(program, 'today', undefined, undefined, dataset => { shown.push(dataset); }))?.finished, true);
-  await assert.rejects(host().open(program, 'today', undefined, undefined, () => { throw new Error('paused: out of scope'); }), /paused: out of scope/);
+  assert.equal((await host().open(program, 'today', undefined, dataset => { shown.push(dataset); }))?.finished, true);
+  await assert.rejects(host().open(program, 'today', undefined, () => { throw new Error('paused: out of scope'); }), /paused: out of scope/);
   assert.deepEqual(shown, ['orders']);
   await assert.rejects(host().open(scheduledDatasetProgram({ ...task(), cron: '0 10 * * *' }, '/project'), 'today'), /program changed/);
   uid = 'another-user';
@@ -723,7 +723,7 @@ test('a routine of a Bot runs as the Bot in the folder it was given, and the not
 test('a routine of a Bot pauses rather than run without its dataset once the Bot\'s scope no longer names it', async (t) => {
   const h = await harness(t);
   const opened: string[] = [];
-  const service = h.createService({ datasetTasks: () => ({ async open(_program, logicalRun, _signal, _preview, checkDataset) {
+  const service = h.createService({ datasetTasks: () => ({ async open(_program, logicalRun, _signal, checkDataset) {
     checkDataset?.('orders');
     opened.push(logicalRun);
     return undefined;

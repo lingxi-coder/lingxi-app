@@ -22,7 +22,6 @@ import { FriendsPanel } from './components/FriendsPanel';
 // The Teams workspace's stylesheet (sidebar, page, panel and dialogs), imported once, here, as the package asks. Its rules are scoped to its own classes.
 import '../../../../packages/teams/styles';
 import { ChatTopbarTarget } from '../../../../packages/teams/ChatTopbar';
-import { DesktopDataSources } from './components/DesktopDataSources.js';
 import { useTeams } from './bridge/useTeams';
 import { useFriends } from './bridge/useFriends';
 import { useDesktopInbox, useAssistantInboxReading } from './bridge/useDesktopInbox';
@@ -918,7 +917,6 @@ export function App() {
                   dataActions={page === 'chat' && !botChat && !appChat && teams.workspace && teams.snapshot &&
                     <div className="no-drag" style={teamsTheme} key={teams.snapshot.uid}>
                       <button type="button" className="tw-head-action no-drag" onClick={() => openAppDatasets(lastChatReply === undefined ? undefined : schemaFromReply(lastChatReply))}>{tr('apps_datasets')}</button>
-                      <DesktopDataSources uid={teams.snapshot.uid} api={teams.workspace.api} teams={teams.snapshot.teams} locale={locale} />
                     </div>}
                   app={appChat ? { name: appWorkspace.activeGroup?.name ?? bridge.activeSession!.projectPath.split(/[\\/]+/).at(-1) ?? '', onOpen: showAppLibrary } : undefined}
                   bot={activeBotId !== undefined ? { botId: activeBotId, name: activeBot?.name ?? '', onOpen: () => openBot(activeBotId) } : undefined}

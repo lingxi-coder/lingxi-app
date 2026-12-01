@@ -7,7 +7,7 @@ import { DatasetActivity } from './DatasetActivity.js';
 
 type Mode = 'pinned' | 'live' | 'edit';
 export type Destination = { team: string; conversation: string };
-type DataRef = Exclude<ResourceRef, { kind: 'pageVersion' }>;
+type DataRef = Exclude<ResourceRef, { kind: 'pageVersion' | 'provider' }>;
 type DatasetRef = Extract<DataRef, { kind: 'dataset' }>;
 export type Resource = { reference: DataRef; via?: string | null; access: Mode; canShare: boolean };
 type Discovery = { resources: Resource[]; cursor: string | null };

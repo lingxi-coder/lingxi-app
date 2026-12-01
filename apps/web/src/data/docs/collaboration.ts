@@ -164,7 +164,6 @@ export const collaborationPages: DocPage[] = [
       { repo: 'lingxi-app', path: 'packages/teams/DatasetPage.tsx' },
       { repo: 'lingxi-app', path: 'packages/teams/BotDatasetTaskSettings.tsx' },
       { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/LocalAppDatasets.tsx' },
-      { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/DesktopDataSources.tsx' },
       { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/LocalAppDataSettings.tsx' },
     ],
     sections: [

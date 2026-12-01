@@ -1445,46 +1445,32 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ko": "데이터세트"
   },
   "bots_scope_data_hint": {
-    "zh-Hans": "这个 Bot 在这台电脑上还不能自行访问数据源。目前这里只是记录它最多可以获得哪些数据集。",
-    "zh-Hant": "這個 Bot 在這台電腦上還不能自行存取資料來源。目前這裡只是記錄它最多可以取得哪些資料集。",
-    "en": "On this computer the Bot cannot reach data sources by itself yet. For now this only records what it may be given.",
-    "ja": "このコンピュータでは、Bot はまだ自分でデータソースにアクセスできません。今のところ、ここでは Bot に渡せるデータセットを記録するだけです。",
-    "ko": "이 컴퓨터에서 Bot은 아직 스스로 데이터 소스에 접근할 수 없습니다. 지금은 Bot에 줄 수 있는 데이터세트를 기록해 두기만 합니다."
+    "zh-Hans": "这个 Bot 在这台电脑上还不能自行访问数据集。目前这里只是记录它最多可以获得哪些数据集。",
+    "zh-Hant": "這個 Bot 在這台電腦上還不能自行存取資料集。目前這裡只是記錄它最多可以取得哪些資料集。",
+    "en": "On this computer the Bot cannot reach datasets by itself yet. For now this only records what it may be given.",
+    "ja": "このコンピュータでは、Bot はまだ自分でデータセットにアクセスできません。今のところ、ここでは Bot に渡せるデータセットを記録するだけです。",
+    "ko": "이 컴퓨터에서 Bot은 아직 스스로 데이터세트에 접근할 수 없습니다. 지금은 Bot에 줄 수 있는 데이터세트를 기록해 두기만 합니다."
   },
   "bots_scope_data_loading": {
-    "zh-Hans": "正在加载你的数据源。",
-    "zh-Hant": "正在載入你的資料來源。",
-    "en": "Your data sources are loading.",
-    "ja": "データソースを読み込んでいます。",
-    "ko": "데이터 소스를 불러오는 중입니다."
+    "zh-Hans": "正在加载你的数据集。",
+    "zh-Hant": "正在載入你的資料集。",
+    "en": "Your datasets are loading.",
+    "ja": "データセットを読み込んでいます。",
+    "ko": "데이터세트를 불러오는 중입니다."
   },
   "bots_scope_data_unavailable": {
-    "zh-Hans": "无法读取你的数据源。下面按原样显示你为这个 Bot 选的数据集。",
-    "zh-Hant": "無法讀取你的資料來源。下方按原樣顯示你為這個 Bot 選的資料集。",
-    "en": "Your data sources could not be read. What you chose for this Bot is shown as it is.",
-    "ja": "データソースを読み込めませんでした。この Bot に選んだものは、そのまま表示しています。",
-    "ko": "데이터 소스를 읽지 못했습니다. 이 Bot에 선택한 항목은 그대로 표시됩니다."
+    "zh-Hans": "无法读取你的数据集。下面按原样显示你为这个 Bot 选的数据集。",
+    "zh-Hant": "無法讀取你的資料集。下方按原樣顯示你為這個 Bot 選的資料集。",
+    "en": "Your datasets could not be read. What you chose for this Bot is shown as it is.",
+    "ja": "データセットを読み込めませんでした。この Bot に選んだものは、そのまま表示しています。",
+    "ko": "데이터세트를 읽지 못했습니다. 이 Bot에 선택한 항목은 그대로 표시됩니다."
   },
   "bots_scope_data_empty": {
-    "zh-Hans": "你还没有数据源。",
-    "zh-Hant": "你還沒有資料來源。",
-    "en": "You have no data sources yet.",
-    "ja": "データソースはまだありません。",
-    "ko": "아직 데이터 소스가 없습니다."
-  },
-  "bots_scope_source_unreadable": {
-    "zh-Hans": "无法读取这个数据源的数据集。",
-    "zh-Hant": "無法讀取這個資料來源的資料集。",
-    "en": "The datasets of this source could not be read.",
-    "ja": "このデータソースのデータセットを読み込めませんでした。",
-    "ko": "이 데이터 소스의 데이터세트를 읽지 못했습니다."
-  },
-  "bots_scope_source_empty": {
-    "zh-Hans": "这个数据源里没有你可以使用的数据集。",
-    "zh-Hant": "這個資料來源裡沒有你可以使用的資料集。",
-    "en": "This source has no datasets you can use.",
-    "ja": "このデータソースには、使えるデータセットがありません。",
-    "ko": "이 데이터 소스에는 사용할 수 있는 데이터세트가 없습니다."
+    "zh-Hans": "你还没有数据集。",
+    "zh-Hant": "你還沒有資料集。",
+    "en": "You have no datasets yet.",
+    "ja": "データセットはまだありません。",
+    "ko": "아직 데이터세트가 없습니다."
   },
   "bots_scope_data_read_only": {
     "zh-Hans": "你对这个数据集只有读取权限。",
@@ -1514,26 +1500,12 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ja": "もう利用できません。",
     "ko": "더 이상 사용할 수 없습니다."
   },
-  "bots_scope_source_gone": {
-    "zh-Hans": "它的数据源已不存在。",
-    "zh-Hant": "它的資料來源已不存在。",
-    "en": "Its data source is gone.",
-    "ja": "このデータソースはもうありません。",
-    "ko": "이 데이터 소스가 더 이상 없습니다."
-  },
   "bots_scope_data_unchecked": {
     "zh-Hans": "无法确认它是否仍然存在。",
     "zh-Hant": "無法確認它是否仍然存在。",
     "en": "Could not check whether it still exists.",
     "ja": "まだ存在するか確認できませんでした。",
     "ko": "아직 있는지 확인하지 못했습니다."
-  },
-  "bots_scope_data_other": {
-    "zh-Hans": "其他数据集",
-    "zh-Hant": "其他資料集",
-    "en": "Other datasets",
-    "ja": "その他のデータセット",
-    "ko": "기타 데이터세트"
   },
   "bots_scope_remove": {
     "zh-Hans": "移除 %1$s",
@@ -1556,12 +1528,12 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ja": "このアプリを使える Bot",
     "ko": "이 앱을 사용할 수 있는 Bot"
   },
-  "bots_reach_source_title": {
-    "zh-Hans": "可以访问这个数据源的 Bot",
-    "zh-Hant": "可以存取這個資料來源的 Bot",
-    "en": "Bots that can reach this data source",
-    "ja": "このデータソースにアクセスできる Bot",
-    "ko": "이 데이터 소스에 접근할 수 있는 Bot"
+  "bots_reach_dataset_title": {
+    "zh-Hans": "可以访问这个数据集的 Bot",
+    "zh-Hant": "可以存取這個資料集的 Bot",
+    "en": "Bots that can reach this dataset",
+    "ja": "このデータセットにアクセスできる Bot",
+    "ko": "이 데이터세트에 접근할 수 있는 Bot"
   },
   "bots_reach_none": {
     "zh-Hans": "没有 Bot 的范围里包含它。",

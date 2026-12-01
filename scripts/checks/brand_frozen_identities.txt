@@ -227,7 +227,6 @@ apps/electron/src/main/remoteControl/policy.ts:LINGXI_MANAGED_DIR  # Managed-pol
 apps/electron/src/main/remoteControl/policy.ts:Application Support/LingXi  # Managed-policy directory identical to runtime branding MANAGED_DIR_MACOS/MANAGED_DIR_UNIX plus its override; Desktop must read the same managed location.
 apps/electron/src/main/teams/process.ts:LINGXI_CONFIG_DIR  # Team host child environment; the runtime reads LINGXI_CONFIG_DIR as its config-directory ABI.
 apps/electron/src/renderer/bridge/useDesktopInbox.ts:window.lingxi  # Existing Electron preload bridge property identity, not a persisted filesystem path.
-apps/electron/src/renderer/components/DesktopDataSources.tsx:window.lingxi  # Existing Electron preload bridge property identity, not a persisted filesystem path.
 apps/electron/src/renderer/components/settings/pages/ExtensionDetails.tsx:window.lingxi  # Existing Electron preload bridge property identity, not a persisted filesystem path.
 apps/electron/test/bot-helpers.ts:.lingxi-workspaces  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/electron/test/bot-market-upgrade.test.ts:LINGXI.md  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
@@ -236,7 +235,6 @@ apps/electron/test/computer-use-protocol-acceptance.test.mjs:Application Support
 apps/electron/test/conversation-spaces.test.ts:.lingxi  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/electron/test/fixtures/cold-restore-main.tsx:@line:(window as any).lingxi = {  # Exact Electron preload bridge use; producer src/preload/index.ts exposes lingxi.
 apps/electron/test/fixtures/compact-recovery-main.tsx:@line:(window as any).lingxi = {  # Exact Electron preload bridge use; producer src/preload/index.ts exposes lingxi.
-apps/electron/test/fixtures/lingxi-data-signed-report.mjs:LINGXI_SIGNED_DATA_DEMO_ONLY  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/electron/test/fixtures/local-app-owner-real-bridge.ts:LINGXI_CONFIG_DIR  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/electron/test/fixtures/local-apps-electron.ts:window.lingxi  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.
 apps/electron/test/fixtures/local-apps-electron.ts:LINGXI_TEST_LIBRARY_URL  # Test input or fixture names the actual host environment or persisted namespace contract; preserve the exact identity.

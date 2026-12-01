@@ -128,7 +128,7 @@ test('taking the Local Apps away takes the rule out, and a rule that someone els
   const file = settingsOf(f, bot);
   file.permissions.allow = [other, ...file.permissions.allow];
   writeFileSync(settingsPath(f, bot), JSON.stringify(file));
-  const without = f.store.update(bot.bot_id, 1, { scope: { localApps: [], datasets: [{ source: 's', dataset: 'd', write: false, reportReview: false }] } });
+  const without = f.store.update(bot.bot_id, 1, { scope: { localApps: [], datasets: [{ dataset: 'd', write: false, reportReview: false }] } });
   writeBotSettings(f.store, without);
   assert.ok(!settingsOf(f, bot).permissions.allow.includes(LOCAL_APP_RULE), 'what the Bot put in is removed');
   assert.ok(settingsOf(f, bot).permissions.allow.includes(other), 'and what someone else put in is not');

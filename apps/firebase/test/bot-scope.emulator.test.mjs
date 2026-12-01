@@ -17,7 +17,7 @@ const owner = { uid: 'owner', name: 'Owner' }, member = { uid: 'member', name: '
 const host = { deploymentId: 'deployment_01', hostId: 'host_0001', accountEpoch: 1 };
 const receiverHost = { deploymentId: 'deployment_02', hostId: 'host_0002', accountEpoch: 1 };
 const sold = 'dataset_01', counted = 'dataset_02', unlisted = 'dataset_03';
-const row = (dataset, more = {}) => ({ source: 'orders', dataset, write: false, reportReview: false, ...more });
+const row = (dataset, more = {}) => ({ dataset, write: false, reportReview: false, ...more });
 /** Two Local Apps, a dataset the Bot may write and open reviews in, one it may only read. */
 const published = { localApps: [{ id: 'calendar', name: 'Calendar' }, { id: 'notes', name: 'Notes' }],
   datasets: [row(sold, { write: true, reportReview: true }), row(counted)] };
@@ -86,9 +86,9 @@ test('publishing: a scope that is not ids, names and flags, or is repeated or to
     { localApps: [{ id: 'calendar', name: 'Calendar', path: '/Users/owner/Apps/calendar' }], datasets: [] },
     { localApps: [], datasets: [{ ...row(sold), token: 'secret' }] },
     { localApps: [{ id: 'calendar', name: 'Calendar' }, { id: 'calendar', name: 'Again' }], datasets: [] },
-    { localApps: [], datasets: [row(sold), row(sold, { source: 'other' })] },
+    { localApps: [], datasets: [row(sold), row(sold, { write: true })] },
     { localApps: Array.from({ length: 65 }, (_, i) => ({ id: `app${i}`, name: 'App' })), datasets: [] },
-    { localApps: [], datasets: [{ source: 'orders', dataset: sold, write: 'yes', reportReview: false }] },
+    { localApps: [], datasets: [{ dataset: sold, write: 'yes', reportReview: false }] },
     { localApps: [{ id: 'calendar', name: '' }], datasets: [] },
     { localApps: [] },
   ];
@@ -100,15 +100,14 @@ test('publishing: a scope that is not ids, names and flags, or is repeated or to
 test('narrowing: a member taking part narrows what one Bot of the Chat may use, within what it published, as a whole value that can be lifted', options, async () => {
   await publishScope(published);
   assert.equal((await chatData()).botScopes, undefined, 'a Chat starts with no narrowing');
-  assert.deepEqual(await narrow({ localApps: ['notes'], datasets: [{ source: 'orders', dataset: counted }] }, 0), { revision: 1 });
-  assert.deepEqual((await chatData()).botScopes, { [botId]: { revision: 1, localApps: ['notes'], datasets: [{ source: 'orders', dataset: counted }] } });
+  assert.deepEqual(await narrow({ localApps: ['notes'], datasets: [{ dataset: counted }] }, 0), { revision: 1 });
+  assert.deepEqual((await chatData()).botScopes, { [botId]: { revision: 1, localApps: ['notes'], datasets: [{ dataset: counted }] } });
 
   // Whoever wrote last wins only if they saw the last value.
   await assert.rejects(narrow({}, 0), { code: 'BOT_SCOPE_REVISION_CONFLICT' });
-  // The Chat asks for no more than the Bot published, and a dataset is its source and its id together.
+  // The Chat asks for no more than the Bot published,.
   await assert.rejects(narrow({ localApps: ['mail'] }, 1), { code: 'SCOPE_NOT_PUBLISHED' });
-  await assert.rejects(narrow({ datasets: [{ source: 'elsewhere', dataset: sold }] }, 1), { code: 'SCOPE_NOT_PUBLISHED' });
-  await assert.rejects(narrow({ datasets: [{ source: 'orders', dataset: unlisted }] }, 1), { code: 'SCOPE_NOT_PUBLISHED' });
+  await assert.rejects(narrow({ datasets: [{ dataset: unlisted }] }, 1), { code: 'SCOPE_NOT_PUBLISHED' });
   assert.equal((await chatData()).botScopes[botId].revision, 1, 'a refused narrowing changes nothing');
   // A kind that is left out does not narrow, a list that is empty allows none of it.
   assert.deepEqual(await narrow({ localApps: [] }, 1), { revision: 2 });
@@ -165,7 +164,7 @@ test('a run is given the scope its Bot published cut down by the Chat, and follo
   const validate = () => execute('validateTask', { ...host, taskId, permitId: started.permitId, expectedLastChangeSeq });
   assert.deepEqual((await validate()).scope, published);
 
-  await narrow({ localApps: ['notes'], datasets: [{ source: 'orders', dataset: counted }] }, 0);
+  await narrow({ localApps: ['notes'], datasets: [{ dataset: counted }] }, 0);
   assert.deepEqual((await validate()).scope, { localApps: [{ id: 'notes', name: 'Notes' }], datasets: [row(counted)] }, 'the flags are the published ones');
   await narrow({ localApps: [], datasets: [] }, 1);
   assert.deepEqual((await validate()).scope, emptyScope);
@@ -250,7 +249,7 @@ test('data offers: a dataset is offered only if the Bot published it, the Chat l
   assert.equal(calls[0].token, 'host-token', 'Core is asked as the host user');
   assert.deepEqual(calls[0].body.command.scope, { kind: 'conversation', destination: { team: teamId, conversation: group } });
 
-  await narrowGroup({ datasets: [{ source: 'orders', dataset: counted }, { source: 'orders', dataset: reviewless }, { source: 'orders', dataset: plain }] }, 0);
+  await narrowGroup({ datasets: [{ dataset: counted }, { dataset: reviewless }, { dataset: plain }] }, 0);
   assert.deepEqual(await offers(), { datasets: [{ dataset: counted, version: 1, write: false }, { dataset: reviewless, version: 1, write: false }] }, 'narrowing reaches the run that is going');
   await narrowGroup({ datasets: [] }, 1);
   assert.deepEqual(await offers(), { datasets: [] });
@@ -304,7 +303,7 @@ test('data operations: only a report is read or reviewed, inside the published a
   await assert.rejects(operate(totals(sold), 'step_0007'), invalid);
 
   // And the Chat can take a dataset back while the run goes on.
-  await narrowGroup({ datasets: [{ source: 'orders', dataset: counted }] }, 0);
+  await narrowGroup({ datasets: [{ dataset: counted }] }, 0);
   await assert.rejects(operate(totals(sold)), denied);
   await assert.rejects(operate(reviewOf(sold), 'step_0008'), denied);
   assert.equal((await operate(totals(counted))).groups.length, 2);

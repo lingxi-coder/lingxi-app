@@ -94,7 +94,7 @@ export const CH_BOTS_LOGIN_ITEM_SET = 'lingxi:bots:login-item:set';
 export const CH_BOTS_LOGIN_ITEMS_OPEN = 'lingxi:bots:login-item:open-settings';
 /** Invoke(`appId: string`) → `BotReachUi[]`. The Bots whose scope names this Local App, read from their records on this computer. */
 export const CH_BOTS_REACH_LOCAL_APP = 'lingxi:bots:reach:local-app';
-/** Invoke(`source: string, dataset?: string`) → `BotReachUi[]`. The Bots whose scope names this data source, or this dataset of it. */
+/** Invoke(`dataset: string`) → `BotReachUi[]`. The Bots whose scope names this dataset. */
 export const CH_BOTS_REACH_DATASET = 'lingxi:bots:reach:dataset';
 
 /**
@@ -163,7 +163,6 @@ export function allowedDomain(text: string): string | undefined {
 }
 
 export interface BotDatasetScopeUi {
-  source: string;
   dataset: string;
   write: boolean;
   reportReview: boolean;
@@ -448,7 +447,6 @@ export interface BotsApi {
   /** Which Bots may reach one of the owner's things, for the page of that thing. Answered from the Bots' records on this computer. */
   reach: {
     localApp(appId: string): Promise<BotReachUi[]>;
-    /** Without a dataset, the Bots that were given any dataset of the source. */
-    dataset(source: string, dataset?: string): Promise<BotReachUi[]>;
+    dataset(dataset: string): Promise<BotReachUi[]>;
   };
 }

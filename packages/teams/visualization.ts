@@ -4,7 +4,7 @@ import { teamsText } from './i18n.js';
 import { visualizationPackageBytes, visualizationPartBytes } from './visualization-transfer.js';
 
 type Page = Extract<ResourceRef, { kind: 'pageVersion' }>;
-export type VisualizationDataRef = Exclude<ResourceRef, Page>;
+export type VisualizationDataRef = Exclude<ResourceRef, Page | { kind: 'provider' }>;
 export type VisualizationMode = 'pinned' | 'live' | 'edit';
 export interface VisualizationBinding {
   alias: string;
@@ -47,7 +47,7 @@ export function parseVisualization(value: unknown, messageId: string): TeamVisua
   for (const entry of value.bindings) {
     if (!object(entry) || typeof entry.alias !== 'string' || !id.test(entry.alias)
         || typeof entry.grant !== 'string' || !id.test(entry.grant) || !isResourceRef(entry.reference)
-        || entry.reference.kind === 'pageVersion' || !validMode(entry.mode)
+        || entry.reference.kind === 'pageVersion' || entry.reference.kind === 'provider' || !validMode(entry.mode)
         || bindings.some(existing => existing.alias === entry.alias)) return undefined;
     bindings.push({ alias: entry.alias, reference: entry.reference, grant: entry.grant, mode: entry.mode });
   }

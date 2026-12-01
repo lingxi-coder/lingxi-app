@@ -619,7 +619,7 @@ export class ScheduledTaskService {
       let executionTask = task;
       const hooks = this.options.datasetTasks?.();
       // A Bot's routine pauses rather than run without the dataset it was given, once the Bot's scope no longer names it.
-      const data = hooks && await hooks.open(scheduledDatasetProgram(task, path), occurrenceId, undefined, undefined, bot && ((dataset) => {
+      const data = hooks && await hooks.open(scheduledDatasetProgram(task, path), occurrenceId, undefined, bot && ((dataset) => {
         if (!bot.reachesDataset(dataset)) throw new Error('paused: The dataset this routine reads is not one the Bot can use any more. Add it to the Bot\'s datasets again, or approve another one for the routine.');
       }));
       if (data) {

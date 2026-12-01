@@ -37,7 +37,7 @@ export const isSharedListWrite = (value: unknown): value is SharedListWrite => s
 const withFormats = (fields: Record<string, Check>): Check => v => shape({ ...fields, formats: optional(Array.isArray) })(v)
   && record(v) && (v.formats === undefined || validMessageFormats(v.text, v.formats));
 const bool: Check = v => typeof v === 'boolean';
-// A Local App id, a dataset id and the source it is read through, as the service accepts them. A dataset appears once: a grant names it by its id alone.
+// A Local App id and a dataset id, as the service accepts them. A dataset appears once: a grant names it by its id alone.
 const appId: Check = v => typeof v === 'string' && /^[A-Za-z0-9._:-]{1,128}$/u.test(v);
 const dataId: Check = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(v);
 const scopeName: Check = v => typeof v === 'string' && v.trim().length >= 1 && v.trim().length <= 100 && !/[\u0000-\u001f\u007f]/u.test(v.trim());
@@ -45,11 +45,11 @@ const distinct = (key: string, check: Check): Check => v => Array.isArray(v) && 
 /** What a Bot is published with of its maintainer's Desktop, exactly as the service accepts it. */
 export const isPublishedBotScope = (value: unknown): value is PublishedBotScope => shape({
   localApps: distinct('id', shape({ id: appId, name: scopeName })),
-  datasets: distinct('dataset', shape({ source: dataId, dataset: dataId, write: bool, reportReview: bool })) })(value);
+  datasets: distinct('dataset', shape({ dataset: dataId, write: bool, reportReview: bool })) })(value);
 /** A Chat's narrowing of one Bot: a list that is left out does not narrow that kind. */
 export const isBotScopeNarrowing = (value: unknown): value is BotScopeNarrowing => shape({
   localApps: optional(list(appId, 0, BOT_SCOPE_ENTRIES)),
-  datasets: optional(distinct('dataset', shape({ source: dataId, dataset: dataId }))) })(value);
+  datasets: optional(distinct('dataset', shape({ dataset: dataId }))) })(value);
 const sha256: Check = v => typeof v === 'string' && /^[a-f0-9]{64}$/u.test(v);
 /** A 10 MiB file is fifteen parts of 700 KiB. */
 const partIndex: Check = v => integer(v) && (v as number) <= 14;
@@ -57,7 +57,7 @@ const payloads: Record<string, Check> = {
   listSharedBots: shape({}),
   createConversation: shape({ conversationId: id, kind: v => ['bot_dm', 'group', 'channel'].includes(String(v)), title: v => typeof v === 'string' && v.trim().length >= 1 && v.trim().length <= 120, participantUids: list(uid, 1, 200), sharedBotIds: list(id, 1, 8) }),
   // Text for Bots, files, or both: a message with neither is an ordinary message and is not a command.
-  submit: v => withFormats({ channelMode: optional(v => v === 'chat' || v === 'posts'), conversationId: id, messageId: id, changeId: id, text: t => typeof t === 'string' && bytes(t) <= 8192, targets: list(id, 0, 8), replyTo: optional(id), attachments: optional(list(id, 1, 5)), mentionEntities: optional(list(isMentionEntity, 0, MAX_MEMBER_MENTIONS)), privateDataSource: optional(t => typeof t === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(t)) })(v)
+  submit: v => withFormats({ channelMode: optional(v => v === 'chat' || v === 'posts'), conversationId: id, messageId: id, changeId: id, text: t => typeof t === 'string' && bytes(t) <= 8192, targets: list(id, 0, 8), replyTo: optional(id), attachments: optional(list(id, 1, 5)), mentionEntities: optional(list(isMentionEntity, 0, MAX_MEMBER_MENTIONS)) })(v)
     && record(v) && (v.attachments !== undefined || ((v.targets as unknown[]).length >= 1 && (v.text as string).length >= 1)),
   createUpload: shape({ conversationId: id, uploadId: id, name: v => typeof v === 'string' && v.length >= 1 && v.length <= 120 && v === v.trim() && !/[/\\\u0000-\u001f\u007f]/u.test(v) && v !== '.' && v !== '..',
     mime: oneOf('image/png', 'image/jpeg', 'application/pdf', 'text/plain'), byteLength: v => positive(v) && (v as number) <= 10 * 1024 * 1024, sha256 }),

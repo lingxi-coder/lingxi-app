@@ -14,7 +14,7 @@ export interface DatasetTaskProgram {
 }
 export interface DatasetTaskHooks {
   /** `checkDataset` is shown the approved dataset before the run opens, and throws to stop it. */
-  open(program: DatasetTaskProgram, logicalRun: string, signal?: AbortSignal, privatePreview?: boolean,
+  open(program: DatasetTaskProgram, logicalRun: string, signal?: AbortSignal,
     checkDataset?: (dataset: string) => void): Promise<DatasetRunSession | undefined>;
 }
 interface StoredApproval extends DatasetApproval {
@@ -92,7 +92,7 @@ export class DatasetTaskHost implements DatasetTaskHooks {
     });
   }
 
-  async open(program: DatasetTaskProgram, logicalRun: string, signal?: AbortSignal, privatePreview?: boolean,
+  async open(program: DatasetTaskProgram, logicalRun: string, signal?: AbortSignal,
     checkDataset?: (dataset: string) => void): Promise<DatasetRunSession | undefined> {
     const uid = this.account.snapshot().user?.uid;
     if (!uid) return undefined;
@@ -100,7 +100,6 @@ export class DatasetTaskHost implements DatasetTaskHooks {
     let marker: { permit: string };
     try { marker = JSON.parse(await readFile(join(this.directory, key), 'utf8')); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
-    if (privatePreview) throw new Error('A private source preview requires a separate owner-approved publication');
     const stored = await this.vault.read(key);
     if (!stored || this.account.snapshot().user?.uid !== uid) throw new Error('Dataset task approval is unavailable');
     const approval: StoredApproval = JSON.parse(stored);

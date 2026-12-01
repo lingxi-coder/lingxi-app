@@ -228,7 +228,7 @@ struct TeamMessageCell: View {
             }
         }
         .onChange(of: recalled) { _, recalled in if recalled { openedDataset = false } }
-        .inboxReadCovered(openedReport != nil || openedDataset)
+        .inboxReadCovered(openedDataset)
         .frame(maxWidth: 832)
         .frame(maxWidth: .infinity)
         .contextMenu {

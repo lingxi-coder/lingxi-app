@@ -90,7 +90,7 @@ import { HostController, resolveSavedConversationTranscript } from './host.js';
 import { HostNotifier } from './notifications.js';
 import { InboxService } from './inbox/service.js';
 import { installInboxIpc } from './inbox/ipc.js';
-import { NotificationDeliveryLedger } from './inbox/deliveryLedger.js';
+import { clearOldNotificationFiles, NotificationDeliveryLedger } from './inbox/deliveryLedger.js';
 import { hostname as inboxSourceName } from 'node:os';
 import { notificationPresentation } from './notificationPresentation.js';
 import { BOT_PERMISSION_TIMEOUT_SECS, DiagnosticBuffer, diagnosticEvent, sanitizeDiagnostic, resolveModBunExecutable } from './host-utils.js';
@@ -156,6 +156,8 @@ let quitting = false;
 let shutdownDiagnostics: DiagnosticBuffer | undefined;
 let disposeProviderAccounts: (() => Promise<void>) | undefined;
 let flushConversationSpaces: (() => Promise<void>) | undefined;
+const marketplaceSeed = new AbortController();
+let marketplaceSeedStopped: Promise<void> | undefined;
 let localApps: LocalAppHost | null = null;
 let remoteControl: RemoteControlService | null = null;
 let remotePolicy: RemotePolicy | null = null;
@@ -417,6 +419,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const sessionCatalog = new ProjectSessionCatalog(catalogOptions);
   const productPaths = await sessionCatalog.productPaths();
   const settings = new SettingsStore(userData, productPaths.workspaceRoot);
+  clearOldNotificationFiles(userData, dirname(settings.settingsPath));
   flushConversationSpaces = () => settings.conversationSpaces.flush();
   let lastComputerRevision = '';
   const computerSettings = new ComputerSettingsStore(userData, {
@@ -570,8 +573,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
    * service and `HostNotifier` so both get the same click behaviour: show
    * the session the notification came from, then raise the window.
    */
-  const showNotification = (title: string, body: string, ref?: SessionRef): void => {
-    if (!Notification.isSupported()) return;
+  const showNotification = (title: string, body: string, ref?: SessionRef): boolean => {
+    if (!Notification.isSupported()) return false;
     // A Bot's workspace is a folder nobody named; the notification names the Bot.
     const notification = new Notification(notificationPresentation(title, body, undefined, process.platform));
     notification.on('click', () => {
@@ -587,6 +590,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       });
     });
     notification.show();
+    return true;
   };
   notifier = new HostNotifier({
     show: showNotification,
@@ -595,7 +599,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     isConversationVisible: (sessionId, ref) => inboxService?.isVisible(ref?.sessionId ?? sessionId) ?? false,
     conversationNotificationsEnabled: (sessionId, kind) => inboxService?.allowsNotifications(sessionId, kind) ?? true,
     hasCommittedActivity: sessionId => inboxService?.hasLocalSource(sessionId) ?? false,
-    inApp: (title, body, ref) => inboxService?.notifyInApp({ title, body, ref }),
+    inApp: (title, body, ref, presentation) => inboxService?.notifyInApp({ title, body, ref }, presentation),
     // Remote Control is built after the notifier; both are looked up when used.
     remote: (kind, sessionId) => remotePush?.notify(kind, sessionId),
     systemIdleSeconds: () => powerMonitor.getSystemIdleTime(),
@@ -847,9 +851,15 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   });
   inboxService = new InboxService({
     account, teams: teamsService, userData,
+    configHome: productPaths.brandHome,
     sourceCredentials: accountSessionStore(join(userData, 'inbox', 'source-credentials.enc'), safeStorage),
     isFocused: () => windowFocused,
-    notificationsEnabled: () => settings.getPublic().notifications?.enabled !== false,
+    notificationsEnabled: kind => {
+      const preferences = settings.getPublic().notifications;
+      return preferences?.enabled !== false &&
+        (!['approval', 'input'].includes(kind ?? '') || preferences?.inputNeededNotifEnabled !== false) &&
+        (!['completion', 'failure'].includes(kind ?? '') || preferences?.taskCompleteNotifEnabled !== false);
+    },
     localSessions: async () => {
       const spaces = settings.conversationSpaces.snapshot();
       const { sessions } = await sessionCatalog.listComplete(spaces.globalWorkspaces.chat, 'all');
@@ -880,17 +890,20 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       return sessionCatalog.readActivityPreview(ref.projectPath, ref.sessionId, row.path, through);
     },
     notify: notice => {
-      if (!Notification.isSupported()) return;
+      if (!Notification.isSupported()) return false;
+      const activate = inboxService?.notificationActivation(notice);
       const notification = new Notification({ title: notice.title, body: notice.body });
       notification.on('click', () => {
+        activate?.();
         const current = getMainWindow();
-        if (current) { current.show(); current.focus(); inboxService?.notifyInApp({ ...notice, activate: true }); }
+        if (current) { current.show(); current.focus(); }
         else {
           const opened = createWindow();
-          opened.once('ready-to-show', () => { opened.show(); opened.focus(); inboxService?.notifyInApp({ ...notice, activate: true }); });
+          opened.once('ready-to-show', () => { opened.show(); opened.focus(); });
         }
       });
       notification.show();
+      return true;
     },
   });
   const stopInboxIpc = installInboxIpc(inboxService, () => [...mainWindows], rendererTarget().url);
@@ -1337,9 +1350,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   });
   // Read once, here: the system says "opened at login" only for the start that it did.
   if (!loginItem.openedInBackground()) createWindow();
-  void seedDefaultPluginMarketplaces({
+  marketplaceSeedStopped = seedDefaultPluginMarketplaces({
     brandHome: productPaths.brandHome,
-    pluginAdmin: command => sessionCatalog.projectSettings(app.getPath('home'), { type: 'plugin_admin', command }),
+    signal: marketplaceSeed.signal,
+    pluginAdmin: command => sessionCatalog.projectSettings(app.getPath('home'), { type: 'plugin_admin', command }, marketplaceSeed.signal),
     onAdded: () => {
       const active = settings.getPublic().activeSession;
       const runtime = active && bridge?.get(active.sessionId);
@@ -1348,7 +1362,9 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       }
     },
     onError: (source, error) => diagnostics.add('warn', 'host', `Could not register the default marketplace ${source}: ${sanitizeDiagnostic(error)}`),
-  }).catch(error => diagnostics.add('warn', 'host', `Default plugin marketplaces could not be loaded: ${sanitizeDiagnostic(error)}`));
+  }).catch(error => {
+    if (!marketplaceSeed.signal.aborted) diagnostics.add('warn', 'host', `Default plugin marketplaces could not be loaded: ${sanitizeDiagnostic(error)}`);
+  });
   if (app.isPackaged) {
     desktopUpdates.start();
     powerMonitor.on('resume', () => { void desktopUpdates?.check(); });
@@ -1394,6 +1410,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
+  marketplaceSeed.abort();
   // Quitting ends the service, unlike closing the window: the published Bots are said to be offline first, then Teams stops.
   const currentStopTeams = stopTeams, currentTeamConnector = teamConnector;
   stopTeams = undefined; teamConnector = undefined;
@@ -1402,7 +1419,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   // Close admission now, but retain the catalog until in-flight credential
   // publications finish. Host teardown must not poison their durable state.
   const providerAccountsStopped = disposeProviderAccounts?.() ?? Promise.resolve();
-  host?.dispose(providerAccountsStopped);
+  const catalogStopped = host?.dispose(providerAccountsStopped) ?? Promise.resolve();
   host = null;
   notifier?.dispose();
   notifier = null;
@@ -1434,6 +1451,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const shutdownPhases: Array<[string, () => Promise<void>]> = [
     ['teams', async () => { try { await currentTeamConnector?.rest(); } finally { currentStopTeams?.(); } }],
     ['provider_accounts', () => providerAccountsStopped],
+    ['default_marketplaces', () => marketplaceSeedStopped ?? Promise.resolve()],
+    ['session_catalog', () => catalogStopped],
     ['bot_router', () => currentBotRouter?.dispose() ?? Promise.resolve()],
     ['browser', () => currentBrowser?.close() ?? Promise.resolve()],
     ['local_apps', () => currentLocalApps?.dispose() ?? Promise.resolve()],

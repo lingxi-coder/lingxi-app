@@ -253,7 +253,7 @@ struct Drawer: View {
         .padding(.vertical, 11)
         .background(t.surface)
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(searchFocused ? t.accent.opacity(0.5) : t.border, lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(t.border, lineWidth: 0.5))
         .padding(.horizontal, 18)
         .padding(.top, 8)
         .padding(.bottom, 12)
@@ -409,7 +409,7 @@ struct Drawer: View {
                 if let detail {
                     Text(detail)
                         .font(.caption.weight(highlighted ? .semibold : .regular))
-                        .foregroundColor(highlighted ? t.accent : t.text4)
+                        .foregroundColor(highlighted ? t.text : t.text4)
                 }
                 LXIcon(name: .chevronR, size: 12, color: t.text4, stroke: 1.7)
             }

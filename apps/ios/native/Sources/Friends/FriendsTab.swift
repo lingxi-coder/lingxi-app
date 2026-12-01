@@ -279,8 +279,14 @@ struct FriendsTab: View {
             resetNavigation()
             sheet = .link(code)
         case .requests:
+            friends.focusedOffer = nil
             tabs.friendsRequest = nil
             resetNavigation()
+            scrollToRequests += 1
+        case let .offer(teamID):
+            tabs.friendsRequest = nil
+            resetNavigation()
+            friends.focusedOffer = teamID
             scrollToRequests += 1
         case let .pair(teamID):
             guard friends.cardsLoaded || friends.cardsFailed else { return }

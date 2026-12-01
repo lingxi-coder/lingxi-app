@@ -13,7 +13,7 @@
 }
 .desktop-update-trigger:hover { background: #246ee8; }
 .desktop-update-trigger:active { scale: .96; }
-.desktop-update-reminder button:focus-visible { outline: 2px solid #347fff; outline-offset: 3px; }
+.desktop-update-reminder button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .desktop-update-trigger:focus-visible { outline-color: var(--update-text); }
 .desktop-update-announcement {
   position: absolute;

@@ -40,8 +40,8 @@ final class PushRegistration: NSObject, MessagingDelegate {
         Messaging.messaging().delegate = self
         listener = Auth.auth().addStateDidChangeListener { [weak self] _, _ in
             Task { @MainActor in
-                self?.clearDeliveredNotifications()
                 self?.refresh()
+                await self?.removeOtherAccountsNotifications()
             }
         }
         monitor.pathUpdateHandler = { [weak self] path in
@@ -54,7 +54,7 @@ final class PushRegistration: NSObject, MessagingDelegate {
         UIApplication.shared.unregisterForRemoteNotifications()
         Messaging.messaging().apnsToken = nil
         Messaging.messaging().isAutoInitEnabled = false
-        clearDeliveredNotifications()
+        Task { await removeOtherAccountsNotifications() }
         refresh()
     }
 
@@ -118,12 +118,14 @@ final class PushRegistration: NSObject, MessagingDelegate {
             self.identity?.mayBeBound = true
             try persist() // Persist before sending: a lost response can still have committed.
             let allowed: [UNAuthorizationStatus] = [.authorized, .provisional, .ephemeral]
+            let preferences = NotificationPreferencesStore.load()
             body.merge([
                 "fcmInstallationId": fid, "platform": "ios", "appId": Bundle.main.bundleIdentifier ?? "com.lingxi.code",
                 "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0",
                 "osVersion": UIDevice.current.systemVersion, "deviceModel": UIDevice.current.model,
                 "locale": Locale.current.identifier,
-                "notificationsEnabled": allowed.contains(settings.authorizationStatus) && NotificationPreferencesStore.load().enabled,
+                "notificationsEnabled": allowed.contains(settings.authorizationStatus) && preferences.enabled,
+                "disabledNotificationKinds": preferences.disabledCloudNotificationKinds,
             ]) { _, new in new }
         } else if !identity.mayBeBound { return }
         guard self.identity?.revision == identity.revision else { return }
@@ -154,11 +156,13 @@ final class PushRegistration: NSObject, MessagingDelegate {
         try url.setResourceValues(values)
     }
 
-    private func clearDeliveredNotifications() {
-        UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
-            let ids = notifications.filter { PushMessagePolicy.isRemote($0.request.content.userInfo) }.map { $0.request.identifier }
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
-        }
+    private func removeOtherAccountsNotifications() async {
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        let uid = Auth.auth().currentUser?.uid
+        let ids = delivered.filter { PushMessagePolicy.removeDelivered($0.request.content.userInfo, uid: uid) }
+            .map { $0.request.identifier }
+        center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 
     nonisolated func messaging(_ messaging: Messaging, didReceiveRegistration installationId: String?) {

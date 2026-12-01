@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { InboxList } from '../../../../../packages/inbox/InboxList';
-import type { InboxItem, InboxNoticeTarget } from '../../../../../packages/inbox/contracts';
+import type { InboxAccountPreferences, InboxItem } from '../../../../../packages/inbox/contracts';
 import { tr } from '../i18n/locale';
 import type { useDesktopInbox } from '../bridge/useDesktopInbox';
 import './DesktopInboxPanel.css';
@@ -8,18 +8,18 @@ import './DesktopInboxPanel.css';
 export function DesktopInboxPanel({ inbox, locale, activeKey, onOpen }: {
   inbox: ReturnType<typeof useDesktopInbox>; locale: string;
   activeKey?: string;
-  onOpen(item: InboxItem, target?: InboxNoticeTarget): Promise<void>;
+  onOpen(item: InboxItem): Promise<void>;
 }) {
   const cn = locale.startsWith('zh');
-  const [preferences, setPreferences] = useState<{ uid: string; sync: boolean; receipts: boolean }>();
+  const [preferences, setPreferences] = useState<{ uid: string; sync: boolean; receipts: boolean; receiptRevision: number }>();
   const [conversationSync, setConversationSync] = useState<{ uid: string; key: string; enabled: boolean }>();
   const [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!inbox.api || !inbox.uid) { setPreferences(undefined); return; }
     let active = true;
     const uid = inbox.uid;
-    void Promise.all([inbox.api.summarySync(uid), inbox.api.request<{ dmReceipts: boolean }>(uid, { action: 'accountPreferences' })])
-      .then(([sync, value]) => { if (active) setPreferences({ uid, sync, receipts: value.dmReceipts }); })
+    void Promise.all([inbox.api.summarySync(uid), inbox.api.request<InboxAccountPreferences>(uid, { action: 'accountPreferences' })])
+      .then(([sync, value]) => { if (active) setPreferences({ uid, sync, receipts: value.dmReceipts, receiptRevision: value.dmReceiptsRevision }); })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
   }, [inbox.api, inbox.uid]);
@@ -36,15 +36,25 @@ export function DesktopInboxPanel({ inbox, locale, activeKey, onOpen }: {
     return () => { current = false; };
   }, [inbox.api, inbox.uid, activeKey]);
   const save = async (kind: 'sync' | 'receipts', enabled: boolean) => {
-    if (!inbox.api || !inbox.uid || busy) return;
-    const uid = inbox.uid;
+    if (!inbox.api || !inbox.uid || busy || preferences?.uid !== inbox.uid) return;
+    const { api, uid } = inbox;
+    const apply = (value: InboxAccountPreferences) => setPreferences(current => current?.uid === uid
+      ? { ...current, receipts: value.dmReceipts, receiptRevision: value.dmReceiptsRevision } : current);
     setBusy(true); setFailed(false);
     try {
-      if (kind === 'sync') await inbox.api.setSummarySync(uid, enabled);
-      else await inbox.api.request(uid, { action: 'accountPreferences', dmReceipts: enabled });
-      setPreferences(current => current?.uid === uid ? { ...current, [kind]: enabled } : current);
-    } catch { setFailed(true); }
-    finally { setBusy(false); }
+      if (kind === 'sync') {
+        await api.setSummarySync(uid, enabled);
+        setPreferences(current => current?.uid === uid ? { ...current, sync: enabled } : current);
+      } else {
+        apply(await api.request<InboxAccountPreferences>(uid, {
+          action: 'accountPreferences', dmReceipts: enabled, expectedDMReceiptsRevision: preferences.receiptRevision,
+        }));
+      }
+    } catch {
+      setFailed(true);
+      if (kind === 'receipts')
+        await api.request<InboxAccountPreferences>(uid, { action: 'accountPreferences' }).then(apply, () => {});
+    } finally { setBusy(false); }
   };
   const saveConversationSync = async (enabled: boolean) => {
     if (!inbox.api || !inbox.uid || !conversationSync || busy) return;

@@ -36,7 +36,7 @@ internal object TeamsStreamLogic {
 
     /** The first message after the watermark that someone else wrote: where the divider goes. Own messages never anchor it. */
     fun firstUnreadMessage(messages: List<StreamMessage>, lastReadSeq: Long, uid: String): StreamMessage? =
-        messages.firstOrNull { it.seq > lastReadSeq && !(it.authorKind == "user" && it.authorUid == uid) }
+        messages.firstOrNull { it.seq > lastReadSeq && !it.recalled && !(it.authorKind == "user" && it.authorUid == uid) }
 
     fun buildStreamRows(messages: List<StreamMessage>, lastReadSeq: Long, uid: String, nowMs: Long, zone: ZoneId): List<StreamRow> {
         val anchor = firstUnreadMessage(messages, lastReadSeq, uid)

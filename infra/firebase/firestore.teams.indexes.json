@@ -1,6 +1,14 @@
 {
   "indexes": [
     {
+      "collectionGroup": "conversations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "memberUids", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "lastMessage.at", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "messages",
       "queryScope": "COLLECTION",
       "fields": [
@@ -14,6 +22,22 @@
       "fields": [
         { "fieldPath": "postId", "order": "ASCENDING" },
         { "fieldPath": "seq", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "messages",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "createdAt", "order": "ASCENDING" },
+        { "fieldPath": "seq", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "teamOffers",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "teamId", "order": "ASCENDING" },
+        { "fieldPath": "fromUid", "order": "ASCENDING" }
       ]
     },
     {
@@ -313,9 +337,23 @@
       ]
     },
     {
+      "collectionGroup": "inbox",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "archived", "order": "ASCENDING" },
+        { "fieldPath": "category", "order": "ASCENDING" },
+        { "fieldPath": "isUnread", "order": "ASCENDING" },
+        { "fieldPath": "ref.sourceId", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "inboxNotices",
       "queryScope": "COLLECTION",
       "fields": [
+        {
+          "fieldPath": "notificationVersion",
+          "order": "ASCENDING"
+        },
         {
           "fieldPath": "lastActivityAt",
           "order": "DESCENDING"
@@ -324,6 +362,49 @@
           "fieldPath": "__name__",
           "order": "ASCENDING"
         }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "seenAt", "order": "ASCENDING" },
+        { "fieldPath": "lastActivityAt", "order": "DESCENDING" },
+        { "fieldPath": "__name__", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "retainUntil", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "result", "order": "ASCENDING" },
+        { "fieldPath": "actionUntil", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "retainUntil", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "lastActivityAt", "order": "ASCENDING" }
       ]
     },
     {
@@ -773,6 +854,11 @@
       "indexes": []
     },
     {
+      "collectionGroup": "profiles",
+      "fieldPath": "avatar",
+      "indexes": []
+    },
+    {
       "collectionGroup": "friendCodes",
       "fieldPath": "code",
       "indexes": []
@@ -790,6 +876,11 @@
           "queryScope": "COLLECTION_GROUP"
         }
       ]
+    },
+    {
+      "collectionGroup": "teamOffers",
+      "fieldPath": "teamId",
+      "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }]
     },
     {
       "collectionGroup": "transferParts",
@@ -832,6 +923,16 @@
     },
     {
       "collectionGroup": "inboxNotices",
+      "fieldPath": "*",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "fieldPath": "key",
+      "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION" }]
+    },
+    {
+      "collectionGroup": "inboxNotices",
       "fieldPath": "expiresAt",
       "ttl": true,
       "indexes": []
@@ -843,7 +944,39 @@
       "indexes": []
     },
     {
+      "collectionGroup": "notificationBadges",
+      "fieldPath": "changes",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "inboxFoldJobs",
+      "fieldPath": "*",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "inboxSignals",
+      "fieldPath": "*",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "notificationReceipts",
+      "fieldPath": "*",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "notificationReceipts",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
       "collectionGroup": "inboxTombstones",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "inboxOperations",
       "fieldPath": "expiresAt",
       "ttl": true,
       "indexes": []

@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.lingxi.code.R
 import com.lingxi.code.friends.FriendLink
 import com.lingxi.code.friends.FriendMemberSheet
@@ -84,7 +85,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
     val collapsed by workspace.collapsed.collectAsStateWithLifecycle()
     val unreadByTeam by workspace.unreadByTeam.collectAsStateWithLifecycle()
     val inboxProjection by workspace.inbox.projectedRows.collectAsStateWithLifecycle()
-    val inboxState by workspace.inbox.state.collectAsStateWithLifecycle()
+    val inboxSignals by workspace.inbox.signalRevisions.collectAsStateWithLifecycle()
     val host = LocalTabHost.current
     val wide = LocalWideLayout.current
     val listState = rememberLazyListState()
@@ -194,9 +195,26 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
                 action = { Button(onClick = { sheet = "switcher" }) { Text(stringResource(R.string.teams_switch_team)) } },
             )
             else -> {
-                val projectedUnread = remember(team.id, team.generation, inboxProjection, inboxState.rows) {
-                    (inboxProjection.values + inboxState.rows).filter { it.ref.sourceId == team.id && it.ref.generation == team.generation }
-                        .associate { item -> item.ref.conversationId to maxOf(item.unreadCount, if (item.manualUnread) 1 else 0) }
+                val directoryOnline = messaging.cache?.let { it.teamId == team.id && it.generation == team.generation } == true &&
+                    messaging.directoryReady && !messaging.directoryCached && inboxSignals != null
+                LaunchedEffect(workspace, team.id, team.generation, directoryOnline, inboxSignals?.epoch, entryLifecycle) {
+                    if (directoryOnline) entryLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                        workspace.messagingModel.watchDirectoryReads()
+                    }
+                }
+                val directoryReads = messaging.authorizedDirectoryReads(inboxSignals)
+                val projectedUnread = remember(team.id, team.generation, messaging.cache?.conversations, directoryReads, inboxProjection) {
+                    buildMap {
+                        for (item in inboxProjection.values) {
+                            if (item.ref.kind == "team" && item.ref.sourceId == team.id && item.ref.generation == team.generation)
+                                put(item.ref.conversationId, item.unreadBadge)
+                        }
+                        for (conversation in messaging.cache?.conversations.orEmpty()) {
+                            val read = directoryReads[conversation.id] ?: continue
+                            val row = inboxProjection["team:${team.id}:${conversation.id}"]?.takeIf { it.ref.generation == team.generation }
+                            if (read.supersedes(row)) put(conversation.id, read.badge(conversation.lastSeq))
+                        }
+                    }
                 }
                 val conversationId = stack.lastOrNull { it.startsWith("c:") }?.removePrefix("c:").orEmpty()
                 val list: @Composable (Modifier) -> Unit = { m ->
@@ -220,6 +238,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
                     TeamConversationScreen(
                         workspace = workspace, uid = uid, team = team, teams = teams, messaging = messaging, conversationId = id,
                         showBack = !wide || fromInbox, onBack = ::dismissTop, modifier = m,
+                        covered = sheet.isNotEmpty() || reviewing != null,
                     )
                 }
                 val details: @Composable (Modifier) -> Unit = { m ->

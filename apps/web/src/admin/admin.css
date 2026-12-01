@@ -9,7 +9,7 @@
 .catalog-sidebar h2 { font-size: 21px; margin: 10px 0 34px; }
 .catalog-sidebar nav { display: flex; flex-direction: column; gap: 6px; }
 .catalog-sidebar nav button { display: flex; justify-content: space-between; padding: 12px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-2); text-align: left; font-size: 13px; cursor: pointer; }
-.catalog-sidebar nav button[aria-current=page] { background: var(--accent-soft); color: var(--accent-strong); font-weight: 650; }
+.catalog-sidebar nav button[aria-current=page] { background: var(--surface-2); color: var(--ink); font-weight: 650; }
 .catalog-sidebar nav span { font: 11px var(--mono); }
 .catalog-account { margin-top: auto; padding-top: 50px; display: grid; gap: 8px; min-width: 0; font-size: 12px; }
 .catalog-account span { color: var(--ink-3); overflow-wrap: anywhere; }
@@ -23,7 +23,7 @@
 .catalog-status.dirty { color: var(--warning); }
 .catalog-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
 .catalog-shell input:not([type=checkbox]), .catalog-shell select, .catalog-shell textarea { min-width: 0; width: 100%; border: 1px solid var(--line-strong); border-radius: 7px; padding: 10px 11px; color: var(--ink); background: var(--surface); font: inherit; font-size: 13px; }
-.catalog-shell input:focus-visible, .catalog-shell select:focus-visible, .catalog-shell textarea:focus-visible, .catalog-shell button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.catalog-shell input:focus-visible, .catalog-shell select:focus-visible, .catalog-shell textarea:focus-visible, .catalog-shell button:focus-visible { outline: none; }
 .catalog-toolbar > input { flex: 1; }
 .catalog-toolbar > select { max-width: 190px; }
 .catalog-toolbar .button { flex-shrink: 0; }
@@ -33,7 +33,7 @@
 .catalog-table th { font-size: 11px; color: var(--ink-3); font-weight: 500; background: var(--surface-2); white-space: nowrap; }
 .catalog-table td, .catalog-table th { padding: 14px 15px; border-bottom: 1px solid var(--line); }
 .catalog-table tbody tr:last-child td { border-bottom: 0; }
-.catalog-table tr.selected { background: var(--accent-soft); }
+.catalog-table tr.selected { background: var(--surface-2); }
 .catalog-table td code, .catalog-model-link code { display: block; color: var(--ink-3); font: 10px/1.7 var(--mono); overflow-wrap: anywhere; margin-top: 4px; }
 .catalog-model-link { display: block; text-align: left; background: transparent; border: 0; padding: 0; color: var(--ink); cursor: pointer; }
 .catalog-model-link strong { font-weight: 550; font-size: 13px; }

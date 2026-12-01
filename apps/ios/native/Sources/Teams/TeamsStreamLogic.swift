@@ -70,7 +70,7 @@ enum TeamsStreamLogic {
 
     /// The first unread message written by someone else: where the "new messages" divider goes.
     static func firstUnreadMessage(_ messages: [StreamMessage], lastReadSeq: Int, uid: String) -> StreamMessage? {
-        messages.first { $0.seq > lastReadSeq && !($0.authorKind == "user" && $0.authorUid == uid) }
+        messages.first { $0.seq > lastReadSeq && !$0.recalled && !($0.authorKind == "user" && $0.authorUid == uid) }
     }
 
     /// Rows of the message stream: day dividers, one "new messages" divider, and messages flagged `grouped`

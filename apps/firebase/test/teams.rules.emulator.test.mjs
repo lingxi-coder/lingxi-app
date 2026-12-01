@@ -180,6 +180,19 @@ test('teams: offline catch-up includes edits and permanent recalls without addin
   await assertFails(send(alice, { operation: 'edit', text: 'Revived', changeId: 'change004' }));
   await assertFails(updateDoc(ref(alice, 'conversations/ordinary/messages/message01'), { recalled: false }));
 });
+test('teams: direct recall of an attachment message requires the command endpoint', options, async () => {
+  await create();
+  const alice = user('alice');
+  await send(alice);
+  await environment.withSecurityRulesDisabled(async context => {
+    await updateDoc(ref(context.firestore(), 'conversations/ordinary/messages/message01'), {
+      attachments: [{ attachmentId: 'upload_001', name: 'voice.wav', mime: 'audio/wav', byteLength: 46, sha256: 'a'.repeat(64) }],
+    });
+  });
+  await assertFails(send(alice, { operation: 'recall', changeId: 'change002' }));
+  assert.equal((await getDoc(ref(alice, 'conversations/ordinary/messages/message01'))).data().attachments.length, 1);
+});
+
 test('teams: another author cannot edit/recall and change receipts are immutable', options, async () => {
   await create();
   const alice = user('alice'), bob = user('bob');

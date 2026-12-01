@@ -111,7 +111,7 @@ async function checkComposerDraft(loadingCaret = false) {
       },
       runningInteraction: {
         editable: true,
-        attachEnabled: true,
+        addContextEnabled: true,
         goalEnabled: false,
         stopEnabled: false,
       },

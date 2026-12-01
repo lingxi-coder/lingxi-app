@@ -1,20 +1,39 @@
-import type { InboxCommand, InboxRequest } from './contracts.js';
+import type { InboxCommand } from './contracts.js';
+
+function tokenBeforeAbort(getToken: () => Promise<string>, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    void Promise.resolve().then(getToken).then(resolve, reject).finally(() => {
+      signal.removeEventListener('abort', abort);
+    });
+  });
+}
 
 /** The token provider must check that the original account is still signed in. */
-export function createInboxRequest(
+export function createInboxRequest<Command extends object = InboxCommand>(
   endpoint: string,
   getToken: () => Promise<string>,
   fetcher = fetch,
-): InboxRequest {
-  return async <T>(command: InboxCommand): Promise<T> => {
+) {
+  return async <T>(command: Command, options?: { signal?: AbortSignal }): Promise<T> => {
+    const timeout = AbortSignal.timeout(25_000);
+    const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    const token = await tokenBeforeAbort(getToken, signal);
+    signal.throwIfAborted();
     const response = await fetcher(endpoint, {
       method: 'POST',
       credentials: 'omit',
       cache: 'no-store',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (await getToken()) },
+      signal,
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
       body: JSON.stringify(command),
     });
-    const body = await response.json().catch(() => ({}));
+    const body = await response.json().catch(() => {
+      signal.throwIfAborted();
+      return {};
+    });
     if (!response.ok)
       throw new Error(
         typeof body.error === 'string'

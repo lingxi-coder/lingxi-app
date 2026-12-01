@@ -32,9 +32,9 @@ import com.lingxi.code.voice.offline.ModelState
 import com.lingxi.code.voice.offline.GeneratedVoiceModelCatalog
 import com.lingxi.code.voice.offline.VoiceModelDownloader
 import com.lingxi.code.voice.offline.aggregatePackState
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import java.util.Locale
-import kotlin.coroutines.resume
 
 enum class VoicePermissionStatus { Granted, Denied, Unknown }
 enum class VoiceOptionSource { System, Sherpa, Provider }
@@ -368,14 +368,18 @@ private fun systemVoiceDetails(voice: AndroidTtsVoice, features: Set<String>): S
     voice.locale?.toLanguageTag()?.takeIf(String::isNotBlank)?.let(::add)
 }.joinToString(" · ").ifBlank { null }
 
-private suspend fun awaitTts(context: Context): TextToSpeech =
-    suspendCancellableCoroutine { continuation ->
-        lateinit var tts: TextToSpeech
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (continuation.isActive) continuation.resume(tts)
-        }
-        continuation.invokeOnCancellation { runCatching { tts.shutdown() } }
+private suspend fun awaitTts(context: Context): TextToSpeech {
+    val initialized = CompletableDeferred<Unit>()
+    // Some Android engines report an initialization failure from the constructor.
+    val tts = TextToSpeech(context.applicationContext) { initialized.complete(Unit) }
+    return try {
+        initialized.await()
+        tts
+    } catch (cancelled: CancellationException) {
+        runCatching { tts.shutdown() }
+        throw cancelled
     }
+}
 
 private fun microphonePermissionStatus(context: Context): VoicePermissionStatus = when {
     ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->

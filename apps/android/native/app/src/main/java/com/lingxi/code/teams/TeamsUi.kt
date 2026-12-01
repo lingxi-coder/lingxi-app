@@ -121,6 +121,7 @@ internal fun teamsErrorRes(code: String): Int = when {
     // Files in a message: why one was not taken, could not be uploaded or cannot be opened.
     code == "ATTACHMENT_TYPE" || code == "UPLOAD_TYPE_MISMATCH" -> R.string.teams_file_error_type
     code == "ATTACHMENT_EMPTY" -> R.string.teams_file_error_empty
+    code == "ATTACHMENT_VOICE_FORMAT" -> R.string.teams_file_error_voice_format
     code == "ATTACHMENT_TOO_LARGE" -> R.string.teams_file_error_too_large
     code == "ATTACHMENT_COUNT" -> R.string.teams_file_error_count
     code == "ATTACHMENT_TOTAL" || code == "ATTACHMENT_LIMIT" -> R.string.teams_file_error_total

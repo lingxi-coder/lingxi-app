@@ -291,7 +291,7 @@ struct FriendsListView: View {
 /// name and preview.
 private struct FriendRow: View {
     let card: FriendCard
-    let unread: Int
+    let unread: InboxUnread
     let preview: String
     let time: String
 
@@ -301,18 +301,18 @@ private struct FriendRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(verbatim: card.displayName)
-                        .font(.body.weight(unread > 0 ? .bold : .regular))
+                        .font(.body.weight(unread.isUnread ? .bold : .regular))
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(time).font(.caption).foregroundStyle(unread > 0 ? Color.primary : Color.secondary)
+                    Text(time).font(.caption).foregroundStyle(unread.isUnread ? Color.primary : Color.secondary)
                 }
                 HStack(alignment: .center, spacing: 8) {
                     Text(verbatim: preview)
-                        .font(.subheadline.weight(unread > 0 ? .semibold : .regular))
-                        .foregroundStyle(unread > 0 ? Color.primary : Color.secondary)
+                        .font(.subheadline.weight(unread.isUnread ? .semibold : .regular))
+                        .foregroundStyle(unread.isUnread ? Color.primary : Color.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    TeamsUnreadBadge(count: unread)
+                    TeamsUnreadBadge(count: unread.count, manual: unread.manual)
                 }
             }
         }

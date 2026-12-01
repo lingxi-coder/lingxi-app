@@ -89,6 +89,7 @@ struct TeamVisualizationView: View {
         .onChange(of: expanded) { _, value in ship?(["type": "layout", "value": ["expanded": value]]) }
         .onChange(of: colorScheme) { _, _ in ship?(["type": "layout", "value": ["theme": theme]]) }
         .onDisappear { retire() }
+        .inboxReadCovered(forward || edit != nil)
         .sheet(isPresented: $forward) {
             if let source = payload?["bundle"] as? [String: Any] {
                 TeamVisualizationComposer(conversation: conversation, model: model, person: person, source: source, destinations: destinations)

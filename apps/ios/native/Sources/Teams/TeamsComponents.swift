@@ -57,6 +57,7 @@ struct TeamsBanner: View {
 struct TeamsUnreadBadge: View {
     @ScaledMetric(relativeTo: .caption2) private var minSide: CGFloat = 20
     let count: Int
+    var manual = false
 
     var body: some View {
         if let text = TeamsText.badge(count) {
@@ -68,6 +69,11 @@ struct TeamsUnreadBadge: View {
                 .frame(minWidth: minSide, minHeight: minSide)
                 .background(Color.accentColor, in: Capsule())
                 .accessibilityLabel(Text("tabs_badge_unread \(count)"))
+        } else if manual {
+            Circle().fill(Color.accentColor)
+                .frame(width: minSide / 2, height: minSide / 2)
+                .accessibilityElement()
+                .accessibilityLabel(Text("inbox_unread"))
         }
     }
 }

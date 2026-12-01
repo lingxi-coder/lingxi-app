@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -74,4 +74,33 @@ test('leaves conflicts in place and retries failed registrations on a later laun
   failures.clear();
   await launch();
   assert.deepEqual(calls, [sources[1][1], sources[2][1], sources[1][1]]);
+});
+
+test('shutdown leaves a cancelled download pending for the next launch', async (t) => {
+  const brandHome = await mkdtemp(join(tmpdir(), 'lingxi-marketplace-seed-'));
+  t.after(() => rm(brandHome, { recursive: true, force: true }));
+  const controller = new AbortController();
+  const engine = testEngine([]);
+  const attempted: string[] = [];
+  const errors: unknown[] = [];
+  await seedDefaultPluginMarketplaces({
+    brandHome,
+    signal: controller.signal,
+    async pluginAdmin(command) {
+      if (command.action === 'get_catalog') return engine.pluginAdmin(command);
+      attempted.push(JSON.parse(command.payload_json!).source);
+      controller.abort();
+      throw new Error('registration cancelled');
+    },
+    onAdded: () => assert.fail('cancelled work must not refresh the catalog'),
+    onError: (_, error) => { errors.push(error); },
+  });
+  assert.deepEqual(attempted, [sources[0][1]]);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(await readdir(join(brandHome, 'plugin-marketplace-defaults')), []);
+
+  await seedDefaultPluginMarketplaces({
+    brandHome, pluginAdmin: engine.pluginAdmin, onAdded() {}, onError: (_, error) => { throw error; },
+  });
+  assert.deepEqual(engine.calls, sources.map(([, source]) => source));
 });

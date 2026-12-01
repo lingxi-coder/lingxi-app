@@ -9,7 +9,7 @@
   -webkit-font-smoothing: antialiased;
 }
 .landing-shell ::selection { background: var(--accent-soft); color: var(--accent-strong); }
-.landing-shell :focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; }
+.landing-shell :focus-visible { outline: none; }
 .landing-shell h1, .landing-shell h2 { text-wrap: balance; }
 .landing-shell p { text-wrap: pretty; }
 .landing-skip-link { position: fixed; z-index: 100; top: -70px; left: 20px; padding: 10px 16px; border-radius: 8px; background: var(--surface); color: var(--accent); box-shadow: 0 2px 10px #26376220; }
@@ -48,7 +48,7 @@
 .landing-card:hover { transform: translateY(-2px); border-color: var(--accent); box-shadow: 0 4px 10px #29447c08, 0 14px 32px #29447c10; }
 .landing-card:hover .landing-card-arrow { color: var(--accent); transform: translateX(3px); }
 .landing-card:active { transform: scale(.98); }
-.landing-card:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 3px; }
+.landing-card:focus-visible { outline: none; }
 .landing-card-primary { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: linear-gradient(160deg, color-mix(in srgb, var(--accent-soft) 70%, var(--surface)), var(--surface)); }
 .landing-card-primary .landing-card-icon { background: var(--accent); color: var(--on-accent); }
 .landing-docs-link { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; margin-top: 22px; color: var(--ink-2); font-size: 13px; }

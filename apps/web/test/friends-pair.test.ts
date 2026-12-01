@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FRIEND_CHAT } from '../../../packages/teams/friends';
-import type { MessageMutation } from '../../../packages/teams/messages';
+import type { MessageCommand, MessageMutation } from '../../../packages/teams/messages';
 import { TeamsWorkspace, type TeamsSnapshot } from '../../../packages/teams/workspace';
 import { pairTeamId } from './support/fakeFriends';
 import { FakeTeams, botCard, conversation, memoryStorage, members, message, team, uid, until } from './support/fakeTeams';
@@ -93,10 +93,20 @@ test('the Bot cards are the pair team\'s: the friend\'s and the viewer\'s own, w
 
 test('Message opens the viewer\'s Bot DM on the pair team: a new one as createConversation bot_dm, the existing one when there is one, and Back selects the friend chat', async context => {
   const card = botCard({ maintainer: { uid: 'bob', generation: 1 } });
-  const { fake, workspace, snapshot } = pair(f => { f.bots = [card]; });
+  let confirm!: () => void;
+  const committed = new Promise<void>(resolve => { confirm = resolve; });
+  const { fake, workspace, snapshot } = pair(f => {
+    f.bots = [card];
+    const messages = f.messages;
+    f.messages = async <T>(command: MessageCommand) => {
+      const reply = messages<T>(command);
+      if (command.action === 'createConversation') await committed;
+      return reply;
+    };
+  });
   context.after(() => workspace.close());
   await until(() => snapshot().botsLoaded && snapshot().conversation?.id === FRIEND_CHAT, 'the chat and its Bots');
-  assert.equal(await workspace.openBotDm(card), true);
+  const opening = workspace.openBotDm(card);
   await until(() => fake.commands.some(command => command.action === 'createConversation'), 'the creation');
   const created = fake.commands.find(command => command.action === 'createConversation')!;
   assert.ok(created.action === 'createConversation');
@@ -106,8 +116,10 @@ test('Message opens the viewer\'s Bot DM on the pair team: a new one as createCo
 
   // The server confirms it: the directory has the Bot DM beside the friend chat.
   fake.conversations.set(id, [...fake.conversations.get(id)!, conversation(created.payload.conversationId, { kind: 'bot_dm', title: card.name, participants: ['user:alice', `shared_bot:${card.sharedBotId}`] })]);
+  confirm();
   for (const watch of fake.open(id)) fake.deliver(watch);
-  await until(() => snapshot().conversation?.id === created.payload.conversationId, 'the Bot DM');
+  assert.equal(await opening, true);
+  await until(() => snapshot().conversation?.id === created.payload.conversationId && !snapshot().creation, 'the committed Bot DM');
   workspace.selectConversation(FRIEND_CHAT);
   await until(() => snapshot().conversation?.id === FRIEND_CHAT, 'the way back');
   assert.equal(await workspace.openBotDm(card), true);

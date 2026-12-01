@@ -111,7 +111,8 @@ internal data class TeamTask(val taskId: String, val conversationId: String, val
     /** Present only while queued: the message was sent while the Bot's Desktop was off, so the task waits up to a day for it instead of five minutes. */
     val hostWait: Boolean = false,
     /** Another Bot asked for this task (Bot v3 B8). */
-    val delegation: TeamTaskDelegation? = null) {
+    val delegation: TeamTaskDelegation? = null,
+    val mediaUnsupported: Boolean = false, val fileInputLimited: Boolean = false) {
     val terminal get() = state !in setOf("queued", "running", "waiting", "awaiting_approval")
     /** A worker has it or is about to: its state changes within seconds. A waiting task changes only with its answer or its expiry, and one whose reply awaits approval with the maintainer's decision or the end of their time. */
     val busy get() = state == "queued" || state == "running"
@@ -122,7 +123,7 @@ internal data class TeamTask(val taskId: String, val conversationId: String, val
     companion object { fun parse(v: JSONObject) = TeamTask(v.getString("taskId"), v.getString("conversationId"), v.getString("sharedBotId"),
         TeamMemberRef.parse(v.getJSONObject("requester")), v.getString("state"), v.getLong("createdAt"), v.getLong("deadline"), v.stringOrNull("replyId"), v.stringOrNull("artifactId"), v.optJSONObject("usage")?.let(TeamTaskUsage::parse),
         if (v.has("cancelRequestedAt") && !v.isNull("cancelRequestedAt")) v.getLong("cancelRequestedAt") else null, v.optJSONObject("wait")?.let(TeamTaskWait::parse),
-        v.optBoolean("hostWait", false), TeamTaskDelegation.parse(v.optJSONObject("delegation"))) }
+        v.optBoolean("hostWait", false), TeamTaskDelegation.parse(v.optJSONObject("delegation")), v.optBoolean("mediaUnsupported"), v.optBoolean("fileInputLimited")) }
 }
 /** The identity of one decision on a request. Made once and sent again unchanged on a retry, so a lost answer cannot post the reply twice. */
 internal data class TeamDecisionIds(val commandId: String = java.util.UUID.randomUUID().toString(), val messageId: String = java.util.UUID.randomUUID().toString(),
@@ -267,8 +268,41 @@ internal object TeamExecutionContract {
             val a = p.optJSONArray(key) ?: fail(); val values = (0 until a.length()).map { a.get(it) }
             if (values.size !in minimum..maximum || values.distinct().size != values.size || values.any { !id(it) }) fail()
         }
-        val lastPart = (TeamAttachments.FILE_BYTES - 1) / TeamAttachments.PART_BYTES
-        fun partIndex(value: Any?) = integer(value, 0) && (value as Number).toLong() <= lastPart
+        fun boundedInt(row: JSONObject, key: String, min: Int, max: Int): Int {
+            val value = row.opt(key)
+            if (!integer(value, min.toLong()) || (value as Number).toDouble() > max) fail()
+            return (value as Number).toInt()
+        }
+        fun formats(text: String) {
+            if (!p.has("formats")) return
+            val rows = p.optJSONArray("formats") ?: fail()
+            if (rows.length() > TeamMessageFormat.LIMIT) fail()
+            val runs = (0 until rows.length()).map { index ->
+                val row = rows.optJSONObject(index) ?: fail()
+                if (row.keysSet() != setOf("offset", "length", "style")) fail()
+                TeamMessageFormat(boundedInt(row, "offset", 0, text.length),
+                    boundedInt(row, "length", 1, text.length), boundedInt(row, "style", 1, 15))
+            }
+            if (!TeamMessageFormat.valid(runs, text)) fail()
+        }
+        fun mentions(text: String) {
+            if (!p.has("mentionEntities")) return
+            val rows = p.optJSONArray("mentionEntities") ?: fail()
+            if (rows.length() > TeamMentionEntity.LIMIT) fail()
+            val entities = (0 until rows.length()).map { index ->
+                val row = rows.optJSONObject(index) ?: fail()
+                val uid = row.opt("userId") as? String ?: fail()
+                if (row.keysSet() != setOf("userId", "offset", "length") || uid.length !in 1..128 ||
+                    uid.any { it == '/' || it.code < 32 || it.code == 127 }) fail()
+                val offset = boundedInt(row, "offset", 0, text.length)
+                val length = boundedInt(row, "length", 2, text.length - offset)
+                val label = text.substring(offset + 1, offset + length)
+                if (label != label.trim() || '\r' in label || '\n' in label) fail()
+                TeamMentionEntity(uid, offset, length)
+            }
+            if (TeamMentionEntity.valid(entities, text) != entities) fail()
+        }
+        fun partIndex(value: Any?) = TeamAttachments.boundedInt(value, 0 until TeamAttachments.MAX_PARTS)
         when (v.opt("action")) {
             "listSharedBots" -> shape(emptySet())
             "getTask" -> { shape(setOf("taskId")); requireId("taskId") }
@@ -308,9 +342,10 @@ internal object TeamExecutionContract {
             }
             "cancelTask" -> { shape(setOf("taskId")); requireId("taskId") }
             "answerWait" -> {
-                shape(setOf("conversationId", "waitId", "messageId", "changeId", "text"))
+                shape(setOf("conversationId", "waitId", "messageId", "changeId", "text"), setOf("formats"))
                 listOf("conversationId", "waitId", "messageId", "changeId").forEach(::requireId)
                 val text = p.opt("text") as? String ?: fail(); if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > 8192) fail()
+                formats(text)
             }
             "decideWait" -> {
                 shape(setOf("conversationId", "waitId", "messageId", "changeId", "decision"))
@@ -348,13 +383,15 @@ internal object TeamExecutionContract {
             }
             "submit" -> {
                 // A message that asks Bots, carries files, or both.
-                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments"))
+                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities"))
                 listOf("conversationId", "messageId", "changeId").forEach(::requireId)
                 val files = p.has("attachments")
                 ids("targets", if (files) 0 else 1)
                 if (files) ids("attachments", maximum = TeamAttachments.MESSAGE_FILES)
                 if (p.has("replyTo")) requireId("replyTo")
                 val text = p.opt("text") as? String ?: fail(); if ((text.isEmpty() && !files) || text.toByteArray(Charsets.UTF_8).size > 8192) fail()
+                formats(text)
+                mentions(text)
             }
             "createUpload" -> {
                 shape(setOf("conversationId", "uploadId", "name", "mime", "byteLength", "sha256")); requireId("conversationId"); requireId("uploadId")
@@ -362,13 +399,19 @@ internal object TeamExecutionContract {
                 if (name != TeamAttachments.name(name) || p.opt("mime") !in TeamAttachments.TYPES || !integer(p.opt("byteLength"), 1) ||
                     (p.opt("byteLength") as Number).toLong() > TeamAttachments.FILE_BYTES || !Regex("^[a-f0-9]{64}$").matches(digest)) fail()
             }
-            "putUploadPart" -> {
+            "putUploadParts" -> {
                 shape(setOf("uploadId", "index", "data")); requireId("uploadId")
-                val data = p.opt("data") as? String ?: fail()
-                if (!partIndex(p.opt("index")) || data.length !in 4..4 * ((TeamAttachments.PART_BYTES + 2) / 3) || !Regex("^[A-Za-z0-9+/]+={0,2}$").matches(data)) fail()
+                val index = partIndex(p.opt("index")) ?: fail()
+                val data = p.optJSONArray("data") ?: fail()
+                if (data.length() !in 1..TeamAttachments.UPLOAD_BATCH_PARTS || index + data.length() > TeamAttachments.MAX_PARTS) fail()
+                val base64 = Regex("^[A-Za-z0-9+/]+={0,2}$")
+                for (partIndex in 0 until data.length()) {
+                    val part = data.opt(partIndex) as? String ?: fail()
+                    if (part.length !in 4..TeamAttachments.ENCODED_PART_BYTES || !base64.matches(part)) fail()
+                }
             }
             "finalizeUpload", "cancelUpload" -> { shape(setOf("uploadId")); requireId("uploadId") }
-            "readAttachmentPart" -> { shape(setOf("attachmentId", "index")); requireId("attachmentId"); if (!partIndex(p.opt("index"))) fail() }
+            "readAttachmentParts" -> { shape(setOf("attachmentId", "index")); requireId("attachmentId"); if (partIndex(p.opt("index")) == null) fail() }
             "revokeAttachment" -> { shape(setOf("attachmentId", "changeId")); requireId("attachmentId"); requireId("changeId") }
             "createConversation" -> {
                 shape(setOf("conversationId", "kind", "title", "participantUids", "sharedBotIds")); requireId("conversationId"); ids("sharedBotIds")

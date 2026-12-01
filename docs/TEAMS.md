@@ -272,17 +272,12 @@ and tasks. Desktop main serializes data-page open/close operations, retains
 UID-matched SDK authentication for offline app reopen, and signs it out on an
 account reset. UI IPC remains bound to the expected account UID.
 
-`onTeamMessage` is the default-database create trigger
-using the existing push identity and installation helpers. It excludes the author,
-rechecks team/membership/conversation/recalled state and sender generation, and
-claims one durable attempt per message/recipient before FCM. Push is a best-effort
-notification; ambiguous attempts are not blindly repeated. Reliable message views come
-from Firestore SDK listeners/cache; immutable `changes` receipts preserve mutation
-idempotency and Bot execution context. Payloads contain the sender/Bot name and generic new
-message text, with no message plaintext or credentials. After the member check,
-the final awaited read rechecks the installation UID/revision before sending.
-Notifications open `team/inbox` on native clients through the existing guarded
-inbox, without requiring a local engine or automatically joining a team.
+`onInboxTeamConversation` schedules message projection from the conversation
+revision committed together with the message and its `changes` receipt. The
+notification worker checks current access, source and membership generation,
+notification preferences, and the registered device before delivery. It uses a
+durable attempt per notification and device. Native notification taps open the
+authorized notification and source preview through the Inbox. See [Inbox cloud operations](operations/INBOX_CLOUD.md).
 
 Local evidence is in `acceptance/teams-t2-20261029/`. The browser's actual offline
 period was over ten minutes; message ordering/deduplication, an old edit, an old
@@ -333,7 +328,10 @@ one-line excerpt), so a list never loads message history:
 - `preview` is the message text with whitespace runs (newlines included)
   collapsed to single spaces, trimmed and cut to at most 120 Unicode code points,
   never in the middle of a surrogate pair. Bot replies, status lines and
-  questions preview as their text; a whitespace-only message previews as `''`.
+  questions preview as their text. A file-only message lists the names of its
+  available attachments. Withdrawing a file from the newest message refreshes the
+  excerpt at its original activity time. With no text or available files, the
+  preview is `''`.
 - An edit or recall of the message that is currently `lastMessage.id` updates the
   pointer in the same transaction: an edit refreshes `preview`, a recall sets
   `preview: ''` and `recalled: true`. `id`, `seq`, `at` and `author` never change,

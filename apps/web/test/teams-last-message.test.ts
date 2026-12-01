@@ -34,10 +34,20 @@ test('conversation merge: an identical pointer keeps the row identity, any visib
   const old = withLast(last(2));
   assert.equal(mergeConversation(old, withLast(last(2))), old); // a fresh but equal object from the next snapshot
   for (const change of [{ preview: 'Other' }, { recalled: true as const }, { at: '2026-11-02T10:00:01.000Z' }, { id: 'message-9' }, { author: { kind: 'shared_bot' as const, displayName: 'Helper', sharedBotId: 'assistant-fixture' } },
-    { author: { kind: 'user' as const, uid: 'carol' } }]) {
+    { author: { kind: 'user' as const, uid: 'carol' } }, { author: { kind: 'user' as const, uid: 'bob', displayName: 'Robert' } }]) {
     const next = mergeConversation(old, withLast(last(2, change)));
     assert.notEqual(next, old, JSON.stringify(change));
   }
+});
+
+test('a directory listener handoff cannot restore text from before an edit or recall', () => {
+  const original = withLast(last(2));
+  const updated = withLast(last(2, { preview: 'Corrected' }), { lastChangeSeq: 4 });
+  const recalled = withLast(last(2, { preview: '', recalled: true }), { lastChangeSeq: 5 });
+  assert.equal(mergeConversation(updated, original), updated);
+  assert.equal(mergeConversation(recalled, updated), recalled);
+  assert.equal(mergeConversation(recalled, { ...updated, lastChangeSeq: 5 }), recalled);
+  assert.equal(mergeConversation(recalled, withLast(last(3), { lastSeq: 3, lastChangeSeq: 6 })).lastMessage?.id, 'message-3');
 });
 
 test('directory merge: unchanged snapshots reuse the projection and a preview change replaces only that row', () => {
@@ -76,7 +86,7 @@ test('Firestore pointer: null is a conversation with no message yet, and anythin
   ]) assert.throws(() => firestoreLastMessage(value), { message: 'INVALID_DATA' }, JSON.stringify(value));
 });
 
-type Listener = { path: string; next(snapshot: unknown): void };
+type Listener = { path: string; next(snapshot: unknown): void; fail(error: { code: string }): void };
 function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknown>; getDocs(): Promise<unknown> }, authorize = true) {
   const listeners: Listener[] = [];
   let stopped = 0;
@@ -84,9 +94,12 @@ function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknow
   const sdk = {
     collection: (_db: unknown, ...path: string[]) => target('collection', path),
     doc: (_db: unknown, ...path: string[]) => target('doc', path),
-    query: (source: { path: string }) => ({ ...source, kind: 'query' }),
-    where: () => ({}), limit: () => ({}), orderBy: () => ({}),
-    onSnapshot: (source: { kind: string; path: string }, _options: unknown, next: (snapshot: unknown) => void) => { listeners.push({ path: `${source.kind}:${source.path}`, next }); return () => { stopped++; }; },
+    query: (source: { path: string }, ...parts: { order?: string }[]) => ({ kind: 'query',
+      path: source.path + (parts.some(part => part.order === 'lastMessage.at') ? '/recent' : '') }),
+    where: () => ({}), limit: () => ({}), orderBy: (order: string) => ({ order }),
+    onSnapshot: (source: { kind: string; path: string }, _options: unknown, next: Listener['next'], fail: Listener['fail']) => {
+      listeners.push({ path: `${source.kind}:${source.path}`, next, fail }); return () => { stopped++; };
+    },
     ...reads,
   } as unknown as typeof import('firebase/firestore');
   const received: MessageSnapshot[] = [];
@@ -96,8 +109,21 @@ function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknow
   if (authorize) confirm();
   const document = (id: string, value: Record<string, unknown>) => ({ id, data: () => ({ kind: 'dm', title: id, participants: ['user:alice'], lastSeq: 2, lastChangeSeq: 2, lastMessage: null, ...value }) });
   const directory = (docs: unknown[]) => on('query:teams/test-team/conversations').next({ metadata: { fromCache: false }, docChanges: () => [], docs });
-  return { received, directory, document, confirm, stop, stopped: () => stopped };
+  const indexBuilding = () => on('query:teams/test-team/conversations/recent').fail({ code:'failed-precondition' });
+  return { received, directory, document, confirm, stop, stopped: () => stopped, indexBuilding };
 }
+
+test('a full directory keeps its deterministic ID window while the activity index builds', () => {
+  const chat = watch();
+  chat.directory(Array.from({ length:50 }, (_, n) => chat.document('chat-' + n, {})));
+  assert.ok(chat.received.some(event => event.kind === 'directory' && event.fromCache));
+  chat.indexBuilding();
+  const latest = chat.received.at(-1);
+  assert.ok(latest?.kind === 'directory' && !latest.fromCache);
+  assert.equal(latest.conversations.length, 50);
+  assert.equal(latest.conversations[0]!.id, 'chat-0');
+  chat.stop();
+});
 
 test('switching conversations starts the SDK cache before authorization and the server read without waiting for cache', async context => {
   type Page = Awaited<ReturnType<typeof import('firebase/firestore')['getDocs']>>;
@@ -167,7 +193,7 @@ test('a conversation whose pointer breaks the contract stops the listeners with 
     assert.ok(!received.some(value => value.kind === 'directory'), 'no directory with a guessed row');
     const failure = received.find((value): value is Extract<MessageSnapshot, { kind: 'error' }> => value.kind === 'error');
     assert.equal(failure?.error, 'INVALID_DATA', JSON.stringify(lastMessage));
-    assert.equal(stopped(), 3, 'the member, directory and signal listeners are released');
+    assert.equal(stopped(), 4, 'the member, directory, team signal and inbox signal listeners are released');
     directory([document('fine', {})]);
     assert.equal(received.filter(value => value.kind === 'error').length, 1, 'and nothing arrives afterwards');
   }

@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants, mkdirSync } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -7,6 +8,7 @@ import {
   type InboxItem,
   type InboxPreferences,
   type InboxMutation,
+  type InboxRef,
 } from '../../../../../packages/inbox/contracts.js';
 import type { SessionRef } from '../../shared/settings.js';
 import type { SessionCatalogRow } from '../../shared/sessionWorkspace.js';
@@ -19,6 +21,42 @@ export interface DesktopInboxSession {
   archived?: boolean;
   cloudTitle?: string;
   sourceLabel?: string;
+}
+
+export type AssistantPendingAction = { id: string; kind: 'approval' | 'input' };
+
+async function readActivityFile(path: string, maxBytes: number): Promise<string | undefined> {
+  if (!(await lstat(path)).isFile()) return;
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const buffer = Buffer.alloc(maxBytes + 1);
+    const { bytesRead } = await file.read(buffer);
+    if (bytesRead <= maxBytes) return buffer.toString('utf8', 0, bytesRead);
+  } finally { await file.close(); }
+}
+
+export async function readPendingAssistantActions(configHome: string, ref: InboxRef, revision: number, count: number) {
+  const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+  const uuid = ref.conversationId.toLowerCase();
+  if (!uuidPattern.test(uuid) || count > 100) return;
+  try {
+    const root = join(configHome, 'inbox-activity'), session = join(root, uuid);
+    if (!(await lstat(root)).isDirectory() || !(await lstat(session)).isDirectory()) return;
+    const source = await readActivityFile(join(root, 'source-id'), 64);
+    if (source?.trim() !== ref.sourceId) return;
+    const text = await readActivityFile(join(session, 'actions.json'), 16_384);
+    if (!text) return;
+    const snapshot = JSON.parse(text);
+    if (snapshot?.revision !== revision || !Array.isArray(snapshot.leases) || snapshot.leases.length !== count) return;
+    const actions = new Map<string, AssistantPendingAction>();
+    for (const lease of snapshot.leases) {
+      const key = typeof lease?.key === 'string' ? lease.key.toLowerCase() : '';
+      if (!uuidPattern.test(key) || (lease.kind !== 'approval' && lease.kind !== 'input')) return;
+      const id = createHash('sha256').update(key).digest('hex');
+      actions.set(id, { id, kind: lease.kind });
+    }
+    if (actions.size === count) return [...actions.values()];
+  } catch { /* A missing or mismatched sidecar cannot settle an action. */ }
 }
 
 export const ordinal = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
@@ -120,6 +158,7 @@ export function localEntry(input: DesktopInboxSession) {
     lastActivityAt: activity.lastMeaningfulAt ?? 0,
     state,
     pendingActionCount,
+    pendingActions: pendingActionCount === 0 ? [] as AssistantPendingAction[] : undefined,
     ...eventMetadata,
     previewKind: activity.previewKind ?? null,
     title: label(input.cloudTitle, 120),
@@ -136,8 +175,10 @@ type Personal = Pick<
   | 'manualUnreadRevision'
   | 'stateRevision'
   | 'preferencesRevision'
+  | 'notificationModeBeforeMute'
   | keyof InboxPreferences
 >;
+type SavedPersonal = Personal & { mirrorGeneration?: number };
 type ScopedMutation = Exclude<InboxMutation, { action: 'markAllRead' }>;
 export function validateTarget(p: ScopedMutation): void {
   if (
@@ -249,7 +290,7 @@ export class LocalInboxStore {
             archived: value,
             stateRevision: row.stateRevision + 1,
             preferencesRevision: expected + 1,
-          });
+          }, this.personal(uid, entry.item.key)?.mirrorGeneration);
       }
       this.db.exec('COMMIT');
     } catch (error) {
@@ -280,7 +321,7 @@ export class LocalInboxStore {
       this.db
         .prepare('SELECT key,state FROM personal WHERE uid=?')
         .all(uid)
-        .map((row) => [String(row.key), JSON.parse(String(row.state)) as Personal]),
+        .map((row) => [String(row.key), JSON.parse(String(row.state)) as SavedPersonal]),
     );
   }
   chatConsent(uid: string, key: string): { enabled: boolean; revision: number } {
@@ -410,9 +451,10 @@ export class LocalInboxStore {
         const key = String(frozen.key),
           entry = entries.get(key);
         if (entry && entry.item.sourceCursor >= Number(frozen.cursor)) {
-          if (frozen.failureRevision) this.observeFailure(uid, entry, Number(frozen.failureRevision));
           const row = this.row(uid, entry),
             through = Math.max(row.readThrough, Number(frozen.cursor));
+          if (frozen.failureRevision && Number(frozen.cursor) >= Math.max(row.sourceCursor, row.readThrough))
+            this.observeFailure(uid, entry, Number(frozen.failureRevision));
           const clears = row.manualUnread && row.manualUnreadRevision === frozen.manual;
           // A private row can be published while the account-wide server snapshot is being admitted.
           // The new cloud row must receive the frozen cursor without clearing any newer cloud-side manual flag.
@@ -479,22 +521,11 @@ export class LocalInboxStore {
     const personal: Personal = JSON.parse(String(result.state));
     return !personal.archived && personal.notificationMode !== 'none';
   }
-  private personal(uid: string, item: InboxItem): Personal {
-    const saved = this.db.prepare('SELECT state FROM personal WHERE uid=? AND key=?').get(uid, item.key);
-    return saved
-      ? JSON.parse(String(saved.state))
-      : {
-          readThrough: item.readThrough,
-          manualUnread: false,
-          manualUnreadRevision: 0,
-          stateRevision: 0,
-          preferencesRevision: 0,
-          archived: false,
-          notificationMode: 'mentions',
-          pinOrder: null,
-        };
+  private personal(uid: string, key: string): SavedPersonal | undefined {
+    const saved = this.db.prepare('SELECT state FROM personal WHERE uid=? AND key=?').get(uid, key);
+    return saved && JSON.parse(String(saved.state));
   }
-  remember(uid: string, row: InboxItem) {
+  private remember(uid: string, row: InboxItem, mirrorGeneration?: number) {
     const {
       readThrough,
       manualUnread,
@@ -503,9 +534,12 @@ export class LocalInboxStore {
       preferencesRevision,
       archived,
       notificationMode,
+      notificationModeBeforeMute,
       pinOrder,
     } = row;
-    this.db.prepare('INSERT OR REPLACE INTO personal VALUES(?,?,?)').run(
+    this.db.prepare(
+      'INSERT INTO personal VALUES(?,?,?) ON CONFLICT(uid,key) DO UPDATE SET state=excluded.state WHERE personal.state<>excluded.state',
+    ).run(
       uid,
       row.key,
       JSON.stringify({
@@ -516,16 +550,49 @@ export class LocalInboxStore {
         preferencesRevision: preferencesRevision ?? 0,
         archived,
         notificationMode,
+        notificationModeBeforeMute,
         pinOrder,
+        mirrorGeneration,
       }),
     );
   }
-  row(uid: string, entry: LocalEntry, rows?: Map<string, Personal>): InboxItem {
-    const personal = rows ? (rows.get(entry.item.key) ?? entry.item) : this.personal(uid, entry.item);
+  rememberMirror(uid: string, row: InboxItem): InboxItem | undefined {
+    const generation = row.ref.generation;
+    const saved = this.personal(uid, row.key);
+    if (saved?.mirrorGeneration !== undefined && saved.mirrorGeneration > generation) return;
+    let merged = row;
+    if (saved?.mirrorGeneration === generation) {
+      const readThrough = Math.max(row.readThrough, saved.readThrough);
+      const manual = row.manualUnreadRevision >= saved.manualUnreadRevision ? row : saved;
+      const preferences = (row.preferencesRevision ?? 0) >= (saved.preferencesRevision ?? 0) ? row : saved;
+      merged = {
+        ...row,
+        readThrough,
+        unreadCount: Math.min(100, Math.max(0, row.sourceCursor - readThrough)),
+        manualUnread: manual.manualUnread,
+        manualUnreadRevision: manual.manualUnreadRevision,
+        stateRevision: Math.max(row.stateRevision, saved.stateRevision),
+        preferencesRevision: preferences.preferencesRevision,
+        archived: preferences.archived,
+        notificationMode: preferences.notificationMode,
+        notificationModeBeforeMute: preferences.notificationModeBeforeMute,
+        pinOrder: preferences.pinOrder,
+      };
+    }
+    this.remember(uid, merged, generation);
+    return merged;
+  }
+  row(uid: string, entry: LocalEntry, rows?: Map<string, SavedPersonal>, generation?: number): InboxItem {
+    const saved = rows ? rows.get(entry.item.key) : this.personal(uid, entry.item.key);
+    const effective: SavedPersonal = saved &&
+      (generation === undefined || saved.mirrorGeneration === undefined || saved.mirrorGeneration === generation)
+      ? saved : entry.item;
+    const { mirrorGeneration: _, ...personal } = effective;
     const readThrough = Math.max(entry.item.readThrough, personal.readThrough);
     return {
       ...entry.item,
       ...personal,
+      ref: generation === undefined ? entry.item.ref : { ...entry.item.ref, generation },
       readThrough,
       unreadCount: Math.min(100, Math.max(0, entry.item.sourceCursor - readThrough)),
     };
@@ -549,6 +616,8 @@ export class LocalInboxStore {
           return row;
         }
         row.preferencesRevision = (row.preferencesRevision ?? 0) + 1;
+        if (cmd.patch.notificationMode === 'none' && row.notificationMode !== 'none')
+          row.notificationModeBeforeMute = row.notificationMode;
         Object.assign(row, cmd.patch);
         if (cmd.patch.archived !== undefined)
           this.db.prepare('UPDATE legacy_archive SET pending=0 WHERE uid=? AND key=?').run(uid, row.key);
@@ -569,9 +638,10 @@ export class LocalInboxStore {
       }
       if (cmd.action === 'markRead') {
         if (cmd.through > row.sourceCursor) throw new Error('INVALID_READ_CURSOR');
-        this.observeFailure(uid, entry, cmd.observedFailureRevision);
+        if (cmd.through >= Math.max(row.sourceCursor, row.readThrough))
+          this.observeFailure(uid, entry, cmd.observedFailureRevision);
         const next = Math.max(row.readThrough, cmd.through);
-        const clear = row.manualUnread && row.manualUnreadRevision === cmd.manualUnreadRevision;
+        const clear = !cmd.preserveManualUnread && row.manualUnread && row.manualUnreadRevision === cmd.manualUnreadRevision;
         if (next === row.readThrough && !clear) {
           this.db.exec('COMMIT');
           return row;

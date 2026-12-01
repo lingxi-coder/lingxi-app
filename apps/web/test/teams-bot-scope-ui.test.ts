@@ -98,8 +98,10 @@ scenario('A Bot card shows the names of the Local Apps and datasets its maintain
   await workspace.refreshBots(); await until(() => workspace.getSnapshot().bots.length === 2, 'the Bots');
   const page = await mount(workspace, s => createElement(BotDirectory, { api: workspace.api, uid: s.uid, team: s.team!, members: s.directory, bots: s.bots, locale: 'en', busy: s.messageBusy, status: '', attempt: workspace.attempt, onOpen: bot => workspace.startBotDm(bot), onChanged: workspace.refreshBots }));
   context.after(() => page.unmount());
-  const cards = page.find(node => node.type === 'li' && classesOf(node).includes('teams-card'));
+  const cards = page.oneByClass('team-bot-grid').children;
   assert.equal(cards.length, 2);
+  assert.match(textOf(cards[0]), /Sales Bot/);
+  assert.match(textOf(cards[1]), /Plain Bot/);
   const sales = textOf(cards[0]), plain = textOf(cards[1]);
   assert.match(sales, /Can use on its maintainer’s computer/); assert.match(sales, /Local AppsCalendarNotes/); assert.match(sales, /Datasetsorders-2026Can editleads/);
   assert.doesNotMatch(sales, /Uses nothing/); assert.doesNotMatch(sales, /Limited in this chat/, 'a card is what the maintainer shared, not what a Chat leaves');
@@ -107,7 +109,6 @@ scenario('A Bot card shows the names of the Local Apps and datasets its maintain
   assert.equal(page.find(node => node.type === 'li' && textOf(node) === 'orders-2026Can edit').length, 1, 'the badge is on the dataset it belongs to');
   assert.equal(page.find(node => node.type === 'li' && textOf(node) === 'leads').length, 1, 'a dataset that is only read has no badge');
 });
-const classesOf = (node: { props: { className?: unknown } }): string[] => String(node.props.className ?? '').split(' ');
 
 scenario('In a Chat the Bot is shown with what that Chat leaves of it: narrowed away is gone, and what a Chat cut is said; nothing left says so too', async context => {
   const { page, hold } = await chat(context, { kind: 'bot_dm', participants: ['user:alice', `shared_bot:${ASSISTANT}`] });

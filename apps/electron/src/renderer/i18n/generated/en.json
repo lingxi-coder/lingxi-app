@@ -849,6 +849,8 @@
   "desktop_apps_stopping": "Stopping",
   "desktop_apps_attention": "Needs attention",
   "desktop_apps_update": "Update ready — restart to use v%1$s",
+  "desktop_apps_migration_pending": "v%1$s requires data migration. Open uses v%2$s.",
+  "desktop_apps_migration_required": "Data migration required",
   "desktop_logs": "Logs",
   "desktop_modify": "Modify",
   "desktop_manage_app": "Manage %1$s",

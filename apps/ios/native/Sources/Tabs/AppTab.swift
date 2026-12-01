@@ -4,7 +4,8 @@ import SwiftUI
 /// The five tabs of the app shell (spec D1; Friends: docs/FRIENDS-CLIENTS.md D1): Chats is the chat-first screen
 /// with its drawer, unchanged inside; Bots, Teams, Friends and Settings own one `NavigationStack` each.
 enum AppTab: String, CaseIterable, Hashable, Sendable {
-    case chats, bots, teams, friends, settings
+    case chats, notifications, bots, teams, friends, settings
+    static let destinations: [AppTab] = [.chats, .notifications, .bots, .teams, .friends]
 }
 
 extension EnvironmentValues {

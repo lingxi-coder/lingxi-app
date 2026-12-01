@@ -3,12 +3,14 @@ import { basename, dirname, join, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { LocalAppAgentSettings } from '../../shared/localAppAgent.js';
 import type { DesktopAppManifest, DesktopLocalApp, DesktopAuthoringRef, DesktopAuthoringProjectRef, DesktopAuthoringSourceRef, LocalAppCapability, LocalAppPhase } from '../../shared/localApps.js';
+import { localAppDataSchemaVersion } from '../../shared/localApps.js';
 import { LocalAppStore, appId, atomicJson } from './store.js';
 import { PublicationIntents, type PublicationIntent } from './publicationIntents.js';
 import type { LocalAppCoreTransport } from './coreClient.js';
 
 export interface AppRecord {
   appId: string; name: string; summary: string; currentRevision: number; latestRevision: number;
+  dataSchemaVersion: number;
   authoring?: DesktopAuthoringRef | DesktopAuthoringSourceRef;
   marketOrigin?: { appId: string; releaseId: string; digest: string; remixedFrom?: string };
   executionGrants: string[]; createdAtMs: number; updatedAtMs: number;
@@ -63,7 +65,12 @@ export class CoreLocalAppStore implements LocalAppStore {
     const caps = manifest.capabilities;
     const grants = (prefs.grantsByDigest?.[release.digest] ?? []).filter(cap => caps.includes(cap) && cap !== 'process');
     if (record.executionGrants.includes(release.digest)) grants.push('process');
+    const targetSchemaVersion = localAppDataSchemaVersion(manifest);
+    const dataSchemaVersion = record.dataSchemaVersion;
+    const dataMigrationRequired = dataSchemaVersion !== undefined && targetSchemaVersion !== dataSchemaVersion
+      ? { from: dataSchemaVersion, to: targetSchemaVersion } : undefined;
     return { id: record.appId, name: manifest.name, summary: manifest.summary ?? '', revision: release.revision, currentRevision: record.currentRevision,
+      dataSchemaVersion, dataMigrationRequired,
       releaseDigest: release.digest, marketOrigin: release.marketOrigin ?? record.marketOrigin, manifest, createdAt: record.createdAtMs, updatedAt: record.updatedAtMs,
       authoring: record.authoring ? structuredClone(record.authoring) : undefined,
       background: prefs.background, grants, agent: prefs.agent, phase: 'stopped' };

@@ -15,6 +15,7 @@ import { useTeamsText } from './i18n.js';
 import type {InboxNoticeTarget} from '../inbox/contracts';
 export interface FriendChatViewProps extends FriendsViewProps {
   notificationTarget?:InboxNoticeTarget;
+  covered?: boolean;
   renderMarkdown?: RenderMarkdown;
   /** The current time for "Today" and "Yesterday". Defaults to now. */
   now?: number | Date;
@@ -56,7 +57,7 @@ function Unavailable({ locale, onBack }: { locale: string; onBack(): void }): Re
   </section>;
 }
 
-function PairChat({ notificationTarget,workspace, snapshot, renderAvatar, renderMarkdown, locale, now, chat, pair }: FriendChatViewProps & { chat: FriendChat; pair: TeamsWorkspace }): ReactElement {
+function PairChat({ notificationTarget,workspace, snapshot, renderAvatar, renderMarkdown, locale, now, chat, pair, covered }: FriendChatViewProps & { chat: FriendChat; pair: TeamsWorkspace }): ReactElement {
   const t = useTeamsText(locale);
   const view = useSyncExternalStore(pair.subscribe, pair.getSnapshot);
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
@@ -102,16 +103,18 @@ function PairChat({ notificationTarget,workspace, snapshot, renderAvatar, render
       onClick={() => setPanel(open => !open)}><Icon name="bot" /></button>
     <FriendMenu workspace={workspace} chat={chat} locale={locale} onProfile={() => setProfile(true)} />
   </>;
+  const friendCard = snapshot.cards.find(value => value.uid === chat.uid);
   return <div className="tw-friends-chat">
     <div className="tw-friends-thread">
       {welcome ? <p className="tw-banner" role="status">{nowFriends(chat.name, locale)}</p> : null}
       <TeamConversationView notificationTarget={targetMatches ? notificationTarget : undefined} workspace={pair} snapshot={view} renderAvatar={renderAvatar} renderMarkdown={renderMarkdown} locale={locale} now={now}
+        covered={covered || profile}
         friend={friendChat ? { uid: chat.uid, name: chat.name, handle: chat.handle, actions, onOpenProfile: () => setProfile(true) } : undefined}
         onBack={friendChat ? undefined : toChat} />
     </div>
     {panel && friendChat ? <FriendBotsPanel id={botsId} pair={pair} view={view} chat={chat} locale={locale} renderAvatar={renderAvatar} onClose={close} /> : null}
     {profile && friendChat ? <FriendProfileDialog workspace={workspace} uid={chat.uid} name={chat.name} handle={chat.handle}
-      since={snapshot.cards.find(value => value.uid === chat.uid)?.since} locale={locale} renderAvatar={renderAvatar} onClose={() => setProfile(false)} /> : null}
+      since={friendCard?.since} photo={friendCard?.avatar} locale={locale} renderAvatar={renderAvatar} onClose={() => setProfile(false)} /> : null}
   </div>;
 }
 

@@ -129,6 +129,7 @@ final class FirebaseAccount {
     func signOut() {
         perform {
             try Auth.auth().signOut()
+            InboxStore.shared.clearPendingNotification()
             PushRegistration.shared.signedOut()
             GIDSignIn.sharedInstance.signOut()
         }

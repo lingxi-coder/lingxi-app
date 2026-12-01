@@ -44,6 +44,7 @@ final class TeamsStreamLogicTests: XCTestCase {
         XCTAssertEqual(try rows(list, lastReadSeq: try XCTUnwrap(stream["lastReadSeq"] as? Int)), stream["expectRows"] as? [String])
         XCTAssertEqual(try rows(list, lastReadSeq: 10), stream["expectRowsAllRead"] as? [String])
         XCTAssertEqual(TeamsStreamLogic.firstUnreadMessage(list, lastReadSeq: 4, uid: "u1")?.id, stream["firstUnreadId"] as? String)
+        XCTAssertNil(TeamsStreamLogic.firstUnreadMessage(list.filter(\.recalled), lastReadSeq: 0, uid: "u1"))
         XCTAssertEqual(TeamsStreamLogic.groupWindowMs, (stream["groupWindowMs"] as? NSNumber)?.int64Value)
     }
 

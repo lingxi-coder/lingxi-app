@@ -12,7 +12,6 @@ import { reservationMs } from '../src/team-visualization-storage.mjs';
 import { maxPackageBytes } from '../src/team-visualization-contract.mjs';
 import { markupPackage, putFixtureParts } from './visualization-fixture.mjs';
 import { InboxStore } from '../src/inbox-store.mjs';
-import { onTeamMessageCreated } from '../src/team-message-push.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
 const projectId = 'demo-lingxi-teams-t0', teamId = 'messages-team', conversationId = 'messages-chat';
@@ -41,6 +40,33 @@ beforeEach(async () => {
   await execute({ action: 'create', ...scope, kind: 'dm', title: 'Owner and Alice', participantUids: ['owner', 'alice'] });
 });
 after(async () => { await environment?.cleanup(); await db?.terminate(); if (app) await deleteApp(app); });
+
+test('directory readStates batches only current member conversations and falls back to this generation’s read mark', options, async () => {
+  const key = 'team:' + teamId + ':' + conversationId;
+  const inbox = db.doc('users/alice/inbox/' + key);
+  const projection = { ref: { kind: 'team', sourceId: teamId, conversationId, generation: 1 }, unreadCount: 4,
+    sourceCursor: 12, readThrough: 7, sourceRevision: 13, stateRevision: 3, manualUnread: true, manualUnreadRevision: 1 };
+  await inbox.set(projection);
+  const request = { action: 'readStates', teamId, generation: 1, conversationIds: [conversationId, 'missing-chat', conversationId] };
+  const { states } = await execute(request, alice);
+  assert.equal(states.length, 1);
+  assert.match(states[0].shard, /^(?:[0-9]|1[0-5])$/u);
+  assert.deepEqual(states[0], { id: conversationId, shard: states[0].shard, lastReadSeq: 7, unreadCount: 4,
+    manualUnread: true, manualUnreadRevision: 1, unreadSourceCursor: 12, unreadSourceRevision: 13, unreadStateRevision: 3 });
+  await inbox.update({ 'ref.sourceId':'different-team' });
+  assert.equal((await execute(request, alice)).states[0].personalMissing, true);
+  await inbox.set(projection);
+  await db.doc('users/hidden/inbox/' + key).set(projection);
+  assert.deepEqual(await execute(request, hidden), { states: [] });
+  await assert.rejects(execute({ ...request, generation: 2 }, alice), /STALE_MEMBERSHIP/);
+  await assert.rejects(execute(request, { uid: 'nonmember' }), /MEMBERSHIP_REQUIRED/);
+  await assert.rejects(execute({ ...request, conversationIds: Array(52).fill(conversationId) }, alice));
+  await inbox.update({ 'ref.generation': 2 });
+  await conversationRef().collection('reads').doc('alice').set({ generation: 1, lastReadSeq: 5 });
+  assert.deepEqual((await execute(request, alice)).states, [{ id: conversationId, shard: states[0].shard, personalMissing: true, lastReadSeq: 5 }]);
+  await conversationRef().collection('reads').doc('alice').update({ generation: 2 });
+  assert.deepEqual((await execute(request, alice)).states, [{ id: conversationId, shard: states[0].shard, personalMissing: true, lastReadSeq: 0, unreadCount: 0 }]);
+});
 
 test('channel visualization publishes once with all grants, isolates viewer state and revokes on recall', options, async () => {
   const channel = { ...scope, conversationId: 'visualization-chat' };
@@ -114,6 +140,15 @@ test('channel visualization publishes once with all grants, isolates viewer stat
   const stored = (await db.doc(`${path}/messages/${message}`).get()).data();
   assert.equal(stored.kind, 'visualization');
   assert.equal(stored.visualization.bindings.length, 2);
+  const inbox = new InboxStore(db, () => now);
+  const inboxRef = { kind: 'team', sourceId: teamId, conversationId: channel.conversationId };
+  const inboxRow = async actor => {
+    await inbox.fold(actor.uid, inboxRef);
+    return (await inbox.execute(actor.uid, { action: 'get', key: `team:${teamId}:${channel.conversationId}` })).item;
+  };
+  assert.equal((await inboxRow(alice)).unreadCount, 1);
+  assert.equal((await inboxRow(owner)).unreadCount, 0);
+  assert.equal((await db.collection('users/alice/inboxNotices').get()).size, 0, 'a regular channel message uses the channel notification preference');
   assert.equal((await db.doc(`teamVisualizations/${message}/versions/${version}`).get()).data().status, 'active');
   const locator = { message, version };
   const verify = cards => call({ action: 'checkBatch', cards }, alice);
@@ -137,6 +172,7 @@ test('channel visualization publishes once with all grants, isolates viewer stat
   assert.deepEqual(await publish(publication), delivered);
   assert.equal((await db.collection(path + '/messages').get()).size, 1);
   await execute(command({ ...channel, messageId: message, changeId: 'recall-orders', operation: 'recall', text: '' }));
+  assert.equal((await inboxRow(alice)).unreadCount, 0);
   await assert.rejects(call({ ...locator, action: 'open' }, alice), { code: 'DATA_ACCESS_REQUIRED' });
   await assert.rejects(call({ ...locator, action: 'readPart', index: 0 }, alice), { code: 'DATA_ACCESS_REQUIRED' });
   await assert.rejects(call({ ...locator, action: 'data', alias: 'live', request: { action: 'read' } }, alice), { code: 'DATA_ACCESS_REQUIRED' });
@@ -410,29 +446,19 @@ test('T2: HTTP messages route authenticates, rejects old constructor and ignores
   assert.equal((await request('/v1/teams', { action: 'conversation', teamId, conversationId, kind: 'dm', title: 'legacy', participants: ['user:owner', 'user:alice'] })).status, 400);
   assert.equal((await request('/v1/teams/messages', command())).status, 200);
 });
-test('T2: push excludes sender, deduplicates attempts and carries no plaintext message', options, async () => {
-  await execute(command());
-  const original = (await db.doc(`teams/${teamId}/conversations/${conversationId}/messages/message01`).get()).data();
-  const sent = [], expiry = { toMillis: () => now + 3600000 };
-  const device = { id: 'synthetic-device', uid: 'alice', revision: 1, fcmInstallationId: 'synthetic-fid', expiresAt: expiry, locale: 'zh-CN', appId: 'com.lingxi.code', platform: 'android' };
-  const pushStore = { async active(uid) { return uid === 'alice' ? [device] : []; }, device() { return { async get() { return { data: () => device }; } }; } };
-  const input = { db, pushStore, messaging: { async send(value) { sent.push(value); } }, teamId, conversationId, messageId: 'message01', original, clock: () => now };
-  await Promise.all([onTeamMessageCreated(input), onTeamMessageCreated(input)]);
-  assert.equal(sent.length, 1); assert.equal(sent[0].data.recipientUid, 'alice'); assert.equal(sent[0].data.route, 'team/inbox'); assert.equal(sent[0].data.body, '团队有新消息');
-  assert.ok(!JSON.stringify(sent).includes('Synthetic message'));
-  await execute(command({ messageId: 'message02', changeId: 'change002' }));
-  const latest = (await db.doc(`teams/${teamId}/conversations/${conversationId}/messages/message02`).get()).data();
-  await teams.execute(owner, { action: 'remove', teamId, uid: 'alice', generation: 1 });
-  await onTeamMessageCreated({ ...input, messageId: 'message02', original: latest }); assert.equal(sent.length, 1);
-});
 test('lastMessage: creation records the message identity, its author and a one-line preview', options, async () => {
   assert.equal(await pointer(), null); // a new conversation has no message yet
+  const list = async () => (await execute({ action: 'list', teamId, generation: 1 }, alice)).conversations[0];
+  assert.equal((await list()).lastMessage, undefined);
   await execute(command({ text: '  First line\n\n\tsecond\u00a0line \u3000 end  ' }));
   const last = await pointer(), message = await stored('message01');
   assert.deepEqual(Object.keys(last).sort(), ['at', 'author', 'id', 'preview', 'seq']);
   assert.equal(last.id, 'message01'); assert.equal(last.seq, 1); assert.equal(last.preview, 'First line second line end');
   assert.deepEqual(last.author, { kind: 'user', uid: owner.uid }); assert.deepEqual(last.author, message.author);
   assert.equal(last.at.toMillis(), now); assert.equal(last.at.toMillis(), message.createdAt.toMillis());
+  const wire = { ...last, at: new Date(now).toISOString() };
+  assert.deepEqual((await list()).lastMessage, wire);
+  assert.deepEqual((await sync(1)).conversation.lastMessage, wire, 'a current client recovers the preview without fetching its message');
   assert.equal(message.text, '  First line\n\n\tsecond\u00a0line \u3000 end  '); // the message keeps its original text
   await execute(command({ messageId: 'message02', changeId: 'change002', text: ' \n\t ' }), alice); // whitespace only
   const blank = await pointer();
@@ -470,6 +496,7 @@ test('lastMessage: editing or recalling the newest message refreshes its preview
   assert.equal(recalled.preview, ''); assert.equal(recalled.recalled, true);
   assert.ok(!JSON.stringify(await conversationRef().get().then(snapshot => snapshot.data())).includes('Edited newest'));
   const page = await sync(); assert.equal(page.conversation.lastSeq, 2); assert.equal(page.conversation.lastChangeSeq, 6);
+  assert.deepEqual(page.conversation.lastMessage, { ...recalled, at: recalled.at.toDate().toISOString() });
   await execute(command({ messageId: 'message03', changeId: 'change007', text: 'After the recall' })); // a later message replaces the recalled pointer
   const next = await pointer();
   assert.equal(next.id, 'message03'); assert.equal(next.seq, 3); assert.equal(next.preview, 'After the recall'); assert.ok(!('recalled' in next));

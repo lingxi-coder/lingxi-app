@@ -47,7 +47,9 @@ struct TeamSwitcherSheet: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer(minLength: 8)
-                                if team.id != workspace.selectedTeamID { TeamsUnreadBadge(count: unread[team.id] ?? 0) }
+                                if team.id != workspace.selectedTeamID, let mark = unread[team.id] {
+                                    TeamsUnreadBadge(count: mark.count, manual: mark.manual)
+                                }
                                 if team.id == workspace.selectedTeamID {
                                     // The selected team is said by the trait below, not by the picture.
                                     Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityHidden(true)

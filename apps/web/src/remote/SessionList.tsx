@@ -45,10 +45,11 @@ export function SessionList({ locale, client, onOpen }: SessionListProps) {
 }
 
 /** One session in a list; a Bot's chats are listed with it too. */
-export function SessionRow({ locale, session, onOpen }: { locale: Locale; session: RemoteSessionSummary; onOpen(sessionId: string): void }) {
+export function SessionRow({ locale, session, current = false, onOpen }: { locale: Locale; session: RemoteSessionSummary; current?: boolean; onOpen(sessionId: string): void }) {
   return (
     <li>
-      <button type="button" className="rc-row rc-row-button" onClick={() => onOpen(session.session_id)}>
+      <button type="button" className="rc-row rc-row-button" aria-current={current ? 'page' : undefined}
+        onClick={() => { if (!current) onOpen(session.session_id); }}>
         <span className="rc-row-main">
           <strong>{session.title || t(locale, 'untitled')}</strong>
           <span className="rc-row-sub">

@@ -227,7 +227,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   const selectTab = (id: BotTab) => {
     if (id === tab) return;
     setTab(id);
-    tabsRef.current?.closest('.bots-page')?.scrollTo({ top: 0 });
+    tabsRef.current?.closest('.bots-page')?.scrollTo({ top: 0, behavior: 'instant' });
   };
 
   const tabKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -276,7 +276,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
         </div>
       </div>
       <div className="bots-tabpanel" role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-tab-${tab}`} tabIndex={0}>
-        {tab !== 'market' || !state.bot ? <h2 className="bots-detail-section-title">{tabLabel(tab)}</h2> : null}
+        <h2 className="bots-detail-section-title" id={`${tabsId}-title`}>{tabLabel(tab)}</h2>
         {tab === 'general' && state.phase !== 'ready' && description ? <p className="bots-detail-description">{description}</p> : null}
         {unisolated ? <p role="alert" className="bots-problem">{tr('bots_sandbox_unavailable')} {tr('bots_sandbox_unavailable_hint')}
           {tab !== 'sandbox' ? <button type="button" onClick={() => selectTab('sandbox')}>{tr('bots_sandbox_open_settings')}</button> : null}</p> : null}
@@ -288,18 +288,22 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
         {tab === 'tasks' ? <BotTasksPanel controller={tasks} opening={opening} disabled={sessionLoading}
           onOpen={(task) => void openWith(task.taskId, () => onOpenTaskChat(task.botId, task.sessionId))} /> : null}
         {tab === 'memory' ? <BotMemoryPanel controller={memory} /> : null}
-        {tab === 'market' && state.bot ? <BotMarketPanel api={api} bot={state.bot} title={tabLabel('market')} onInstalled={(bot) => bots.put(bot)} /> : null}
+        {tab === 'market' && state.bot ? <BotMarketPanel api={api} bot={state.bot} titleId={`${tabsId}-title`} onInstalled={(bot) => bots.put(bot)} /> : null}
         {tab === 'skills' ? <BotSkillsPanel controller={skills} /> : null}
         {tab === 'folders' ? <BotWorkspaceRequestsPanel controller={requests} botId={botId} onApproved={(bot) => editor.adopt(bot)} /> : null}
         {DRAFT_TABS.has(tab) && state.phase === 'ready' ? <>
           {tab === 'general' ? <BotGeneralFields draft={state.draft} problems={problems} models={models} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
           {tab === 'persona' ? <BotPersonaField draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
-          {tab === 'folders' ? <BotFoldersField draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} pickFolder={pickFolder} saved={state.bot?.workspaces}
-            chatDisabled={opening !== undefined || sessionLoading} onNewChat={(workspaceId) => void openIn(workspaceId)} onChange={(change) => editor.setDraft(change)} /> : null}
+          {tab === 'folders' ? <div className="bots-settings-card">
+            <BotFoldersField draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} pickFolder={pickFolder} saved={state.bot?.workspaces}
+              chatDisabled={opening !== undefined || sessionLoading} onNewChat={(workspaceId) => void openIn(workspaceId)} onChange={(change) => editor.setDraft(change)} />
+          </div> : null}
           {tab === 'permissions' ? <>
             <BotPermissionField draft={state.draft} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} />
             <BotRemoteField draft={state.draft} availability={remoteAvailability} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} />
-            <BotAcceptField draft={state.draft} problems={problems} peers={peers === undefined ? undefined : known.bots.filter((bot) => bot.botId !== botId)} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} />
+            <div className="bots-settings-card">
+              <BotAcceptField draft={state.draft} problems={problems} peers={peers === undefined ? undefined : known.bots.filter((bot) => bot.botId !== botId)} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} />
+            </div>
           </> : null}
           {tab === 'sandbox' && sandbox ? <BotSandboxField draft={state.draft} problems={problems} availability={sandbox} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}
           {tab === 'scope' ? <BotScopeTab draft={state.draft} problems={problems} disabled={state.save.kind === 'saving'} onChange={(change) => editor.setDraft(change)} /> : null}

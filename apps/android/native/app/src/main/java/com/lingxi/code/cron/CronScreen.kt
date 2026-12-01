@@ -62,6 +62,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Calendar
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 private data class SchedulePreset(val label: String, val cron: String)
 
@@ -208,7 +209,7 @@ fun CronScreen(
                             FilterChip(selected = filter == item, onClick = { filter = item }, label = { Text(cronTaskStatusLabel(item)) })
                         }
                     }
-                    OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.cron_search_tasks)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.cron_search_tasks)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
                     Button(onClick = { navigate { create() } }) { Text(stringResource(R.string.common_create)) }
                     if (state.loading) CircularProgressIndicator()
                     state.tasks.filter { task ->
@@ -233,8 +234,8 @@ fun CronScreen(
                         change(automation.change("status", it).change("statusReason", null))
                     }
                     automation.statusReason?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    OutlinedTextField(automation.name, { change(automation.change("name", it)) }, label = { Text(stringResource(R.string.cron_task_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(prompt, { prompt = it; dirty = true }, label = { Text(stringResource(R.string.cron_prompt_field_label)) }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(automation.name, { change(automation.change("name", it)) }, label = { Text(stringResource(R.string.cron_task_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
+                    OutlinedTextField(prompt, { prompt = it; dirty = true }, label = { Text(stringResource(R.string.cron_prompt_field_label)) }, minLines = 3, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
                     Text(stringResource(R.string.session_details_button), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     androidx.compose.material3.OutlinedCard(
                         modifier = Modifier.fillMaxWidth(),
@@ -283,7 +284,7 @@ fun CronScreen(
                         schedulePresets().forEach { preset -> AssistChip(onClick = { cronExpr = preset.cron; recurring = true; dirty = true }, label = { Text(preset.label) }) }
                         AssistChip(onClick = { openOneShotDateTimePicker(context) { cronExpr = it; recurring = false; dirty = true } }, label = { Text(stringResource(R.string.cron_one_time_datetime_button)) })
                     }
-                    OutlinedTextField(cronExpr, { cronExpr = it; dirty = true }, label = { Text(stringResource(R.string.cron_advanced_expression_label)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(cronExpr, { cronExpr = it; dirty = true }, label = { Text(stringResource(R.string.cron_advanced_expression_label)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Switch(recurring, { recurring = it; dirty = true })
                         Text(stringResource(if (recurring) R.string.cron_recurring_toggle else R.string.cron_run_once_toggle))

@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * The import preview of a `lingxi://import/...` link: a full-screen page the shell shows above whichever
@@ -67,7 +68,7 @@ internal fun DeepLinkImportPage(link: DeepLink, bridge: SettingsEngineBridge, on
             Text(stringResource(R.string.settings_link_import_title_fmt, kindLabel), style = MaterialTheme.typography.headlineSmall)
             Text(stringResource(R.string.settings_link_import_intro))
             SingleChoiceRow(listOf("user", "project"), scope, { scope = it; reviewed = null })
-            OutlinedTextField(draft, { draft = it; reviewed = null }, label = { Text(stringResource(R.string.settings_link_import_proposal)) }, modifier = Modifier.fillMaxWidth(), minLines = 6, readOnly = applied)
+            OutlinedTextField(draft, { draft = it; reviewed = null }, label = { Text(stringResource(R.string.settings_link_import_proposal)) }, modifier = Modifier.fillMaxWidth(), minLines = 6, readOnly = applied, colors = lingxiOutlinedColors())
             Button(enabled = !applied && state.connected && state.pending == null && !state.savingSettings, onClick = {
                 coroutine.launch {
                     runCatching {

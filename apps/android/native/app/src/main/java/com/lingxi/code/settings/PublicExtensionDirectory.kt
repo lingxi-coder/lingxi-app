@@ -73,6 +73,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import kotlinx.coroutines.launch
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /** One shared public-directory record. Config is retained as JSON until the user opens the form. */
 internal data class PublicExtensionEntry(
@@ -424,6 +425,7 @@ internal fun PublicExtensionDirectory(
             singleLine = true,
             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
             modifier = Modifier.fillMaxWidth().testTag("settings.extensions.public.search"),
+            colors = lingxiOutlinedColors(),
         )
         if (selectedEntry == null && categories.size > 2) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             categories.forEach { (key, label) ->

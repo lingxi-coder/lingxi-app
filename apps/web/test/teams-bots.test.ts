@@ -53,6 +53,26 @@ test('Quota and host failures are permanent pending errors and never automatical
   }
 });
 
+test('permanent attachment errors leave the failed bubble and let later messages through', async context => {
+  for (const code of ['ATTACHMENT_REQUIRED', 'ATTACHMENT_LIMIT', 'ATTACHMENT_TYPE', 'UPLOAD_EXPIRED']) {
+    const { fake, model } = fixture();
+    context.after(() => model.close());
+    let attempts = 0;
+    fake.messages = async <T>(command: MessageCommand) => {
+      if (command.action === 'submit' && ++attempts === 1) throw new Error(code);
+      return {} as T;
+    };
+    await model.start();
+    model.select('test-chat');
+    await model.queue('create', 'With an attachment', 'message001', undefined, [], ['upload_001']);
+    await until(() => model.state.outbox[0]?.error === code);
+    await model.queue('create', 'Next message');
+    await until(() => attempts === 2 && model.state.outbox.length === 1);
+    assert.equal(model.state.outbox[0]?.error, code);
+    model.close();
+  }
+});
+
 test('host-unavailable messages can be retried explicitly with their original command identity', async context => {
   const { fake, model } = fixture(); context.after(() => model.close());
   const calls: MessageCommand[] = []; let hostReady = false;

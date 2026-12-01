@@ -63,6 +63,7 @@ class TeamsStreamLogicTest {
 
     @Test fun aRecalledMessageStartsAFreshRunForTheNextOne() {
         val list = messages(stream.getJSONArray("messages"))
+        assertNull(TeamsStreamLogic.firstUnreadMessage(list.filter { it.recalled }, 0, uid))
         val rows = TeamsStreamLogic.buildStreamRows(list, 10, uid, now, utc).filterIsInstance<StreamRow.Message>().associateBy { it.message.id }
         assertEquals(true, rows.getValue("m7").grouped)
         assertEquals(false, rows.getValue("m8").grouped)

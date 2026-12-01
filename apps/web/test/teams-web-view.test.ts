@@ -32,37 +32,33 @@ async function open(context: TestContext) {
 const layout = (workspace: TeamsWorkspace, more: Record<string, unknown> = {}) => (snapshot: TeamsSnapshot) =>
   createElement(TeamsWorkspaceLayout, { teams: { workspace, snapshot, signedIn: true }, locale: 'en', ...more } as never);
 
-scenario('layout: the team menu opens main content settings, and channel details stay beside the conversation', async context => {
+scenario('layout: the team menu and channel header open the unified panel', async context => {
   const { workspace } = await open(context);
   const page = await mount(workspace, layout(workspace)); context.after(() => page.unmount());
-  assert.equal(page.oneByClass('teams-web-body').props['data-pane'], 'conversation');
-  assert.equal(page.byClass('tw-sidebar').length, 1); assert.equal(page.find(node => node.type === 'aside').length, 0, 'the details start closed');
+  const drawer = () => page.byClass('tw-drawer');
+  const selectedSection = () => page.find(node => node.type === 'button' && node.props['aria-selected'] === true).map(textOf);
+  assert.equal(drawer().length, 0);
   await page.click(page.oneByClass('tw-switcher'));
   await page.click(page.find(node => node.props.role === 'menuitem' && textOf(node) === 'Team members & settings')[0]);
-  const drawer = () => page.find(node => node.type === 'aside');
-  const selectedSection = () => page.find(node => node.type === 'button' && node.props['aria-current'] === 'page').map(textOf);
-  assert.equal(drawer().length, 0);
-  assert.equal(page.byClass('tw-team-settings-page').length, 1);
+  assert.equal(drawer().length, 1);
+  assert.equal(drawer()[0].props['aria-label'], 'Team settings');
   assert.equal(page.oneByClass('tw-settings-underlay').props.inert, '');
   assert.ok(selectedSection().includes('General'));
   await page.click(page.button('Bots'));
   assert.ok(selectedSection().includes('Bots'));
-  await page.click(page.oneByLabel('Back from team settings'));
-  assert.equal(page.byClass('tw-team-settings-page').length, 0);
-  await page.click(page.oneByClass('tw-switcher'));
-  await page.click(page.find(node => node.props.role === 'menuitem' && textOf(node) === 'Team members & settings')[0]);
-  assert.ok(selectedSection().includes('General'));
-  await page.click(page.oneByLabel('Back from team settings'));
+  await page.click(page.oneByLabel('Back to Team Home'));
+  assert.equal(drawer().length, 0);
   workspace.selectConversation('chan-general'); await settle(); await page.during(() => undefined);
-  const toggle = () => page.find(node => node.type === 'button' && node.props['aria-pressed'] !== undefined && node.props['aria-label'] === 'Channel details')[0]!;
-  assert.equal(toggle().props['aria-pressed'], false);
-  await page.click(toggle()); assert.equal(drawer().length, 1); assert.equal(toggle().props['aria-pressed'], true);
-  assert.equal(drawer()[0].props['aria-label'], 'Channel details');
+  const toggle = () => page.find(node => node.type === 'button' && node.props.className === 'tw-icon-btn' && node.props['aria-label'] === 'Channel details and settings')[0]!;
+  assert.equal(toggle().props['aria-expanded'], false);
+  await page.click(toggle());
+  assert.equal(drawer()[0].props['aria-label'], 'Channel details and settings');
+  assert.ok(selectedSection().includes('Members'));
   assert.match(textOf(drawer()[0]), /Bob/);
-  await page.click(page.oneByLabel('Channel settings')); assert.equal(drawer().length, 0);
-  assert.match(page.text(), /General.*Posting.*Members/);
-  await page.click(page.oneByLabel('Back to channel'));
-  assert.ok(page.oneByLabel('Channel settings'));
+  await page.click(page.button('Team'));
+  assert.equal(drawer()[0].props['aria-label'], 'Team settings');
+  await page.click(page.oneByLabel('Back to conversation'));
+  assert.equal(drawer().length, 0);
 });
 
 scenario('layout: on a phone the sidebar and the conversation take turns, and the conversation has a way back', async context => {
@@ -76,6 +72,7 @@ scenario('layout: on a phone the sidebar and the conversation take turns, and th
   assert.equal(snapshot().selectedConversationId, 'chan-general'); assert.equal(body().props['data-pane'], 'conversation');
   await page.click(page.oneByClass('tw-conv-identity-button'));
   assert.equal(page.find(node => node.type === 'aside').length, 1);
+  await page.click(page.oneByLabel('Back to conversation')); assert.equal(body().props['data-pane'], 'conversation');
   await page.click(page.oneByClass('teams-web-back')); assert.equal(body().props['data-pane'], 'list');
   assert.equal(page.find(node => node.type === 'aside').length, 0, 'the details do not cover the list');
   assert.equal(snapshot().selectedConversationId, 'chan-general', 'going back leaves the conversation open for the wide layout');
@@ -212,4 +209,43 @@ scenario('layout: the conversation header shares its link; a copy says so, and a
   fail = true;
   await page.click(page.oneByLabel('Share link'));
   assert.equal(textOf(page.oneByClass('tw-link-share-status')), 'Couldn’t copy the link');
+});
+
+scenario('panel targets wait for both route and directory, and a newer request supersedes a removed target', async context => {
+  const { workspace, snapshot } = await open(context);
+  const { useTeamsPanel } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsSurface')>('TeamSettingsSurface');
+  const original = snapshot();
+  const a = conversation('chan-general'), b = conversation('chan-design'), c = conversation('chan-release');
+  let current: TeamsSnapshot = { ...original, conversation: a, selectedConversationId: a.id, conversations: [a, b, c] };
+  let routeId = a.id;
+  let controller!: ReturnType<typeof useTeamsPanel>;
+  function Probe() {
+    controller = useTeamsPanel(current, 50, { teamId: original.team!.id, conversationId: routeId });
+    return createElement('div', { 'data-mode': controller.mode });
+  }
+  const page = await mount(workspace, () => createElement(Probe));
+  context.after(() => page.unmount());
+  const openTarget = (conversationId: string) => controller.show({ scope: 'conversation', teamId: original.team!.id, conversationId });
+  await page.during(() => openTarget(b.id));
+  assert.equal(controller.open, false, 'A cannot be shown for B');
+  await page.during(() => openTarget(c.id));
+  current = { ...current, conversation: b, selectedConversationId: b.id };
+  await page.during(() => controller.setExpanded(true));
+  assert.equal(controller.open, false, 'late selected B cannot replace C');
+  current = { ...current, conversation: c, selectedConversationId: c.id };
+  await page.during(() => controller.setExpanded(false));
+  assert.equal(controller.open, false, 'workspace C is insufficient while the route still names A');
+  routeId = c.id;
+  await page.during(() => controller.setExpanded(true));
+  assert.equal(controller.open, true);
+  routeId = b.id;
+  await page.during(() => openTarget(b.id));
+  assert.equal(controller.open, false, 'a URL update alone cannot confirm the workspace selection');
+  current = { ...current, conversation: b, selectedConversationId: b.id };
+  await page.during(() => controller.setExpanded(false));
+  assert.equal(controller.open, true);
+  current = { ...current, conversations: [b, c], messagingConnecting: false, loading: false, offline: false };
+  await page.during(() => openTarget(a.id));
+  assert.equal(controller.open, false);
+  assert.equal(controller.hasSession, false, 'an unavailable target is cleared');
 });

@@ -8,8 +8,71 @@ import { getFirestore, connectFirestoreEmulator, disableNetwork, enableNetwork, 
 import { prefetchFirestoreMessages, readFirestoreMessagePage, watchFirestoreMessages } from '../../../packages/teams/firestore.js';
 import { emptyProjection, applyMessageSnapshot, TeamMessaging, type MessageApi, type MessageSnapshot } from '../../../packages/teams/messages.js';
 import { memoryStorage } from './support/fakeTeams.js';
+import { withDirectoryReads } from '../../../packages/teams/directory-reads.js';
 
 const enabled = !!process.env.FIRESTORE_EMULATOR_HOST && !!process.env.FIREBASE_AUTH_EMULATOR_HOST;
+test('directory streams a newest channel outside the first 50 IDs and refreshes its unopened unread count by shard', { skip: !enabled, timeout: 45000 }, async () => {
+  const backend = createRequire(new URL('../../firebase/package.json', import.meta.url));
+  // @ts-expect-error The emulator exercises the production JavaScript read handler.
+  const { TeamMessagesStore } = await import('../../firebase/src/team-messages.mjs');
+  // @ts-expect-error The emulator exercises the production JavaScript inbox projection.
+  const { InboxStore } = await import('../../firebase/src/inbox-store.mjs');
+  const projectId = 'demo-lingxi-teams-t0', uid = 'directory-reader', peer = 'directory-writer', teamId = 'directory-team';
+  const adminApp = backend('firebase-admin/app').initializeApp({ projectId }, 'directory-reads');
+  const admin = backend('firebase-admin/firestore').getFirestore(adminApp);
+  const app = initializeApp({ projectId, apiKey:'emulator-only', appId:'directory-reads' }, 'directory-reads');
+  const auth = initializeAuth(app, { persistence:inMemoryPersistence }), db = getFirestore(app);
+  const [host, port] = process.env.FIRESTORE_EMULATOR_HOST!.split(':'); assert.equal(host, '127.0.0.1');
+  connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}`, { disableWarnings:true });
+  connectFirestoreEmulator(db, host, Number(port));
+  const scope = { teamId, generation:1 }, id = 'zzz-active-channel';
+  const store = new TeamMessagesStore(admin), inbox = new InboxStore(admin);
+  const calls: string[][] = [], events: MessageSnapshot[] = [];
+  let stop: (() => void) | undefined;
+  async function until(check: (rows: Extract<MessageSnapshot, {kind:'directory'}>['conversations']) => boolean) {
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline) {
+      assert.equal(events.find(e => e.kind === 'error'), undefined);
+      const page = events.filter(e => e.kind === 'directory').at(-1);
+      if (page?.kind === 'directory' && !page.fromCache && check(page.conversations)) return;
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    assert.fail('Directory state timed out');
+  }
+  try {
+    const root = admin.doc('teams/' + teamId), batch = admin.batch();
+    batch.set(root, {state:'active'});
+    for (const member of [uid, peer]) batch.set(root.collection('members').doc(member), {role:'member', generation:1, joinedAt:new Date(0)});
+    for (const name of [...Array.from({ length:50 }, (_, n) => 'empty-chat-' + n), id]) {
+      batch.set(root.collection('conversations').doc(name), { kind:'channel', title:name, participants:['user:' + uid, 'user:' + peer],
+        memberUids:[uid, peer], lastMessage:null, lastChangeSeq:0, lastSeq:0 });
+    }
+    await batch.commit();
+    await signInWithCustomToken(auth, await backend('firebase-admin/auth').getAuth(adminApp).createCustomToken(uid));
+    const watch = withDirectoryReads(uid, (scope, id, next) =>
+      watchFirestoreMessages(firestore, db, uid, scope, id, next, () => auth.currentUser?.uid === uid),
+      (scope, conversationIds) => {
+        calls.push(conversationIds);
+        return store.execute({ uid }, { ...scope, action:'readStates', conversationIds });
+      });
+    stop = watch(scope, '', e => events.push(e));
+    await until(rows => rows.length === 50 && rows.every(row => row.personalMissing));
+    assert.ok(!events.some(e => e.kind === 'messages'));
+    await store.execute({ uid:peer }, { ...scope, action:'mutate', conversationId:id, operation:'create',
+      messageId:'directory-message', changeId:'directory-change', text:'New arrival' });
+    const ref = { kind:'team', sourceId:teamId, conversationId:id };
+    await inbox.fold(uid, ref);
+    await until(rows => rows.length === 50 && rows.some(row => row.id === id && row.lastMessage?.preview === 'New arrival' && row.unreadCount === 1));
+    const callsBeforeRead = calls.length;
+    await inbox.execute(uid, { action:'markRead', key:'team:' + teamId + ':' + id, generation:1, through:1, manualUnreadRevision:0 });
+    await until(rows => rows.some(row => row.id === id && row.lastReadSeq === 1 && row.unreadCount === 0));
+    const incremental = calls.slice(callsBeforeRead);
+    assert.ok(incremental.some(ids => ids.includes(id)));
+    assert.ok(incremental.every(ids => ids.length < 50), 'only changed shard members are fetched again');
+    assert.ok(calls.every(ids => ids.length <= 51 && new Set(ids).size === ids.length));
+  } finally { stop?.(); await terminate(db); await deleteApp(app); await admin.terminate(); await backend('firebase-admin/app').deleteApp(adminApp); }
+});
+
 test('SDK stream: a pre-create directory delivered after the create ACK keeps the new channel selected', { skip: !enabled, timeout: 45000 }, async context => {
   // The renderer keeps its verified membership lease across Firestore subscriptions.
   const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');

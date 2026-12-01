@@ -37,10 +37,11 @@ function fakeConversationSpaces() {
 test('Host disposal keeps credential publication available until account cleanup settles', async () => {
   for (const failed of [false, true]) {
     const drain = deferred();
+    const catalogDrain = deferred();
     let disposed = false;
     let published = false;
     const catalog = {
-      dispose: () => { disposed = true; },
+      dispose: () => { disposed = true; return catalogDrain.promise; },
       publishProviderAccountCredentialVersion: async () => {
         assert.equal(disposed, false, 'an admitted credential write must retain its metadata helper');
         published = true;
@@ -48,7 +49,8 @@ test('Host disposal keeps credential publication available until account cleanup
     };
     const host = new HostController({} as any, {} as any, new DiagnosticBuffer(), catalog as any,
       { handle: () => {}, removeHandler: () => {} } as any);
-    host.dispose(drain.promise);
+    let stopped = false;
+    const stopping = host.dispose(drain.promise).then(() => { stopped = true; });
     assert.equal(disposed, false);
     await catalog.publishProviderAccountCredentialVersion();
     if (failed) drain.reject(new Error('account cleanup failed after publication'));
@@ -56,6 +58,9 @@ test('Host disposal keeps credential publication available until account cleanup
     await drain.promise.catch(() => {});
     assert.equal(published, true);
     assert.equal(disposed, true, 'the helper is retired after either cleanup outcome');
+    assert.equal(stopped, false, 'host disposal still waits for the catalog to drain');
+    catalogDrain.resolve();
+    await stopping;
   }
 });
 

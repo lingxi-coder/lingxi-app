@@ -6,16 +6,22 @@ import type { MessageApi } from './messages.js';
  * carries it. Its bytes are read back through the service every time, so they are only ever shown to someone who reads that conversation now.
  */
 export const ATTACHMENT_PART_BYTES = 700 * 1024, ATTACHMENT_FILE_BYTES = 10 * 1024 * 1024, ATTACHMENT_MESSAGE_FILES = 5, ATTACHMENT_MESSAGE_BYTES = 20 * 1024 * 1024;
-export const ATTACHMENT_TYPES = ['image/png', 'image/jpeg', 'application/pdf', 'text/plain'] as const;
+export const ATTACHMENT_WRITE_PARTS = 3, ATTACHMENT_READ_PARTS = 5;
+export const MEDIA_ATTACHMENT_TYPES = ['audio/wav', 'video/mp4'] as const;
+export const ATTACHMENT_TYPES = ['image/png', 'image/jpeg', 'application/pdf', 'text/plain', ...MEDIA_ATTACHMENT_TYPES] as const;
+export const isMediaAttachment = ({ mime }: { mime: string }): boolean => (MEDIA_ATTACHMENT_TYPES as readonly string[]).includes(mime);
+export const supportsMediaAttachments = (kind: string): boolean => kind === 'channel' || kind === 'dm' || kind === 'bot_dm';
+export const VIDEO_ATTACHMENT_ACCEPT = 'video/mp4,.mp4';
+export const MEDIA_ATTACHMENT_ACCEPT = `${VIDEO_ATTACHMENT_ACCEPT},audio/wav,.wav`;
 export type AttachmentType = typeof ATTACHMENT_TYPES[number];
 /** What a file picker is asked for. */
 export const PHOTO_ATTACHMENT_ACCEPT = 'image/png,image/jpeg,.png,.jpg,.jpeg';
 export const ATTACHMENT_ACCEPT = `${PHOTO_ATTACHMENT_ACCEPT},application/pdf,text/plain,.pdf,.txt,.md,.csv,.log`;
-/** A file as a message carries it. `revoked`: its sender took it back and its bytes are gone. */
+/** A file as a message carries it. `revoked`: its sender took it back and its bytes are inaccessible. */
 export interface MessageAttachment { attachmentId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string; revoked?: boolean }
-export interface UploadView { uploadId: string; state: 'uploading' | 'verified' | 'attached' | 'failed' | 'revoked'; parts: number; partBytes: number; expiresAt?: number; code?: string }
+export interface UploadView { uploadId: string; state: 'uploading' | 'verified' | 'attached' | 'failed' | 'cancelled' | 'revoked'; parts: number; partBytes: number; received?: number[]; expiresAt?: number; code?: string }
 /** A file in an unsent message. `sent` is how many of its bytes the service has. */
-export interface DraftFile { uploadId: string; name: string; mime: AttachmentType; byteLength: number; state: 'uploading' | 'ready' | 'failed'; sent: number; error?: string }
+export interface DraftFile { uploadId: string; name: string; mime: AttachmentType; byteLength: number; state: 'uploading' | 'ready' | 'failed'; sent: number; error?: string; retryable?: boolean; voicePreview?: Blob }
 export type FileRefusal = 'ATTACHMENT_TYPE' | 'ATTACHMENT_EMPTY' | 'ATTACHMENT_TOO_LARGE' | 'ATTACHMENT_COUNT' | 'ATTACHMENT_TOTAL';
 
 const TEXT_NAMES = /\.(txt|md|markdown|csv|log)$/iu;
@@ -23,9 +29,13 @@ const TEXT_NAMES = /\.(txt|md|markdown|csv|log)$/iu;
 export function attachmentType(name: string, type: string): AttachmentType | undefined {
   const given = type.toLowerCase().split(';')[0]!.trim();
   if (given === 'image/png' || given === 'image/jpeg' || given === 'application/pdf') return given;
+  if (given === 'video/mp4' || given === 'audio/wav') return given;
+  if (given === 'audio/x-wav' || given === 'audio/wave' || given === 'audio/vnd.wave') return 'audio/wav';
   if (given === 'image/jpg') return 'image/jpeg';
   if (given === 'text/plain' || given === 'text/markdown' || given === 'text/csv') return 'text/plain';
-  if (given) return undefined;
+  if (given && given !== 'application/octet-stream') return undefined;
+  if (/\.mp4$/iu.test(name)) return 'video/mp4';
+  if (/\.wav$/iu.test(name)) return 'audio/wav';
   if (/\.png$/iu.test(name)) return 'image/png';
   if (/\.jpe?g$/iu.test(name)) return 'image/jpeg';
   if (/\.pdf$/iu.test(name)) return 'application/pdf';
@@ -53,47 +63,81 @@ export function fileSize(bytes: number, locale = 'en-US'): string {
  * Which of the chosen files go into a draft that already holds `draft`, in the order they were chosen, and why each of the others
  * does not: not a kind Teams takes, empty, over 10 MiB, a sixth file, or more than 20 MiB together.
  */
-export function admitFiles<F extends { name: string; type: string; size: number }>(draft: readonly Pick<DraftFile, 'byteLength'>[], files: readonly F[]): {
-  accepted: { file: F; name: string; mime: AttachmentType }[]; refused: { name: string; code: FileRefusal }[];
+export function admitFiles<F extends { name: string; type: string; size: number }>(draft: readonly Pick<DraftFile, 'byteLength'>[], files: readonly F[], allowMedia = true): {
+  accepted: { file: F; name: string; mime: AttachmentType }[]; refused: { name: string; code: FileRefusal; byteLength?: number }[];
 } {
-  const accepted: { file: F; name: string; mime: AttachmentType }[] = [], refused: { name: string; code: FileRefusal }[] = [];
+  const accepted: { file: F; name: string; mime: AttachmentType }[] = [], refused: { name: string; code: FileRefusal; byteLength?: number }[] = [];
   let count = draft.length, total = draft.reduce((sum, file) => sum + file.byteLength, 0);
   for (const file of files) {
     const mime = attachmentType(file.name, file.type), name = attachmentName(file.name);
-    const code: FileRefusal | undefined = !mime ? 'ATTACHMENT_TYPE' : file.size === 0 ? 'ATTACHMENT_EMPTY' : file.size > ATTACHMENT_FILE_BYTES ? 'ATTACHMENT_TOO_LARGE'
+    const code: FileRefusal | undefined = !mime || (!allowMedia && isMediaAttachment({ mime })) ? 'ATTACHMENT_TYPE' : file.size === 0 ? 'ATTACHMENT_EMPTY' : file.size > ATTACHMENT_FILE_BYTES ? 'ATTACHMENT_TOO_LARGE'
       : count >= ATTACHMENT_MESSAGE_FILES ? 'ATTACHMENT_COUNT' : total + file.size > ATTACHMENT_MESSAGE_BYTES ? 'ATTACHMENT_TOTAL' : undefined;
-    if (code) { refused.push({ name, code }); continue; }
+    if (code) {
+      const byteLength = code === 'ATTACHMENT_TOTAL' ? total + file.size : code === 'ATTACHMENT_TOO_LARGE' ? file.size : undefined;
+      refused.push({ name, code, ...(byteLength !== undefined ? { byteLength } : {}) });
+      continue;
+    }
     accepted.push({ file, name, mime: mime! }); count += 1; total += file.size;
   }
   return { accepted, refused };
 }
 
+/** The PCM format shared by the recorder and the upload validator. */
+export function isTeamVoiceWav(bytes: Uint8Array): boolean {
+  if (bytes.length < 46) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u16 = (at: number) => view.getUint16(at, true), u32 = (at: number) => view.getUint32(at, true);
+  if (view.getUint32(0) !== 0x52494646 || view.getUint32(8) !== 0x57415645 || u32(4) !== bytes.length - 8) return false;
+  let format = false, samples = false;
+  for (let at = 12; at < bytes.length;) {
+    if (at + 8 > bytes.length) return false;
+    const kind = view.getUint32(at), size = u32(at + 4), start = at + 8;
+    at = start + size + size % 2;
+    if (at > bytes.length) return false;
+    if (kind === 0x666d7420) {
+      if (format || size < 16 || u16(start) !== 1 || u16(start + 2) !== 1 || u32(start + 4) !== 16_000 ||
+        u32(start + 8) !== 32_000 || u16(start + 12) !== 2 || u16(start + 14) !== 16) return false;
+      format = true;
+    }
+    if (kind === 0x64617461) {
+      if (samples || !format || !size || size % 2 || size > 60 * 32_000) return false;
+      samples = true;
+    }
+  }
+  return format && samples;
+}
+
 const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, '0')).join('');
-/** A view of `bytes` whose buffer is exactly those bytes, as WebCrypto wants it. */
-const exact = (bytes: Uint8Array): ArrayBuffer => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-export const sha256Hex = async (bytes: Uint8Array): Promise<string> => hex(await crypto.subtle.digest('SHA-256', exact(bytes)));
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const view = bytes.buffer instanceof ArrayBuffer
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : Uint8Array.from(bytes);
+  return hex(await crypto.subtle.digest('SHA-256', view));
+}
+// These typed-array codecs are available in newer engines. Keep the existing
+// string codec for Web engines that have not shipped them yet.
+const typedBase64 = Uint8Array.prototype as {
+  toBase64?: () => string;
+  setFromBase64?: (data: string) => { read: number; written: number };
+};
 function base64(bytes: Uint8Array): string {
+  if (typedBase64.toBase64) return typedBase64.toBase64.call(bytes);
   let text = '';
   for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
   return btoa(text);
 }
-function fromBase64(text: string): Uint8Array {
-  const raw = atob(text), bytes = new Uint8Array(raw.length);
-  for (let index = 0; index < raw.length; index += 1) bytes[index] = raw.charCodeAt(index);
-  return bytes;
-}
 /** Answers that will not change by asking again. Anything else (no connection, a busy service) is tried again. */
 const FINAL = /^(UPLOAD_|ATTACHMENT_|CONVERSATION_REQUIRED$|MEMBERSHIP_REQUIRED$|STALE_MEMBERSHIP$|INVALID_|SIGN_IN_REQUIRED$|REQUEST_TOO_LARGE$|COMMAND_ID_CONFLICT$)/u;
-const codeOf = (error: unknown) => error instanceof Error ? error.message : '';
+export const isFinalUploadError = (error: unknown): boolean => error instanceof Error && FINAL.test(error.message);
 async function insist<T>(signal: AbortSignal | undefined, wait: (ms: number) => Promise<void>, step: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     signal?.throwIfAborted();
     try { return await step(); }
-    catch (error) { if (attempt >= 3 || FINAL.test(codeOf(error)) || signal?.aborted) throw error; await wait(500 * 2 ** attempt); }
+    catch (error) { if (attempt >= 3 || isFinalUploadError(error) || signal?.aborted) throw error; await wait(500 * 2 ** attempt); }
   }
 }
 type Api = Pick<MessageApi, 'messages'>;
-export interface UploadOptions { signal?: AbortSignal; onProgress?(sent: number): void; /** Test seam: the pause before a step is tried again. */ wait?(ms: number): Promise<void> }
+export interface UploadOptions { signal?: AbortSignal; onCreated?(): void; onProgress?(sent: number): void; /** Test seam: the pause before a step is tried again. */ wait?(ms: number): Promise<void> }
 
 /**
  * Upload one file for one conversation and have it checked. Each step has its own stable command id, so a step repeated after a lost
@@ -102,30 +146,74 @@ export interface UploadOptions { signal?: AbortSignal; onProgress?(sent: number)
  */
 export async function uploadAttachment(api: Api, scope: ExecutionScope, conversationId: string, uploadId: string,
   file: { name: string; mime: AttachmentType; bytes: Uint8Array }, options: UploadOptions = {}): Promise<void> {
-  const { signal, onProgress } = options, wait = options.wait ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const { signal, onCreated, onProgress } = options, wait = options.wait ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  signal?.throwIfAborted();
+  if (file.mime === 'audio/wav' && !isTeamVoiceWav(file.bytes)) throw new Error('ATTACHMENT_VOICE_FORMAT');
   const sha256 = await sha256Hex(file.bytes);
+  // A cancellation waits for the creation acknowledgement before releasing the draft on the server.
   const created = await insist(signal, wait, () => api.messages<UploadView>(executionCommand(scope, 'createUpload',
     { conversationId, uploadId, name: file.name, mime: file.mime, byteLength: file.bytes.length, sha256 }, `${uploadId}_c`)));
+  onCreated?.();
+  signal?.throwIfAborted();
   if (created.state === 'verified') { onProgress?.(file.bytes.length); return; }
   if (created.state !== 'uploading') throw new Error(created.code ?? 'UPLOAD_FAILED');
-  for (let index = 0; index < created.parts; index += 1) {
-    const data = base64(file.bytes.subarray(index * created.partBytes, (index + 1) * created.partBytes));
-    await insist(signal, wait, () => api.messages(executionCommand(scope, 'putUploadPart', { uploadId, index, data }, `${uploadId}_p${index}`)));
-    onProgress?.(Math.min(file.bytes.length, (index + 1) * created.partBytes));
+  if (created.partBytes !== ATTACHMENT_PART_BYTES || created.parts !== Math.ceil(file.bytes.length / ATTACHMENT_PART_BYTES)) {
+    throw new Error('UPLOAD_PART_INVALID');
   }
-  const checked = await insist(signal, wait, () => api.messages<UploadView>(executionCommand(scope, 'finalizeUpload', { uploadId }, `${uploadId}_f`)));
+  const received = new Set(created.received ?? []);
+  const partLength = (index: number) => Math.min(created.partBytes, file.bytes.length - index * created.partBytes);
+  let sent = 0;
+  for (const index of received) if (Number.isInteger(index) && index >= 0 && index < created.parts) sent += partLength(index);
+  if (sent) onProgress?.(sent);
+  for (let index = 0; index < created.parts; index += ATTACHMENT_WRITE_PARTS) {
+    const end = Math.min(index + ATTACHMENT_WRITE_PARTS, created.parts);
+    const indexes = Array.from({ length: end - index }, (_, offset) => index + offset);
+    const pending = indexes.filter(part => !received.has(part));
+    if (!pending.length) continue;
+    signal?.throwIfAborted();
+    const data = indexes.map(part => base64(file.bytes.subarray(part * created.partBytes, (part + 1) * created.partBytes)));
+    await insist(signal, wait, () => api.messages(executionCommand(scope, 'putUploadParts', { uploadId, index, data }, `${uploadId}_p${index}`), signal));
+    signal?.throwIfAborted();
+    sent += pending.reduce((size, part) => size + partLength(part), 0);
+    onProgress?.(sent);
+  }
+  const checked = await insist(signal, wait, () => api.messages<UploadView>(executionCommand(scope, 'finalizeUpload', { uploadId }, `${uploadId}_f`), signal));
+  signal?.throwIfAborted();
   if (checked.state !== 'verified') throw new Error(checked.code ?? 'UPLOAD_FAILED');
 }
 
 /** A file of a message, whole and checked against what the message says it is. Asked of the service every time; nothing is kept. */
-export async function downloadAttachment(api: Api, scope: ExecutionScope, file: MessageAttachment, signal?: AbortSignal): Promise<Uint8Array> {
-  const read = async (index: number) => { signal?.throwIfAborted();
-    return api.messages<{ parts: number; data: string }>(executionCommand(scope, 'readAttachmentPart', { attachmentId: file.attachmentId, index })); };
-  const first = await read(0), parts = [fromBase64(first.data)];
-  for (let index = 1; index < first.parts; index += 1) parts.push(fromBase64((await read(index)).data));
-  const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+export async function downloadAttachment(api: Api, scope: ExecutionScope, file: MessageAttachment, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+  signal?.throwIfAborted();
+  if (!Number.isSafeInteger(file.byteLength) || file.byteLength <= 0 || file.byteLength > ATTACHMENT_FILE_BYTES) throw new Error('ATTACHMENT_DAMAGED');
+  const bytes = new Uint8Array(file.byteLength), parts = Math.ceil(bytes.length / ATTACHMENT_PART_BYTES);
   let at = 0;
-  for (const part of parts) { bytes.set(part, at); at += part.length; }
-  if (bytes.length !== file.byteLength || await sha256Hex(bytes) !== file.sha256) throw new Error('ATTACHMENT_DAMAGED');
+  for (let index = 0; index < parts; index += ATTACHMENT_READ_PARTS) {
+    signal?.throwIfAborted();
+    const page = await api.messages<{ attachmentId: string; index: number; parts: number; data: string[] }>(
+      executionCommand(scope, 'readAttachmentParts', { attachmentId: file.attachmentId, index }), signal);
+    signal?.throwIfAborted();
+    if (page?.attachmentId !== file.attachmentId || page.index !== index || page.parts !== parts ||
+        !Array.isArray(page.data) || page.data.length !== Math.min(ATTACHMENT_READ_PARTS, parts - index)) throw new Error('ATTACHMENT_DAMAGED');
+    for (const data of page.data) {
+      const expected = Math.min(ATTACHMENT_PART_BYTES, bytes.length - at);
+      if (typeof data !== 'string' || data.length !== 4 * Math.ceil(expected / 3)) throw new Error('ATTACHMENT_DAMAGED');
+      try {
+        if (typedBase64.setFromBase64) {
+          const { read, written } = typedBase64.setFromBase64.call(bytes.subarray(at, at + expected), data);
+          if (read !== data.length || written !== expected) throw new Error('incomplete decode');
+        } else {
+          const raw = atob(data);
+          if (raw.length !== expected) throw new Error('incomplete decode');
+          for (let offset = 0; offset < raw.length; offset++) bytes[at + offset] = raw.charCodeAt(offset);
+        }
+      } catch {
+        throw new Error('ATTACHMENT_DAMAGED');
+      }
+      at += expected;
+    }
+  }
+  if (at !== bytes.length || await sha256Hex(bytes) !== file.sha256) throw new Error('ATTACHMENT_DAMAGED');
+  signal?.throwIfAborted();
   return bytes;
 }

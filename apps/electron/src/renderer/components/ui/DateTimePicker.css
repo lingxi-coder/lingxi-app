@@ -24,4 +24,4 @@
 .lx-date-dialog .lx-date-segments input { appearance: textfield; box-sizing: border-box; width: 46px; max-width: none; min-width: 0; padding: 6px 2px; border: 0; border-radius: 6px; background: transparent; color: var(--picker-text); font: inherit; font-size: 21px; text-align: center; font-variant-numeric: tabular-nums; }
 .lx-date-segments input::-webkit-inner-spin-button { appearance: none; }
 .lx-date-dialog .lx-date-segments input:focus { background: var(--picker-bg); color: var(--picker-accent); }
-.lx-date-picker button:focus-visible, .lx-date-dialog button:focus-visible, .lx-date-dialog input:focus-visible { outline: 2px solid var(--picker-accent); outline-offset: 2px; }
+.lx-date-picker button:focus-visible, .lx-date-dialog button:focus-visible, .lx-date-dialog input:focus-visible { outline: none; }

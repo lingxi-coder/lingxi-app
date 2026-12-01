@@ -213,7 +213,7 @@ test('adding a fifth file keeps the four existing draft attachments', async () =
     // Even a late callback cannot evict an existing attachment.
     await act(async () => { attachButtons()[4].props.onClick(); });
     const removed = renderer.root.findAllByProps({ 'aria-label': 'Remove file' });
-    assert.deepEqual(removed.map((button: any) => button.parent.children[0]), receipts.slice(0, 4).map(file => file.name));
+    assert.deepEqual(removed.map((button: any) => button.parent.findByType('span').props.title), receipts.slice(0, 4).map(file => file.name));
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     globalThis.document = originalDocument;
@@ -335,6 +335,7 @@ test('the actual remote route remounts session state for a different session or 
   // Run the real routing component with connector and leaf-view boundaries
   // substituted. Its element keys must isolate stateful session descendants.
   let account = { status: 'signedIn', uid: 'user-a', email: 'a@example.test' };
+  let requestedRoute: string | undefined;
   const statefulSession = ({ sessionId }: { sessionId: string }) => {
     const [draft, setDraft] = useState('');
     return createElement('input', { value: draft, 'data-session': sessionId, onChange: (event: { target: { value: string } }) => setDraft(event.target.value) });
@@ -361,7 +362,10 @@ test('the actual remote route remounts session state for a different session or 
     if (specifier === '../remote/SessionList') return { SessionList: () => null };
     if (specifier === '../remote/deviceKey') return { browserDeviceName: () => 'Test Browser' };
     if (specifier === '../remote/remote.css') return {};
-    if (specifier === '../app/router') return require('../src/app/router.ts');
+    if (specifier === '../app/router') return {
+      ...require('../src/app/router.ts'),
+      navigateTo(route: string) { requestedRoute = route; },
+    };
     if (specifier === '../remote/strings') return require('../src/remote/strings.ts');
     return require(specifier);
   };
@@ -376,7 +380,9 @@ test('the actual remote route remounts session state for a different session or 
     await act(async () => { renderer.root.findByType('input').props.onChange({ target: { value: 'session-a private draft' } }); });
     await act(async () => { renderer.update(createElement(RemotePage, { ...props, theme: 'dark' })); });
     assert.equal(renderer.root.findByType('input').props.value, 'session-a private draft', 'ordinary parent rerenders retain the draft');
-    await act(async () => { renderer.update(createElement(RemotePage, { ...props, route: '/remote/host/session-b' })); });
+    renderer.root.findByType(statefulSession).props.onOpenSession('session-b');
+    assert.equal(requestedRoute, '/remote/host/session-b');
+    await act(async () => { renderer.update(createElement(RemotePage, { ...props, route: requestedRoute })); });
     assert.equal(renderer.root.findByType('input').props.value, '', 'another session cannot inherit the old draft');
     await act(async () => { renderer.root.findByType('input').props.onChange({ target: { value: 'user-a private draft' } }); });
     account = { status: 'signedIn', uid: 'user-b', email: 'b@example.test' };

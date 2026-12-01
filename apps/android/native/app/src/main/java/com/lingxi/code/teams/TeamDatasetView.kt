@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 @Composable
 internal fun TeamDatasetButton(reference: DatasetResourceRef, grant: String, conversation: String, model: TeamMessagingModel) {
@@ -170,7 +171,8 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
                 if (change != null) {
                     OutlinedTextField(value = change.value, enabled = !saving,
                         onValueChange = { edit = change.copy(value = it, operation = UUID.randomUUID().toString()) },
-                        label = { Text(change.row.reference.record) })
+                        label = { Text(change.row.reference.record) },
+                        colors = lingxiOutlinedColors())
                 } else if (current?.live != null) {
                     current.live.name?.let { Text(stringResource(R.string.teams_dataset_provider_fmt, it)) }
                     current.live.online?.let {

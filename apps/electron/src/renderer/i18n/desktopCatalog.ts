@@ -299,6 +299,20 @@ export const desktopCatalog: Record<string, Record<string, string>> = {
     "ja": "更新があります。再起動して v%1$s を使用",
     "ko": "업데이트 준비 완료 — v%1$s 사용을 위해 재시작하세요"
   },
+  "desktop_apps_migration_pending": {
+    "zh-Hans": "v%1$s 需要迁移数据。打开应用会继续使用 v%2$s。",
+    "zh-Hant": "v%1$s 需要遷移資料。開啟應用程式會繼續使用 v%2$s。",
+    "en": "v%1$s requires data migration. Open uses v%2$s.",
+    "ja": "v%1$s にはデータ移行が必要です。アプリは v%2$s で開きます。",
+    "ko": "v%1$s에는 데이터 이전이 필요합니다. 앱은 v%2$s로 열립니다."
+  },
+  "desktop_apps_migration_required": {
+    "zh-Hans": "需要迁移数据",
+    "zh-Hant": "需要遷移資料",
+    "en": "Data migration required",
+    "ja": "データ移行が必要",
+    "ko": "데이터 이전 필요"
+  },
   "desktop_logs": {
     "zh-Hans": "日志",
     "zh-Hant": "日誌",

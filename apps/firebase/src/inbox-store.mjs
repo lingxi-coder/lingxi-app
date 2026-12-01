@@ -1,4 +1,5 @@
 import { messageMentionRecipients } from './team-mentions.mjs';
+import { membershipReadBaseline } from './inbox-membership-baseline.mjs';
 import { startReadBatch, readBatchStatus } from './inbox-batch.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 import { isDeepStrictEqual } from 'node:util';
@@ -7,11 +8,18 @@ import { authorizedTargets, inspectNotice } from './inbox-delivery.mjs';
 import { PAIR_CONVERSATION_ID } from './teams.mjs';
 import { messagePreview } from './team-message-preview.mjs';
 import {
+  runNotificationTransaction, isNotification, markNotificationSeen, notificationCount, notificationId, notifications,
+  notificationVersion, prepareNotifications, prepareObservedMessages, retireNotification, taskNotificationEvent
+} from './notifications.mjs';
+import { taskAllowed, taskFailureVersion } from './inbox-tasks.mjs';
+import { pendingInvitationOffer } from './invitation-offers.mjs';
+import {
   DAY,
   attention,
   unread,
   badge,
   messageCategories,
+  messageUnreadJobID,
   shard,
   deny,
   digest,
@@ -19,14 +27,51 @@ import {
   makeKey,
   splitKey,
   millis,
+  inboxMembershipStart,
   capped,
   applyRead,
+  isHumanInboxMessage,
   messageEvent,
   command,
   deliveryTime,
   searchTitle,
   prefixEnd
 } from './inbox-model.mjs';
+
+const rowVersion = doc => doc.updateTime && String(doc.updateTime.seconds) + '.' + doc.updateTime.nanoseconds;
+const rowVersions = (docs, items) => Object.fromEntries(docs.flatMap((doc, index) =>
+  items[index] && doc.updateTime ? [[doc.id, rowVersion(doc)]] : []));
+
+// All consumers in one read phase enqueue their document paths before the
+// microtask runs. Later ACL/target phases reuse the same transaction snapshots.
+function batchDocumentReads(tx) {
+  const snapshots = new Map();
+  let pending = new Map();
+  async function flush() {
+    const entries = [...pending.values()];
+    pending = new Map();
+    for (let offset = 0; offset < entries.length; offset += 250) {
+      const batch = entries.slice(offset, offset + 250);
+      try {
+        const docs = await tx.getAll(...batch.map(entry => entry.ref));
+        batch.forEach((entry, i) => entry.resolve(docs[i]));
+      } catch (error) {
+        batch.forEach(entry => entry.reject(error));
+      }
+    }
+  }
+  function get(ref) {
+    if (!snapshots.has(ref.path)) {
+      const snapshot = new Promise((resolve, reject) => {
+        if (!pending.size) queueMicrotask(flush);
+        pending.set(ref.path, { ref, resolve, reject });
+      });
+      snapshots.set(ref.path, snapshot);
+    }
+    return snapshots.get(ref.path);
+  }
+  return { get, getAll: (...refs) => Promise.all(refs.map(get)) };
+}
 
 export const owner = (db, uid) => db.collection('users').doc(uid);
 export const source = (db, uid, ref) =>
@@ -73,6 +118,7 @@ function personalAfterPrivacyChange(row, floor = 0) {
   return {
     pinOrder: row?.pinOrder ?? null,
     notificationMode: row?.notificationMode ?? 'mentions',
+    ...(row?.notificationModeBeforeMute ? { notificationModeBeforeMute: row.notificationModeBeforeMute } : {}),
     archived: row?.archived ?? false,
     manualUnread: row?.manualUnread ?? false,
     manualUnreadRevision,
@@ -93,6 +139,7 @@ function publicRow(row) {
     pinRank,
     titleSort,
     baseline,
+    unreadBaseline,
     lastActualReadAt,
     actualReadRevision,
     readRevisionFloor,
@@ -101,11 +148,22 @@ function publicRow(row) {
     failureReadRevision,
     completionAt,
     completionId,
+    assistantActionAdmissionFloor,
+    assistantPendingActions,
+    assistantPendingActionsSourceRevision,
+    countProjectionVersion,
+    messageUnreadContribution,
     ...result
   } = row;
   return result;
 }
-export function writeRow(tx, account, doc, before, next, now) {
+const messageUnread = row =>
+  row && !row.archived && messageCategories.includes(row.category) ? row.unreadCount ?? 0 : 0;
+const unreadBackfill = account => account.collection('inboxJobs').doc(messageUnreadJobID);
+
+// Each shard retains the most recent write for up to sixteen distinct keys.
+const signalHistorySize = 16;
+export async function prepareInboxRow(tx, account, doc, before, next, now) {
   if (next)
     next = {
       ...next,
@@ -114,29 +172,133 @@ export function writeRow(tx, account, doc, before, next, now) {
       isUnread: unread(next),
       needsAttention: attention(next)
     };
-  if (isDeepStrictEqual(before, next)) return null;
+  const contribution = messageUnread(next);
+  if (contribution) next.messageUnreadContribution = contribution;
+  else if (next) delete next.messageUnreadContribution;
+  if ((!before && !next) || isDeepStrictEqual(before, next)) return () => null;
   const index = shard(doc.id),
-    change = Number(badge(next)) - Number(badge(before));
-  if (change)
-    tx.set(account.collection('inboxBadges').doc(index), { count: FieldValue.increment(change) }, { merge: true });
-  tx.set(account.collection('inboxSignals').doc(index), { revision: FieldValue.increment(1) }, { merge: true });
-  if (next) tx.set(doc, next);
-  else if (before) {
-    tx.delete(doc);
-    if (before.ref.kind !== 'assistant')
-      tx.set(doc.collection('metadata').doc('checkpoint'), {
+    change = Number(badge(next)) - Number(badge(before)),
+    messageChange = contribution - (before?.messageUnreadContribution ?? 0);
+  const signal = account.collection('inboxSignals').doc(index);
+  const previous = (await tx.get(signal)).data();
+  const priorRevision = previous?.revision ?? 0;
+  const revision = priorRevision + 1;
+  const changes = (previous?.changes ?? []).filter(change => change.key !== doc.id);
+  const dropped = changes.length === signalHistorySize ? changes.shift() : undefined;
+  changes.push({ key: doc.id, revision });
+  const teamBefore = before?.category === 'team' ? before : null;
+  const teamAfter = next?.category === 'team' ? next : null;
+  const teamChanged = teamBefore?.ref.generation !== teamAfter?.ref.generation ||
+    messageUnread(teamBefore) !== messageUnread(teamAfter) ||
+    Boolean(teamBefore && !teamBefore.archived && teamBefore.manualUnread) !==
+      Boolean(teamAfter && !teamAfter.archived && teamAfter.manualUnread);
+  return () => {
+    if (change || messageChange)
+      tx.set(account.collection('inboxBadges').doc(index), {
+        ...(change ? { count: FieldValue.increment(change) } : {}),
+        ...(messageChange ? { messageUnreadCount: FieldValue.increment(messageChange) } : {})
+      }, { merge: true });
+    tx.set(signal, {
+      revision, changes,
+      historyFloor: dropped?.revision ?? previous?.historyFloor ?? priorRevision,
+      ...(doc.id.startsWith('assistant:') ? { assistantRevision: FieldValue.increment(1) } : {}),
+      ...(teamChanged ? {
+        teamUnreadRevision: FieldValue.increment(1), teamSourceId: (teamAfter ?? teamBefore).ref.sourceId
+      } : {})
+    }, { merge: true });
+    if (next) tx.set(doc, next);
+    else if (before) {
+      tx.delete(doc);
+      if (before.ref.kind !== 'assistant')
+        tx.set(doc.collection('metadata').doc('checkpoint'), {
+          generation: before.ref.generation,
+          sourceRevision: before.sourceRevision,
+          sourceCursor: before.sourceCursor,
+          readThrough: before.readThrough
+        }, { merge: true });
+      tx.set(account.collection('inboxTombstones').doc(doc.id), {
         generation: before.ref.generation,
-        sourceRevision: before.sourceRevision,
-        sourceCursor: before.sourceCursor,
-        readThrough: before.readThrough
+        expiresAt: new Date(now + 30 * DAY)
       });
-    tx.set(account.collection('inboxTombstones').doc(doc.id), {
-      generation: before.ref.generation,
-      expiresAt: new Date(now + 30 * DAY)
-    });
-  }
-  return { rowWrites: 1, signalWrites: 1, badgeWrites: Number(change !== 0) };
+    }
+    return { rowWrites: 1, signalReads: 1, signalWrites: 1, badgeWrites: Number(Boolean(change || messageChange)) };
+  };
 }
+const inboxCheckpoint = doc => doc.collection('metadata').doc('checkpoint');
+// Clients can project one personal version per queued operation before acknowledgement.
+const offlinePersonalRevisionRange = 10_001;
+
+function admissionRow(ref, admission) {
+  const row = emptyRow(ref);
+  if (!admission || admission.generation !== ref.generation) return row;
+  const { floor, baseline, sourceRevision } = admission;
+  return {
+    ...row,
+    readThrough: baseline,
+    sourceCursor: baseline,
+    sourceRevision,
+    unreadBaseline: baseline,
+    readRevisionFloor: floor,
+    manualUnreadRevision: floor,
+    preferencesRevision: floor,
+    stateRevision: floor
+  };
+}
+
+export async function initialChatInboxRow(tx, doc, ref, chat) {
+  if (chat?.kind !== 'channel') return emptyRow(ref);
+  return admissionRow(ref, (await tx.get(inboxCheckpoint(doc))).data()?.channelAdmission);
+}
+
+export async function channelNotificationAdmission(tx, account, key, acl) {
+  if (acl?.chat?.kind !== 'channel') return null;
+  const checkpoint = await tx.get(inboxCheckpoint(account.collection('inbox').doc(key)));
+  const admission = checkpoint.data()?.channelAdmission;
+  return admission?.generation === acl.generation ? admission : null;
+}
+
+export async function noticeAdmissionMatches(tx, account, acl, event) {
+  const admission = await channelNotificationAdmission(tx, account, event.key, acl);
+  return admission
+    ? (event.channelAdmissionRevision ?? 0) === admission.floor && event.through > admission.baseline
+    : !event.channelAdmissionRevision;
+}
+
+// Freeze the personal version fence in the membership transaction. A quick
+// remove/rejoin must not depend on a fold happening while the reader is absent.
+export async function prepareChannelInboxChange(tx, channel, uid, chat, now, generation) {
+  const account = channel.firestore.collection('users').doc(uid);
+  const sourceId = channel.parent.parent.id, conversationId = channel.id;
+  const ref = { kind: 'team', sourceId, conversationId, generation };
+  const doc = account.collection('inbox').doc(makeKey(ref)), checkpoint = inboxCheckpoint(doc);
+  const [snapshot, saved] = await tx.getAll(doc, checkpoint);
+  const before = snapshot.data();
+  const previousFloor = Math.max(saved.data()?.channelAdmission?.floor ?? 0, before?.manualUnreadRevision ?? 0,
+    before?.preferencesRevision ?? 0, before?.stateRevision ?? 0);
+  const floor = generation === undefined || before ? previousFloor + offlinePersonalRevisionRange : previousFloor;
+  if (generation === undefined) {
+    const write = await prepareInboxRow(tx, account, doc, before, null, now);
+    return () => {
+      write();
+      tx.set(checkpoint, { channelAdmission: { floor } }, { mergeFields: ['channelAdmission'] });
+    };
+  }
+  const admission = { generation, floor, baseline: chat.lastSeq, sourceRevision: chat.lastChangeSeq };
+  const row = admissionRow(ref, admission);
+  row.title = messagePreview(chat.title) || 'Chat';
+  row.sourceLabel = messagePreview(chat.sourceLabel) || row.title;
+  row.conversationKind = 'channel';
+  row.preview = chat.lastMessage?.recalled ? '' : messagePreview(chat.lastMessage?.preview);
+  if (chat.lastMessage?.recalled) row.previewRecalled = true;
+  row.lastActivityAt = millis(chat.lastMessage?.at);
+  const write = await prepareInboxRow(tx, account, doc, before, row, now);
+  return () => {
+    tx.set(checkpoint, { channelAdmission: admission }, { mergeFields: ['channelAdmission'] });
+    tx.set(channel.collection('reads').doc(uid), { generation, lastReadSeq: admission.baseline });
+    write();
+  };
+}
+
 // This index is shared by every reader of the source. Only the cold/read/recall
 // path needs queries; the ordinary create path uses the ordered page itself.
 async function counts(tx, thread, uid, joinedAt, through, upper) {
@@ -152,12 +314,18 @@ async function counts(tx, thread, uid, joinedAt, through, upper) {
     .orderBy('seq')
     .orderBy('at');
   const mentions = base.where('mentions', 'array-contains', uid).orderBy('seq').orderBy('at');
-  const pages = await Promise.all([all, mentions].map(q => tx.get(q.limit(100).select())));
-  return { unreadCount: pages[0].size, mentionCount: pages[1].size };
+  const [unread, mentioned] = await Promise.all([all, mentions].map(query => tx.get(query.limit(100).count())));
+  return { unreadCount: unread.data().count, mentionCount: mentioned.data().count };
 }
-async function friendCard(tx, account, row) {
-  if (row.category !== 'friend' || !row.peerUid) return null;
-  const snapshot = await tx.get(account.collection('friends').doc(row.peerUid));
+async function friendCard(tx, account, row, acl) {
+  let peer = row.category === 'friend' ? row.peerUid : undefined;
+  if (acl) {
+    if (acl.scope?.kind !== 'pair' || row.ref.conversationId !== PAIR_CONVERSATION_ID) return null;
+    // A command can arrive before the first inbox fold has set the pair's category and peer.
+    peer = acl.chat.memberUids.find(uid => uid !== account.id);
+  }
+  if (!peer) return null;
+  const snapshot = await tx.get(account.collection('friends').doc(peer));
   const data = snapshot.data();
   return data?.state === 'friends' && data.teamId === row.ref.sourceId && data.generation === row.ref.generation
     ? snapshot
@@ -165,10 +333,11 @@ async function friendCard(tx, account, row) {
 }
 function writeFriendCount(tx, card, row) {
   if (!card || row.ref.conversationId !== PAIR_CONVERSATION_ID) return;
-  const { unreadCount, unreadConversationId } = card.data();
-  if (unreadCount !== row.unreadCount || unreadConversationId !== PAIR_CONVERSATION_ID) {
-    tx.update(card.ref, { unreadCount: row.unreadCount, unreadConversationId: PAIR_CONVERSATION_ID });
-  }
+  const { unreadCount, unreadConversationId, manualUnread } = card.data();
+  const manualChanged = (manualUnread === true) !== (row.manualUnread === true);
+  if (unreadCount === row.unreadCount && unreadConversationId === PAIR_CONVERSATION_ID && !manualChanged) return;
+  tx.update(card.ref, { unreadCount: row.unreadCount, unreadConversationId: PAIR_CONVERSATION_ID,
+    ...(manualChanged ? { manualUnread: row.manualUnread === true } : {}) });
 }
 async function sourcePage(tx, thread, after, head) {
   if (after > head) deny(503, 'SOURCE_WATERMARK_REGRESSED');
@@ -191,20 +360,26 @@ async function sourcePage(tx, thread, after, head) {
   if (replies.length)
     for (const d of await tx.getAll(...replies.map(id => thread.collection('messages').doc(id))))
       byId.set(d.id, d.data());
-  return { entries, byId, head, after, sourceReads: entries.length + messages.length + replies.length };
+  const mentions = new Map();
+  for (const [id, message] of byId)
+    if (isHumanInboxMessage(message)) mentions.set(id, new Set(messageMentionRecipients(message)));
+  return { entries, byId, mentions, head, after, sourceReads: entries.length + messages.length + replies.length };
 }
 async function advanceSharedIndex(db, thread, stats) {
-  let writes = 0,
-    reads = 0;
+  let writes = 0, reads = 0, retries = -1;
   const checkpoint = thread.collection('inboxMetadata').doc('countIndex');
   const result = await db.runTransaction(async tx => {
+    retries++;
     writes = 0;
     reads = 1;
     const [chat, saved] = await tx.getAll(thread, checkpoint);
-    if (!chat.exists) return 0;
+    if (!chat.exists) return { head: 0, visualizationsAfter: 0 };
     const head = chat.data().lastChangeSeq,
       after = saved.data()?.revision ?? 0;
-    if (after === head) return head;
+    // Older count indexes omitted visualization messages. A lagging reader must start counting them
+    // at the same boundary as the shared index, including after a partial read or a recall.
+    const visualizationsAfter = saved.data()?.visualizationsAfter ?? after;
+    if (after === head) return { head, visualizationsAfter };
     const page = await sourcePage(tx, thread, after, head);
     reads += page.sourceReads ?? 0;
     for (const e of page.entries) {
@@ -217,8 +392,7 @@ async function advanceSharedIndex(db, thread, stats) {
         writes++;
         continue;
       }
-      const human =
-        m.author?.kind === 'user' && ['text', 'status', 'question', 'task_ref', 'app_ref'].includes(m.kind);
+      const human = isHumanInboxMessage(m);
       const result =
         m.author?.kind === 'shared_bot' && typeof m.deliveryId === 'string' && typeof m.taskId === 'string';
       if (!human && !result) continue;
@@ -227,25 +401,27 @@ async function advanceSharedIndex(db, thread, stats) {
         seq: m.seq,
         at: millis(m.createdAt),
         actor: human ? 'user:' + m.author.uid : 'assistant',
-        mentions: human ? messageMentionRecipients(m) : []
+        mentions: human ? [...page.mentions.get(e.messageId)] : []
       });
     }
     const revision = page.entries.at(-1).seq;
-    tx.set(checkpoint, { revision });
-    return revision;
+    tx.set(checkpoint, { revision, visualizationsAfter });
+    return { head: revision, visualizationsAfter };
   });
   if (stats) {
+    stats.transactionRetries += retries;
     stats.normalizedEventWrites += writes;
     stats.logicalCanonicalReads += reads;
   }
   return result;
 }
-export async function mirrorHttpRead(tx, db, uid, ref, through, now, joinedAt) {
+export async function mirrorHttpRead(tx, db, uid, ref, through, now, joinedAt, chat) {
   const account = owner(db, uid),
     doc = account.collection('inbox').doc(makeKey(ref));
   const before = (await tx.get(doc)).data();
-  const current = before?.ref.generation === ref.generation ? before : emptyRow(ref);
-  if (before?.ref.generation === ref.generation && through <= current.readThrough) return;
+  const confirmed = before?.ref.generation === ref.generation ? before : null;
+  const current = confirmed ?? await initialChatInboxRow(tx, doc, ref, chat);
+  if ((confirmed || current.unreadBaseline !== undefined) && through <= current.readThrough) return;
   const row = applyRead(current, through, undefined);
   row.sourceCursor = Math.max(row.sourceCursor, through);
   Object.assign(
@@ -263,10 +439,13 @@ export async function mirrorHttpRead(tx, db, uid, ref, through, now, joinedAt) {
       actualReadRevision: (current.actualReadRevision ?? 0) + 1
     }
   );
-  writeFriendCount(tx, await friendCard(tx, account, row), row);
-  writeRow(tx, account, doc, before, row, now);
+  const [card, write] = await Promise.all([
+    friendCard(tx, account, row), prepareInboxRow(tx, account, doc, before, row, now)
+  ]);
+  writeFriendCount(tx, card, row);
+  write();
 }
-export async function captureTiming(tx, account, now) {
+export async function captureTiming(tx, account, now, metrics) {
   const present = await tx.get(
     account
       .collection('inboxPresence')
@@ -275,62 +454,138 @@ export async function captureTiming(tx, account, now) {
       .orderBy('expiresAt', 'desc')
       .limit(2)
   );
+  if (metrics) metrics.notificationPresenceReads += present.size;
   return { primary: present.docs[0]?.id ?? null, multiple: present.size > 1 };
 }
-export function addNotice(tx, account, row, event, now) {
-  if (event.kind === 'message' && row.notificationMode !== 'all') return;
-  if (event.at < now - 30 * DAY || event.at > now + 60000) return;
-  const id = digest(account.id, row.key, row.ref.generation, row.conversationConsentRevision ?? 0, event.id);
+export function conversationNotice(account, row, event, admission) {
+  const id = notificationId(account, row.key, row.ref.generation, row.conversationConsentRevision ?? 0,
+    event.id, admission?.floor);
   if (event.kind === 'completion' && event.at >= (row.completionAt ?? 0)) {
     row.completionAt = event.at;
     row.completionId = id;
   }
-  tx.set(account.collection('inboxNotices').doc(id), {
+  return {
     id,
     key: row.key,
+    title: row.title || 'Conversation',
+    sourceLabel: row.sourceLabel || '',
     generation: row.ref.generation,
     through: event.cursor,
     sourceRevision: row.sourceRevision,
     kind: event.kind,
     sourceEventId: event.id,
     conversationConsentRevision: row.conversationConsentRevision ?? 0,
-    timing: event.timing,
+    ...(admission ? { channelAdmissionRevision: admission.floor } : {}),
+    ...(event.timing ? { timing: event.timing } : {}),
     ...(event.failureRevision !== undefined ? { failureRevision: event.failureRevision } : {}),
+    ...(event.taskFailureVersion ? { taskFailureVersion: event.taskFailureVersion } : {}),
     lastActivityAt: event.at,
-    createdReadRevision: row.actualReadRevision ?? 0,
+    ...(['input', 'approval'].includes(event.kind) ? { result: 'pending' } : {}),
     ...(['input', 'approval'].includes(event.kind) ? { pendingActionRevision: row.pendingActionRevision } : {}),
-    expiresAt: new Date(event.at + 30 * DAY),
+    retainUntil: new Date(event.at + 30 * DAY),
     deliverUntil: new Date(event.at + 3600000),
     ...(event.messageId
       ? { messageId: event.messageId, ...(event.createChangeId ? { createChangeId: event.createChangeId } : {}) }
       : {}),
-    ...(event.taskId ? { taskId: event.taskId, waitId: event.waitId ?? null } : {})
-  });
+    ...(event.taskId ? { taskId: event.taskId, waitId: event.waitId ?? null } : {}),
+    ...(event.assistantActionId ? { assistantActionId: event.assistantActionId } : {})
+  };
 }
+const assistantActionEventId = id => 'action:' + id;
+function exactAssistantActions(p) {
+  const actions = p.pendingActions;
+  if (p.pendingActionCount === 0) {
+    if (actions?.length) deny(400, 'INVALID_PENDING_ACTIONS');
+    return [];
+  }
+  return actions?.length === p.pendingActionCount && new Set(actions.map(action => action.id)).size === actions.length
+    ? actions
+    : null;
+}
+
 export class InboxStore {
-  constructor(db, clock = Date.now, enqueue = null, observe = null) {
+  constructor(db, clock = Date.now, enqueue = null, observe = null, notificationsStartAt = 0) {
     this.observe = observe;
     this.enqueue = enqueue;
     this.db = db;
     this.clock = clock;
+    this.notificationsStartAt = notificationsStartAt;
   }
   async execute(uid, raw) {
     const p = command.parse(raw),
       account = owner(this.db, uid),
       now = this.clock();
+    if (p.action === 'bootstrapMessageUnread') {
+      try {
+        await unreadBackfill(account).create({ state: 'queued' });
+      } catch (error) {
+        if (error.code !== 6 && error.code !== 'already-exists') throw error;
+      }
+      return { ok: true };
+    }
     if (p.action === 'notice')
       return this.db.runTransaction(
         async tx => {
-          const d = await tx.get(account.collection('inboxNotices').doc(p.id));
-          const item = await this.noticeItem(tx, uid, d, p.deviceId);
+          const d = await tx.get(notifications(account).doc(p.id));
+          const reader = batchDocumentReads(tx);
+          const item = await this.noticeItem(reader, uid, d, true, p.deviceId);
           if (!item) deny(404, 'NOTICE_MISSING');
+          if (p.includeRoute && !item.offerId) {
+            const doc = await reader.get(account.collection('inbox').doc(item.key));
+            const ref = { ...splitKey(item.key), generation: item.generation };
+            const stored = doc.data();
+            const row = stored?.ref.generation === ref.generation ? stored : emptyRow(ref);
+            item.route = { key: item.key, ref, category: row.category,
+              ...(row.peerUid ? { peerUid: row.peerUid } : {}),
+              ...(row.remoteHostId ? { remoteHostId: row.remoteHostId } : {}) };
+          }
           return { item };
         },
         { readOnly: true }
       );
+    if (p.action === 'notificationCount')
+      return this.db.runTransaction(async tx => ({ count: await notificationCount(tx, account) }), { readOnly: true });
+    if (p.action === 'inboxItems')
+      return this.db.runTransaction(async tx => {
+        const docs = await tx.getAll(...[...new Set(p.keys)].map(key => account.collection('inbox').doc(key)));
+        const reader = batchDocumentReads(tx);
+        const items = await Promise.all(docs.map(doc => this.inboxItem(reader, uid, doc)));
+        if (!p.known) return { items: items.filter(Boolean) };
+        const versions = rowVersions(docs, items), unchanged = [];
+        const changed = items.filter(item => {
+          if (!item) return false;
+          const version = versions[item.key];
+          if (!version || version !== p.known[item.key]) return true;
+          unchanged.push(item.key);
+          delete versions[item.key];
+          return false;
+        });
+        return { items: changed, unchanged, versions };
+      }, { readOnly: true });
+    if (p.action === 'notificationItems')
+      return this.db.runTransaction(async tx => {
+        const docs = await tx.getAll(...[...new Set(p.ids)].map(id => notifications(account).doc(id)));
+        const reader = batchDocumentReads(tx);
+        const items = await Promise.all(docs.map(doc => this.noticeItem(reader, uid, doc)));
+        return { items: items.filter(Boolean) };
+      }, { readOnly: true });
+    if (p.action === 'notificationSeen')
+      return runNotificationTransaction(this.db, async tx => {
+        const docs = await tx.getAll(...[...new Set(p.ids)].map(id => notifications(account).doc(id)));
+        const reader = batchDocumentReads(tx);
+        const accessible = await Promise.all(docs.map(doc => this.notificationAccess(reader, uid, doc)));
+        const seen = docs.flatMap((doc, i) => {
+          if (!accessible[i]) return [];
+          const seenAt = markNotificationSeen(tx, account, doc, now);
+          return seenAt == null ? [] : [{ id: doc.id, seenAt }];
+        });
+        return { ok: true, seen };
+      });
+    if (p.action === 'notificationObserved') return this.observeMessages(uid, p, now);
     if (p.action === 'markAllReadSnapshot') return startReadBatch(this, uid, p);
     if (p.action === 'readBatchStatus') return readBatchStatus(this, uid, p.jobId);
-    if (p.action === 'list' || p.action === 'notices') return this.list(uid, p);
+    if (['list', 'notices', 'notificationCandidates'].includes(p.action)) return this.list(uid, p);
+    if (p.action === 'teamUnread') return this.teamUnread(uid, account, p.teamIds);
     if (p.action === 'assistantSource') return this.bind(uid, p);
     if (p.action === 'assistantPublish' || p.action === 'assistantRemove') return this.publish(uid, p);
     if (p.action === 'markAllRead') {
@@ -348,8 +603,32 @@ export class InboxStore {
     }
     if (p.action === 'accountPreferences') {
       const doc = account.collection('inboxSettings').doc('personal');
-      if (p.dmReceipts !== undefined) await doc.set({ dmReceipts: p.dmReceipts }, { merge: true });
-      return { dmReceipts: (await doc.get()).data()?.dmReceipts === true };
+      const preferences = snapshot => ({
+        dmReceipts: snapshot.data()?.dmReceipts === true,
+        dmReceiptsRevision: snapshot.data()?.dmReceiptsRevision ?? 0
+      });
+      if (p.dmReceipts === undefined) return preferences(await doc.get());
+      return this.db.runTransaction(async tx => {
+        const receipt = p.operationId && account.collection('inboxOperations').doc(digest('dmReceipts', p.operationId));
+        const current = preferences(await tx.get(doc));
+        const saved = receipt ? (await tx.get(receipt)).data() : null;
+        if (saved && millis(saved.expiresAt) > now) {
+          if (saved.dmReceipts !== p.dmReceipts || saved.expected !== (p.expectedDMReceiptsRevision ?? null))
+            deny(409, 'OPERATION_CONFLICT');
+          return { dmReceipts: saved.dmReceipts, dmReceiptsRevision: saved.dmReceiptsRevision };
+        }
+        // Older clients can turn sharing off. Opting in requires the decision
+        // the user actually saw, even if another device currently chose the same value.
+        const changes = current.dmReceipts !== p.dmReceipts;
+        if (p.expectedDMReceiptsRevision === undefined && p.dmReceipts && changes)
+          deny(409, 'DM_RECEIPTS_REVISION_REQUIRED');
+        if (p.expectedDMReceiptsRevision !== undefined && p.expectedDMReceiptsRevision !== current.dmReceiptsRevision)
+          deny(409, 'DM_RECEIPTS_REVISION_CONFLICT');
+        const next = { dmReceipts: p.dmReceipts, dmReceiptsRevision: current.dmReceiptsRevision + Number(changes) };
+        if (changes) tx.set(doc, next, { merge: true });
+        if (receipt) tx.set(receipt, { ...next, expected: p.expectedDMReceiptsRevision ?? null, expiresAt: new Date(now + 7 * DAY) });
+        return next;
+      });
     }
     if (p.action === 'presence') {
       return this.db.runTransaction(async tx => {
@@ -368,36 +647,187 @@ export class InboxStore {
     }
     return this.mutate(uid, p);
   }
-  async noticeItem(tx, uid, d, deviceId) {
+  async observeMessages(uid, p, now) {
+    const ref = splitKey(p.key), account = owner(this.db, uid);
+    if (ref.kind === 'assistant') deny(400, 'INVALID_INPUT');
+    return runNotificationTransaction(this.db, async tx => {
+      const acl = await access(tx, this.db, uid, ref);
+      match(acl, p.generation);
+      const reader = batchDocumentReads(tx);
+      const [admission, docs] = await Promise.all([
+        channelNotificationAdmission(reader, account, p.key, acl),
+        reader.getAll(...[...new Set(p.messageIds)].map(id => acl.thread.collection('messages').doc(id)))
+      ]);
+      const membershipStart = millis(inboxMembershipStart(ref.kind, acl.member));
+      const events = await Promise.all(docs.map(async doc => {
+        const message = doc.data(), at = millis(message?.createdAt);
+        if (!message || message.recalled || at < membershipStart || message.seq <= (admission?.baseline ?? 0))
+          return null;
+        let event;
+        if (isHumanInboxMessage(message) && message.author.uid !== uid) event = { eventId: doc.id, at };
+        else if (message.author?.kind === 'shared_bot' && message.taskId)
+          event = await this.observedBotEvent(reader, acl, doc, uid, admission);
+        if (!event) return null;
+        return {
+          id: notificationId(account, p.key, p.generation, 0, event.eventId, admission?.floor),
+          at: event.at,
+          admissible: event.at >= Math.max(this.notificationsStartAt, now - 30 * DAY) && event.at <= now + 60_000
+        };
+      }));
+      const write = await prepareObservedMessages(tx, account, events.filter(Boolean), now);
+      return { ok: true, seen: write() };
+    });
+  }
+  async observedBotEvent(tx, acl, doc, uid, admission) {
+    const message = doc.data();
+    const task = (await tx.get(acl.root.collection('tasks').doc(message.taskId))).data();
+    if (!task || task.conversationId !== acl.thread.id || task.sharedBotId !== message.author.sharedBotId ||
+        (admission && task.messageSeq <= admission.baseline) || !(await taskAllowed(tx, this.db, acl, task, uid)))
+      return null;
+    if (message.waitId) {
+      const wait = (await tx.get(acl.root.collection('waits').doc(message.waitId))).data();
+      if (wait?.messageId !== doc.id || wait.taskId !== message.taskId || wait.conversationId !== acl.thread.id ||
+          wait.recipient?.uid !== uid || wait.recipient.generation !== acl.generation || wait.kind === 'delegation')
+        return null;
+      return { eventId: taskNotificationEvent(message.taskId, message.waitId), at: millis(wait.createdAt) };
+    }
+    if (task.replyId !== doc.id) return null;
+    const failure = taskFailureVersion(task);
+    if (!failure && task.state !== 'completed') return null;
+    return {
+      eventId: taskNotificationEvent(message.taskId, failure ?? 'completion'),
+      at: millis(failure ? task.finishedAt ?? task.createdAt : task.deliveredAt ?? task.finishedAt ?? task.createdAt)
+    };
+  }
+  async notificationAccess(tx, uid, d, pruning = false) {
     const v = d.data();
-    if (!v || millis(v.expiresAt) <= this.clock()) return null;
+    if (!isNotification(v) || millis(v.retainUntil) <= this.clock()) return null;
+    if (v.kind === 'invite') {
+      if (v.result !== 'pending') return {};
+      return await pendingInvitationOffer(tx, this.db, uid, v, this.clock()) ? {} : null;
+    }
     const ref = splitKey(v.key),
       acl = await access(tx, this.db, uid, ref);
     if (
       acl?.generation !== v.generation ||
-      (ref.kind === 'assistant' && (acl.conversationConsentRevision ?? 0) !== (v.conversationConsentRevision ?? 0))
+      (ref.kind === 'assistant' && (acl.conversationConsentRevision ?? 0) !== (v.conversationConsentRevision ?? 0)) ||
+      !(await noticeAdmissionMatches(tx, owner(this.db, uid), acl, v))
     )
       return null;
+    if (v.taskId || v.messageId) {
+      const targets = await authorizedTargets(tx, this.db, uid, acl,
+        pruning && v.taskId && v.result === 'pending' ? { ...v, result: undefined } : v);
+      if (v.taskId ? !targets.taskId : !targets.messageId) return null;
+      return targets;
+    }
+    return {};
+  }
+  async noticeItem(tx, uid, d, delivery = false, deviceId) {
+    const targets = await this.notificationAccess(tx, uid, d);
+    if (!targets) return null;
+    const v = d.data();
     return {
       id: d.id,
       key: v.key,
       generation: v.generation,
       through: v.through,
       kind: v.kind,
+      title: v.title,
+      sourceLabel: v.sourceLabel,
+      seenAt: v.seenAt,
+      ...(v.result ? { result: v.result } : {}),
+      ...(v.offerId ? { offerId: v.offerId } : {}),
       ...(v.failureRevision !== undefined ? { failureRevision: v.failureRevision } : {}),
       ...(v.pendingActionRevision !== undefined ? { pendingActionRevision: v.pendingActionRevision } : {}),
-      ...(await authorizedTargets(tx, this.db, uid, acl, v)),
+      ...targets,
       lastActivityAt: v.lastActivityAt,
-      deliverAfter: deliveryTime(v, deviceId),
-      deliverable: await inspectNotice(tx, this.db, uid, v, this.clock())
+      ...(delivery ? {
+        deliverAfter: deliveryTime(v, deviceId), deliverable: await inspectNotice(tx, this.db, uid, v, this.clock())
+      } : {})
     };
   }
+  async backfillMessageUnread(uid) {
+    const account = owner(this.db, uid), job = unreadBackfill(account);
+    const limit = 50, badges = account.collection('inboxBadges');
+    return this.db.runTransaction(async tx => {
+      const progress = (await tx.get(job)).data();
+      if (!progress || progress.state === 'done') return false;
+      // Live writes can add a contribution ahead of, or behind, this cursor.
+      // The marker, shard increment and cursor are committed together.
+      let query = account.collection('inbox').orderBy('__name__').limit(limit);
+      if (progress.after) query = query.startAfter(progress.after);
+      const { docs } = await tx.get(query);
+      const entries = docs.flatMap(doc => {
+        const row = doc.data(), count = messageUnread(row), ref = row.ref;
+        if (!count || row.messageUnreadContribution !== undefined || !ref || ref.kind === 'assistant') return [];
+        const root = source(this.db, uid, ref);
+        return [{ doc, count, ref, root, member: root.collection('members').doc(uid),
+          thread: root.collection('conversations').doc(ref.conversationId) }];
+      });
+      const targets = new Map();
+      for (const { root, member, thread } of entries)
+        for (const target of [root, member, thread]) targets.set(target.path, target);
+      const snapshots = targets.size ? await tx.getAll(...targets.values()) : [];
+      const byPath = new Map(snapshots.map(doc => [doc.ref.path, doc]));
+      const deltas = new Map();
+      for (const { doc, count, ref, root, member, thread } of entries) {
+        const acl = chatAccess(root, thread, uid, ref.kind, byPath.get(root.path), byPath.get(member.path), byPath.get(thread.path));
+        if (acl?.generation !== ref.generation) continue;
+        const index = shard(doc.id);
+        deltas.set(index, (deltas.get(index) ?? 0) + count);
+        tx.update(doc.ref, { messageUnreadContribution: count });
+      }
+      const more = docs.length === limit;
+      for (const [index, delta] of deltas)
+        tx.set(badges.doc(index), {
+          messageUnreadCount: FieldValue.increment(delta),
+          ...(!more && index === '0' ? { messageUnreadReady: true } : {})
+        }, { merge: true });
+      if (!more && !deltas.has('0')) tx.set(badges.doc('0'), { messageUnreadReady: true }, { merge: true });
+      tx.set(job, more ? { state: 'queued', after: docs.at(-1).id } : { state: 'done' });
+      return more;
+    });
+  }
+
+  async teamUnread(uid, account, teamIds) {
+    if (teamIds?.length === 0) return { byTeam: {} };
+    return this.db.runTransaction(async tx => {
+      let query = account.collection('inbox').where('category', '==', 'team')
+        .where('isUnread', '==', true).where('archived', '==', false);
+      if (teamIds) query = query.where('ref.sourceId', 'in', [...new Set(teamIds)]);
+      else query = query.orderBy('pinRank').orderBy('lastActivityAt', 'desc').orderBy('__name__');
+      const rows = await tx.get(query.select('ref', 'unreadCount', 'manualUnread'));
+      const reader = batchDocumentReads(tx);
+      const byTeam = new Map();
+      await Promise.all(rows.docs.map(async doc => {
+        const { ref, unreadCount, manualUnread } = doc.data();
+        if ((await access(reader, this.db, uid, ref))?.generation !== ref.generation) return;
+        const total = byTeam.get(ref.sourceId) ?? { count: 0, manualCount: 0, badge: 0 };
+        total.count += unreadCount ?? 0;
+        total.manualCount += Number(manualUnread === true);
+        total.badge += Math.max(unreadCount ?? 0, Number(manualUnread === true));
+        byTeam.set(ref.sourceId, total);
+      }));
+      return { byTeam: Object.fromEntries(byTeam) };
+    }, { readOnly: true });
+  }
+
+  async inboxItem(reader, uid, doc) {
+    const row = doc.data();
+    if (!row) return null;
+    const acl = await access(reader, this.db, uid, row.ref);
+    return acl?.generation === row.ref.generation ? publicRow(row) : null;
+  }
+
   async list(uid, p) {
-    const notices = p.action === 'notices',
+    const candidates = p.action === 'notificationCandidates', notices = p.action === 'notices' || candidates,
       account = owner(this.db, uid);
     return this.db.runTransaction(
       async tx => {
-        let q = account.collection(notices ? 'inboxNotices' : 'inbox');
+        let q = notices
+          ? notifications(account).where('notificationVersion', '==', notificationVersion)
+          : account.collection('inbox');
+        if (candidates) q = q.where('seenAt', '==', null).where('lastActivityAt', '>=', this.clock() - 3600_000);
         const prefix = searchTitle(p.searchPrefix ?? '');
         if (!notices) {
           if (p.category === 'messages') q = q.where('category', 'in', messageCategories);
@@ -429,18 +859,20 @@ export class InboxStore {
             q = q.startAfter(pin ?? Number.MAX_SAFE_INTEGER, p.after.lastActivityAt, p.after.key);
           }
         }
-        const docs = (await tx.get(q.limit(51))).docs,
-          slice = docs.slice(0, 50);
-        const items = await Promise.all(
-          slice.map(async d => {
-            if (notices) return this.noticeItem(tx, uid, d, p.deviceId);
-            const v = d.data(),
-              acl = await access(tx, this.db, uid, v.ref);
-            return acl?.generation === v.ref.generation ? publicRow(v) : null;
-          })
-        );
+        const [page, signalDocs] = await Promise.all([
+          tx.get(q.limit(51)),
+          p.action === 'list' && p.includeSignals
+            ? tx.get(account.collection('inboxSignals').limit(16).select('revision'))
+            : undefined
+        ]);
+        const docs = page.docs, slice = docs.slice(0, 50), reader = batchDocumentReads(tx);
+        const items = await Promise.all(slice.map(doc => notices
+          ? this.noticeItem(reader, uid, doc, candidates, p.deviceId)
+          : this.inboxItem(reader, uid, doc)));
         return {
-          items: items.filter(Boolean),
+          items: items.filter(item => item && (!candidates || item.deliverable)),
+          ...(p.includeVersions && !notices ? { versions: rowVersions(slice, items) } : {}),
+          ...(signalDocs ? { signals: Object.fromEntries(signalDocs.docs.map(doc => [doc.id, doc.data().revision])) } : {}),
           next:
             docs.length > 50
               ? {
@@ -469,15 +901,19 @@ export class InboxStore {
       const before = (await tx.get(doc)).data();
       const current = before?.ref.generation === acl.generation ? before : null;
       if (!current && (p.action === 'get' || ref.kind === 'assistant')) deny(404, 'INBOX_ITEM_MISSING');
-      let row = { ...(current ?? emptyRow({ ...ref, generation: acl.generation })) };
+      let row = current ? { ...current } : await initialChatInboxRow(tx, doc, { ...ref, generation: acl.generation }, acl.chat);
       if (p.action === 'get') return { item: publicRow(row) };
       if (p.action === 'peerReceipt') return this.receipt(tx, uid, acl);
+      let card, readUpdate;
       if (p.action === 'preferences') {
         if (p.expectedPreferencesRevision !== (row.preferencesRevision ?? 0))
           deny(409, 'PREFERENCE_REVISION_CONFLICT');
         row = {
           ...row,
           ...p.patch,
+          ...(p.patch.notificationMode === 'none' && row.notificationMode !== 'none'
+            ? { notificationModeBeforeMute: row.notificationMode ?? 'mentions' }
+            : {}),
           preferencesRevision: (row.preferencesRevision ?? 0) + 1,
           stateRevision: row.stateRevision + 1
         };
@@ -498,6 +934,7 @@ export class InboxStore {
           manualUnreadRevision: row.manualUnreadRevision + 1,
           stateRevision: row.stateRevision + 1
         };
+        card = await friendCard(tx, account, row, acl);
       } else if (p.action === 'markRead') {
         if (p.manualUnreadRevision < (row.readRevisionFloor ?? 0)) return { item: publicRow(row) };
         if (p.through > (acl.chat?.lastSeq ?? row.sourceCursor)) deny(409, 'INVALID_READ_CURSOR');
@@ -529,24 +966,27 @@ export class InboxStore {
         )
           row.failureReadRevision = p.observedFailureRevision;
         const refreshCount = through > row.readThrough;
-        row = applyRead(row, through, p.manualUnreadRevision);
+        row = applyRead(row, through, p.preserveManualUnread ? null : p.manualUnreadRevision);
         row.sourceCursor = Math.max(through, row.sourceCursor);
         if (refreshCount)
           Object.assign(
             row,
             acl.thread
-              ? await counts(tx, acl.thread, uid, acl.member.joinedAt, row.readThrough, row.sourceCursor)
+              ? await counts(tx, acl.thread, uid, inboxMembershipStart(ref.kind, acl.member), row.readThrough, row.sourceCursor)
               : { unreadCount: capped(row.sourceCursor - Math.max(row.baseline, row.readThrough)) }
           );
         if (advancing) {
           row.lastActualReadAt = now;
           row.actualReadRevision = (row.actualReadRevision ?? 0) + 1;
         }
-        writeFriendCount(tx, await friendCard(tx, account, row), row);
+        card = await friendCard(tx, account, row, acl);
         if (readRef && (previousRead?.generation !== acl.generation || previousRead.lastReadSeq !== row.readThrough))
-          tx.set(readRef, { lastReadSeq: row.readThrough, generation: acl.generation });
+          readUpdate = readRef;
       }
-      writeRow(tx, account, doc, before, row, now);
+      const write = await prepareInboxRow(tx, account, doc, before, row, now);
+      if (readUpdate) tx.set(readUpdate, { lastReadSeq: row.readThrough, generation: acl.generation });
+      writeFriendCount(tx, card, row);
+      write();
       return { item: publicRow(row) };
     });
   }
@@ -576,7 +1016,7 @@ export class InboxStore {
     const account = owner(this.db, uid),
       doc = account.collection('inboxSources').doc(p.sourceId),
       hash = digest(uid, p.sourceId, p.sourceSecret);
-    const result = await this.db.runTransaction(async tx => {
+    const { binding: result, pruneGeneration } = await this.db.runTransaction(async tx => {
       const prev = (await tx.get(doc)).data();
       if (prev && prev.secretDigest !== hash) deny(403, 'SOURCE_ACCESS_REQUIRED');
       if (prev?.consentRevision) {
@@ -585,7 +1025,10 @@ export class InboxStore {
           p.consentRevision < prev.consentRevision ||
           (p.consentRevision === undefined && prev.enabled === p.enabled)
         ) {
-          return { enabled: prev.enabled, generation: prev.generation, consentRevision: prev.consentRevision };
+          return {
+            binding: { enabled: prev.enabled, generation: prev.generation, consentRevision: prev.consentRevision },
+            pruneGeneration: prev.notificationPruneGeneration
+          };
         }
         if (p.consentRevision === prev.consentRevision && prev.enabled !== p.enabled)
           deny(409, 'CONSENT_REVISION_CONFLICT');
@@ -597,10 +1040,17 @@ export class InboxStore {
         generation,
         ...(p.consentRevision ? { consentRevision: p.consentRevision } : {})
       };
-      tx.set(doc, { secretDigest: hash, ...binding });
-      return binding;
+      const pruneGeneration = prev && prev.enabled !== p.enabled ? generation : prev?.notificationPruneGeneration;
+      tx.set(doc, { secretDigest: hash, ...binding,
+        ...(pruneGeneration ? { notificationPruneGeneration: pruneGeneration } : {}) });
+      return { binding, pruneGeneration };
     });
     if (!result.enabled) await this.reconcileOwner(uid, 'assistant', p.sourceId);
+    else if (pruneGeneration) await this.pruneNotificationScope(uid, 'assistant', p.sourceId);
+    if (pruneGeneration) await this.db.runTransaction(async tx => {
+      if ((await tx.get(doc)).data()?.notificationPruneGeneration === pruneGeneration)
+        tx.update(doc, { notificationPruneGeneration: FieldValue.delete() });
+    });
     return result;
   }
   async publish(uid, p) {
@@ -608,7 +1058,8 @@ export class InboxStore {
       ref = { kind: 'assistant', sourceId: p.sourceId, conversationId: p.conversationId, generation: p.generation };
     const doc = account.collection('inbox').doc(makeKey(ref)),
       now = this.clock();
-    return this.db.runTransaction(async tx => {
+    let pruneConsent;
+    const result = await runNotificationTransaction(this.db, async tx => {
       const root = source(this.db, uid, ref),
         watermark = root.collection('checkpoints').doc(p.conversationId);
       const [binding, snapshot, checkpoint] = await tx.getAll(root, doc, watermark);
@@ -621,16 +1072,25 @@ export class InboxStore {
       const saved = checkpoint.data();
       const oldConsent = saved?.conversationConsentRevision ?? 0;
       const newConsent = p.conversationConsentRevision ?? 0;
+      pruneConsent = saved?.notificationPruneConsentRevision;
       if (oldConsent && newConsent < oldConsent) deny(409, 'STALE_CONVERSATION_CONSENT');
       const restoring = saved?.removed && saved.generation === p.generation;
       // Older experimental tombstones have only a read cursor. Give those a
       // fresh server-time version range instead of reusing zero-based revisions.
-      const restoredPersonal = restoring
-        ? (saved.personal ?? personalAfterPrivacyChange(null, millis(checkpoint.updateTime)))
-        : null;
+      const restarted = !current && (before || (saved && saved.generation !== p.generation));
+      const restoredPersonal = restarted && before
+        ? personalAfterPrivacyChange(before)
+        : restoring || restarted
+          ? (saved?.personal ?? personalAfterPrivacyChange(null, millis(checkpoint.updateTime)))
+          : null;
       if (p.action === 'assistantRemove') {
         if (p.sourceRevision < (saved?.sourceRevision ?? 0) && newConsent <= oldConsent)
           deny(409, 'STALE_SOURCE_REVISION');
+        if (saved?.removed && saved.generation === p.generation && oldConsent === newConsent &&
+            p.sourceRevision === saved.sourceRevision)
+          return { removed: true, sourceRevision: saved.sourceRevision };
+        pruneConsent = newConsent;
+        const write = await prepareInboxRow(tx, account, doc, before, null, now);
         tx.set(watermark, {
           generation: p.generation,
           sourceRevision: Math.max(p.sourceRevision, saved?.sourceRevision ?? 0),
@@ -638,33 +1098,52 @@ export class InboxStore {
           removed: true,
           personal: restoredPersonal ?? personalAfterPrivacyChange(current),
           conversationConsentRevision: newConsent,
-          readThrough: current?.readThrough ?? saved?.readThrough ?? 0
+          notificationPruneConsentRevision: pruneConsent,
+          readThrough: Math.max(before?.readThrough ?? 0, saved?.readThrough ?? 0)
         });
-        if (before) writeRow(tx, account, doc, before, null, now);
+        write();
         return { removed: true, sourceRevision: Math.max(p.sourceRevision, saved?.sourceRevision ?? 0) };
       }
       if (saved?.removed && (oldConsent || saved.generation === p.generation) && newConsent <= oldConsent)
         deny(410, 'SOURCE_REMOVED');
       const advancedConsent = current && newConsent > oldConsent;
+      const exactActions = exactAssistantActions(p);
+      const canRepairExactActions = current && exactActions &&
+        current.sourceRevision === p.sourceRevision && current.sourceCursor === p.sourceCursor &&
+        current.assistantPendingActionsSourceRevision !== p.sourceRevision &&
+        current.pendingActionCount === capped(p.pendingActionCount) && current.state === p.state &&
+        (p.pendingActionRevision === undefined || current.pendingActionRevision === p.pendingActionRevision);
       // An enable can arrive before the intervening offline disable. Commit its
       // newer consent and fences even when the semantic snapshot is unchanged.
       if (advancedConsent && (p.sourceRevision <= current.sourceRevision || p.sourceCursor < current.sourceCursor)) {
-        tx.set(watermark, { conversationConsentRevision: newConsent }, { merge: true });
-        writeRow(
-          tx,
-          account,
-          doc,
-          before,
-          { ...current, ...personalAfterPrivacyChange(current), conversationConsentRevision: newConsent },
-          now
-        );
+        pruneConsent = newConsent;
+        const row = { ...current, ...personalAfterPrivacyChange(current), conversationConsentRevision: newConsent,
+          assistantActionAdmissionFloor: current.sourceRevision };
+        const writeActions = canRepairExactActions
+          ? await this.prepareAssistantActions(tx, account, p, current, row, exactActions, now, false)
+          : null;
+        const write = await prepareInboxRow(tx, account, doc, before, row, now);
+        tx.set(watermark, { conversationConsentRevision: newConsent,
+          notificationPruneConsentRevision: pruneConsent }, { merge: true });
+        writeActions?.();
+        write();
         return { sourceRevision: current.sourceRevision, sourceCursor: current.sourceCursor };
       }
       if (saved && (p.sourceRevision < saved.sourceRevision || p.sourceCursor < saved.sourceCursor)) {
+        if (!current) deny(409, 'STALE_SOURCE_REVISION');
         return { sourceRevision: saved.sourceRevision, sourceCursor: saved.sourceCursor };
       }
-      if (current && p.sourceRevision <= current.sourceRevision)
+      if (current && p.sourceRevision <= current.sourceRevision) {
+        if (canRepairExactActions) {
+          const row = { ...current };
+          const writeActions = await this.prepareAssistantActions(tx, account, p, current, row, exactActions, now,
+            row.sourceRevision > (row.assistantActionAdmissionFloor ?? -1));
+          const write = await prepareInboxRow(tx, account, doc, before, row, now);
+          writeActions();
+          write();
+        }
         return { sourceRevision: current.sourceRevision, sourceCursor: current.sourceCursor };
+      }
       if (
         p.baseline > p.sourceCursor ||
         p.sourceCursor < (current?.sourceCursor ?? 0) ||
@@ -682,7 +1161,7 @@ export class InboxStore {
         title: p.title ?? 'Assistant',
         preview: { reply: 'Reply', taskResult: 'Task completed', failure: 'Task failed' }[p.previewKind] ?? '',
         baseline: p.baseline,
-        readThrough: Math.max(p.baseline, current?.readThrough ?? saved?.readThrough ?? 0),
+        readThrough: Math.min(p.sourceCursor, Math.max(p.baseline, before?.readThrough ?? 0, saved?.readThrough ?? 0)),
         sourceRevision: p.sourceRevision,
         sourceCursor: p.sourceCursor,
         lastActivityAt: Math.max(current?.lastActivityAt ?? 0, p.lastActivityAt),
@@ -691,6 +1170,8 @@ export class InboxStore {
         offline: p.state === 'offline',
         conversationConsentRevision: newConsent
       };
+      if (saved?.removed || restarted)
+        row.assistantActionAdmissionFloor = saved?.sourceRevision ?? before?.sourceRevision ?? 0;
       delete row.attentionKind;
       delete row.remoteHostId;
       delete row.sourceLabel;
@@ -700,8 +1181,11 @@ export class InboxStore {
       row.unreadCount = capped(row.sourceCursor - row.readThrough);
       const pending = row.pendingActionCount > 0 && ['waiting_for_input', 'waiting_for_approval'].includes(p.state);
       const previousPending = (current?.pendingActionCount ?? 0) > 0;
+      const priorIds = new Set(current?.assistantPendingActions?.map(action => action.id));
+      const exactIdsChanged = p.pendingActionRevision === undefined && exactActions &&
+        (priorIds.size !== exactActions.length || exactActions.some(action => !priorIds.has(action.id)));
       const actionChanged =
-        pending !== previousPending ||
+        pending !== previousPending || exactIdsChanged ||
         ((pending || previousPending) &&
           (current?.state !== p.state || (current?.pendingActionCount ?? 0) !== row.pendingActionCount));
       const actionRevision = p.pendingActionRevision ?? (current?.pendingActionRevision ?? 0) + Number(actionChanged);
@@ -712,64 +1196,136 @@ export class InboxStore {
       const failureRevision = p.failureRevision ?? (current?.failureRevision ?? 0) + Number(changedFailure);
       row.failureRevision = failureRevision;
       row.failureAt = p.failureAt || (changedFailure ? now : (current?.failureAt ?? 0));
+      const admitNew = p.sourceRevision > (row.assistantActionAdmissionFloor ?? -1);
+      const writeActions = await this.prepareAssistantActions(tx, account, p, current, row, exactActions, now, admitNew);
       let kind;
-      if (pending && newAction) kind = p.state === 'waiting_for_input' ? 'input' : 'approval';
-      else if (p.state === 'failed' && (changedFailure || failureRevision !== current?.failureRevision))
+      if (p.state === 'failed' && (changedFailure || failureRevision !== current?.failureRevision))
         kind = 'failure';
-      else if (row.sourceCursor > (current?.sourceCursor ?? p.baseline))
+      else if (!(pending && newAction) &&
+          row.sourceCursor > Math.max(p.baseline, before?.sourceCursor ?? 0, saved?.sourceCursor ?? 0))
         kind = p.previewKind === 'failure' ? 'failure' : 'completion';
-      if (kind && !(saved?.removed && p.sourceRevision <= saved.sourceRevision)) {
-        const actionNotice = kind === 'approval' || kind === 'input',
-          statusFailure = kind === 'failure' && row.state === 'failed';
-        addNotice(
-          tx,
-          account,
-          row,
-          {
+      let writeNotice;
+      if (kind && admitNew) {
+        const statusFailure = kind === 'failure' && row.state === 'failed';
+        const privateVersions = p.privateNoticeVersions;
+        const privateNotice = privateVersions && (statusFailure
+          ? privateVersions.failureRevision === failureRevision
+          : privateVersions.through === row.sourceCursor);
+        const notice = conversationNotice(account, row, {
             kind,
             cursor: row.sourceCursor,
-            timing: await captureTiming(tx, account, now),
-            id: actionNotice
-              ? 'action:' + actionRevision
-              : statusFailure
-                ? 'failure:' + failureRevision
-                : 'assistant:' + p.sourceRevision,
-            at: actionNotice ? row.pendingActionAt : statusFailure ? row.failureAt : p.lastActivityAt,
+            timing: privateNotice ? undefined : await captureTiming(tx, account, now),
+            id: statusFailure ? 'failure:' + failureRevision : 'assistant:' + p.sourceRevision,
+            at: statusFailure ? row.failureAt : p.lastActivityAt,
             ...(statusFailure ? { failureRevision } : {})
-          },
-          now
-        );
+          });
+        if (!privateNotice) writeNotice = await prepareNotifications(tx, account, [notice], now, this.notificationsStartAt);
       }
+      const write = await prepareInboxRow(tx, account, doc, before, row, now);
+      writeActions();
+      writeNotice?.();
+      if (newConsent > oldConsent && saved) pruneConsent = newConsent;
       tx.set(watermark, {
         generation: p.generation,
         sourceRevision: p.sourceRevision,
         sourceCursor: p.sourceCursor,
+        readThrough: row.readThrough,
         removed: false,
-        conversationConsentRevision: newConsent
+        conversationConsentRevision: newConsent,
+        ...(pruneConsent === undefined ? {} : { notificationPruneConsentRevision: pruneConsent })
       });
-      writeRow(tx, account, doc, before, row, now);
+      write();
       return { sourceRevision: row.sourceRevision, sourceCursor: row.sourceCursor };
     });
+    if (pruneConsent !== undefined) await this.pruneAssistantConsent(uid, ref, pruneConsent);
+    return result;
+  }
+  async prepareAssistantActions(tx, account, p, current, row, actions, now, admitNew) {
+    if (!actions) return () => {};
+    const previous = new Map((current?.assistantPendingActions ?? []).map(action => [action.id, action.kind]));
+    if (actions.some(action => previous.has(action.id) && previous.get(action.id) !== action.kind)) return () => {};
+    const active = new Set(actions.map(action => action.id));
+    const privateIds = new Set(p.privateNoticeVersions?.pendingActionIds);
+    const added = admitNew ? actions.filter(action => !previous.has(action.id)) : [];
+    const oldConsent = current?.conversationConsentRevision ?? 0;
+    const removed = (row.conversationConsentRevision ?? 0) === oldConsent
+      ? [...previous.keys()].filter(id => !active.has(id))
+      : [];
+    row.assistantPendingActions = actions;
+    row.assistantPendingActionsSourceRevision = row.sourceRevision;
+    const [retired, timing] = await Promise.all([
+      removed.length ? tx.getAll(...removed.map(id => notifications(account).doc(
+        notificationId(account, row.key, row.ref.generation, oldConsent, assistantActionEventId(id))))) : [],
+      added.some(action => !privateIds.has(action.id)) ? captureTiming(tx, account, now) : null
+    ]);
+    const writeNew = await prepareNotifications(tx, account, added.map(action => ({
+      ...conversationNotice(account, row, {
+        kind: action.kind,
+        cursor: row.sourceCursor,
+        timing,
+        assistantActionId: action.id,
+        id: assistantActionEventId(action.id),
+        at: row.pendingActionAt || now
+      }),
+      privateNotice: privateIds.has(action.id)
+    })), now, this.notificationsStartAt);
+    return () => {
+      for (const doc of retired) if (doc.data()?.result === 'pending')
+        markNotificationSeen(tx, account, doc, now, 'processed');
+      writeNew();
+    };
+  }
+  async pruneAssistantConsent(uid, ref, consentRevision) {
+    await this.pruneNotificationSource(uid, ref);
+    const watermark = source(this.db, uid, ref).collection('checkpoints').doc(ref.conversationId);
+    await this.db.runTransaction(async tx => {
+      const state = (await tx.get(watermark)).data();
+      if (state?.generation === ref.generation && state.notificationPruneConsentRevision === consentRevision)
+        tx.update(watermark, { notificationPruneConsentRevision: FieldValue.delete() });
+    });
+  }
+  async pruneNotificationSource(uid, ref) {
+    const account = owner(this.db, uid);
+    await this.pruneNotificationQuery(uid, account, notifications(account).where('key', '==', makeKey(ref)));
+  }
+  async pruneNotificationScope(uid, kind, sourceId) {
+    const account = owner(this.db, uid), start = kind + ':' + sourceId + ':';
+    const query = notifications(account)
+      .where('key', '>=', start).where('key', '<', prefixEnd(start)).orderBy('key');
+    await this.pruneNotificationQuery(uid, account, query);
+  }
+  async pruneNotificationQuery(uid, account, selection) {
+    const query = selection.orderBy('__name__').limit(100);
+    let after;
+    for (;;) {
+      const docs = await runNotificationTransaction(this.db, async tx => {
+        const page = (await tx.get(after ? query.startAfter(after) : query)).docs;
+        const reader = batchDocumentReads(tx);
+        const allowed = await Promise.all(page.map(doc => this.notificationAccess(reader, uid, doc, true)));
+        page.forEach((doc, i) => {
+          if (!allowed[i]) retireNotification(tx, account, doc);
+        });
+        return page;
+      });
+      if (docs.length < 100) return;
+      after = docs.at(-1);
+    }
   }
   // Consume the immutable source change log in sequence. Eventarc is only the wake-up:
   // concurrent folds serialize on the recipient row, and a redelivery resumes at its watermark.
-  async fold(uid, ref, prepared, stats) {
+  async fold(uid, ref, prepared, stats, forcePrune = false) {
     const account = owner(this.db, uid),
       doc = account.collection('inbox').doc(makeKey(ref)),
       now = this.clock();
-    const indexed =
-      ref.kind === 'assistant'
-        ? 0
-        : (prepared?.head ??
-          (await advanceSharedIndex(
-            this.db,
-            source(this.db, uid, ref).collection('conversations').doc(ref.conversationId)
-          )));
-    let cost;
-    const result = await this.db.runTransaction(async tx => {
+    const { head: indexed, visualizationsAfter } = prepared ?? (ref.kind === 'assistant'
+      ? { head: 0, visualizationsAfter: 0 }
+      : await advanceSharedIndex(this.db, source(this.db, uid, ref).collection('conversations').doc(ref.conversationId)));
+    let cost, revoke;
+    const result = await runNotificationTransaction(this.db, async (tx, metrics) => {
       cost = {
         logicalCanonicalReads: ref.kind === 'assistant' ? 0 : 4,
         rowWrites: 0,
+        signalReads: 0,
         signalWrites: 0,
         badgeWrites: 0,
         recountQueries: 0
@@ -786,30 +1342,39 @@ export class InboxStore {
           thread,
           doc,
           thread.collection('reads').doc(uid),
-          doc.collection('metadata').doc('checkpoint')
+          inboxCheckpoint(doc)
         );
         acl = chatAccess(root, thread, uid, ref.kind, ...docs.slice(0, 3));
         [snapshot, read, checkpoint] = docs.slice(3);
       }
       const before = snapshot.data();
-      if (!acl) {
-        if (before) Object.assign(cost, writeRow(tx, account, doc, before, null, now));
+      revoke = !acl || (before && before.ref.generation !== acl.generation);
+      if (ref.kind === 'assistant') {
+        if (before && before.ref.generation !== acl?.generation) {
+          const write = await prepareInboxRow(tx, account, doc, before, null, now);
+          tx.set(source(this.db, uid, ref).collection('checkpoints').doc(ref.conversationId), {
+            readThrough: before.readThrough,
+            personal: personalAfterPrivacyChange(before)
+          }, { merge: true });
+          Object.assign(cost, write());
+        }
         return false;
       }
-      if (ref.kind === 'assistant') {
-        if (before && before.ref.generation !== acl.generation) writeRow(tx, account, doc, before, null, now);
+      if (!acl) {
+        if (before) Object.assign(cost, (await prepareInboxRow(tx, account, doc, before, null, now))());
         return false;
       }
       const current = before?.ref.generation === acl.generation ? before : null;
-      const row = { ...(current ?? emptyRow({ ...ref, generation: acl.generation })) },
-        chat = acl.chat;
-      const saved = checkpoint?.data();
+      const saved = checkpoint?.data(), chat = acl.chat;
+      const admission = chat.kind === 'channel' && saved?.channelAdmission?.generation === acl.generation
+        ? saved.channelAdmission : null;
+      const row = current ? { ...current } : admissionRow({ ...ref, generation: acl.generation }, saved?.channelAdmission);
       const resume =
         saved?.generation === acl.generation && (!current || current.sourceRevision < saved.sourceRevision);
       if (resume)
         Object.assign(row, {
-          sourceRevision: saved.sourceRevision,
-          sourceCursor: saved.sourceCursor,
+          sourceRevision: Math.max(row.sourceRevision, saved.sourceRevision),
+          sourceCursor: Math.max(row.sourceCursor, saved.sourceCursor),
           readThrough: Math.max(row.readThrough, saved.readThrough)
         });
       const page =
@@ -823,7 +1388,15 @@ export class InboxStore {
             );
       if (page !== prepared) cost.logicalCanonicalReads += page.sourceReads ?? 0;
       const { entries, byId } = page;
-      const seen = read.data();
+      const seen = read.data(), membershipStart = inboxMembershipStart(ref.kind, acl.member);
+      if (row.unreadBaseline === undefined && (ref.kind === 'service' || chat.kind === 'channel')) {
+        row.unreadBaseline = await membershipReadBaseline(tx, acl.thread, chat.lastSeq, membershipStart, cost);
+        if (row.unreadBaseline > row.readThrough) {
+          row.readThrough = row.unreadBaseline;
+          row.sourceCursor = Math.max(row.sourceCursor, row.readThrough);
+          row.stateRevision++;
+        }
+      }
       if (seen?.generation === acl.generation && seen.lastReadSeq > row.readThrough) {
         row.readThrough = seen.lastReadSeq;
         row.stateRevision++;
@@ -831,29 +1404,30 @@ export class InboxStore {
         row.lastActualReadAt = now;
       }
       const added = [], notices = [];
-      let hasRecall = false;
+      const recalled = new Set();
       for (const e of entries) {
         const m = byId.get(e.messageId);
         if (!m) deny(503, 'MESSAGE_GAP');
         row.sourceRevision = e.seq;
         if (e.operation === 'recall') {
-          hasRecall = true;
+          recalled.add(e.messageId);
           continue;
         }
         if (e.operation !== 'create') continue;
         row.sourceCursor = Math.max(row.sourceCursor, m.seq);
-        if (millis(m.createdAt) < millis(acl.member.joinedAt)) continue;
+        if (millis(m.createdAt) < millis(membershipStart)) continue;
         const semanticResult =
           m.author?.kind === 'shared_bot' &&
           !m.recalled &&
           typeof m.deliveryId === 'string' &&
           typeof m.taskId === 'string';
+        if (!semanticResult && m.kind === 'visualization' && e.seq <= visualizationsAfter) continue;
         const event = semanticResult
           ? { cursor: m.seq, kind: 'completion', mention: false }
-          : messageEvent(m, uid, chat, byId.get(m.replyTo));
-        if (!event || m.seq <= row.readThrough) continue;
-        added.push(event);
-        if (!semanticResult)
+          : messageEvent(m, uid, chat, byId.get(m.replyTo), page.mentions?.get(e.messageId));
+        if (!event) continue;
+        if (m.seq > row.readThrough) added.push(event);
+        if (!semanticResult && m.seq > (admission?.baseline ?? 0))
           notices.push({
             ...event,
             id: e.messageId,
@@ -862,13 +1436,16 @@ export class InboxStore {
             createChangeId: e.id
           });
       }
-      if (resume || (current && (row.readThrough !== current.readThrough || hasRecall))) {
+      const needsCountMigration = current && current.countProjectionVersion !== 2 &&
+        (ref.kind === 'service' || visualizationsAfter > 0);
+      if (resume || needsCountMigration || (current && (row.readThrough !== current.readThrough || recalled.size))) {
         if (row.readThrough < row.sourceCursor) cost.recountQueries += 2;
-        Object.assign(row, await counts(tx, acl.thread, uid, acl.member.joinedAt, row.readThrough, row.sourceCursor));
+        Object.assign(row, await counts(tx, acl.thread, uid, membershipStart, row.readThrough, row.sourceCursor));
       } else {
         row.unreadCount = capped(row.unreadCount + added.length);
         row.mentionCount = capped(row.mentionCount + added.filter(e => e.mention).length);
       }
+      row.countProjectionVersion = 2;
       row.category = acl.scope.kind === 'pair' ? 'friend' : ref.kind;
       // Clients group Bot DMs apart from people's chats; rows folded before this field fill it in on their next fold.
       if (['dm', 'group', 'channel', 'bot_dm'].includes(chat.kind)) row.conversationKind = chat.kind;
@@ -886,16 +1463,37 @@ export class InboxStore {
       const caughtUp = row.sourceRevision === chat.lastChangeSeq;
       if (caughtUp) {
         row.sourceCursor = chat.lastSeq;
-        row.preview = messagePreview(chat.lastMessage?.preview);
+        if (chat.lastMessage?.recalled === true) {
+          row.preview = '';
+          row.previewRecalled = true;
+        } else {
+          row.preview = messagePreview(chat.lastMessage?.preview);
+          delete row.previewRecalled;
+        }
         row.lastActivityAt = millis(chat.lastMessage?.at ?? acl.scope.createdAt);
       }
-      const admitted = notices.filter(e => e.kind !== 'message' || row.notificationMode === 'all');
-      const timing = admitted.length ? await captureTiming(tx, account, now) : null;
+      const notificationMode = row.notificationMode === 'none' ? row.notificationModeBeforeMute : row.notificationMode;
+      const admitted = notices.filter(e => e.at >= this.notificationsStartAt && !recalled.has(e.messageId)
+        && (e.kind !== 'message' || notificationMode === 'all'));
+      const timing = admitted.length ? await captureTiming(tx, account, now, metrics) : null;
+      const withdrawals = recalled.size ? await tx.getAll(...[...recalled].map(id =>
+        notifications(account).doc(notificationId(account, row.key, acl.generation, 0, id, admission?.floor)))) : [];
+      metrics.notificationReads += withdrawals.length;
+      metrics.notificationWrites += withdrawals.filter(doc => isNotification(doc.data())).length;
+      const [writeNotices, write] = await Promise.all([
+        prepareNotifications(tx, account,
+          admitted.map(e => conversationNotice(account, row, { ...e, timing }, admission)), now, this.notificationsStartAt, metrics),
+        prepareInboxRow(tx, account, doc, before, row, now)
+      ]);
+      withdrawals.forEach(doc => retireNotification(tx, account, doc));
+      if ((row.unreadBaseline ?? 0) > (seen?.generation === acl.generation ? seen.lastReadSeq : 0))
+        tx.set(read.ref, { generation: acl.generation, lastReadSeq: row.unreadBaseline });
       writeFriendCount(tx, card, row);
-      for (const e of admitted) addNotice(tx, account, row, { ...e, timing }, now);
-      Object.assign(cost, writeRow(tx, account, doc, before, row, now));
+      writeNotices();
+      Object.assign(cost, write());
       return !caughtUp;
-    });
+    }, undefined, metrics => Object.assign(cost, metrics));
+    if (revoke || forcePrune) await this.pruneNotificationSource(uid, ref);
     if (stats) for (const k of Object.keys(cost)) stats[k] += cost[k];
     return result;
   }
@@ -909,28 +1507,35 @@ export class InboxStore {
         if (more && this.enqueue) await this.enqueue({ type: 'fold', ref: d.data().ref });
       }
     );
+    // Retry from the durable history even after an earlier attempt removed
+    // the last Messages row before retiring its notices.
+    if (!after) await this.pruneNotificationScope(uid, kind, sourceId);
     if (page.size === 64) {
       const next = page.docs.at(-1).id;
       if (this.enqueue) await this.enqueue({ type: 'reconcile', uid, kind, sourceId, after: next });
       else await this.reconcileOwner(uid, kind, sourceId, next);
     }
   }
-  async fanout(ref, previous = []) {
+  async fanout(ref, previous = [], headSnapshot) {
     const started = Date.now(),
       stats = {
         sourceKind: ref.kind,
         sourceHash: digest(makeKey(ref)),
         recipientCount: 0,
-        logicalCanonicalReads: 1,
+        logicalCanonicalReads: headSnapshot ? 0 : 1,
         normalizedEventWrites: 0,
+        notificationReads: 0, notificationWrites: 0, notificationReceiptReads: 0,
+        notificationReceiptWrites: 0, notificationBadgeWrites: 0, notificationPresenceReads: 0, transactionRetries: 0,
         rowWrites: 0,
+        signalReads: 0,
         signalWrites: 0,
         badgeWrites: 0,
         recountQueries: 0
       };
     const root = source(this.db, '_', ref),
       thread = root.collection('conversations').doc(ref.conversationId);
-    const conv = (await thread.get()).data();
+    const conversation = headSnapshot ?? await thread.get();
+    const conv = conversation.data();
     if ((conv?.memberUids?.length ?? 0) > 200) deny(503, 'RECIPIENT_LIMIT');
     const uids = [...new Set([...(conv?.memberUids ?? []), ...previous])];
     stats.recipientCount = uids.length;
@@ -943,26 +1548,43 @@ export class InboxStore {
     );
     const after = snapshots.map(d => d.data()?.sourceRevision ?? 0),
       pages = new Map();
-    const indexed = conv ? await advanceSharedIndex(this.db, thread, stats) : 0;
-    if (conv)
+    if (conv) {
+      const { head, visualizationsAfter } = await advanceSharedIndex(this.db, thread, stats);
       await pooled([...new Set(after)], async revision => {
         const page = await this.db.runTransaction(
-          tx => sourcePage(tx, thread, revision, Math.max(indexed, revision)),
+          tx => sourcePage(tx, thread, revision, Math.max(head, revision)),
           {
             readOnly: true
           }
         );
         stats.logicalCanonicalReads += page.sourceReads ?? 0;
-        pages.set(revision, page);
+        pages.set(revision, { ...page, visualizationsAfter });
       });
+    }
+    const priority = new Set(), seenChanges = new Set();
+    for (const page of pages.values()) {
+      for (const change of page.entries) {
+        if (change.operation !== 'create' || seenChanges.has(change.messageId)) continue;
+        seenChanges.add(change.messageId);
+        const message = page.byId.get(change.messageId);
+        if (!isHumanInboxMessage(message) || message.recalled) continue;
+        for (const uid of page.mentions.get(change.messageId) ?? []) priority.add(uid);
+        const replyAuthor = page.byId.get(message.replyTo)?.author;
+        if (replyAuthor?.kind === 'user' && replyAuthor.uid !== message.author.uid) priority.add(replyAuthor.uid);
+      }
+    }
+    const recipients = uids.map((uid, i) => ({ uid, page: pages.get(after[i]) }));
+    recipients.sort((a, b) => Number(priority.has(b.uid)) - Number(priority.has(a.uid)));
     let more = false;
     await pooled(
-      uids.map((uid, i) => ({ uid, page: pages.get(after[i]) })),
+      recipients,
       async ({ uid, page }) => {
         if (await this.fold(uid, ref, page, stats)) more = true;
       }
     );
-    this.observe?.({ ...stats, durationMs: Date.now() - started, more });
+    const sourceCommitAt = conversation.updateTime?.toMillis();
+    this.observe?.({ ...stats, durationMs: Date.now() - started, more,
+      ...(sourceCommitAt === undefined ? {} : { sourceAgeMs: Math.max(0, Date.now() - sourceCommitAt) }) });
     return more;
   }
 }

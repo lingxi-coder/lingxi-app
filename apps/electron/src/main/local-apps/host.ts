@@ -51,6 +51,17 @@ function appEntryUrl(id: string, entry: DesktopAppManifest['entry']): string {
   return new URL(`${LOCAL_APP_SCHEME}://${id}/${path}`).href;
 }
 
+function migrationWarning(row: DesktopLocalApp): string | undefined {
+  const migration = row.dataMigrationRequired;
+  if (!migration) return undefined;
+  return `Release ${row.revision} requires a verified data migration from schema ${migration.from} to ${migration.to}. This host cannot perform it. The current release is ${row.currentRevision}.`;
+}
+
+function assertRunnableData(row: DesktopLocalApp): void {
+  const warning = migrationWarning(row);
+  if (warning) throw Object.assign(new Error(warning), { code: 'dataMigrationRequired' });
+}
+
 function htmlTagEnd(html: string, start: number): number | undefined {
   let quote = '';
   for (let index = start; index < html.length; index++) {
@@ -947,6 +958,13 @@ export class LocalAppHost {
     await atomicJson(join(this.options.configHome, 'desktop-local-app-host.json'), { port: address.port, token: this.token, pid: process.pid });
   }
   async list(): Promise<DesktopLocalApp[]> { return (await this.store.list()).map(row => this.runtime.status(row)); }
+  private async runnableRelease(latest: DesktopLocalApp): Promise<DesktopLocalApp> {
+    const currentRevision = latest.currentRevision;
+    if (latest.dataMigrationRequired && currentRevision !== undefined && currentRevision !== latest.revision) {
+      return this.store.getRevision(latest.id, currentRevision);
+    }
+    return latest;
+  }
   /** Let a Bot's engine use these applications and no others; none takes its way in back. */
   publishBot(audience: LocalAppBotAudience): Promise<void> { return this.mcpGateway.publishBot(audience); }
   /** The Bot is gone: what it was given stops working at once. */
@@ -985,12 +1003,13 @@ export class LocalAppHost {
   }
   async remoteList(): Promise<DesktopLocalApp[]> {
     const enabled = await this.remoteSettings();
-    return (await this.list()).filter(row => enabled[row.id]);
+    const shared = (await this.list()).filter(row => enabled[row.id]);
+    return Promise.all(shared.map(async row => row.dataMigrationRequired ? this.runtime.status(await this.runnableRelease(row)) : row));
   }
   async remoteCurrent(run: RemoteRun): Promise<boolean> {
     try {
       if (this.shuttingDown || this.unavailable || this.remoteDisabled.has(run.appId) || !(await this.remoteSettings())[run.appId] || this.remoteDisabled.has(run.appId)) return false;
-      const row = await this.store.get(run.appId);
+      const row = await this.runnableRelease(await this.store.get(run.appId));
       return row.revision === run.revision && this.runtime.revision(run.appId) === run.revision
         && this.runtime.phase(run.appId) === 'running' && this.runtime.invocationId(run.appId) === run.runId;
     } catch { return false; }
@@ -1064,16 +1083,17 @@ export class LocalAppHost {
     const pending = this.opening.get(id);
     if (pending) await withAbort(pending.promise.catch(() => undefined), signal);
     signal.throwIfAborted();
-    const row = await this.store.get(id);
+    const row = await this.runnableRelease(await this.store.get(id));
+    assertRunnableData(row);
     await this.store.assertTarget(row);
-    await this.authorize(id, signal, row.revision);
+    await this.authorize(row, signal);
     const agentEpoch = this.agentEpochs.get(id);
     if (changed()) throw new Error('Remote access changed');
     const backgroundOwner = this.backgroundAgentOwners.get(id);
     if (backgroundOwner && backgroundOwner.revision === row.revision && backgroundOwner.invocationId === this.runtime.invocationId(id)) {
       await this.runtime.resume(id, backgroundOwner.revision, backgroundOwner.invocationId, signal);
     } else {
-      await this.runtime.start(id, false, signal, this.runtime.revision(id) !== undefined && this.runtime.revision(id) !== row.revision, row.revision);
+      await this.runtime.start(id, false, signal, this.runtime.revision(id) !== undefined && this.runtime.revision(id) !== row.revision, row.revision, row.currentRevision);
     }
     const startedRun = this.runtime.invocationId(id); if (startedRun) this.remoteManagedRuns.set(id, startedRun);
     if (this.agentEpochs.get(id) === agentEpoch) this.blockedAgentApps.delete(id);
@@ -1575,7 +1595,10 @@ export class LocalAppHost {
         }));
       this.invalidateRemoteOpenings(row.id); this.remoteGateway?.revokeApp(row.id);
       this.changed();
-      return { action, id: row.id, revision: row.revision, name: row.name, summary: row.summary, runtime: 'desktop', warnings: [], opensFrom: 'chat card or Apps library' };
+      const warning = migrationWarning(row);
+      return { action, id: row.id, revision: row.revision, currentRevision: row.currentRevision,
+        name: row.name, summary: row.summary, runtime: 'desktop', dataMigrationRequired: row.dataMigrationRequired,
+        warnings: warning ? [warning] : [], opensFrom: 'chat card or Apps library' };
     }
     // The creating chat may discover public tool IDs before writing a manifest.
     // This read-only catalog never returns private connection config or grants.
@@ -1592,7 +1615,6 @@ export class LocalAppHost {
     if (action === 'versions') return this.store.core.request({ op: 'releases', appId: id });
     if (action === 'useVersion') {
       if (!Number.isSafeInteger(input.revision) || Number(input.revision) < 1 || !Number.isSafeInteger(input.expectedCurrentRevision) || Number(input.expectedCurrentRevision) < 1) throw new Error('Choose a version from the current release list');
-      this.invalidateRemoteOpenings(id); this.remoteGateway?.revokeApp(id);
       const epoch = await this.cancelOpeningBeforeNext(id, signal);
       this.assertOpeningEpoch(id, epoch, signal);
       await this.open(id, false, true, signal, Number(input.revision), Number(input.expectedCurrentRevision));
@@ -1696,7 +1718,13 @@ export class LocalAppHost {
       if (!this.windows.has(id) && !row.background && (!settings.enabled || !settings.background) && !this.retainRemoteRun(id)) await this.runtime.stop(id);
       this.changed(); return;
     }
-    if (action === 'open' || action === 'start') { await this.open(id, false, false, signal); return { action, id, phase: this.runtime.status(await this.store.get(id)).phase }; }
+    if (action === 'open' || action === 'start') {
+      await this.open(id, false, false, signal);
+      const row = this.runtime.status(await this.store.get(id));
+      const warning = migrationWarning(row);
+      return { action, id, phase: row.phase, latestRevision: row.revision, currentRevision: row.currentRevision,
+        runningRevision: row.runningRevision, dataMigrationRequired: row.dataMigrationRequired, warnings: warning ? [warning] : [] };
+    }
     if (action === 'stop') {
       await this.stopManagedApp(id, 'Application stopped');
     } else if (action === 'restart' || action === 'repair') {
@@ -1778,9 +1806,9 @@ export class LocalAppHost {
     signal?.throwIfAborted();
     if (this.shuttingDown || this.unavailable || this.openingEpochs.get(id) !== epoch) throw new Error('Application opening cancelled');
   }
-  private async authorize(id: string, signal: AbortSignal, revision?: number): Promise<void> {
+  private async authorize(row: DesktopLocalApp, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
-    const row = revision === undefined ? await this.store.get(id) : await this.store.getRevision(id, revision);
+    const id = row.id;
     const missing = (row.manifest.capabilities ?? []).filter(c => c !== 'agent' && !row.grants.includes(c));
     if (!missing.length) return;
     const labels: Record<LocalAppCapability, string> = {
@@ -1885,17 +1913,23 @@ export class LocalAppHost {
     if (cleaning) await withAbort(cleaning, signal);
     signal.throwIfAborted();
     let agentEpoch = this.agentEpochs.get(id);
-    const row = revision === undefined ? await this.store.get(id) : await this.store.getRevision(id, revision);
+    const row = revision === undefined ? await this.runnableRelease(await this.store.get(id)) : await this.store.getRevision(id, revision);
+    signal.throwIfAborted();
+    assertRunnableData(row);
+    if (expectedCurrentRevision !== undefined) {
+      if (row.currentRevision !== expectedCurrentRevision) throw new Error('The current version changed; refresh before switching versions');
+      this.invalidateRemoteOpenings(id); this.remoteGateway?.revokeApp(id);
+    }
     const existing = this.windows.get(id);
     if (existing && !existing.isDestroyed() && !restart && this.runtime.phase(id) === 'running' && this.runtime.revision(id) === row.revision) { existing.show(); existing.focus(); return; }
     await this.store.assertTarget(row);
-    await this.authorize(id, signal, revision);
+    await this.authorize(row, signal);
     signal.throwIfAborted();
     if (this.runtime.revision(id) !== row.revision || repair || restart) agentEpoch = await this.cancelAgentApp(id, 'Application invocation changed');
     try {
       const backgroundOwner = this.backgroundAgentOwners.get(id);
       if (backgroundOwner && backgroundOwner.revision === row.revision && !repair && !restart) await this.runtime.resume(id, backgroundOwner.revision, backgroundOwner.invocationId, signal);
-      else await this.runtime.start(id, repair, signal, restart || this.runtime.revision(id) !== row.revision, revision, expectedCurrentRevision);
+      else await this.runtime.start(id, repair, signal, restart || this.runtime.revision(id) !== row.revision, row.revision, expectedCurrentRevision ?? row.currentRevision);
     } catch (error) {
       if (this.agentEpochs.get(id) === agentEpoch && this.runtime.phase(id) === 'running') this.blockedAgentApps.delete(id);
       throw error;

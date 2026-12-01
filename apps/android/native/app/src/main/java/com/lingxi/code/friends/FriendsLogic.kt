@@ -36,6 +36,8 @@ internal data class FriendCard(
     val uid: String, val state: FriendState, val displayName: String, val handle: String?, val note: String?, val sinceMs: Long,
     val pair: PairRef? = null, val lastSeq: Long = 0, val lastReadSeq: Long = 0, val lastMessage: TeamLastMessage? = null,
     val version: String? = null,
+    val unreadCount: Int? = null,
+    val manualUnread: Boolean = false,
 ) {
     /** `lastMessage.at` in whole epoch milliseconds; a pointer whose time is not stamped counts as no message for the order (D5). */
     val lastAtMs: Long? get() = lastMessage?.atMs
@@ -58,6 +60,9 @@ internal data class FriendCard(
                 uid, state, data["displayName"] as? String ?: "", (data["handle"] as? String)?.takeIf { it.isNotEmpty() },
                 (data["note"] as? String)?.takeIf { it.isNotEmpty() }, data["since"]?.let(millis) ?: 0,
                 pair, counter("lastSeq"), counter("lastReadSeq"), lastMessage, data["version"] as? String,
+                (data["unreadCount"] as? Number)?.toLong()?.coerceIn(0, 100)?.toInt()
+                    ?.takeIf { data["unreadConversationId"] == FriendsLogic.CHAT_CONVERSATION_ID },
+                data["unreadConversationId"] == FriendsLogic.CHAT_CONVERSATION_ID && data["manualUnread"] == true,
             )
         }
     }
@@ -356,7 +361,7 @@ internal object FriendsLogic {
     // --- Unread and badge (D13, D14) ----------------------------------------------------------------------
 
     /** `max(0, lastSeq - lastReadSeq)`: messages written since the owner's read mark. Edits and recalls never move `lastSeq`. */
-    fun unreadOf(card: FriendCard): Int = (card.lastSeq - card.lastReadSeq).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    fun unreadOf(card: FriendCard): Int = card.unreadCount ?: (card.lastSeq - card.lastReadSeq).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 
     /** The unread shown for a row: the open chat counts as read while it is visible (D13), every other friend uses the card. */
     fun unreadShown(card: FriendCard, openChatUid: String?): Int = if (card.uid == openChatUid) 0 else unreadOf(card)

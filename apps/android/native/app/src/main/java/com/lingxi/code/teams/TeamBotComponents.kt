@@ -184,6 +184,10 @@ internal fun TeamTaskCard(
             Text(botName, style = MaterialTheme.typography.titleSmall)
             chain?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("teams.task.chain.${task.taskId}")) }
             detail?.let { Text(it.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag(it.tag)) }
+            if (task.mediaUnsupported) Text(stringResource(R.string.teams_bot_media_unsupported), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("teams.task.media.${task.taskId}"))
+            if (task.fileInputLimited) Text(stringResource(R.string.teams_bot_file_input_limited), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("teams.task.media-size.${task.taskId}"))
         }
         if (onReply != null || review != null || canCancel || run.active || artifactId != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (onReply != null) Button(onClick = onReply, modifier = Modifier.testTag("teams.task.reply.${task.taskId}")) { Text(stringResource(R.string.teams_message_reply)) }

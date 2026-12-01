@@ -10,6 +10,7 @@ import {
   messageEvent
 } from '../src/inbox-model.mjs';
 import { eligible } from '../src/inbox-delivery.mjs';
+import { notificationChanged, runNotificationTransaction } from '../src/notifications.mjs';
 import { createTeamsHandler } from '../src/teams.mjs';
 
 const ref = { kind: 'team', sourceId: 'team', conversationId: 'chat', generation: 1 };
@@ -31,6 +32,7 @@ test('count incoming user-visible items and distinguish balanced DM, mention, re
     assert.equal(messageEvent(excluded, 'me', {}), null);
   for (const [input, conversation, reply, kind] of [
     [m, {}, null, 'message'],
+    [{ ...m, kind: 'visualization' }, { kind: 'channel' }, null, 'message'],
     [m, { kind: 'dm' }, null, 'dm'],
     [{ ...m, mentions: ['user:me'] }, {}, null, 'mention'],
     [m, {}, { author: { kind: 'user', uid: 'me' } }, 'reply']
@@ -41,22 +43,48 @@ test('count incoming user-visible items and distinguish balanced DM, mention, re
   assert.equal(delaySeconds('completion'), 5);
   assert.equal(delaySeconds('approval'), 6);
 });
-test('an actual read cancels delivery; manual unread, a different notice or an old read do not', () => {
+test('an exact seen receipt cancels delivery independently of the conversation cursor', () => {
   const row = { ...emptyRow(ref), readThrough: 3, manualUnread: true, actualReadRevision: 4 };
   const event = {
     generation: 1,
     kind: 'dm',
     through: 3,
-    createdReadRevision: 4,
     deliverUntil: 5000,
-    expiresAt: 5000
+    retainUntil: 5000,
+    seenAt: null
   };
   assert.equal(eligible(event, row, 1000), true);
-  assert.equal(eligible(event, { ...row, actualReadRevision: 5 }, 1000), false);
+  assert.equal(eligible(event, { ...row, actualReadRevision: 5, readThrough: 10 }, 1000), true);
+  assert.equal(eligible({ ...event, seenAt: 999 }, row, 1000), false);
   assert.equal(eligible({ ...event, through: 4 }, { ...row, actualReadRevision: 5 }, 1000), true);
   assert.equal(eligible(event, row, 5000), false);
   assert.equal(eligible(event, { ...row, ref: { ...ref, generation: 2 } }, 1000), false);
 });
+test('a retried multi-notice transaction reports only committed changes and metrics', async () => {
+  const account = { collection: name => ({ doc: id => ({ path: 'users/me/' + name + '/' + id }) }) };
+  const attempts = [], reports = [];
+  const db = { runTransaction: async work => {
+    for (let i = 0; i < 2; i++) {
+      const writes = [];
+      attempts.push(writes);
+      const value = await work({ set: (ref, data) => writes.push({ ref, data }) });
+      if (i === 1) return value;
+    }
+  } };
+  await runNotificationTransaction(db, (tx, metrics) => {
+    const id = attempts.length === 1 ? 'discarded' : 'committed';
+    metrics.notificationWrites++;
+    notificationChanged(tx, account, 'shared', id, 'changed', 1);
+    notificationChanged(tx, account, 'shared', 'other', 'seen', -1);
+  }, undefined, report => reports.push(report));
+  assert.deepEqual(attempts.map(writes => writes.length), [1, 1]);
+  assert.deepEqual(attempts[1][0].data.changes, [{ id: 'committed', state: 'changed' }, { id: 'other', state: 'seen' }]);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].notificationWrites, 1);
+  assert.equal(reports[0].notificationBadgeWrites, 1);
+  assert.equal(reports[0].transactionRetries, 1);
+});
+
 test('strict Assistant publisher rejects private metadata, transcript inputs and filesystem labels', () => {
   const input = {
     action: 'assistantPublish',
@@ -82,6 +110,17 @@ test('strict Assistant publisher rejects private metadata, transcript inputs and
     { events: [] }
   ])
     assert.equal(command.safeParse({ ...input, ...field }).success, false);
+  const action = { id: 'a'.repeat(64), kind: 'input' };
+  const withActions = { ...input, pendingActionCount: 1, pendingActions: [action],
+    privateNoticeVersions: { pendingActionIds: [action.id] } };
+  assert.equal(command.safeParse(withActions).success, true);
+  for (const pendingActions of [
+    [{ ...action, id: 'not-an-opaque-digest' }],
+    [{ ...action, id: 'A'.repeat(64) }],
+    [{ ...action, text: 'private action body' }],
+    Array(101).fill(action)
+  ])
+    assert.equal(command.safeParse({ ...withActions, pendingActions }).success, false);
 });
 test('inboxApi authenticates revoked-token verifier, enforces origin, uid and payload path', async () => {
   let invoked = 0;
@@ -108,18 +147,4 @@ test('inboxApi authenticates revoked-token verifier, enforces origin, uid and pa
   assert.equal((await handler(req('bad', 'https://allowed'))).status, 401);
   assert.deepEqual(await (await handler(req('valid', 'https://allowed'))).json(), { uid: 'self', action: 'list' });
   assert.equal(invoked, 1);
-});
-
-test('operator delivery rollout uses a stable hashed cohort while preserving the unaffiliated default', async () => {
-  const { inboxNotificationEnabled } = await import('../src/inbox-rollout.mjs');
-  const { createHash } = await import('node:crypto');
-  const allowed = createHash('sha256').update('alice').digest('hex');
-  assert.equal(inboxNotificationEnabled('alice', {}), true);
-  assert.equal(inboxNotificationEnabled('bob', { INBOX_NOTIFY_ROLLOUT_PERCENT: 'bad' }), false);
-  assert.equal(inboxNotificationEnabled('alice', { INBOX_NOTIFY_ALLOW_SHA256: allowed }), true);
-  assert.equal(inboxNotificationEnabled('bob', { INBOX_NOTIFY_ALLOW_SHA256: allowed }), false);
-  assert.equal(
-    inboxNotificationEnabled('bob', { INBOX_NOTIFY_ROLLOUT_PERCENT: '20' }),
-    inboxNotificationEnabled('bob', { INBOX_NOTIFY_ROLLOUT_PERCENT: '20' })
-  );
 });

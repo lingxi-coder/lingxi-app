@@ -5,12 +5,14 @@ import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GetTokenResult
+import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.EventListener
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QueryDocumentSnapshot
 import com.google.firebase.firestore.QuerySnapshot
 import java.io.BufferedInputStream
 import java.net.InetAddress
@@ -178,21 +180,38 @@ class TeamMessagingQueueTest {
         }
     }
 
+    @Test fun terminalChannelAndAttachmentErrorsDoNotBlockLaterMessages() = runBlocking {
+        val codes = listOf("CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "ATTACHMENT_TYPE")
+        for (code in codes) Harness().use { h ->
+            h.start()
+            h.fail["submit"] = code
+            val clip = TeamDraftFile(UPLOAD, "clip.mp4", "video/mp4", 100, TeamDraftFile.State.Ready, 100)
+            withContext(h.dispatcher) { h.model.queue("create", "Video", files = listOf(clip), conversationId = CHAT) }
+            eventually { h.model.state.value.cache?.outbox?.singleOrNull()?.optString("error") == code }
+            h.fail.remove("submit")
+            withContext(h.dispatcher) { h.model.queue("create", "Next", conversationId = CHAT) }
+            eventually { h.sent.size == 1 && h.model.state.value.cache?.outbox?.size == 1 }
+            assertEquals(code, h.model.state.value.cache?.outbox?.single()?.optString("error"))
+            assertEquals(1, h.refused.count { it.getString("action") == "submit" })
+        }
+    }
+
     @Test fun aFileIsUploadedInPartsCheckedSentWithItsMessageAndReadBackWhole() = runBlocking {
         Harness().use { h ->
             h.start()
-            val bytes = ByteArray(2500) { (it % 251).toByte() }
+            val bytes = ByteArray(6500) { (it % 251).toByte() }
             val progress = CopyOnWriteArrayList<Int>()
             h.model.uploadRetryMs = 5
-            // One part and the check are refused once by a busy service: each is the same step again, with the same command id.
-            h.busy["putUploadPart"] = 1; h.busy["finalizeUpload"] = 1
+            // One batch and the check are refused once by a busy service, then retried with the same command IDs.
+            h.busy["putUploadParts"] = 1; h.busy["finalizeUpload"] = 1
             h.model.upload(CHAT, UPLOAD, "notes.txt", "text/plain", bytes) { progress += it }
-            assertEquals(listOf(1000, 2000, 2500), progress.toList())
-            assertEquals(listOf("createUpload", "putUploadPart", "putUploadPart", "putUploadPart", "finalizeUpload"), h.asked.map { it.getString("action") })
-            assertEquals(listOf("${UPLOAD}_c", "${UPLOAD}_p0", "${UPLOAD}_p1", "${UPLOAD}_p2", "${UPLOAD}_f"), h.asked.map { it.getString("commandId") })
-            assertEquals(2, h.refused.size)
+            assertEquals(listOf(3000, 6000, 6500), progress.toList())
+            assertEquals(listOf("createUpload", "putUploadParts", "putUploadParts", "putUploadParts", "finalizeUpload"), h.asked.map { it.getString("action") })
+            assertEquals(listOf("${UPLOAD}_c", "${UPLOAD}_p0", "${UPLOAD}_p3", "${UPLOAD}_p6", "${UPLOAD}_f"), h.asked.map { it.getString("commandId") })
+            assertEquals(listOf("${UPLOAD}_p0", "${UPLOAD}_f"), h.refused.map { it.getString("commandId") })
+            assertEquals(listOf(3, 3, 1), h.asked.filter { it.getString("action") == "putUploadParts" }.map { it.getJSONObject("payload").getJSONArray("data").length() })
             val created = h.asked.first().getJSONObject("payload")
-            assertEquals(TeamAttachments.sha256Hex(bytes), created.getString("sha256")); assertEquals(2500, created.getInt("byteLength")); assertEquals(CHAT, created.getString("conversationId"))
+            assertEquals(TeamAttachments.sha256Hex(bytes), created.getString("sha256")); assertEquals(bytes.size, created.getInt("byteLength")); assertEquals(CHAT, created.getString("conversationId"))
 
             // The message: files alone, no Bot asked. It is a submit with no text and no targets, and its file names stay on the device.
             val file = TeamDraftFile(UPLOAD, "notes.txt", "text/plain", bytes.size, TeamDraftFile.State.Ready, bytes.size)
@@ -209,10 +228,25 @@ class TeamMessagingQueueTest {
             // Read back: every part is asked of the service, and the whole is checked against what the message says.
             val carried = TeamMessageAttachment(UPLOAD, "notes.txt", "text/plain", bytes.size, TeamAttachments.sha256Hex(bytes))
             assertArrayEquals(bytes, h.model.download(carried))
-            assertEquals(3, h.asked.count { it.getString("action") == "readAttachmentPart" })
+            assertEquals(listOf(0, 5), h.asked.filter { it.getString("action") == "readAttachmentParts" }.map { it.getJSONObject("payload").getInt("index") })
             assertEquals("ATTACHMENT_DAMAGED", runCatching { h.model.download(carried.copy(sha256 = "0".repeat(64))) }.exceptionOrNull().let { (it as TeamMessageFailure).code })
             h.model.revokeAttachment(UPLOAD)
             assertEquals(UPLOAD, h.asked.last { it.getString("action") == "revokeAttachment" }.getJSONObject("payload").getString("attachmentId"))
+        }
+    }
+
+    @Test fun anUploadResumesBySkippingCompleteBatches() = runBlocking {
+        Harness().use { h ->
+            h.start()
+            val bytes = ByteArray(6500) { (it % 251).toByte() }
+            val progress = mutableListOf<Int>()
+            for (index in 0..3) {
+                val offset = index * h.partBytes
+                h.parts["$UPLOAD/$index"] = java.util.Base64.getEncoder().encodeToString(bytes.copyOfRange(offset, offset + h.partBytes))
+            }
+            h.model.upload(CHAT, UPLOAD, "notes.txt", "text/plain", bytes) { progress += it }
+            assertEquals(listOf(4000, 6000, 6500), progress)
+            assertEquals(listOf("${UPLOAD}_c", "${UPLOAD}_p3", "${UPLOAD}_p6", "${UPLOAD}_f"), h.asked.map { it.getString("commandId") })
         }
     }
 
@@ -391,16 +425,39 @@ class TeamMessagingQueueTest {
                         JSONObject().put("ok", true)
                     }
                     "pauseSharedBot", "createConversation" -> JSONObject().put("ok", true)
-                    "createUpload" -> { asked += input; val p = input.getJSONObject("payload"); uploads[p.getString("uploadId")] = p
-                        JSONObject().put("uploadId", p.getString("uploadId")).put("state", "uploading").put("parts", (p.getInt("byteLength") + partBytes - 1) / partBytes).put("partBytes", partBytes) }
-                    "putUploadPart" -> { asked += input; val p = input.getJSONObject("payload"); parts["${p.getString("uploadId")}/${p.getInt("index")}"] = p.getString("data"); JSONObject().put("index", p.getInt("index")) }
+                    "createUpload" -> {
+                        asked += input
+                        val p = input.getJSONObject("payload")
+                        val id = p.getString("uploadId")
+                        uploads[id] = p
+                        val count = (p.getInt("byteLength") + partBytes - 1) / partBytes
+                        val received = (0 until count).filter { parts.containsKey("$id/$it") }
+                        JSONObject().put("uploadId", id).put("state", "uploading").put("parts", count).put("partBytes", partBytes)
+                            .apply { if (received.isNotEmpty()) put("received", JSONArray(received)) }
+                    }
+                    "putUploadParts" -> {
+                        asked += input
+                        val p = input.getJSONObject("payload")
+                        val id = p.getString("uploadId")
+                        val index = p.getInt("index")
+                        val data = p.getJSONArray("data")
+                        for (part in 0 until data.length()) parts["$id/${index + part}"] = data.getString(part)
+                        JSONObject().put("index", index)
+                    }
                     "finalizeUpload" -> { asked += input; val id = input.getJSONObject("payload").getString("uploadId"); val upload = uploads.getValue(id)
                         val count = (upload.getInt("byteLength") + partBytes - 1) / partBytes
                         val whole = (0 until count).map { java.util.Base64.getDecoder().decode(parts["$id/$it"] ?: "") }.fold(ByteArray(0)) { all, part -> all + part }
                         val good = whole.size == upload.getInt("byteLength") && TeamAttachments.sha256Hex(whole) == upload.getString("sha256")
                         JSONObject().put("uploadId", id).put("state", if (good) "verified" else "failed").put("parts", count).put("partBytes", partBytes).also { if (!good) it.put("code", "UPLOAD_DIGEST_MISMATCH") } }
-                    "readAttachmentPart" -> { asked += input; val p = input.getJSONObject("payload"); val id = p.getString("attachmentId"); val upload = uploads.getValue(id)
-                        JSONObject().put("attachmentId", id).put("index", p.getInt("index")).put("parts", (upload.getInt("byteLength") + partBytes - 1) / partBytes).put("data", parts.getValue("$id/${p.getInt("index")}")) }
+                    "readAttachmentParts" -> {
+                        asked += input
+                        val p = input.getJSONObject("payload")
+                        val id = p.getString("attachmentId")
+                        val index = p.getInt("index")
+                        val count = (uploads.getValue(id).getInt("byteLength") + partBytes - 1) / partBytes
+                        val data = JSONArray((index until minOf(index + TeamAttachments.DOWNLOAD_BATCH_PARTS, count)).map { parts.getValue("$id/$it") })
+                        JSONObject().put("attachmentId", id).put("index", index).put("parts", count).put("data", data)
+                    }
                     "cancelUpload" -> { asked += input; JSONObject().put("uploadId", input.getJSONObject("payload").getString("uploadId")).put("state", "cancelled") }
                     "revokeAttachment" -> { asked += input; JSONObject().put("attachmentId", input.getJSONObject("payload").getString("attachmentId")).put("state", "revoked") }
                     else -> error("Unexpected public queue request")
@@ -420,13 +477,17 @@ class TeamMessagingQueueTest {
                 val member = mock(DocumentSnapshot::class.java, RETURNS_DEEP_STUBS)
                 doReturn(GENERATION).`when`(member).getLong("generation")
                 memberListener.onEvent(member, null)
-                val row = mock(DocumentSnapshot::class.java, RETURNS_DEEP_STUBS)
+                val row = mock(QueryDocumentSnapshot::class.java, RETURNS_DEEP_STUBS)
                 doReturn(CHAT).`when`(row).id
                 doReturn(mapOf("kind" to (conversationKind ?: if (bot) "bot_dm" else "dm"), "title" to "Queue regression",
                     "participants" to if (bot) listOf("user:$MEMBER", "shared_bot:$BOT") else listOf("user:$MEMBER", "user:owner_test"),
                     "lastSeq" to 0L, "lastChangeSeq" to 0L, "lastMessage" to null)).`when`(row).data
                 val snapshot = mock(QuerySnapshot::class.java, RETURNS_DEEP_STUBS)
-                doReturn(listOf(row)).`when`(snapshot).documents
+                val added = mock(DocumentChange::class.java)
+                doReturn(-1).`when`(added).oldIndex
+                doReturn(0).`when`(added).newIndex
+                doReturn(row).`when`(added).document
+                doReturn(listOf(added)).`when`(snapshot).documentChanges
                 directoryListener.onEvent(snapshot, null)
                 assertEquals("Live directory error: ${model.state.value.error}", listOf(CHAT), model.state.value.cache?.conversations?.map { it.id })
                 model.select(CHAT)

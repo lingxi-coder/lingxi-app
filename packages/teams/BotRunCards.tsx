@@ -234,6 +234,8 @@ export function BotRun({ task, api, scope, locale, renderMarkdown, snapshot, tas
     {chain ? <p className="tw-run-detail tw-run-chain">{t('teams_task_delegation_chain_fmt', chain)}</p> : null}
     {wait && wait.kind !== 'delegation' ? <WaitingDetail key={wait.waitId} at={wait.expiresAt} locale={locale} recipient={isMember(wait.recipient) ? undefined : nameOf(wait.recipient.uid)} />
       : detail ? <p className="tw-run-detail">{detail}</p> : null}
+    {task.fileInputLimited ? <p className="tw-run-detail">{t('teams_bot_file_input_limited')}</p> : null}
+    {task.mediaUnsupported ? <p className="tw-run-detail">{t('teams_bot_media_unsupported')}</p> : null}
     {usage ? <p className="tw-run-detail" title={tokenSplit(task.usage, locale) || undefined}>{usage}</p> : null}
     {canReply || (canCancel && !stopping) ? <div className="teams-row-actions">
       {canReply ? <button type="button" aria-label={t('tw_run_reply')} onClick={() => onReply!(task)}>{t('teams_message_reply')}</button> : null}

@@ -46,8 +46,8 @@ try {
   await win.loadURL(url);
   await wait(`document.querySelector('${rail('Bots')}')`);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
-    ['Messages', 'Projects', 'Bots', 'Teams', 'Friends', 'Apps', 'Scheduled tasks', 'Review changes', 'Settings']);
-  assert.equal(await run(`document.querySelector('.desktop-rail-divider').previousElementSibling.getAttribute('aria-label')`), 'Apps');
+    ['Messages', 'Projects', 'Bots', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
+  assert.equal(await run(`document.querySelector('.desktop-rail-divider').previousElementSibling.getAttribute('aria-label')`), 'Datasets');
   assert.deepEqual(await marked(), ['Projects']);
   assert.equal(await shown('.sidebar-new-chat'), true);
   assert.equal(await run(`Array.from(document.querySelectorAll('.desktop-sidebar .sidebar-primary-action')).some(button => /^(Teams|Bots)$/.test(button.textContent.trim()))`), false, 'and does not repeat the rail');
@@ -151,19 +151,59 @@ try {
   await click('[aria-label="Open Bot"]');
   await wait(`document.querySelector('.desktop-window-toolbar .bots-detail-header h1')?.textContent === 'Alpha'`);
   assert.deepEqual(await marked(), ['Bots']);
-  assert.deepEqual(await run(`Array.from(document.querySelectorAll('.bots-tabs button')).map(button => button.textContent.trim())`),
-    ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Permissions', 'Package & Market']);
+  const expectedTabs = ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Package & Market'];
+  assert.deepEqual(await run(`Array.from(document.querySelectorAll('.bots-tabs button')).map(button => button.textContent.trim())`), expectedTabs);
   // The sections are a tablist: one tab in the tab order, the selected one, which the panel is labelled by; the arrow keys, Home and End move to a tab and select it.
   const tabs = '.bots-tabs[role="tablist"] [role="tab"]';
   const orientation = value => `document.querySelector('.bots-tabs')?.getAttribute('aria-orientation') === '${value}'`;
   const selectedTab = () => run(`document.querySelector('${tabs}[aria-selected="true"]')?.textContent.trim()`);
   await wait(orientation('vertical'));
-  assert.equal(await run(`document.querySelectorAll('${tabs}').length`), 9);
+  assert.equal(await run(`document.querySelectorAll('${tabs}').length`), expectedTabs.length);
   assert.equal(await selectedTab(), 'General');
   assert.equal(await run(`document.querySelectorAll('.bots-tabs button:not([role="tab"])').length`), 0, 'every button of the strip is a tab');
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${tabs}')).filter(tab => tab.tabIndex === 0).map(tab => tab.textContent)`), ['General'], 'only the selected tab is reached by Tab');
   assert.equal(await run(`(() => { const tab = document.querySelector('${tabs}[aria-selected="true"]'); const panel = document.querySelector('[role="tabpanel"]'); return tab.getAttribute('aria-controls') === panel.id && panel.getAttribute('aria-labelledby') === tab.id; })()`), true, 'the tab and its panel name each other');
   assert.equal(await run(`document.querySelectorAll('.bots-tabs [aria-current]').length`), 0, 'selected is aria-selected here, not aria-current');
+  // Exercise classic scrollbars even on macOS with overlay scrollbars enabled.
+  const scrollbarStyle = await win.webContents.insertCSS(`
+    .desktop-content .bots-page { scrollbar-color: auto; scrollbar-width: auto; }
+    .desktop-content .bots-page::-webkit-scrollbar { width: 12px; }
+  `);
+  const selectSettingsTab = name => run(`Array.from(document.querySelectorAll('${tabs}')).find(tab => tab.textContent.trim() === ${JSON.stringify(name)}).click()`);
+  const layout = () => run(`(() => {
+    const nav = document.querySelector('.bots-settings-nav').getBoundingClientRect();
+    const title = document.querySelector('.bots-detail-section-title').getBoundingClientRect();
+    const body = document.querySelector('.bots-tabpanel').children[1];
+    const card = body.querySelector('.bots-general-group, .bots-market-header') ?? body;
+    const { x, width } = card.getBoundingClientRect();
+    return { navX: nav.x, navY: nav.y, titleX: title.x, titleY: title.y, cardX: x, cardWidth: width, padding: getComputedStyle(card).padding };
+  })()`);
+  await wait(`document.querySelector('.bots-general-group')`);
+  const general = await layout();
+  await selectSettingsTab('Tasks');
+  await wait(`document.querySelectorAll('.bots-task').length === 16`);
+  assert.equal(await run(`(() => { const page = document.querySelector('.bots-page'); return page.scrollHeight > page.clientHeight && page.offsetWidth - page.clientWidth >= 12; })()`), true);
+  assert.deepEqual(await layout(), general, 'the Tasks scrollbar and card keep the General layout');
+  await run(`document.querySelector('.bots-page').scrollTop = 120`);
+  assert.equal(await run(`document.querySelector('.bots-page').scrollTop`), 120);
+  assert.equal((await layout()).navY, general.navY, 'scrolling Tasks keeps the navigation anchored');
+  await selectSettingsTab('General');
+  assert.deepEqual(await layout(), general, 'switching back from scrolled Tasks restores the common inset');
+  for (const [width, direction] of [[1280, 'vertical'], [760, 'horizontal']]) {
+    win.setSize(width, 850);
+    await wait(orientation(direction));
+    await selectSettingsTab('General');
+    const sharedLayout = await layout();
+    for (const name of expectedTabs) {
+      await selectSettingsTab(name);
+      assert.deepEqual(await layout(), sharedLayout, `${direction} layout for ${name}`);
+    }
+  }
+  win.setSize(1280, 850);
+  await wait(orientation('vertical'));
+  await selectSettingsTab('General');
+  await win.webContents.removeInsertedCSS(scrollbarStyle);
+
   await run(`document.querySelector('${tabs}[aria-selected="true"]').focus()`);
   await press('ArrowDown');
   await wait(`document.activeElement?.textContent === 'Persona' && document.activeElement.getAttribute('aria-selected') === 'true'`);
@@ -215,7 +255,7 @@ try {
   assert.equal(await run(`getComputedStyle(document.querySelector('.bots-market-grid')).gridTemplateColumns.split(' ').length`), 1);
   await run(`document.querySelector('${tabs}[aria-selected="true"]').focus()`);
   await press('ArrowLeft');
-  await wait(`document.activeElement?.textContent === 'Permissions' && document.activeElement.getAttribute('aria-selected') === 'true'`);
+  await wait(`document.activeElement?.textContent === 'Auto-reply' && document.activeElement.getAttribute('aria-selected') === 'true'`);
   win.setSize(1280, 850);
   await wait(orientation('vertical'));
   await run(`Array.from(document.querySelectorAll('${tabs}')).find(tab => tab.textContent === 'General').click()`);
@@ -385,7 +425,7 @@ try {
   await wait(`document.querySelector('${rail('Projects')}[aria-current=page]') && document.querySelector('.sidebar-new-chat')`);
   await delay(150);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
-    ['Messages', 'Projects', 'Teams', 'Friends', 'Apps', 'Scheduled tasks', 'Review changes', 'Settings']);
+    ['Messages', 'Projects', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
   assert.equal(await shown('.bots-page'), false);
   assert.equal((await calls()).filter(call => call[0] === 'updateSettings').length, 0);
   await menuAction('bots');

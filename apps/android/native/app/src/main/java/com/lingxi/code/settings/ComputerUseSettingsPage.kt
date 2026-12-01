@@ -48,6 +48,7 @@ import com.lingxi.code.computeruse.ComputerUseTier
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.voice.audio.AudioConfigurationV4
 import java.util.Locale
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 @Composable
 fun ComputerUseSettingsPage(
@@ -344,6 +345,7 @@ fun ComputerUseSettingsPage(
                 label = { Text(stringResource(R.string.settings_cu_search_apps)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
+                colors = lingxiOutlinedColors(),
             )
             Text(
                 stringResource(R.string.settings_cu_selection_note),

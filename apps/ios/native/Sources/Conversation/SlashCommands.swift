@@ -306,41 +306,41 @@ struct SlashCommandSuggestionPanel: View {
                     HStack(spacing: 6) {
                         Text(command.canonicalTrigger)
                             .font(.body.monospaced().weight(.semibold))
-                            .foregroundStyle(isSelected ? .white : t.text)
+                            .foregroundStyle(t.text)
                         if let matchedAlias = suggestion.matchedAlias, matchedAlias != command.name {
                             Text("/\(matchedAlias)")
                                 .font(.caption.monospaced())
-                                .foregroundStyle(isSelected ? .white.opacity(0.82) : t.accent)
+                                .foregroundStyle(isSelected ? t.text2 : t.text3)
                         }
                     }
                     if !description.isEmpty {
                         Text(description)
                             .font(.subheadline)
-                            .foregroundStyle(isSelected ? .white.opacity(0.88) : t.text3)
+                            .foregroundStyle(t.text3)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                     }
                     Text(SlashMessagePlacement.forCommand(command).label)
                         .font(.caption2)
-                        .foregroundStyle(isSelected ? .white.opacity(0.82) : t.text3)
+                        .foregroundStyle(t.text3)
                 }
                 Spacer(minLength: 0)
                 if let hint = command.argumentHint,
                    !hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(hint)
                         .font(.caption.monospaced())
-                        .foregroundStyle(isSelected ? .white : t.text)
+                        .foregroundStyle(t.text)
                         .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(isSelected ? t.accent : t.surface)
+            .background(isSelected ? t.surfaceActive : t.surface)
             .clipShape(.rect(cornerRadius: 12))
             .overlay {
                 RoundedRectangle(cornerRadius: 12)
-                    .stroke(isSelected ? t.accent : t.borderStrong, lineWidth: 0.5)
+                    .stroke(t.borderStrong, lineWidth: 0.5)
             }
         }
         .buttonStyle(.plain)

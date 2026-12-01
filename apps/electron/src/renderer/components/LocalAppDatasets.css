@@ -33,7 +33,7 @@
 .dataset-sidebar .tw-dsw-more { margin-inline: .5rem; color: var(--apps-muted); }
 .dataset-sidebar .tw-dsw-item svg { flex: none; }
 .dataset-sidebar button:hover { background: var(--apps-hover); }
-.dataset-sidebar button[aria-current='page'] { color: var(--apps-accent); background: var(--apps-tint); font-weight: 650; }
+.dataset-sidebar button[aria-current='page'] { color: var(--apps-text); background: var(--apps-active); font-weight: 650; }
 .dataset-sidebar button:is(:focus-visible, :active) { outline: none; background: var(--apps-active); }
 .dataset-sidebar button:is([aria-disabled='true'], :disabled) { cursor: wait; }
 .tw-dsw-list-error button { margin-inline: .5rem; background: var(--apps-hover); }
@@ -110,7 +110,7 @@
 
 .local-app-datasets .local-app-datasets-panel :focus-visible {
   outline: none;
-  background-color: var(--apps-tint);
+  background-color: var(--apps-active);
 }
 
 .local-app-datasets-panel button:is(:hover, :active, :focus-visible):enabled:where(:not(.tw-dialog button, .personal-dataset-primary)) {
@@ -135,11 +135,11 @@
 }
 
 .local-app-datasets .local-app-datasets-panel :is(select, textarea, input:not([type='checkbox'])):focus-visible {
-  background-color: var(--apps-tint);
+  background-color: var(--apps-active);
 }
 
-.local-app-datasets .local-app-datasets-panel input[type='checkbox'] { accent-color: var(--apps-accent); }
-.local-app-datasets-panel label:has(> input[type='checkbox']:focus-visible) { background: var(--apps-tint); }
+.local-app-datasets .local-app-datasets-panel input[type='checkbox'] { accent-color: var(--apps-text); }
+.local-app-datasets-panel label:has(> input[type='checkbox']:focus-visible) { background: var(--apps-active); }
 
 .personal-dataset-empty {
   display: grid;
@@ -161,8 +161,8 @@
   block-size: 2.75rem;
   margin-block-end: .375rem;
   border-radius: .75rem;
-  color: var(--apps-accent);
-  background: var(--apps-tint);
+  color: var(--apps-text);
+  background: var(--apps-hover);
 }
 
 .personal-dataset-empty h2 { font-size: 1.125rem; font-weight: 650; }

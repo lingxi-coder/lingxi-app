@@ -771,6 +771,62 @@ test('a queued writer expires before launch when both child leases remain busy',
   assert.equal(process.calls.length, 2, 'expired admission cannot start a late durable write');
 });
 
+test('quit keeps a timed-out settings writer until its process closes', async (t) => {
+  const cwd = project(t), children = processes();
+  const catalog = new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: children.spawnProcess, timeoutMs: 25 });
+  t.after(() => { children.calls.forEach(call => call.close()); return catalog.dispose(); });
+  const command = { type: 'set_default_permission_mode', destination: 'local', mode: 'default' } as const;
+  const write = assert.rejects(catalog.projectSettings(cwd, command), /writer is still completing/);
+  await nextTurn();
+  const writer = children.calls[0];
+  assert.deepEqual(writer.args, ['--project-settings-command']);
+  assert.equal(writer.options.detached, true);
+
+  const keepAlive = setTimeout(() => {}, 2_000);
+  try { await write; } finally { clearTimeout(keepAlive); }
+  let stopped = false;
+  const stopping = catalog.dispose();
+  void stopping.then(() => { stopped = true; });
+  assert.equal(catalog.dispose(), stopping);
+  await assert.rejects(catalog.projectSettings(cwd, command), /catalog is disposed/);
+  assert.equal(writer.kills, 0);
+  writer.process.emit('exit', 0, null);
+  await nextTurn();
+  assert.equal(stopped, false, 'exit alone does not drain stdio or release the write lease');
+
+  writer.close();
+  await stopping;
+  assert.equal(stopped, true);
+  assert.equal(children.live, 0);
+});
+
+test('quit cancels automatic marketplace initialization through its private pipe', async (t) => {
+  const cwd = project(t), children = processes();
+  const catalog = new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: children.spawnProcess });
+  t.after(() => { children.calls.forEach(call => call.close()); return catalog.dispose(); });
+  const controller = new AbortController();
+  const command = { type: 'plugin_admin', command: { action: 'get_catalog' } } as const;
+  const request = catalog.projectSettings(cwd, command, controller.signal);
+  await nextTurn();
+  const worker = children.calls[0];
+  assert.deepEqual(worker.args, ['--default-marketplace-seed']);
+  assert.equal(worker.process.stdin.writableEnded, false);
+
+  controller.abort();
+  const stopping = catalog.dispose();
+  assert.equal(worker.process.stdin.writableEnded, true);
+  assert.equal(worker.kills, 0, 'native helper must fence and cancel its own worker');
+  let stopped = false;
+  void stopping.then(() => { stopped = true; });
+  await nextTurn();
+  assert.equal(stopped, false);
+
+  worker.finish([]);
+  await request;
+  await stopping;
+  assert.equal(children.live, 0);
+});
+
 test('worker timeout retires the child before a later request starts cleanly', async (t) => {
   const cwd = project(t), process = processes();
   const catalog = new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: process.spawnProcess, timeoutMs: 15 });

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BotDirectory } from './BotDirectory';
 import { TeamChannelAdmins } from './ChannelManagement';
 import { ChatTopbarHeader, TopbarConnection } from './ChatTopbar';
-import { messageErrorText, teamsErrorText } from './errors';
+import { teamsErrorText } from './errors';
 import { intlTag, useTeamsText } from './i18n';
 import type { TeamCommand, TeamMember, TeamRole } from './index';
 import { SettingsLayout, SettingsRole, type SettingsSection } from './SettingsLayout';
@@ -22,6 +22,10 @@ export interface TeamSettingsPageProps {
   snapshot: TeamsSnapshot;
   locale: string;
   initialSection?: TeamSettingsSection;
+  embedded?: boolean;
+  visible?: boolean;
+  vertical?: boolean;
+  sectionRequest?: number;
   renderAvatar?: RenderAvatar;
   onClose(): void;
   onOpenChat(): void;
@@ -32,7 +36,7 @@ export interface TeamSettingsPageProps {
 
 interface Confirmation { command: TeamCommand; title: string; body: string; confirm: string; danger: boolean }
 
-export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, renderAvatar, onClose, onOpenChat, onAddFriend, onInviteFriends, status }: TeamSettingsPageProps) {
+export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, embedded, visible = true, vertical, sectionRequest, renderAvatar, onClose, onOpenChat, onAddFriend, onInviteFriends, status }: TeamSettingsPageProps) {
   const t = useTeamsText(locale), tag = intlTag(locale);
   const [section, setSection] = useState<TeamSettingsSection>(initialSection ?? 'general');
   const [confirmation, setConfirmation] = useState<Confirmation>();
@@ -44,12 +48,12 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
   const [error, setError] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
   const page = useRef<HTMLElement>(null);
-  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [section]);
+  useEffect(() => { if (!embedded) heading.current?.focus({ preventScroll: true }); }, [embedded, section]);
+  useEffect(() => { if (initialSection || sectionRequest !== undefined) setSection(initialSection ?? 'general'); }, [initialSection, sectionRequest]);
   useEffect(() => { setConfirmation(undefined); setRemoving(undefined); setError(''); }, [snapshot.authority, snapshot.team?.role]);
 
   const { team, detail, uid } = snapshot;
-  if (!team) return null;
-  const canManage = team.role !== 'member';
+  const canManage = !!team && team.role !== 'member';
   const busy = snapshot.busy || snapshot.offline;
   const sections: SettingsSection<TeamSettingsSection>[] = [
     { id: 'general', text: t('settings_group_general'), icon: 'sliders' },
@@ -61,6 +65,8 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
     { id: 'bots', text: t('remote_bots'), icon: 'bot' },
   ];
   const active = sections.find(item => item.id === section) ?? sections[0]!;
+  useEffect(() => { if (active.id !== section) setSection(active.id); }, [active.id, section]);
+  if (!team) return null;
   const selectSection = (next: TeamSettingsSection) => {
     setSection(next);
     setNotice('');
@@ -95,23 +101,23 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
     <Icon name="chevronLeft" />
   </button>;
 
-  return <section ref={page} className="tw-scope tw-settings-page tw-team-settings-page" aria-label={label} onKeyDown={event => {
-    if (event.key !== 'Escape' || event.defaultPrevented || confirmation || selectedMember
+  return <section ref={page} className={embedded ? 'tw-panel-settings' : 'tw-scope tw-settings-page tw-team-settings-page'} aria-label={label} onKeyDown={event => {
+    if (embedded || event.key !== 'Escape' || event.defaultPrevented || confirmation || selectedMember
       || (event.target as HTMLElement).closest?.('dialog')) return;
     event.preventDefault();
     event.stopPropagation();
     onClose();
   }}>
-    <ChatTopbarHeader><header className="tw-conv-head">
+    {!embedded ? <ChatTopbarHeader><header className="tw-conv-head">
       {back}
       <div className="tw-conv-identity">
         <TeamMark id={team.id} name={team.name} avatar={detail?.profile?.avatar} />
         <div className="tw-conv-title"><h2>{team.name}</h2></div>
       </div>
       <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} />
-    </header></ChatTopbarHeader>
+    </header></ChatTopbarHeader> : null}
     {status}
-    <SettingsLayout label={label} sections={sections} active={active} heading={heading} onSelect={selectSection}
+    <SettingsLayout tabs={embedded} vertical={vertical} label={label} sections={sections} active={active} heading={heading} onSelect={selectSection}
       headingAction={active.id === 'members' && canManage ? <button type="button" className="tw-primary tw-team-invite-member"
         aria-haspopup={onInviteFriends ? 'dialog' : undefined} disabled={!detail || busy}
         onClick={() => onInviteFriends ? onInviteFriends() : selectSection('invites')}>
@@ -209,15 +215,14 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
         </ul>
       </div> : loading : null}
       {active.id === 'channelAdmins' ? <TeamChannelAdmins workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderAvatar} /> : null}
-      {active.id === 'bots' ? <div className="tw-embed">
+      {visible && active.id === 'bots' ? <div className="tw-embed">
         <BotDirectory key={snapshot.authority} api={workspace.api} uid={uid} team={team} members={snapshot.directory} bots={snapshot.bots} locale={locale}
-          busy={snapshot.messageBusy} renderAvatar={renderAvatar}
+          busy={snapshot.messageBusy} renderAvatar={renderAvatar} inTeamSettings actionError={snapshot.actionError}
           status={snapshot.botsUnverified ? t('teams_bots_unverified') : !snapshot.botsLoaded ? t('teams_bots_loading') : ''}
           attempt={workspace.attempt} onChanged={workspace.refreshBots}
-          onOpen={async bot => { await workspace.startBotDm(bot); onOpenChat(); }}
+          onOpen={async bot => { const id = await workspace.selectBotDm(bot); if (id && workspace.getSnapshot().selectedConversationId === id) onOpenChat(); }}
           onExample={async (bot, example) => { if (await workspace.openBotExample(bot, example)) onOpenChat(); }}
           onOpenChat={id => { workspace.selectConversation(id); onOpenChat(); }} />
-        {snapshot.actionError ? <p role="alert" className="tw-error">{messageErrorText(snapshot.actionError, locale)}</p> : null}
       </div> : null}
     </SettingsLayout>
     {confirmation ? <Dialog role="alertdialog" title={confirmation.title} description={confirmation.body} onClose={() => setConfirmation(undefined)}>

@@ -16,6 +16,7 @@ import com.lingxi.code.components.LXIconName
 import com.lingxi.code.components.LocalControlLabel
 import com.lingxi.code.theme.LXFont
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /** Shared native settings surfaces, with scalable rows and accessible controls. */
 @Composable
@@ -117,7 +118,8 @@ fun SettingsField(value: String, onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier, placeholder: String = "", mono: Boolean = true) {
     OutlinedTextField(value, onValueChange, modifier.fillMaxWidth(),
         placeholder = { Text(placeholder) }, singleLine = true,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = if (mono) LXFont.mono else LXFont.ui))
+        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = if (mono) LXFont.mono else LXFont.ui),
+        colors = lingxiOutlinedColors())
 }
 
 /**

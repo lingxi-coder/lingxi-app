@@ -71,7 +71,7 @@ export function Bots({ visible, bots, api, bridge, onOpenChat, onNewRoutine, onO
     '--bots-error': t.danger, '--bots-ok': t.ok, '--bots-warn': t.warn,
   } as CSSProperties;
 
-  return <ChatTopbarTarget.Provider value={visible ? topbar : undefined}><section className="bots-page" aria-label={tr('bots_title')} style={style}>
+  return <ChatTopbarTarget.Provider value={visible ? topbar : undefined}><section className={view.kind === 'detail' ? 'bots-page bots-page--settings' : 'bots-page'} aria-label={tr('bots_title')} style={style}>
     {view.kind === 'create'
       ? <BotCreate key={view.requestId ?? 'new'} api={api} models={models} pickFolder={bridge.pickBotFolder} sandbox={sandboxOf(state.availability) ?? { available: true }} onCancel={() => setView({ kind: 'list' })}
         initialProposal={view.proposal} guard={bots.guard} onAssist={onAssist}

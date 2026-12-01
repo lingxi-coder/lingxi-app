@@ -47,20 +47,35 @@ test('Agent chats are grouped by local day', () => {
 
 test('the sidebar lists each section, marks the open chat and unread, and opens rows', () => {
   const opened: unknown[] = [];
-  const rows = [row('team', 'T1', 'C1', { title: 'General', conversationKind: 'channel', unreadCount: 3 }), row('team', 'f_x', 'friend_chat', { title: 'Bob', category: 'friend', peerUid: 'Bob' })];
+  const at = new Date('2026-11-28T18:05:00Z');
+  const rows = [
+    row('team', 'T1', 'C1', { title: 'General', conversationKind: 'channel', unreadCount: 3, preview: 'Standup at nine', lastActivityAt: at.getTime() }),
+    row('team', 'f_x', 'friend_chat', { title: 'Bob', category: 'friend', peerUid: 'Bob', previewRecalled: true, manualUnread: true }),
+    row('team', 'T1', 'C2', { title: 'Releases', unreadCount: 100 }),
+  ];
   let tree: any;
   renderer.act(() => { tree = renderer.create(createElement(ChatSidebar, {
     locale: 'en', theme: 'light', target: { kind: 'team', teamId: 'T1', conversationId: 'C1' }, rows, account: 'me@example.invalid',
+    messageBadge: 137,
     agentChats: [{ id: 'a1', title: 'Trip plan', updatedAt: Date.now() }],
-    onNewChat() {}, onOpenAgent: (id: string) => opened.push(id), onOpenRow: (d: unknown) => opened.push(d), onOpen() {}, onLocaleChange() {}, onThemeToggle() {}, onSignOut() {},
+    onNewChat() {}, onOpenAgent: (id: string) => opened.push(id), onOpenRow: (d: unknown) => opened.push(d), onMoreRows: () => opened.push('more'), onOpen() {}, onLocaleChange() {}, onThemeToggle() {}, onSignOut() {},
   })); });
   const text = textOf(tree.toJSON());
   for (const part of ['Agent', 'Teams', 'Friends', 'General', 'Bob', 'Trip plan', 'Today']) assert.ok(text.includes(part), part);
   const current = tree.root.findAll((n: any) => n.type === 'button' && n.props['aria-current'] === 'page');
   assert.equal(current.length, 1);
   assert.ok(textOf(current[0]).includes('General'));
+  assert.ok(textOf(current[0]).includes('Standup at nine'));
+  assert.equal(current[0].findByType('time').props.dateTime, at.toISOString());
   assert.equal(tree.root.findAll((n: any) => n.props['aria-label'] === '3 unread').length, 1);
+  assert.equal(tree.root.findAll((n: any) => n.props['aria-label'] === '99+ unread').length, 1);
+  const messages = tree.root.findByProps({ 'aria-label': 'Messages, 137 unread' });
+  assert.equal(textOf(messages), 'Messages137');
+  assert.equal(messages.findByProps({ 'aria-hidden': 'true' }).children[0], '137');
   const bob = tree.root.findAll((n: any) => n.type === 'button' && textOf(n).includes('Bob'))[0];
-  renderer.act(() => bob.props.onClick());
-  assert.deepEqual(opened, [{ kind: 'chat', target: { kind: 'friend', uid: 'Bob' } }]);
+  assert.ok(textOf(bob).includes('Message recalled'));
+  assert.equal(textOf(bob.findByProps({ 'aria-label': 'Unread' })), '');
+  const more = tree.root.findAll((n: any) => n.type === 'button' && textOf(n) === 'Show more conversations')[0];
+  renderer.act(() => { bob.props.onClick(); more.props.onClick(); });
+  assert.deepEqual(opened, [{ kind: 'chat', target: { kind: 'friend', uid: 'Bob' } }, 'more']);
 });

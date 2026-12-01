@@ -1,3 +1,4 @@
+import type { AttachmentType } from './attachments.js';
 import type { MessageFormat } from './message-format.js';
 import { HUMAN_MENTION_MODES, isMemberExecutionCommand } from './execution-validation.js';
 export { HUMAN_MENTION_MODES, MAX_REPLIES_LIMIT } from './execution-validation.js';
@@ -67,7 +68,7 @@ export interface TeamTaskView {
   state: TaskState; createdAt: number; deadline: number; epoch: number; activeSpentMs: number; cancelRequestedAt?: number;
   /** Outside actions whose outcome nobody has confirmed yet; absent when there are none. */
   unverifiedOperations?: number;
-  wait?: TaskWait; replyId?: string; artifactId?: string; usage?: TaskUsage;
+  wait?: TaskWait; replyId?: string; artifactId?: string; usage?: TaskUsage; mediaUnsupported?: true; fileInputLimited?: true;
   /** Nobody asked the Bot: it was given the message because auto-reply is on, and may leave it unanswered. */
   optional?: true;
   /** Present only while `queued`: the message was sent while the Bot's Desktop was off, so the task waits up to a day for it to come back instead of five minutes. */
@@ -75,6 +76,16 @@ export interface TeamTaskView {
   /** Another Bot asked for this task (Bot v3 B8). */
   delegation?: TaskDelegation;
 }
+/** The exact transcript messages associated with this requesting member's notice. */
+export function visibleTaskMessageIds(task: TeamTaskView, uid: string, generation: number): string[] {
+  if (task.requester?.uid !== uid || task.requester.generation !== generation) return [];
+  if (task.state === 'completed' && task.replyId) return [task.replyId];
+  const wait = task.wait;
+  if (task.state === 'waiting' && wait && wait.kind !== 'delegation' &&
+    wait.recipient.uid === uid && wait.recipient.generation === generation) return [wait.messageId];
+  return [];
+}
+
 /**
  * What a Bot's host decided about a message nobody asked the Bot about, which step of its judgement decided it, and why. Codes only: the
  * Bot's maintainer reads them in the auto-reply log, and nothing the model said is kept. `quiet` and `cooldown` are the maintainer's quiet
@@ -193,12 +204,12 @@ export interface MemberExecutionPayloads {
   createConversation: { conversationId: string; kind: 'bot_dm' | 'group' | 'channel'; title: string; participantUids: string[]; sharedBotIds: string[] };
   /** A message that asks Bots, carries files (`attachments`: checked uploads of this sender for this conversation), or both. */
   submit: { channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[] };
-  createUpload: { conversationId: string; uploadId: string; name: string; mime: 'image/png' | 'image/jpeg' | 'application/pdf' | 'text/plain'; byteLength: number; sha256: string };
-  putUploadPart: { uploadId: string; index: number; data: string };
+  createUpload: { conversationId: string; uploadId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string };
+  putUploadParts: { uploadId: string; index: number; data: string[] };
   finalizeUpload: { uploadId: string };
   /** Take a file out of an unsent message. */
   cancelUpload: { uploadId: string };
-  readAttachmentPart: { attachmentId: string; index: number };
+  readAttachmentParts: { attachmentId: string; index: number };
   /** The sender takes a file back out of a sent message. */
   revokeAttachment: { attachmentId: string; changeId: string };
   pauseSharedBot: { sharedBotId: string; expectedRevision: number };

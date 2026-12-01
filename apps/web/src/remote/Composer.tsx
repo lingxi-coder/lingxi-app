@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { ComposerEditor, ComposerImageThumbnail, ComposerSurface, ComposerToolbar } from '../../../../packages/chat-ui/ComposerSurface';
 import type { ImageRefDto } from '@lingxi/bridge-client';
+import type { FileReceipt } from '@lingxi/bridge-client/remote';
 import type { Locale } from '../utils/locale';
 import { ImageRejected, shrinkImage } from './imageShrink';
 import { MAX_IMAGE_ATTACHMENTS } from './reuse';
@@ -11,7 +12,9 @@ interface ComposerProps {
   /** A turn is running: text only, and the stop button shows. */
   running: boolean;
   disabled: boolean;
-  hasFiles?: boolean;
+  files?: readonly FileReceipt[];
+  onRemoveFile?(ref: string): void;
+  controls?: ReactNode;
   onSend(text: string, images: ImageRefDto[]): boolean;
   onStop(): void;
 }
@@ -55,13 +58,15 @@ function ImageAttachment({ image, locale, onRemove }: { image: ImageRefDto; loca
   );
 }
 
-export function Composer({ locale, running, disabled, hasFiles, onSend, onStop }: ComposerProps) {
+export function Composer({ locale, running, disabled, files, onRemoveFile, controls, onSend, onStop }: ComposerProps) {
   const [text, setText] = useState('');
   const [images, setImages] = useState<DraftImage[]>([]);
   const nextImageId = useRef(0);
   const [problem, setProblem] = useState<string | null>(null);
   const [shrinking, setShrinking] = useState(false);
+  const preparingImages = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const hasFiles = Boolean(files?.length);
   const canSend = !disabled && !shrinking && (text.trim().length > 0 || (!running && (hasFiles || images.length > 0)));
 
   const send = (): void => {
@@ -73,13 +78,14 @@ export function Composer({ locale, running, disabled, hasFiles, onSend, onStop }
     setProblem(null);
   };
 
-  const pick = async (files: FileList | null): Promise<void> => {
-    if (files === null || files.length === 0) return;
+  const pick = async (selection: readonly File[]): Promise<void> => {
+    if (selection.length === 0 || disabled || running || preparingImages.current) return;
+    preparingImages.current = true;
     setProblem(null);
     setShrinking(true);
     try {
       const added: DraftImage[] = [];
-      for (const file of Array.from(files)) {
+      for (const file of selection) {
         if (images.length + added.length >= MAX_IMAGE_ATTACHMENTS) {
           setProblem(t(locale, 'imageLimit', { count: MAX_IMAGE_ATTACHMENTS }));
           break;
@@ -93,8 +99,8 @@ export function Composer({ locale, running, disabled, hasFiles, onSend, onStop }
       }
       if (added.length > 0) setImages((current) => [...current, ...added]);
     } finally {
+      preparingImages.current = false;
       setShrinking(false);
-      if (fileInput.current) fileInput.current.value = '';
     }
   };
 
@@ -107,6 +113,15 @@ export function Composer({ locale, running, disabled, hasFiles, onSend, onStop }
       }}
     >
       <ComposerSurface>
+        {hasFiles ? (
+          <ul className="rc-file-attachments">
+            {files?.map((file) => <li key={file.ref}>
+              <span title={file.name}>{file.name}</span>
+              <button type="button" className="rc-chat-action" aria-label={t(locale, 'removeFile')}
+                onClick={() => onRemoveFile?.(file.ref)}>×</button>
+            </li>)}
+          </ul>
+        ) : null}
         {images.length > 0 ? (
           <ul className="composer-image-attachments">
             {images.map(({ id, image }) => (
@@ -116,40 +131,60 @@ export function Composer({ locale, running, disabled, hasFiles, onSend, onStop }
           </ul>
         ) : null}
         {problem ? <p className="rc-note rc-danger" role="alert">{problem}</p> : null}
-        {running && images.length === 0 ? <p className="rc-note">{t(locale, 'imagesOnlyWhenIdle')}</p> : null}
-        <ComposerEditor><textarea
+        {running && (images.length > 0 || hasFiles) ? <p className="rc-note" role="status">{t(locale, 'imagesOnlyWhenIdle')}</p> : null}
+        <ComposerEditor>
+          <textarea
             className="composer-editor-control"
             aria-label={t(locale, 'composerPlaceholder')}
             value={text}
             rows={1}
             placeholder={t(locale, running ? 'composerPlaceholderRunning' : 'composerPlaceholder')}
             onChange={(event) => setText(event.target.value)}
+            onPaste={(event) => {
+              if (disabled || running || shrinking) return;
+              const pastedImages = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'));
+              if (!pastedImages.length) return;
+              if (!event.clipboardData.getData('text/plain')) event.preventDefault();
+              void pick(pastedImages);
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                 event.preventDefault();
                 send();
               }
             }}
-          /></ComposerEditor>
+          />
+        </ComposerEditor>
         <ComposerToolbar>
+          {controls}
           <button
             type="button"
-            className="rc-icon-button"
+            className="rc-chat-action"
             aria-label={t(locale, 'attachImage')}
+            title={t(locale, 'attachImage')}
             disabled={disabled || running || shrinking || images.length >= MAX_IMAGE_ATTACHMENTS}
             onClick={() => fileInput.current?.click()}
           >
-            +
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+              <path d="M10 4v12M4 10h12" />
+            </svg>
           </button>
-          <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(event) => void pick(event.target.files)} />
-          {running ? (
-            <button type="button" className="button secondary" disabled={disabled} onClick={onStop}>
-              {t(locale, 'stop')}
+          <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(event) => {
+            void pick(Array.from(event.target.files ?? []));
+            event.target.value = '';
+          }} />
+          <div className="rc-composer-actions">
+            {running ? (
+              <button type="button" className="rc-chat-action rc-composer-stop" aria-label={t(locale, 'stop')} title={t(locale, 'stop')} disabled={disabled} onClick={onStop}>
+                <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2" /></svg>
+              </button>
+            ) : null}
+            <button type="submit" className="rc-chat-action rc-composer-send" aria-label={t(locale, 'send')} title={t(locale, 'send')} disabled={!canSend}>
+              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M10 16V4m-5 5 5-5 5 5" />
+              </svg>
             </button>
-          ) : null}
-          <button type="submit" className="button primary" disabled={!canSend}>
-            {t(locale, 'send')}
-          </button>
+          </div>
         </ComposerToolbar>
       </ComposerSurface>
     </form>

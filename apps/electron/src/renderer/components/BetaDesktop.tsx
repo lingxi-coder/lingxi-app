@@ -7,6 +7,9 @@ import { providerAccountUnavailableReasons } from '../bridge/credentialRecovery'
 import { reasoningSelectionLabel } from '../model/reasoningLabel';
 import { tr } from '../i18n/locale';
 import { unreadBadgeText } from '../bridge/teamsUnread';
+import { assistantInboxActivity } from '../bridge/inboxAssistantReading';
+import type { useProjectAssistantReads } from '../bridge/useDesktopInbox';
+import type { InboxItem } from '../../../../../packages/inbox/contracts';
 import { AgentAvatar } from './AgentAvatar';
 import { DesktopIcon } from './DesktopIcon';
 import { DatasetGlyph } from './LocalAppsSidebar';
@@ -232,7 +235,12 @@ function SidebarSessionProgress({ label }: { label: string }) {
     style={{ color: t.text3 }}><span /></span>;
 }
 
-export function SessionRow({ projectPath, session, active, pinned, opening, status, metadata, pinnedSection = false, onClick, onPin, onArchive, onRename, onMenu, reorderable = false, sortableIndex = 0, roving }: {
+function projectInboxKey(session?: Pick<SessionRowDto, 'uuid' | 'activity_json'>) {
+  const activity = assistantInboxActivity(session?.activity_json);
+  return activity && session ? `assistant:${activity.sourceId}:${session.uuid}` : undefined;
+}
+
+export function SessionRow({ projectPath, session, active, pinned, opening, status, metadata, pinnedSection = false, onClick, onPin, onArchive, onRename, onMenu, readStatus, reorderable = false, sortableIndex = 0, roving }: {
   projectPath: string;
   session: Pick<SessionRowDto, 'uuid' | 'title' | 'modified_rfc3339' | 'message_count'>;
   metadata?: string;
@@ -248,6 +256,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   onRename?(): void;
   /** The parent shows this row's menu itself: a right click or a long press asks it to, at the pointer. */
   onMenu?(at: { left: number; top: number }, opener: HTMLElement): void;
+  readStatus?: { unread?: InboxItem; toggle(): void };
   reorderable?: boolean;
   sortableIndex?: number;
   /** The row is one of a list the arrow keys move through (the Bots sidebar's): `id` names it in the list, and only the row that is the `tabStop` is reached by Tab. */
@@ -259,7 +268,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   const remoteOn = isSessionRemote(remote.sessions, session.uuid);
   const remoteAvail = remoteAvailability(remote.status);
   const [actionsPosition, setActionsPosition] = useState<{ left: number; top: number } | null>(null);
-  const hasActions = Boolean(onPin || onArchive || onRename);
+  const hasActions = Boolean(onPin || onArchive || onRename || readStatus);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerGesture = useRef<{ pointerId: number; x: number; y: number } | null>(null);
@@ -372,6 +381,12 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
           clearLongPress();
           openActions(event.clientX, event.clientY, event.currentTarget);
         }}
+        onKeyDown={event => {
+          if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+          event.preventDefault();
+          const point = event.currentTarget.getBoundingClientRect();
+          openActions(point.left, point.bottom, event.currentTarget);
+        }}
         onClick={(event) => {
           if (suppressClick.current) { event.preventDefault(); suppressClick.current = false; return; }
           onClick();
@@ -436,6 +451,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
         <div ref={actionsMenuRef} className="session-actions-menu" role="menu" aria-label={tr('desktop_chat_session_actions', session.title || tr('remote_untitled'))}
           style={{ left: Math.max(12, Math.min(actionsPosition.left, window.innerWidth - 220)), top: Math.max(12, Math.min(actionsPosition.top, window.innerHeight - 190)) }}>
           {onRename && <button type="button" role="menuitem" disabled={opening} onClick={() => { closeActions(); onRename(); }}><Icon name="pencil" size={16} /> {tr('desktop_chat_rename')}</button>}
+          {readStatus && <button type="button" role="menuitem" disabled={opening} onClick={() => { closeActions(); readStatus.toggle(); }}><Icon name="chat" size={16} /> {tr(readStatus.unread ? 'inbox_mark_read' : 'inbox_mark_unread')}</button>}
           {onPin && <button type="button" role="menuitem" onClick={() => { closeActions(); onPin(); }}><Icon name="pin" size={16} /> {pinned ? tr('drawer_session_unpin') : tr('drawer_session_pin')}</button>}
           {onArchive && <button type="button" role="menuitem" disabled={opening} onClick={() => { closeActions(); onArchive(); }}><Icon name="archive" size={16} /> {tr('settings_parity_archive')}</button>}
           {remoteApi && (
@@ -455,10 +471,8 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   );
 }
 
-export function BetaSidebar({ activityView = false, onToggleActivityView, bridge, onOpenSettings, scheduled = false, onOpenScheduled, apps = false, onOpenApps, datasets = false, onOpenDatasets, changes = false, botsAvailable = false, teamsUnread = 0, friendsUnread = 0, sidebarMode = 'home', localAppProjects = [], onSelectSidebarMode, modePanel, homePanel, homeView = 'chats', onHomeViewChange, inboxBadge = 0, sidebarCollapsed: collapsedByParent, onSidebarCollapsedChange, onOpenChat, children, topbar, pageSidebarRef }: {
+export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenScheduled, apps = false, onOpenApps, datasets = false, onOpenDatasets, changes = false, botsAvailable = false, teamsUnread = 0, friendsUnread = 0, sidebarMode = 'home', localAppProjects = [], onSelectSidebarMode, modePanel, homePanel, homeView = 'chats', onHomeViewChange, inboxBadge = 0, projectReads, notifications, sidebarCollapsed: collapsedByParent, onSidebarCollapsedChange, onOpenChat, children, topbar, pageSidebarRef }: {
   bridge: UseBridge;
-  activityView?: boolean;
-  onToggleActivityView?(): void;
   onOpenSettings(): void;
   scheduled?: boolean;
   onOpenScheduled?(): void;
@@ -483,6 +497,8 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
   homeView?: 'chats' | 'projects';
   onHomeViewChange?(view: 'chats' | 'projects'): void;
   inboxBadge?: number;
+  projectReads?: ReturnType<typeof useProjectAssistantReads>;
+  notifications?: { active: boolean; label: string; count: number; open(): void };
   /** Whether the sidebar is hidden, when the parent keeps that (the View menu toggles it); absent, the sidebar keeps it itself. */
   sidebarCollapsed?: boolean;
   onSidebarCollapsedChange?(collapsed: boolean): void;
@@ -497,9 +513,9 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
   const projectListVisible = sidebarMode === 'home' && (!homePanel || (splitHome && homeView === 'projects')) && !scheduled;
   const [projectsVisited, setProjectsVisited] = useState(false);
   useEffect(() => { if (projectListVisible) setProjectsVisited(true); }, [projectListVisible]);
-  const homePage = sidebarMode === 'home' && !apps && !scheduled && !changes;
+  const notificationsActive = notifications?.active === true;
   // Every sidebar mode (Home, Bots, Teams, Apps) narrows its list with the sidebar's search box (`modePanel(mode, search)`); a page that replaces the sidebar has none, and Friends has a filter field of its own.
-  const searchable = !apps && !datasets && !scheduled && !changes && sidebarMode !== 'friends' && !(sidebarMode === 'home' && homePanel && !projectListVisible);
+  const searchable = !notificationsActive && !apps && !datasets && !scheduled && !changes && sidebarMode !== 'friends' && !(sidebarMode === 'home' && homePanel && !projectListVisible);
   const asideRef = useRef<HTMLElement>(null);
   const railRef = useRef<HTMLElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -538,7 +554,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
   const [showAllSessions, setShowAllSessions] = useState<Record<string, boolean>>({});
   const [pinnedExpanded, setPinnedExpanded] = useState(true);
   const [ownCollapsed, setOwnCollapsed] = useState(false);
-  const sidebarCollapsed = collapsedByParent ?? ownCollapsed;
+  const sidebarCollapsed = notificationsActive || (collapsedByParent ?? ownCollapsed);
   const setSidebarCollapsed = useCallback((collapsed: boolean) => {
     setOwnCollapsed(collapsed);
     onSidebarCollapsedChange?.(collapsed);
@@ -563,7 +579,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
     else if (mode === 'home') onOpenChat?.();
   };
   // What the rail marks as the page the window is on: data-active draws it (global.css), aria-current tells assistive technology.
-  const railMarked = !scheduled && !changes;
+  const railMarked = !scheduled && !changes && !notificationsActive;
   const modeMarked = (mode: SidebarMode) => railMarked && sidebarMode === mode;
   const messagesLabel = tr('tw_messages');
   const chatsMarked = modeMarked('home') && homeView === 'chats';
@@ -877,6 +893,17 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
     }
     return sidebarSessionTimestamp(right.session) - sidebarSessionTimestamp(left.session);
   }), [chatSort, projects, rowsForProject, visibleSession]);
+  const unreadRow = (session?: SessionRowDto) => {
+    const key = projectInboxKey(session);
+    return key ? projectReads?.rows.get(key) : undefined;
+  };
+  const readStatusFor = (session?: SessionRowDto) => {
+    if (!projectReads?.ready) return undefined;
+    const key = projectInboxKey(session);
+    if (!key) return undefined;
+    const unread = projectReads.rows.get(key);
+    return { unread, toggle: () => { void projectReads.toggle(key, unread); } };
+  };
   const searchedProjectSessions = normalizedSearch
     ? allProjectSessions.filter(({ projectId, session }) => matchesSearch(basename(projectId)) || matchesSearch(session.title || tr('remote_untitled')))
     : allProjectSessions;
@@ -963,12 +990,11 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
 
   return (
     <>
-    <div className="desktop-navigation" data-collapsed={sidebarCollapsed || undefined} data-workspace={children ? 'true' : undefined} style={{ '--rail-material': t.sidebarBg, '--sidebar-material': t.sidebarPanelBg, '--desktop-surface': t.stageBg, '--desktop-sidebar-width': `${sidebarWidth}px`, '--sidebar-button-surface': t.surface, '--desktop-accent': t.accent, '--text': t.text, '--text3': t.text3, '--nav-panel-border': t.border } as CSSProperties}>
+    <div className="desktop-navigation" data-notifications={notificationsActive || undefined} data-collapsed={sidebarCollapsed || undefined} data-workspace={children ? 'true' : undefined} style={{ '--rail-material': t.sidebarBg, '--sidebar-material': t.sidebarPanelBg, '--desktop-surface': t.stageBg, '--desktop-sidebar-width': `${sidebarWidth}px`, '--sidebar-button-surface': t.surface, '--desktop-accent': t.accent, '--text': t.text, '--text3': t.text3, '--nav-panel-border': t.border } as CSSProperties}>
       <div ref={toolbarRef} className="drag-region desktop-window-toolbar" aria-disabled={bridge.projectCreationOpen || undefined} onClickCapture={blockNavigation}>
         <div className="desktop-sidebar-brand">
-          <button type="button" className="desktop-rail-button desktop-rail-toggle" aria-label={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} aria-controls="desktop-session-sidebar" aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} onClick={() => setSidebarCollapsed(!sidebarCollapsed)}><DesktopIcon name="sidebar" size={19} /></button>
+          {!notificationsActive && <button type="button" className="desktop-rail-button desktop-rail-toggle" aria-label={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} aria-controls="desktop-session-sidebar" aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? tr('desktop_show_sidebar') : tr('desktop_hide_sidebar')} onClick={() => setSidebarCollapsed(!sidebarCollapsed)}><DesktopIcon name="sidebar" size={19} /></button>}
           <strong style={{ color: t.text, fontSize: 17, fontWeight: 650, letterSpacing: '-.035em', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>LingXi</strong>
-          {homePage && <button type="button" className="sidebar-header-icon" aria-label={activityView ? tr('desktop_chat_activity_off') : tr('desktop_chat_activity_on')} title={`${tr(activityView ? 'desktop_chat_activity_off' : 'desktop_chat_activity_on')} (⌥⌘U)`} aria-pressed={activityView} onClick={onToggleActivityView ?? (() => { onOpenChat?.(); bridge.setRuntimeCenterOverviewOpen(true); })} style={{ color: activityView ? t.accent : t.text3, background: activityView ? t.accentBg : undefined }}><DesktopIcon name="bell" size={18} /></button>}
           {searchable && <button type="button" className="sidebar-header-icon" aria-label={tr('desktop_search_chats')} title={tr('desktop_search_chats')} aria-expanded={searchOpen} onClick={() => { setSidebarCollapsed(false); setSearchOpen(true); window.requestAnimationFrame(() => searchInputRef.current?.focus()); }} style={{ color: t.text3 }}><DesktopIcon name="search" size={18} /></button>}
         </div>
         {topbar}
@@ -976,7 +1002,18 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
       <div className="desktop-body">
       <nav ref={railRef} className="desktop-nav-rail no-drag" aria-label={tr('desktop_main_navigation')} aria-disabled={bridge.projectCreationOpen || undefined} onClickCapture={blockNavigation}>
         <button type="button" id={`${homeViewId}-chats`} className="desktop-rail-button desktop-rail-workspace desktop-rail-chats" aria-current={chatsMarked ? 'page' : undefined} aria-label={inboxBadge > 0 ? `${messagesLabel} (${inboxBadge})` : messagesLabel} title={messagesLabel} onClick={() => selectHomeView('chats')}><DesktopIcon name="chat" size={20} />{inboxBadge > 0 ? <span className="desktop-rail-count" aria-hidden="true">{unreadBadgeText(inboxBadge)}</span> : null}</button>
-        <button type="button" id={`${homeViewId}-projects`} className="desktop-rail-button desktop-rail-workspace desktop-rail-projects" aria-current={projectsMarked ? 'page' : undefined} aria-label={tr('drawer_entry_projects')} title={tr('drawer_entry_projects')} onClick={() => selectHomeView('projects')}><DesktopIcon name="folder" size={20} /></button>
+        {notifications ? <button type="button" className="desktop-rail-button desktop-rail-notifications" data-active={notifications.active || undefined}
+          aria-current={notifications.active ? 'page' : undefined}
+          aria-label={notifications.count ? `${notifications.label} (${notifications.count})` : notifications.label}
+          title={notifications.label} onClick={notifications.open}>
+          <DesktopIcon name="bell" size={20} />
+          {notifications.count ? <span className="desktop-rail-count" aria-hidden="true">{unreadBadgeText(notifications.count)}</span> : null}
+        </button> : null}
+        <button type="button" id={`${homeViewId}-projects`} className="desktop-rail-button desktop-rail-workspace desktop-rail-projects" aria-current={projectsMarked ? 'page' : undefined}
+          aria-label={tr('drawer_entry_projects')}
+          title={tr('drawer_entry_projects')} onClick={() => selectHomeView('projects')}>
+          <DesktopIcon name="folder" size={20} />
+        </button>
         {botsAvailable && <button type="button" className="desktop-rail-button" data-active={modeMarked('bots') || undefined} aria-current={modeMarked('bots') ? 'page' : undefined} aria-label={tr('bots_title')} title={tr('bots_title')} onClick={() => selectMode('bots')}><Icon name="bot" size={21} stroke={1.7} /></button>}
         <button type="button" className="desktop-rail-button desktop-rail-teams" data-active={modeMarked('teams') || undefined} aria-current={modeMarked('teams') ? 'page' : undefined} aria-label={teamsRailLabel} title={teamsRailLabel} onClick={() => selectMode('teams')}>
           <Icon name="users" size={21} stroke={1.7} />
@@ -1023,6 +1060,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
       {(!splitHome || projectsVisited || projectListVisible) && <div className="desktop-home-view" role={splitHome ? 'region' : undefined}
         aria-labelledby={splitHome ? `${homeViewId}-projects` : undefined}
         hidden={!projectListVisible}>
+      {projectReads?.failed ? <p className="sidebar-project-read-status" role="status">{tr('inbox_write_failed')}</p> : null}
       {sidebarMode === 'home' && <div style={{ padding: '16px 12px 14px' }}>
         <button
           className="sidebar-primary-action sidebar-new-chat"
@@ -1066,6 +1104,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
                   session={current ?? { uuid: pinned.sessionId, title, modified_rfc3339: '', message_count: 0 }}
                   active={active} pinned pinnedSection opening={opening} status={bridge.sessionRuntimeStatus(pinned.sessionId)}
                   metadata={`${basename(pinned.projectPath)} · ${metadata}`}
+                  readStatus={readStatusFor(current)}
                   onClick={() => openSidebarSession(pinned.projectPath, pinned.sessionId)}
                   onRename={() => prepareRename(pinned.projectPath, pinned.sessionId, title, current ? { scope: 'current', transcriptPath: current.path } : undefined)}
                   onPin={() => invoke(() => bridge.setSessionPinned(pinInput(pinned.projectPath, pinned.sessionId, title), false))}
@@ -1077,12 +1116,13 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
 
         {globalSessions.length > 0 && <section aria-label={tr('drawer_search_section_sessions')}>
           <h2 style={{ padding: '8px', color: t.text4, fontSize: 11, fontWeight: 600, letterSpacing: '.04em' }}>{tr('drawer_search_section_sessions')}</h2>
-          {(normalizedSearch ? globalSessions.filter(({ session }) => matchesSearch(session.title || tr('remote_untitled'))) : showAllSessions['global'] ? globalSessions : globalSessions.slice(0, 5)).map(({ projectPath: workspace, session }) => {
+          {(normalizedSearch ? globalSessions.filter(({ session }) => matchesSearch(session.title || tr('remote_untitled'))) : showAllSessions['global'] ? globalSessions : globalSessions.filter(({ session }, index) => index < 5 || !!unreadRow(session))).map(({ projectPath: workspace, session }) => {
             const pinned = pinnedKeys.has(`${workspace}\0${session.uuid}`);
             return <SessionRow key={session.uuid} projectPath={workspace} session={session}
               active={!scheduled && visibleSession?.projectPath === workspace && visibleSession?.sessionId === session.uuid}
               pinned={pinned} opening={openingSessionKey === `${workspace}\0${session.uuid}`}
               status={bridge.sessionRuntimeStatus(session.uuid)}
+              readStatus={readStatusFor(session)}
               onClick={() => openSidebarSession(workspace, session.uuid)}
               onArchive={() => void prepareArchive(workspace, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
               onRename={() => prepareRename(workspace, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
@@ -1190,6 +1230,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
               return <SessionRow key={`${projectPath}\0${session.uuid}`} projectPath={projectPath} session={session}
                 active={!scheduled && visibleSession?.projectPath === projectPath && visibleSession.sessionId === session.uuid}
                 pinned={pinned} opening={opening} status={bridge.sessionRuntimeStatus(session.uuid)}
+                readStatus={readStatusFor(session)}
                   onClick={() => openSidebarSession(projectPath, session.uuid)}
                 onArchive={() => void prepareArchive(projectPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
                 onRename={() => prepareRename(projectPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
@@ -1207,7 +1248,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
             const allSessions = rowsForProject(projectPath);
             const visibleSessions = normalizedSearch
               ? allSessions.filter(({ session }) => matchesSearch(basename(projectPath)) || matchesSearch(session.title || tr('remote_untitled')))
-              : showAllSessions[projectPath] ? allSessions : allSessions.slice(0, 5);
+              : showAllSessions[projectPath] ? allSessions : allSessions.filter(({ session }, index) => index < 5 || !!unreadRow(session));
             const projectHasActiveWork = (bridge.bootstrap?.runtimes ?? []).some((runtime) => {
               if (runtime.projectPath !== projectPath) return false;
               const status = bridge.sessionRuntimeStatus(runtime.sessionId);
@@ -1296,6 +1337,7 @@ export function BetaSidebar({ activityView = false, onToggleActivityView, bridge
                           pinned={pinned}
                           opening={opening}
                           status={bridge.sessionRuntimeStatus(session.uuid)}
+                          readStatus={readStatusFor(session)}
                           onClick={() => openSidebarSession(sessionPath, session.uuid)}
                           onArchive={() => void prepareArchive(sessionPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
                           onRename={() => prepareRename(sessionPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
@@ -1428,7 +1470,7 @@ export function ContextSummaryPanel({ summaries, selectedId, onSelect, onClose }
       style={{
         '--summary-panel-bg': t.surface,
         '--summary-panel-subtle': t.surfaceHover,
-        '--summary-panel-active': t.accentBg,
+        '--summary-panel-active': t.surfaceActive,
         '--summary-panel-ring': t.borderStrong,
         '--summary-panel-divider': t.border,
         '--summary-panel-text': t.text,
@@ -1552,8 +1594,7 @@ export function SummaryContextActions({ bridge }: { bridge: UseBridge }) {
   </section>;
 }
 
-export function BetaTopBar({ bridge, bot, app, dataActions, runtimeCenterOpen, onToggleRuntimeCenter, terminalOpen = false, terminalAvailable = false, onToggleTerminal, sideChatOpen = false, sideChatAvailable = false, onToggleSideChat }: {
-  dataActions?: ReactNode;
+export function BetaTopBar({ bridge, bot, app, runtimeCenterOpen, onToggleRuntimeCenter, terminalOpen = false, terminalAvailable = false, onToggleTerminal, sideChatOpen = false, sideChatAvailable = false, onToggleSideChat }: {
   sideChatOpen?: boolean;
   sideChatAvailable?: boolean;
   onToggleSideChat?(): void;
@@ -1611,7 +1652,6 @@ export function BetaTopBar({ bridge, bot, app, dataActions, runtimeCenterOpen, o
           {remote.text}
         </span>
       )}
-      {dataActions}
       <button
         className="no-drag desktop-topbar-action"
         type="button"
@@ -3976,7 +4016,6 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
         ) : (
         <ComposerToolbar>
           <input ref={imageFileInput} type="file" multiple onChange={(event) => { void addFiles(event.target.files ? [...event.target.files] : []); event.currentTarget.value = ''; }} style={{ display: 'none' }} />
-          <button type="button" disabled={!ready} className="composer-icon-action" aria-label={tr('desktop_attach_files')} title={tr('desktop_attach_files_images')} onClick={() => imageFileInput.current?.click()} style={{ ...composerIconStyle(t), width: 40, height: 40 }}><Icon name="image" size={19} color={t.text2} stroke={1.7} /></button>
           <button ref={fileButton} type="button" disabled={!ready} className="composer-icon-action" aria-label={tr('desktop_add_context')} aria-expanded={fileMenuOpen} title={tr('desktop_add_context_shortcut')} onMouseDown={savePromptSelection} onClick={openFileMenu} style={{ ...composerIconStyle(t), width: 40, height: 40 }}><Icon name="plus" size={21} color={t.text2} stroke={1.7} /></button>
           <div ref={permissionControl} style={{ position: 'relative' }}>
             <button
@@ -3991,8 +4030,8 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
               onClick={() => { setPermissionOpen((open) => !open); setModelOpen(false); setModelSubmenu(null); }}
               style={{
                 ...composerPillStyle(t, permissionOpen),
-                color: permissionMode.danger ? t.danger : permissionOpen ? t.accent : t.text2,
-                background: permissionOpen ? t.accentBg : permissionMode.danger ? `color-mix(in oklab, ${t.danger} 9%, transparent)` : 'transparent',
+                color: permissionMode.danger ? t.danger : t.text2,
+                background: permissionOpen ? t.surfaceActive : permissionMode.danger ? `color-mix(in oklab, ${t.danger} 9%, transparent)` : 'transparent',
               }}
             >
               <Icon name={permissionMode.icon} size={18} color="currentColor" stroke={1.65} />
@@ -4011,7 +4050,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                 </div>
                 {permissionModes.map((mode) => {
                   const selected = mode.id === bridge.desktop.permissionMode;
-                  const color = mode.danger ? t.danger : selected ? t.accent : t.text2;
+                  const color = mode.danger ? t.danger : t.text2;
                   return (
                     <button
                       key={mode.id}
@@ -4025,7 +4064,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                       style={{
                         width: '100%', display: 'grid', gridTemplateColumns: '28px minmax(0, 1fr) 18px',
                         alignItems: 'center', gap: 9, padding: '8px 9px', border: 0, borderRadius: 9,
-                        background: selected ? t.accentBg : 'transparent', color, textAlign: 'left',
+                        background: selected ? t.surfaceActive : 'transparent', color, textAlign: 'left',
                         cursor: 'pointer', font: 'inherit',
                       }}
                     >
@@ -4067,7 +4106,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                                   role="menuitemradio"
                                   aria-checked={selected}
                                   onClick={() => { if (!selected) invoke(() => bridge.setProactivityLevel(level)); }}
-                                  style={{ flex: 1, padding: '6px 4px', border: `1px solid ${selected ? t.accent : t.border}`, borderRadius: 7, background: selected ? t.accentBg : 'transparent', color: selected ? t.accent : t.text2, cursor: 'pointer', font: 'inherit', fontSize: 11.5, fontWeight: selected ? 620 : 500 }}
+                                  style={{ flex: 1, padding: '6px 4px', border: `1px solid ${selected ? t.borderStrong : t.border}`, borderRadius: 7, background: selected ? t.surfaceActive : 'transparent', color: selected ? t.text : t.text2, cursor: 'pointer', font: 'inherit', fontSize: 11.5, fontWeight: selected ? 620 : 500 }}
                                 >{label}</button>
                               );
                             })}
@@ -4195,7 +4234,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                         else setModelSubmenu(null);
                       }}
                       style={{ width: '100%', height: 34, padding: '0 32px 0 31px', border: `0.5px solid ${t.borderStrong}`, borderRadius: 8, outline: 'none', background: t.surfaceActive, color: t.text, font: 'inherit', fontSize: 12.5 }}
-                      onFocus={(event) => { event.currentTarget.style.borderColor = t.accent; }}
+                      onFocus={(event) => { event.currentTarget.style.borderColor = t.text; }}
                       onBlur={(event) => { event.currentTarget.style.borderColor = t.borderStrong; }}
                     />
                     {modelQuery && (
@@ -4241,11 +4280,11 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                                     setModelSubmenu(null);
                                     if (selection.kind === 'connect') onOpenProviderSettings(selection.providerId, entry.reference, () => modelTrigger.current?.focus());
                                     else invoke(() => bridge.setModel(entry.reference));
-                                  }} style={{ display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 40, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.accentBg : 'transparent', color: unavailable ? t.text4 : requiresConnection ? t.text2 : t.text, textAlign: 'left', cursor: unavailable ? 'wait' : 'pointer', font: 'inherit', fontSize: 12.5, opacity: unavailable ? .68 : 1 }} onMouseEnter={(event) => { if (!active && !unavailable) event.currentTarget.style.background = t.surfaceHover; }} onMouseLeave={(event) => { if (!active && !unavailable) event.currentTarget.style.background = 'transparent'; }}>
-                                    {unavailable ? <span className="beta-spinner" aria-hidden="true" style={{ width: 11, height: 11, borderWidth: 1.5, color: t.text4 }} /> : requiresConnection ? <Icon name="lock" size={14} color={t.warn} /> : entrySupportsFastMode && <Icon name="bolt" size={14} color={active ? t.accent : t.text3} />}
+                                  }} style={{ display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 40, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.surfaceActive : 'transparent', color: unavailable ? t.text4 : requiresConnection ? t.text2 : t.text, textAlign: 'left', cursor: unavailable ? 'wait' : 'pointer', font: 'inherit', fontSize: 12.5, opacity: unavailable ? .68 : 1 }} onMouseEnter={(event) => { if (!active && !unavailable) event.currentTarget.style.background = t.surfaceHover; }} onMouseLeave={(event) => { if (!active && !unavailable) event.currentTarget.style.background = 'transparent'; }}>
+                                    {unavailable ? <span className="beta-spinner" aria-hidden="true" style={{ width: 11, height: 11, borderWidth: 1.5, color: t.text4 }} /> : requiresConnection ? <Icon name="lock" size={14} color={t.warn} /> : entrySupportsFastMode && <Icon name="bolt" size={14} color={active ? t.text : t.text3} />}
                                     <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: active ? 650 : 500 }}>{modelDisplayLabel(entry, bridge.desktop.modelDetails)}</span>
                                     <span style={{ flexShrink: 0, color: requiresConnection ? t.warn : t.text3, fontSize: 10 }}>{accessLabel}</span>
-                                    {active && <Icon name="check" size={14} color={t.accent} stroke={2.2} />}
+                                    {active && <Icon name="check" size={14} color={t.text} stroke={2.2} />}
                                   </button>
                                 );
                               })}
@@ -4274,9 +4313,9 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                     const active = reasoningSelectionKey(option.selection) === reasoningSelectionKey(selectedReasoning ?? { type: 'automatic' });
                     const disabled = reasoningControls?.spec.editable === false;
                     return (
-                      <button key={reasoningSelectionKey(option.selection)} type="button" role="menuitemradio" aria-checked={active} disabled={disabled} onClick={() => invoke(() => bridge.setReasoningSelection(option.selection))} style={{ display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 40, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.accentBg : 'transparent', color: disabled ? t.text4 : t.text, textAlign: 'left', cursor: disabled ? 'not-allowed' : 'pointer', font: 'inherit', fontSize: 12.5, opacity: disabled ? .65 : 1 }} onMouseEnter={(event) => { if (!active && !disabled) event.currentTarget.style.background = t.surfaceHover; }} onMouseLeave={(event) => { if (!active && !disabled) event.currentTarget.style.background = 'transparent'; }}>
+                      <button key={reasoningSelectionKey(option.selection)} type="button" role="menuitemradio" aria-checked={active} disabled={disabled} onClick={() => invoke(() => bridge.setReasoningSelection(option.selection))} style={{ display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 40, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.surfaceActive : 'transparent', color: disabled ? t.text4 : t.text, textAlign: 'left', cursor: disabled ? 'not-allowed' : 'pointer', font: 'inherit', fontSize: 12.5, opacity: disabled ? .65 : 1 }} onMouseEnter={(event) => { if (!active && !disabled) event.currentTarget.style.background = t.surfaceHover; }} onMouseLeave={(event) => { if (!active && !disabled) event.currentTarget.style.background = 'transparent'; }}>
                         <span style={{ flex: 1 }}>{reasoningSelectionLabel(option.selection)}</span>
-                        {active && <Icon name="check" size={14} color={t.accent} stroke={2.2} />}
+                        {active && <Icon name="check" size={14} color={t.text} stroke={2.2} />}
                       </button>
                     );
                   }) : <div style={{ padding: '5px 10px 10px', color: t.text4, fontSize: 11.5 }}>{tr('desktop_chat_effort_unavailable')}</div>}
@@ -4288,11 +4327,11 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                   {modelPickerSubmenuHeading(t, tr('desktop_chat_speed'), '5px 10px 8px', optionListPlacement, () => setModelSubmenu(null))}
                   <button type="button" role="menuitemradio" aria-checked={!bridge.desktop.fastMode || !fastModeAvailable} disabled={!modelControlReady} onClick={() => invoke(() => bridge.setFastMode(false))} style={speedOptionStyle(t, !bridge.desktop.fastMode || !fastModeAvailable, !modelControlReady)}>
                     <span style={{ flex: 1 }}><span style={{ display: 'block', fontSize: 13, fontWeight: 540 }}>{tr('desktop_chat_standard')}</span><span style={{ display: 'block', marginTop: 2, color: t.text3, fontSize: 11.5 }}>{tr('desktop_chat_default_speed')}</span></span>
-                    {(!bridge.desktop.fastMode || !fastModeAvailable) && <Icon name="check" size={16} color={t.accent} stroke={2.2} />}
+                    {(!bridge.desktop.fastMode || !fastModeAvailable) && <Icon name="check" size={16} color={t.text} stroke={2.2} />}
                   </button>
                   {fastModeAvailable && <button type="button" role="menuitemradio" aria-checked={bridge.desktop.fastMode} disabled={!modelControlReady} onClick={() => invoke(() => bridge.setFastMode(true))} style={speedOptionStyle(t, bridge.desktop.fastMode, !modelControlReady)}>
                     <span style={{ flex: 1 }}><span style={{ display: 'block', fontSize: 13, fontWeight: 540 }}>{tr('desktop_chat_fast')}</span><span style={{ display: 'block', marginTop: 2, color: t.text3, fontSize: 11.5 }}>{tr('desktop_chat_fast_description')}</span></span>
-                    {bridge.desktop.fastMode && <Icon name="check" size={16} color={t.accent} stroke={2.2} />}
+                    {bridge.desktop.fastMode && <Icon name="check" size={16} color={t.text} stroke={2.2} />}
                   </button>}
                 </div>
               )}
@@ -4408,7 +4447,7 @@ function modelPickerSubmenuStyle(t: ReturnType<typeof useT>, placement: ModelPic
 }
 
 function speedOptionStyle(t: ReturnType<typeof useT>, active: boolean, disabled: boolean): CSSProperties {
-  return { display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 54, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.accentBg : 'transparent', color: disabled ? t.text4 : t.text, textAlign: 'left', cursor: disabled ? 'not-allowed' : 'pointer', font: 'inherit', opacity: disabled ? .65 : 1 };
+  return { display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 54, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.surfaceActive : 'transparent', color: disabled ? t.text4 : t.text, textAlign: 'left', cursor: disabled ? 'not-allowed' : 'pointer', font: 'inherit', opacity: disabled ? .65 : 1 };
 }
 
 export function BetaTasks({ bridge, onClose }: { bridge: UseBridge; onClose(): void }) {
@@ -4442,9 +4481,9 @@ export function BetaTasks({ bridge, onClose }: { bridge: UseBridge; onClose(): v
               style={{
                 '--task-label-color': t.text,
                 '--task-description-color': t.text3,
-                '--task-focus-color': color === t.danger ? t.danger : t.accent,
+                '--task-focus-color': color === t.danger ? t.danger : t.text,
                 '--sweep-base': t.text3,
-                '--sweep-highlight': t.accent,
+                '--sweep-highlight': t.text,
               } as CSSProperties}
             >
               <button type="button" className="background-task-row-main" onClick={() => { setSelected(task.task_id); invoke(() => bridge.taskOutput(task.task_id)); }}>

@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.model.ProviderKind
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 data class DesktopSettingsEntry(val route: String, val title: String, val group: String, val keys: List<String> = emptyList())
 val desktopSettingsEntries = listOf(
@@ -41,7 +42,7 @@ fun searchDesktopSettings(query: String): List<DesktopSettingsEntry> {
 fun DesktopSettingsNavigation(onNavigate: (String) -> Unit, selected: String? = null) {
     var query by rememberSaveable { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(query, { query = it }, label = { Text(settingsLabel("Search settings")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(query, { query = it }, label = { Text(settingsLabel("Search settings")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
         val translated = desktopSettingsEntries.map { it to settingsLabel(it.title) }
         val entries = translated.filter { (page, title) -> query.isBlank() || title.contains(query.trim(), true) || page in searchDesktopSettings(query) }.map { it.first }
         if (entries.isEmpty()) Text(settingsLabel("No settings match “$query”"), color = LingXiTheme.palette.text4)

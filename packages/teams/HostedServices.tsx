@@ -1,13 +1,14 @@
 import {SourceNoticePreview} from '../inbox/SourceNoticePreview';
 import type {InboxNoticeTarget} from '../inbox/contracts';
 import { observeTranscript, VisibleReadFrontier } from '../inbox/visibility.js';
-import { useCallback, useContext, useEffect, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ComposerEditor, ComposerSurface, ComposerToolbar } from '../chat-ui/ComposerSurface';
 import { ChatConnectionStatus, ChatTopbarHeader, ChatTopbarTarget } from './ChatTopbar';
-import type { LocalPublishableBot, SharedHostBot, TeamTaskView } from './execution.js';
+import { visibleTaskMessageIds, type LocalPublishableBot, type SharedHostBot, type TeamTaskView } from './execution.js';
+import { NotificationsContext } from '../inbox/notification-context.js';
 import { availabilityText, newServiceId, serviceCommand, serviceErrorText, serviceIdFrom, type HostedServicesApi, type PublishedService,
   type ServiceList, type ServiceMessage, type ServiceReportReason, type ServiceScope, type ServiceSession, type ServiceSync, type ServiceView } from './hosted-service.js';
-import { Avatar, Dialog, Icon, PopupMenu, type RenderMarkdown } from './ui';
+import { Avatar, Dialog, Icon, PopupMenu, useIsoLayoutEffect, type RenderMarkdown } from './ui';
 import { intlTag, useTeamsText } from './i18n.js';
 
 /**
@@ -28,6 +29,7 @@ export interface HostedServicesProps {
   /** People the publisher can offer a service to by name (their friends). Without it a service is offered to anyone with the link. */
   people?: ReadonlyArray<{ uid: string; name: string }>;
   onBackToTeams?(): void;
+  onVisibleSession?(session?: { serviceId: string; sessionId: string; generation: number }): void;
   /** How often an open session is read again, in milliseconds: while the Bot is answering, and otherwise. */
   refreshMs?: { answering: number; idle: number };
 }
@@ -40,7 +42,7 @@ export function HostedServices(props: HostedServicesProps): ReactElement {
   return <HostedServicesForAccount key={JSON.stringify([props.uid, props.initialServiceId])} {...props} />;
 }
 
-function HostedServicesForAccount({ notificationTarget,api, uid, locale, renderMarkdown, initialServiceId, initialSessionId, link, people, onBackToTeams, refreshMs = { answering: 2000, idle: 10000 } }: HostedServicesProps): ReactElement {
+function HostedServicesForAccount({ notificationTarget,api, uid, locale, renderMarkdown, initialServiceId, initialSessionId, link, people, onBackToTeams, onVisibleSession, refreshMs = { answering: 2000, idle: 10000 } }: HostedServicesProps): ReactElement {
   const t = useTeamsText(locale);
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
   const [list, setList] = useState<ServiceList>(), [status, setStatus] = useState(''), [busy, setBusy] = useState(false);
@@ -66,10 +68,11 @@ function HostedServicesForAccount({ notificationTarget,api, uid, locale, renderM
   useEffect(() => { void attempt(async () => {
     await Promise.all([refresh(), initialServiceId ? find(initialServiceId) : undefined]);
   }); }, [attempt, refresh, find, initialServiceId]);
-  const [dismissed,setDismissed]=useState('');
-  const token=notificationTarget?JSON.stringify([notificationTarget.key,notificationTarget.generation,notificationTarget.through,notificationTarget.messageId,notificationTarget.taskId]):'';
-  if(open && initialSessionId && open.serviceId===initialServiceId && notificationTarget && token!==dismissed)return <SourceNoticePreview api={api} kind="service" sourceId={open.serviceId} generation={open.generation??1} conversationId={initialSessionId} locale={locale} target={notificationTarget} onReturn={()=>setDismissed(token)}/>;
-  if (open) return <ServiceSessions key={JSON.stringify([open.serviceId, open.generation, initialSessionId])} api={api} uid={uid} locale={locale} service={open} initialSessionId={initialServiceId === open.serviceId ? initialSessionId : undefined} renderMarkdown={renderMarkdown} refreshMs={refreshMs}
+  const [dismissed, setDismissed] = useState('');
+  const token = notificationTarget ? JSON.stringify([notificationTarget.key, notificationTarget.generation,
+    notificationTarget.through, notificationTarget.messageId, notificationTarget.taskId, notificationTarget.kind]) : '';
+  if(open && initialSessionId && open.serviceId===initialServiceId && notificationTarget && token!==dismissed)return <SourceNoticePreview key={token} api={api} kind="service" sourceId={open.serviceId} generation={open.generation??1} conversationId={initialSessionId} locale={locale} target={notificationTarget} renderMarkdown={renderMarkdown} onReturn={()=>setDismissed(token)}/>;
+  if (open) return <ServiceSessions key={JSON.stringify([open.serviceId, open.generation, initialSessionId])} api={api} uid={uid} locale={locale} service={open} initialSessionId={initialServiceId === open.serviceId ? initialSessionId : undefined} renderMarkdown={renderMarkdown} refreshMs={refreshMs} onVisibleSession={onVisibleSession}
     onBack={() => { setOpen(undefined); void attempt(refresh); }} onLeft={() => { setOpen(undefined); void attempt(refresh); }}
     onAccessLost={reason => { setOpen(undefined); setList(undefined); setStatus(serviceErrorText(reason, locale)); void refresh().catch(() => undefined); }} />;
   return <section className="tw-scope tw-embed hosted-services" aria-label={t('services_title')}>
@@ -119,8 +122,9 @@ function ServiceTerms({ service, locale, busy, onEnter, onCancel }: { service: S
 }
 
 /** A caller's sessions with a service's Bot. Everything is read through the API on a timer: a service's records cannot be watched. */
-function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMarkdown, refreshMs, onBack, onLeft, onAccessLost }: {
+function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMarkdown, refreshMs, onBack, onLeft, onAccessLost, onVisibleSession }: {
   api: HostedServicesApi; uid: string; locale: string; service: ServiceView; initialSessionId?:string; renderMarkdown?: RenderMarkdown; refreshMs: { answering: number; idle: number }; onBack(): void; onLeft(): void; onAccessLost(reason: string): void;
+  onVisibleSession?: HostedServicesProps['onVisibleSession'];
 }): ReactElement {
   const t = useTeamsText(locale);
   const scope: ServiceScope = { serviceId: service.serviceId, generation: service.generation ?? 1 }, scopeKey = `${scope.serviceId}:${scope.generation}`;
@@ -195,17 +199,49 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
       setMessages(visible);setOlder(page.next);
     });
   }
+  const notifications = useContext(NotificationsContext);
+  const taskNoticeMessages = useMemo(() => new Set(tasks.flatMap(task =>
+    visibleTaskMessageIds(task, uid, scope.generation))), [tasks, uid, scope.generation]);
   const currentRead=sessions?.find(s=>s.id===sessionId)?.lastReadSeq;
+  const reading = useRef<{ selection: typeof selection; frontier: VisibleReadFrontier }>();
+  const synchronizedRead = useRef<{ selection: typeof selection; through: number }>();
   const canMarkRead = checks.entitled && checks.conversation && transcriptReady;
+  const readCovered = reporting || leaving;
+  useIsoLayoutEffect(() => {
+    if (!onVisibleSession || !sessionId || !canMarkRead || readCovered) return;
+    onVisibleSession({ serviceId: scope.serviceId, sessionId, generation: scope.generation });
+    return () => onVisibleSession(undefined);
+  }, [onVisibleSession, sessionId, canMarkRead, readCovered, scope.serviceId, scope.generation]);
+  const foreground = useRef(!readCovered);
+  const recheckRead = useRef<() => void>();
+  useIsoLayoutEffect(() => {
+    foreground.current = !readCovered;
+    recheckRead.current?.();
+  }, [readCovered]);
   useEffect(()=>{
     if(!canMarkRead || !sessionId || currentRead===undefined || !scroller.current)return;
-    const frontier=new VisibleReadFrontier(currentRead,0,(through,revision)=>{
+    const synced = synchronizedRead.current;
+    const baseline = synced?.selection === selection ? Math.max(currentRead, synced.through) : currentRead;
+    const frontier=new VisibleReadFrontier(baseline,0,(through,revision)=>{
       if(!isCurrent() || !readiness.current.entitled || !readiness.current.conversation)return;
       const read=api.readVisible?.(scope,sessionId,through,revision) ?? api.serviceMessages({action:'read',...scope,conversationId:sessionId,lastReadSeq:through});
       void read.catch(e=>{ if (isCurrent() && !loseAccess(code(e))) setStatus(serviceErrorText(code(e),locale)); });
     });
-    return observeTranscript(scroller.current,frontier);
-  },[api,scopeKey,selection,currentRead,canMarkRead]);
+    reading.current = { selection, frontier };
+    const stop = observeTranscript(scroller.current, frontier, {
+      isForeground: () => foreground.current && isCurrent(),
+      ...(notifications ? {
+        isNotificationCandidate: (row: HTMLElement) => row.dataset.notificationCandidate === 'true',
+        onViewedMessages: (ids: string[]) =>
+          notifications.observe(`service:${scope.serviceId}:${sessionId}`, scope.generation, ids),
+      } : {}),
+      onRecheck: recheck => { recheckRead.current = recheck; return () => { recheckRead.current = undefined; }; },
+    });
+    return () => {
+      stop();
+      if (reading.current?.frontier === frontier) reading.current = undefined;
+    };
+  },[api,scopeKey,selection,currentRead,canMarkRead,notifications]);
   useEffect(() => {
     let closed = false;
     void api.serviceMessages<{ conversations: ServiceSession[] }>({ action: 'list', ...scope }).then(({ conversations }) => {
@@ -260,6 +296,9 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
       while (current()) {
         const page = await api.serviceMessages<ServiceSync>({ action: 'sync', ...scope, conversationId: id, after: at.after, limit: 50 });
         if (!current()) return;
+        synchronizedRead.current = { selection, through: page.conversation.lastReadSeq };
+        const read = reading.current;
+        if (read?.selection === selection) read.frontier.advance(page.conversation.lastReadSeq);
         if (page.conversation.lastChangeSeq - at.after > 1000 || page.changes.some((change, index) => change.seq !== at.after + index + 1)) {
           await history();
           break;
@@ -459,7 +498,9 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
       {!messages.length && !tasks.length ? <p className="tw-empty-line" role="status">{t(sessionId && !transcriptReady ? 'teams_loading_messages' : 'services_empty')}</p> : null}
       <ol className="tw-messages">
       {messages.map(message => { const bot = message.author.kind === 'shared_bot';
-        return <li key={message.id} className="tw-msg" data-grouped="false" data-mine={!bot} data-kind={bot ? 'bot' : 'user'} data-message-id={message.id} data-message-seq={message.seq}>
+        return <li key={message.id} className="tw-msg" data-grouped="false" data-mine={!bot} data-kind={bot ? 'bot' : 'user'} data-message-id={message.id} data-message-seq={message.seq}
+          data-recalled={message.recalled ? 'true' : undefined}
+          data-notification-candidate={bot && checks.tasks && taskNoticeMessages.has(message.id) && !message.recalled ? 'true' : undefined}>
           {bot ? <div className="tw-msg-lead"><Avatar identity={{ kind: 'bot', id: view.sharedBotId, name: view.name }} size={32} /></div> : null}
           <div className={bot ? 'tw-msg-main' : 'tw-msg-main tw-msg-bubble'}>
             <div className="tw-msg-head"><b className="tw-msg-author">{bot ? view.name : t('teams_you')}</b>{bot ? <span className="tw-tag">{t('teams_bot_tag')}</span> : null}

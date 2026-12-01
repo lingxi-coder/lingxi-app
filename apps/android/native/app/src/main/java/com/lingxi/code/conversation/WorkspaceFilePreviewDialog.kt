@@ -122,7 +122,11 @@ import java.util.UUID
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer); player.release() }
     }
-    AndroidView(factory = { PlayerView(it).apply { this.player = player } }, modifier = modifier.fillMaxWidth())
+    WorkspaceMediaView(player, modifier)
+}
+@Composable internal fun WorkspaceMediaView(player: ExoPlayer, modifier: Modifier) {
+    AndroidView(factory = { PlayerView(it) }, modifier = modifier.fillMaxWidth(),
+        update = { it.player = player }, onRelease = { it.player = null })
 }
 @Composable private fun WorkspacePdfPreview(file: File, modifier: Modifier, onError: (String) -> Unit) {
     var count by remember(file) { mutableIntStateOf(0) }

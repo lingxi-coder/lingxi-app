@@ -56,8 +56,7 @@
 }
 
 .composer-image-attachment {
-  display: flex;
-  align-items: center;
+  position: relative;
   min-inline-size: 0;
   max-inline-size: 100%;
   border: 1px solid var(--composer-border);
@@ -66,12 +65,8 @@
 }
 
 .composer-image-attachment > .composer-image-preview {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  inline-size: auto;
-  min-inline-size: 0;
-  min-block-size: 64px;
+  display: block;
+  max-inline-size: 100%;
   padding: 0;
   border: 0;
   border-radius: 11px;
@@ -83,8 +78,9 @@
 
 .composer-image-preview > .composer-image-thumbnail {
   box-sizing: border-box;
+  display: block;
   inline-size: 96px;
-  min-inline-size: 0;
+  max-inline-size: 100%;
   block-size: 64px;
   padding: 3px;
   border-radius: 11px;
@@ -92,42 +88,80 @@
   object-fit: contain;
 }
 
-.composer-image-dimensions {
-  padding-inline-end: 4px;
-  color: inherit;
-  font-size: 0.75rem;
-  font-variant-numeric: tabular-nums;
-}
-
 .composer-image-remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  box-sizing: border-box;
   display: grid;
-  flex: none;
-  place-items: center;
-  inline-size: 44px;
-  block-size: 44px;
-  padding: 0;
+  align-items: start;
+  justify-items: right;
+  inline-size: 32px;
+  block-size: 32px;
+  padding: 4px;
   border: 0;
-  border-radius: 50%;
   background: transparent;
   color: inherit;
   font: inherit;
   cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.composer-image-attachment:focus-within > .composer-image-remove {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .composer-image-attachment:hover > .composer-image-remove {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .composer-image-remove > span {
   display: grid;
   place-items: center;
-  inline-size: 28px;
-  block-size: 28px;
+  inline-size: 22px;
+  block-size: 22px;
   border-radius: 50%;
-  background: var(--composer-attachment-fill);
+  background: var(--composer-surface);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 24%);
 }
 
 .composer-image-preview:active,
-.composer-image-remove:active { opacity: 0.72; }
+.composer-image-remove:active > span { opacity: 0.72; }
 
 .composer-image-preview:focus-visible,
-.composer-image-remove:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.composer-image-remove:focus-visible { outline: none; }
+
+.composer-image-preview:focus-visible > .composer-image-thumbnail {
+  background: var(--composer-attachment-text);
+}
+
+.composer-image-remove:is(:hover, :focus-visible) > span {
+  background: var(--composer-attachment-text);
+  color: var(--composer-surface);
+}
+
+@media (forced-colors: active) {
+  .composer-image-preview:focus-visible > .composer-image-thumbnail {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .composer-image-remove > span {
+    forced-color-adjust: none;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
+  .composer-image-remove:is(:hover, :focus-visible) > span {
+    background: Highlight;
+    color: HighlightText;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .composer-surface { transition: none; }
@@ -181,6 +215,5 @@
 }
 
 .send-failure-notice > button:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: -2px;
+  outline: none;
 }

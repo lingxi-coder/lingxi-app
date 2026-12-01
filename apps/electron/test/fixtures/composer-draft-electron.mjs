@@ -69,13 +69,14 @@ async function main() {
     })()`);
     assert.deepEqual(emptyState, { placeholderPosition: 'absolute', sendVisibility: 'hidden', disabled: true, tabIndex: -1, offset: 0 });
 
-    const focusStyle = await webContents.executeJavaScript(`(() => {
+    const focusStyle = await webContents.executeJavaScript(`(async () => {
       const prompt = document.querySelector('[aria-label="Prompt"]');
       const composer = prompt.closest('.beta-composer');
       const reference = document.createElement('span');
       reference.style.color = 'var(--composer-border)';
       composer.append(reference);
       const style = getComputedStyle(prompt);
+      await Promise.all(composer.getAnimations().map(animation => animation.finished));
       const result = {
         focused: prompt.matches(':focus-visible'),
         outline: style.outlineStyle,
@@ -88,10 +89,15 @@ async function main() {
     })()`);
     assert.equal(focusStyle.focused, true);
     assert.equal(focusStyle.outline, 'none');
-    assert.equal(focusStyle.border, focusStyle.restingBorder);
-    assert.notEqual(focusStyle.background, 'rgba(0, 0, 0, 0)');
+    assert.notEqual(focusStyle.border, focusStyle.restingBorder);
+    assert.equal(focusStyle.background, 'rgba(0, 0, 0, 0)');
     await webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false });
     webContents.debugger.detach();
+
+    assert.equal(await webContents.executeJavaScript(`Boolean(document.querySelector('.composer-toolbar button[aria-label="Attach files"]'))`), false);
+    await webContents.executeJavaScript(`document.querySelector('button[aria-label="Add context"]').click()`);
+    await waitFor(webContents, `Array.from(document.querySelectorAll('[role="option"]')).some(option => option.textContent.includes('Attach files'))`);
+    await webContents.executeJavaScript(`document.querySelector('button[aria-label="Add context"]').click()`);
 
     if (new URL(url).searchParams.has('loading-caret')) {
       // Loading adopts the current draft without replacing its editing nodes.
@@ -108,7 +114,7 @@ async function main() {
           window.__composerDraftTest.switchSession(${JSON.stringify(temporarySession)});
           window.__composerDraftTest.setSessionLoading(true);
         })()`);
-        await waitFor(webContents, `document.querySelector('[aria-label="Prompt"]')?.textContent === '' && document.querySelector('[aria-label="Attach files"]').disabled`);
+        await waitFor(webContents, `document.querySelector('[aria-label="Prompt"]')?.textContent === '' && document.querySelector('[aria-label="Add context"]').disabled`);
         await webContents.executeJavaScript(`document.querySelector('[aria-label="Prompt"]').focus()`);
         await webContents.insertText('draft typed');
         const before = await webContents.executeJavaScript(`(() => {
@@ -504,7 +510,7 @@ async function main() {
     await waitFor(webContents, `document.querySelector('[aria-label="Send pending message"]')?.disabled === false`);
     const runningInteraction = await webContents.executeJavaScript(`({
       editable: document.querySelector('[aria-label="Prompt"]')?.isContentEditable,
-      attachEnabled: document.querySelector('[aria-label="Attach files"]')?.disabled === false,
+      addContextEnabled: document.querySelector('[aria-label="Add context"]')?.disabled === false,
       goalEnabled: document.querySelector('[aria-label="Toggle goal mode"]')?.disabled === false,
       stopEnabled: document.querySelector('[aria-label="Stop current turn"]')?.disabled === false,
     })`);

@@ -485,6 +485,8 @@ export class ProjectSessionCatalog {
   private foregroundKind: 'directory' | 'session' = 'directory';
   private catalogQueued = 0;
   private disposed = false;
+  private readonly durableWrites = new Set<Promise<void>>();
+  private shutdown?: Promise<void>;
 
   constructor(private readonly options: ProjectSessionCatalogOptions = {}) {}
 
@@ -547,11 +549,13 @@ export class ProjectSessionCatalog {
     if (action === 'rename' || action === 'touch') this.invalidate(projectPath);
   }
 
-  async projectSettings(projectPath: string, command: ProjectSettingsCommand) {
+  async projectSettings(projectPath: string, command: ProjectSettingsCommand, marketplaceSeedSignal?: AbortSignal) {
     const read = command.type === 'refresh_listings' || ('command' in command
       && /^(get_|preview_operation$|validate_document$)/.test(command.command.action));
-    const output = await this.runOutput(realpathSync.native(projectPath), ['--project-settings-command'],
-      JSON.stringify(command), read ? 'default' : 'durable-write', this.options.timeoutMs ?? (read ? 15_000 : 300_000), settingsChildren);
+    const mode = marketplaceSeedSignal ? '--default-marketplace-seed' : '--project-settings-command';
+    const output = await this.runOutput(realpathSync.native(projectPath), [mode], JSON.stringify(command),
+      read && !marketplaceSeedSignal ? 'default' : 'durable-write',
+      this.options.timeoutMs ?? (read ? 15_000 : 300_000), settingsChildren, marketplaceSeedSignal);
     const events: unknown = JSON.parse(boundedOutput(output));
     if (!Array.isArray(events)) throw new Error('Invalid project settings response');
     return events.map(validateClientEvent);
@@ -922,8 +926,15 @@ export class ProjectSessionCatalog {
     for (const callback of this.invalidated) callback();
   }
 
-  /** Release metadata resources when the owning Host is disposed. */
-  dispose(): void { this.disposed = true; this.invalidate(); }
+  dispose(): Promise<void> {
+    if (this.shutdown) return this.shutdown;
+    this.disposed = true;
+    // A timed-out request can still have a detached writer committing data.
+    // Close admission now and keep the host alive until these processes close.
+    this.shutdown = Promise.all(this.durableWrites).then(() => undefined);
+    this.invalidate();
+    return this.shutdown;
+  }
 
   private load(projectPath: string, scope: SessionCatalogScope): Promise<ProjectSessionCatalogResult> {
     const canonical = realpathSync.native(projectPath);
@@ -1077,7 +1088,10 @@ export class ProjectSessionCatalog {
     kind: 'default' | 'durable-write' | 'provider-list' | 'selection' = 'default',
     timeoutMs = this.options.timeoutMs ?? 15_000,
     admission = catalogChildren,
+    marketplaceSeedSignal?: AbortSignal,
   ): Promise<string> {
+    if (this.disposed) return Promise.reject(new Error('session catalog is disposed'));
+    if (marketplaceSeedSignal?.aborted) return Promise.reject(marketplaceSeedSignal.reason);
     const bin = resolveServerBin({
       serverBin: this.options.serverBin,
       isPackaged: this.options.isPackaged,
@@ -1087,6 +1101,7 @@ export class ProjectSessionCatalog {
     const killOnTimeout = kind !== 'durable-write';
     const launch = () => admission.start((release) => new Promise<string>((resolve, reject) => {
       if (this.disposed) { release(); reject(new Error('session catalog is disposed')); return; }
+      if (marketplaceSeedSignal?.aborted) { release(); reject(marketplaceSeedSignal.reason); return; }
       let child: ReturnType<typeof spawn>;
       try {
         child = (this.options.spawnProcess ?? spawn)(bin, args, {
@@ -1097,10 +1112,24 @@ export class ProjectSessionCatalog {
           detached: !killOnTimeout,
         });
       } catch (error) { release(); reject(error); return; }
+      if (!killOnTimeout) {
+        const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+        this.durableWrites.add(closed);
+        void closed.then(() => this.durableWrites.delete(closed));
+      }
       const termination = new CatalogChildTermination(child, release, admission);
+      const cancelMarketplaceSeed = () => child.stdin?.end();
+      const abandon = () => {
+        if (marketplaceSeedSignal) cancelMarketplaceSeed();
+        else if (killOnTimeout) termination.stop();
+        else child.unref();
+      };
       if (input !== undefined) {
         child.stdin?.on('error', () => { /* Process close carries the bounded failure. */ });
-        child.stdin?.end(input);
+        if (marketplaceSeedSignal) {
+          child.stdin?.write(`${input}\n`);
+          marketplaceSeedSignal.addEventListener('abort', cancelMarketplaceSeed, { once: true });
+        } else child.stdin?.end(input);
       }
       const stdout: Buffer[] = [];
       let stdoutBytes = 0;
@@ -1110,7 +1139,7 @@ export class ProjectSessionCatalog {
       const timeout = setTimeout(() => {
         if (settled) return;
         settled = true;
-        if (killOnTimeout) termination.stop(); else child.unref();
+        abandon();
         reject(new Error(killOnTimeout ? 'session catalog timed out' : 'The metadata result is unconfirmed; its writer is still completing.'));
       }, timeoutMs);
       timeout.unref();
@@ -1121,7 +1150,7 @@ export class ProjectSessionCatalog {
         if (stdoutBytes > MAX_OUTPUT_BYTES) {
           settled = true;
           clearTimeout(timeout);
-          if (killOnTimeout) termination.stop(); else child.unref();
+          abandon();
           reject(new Error(killOnTimeout ? 'session catalog output is too large' : 'The metadata result is unconfirmed after oversized output.'));
           return;
         }
@@ -1147,10 +1176,11 @@ export class ProjectSessionCatalog {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
-        if (killOnTimeout) termination.stop();
+        if (marketplaceSeedSignal || killOnTimeout) abandon();
         reject(new Error(`session catalog failed to start: ${error.message}`));
       });
       child.once('close', (code, signal) => {
+        marketplaceSeedSignal?.removeEventListener('abort', cancelMarketplaceSeed);
         release();
         if (settled) return;
         settled = true;

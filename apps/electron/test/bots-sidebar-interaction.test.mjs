@@ -9,7 +9,7 @@ import react from '@vitejs/plugin-react';
 import electronBinary from 'electron';
 import { createServer } from 'vite';
 
-test('the Bots mode of the sidebar works in the whole window: rail, Bots and their chats, menus, View menu, saved mode, unsaved edits asked about', async () => {
+test('the Bots mode of the sidebar works in the whole window: rail, chats, menus, settings layout, saved mode, and unsaved edits', async () => {
   const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const fixtureRoot = join(root, 'test/fixtures');
   const cacheDir = mkdtempSync(join(tmpdir(), 'lingxi-bots-sidebar-vite-'));

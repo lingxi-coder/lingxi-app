@@ -38,7 +38,7 @@ scenario('the root: requests first, then friends by last activity with their pre
     f.cards = [
       card('bob', { lastSeq: 5, lastReadSeq: 3, lastMessage: pointer(5, { at: at(2), preview: 'See you at 3' }) }),
       card('carol', { lastSeq: 7, lastReadSeq: 7, lastMessage: pointer(7, { at: at(3, 9), preview: 'Thanks!', author: { kind: 'user', uid } }) }),
-      card('dave'), card('erin', { state: 'incoming', note: 'Hi, it is Erin', handle: 'erin_w' }), card('finn', { state: 'outgoing' }),
+      card('dave', { unreadCount: 0, manualUnread: true }), card('erin', { state: 'incoming', note: 'Hi, it is Erin', handle: 'erin_w' }), card('finn', { state: 'outgoing' }),
     ];
   });
   context.after(() => workspace.close());
@@ -50,8 +50,10 @@ scenario('the root: requests first, then friends by last activity with their pre
   assert.deepEqual(rows.map(row => textOf(row.findAll((node: any) => classes(node).includes('tw-row-title'))[0])), ['Carol', 'Bob', 'Dave'], 'the newest message first, the friend with none last');
   const preview = (row: any) => textOf(row.findAll((node: any) => classes(node).includes('tw-row-preview'))[0]);
   assert.deepEqual(rows.map(preview), ['You: Thanks!', 'See you at 3', 'No messages yet']);
-  assert.deepEqual(rows.map(row => row.props['data-unread']), [false, true, false]);
-  const badges = page.byClass('tw-badge'); assert.equal(badges.length, 1); assert.equal(textOf(badges[0]), '2'); assert.equal(badges[0].props['aria-label'], '2 unread');
+  assert.deepEqual(rows.map(row => row.props['data-unread']), [false, true, true]);
+  const badges = page.byClass('tw-badge');
+  assert.deepEqual(badges.map(textOf), ['2', '']);
+  assert.deepEqual(badges.map((badge: any) => badge.props['aria-label']), ['2 unread', 'Unread']);
   assert.ok(text.includes('Today') || /\d/.test(text), 'a time sits on each row with a message');
 
   const filter = page.oneByLabel('Search friends');
@@ -539,6 +541,22 @@ scenario('profile settings send only what changed, keep an unset username as it 
   await page.submit();
   assert.equal(fake.commands.length, 2); assert.equal(snapshot().profile?.displayName, 'Ally');
   assert.equal(page.find(node => node.props.role === 'alert').length, 0);
+});
+
+scenario('removing the profile photo previews initials and saves with a legacy username', async context => {
+  const avatar = 'data:image/jpeg;base64,/9j/2Q==';
+  const { fake, workspace, snapshot } = friendsFixture(f => { f.profile = profile({ handle: 'legacy name', avatar }); });
+  context.after(() => workspace.close());
+  await ready(snapshot);
+  const page = await mount(workspace, view(workspace, FriendProfileSettings)); context.after(() => page.unmount());
+  assert.equal(page.byClass('tw-avatar-photo')[0].props.src, avatar);
+  await page.click(page.button('Remove photo'));
+  assert.equal(page.byClass('tw-avatar-photo').length, 0);
+  fake.replies.set('profile', profile({ handle: 'legacy name' }));
+  await page.submit();
+  assert.deepEqual(fake.executed('profile'), [{ action: 'profile', avatar: null }]);
+  assert.equal(snapshot().profile?.handle, 'legacy name');
+  assert.ok(page.find(node => node.props.role === 'status' && textOf(node) === 'Profile saved').length);
 });
 
 scenario('saving a name after a profile refresh preserves untouched discovery switches', async context => {

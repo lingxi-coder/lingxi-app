@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -7,6 +7,13 @@ export const DELIVERY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 export interface DeliveryLedger {
   has(key: string, now: number): boolean;
   remember(keys: readonly string[], now: number): void;
+}
+
+export function clearOldNotificationFiles(userData: string, settingsDirectory: string): void {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    rmSync(join(userData, 'inbox', 'delivery.sqlite' + suffix), { force: true });
+  }
+  rmSync(join(settingsDirectory, 'scheduled-notifications.json'), { force: true });
 }
 
 /** The user-data directory belongs to one installation. Only salted-by-account event hashes are stored. */
@@ -21,7 +28,7 @@ export class NotificationDeliveryLedger implements DeliveryLedger {
     if (!this.db) {
       const dir = join(this.userData, 'inbox');
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      this.db = new DatabaseSync(join(dir, 'delivery.sqlite'));
+      this.db = new DatabaseSync(join(dir, 'notification-delivery.sqlite'));
       this.db.exec(
         'CREATE TABLE IF NOT EXISTS delivered (event TEXT PRIMARY KEY, time INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS by_time ON delivered(time)',
       );

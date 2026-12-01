@@ -82,6 +82,7 @@ service cloud.firestore {
       let m = request.resource.data;
       return resource.data.get('recalled', false) == false
         && !('postId' in resource.data)
+        && !('attachments' in resource.data)
         && m.diff(resource.data).affectedKeys().hasOnly(['recalled', 'text', 'editedAt', 'changeSeq', 'changeId'])
         && m.recalled == true && m.text == '' && m.editedAt == request.time
         && hasChange(tid, cid, mid, m, 'recall');
@@ -160,10 +161,11 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/users/$(uid)/inboxSources/$(tid)).data.generation == r.generation);
     }
     // Collection lists and service sessions use inboxApi, which checks every
-    // source at the same snapshot. Watchers subscribe to opaque change signals.
+    // source at the same snapshot. Watchers receive keys and revisions only.
     match /users/{uid}/inbox/{key} { allow get: if isSelf(uid) && activeInboxSource(uid,resource.data.ref); }
     match /users/{uid}/inboxBadges/{shard} { allow read: if isSelf(uid); }
     match /users/{uid}/inboxSignals/{shard} { allow read: if isSelf(uid); }
+    match /users/{uid}/notificationBadges/{shard} { allow read: if isSelf(uid); }
 
     // Dataset v3 data providers and live-session handshakes (docs: apps/firebase/deploy/DATA_API.md). Only the Data API reads or writes them.
     match /dataProviders/{provider}/{document=**} { allow read, write: if false; }

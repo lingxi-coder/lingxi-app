@@ -8,6 +8,7 @@ import { useI18n } from '../i18n/useI18n';
 import { tr } from '../i18n/locale';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { DesktopLocalApp, LocalAppLog, LocalAppPhase, LocalAppVersion } from '../../shared/localApps';
+import { localAppDataSchemaVersion } from '../../shared/localApps';
 import type { ToolRunItem } from '../model/runItem';
 import { localAppReference } from '../model/localAppReference';
 import { useT } from '../theme/ThemeContext';
@@ -82,6 +83,7 @@ export function LocalApps({ visible, onCreate, onDevelopmentBlocked, canDevelop 
     return false;
   };
   const filtered = apps.filter(app => `${app.name} ${app.summary}`.toLocaleLowerCase(locale).includes(query.trim().toLocaleLowerCase(locale)));
+  const selectedApp = apps.find(app => app.id === selected);
   return <>
     {visible && <ErrorBanner bridge={{ error: error || null, clearError: dismissError }}/>}
     <section className="local-app-library" aria-label={tr('apps_title')} style={{ '--apps-background': t.stageBg, '--apps-text': t.text, '--apps-muted': t.text3, '--apps-surface': t.surface, '--apps-border': t.border, '--apps-accent': t.accent, '--apps-error': t.danger } as CSSProperties}>
@@ -91,13 +93,20 @@ export function LocalApps({ visible, onCreate, onDevelopmentBlocked, canDevelop 
       <button type="button" onClick={() => { dismissError(); void refresh(); }}>{tr('apps_refresh')}</button>
     </div>
     {!apps.length && !error ? <div className="local-app-empty"><AppsGlyph size={38}/><h2>{tr('desktop_apps_empty_title')}</h2><p>{tr('desktop_apps_empty_body')}</p><button onClick={onCreate}>{tr('desktop_apps_start_creating')}</button></div> : <div className="local-app-grid">
-      {filtered.map(app => <article className="local-app-tile" key={app.id}>
-        <button className="local-app-tile-open" onClick={() => void act(app.id, () => appsApi().open(app.id))} disabled={busy === app.id}>
+      {filtered.map(app => {
+        const migrationNotice = app.dataMigrationRequired && app.currentRevision !== undefined
+          ? tr('desktop_apps_migration_pending', app.revision, app.currentRevision) : undefined;
+        const migrationNoticeId = `local-app-migration-${app.id}`;
+        return <article className="local-app-tile" key={app.id}>
+        <button className="local-app-tile-open" aria-describedby={migrationNotice ? migrationNoticeId : undefined} onClick={() => void act(app.id, () => appsApi().open(app.id))} disabled={busy === app.id}>
           <span className="local-app-avatar">{Array.from(app.name)[0]?.toLocaleUpperCase(locale)}</span><h2>{app.name}</h2><p>{app.summary || tr('desktop_apps_fallback_summary')}</p>
         </button>
         {app.phase !== 'stopped' && <div className="local-app-tile-footer"><span className="local-app-phase" data-phase={app.phase}>{tr(phaseLabels[app.phase])}</span></div>}
         {remoteSettings[app.id] && <p className="local-app-update">{tr('desktop_apps_remote_shared')}</p>}
-        {app.runningRevision && app.runningRevision !== app.revision && <p className="local-app-update">{tr('desktop_apps_update', app.revision)}</p>}
+        {migrationNotice
+          ? <p id={migrationNoticeId} className="local-app-update">{migrationNotice}</p>
+          : app.runningRevision && app.runningRevision !== app.revision
+            ? <p className="local-app-update">{tr('desktop_apps_update', app.revision)}</p> : null}
         <div className="local-app-actions"><button disabled={Boolean(canDevelop && app.marketOrigin && !app.authoring?.sourceDirectory && !app.manifest.remix?.allowed)} onClick={() => { if (requireDevelopment()) void act(app.id, () => app.marketOrigin && !app.authoring?.sourceDirectory ? appsApi().remix(app.id) : appsApi().edit(app.id)); }}>{app.marketOrigin && !app.authoring?.sourceDirectory && canDevelop ? 'Customize' : tr('desktop_modify')}</button>
           {app.manifest.capabilities?.includes('agent') && <button onClick={() => setAgentSettings(app.id)}>Agent</button>}
           <details><summary aria-label={`Manage ${app.name}`}>•••</summary><div className="local-app-menu">
@@ -117,13 +126,26 @@ export function LocalApps({ visible, onCreate, onDevelopmentBlocked, canDevelop 
             <button className="local-app-delete" onClick={() => void act(app.id, () => appsApi().remove(app.id))}>{tr('desktop_apps_delete')}</button>
           </div></details>
         </div>
-      </article>)}
+      </article>;
+      })}
     </div>}
     {apps.length > 0 && !filtered.length && <p className="local-app-no-results">{tr('desktop_apps_no_results', query)}</p>}
-    {selected && <aside className="local-app-logs" aria-label={tr('desktop_apps_logs')}><header><strong>{apps.find(a => a.id === selected)?.name ?? tr('desktop_app')} · {tr('desktop_logs')}</strong><button onClick={() => setSelected(null)} aria-label={tr('desktop_close_logs')}>×</button></header>
+    {selected && <aside className="local-app-logs" aria-label={tr('desktop_apps_logs')}><header><strong>{selectedApp?.name ?? tr('desktop_app')} · {tr('desktop_logs')}</strong><button onClick={() => setSelected(null)} aria-label={tr('desktop_close_logs')}>×</button></header>
       <h3>Versions</h3><p>Switching code keeps application data. Data format changes require a verified migration.</p>
-      {versions.map(version => { const app = apps.find(a => a.id === selected); return <div key={version.revision} className="local-app-actions"><span>v{version.revision} · {new Date(version.createdAtMs).toLocaleString(locale)}{app?.currentRevision === version.revision ? ' · Current' : ''}</span><button disabled={busy === selected || !app || app.currentRevision === undefined || app.currentRevision === version.revision} onClick={() => app?.currentRevision !== undefined && void act(selected, () => appsApi().useVersion(selected, version.revision, app.currentRevision!))}>Use version</button></div>; })}
-      <h3>Permissions</h3><p>{apps.find(a => a.id === selected)?.grants.join(', ') || 'No capabilities granted for the latest release.'}</p>
+      {versions.map(version => {
+        const current = selectedApp?.currentRevision;
+        const schema = selectedApp?.dataSchemaVersion;
+        const active = current === version.revision;
+        const migrationRequired = schema !== undefined && localAppDataSchemaVersion(version.manifest) !== schema;
+        return <div key={version.revision} className="local-app-actions">
+          <span>v{version.revision} · {new Date(version.createdAtMs).toLocaleString(locale)}{active ? ' · Current' : ''}</span>
+          {migrationRequired
+            ? <span>{tr('desktop_apps_migration_required')}</span>
+            : <button disabled={busy === selected || current === undefined || active}
+                onClick={() => current !== undefined && void act(selected, () => appsApi().useVersion(selected, version.revision, current))}>Use version</button>}
+        </div>;
+      })}
+      <h3>Permissions</h3><p>{selectedApp?.grants.join(', ') || 'No capabilities granted for the latest release.'}</p>
       {apps.filter(app => app.id === selected && Object.keys(app.manifest.dataBindings ?? {}).length > 0).map(app =>
         <LocalAppDataSettings key={app.id + ':' + app.revision} app={app} api={appsApi()}/>)}
       <BotReachList target={{ kind: 'localApp', appId: selected }}/>

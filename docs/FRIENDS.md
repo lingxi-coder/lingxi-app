@@ -23,7 +23,7 @@ Rules grant no write anywhere below.
 | `friendships/{pairKey}` | `{uids, state: pending\|friends\|ended, requester, epoch, teamId?, source, note?, createdAt, updatedAt, endedAt?}`; `pairKey = sha256(a\|b)` with `a < b` | none |
 | `users/{uid}/friends/{other}` | the owner's index: `state: friends\|incoming\|outgoing`, `displayName`, `handle?`, `note?`, and for `friends` also `teamId`, `generation: 1`, `since`, and the chat summary `lastSeq`, `lastMessage`, `lastChangeSeq`, `lastReadSeq` (absent until the first message or read mark; see [Friend list summaries](#friend-list-summaries)); deleted when the relation ends | owner `get`/`list` |
 | `users/{uid}/blocks/{other}` | `{at, displayName, handle?}`: the blocked person's name when the block was made | owner `get`/`list` |
-| `users/{uid}/teamOffers/{teamId}` | a friend's offer of a team to the owner: `{teamId, teamName, fromUid, fromName, role: 'member', expiresAt}` (names are snapshots); the document id is the team id, so there is one offer per (team, friend); see [Team offers](#team-offers-f4) | owner `get`/`list` |
+| `users/{uid}/teamOffers/{teamId}` | a friend's offer of a team to the owner, keyed by team ID. Names are snapshots. See [Team offers](#team-offers-f4). | owner `get`/`list` |
 | `users/{uid}/friendRequests/{requestId}` | idempotency receipt `{digest, otherUid, at}` of `request`, `redeem` and `offerTeam` (an offer's receipt also holds `offerId` and `expiresAt`) | none |
 | `users/{uid}/teamJoinRequests/{requestId}` | the Teams receipt of a join: `{teamId, inviteId, generation}` for an invite link, `{teamId, offerId, generation}` for `acceptOffer` | none |
 | `friendLimits/{sha256(bucket:uid)}` | sliding window `{sentAt[], expiresAt}`; pruned by the daily scheduled function | none |
@@ -124,8 +124,8 @@ from the card. The sender's `lastReadSeq` moves only when that client calls the 
 with the newest message visible does), so the backend never counts a user's own message as read on their behalf. The
 preview is text the owner can already read in the chat, on a card only the owner can read.
 
-Two Firestore triggers in `(default)` do the copying (`apps/firebase/src/friend-summary.mjs`, wired in `index.mjs` next
-to `onTeamMessage` with the same region `us-central1`, service account `push-api`, 256 MiB and at most 2 instances):
+Two Firestore triggers in `(default)` do the copying (`apps/firebase/src/friend-summary.mjs`, wired in `index.mjs`
+in region `us-central1` with service account `push-api`, 256 MiB and at most 2 instances):
 
 | Function | Fires on | Writes |
 | --- | --- | --- |
@@ -214,9 +214,8 @@ none ──request──▶ pending(requester) ──accept (receiver)──▶ 
 A manager of an ordinary team invites a friend without a link. `offerTeam` writes an **offer** into the friend's own
 `users/{friendUid}/teamOffers/{teamId}`; the friend sees it in Friends and accepts or declines. An offer holds no secret
 and grants nothing: until `acceptOffer`, the friend is not a member, cannot read the team, and the team does not know of
-them. The document is `{teamId, teamName, fromUid, fromName, role: 'member', expiresAt}`: the team's and the sender's
-names as they were when the offer was made, and the role the friend will join with (always `member`; promoting stays a
-Team action).
+them. The offer stores the team and sender IDs, their display names when the offer was made, the `member` role, an
+expiry and a version. New offers also record the sender's membership generation and the friendship's pair team ID.
 
 | Action | Rules |
 | --- | --- |
@@ -239,12 +238,12 @@ Life cycle:
   sent each other (offers whose `fromUid` is one and whose owner is the other). An offer another manager refreshed belongs to
   that manager's friendship and stays. Because `offerTeam` reads the friendship document, an offer and an unfriend
   serialize.
-- **Gone with the join.** Whichever way a friend joins a team (`acceptOffer` or an invite link), `admitMember` deletes
-  their offer of it.
-- **Stale offers.** Deleting or restructuring a team does not scan offers. An offer whose team was deleted, or whose
-  sender was demoted, removed or left, stays listed until the friend accepts (the attempt deletes it and answers 404
-  `OFFER_UNAVAILABLE`, uniform for every such cause), declines it, or the prune removes it. A refusal the friend can
-  fix keeps the offer: 409 `MEMBER_LIMIT` (the team is full), 409 `TEAM_LIMIT` (the friend is in 20 teams).
+- **Gone with the join.** Joining via `acceptOffer` or an invite link deletes the recipient's open offer. The admission
+  transaction marks a valid offer's original notification seen and accepted, and keeps the record in history.
+- **Stale offers.** Pending notification reads and delivery check the offer against the current team, the sender's
+  manager role and the friendship. After a team deletion or a manager's departure or demotion, retryable paged work
+  removes affected offers and clears their unread badges. Accepting a stale offer before that work runs answers
+  `OFFER_UNAVAILABLE` and clears it. The offer stays pending when accepting returns `MEMBER_LIMIT` or `TEAM_LIMIT`.
 - **Idempotency.** `offerTeam` stores a receipt in `users/{caller}/friendRequests/{requestId}` bound to the payload
   digest: the same id and payload replays the first result (even if the offer has since been answered), another payload
   is `REQUEST_ID_CONFLICT`. `acceptOffer` uses `users/{caller}/teamJoinRequests/{requestId}` as a link join does: a replay
@@ -322,16 +321,13 @@ Push stays generic and the title is the other person's name: no message, note, o
 
 | Event | Route | `kind` | Body (zh / en) |
 | --- | --- | --- | --- |
-| message in a pair team | `friend/chat?uid=<sender>` | `friend_message` | 好友有新消息 / New message from a friend |
 | incoming request | `friend/requests` | `friend_request` | 想添加你为好友 / wants to add you as a friend |
 | request accepted | `friend/requests` | `friend_accepted` | 已接受你的好友请求 / accepted your friend request |
 | friend link redeemed | `friend/requests` | `friend_linked` | 已通过你的好友链接成为好友 / is now your friend |
-| team offer (new, or after it expired) | `friend/requests` | `friend_offer` | 邀请你加入团队 / invited you to join a team |
 
-Team pushes keep `team/inbox` and `team_message`. Friends pushes are best effort: a provider or notifier failure never fails
-the command, and a request or offer push is skipped if the card or offer it announces has already gone. An offer push names
-the sender (the title) and never the team. A repeat of a live offer and a replay of a receipt send nothing. Pair-team message pushes reuse
-the existing `onTeamMessage` trigger and its membership/generation re-check.
+Friend request and link pushes are best effort. A provider or notifier failure leaves the command result intact.
+Pair-team messages and team offers are delivered through Notifications. A replay of the same offer receipt keeps the
+original notification. The worker rechecks access and event eligibility before delivery. See [Inbox cloud operations](operations/INBOX_CLOUD.md).
 
 Deep-link grammar (`packages/deep-links`, mirrored in `packages/deep-links-rs`, shared `fixtures.json`):
 `friend/add?code=<32 URL-safe>`, `friend/requests` (no parameter), `friend/chat?uid=<1-128 URL-safe>`, each in the
@@ -361,7 +357,7 @@ Deploying any of this requires explicit approval; F0 deploys nothing.
 2. IAM preflight: `teamsApi` and the scheduled function run as `push-api`. `getUserByEmail` needs Firebase Authentication
    read access for it (for example `roles/firebaseauth.viewer`); without it email lookup fails with a server error
    instead of `NOT_FOUND`. The daily prune now also deletes expired `friendLimits` and offers expired for 7 days in `(default)`.
-   The summary triggers run as the same `push-api` as `onTeamMessage`, on the same `(default)` database and region, and
+   The summary triggers run as `push-api` on the `(default)` database in `us-central1` and
    write only `users/{uid}/friends` there, as `teamsApi` already does, so they need no IAM beyond it. They are new
    Firestore (Eventarc) triggers: the first deploy creates them, and the cards fill in from the next message or read mark.
    Nothing is backfilled: with F0 undeployed no friendship exists yet, so there is nothing to catch up.

@@ -63,7 +63,7 @@
 .image-viewer-control:hover { background: #e7e7e9; }
 .image-viewer-control:active:not(:disabled) { transform: scale(.94); background: #dcdce0; }
 .image-viewer-control:disabled { opacity: .35; cursor: default; }
-.image-viewer-control:focus-visible, .image-viewer-percentage:focus-visible { outline: 2px solid #0a84ff; outline-offset: 3px; }
+.image-viewer-control:focus-visible, .image-viewer-percentage:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .image-viewer-viewport {
   position: absolute;
   inset: max(72px, calc(env(safe-area-inset-top) + 56px)) max(24px, env(safe-area-inset-right)) max(94px, calc(env(safe-area-inset-bottom) + 78px)) max(24px, env(safe-area-inset-left));

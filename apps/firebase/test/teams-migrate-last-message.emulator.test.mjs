@@ -82,6 +82,8 @@ after(async () => { await environment?.cleanup(); await db?.terminate(); if (app
 test('migrate lastMessage: what is whole is told from what is not, the way the clients tell them', () => {
   const whole = { id: 'm1', seq: 1, at: at(1), author: alice, preview: '' };
   assert.equal(isWholePointer(whole), true);
+  assert.equal(isWholePointer({ ...whole, author: { kind: 'shared_bot', sharedBotId: 'bot-id', displayName: 'Helper' } }), true);
+  assert.equal(isWholePointer({ ...whole, author: { kind: 'task', taskId: 'task-id', logicalRun: 'run-id', displayName: 'Task' } }), true);
   assert.equal(isWholePointer({ ...whole, at: null, author: bot, preview: 'x', recalled: true }), true, 'a write the server has not stamped yet, a Bot author, a recall');
   for (const broken of [undefined, 'x', [], { id: 'm1', seq: 1, at: at(1) }, { ...whole, author: undefined }, { ...whole, author: { kind: 'user' } }, { ...whole, author: { kind: 'bot', uid: 'owner' } },
     { ...whole, author: { kind: 'robot', uid: 'x' } }, { ...whole, preview: undefined }, { ...whole, preview: 7 }, { ...whole, recalled: false }, { ...whole, id: '' }, { ...whole, seq: 1.5 }, { ...whole, at: 'now' }]) {

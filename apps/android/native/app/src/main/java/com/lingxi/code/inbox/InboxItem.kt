@@ -35,6 +35,10 @@ internal data class InboxCursor(val lastActivityAt: Long, val key: String, val p
         .apply { titleSort?.let { put("titleSort", it) } }
 }
 
+internal data class ConversationUnread(val count: Int, val manual: Boolean = false) {
+    val active get() = count > 0 || manual
+}
+
 internal data class InboxItem(
     val ref: InboxRef,
     val category: String,
@@ -67,9 +71,26 @@ internal data class InboxItem(
     val peerUid: String? = null,
     val remoteHostId: String? = null,
     val baselineCursor: Long = 0,
+    val previewRecalled: Boolean = false,
+    val notificationModeBeforeMute: String? = null,
 ) {
     val key get() = ref.key
+    val restoredNotificationMode get() = notificationModeBeforeMute ?: "mentions"
     val unread get() = manualUnread || unreadCount > 0
+    val unreadBadge get() = ConversationUnread(unreadCount, manualUnread)
+
+    /** Page, GET and mutation replies can finish out of order. A recipient count belongs to its source and personal revisions. */
+    fun mergeTeamSnapshot(previous: InboxItem?): InboxItem {
+        if (ref.kind != "team" || previous == null || previous.key != key) return this
+        if (ref.generation != previous.ref.generation) return if (ref.generation > previous.ref.generation) this else previous
+        val current = if (sourceRevision >= previous.sourceRevision && sourceCursor >= previous.sourceCursor &&
+            stateRevision >= previous.stateRevision && manualUnreadRevision >= previous.manualUnreadRevision &&
+            preferencesRevision >= previous.preferencesRevision && readThrough >= previous.readThrough) this else previous
+        val through = maxOf(readThrough, previous.readThrough)
+        return if (through == current.readThrough) current else current.copy(readThrough = through,
+            unreadCount = if (through >= current.sourceCursor) 0 else current.unreadCount,
+            mentionCount = if (through >= current.sourceCursor) 0 else current.mentionCount)
+    }
     val attention get() = pendingActionCount > 0 || mentionCount > 0 || !attentionKind.isNullOrEmpty()
     val needsBadge get() = !archived && (attention || unread)
 
@@ -93,6 +114,7 @@ internal data class InboxItem(
         .put("ref", JSONObject().put("kind", ref.kind).put("sourceId", ref.sourceId)
             .put("conversationId", ref.conversationId).put("generation", ref.generation))
         .put("category", category).put("title", title).put("preview", preview)
+        .apply { if (previewRecalled) put("previewRecalled", true) }
         .put("lastActivityAt", lastActivityAt).put("sourceCursor", sourceCursor).put("sourceRevision", sourceRevision)
         .put("readThrough", readThrough).put("unreadCount", unreadCount).put("mentionCount", mentionCount)
         .put("pendingActionCount", pendingActionCount).put("pendingActionRevision", pendingActionRevision ?: JSONObject.NULL)
@@ -100,7 +122,8 @@ internal data class InboxItem(
         .put("failureRevision", failureRevision ?: JSONObject.NULL).put("attentionKind", attentionKind ?: JSONObject.NULL)
         .put("state", state).put("manualUnread", manualUnread).put("manualUnreadRevision", manualUnreadRevision)
         .put("stateRevision", stateRevision).put("preferencesRevision", preferencesRevision).put("pinOrder", pinOrder ?: JSONObject.NULL)
-        .put("notificationMode", notificationMode).put("archived", archived).put("offline", offline)
+        .put("notificationMode", notificationMode).putOpt("notificationModeBeforeMute", notificationModeBeforeMute)
+        .put("archived", archived).put("offline", offline)
         .put("peerUid", peerUid ?: JSONObject.NULL).put("remoteHostId", remoteHostId ?: JSONObject.NULL).put("localOnly", localOnly).put("context", context).put("baselineCursor", baselineCursor)
 
     companion object {
@@ -116,6 +139,7 @@ internal data class InboxItem(
             if (category !in setOf(parsed.kind, "friend") || category == "friend" && parsed.kind != "team") return null
             return InboxItem(
                 ref = parsed, category = category, title = json.optString("title").take(240), preview = json.optString("preview").take(320),
+                previewRecalled = json.optBoolean("previewRecalled"),
                 lastActivityAt = json.optLong("lastActivityAt"), sourceCursor = json.optLong("sourceCursor"),
                 sourceRevision = json.optLong("sourceRevision"), readThrough = json.optLong("readThrough"),
                 unreadCount = json.optInt("unreadCount").coerceIn(0, 100), mentionCount = json.optInt("mentionCount").coerceIn(0, 100),
@@ -128,6 +152,7 @@ internal data class InboxItem(
                 preferencesRevision = json.optLong("preferencesRevision"),
                 pinOrder = json.optLong("pinOrder").takeIf { !json.isNull("pinOrder") },
                 notificationMode = json.optString("notificationMode", "mentions"), archived = json.optBoolean("archived"),
+                notificationModeBeforeMute = json.nullableString("notificationModeBeforeMute")?.takeIf { it == "all" || it == "mentions" },
                 offline = json.optBoolean("offline"), localOnly = json.optBoolean("localOnly"), context = json.optString("context").ifBlank { json.optString("sourceLabel") },
                 baselineCursor = json.optLong("baselineCursor"), peerUid = json.nullableString("peerUid"), remoteHostId = json.nullableString("remoteHostId"),
             )
@@ -142,6 +167,22 @@ internal const val CLOUD_INBOX_AUTHORIZATION_MS = 5 * 60 * 1_000L
 internal fun isCloudInboxLeaseFresh(verifiedAt: Long, now: Long): Boolean =
     verifiedAt > 0 && now >= verifiedAt && now - verifiedAt < CLOUD_INBOX_AUTHORIZATION_MS
 
+internal data class TeamUnreadSignal(val revision: Long, val team: String?)
+
+internal data class TeamUnreadRefresh(val full: Boolean, val teams: Set<String>)
+
+internal fun teamUnreadChanges(previous: Map<String, Long>?, current: Map<String, TeamUnreadSignal>): TeamUnreadRefresh {
+    if (previous == null || previous.keys.any { it !in current }) return TeamUnreadRefresh(true, emptySet())
+    val teams = mutableSetOf<String>()
+    for ((shard, signal) in current) {
+        val old = previous[shard] ?: 0
+        if (signal.revision == old) continue
+        if (signal.revision != old + 1 || signal.team.isNullOrEmpty()) return TeamUnreadRefresh(true, emptySet())
+        teams.add(signal.team)
+    }
+    return TeamUnreadRefresh(false, teams)
+}
+
 internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val admission: String = UUID.randomUUID().toString()) {
     val action: String get() = body.getString("action")
     val slot: String get() = "${ref.key}:${ref.generation}:$action"
@@ -150,6 +191,7 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
         if (slot != new.slot) return null
         if (action == "markRead" && (
                 body.getLong("manualUnreadRevision") != new.body.getLong("manualUnreadRevision") ||
+                    body.optBoolean("preserveManualUnread") != new.body.optBoolean("preserveManualUnread") ||
                     body.nullableLong("observedPendingActionRevision") != new.body.nullableLong("observedPendingActionRevision") ||
                     body.nullableLong("observedFailureRevision") != new.body.nullableLong("observedFailureRevision")
                 )) return null
@@ -173,7 +215,8 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
         return when (action) {
             "markRead" -> {
                 val through = maxOf(item.readThrough, body.getLong("through"))
-                val clearManual = body.getLong("manualUnreadRevision") == item.manualUnreadRevision
+                val clearManual = !body.optBoolean("preserveManualUnread") && item.manualUnread &&
+                    body.getLong("manualUnreadRevision") == item.manualUnreadRevision
                 item.copy(
                     readThrough = through,
                     unreadCount = when {
@@ -183,6 +226,7 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
                     },
                     mentionCount = if (through >= item.sourceCursor) 0 else item.mentionCount,
                     manualUnread = item.manualUnread && !clearManual,
+                    manualUnreadRevision = item.manualUnreadRevision + if (clearManual) 1 else 0,
                 )
             }
             "markUnread" -> {
@@ -194,9 +238,12 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
                 val expected = body.nullableLong("expectedPreferencesRevision")
                 if (expected != null && expected != item.preferencesRevision) return item
                 val patch = body.getJSONObject("patch")
+                val mode = patch.optString("notificationMode", item.notificationMode)
                 item.copy(
                     pinOrder = if (patch.has("pinOrder")) patch.optLong("pinOrder").takeUnless { patch.isNull("pinOrder") } else item.pinOrder,
-                    notificationMode = patch.optString("notificationMode", item.notificationMode),
+                    notificationMode = mode,
+                    notificationModeBeforeMute = if (mode == "none" && item.notificationMode != "none") item.notificationMode
+                        else item.notificationModeBeforeMute,
                     archived = patch.optBoolean("archived", item.archived),
                     preferencesRevision = item.preferencesRevision + 1,
                 )
@@ -212,8 +259,10 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
         fun read(
             ref: InboxRef, through: Long, manualRevision: Long,
             observedPendingActionRevision: Long? = null, observedFailureRevision: Long? = null,
+            preserveManualUnread: Boolean = false,
         ): InboxOperation = forRef(ref, "markRead") {
             put("through", through).put("manualUnreadRevision", manualRevision).put("operationId", UUID.randomUUID().toString())
+            if (preserveManualUnread) put("preserveManualUnread", true)
             observedPendingActionRevision?.let { put("observedPendingActionRevision", it) }
             observedFailureRevision?.let { put("observedFailureRevision", it) }
         }
@@ -249,20 +298,8 @@ internal data class InboxNoticeTarget(
 ) {
     fun isValid(now: Long): Boolean = ref.isValid() && through in 0L..9_007_199_254_740_991L &&
         expiresAt > now && kind in kinds &&
-        (if (ref.generation == 0L) ref.kind == "assistant" && id.startsWith("${ref.key}:") && id.length <= 512
-         else cloudNoticeId.matches(id)) &&
+        cloudNoticeId.matches(id) &&
         (messageId == null || safeId.matches(messageId)) && (taskId == null || safeId.matches(taskId))
-
-    fun ledgerKey(): String = if (ref.generation > 0) id else "$id|$kind|$through|$expiresAt"
-
-    fun verifiedBy(document: JSONObject, now: Long): InboxNoticeTarget? {
-        if (!isValid(now) || document.optString("id") != id || document.optString("key") != ref.key ||
-            document.optLong("generation", -1) != ref.generation || document.optLong("through", -1) != through ||
-            document.optString("kind") != kind) return null
-        val candidate = copy(messageId = document.nullableString("messageId"), taskId = document.nullableString("taskId"))
-        if (messageId != null && candidate.messageId != messageId || taskId != null && candidate.taskId != taskId) return null
-        return candidate.takeIf { it.isValid(now) }
-    }
 
     companion object {
         private val safeId = Regex("[A-Za-z0-9_-]{1,128}")
@@ -274,5 +311,6 @@ internal data class InboxNoticeTarget(
 internal data class InboxNoticePreview(
     val target: InboxNoticeTarget,
     val row: InboxItem,
-    val messages: List<String> = emptyList(),
+    val messages: List<String>,
+    val accountEpoch: Long,
 )

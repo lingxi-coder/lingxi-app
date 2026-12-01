@@ -23,7 +23,7 @@ import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { applicationDefault, deleteApp, initializeApp } from 'firebase-admin/app';
 import { FieldPath, Timestamp, getFirestore } from 'firebase-admin/firestore';
-import { messagePreview } from '../src/team-message-preview.mjs';
+import { completeLastMessage, contentPreview } from '../src/team-message-preview.mjs';
 
 export const BATCH_SIZE = 400;
 const PAGE_SIZE = 200;
@@ -31,28 +31,16 @@ const EMULATOR_PROJECT = 'demo-lingxi-teams-t0';
 
 const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const present = value => typeof value === 'string' && value !== '';
-const validAuthor = value => isRecord(value)
-  && (value.kind === 'user' ? present(value.uid) : value.kind === 'bot' && present(value.uid) && present(value.botKey));
-
-/** What the clients accept besides null: the same checks as `firestoreLastMessage` in packages/teams/firestore.ts. */
 export function isWholePointer(value) {
-  if (!isRecord(value)) return false;
-  const { id, seq, at, author, preview, recalled } = value;
-  return present(id) && Number.isSafeInteger(seq) && (at === null || at instanceof Timestamp) && validAuthor(author)
-    && typeof preview === 'string' && (recalled === undefined || recalled === true);
+  return Boolean(completeLastMessage(value));
 }
 
 /** The pointer a message stands for, or undefined when the message cannot be summarised (no usable seq or author). */
 function pointerFrom(snapshot, at) {
   const message = snapshot.data();
-  if (!message || !Number.isSafeInteger(message.seq) || !validAuthor(message.author)) return undefined;
-  const author = message.author.kind === 'bot'
-    ? { kind: 'bot', uid: message.author.uid, botKey: message.author.botKey }
-    : { kind: 'user', uid: message.author.uid };
   const when = at instanceof Timestamp ? at : message.createdAt instanceof Timestamp ? message.createdAt : null;
-  return message.recalled === true
-    ? { id: snapshot.id, seq: message.seq, at: when, author, preview: '', recalled: true }
-    : { id: snapshot.id, seq: message.seq, at: when, author, preview: messagePreview(message.text) };
+  return completeLastMessage({ id: snapshot.id, seq: message.seq, at: when, author: message.author,
+    preview: contentPreview(message.text, message.attachments), ...(message.recalled === true ? { recalled: true } : {}) });
 }
 
 /** A pointer for the conversation, decided from its messages: { after, source } or { unfixable }. */

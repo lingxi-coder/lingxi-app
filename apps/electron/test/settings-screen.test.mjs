@@ -234,9 +234,10 @@ test('settings preserves content and scroll track insets while scrolling and swi
       assert.equal(state.scrollPaddingTop, '0px', context);
       assert.equal(state.scrollPaddingBottom, '0px', context);
       for (const scrollbar of state.scrollbars) {
-        assert.equal(scrollbar.thumbBorder, '2px', `${context}: thumb has an inset border`);
-        assert.deepEqual(scrollbar.trackMargins, ['4px', '4px'], `${context}: track clears both viewport ends`);
+        assert.equal(scrollbar.width, 'thin', `${context}: settings uses the shared native width`);
       }
+      assert.equal(state.scrollbars[0].colors, state.scrollbars[1].colors, `${context}: both panes use the shared thumb and track colors`);
+      assert.notEqual(state.scrollbars[0].colors, 'auto', `${context}: native colors are themed`);
     }
     assert.equal(result.layout.top.scrollTop, 0, 'Voice starts at the top');
     assert.ok(result.layout.bottom.scrollTop > 0, 'Voice has enough content to exercise scrolling');

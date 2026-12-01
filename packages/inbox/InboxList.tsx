@@ -1,23 +1,23 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { Icon } from '../teams/ui.js';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { avatarColor, Icon, initials } from '../teams/ui.js';
+import { teamsText } from '../teams/i18n.js';
 import {
   isUnread,
   type InboxFilter,
   type InboxItem,
-  type InboxNoticeTarget,
 } from './contracts.js';
 import type { InboxController } from './controller.js';
-import { NoticeHistory } from './NoticeHistory.js';
 import { inboxErrorText } from './errors.js';
 import './inbox.css';
 
 export interface InboxListProps {
   controller: InboxController;
-  onOpen: (item: InboxItem, noticeTarget?: InboxNoticeTarget) => void | Promise<void>;
+  onOpen: (item: InboxItem) => void | Promise<void>;
   locale?: string;
   activeKey?: string;
   heading: ReactNode;
   settings?: ReactNode;
+  onFilter?: InboxController['setFilter'];
 }
 const filters: InboxFilter[] = ['all', 'unread', 'attention'];
 const en = {
@@ -51,8 +51,11 @@ function statusText(row: InboxItem, cn: boolean) {
   return '';
 }
 
-export function InboxList({ controller, onOpen, activeKey, locale = 'en', heading: title, settings }: InboxListProps) {
+export function InboxList({ controller, onOpen, activeKey, locale = 'en', heading: title, settings, onFilter }: InboxListProps) {
+  const t = teamsText(locale);
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+  const setFilter = useCallback<InboxController['setFilter']>((...args) =>
+    onFilter ? onFilter(...args) : controller.setFilter(...args), [controller, onFilter]);
   const cn = locale.startsWith('zh'),
     labels = cn ? zh : en;
   const date = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }), [locale]);
@@ -65,7 +68,6 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
     [viewport, setViewport] = useState(560);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchToggle = useRef<HTMLButtonElement>(null);
-  const [history, setHistory] = useState(false);
   const [actionKey, setActionKey] = useState(''),
     [error, setError] = useState('');
   const [height, setHeight] = useState(64),
@@ -93,11 +95,11 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
   );
   useEffect(() => {
     const timer = setTimeout(
-      () => void controller.setFilter(state.filter, undefined, state.archived, prefix),
+      () => void setFilter(state.filter, undefined, state.archived, prefix),
       250,
     );
     return () => clearTimeout(timer);
-  }, [controller, state.filter, state.archived, prefix]);
+  }, [setFilter, state.filter, state.archived, prefix]);
   const firstRecent = useMemo(() => rows.findIndex((row) => row.pinOrder === null), [rows]);
   const grouped = !prefix && !!rows.length && firstRecent !== 0;
   const sections = grouped ? (firstRecent > 0 ? 2 : 1) : 0;
@@ -210,19 +212,16 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                     key={filter}
                     type="button"
                     aria-pressed={filter === state.filter}
-                    onClick={() => run(() => controller.setFilter(filter, undefined, state.archived))}
+                    onClick={() => run(() => setFilter(filter, undefined, state.archived))}
                   >
                     {filter === 'attention' ? (cn ? '待处理' : 'Attention') : labels[filter]}
                   </button>
                 ))}
               </div>
-              <button type="button" aria-pressed={history} onClick={() => setHistory(!history)}>
-                {cn ? '通知历史' : 'Notification history'}
-              </button>
               <button
                 type="button"
                 aria-pressed={state.archived}
-                onClick={() => run(() => controller.setFilter(state.filter, undefined, !state.archived))}
+                onClick={() => run(() => setFilter(state.filter, undefined, !state.archived))}
               >
                 {cn ? '已归档' : 'Archived'}
               </button>
@@ -278,10 +277,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
         </div>
       </div>
       {state.batchBusy ? <p role="status">{cn ? '正在标为已读…' : 'Marking conversations read…'}</p> : null}
-      {history ? <NoticeHistory controller={controller} cn={cn} onOpen={onOpen} /> : null}
-      {state.offline ? <p role="status">{state.cloudUnavailable
-        ? (cn ? '云端会话暂不可用，本机会话仍可使用。' : 'Cloud conversations are unavailable. Local chats are still available.')
-        : (cn ? '离线' : 'Offline')}</p> : null}
+      {state.offline ? <p role="status">{cn ? '离线' : 'Offline'}</p> : null}
       {state.error || error ? (
         <p role="alert">
           {inboxErrorText(error || state.error, cn)}{' '}
@@ -321,12 +317,12 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
           {rows.slice(start, end).map((row, i) => {
             const status = statusText(row, cn),
               draft = drafts.get(row.key);
-            const preview =
-              [status, draft ? (cn ? '草稿 ' : 'Draft: ') + draft : row.preview]
-                .filter(Boolean)
-                .join(' · ') ||
-              row.sourceLabel ||
-              labels[row.category];
+            const message = row.previewRecalled ? teamsText(locale)('teams_message_recalled') : row.preview;
+            const title = row.title || labels[row.category];
+            const source = row.sourceLabel?.trim();
+            const preview = [status, draft ? (cn ? '草稿 ' : 'Draft: ') + draft : message].filter(Boolean).join(' · ');
+            const showSource = source && source !== title.trim() && preview;
+            const unread = isUnread(row);
             const context = [
               row.sourceLabel || labels[row.category],
               row.notificationMode === 'none' ? (cn ? '已静音' : 'Muted') : '',
@@ -346,8 +342,9 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                   type="button"
                   className="lx-inbox-row"
                   data-row-key={row.key}
+                  data-unread={unread || undefined}
                   aria-current={row.key === activeKey ? 'page' : undefined}
-                  title={[row.title, context, preview].join(' · ')}
+                  title={[title, context, preview].filter(Boolean).join(' · ')}
                   onKeyDown={(event) => {
                     const idx = start + i;
                     const next = { ArrowDown: idx + 1, ArrowUp: idx - 1, Home: 0, End: rows.length - 1 }[
@@ -360,16 +357,11 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                   }}
                   onClick={() => run(() => onOpen(row))}
                 >
-                  <i className="lx-inbox-avatar" aria-hidden="true">
-                    {(row.title || labels[row.category]).trim().slice(0, 1)}
-                  </i>
+                  <span className="lx-inbox-avatar" aria-hidden="true" style={{ backgroundColor: avatarColor(row.key) }}>
+                    {initials(title)}
+                  </span>
                   <span className="lx-inbox-line lx-inbox-headline">
-                    <strong className="lx-inbox-title">{row.title || labels[row.category]}</strong>
-                    {row.sourceLabel?.trim() && row.sourceLabel.trim() !== row.title.trim() && (
-                      <small className="lx-inbox-context" title={row.sourceLabel}>
-                        {row.sourceLabel}
-                      </small>
-                    )}
+                    <strong className="lx-inbox-title">{title}</strong>
                     {row.lastActivityAt > 0 ? (
                       <time dateTime={new Date(row.lastActivityAt).toISOString()}>
                         {(new Date(row.lastActivityAt).toDateString() === new Date().toDateString()
@@ -380,13 +372,14 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                     ) : null}
                   </span>
                   <span className="lx-inbox-line lx-inbox-subline">
+                    {showSource ? <span className="lx-inbox-context" aria-hidden="true">{source}: </span> : null}
                     <span
                       className="lx-inbox-preview"
                       data-attention={
                         Boolean(status && status !== 'Running' && status !== '进行中') || undefined
                       }
                     >
-                      {preview}
+                      {preview || source || labels[row.category]}
                     </span>
                     {row.mentionCount > 0 ? (
                       <span
@@ -407,7 +400,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                         !{cappedCount(row.pendingActionCount)}
                       </span>
                     ) : null}
-                    {isUnread(row) ? (
+                    {unread ? (
                       <b
                         className="lx-inbox-chip"
                         data-unread=""
@@ -430,7 +423,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
                   aria-expanded={actionKey === row.key}
                   onClick={() => setActionKey((old) => (old === row.key ? '' : row.key))}
                 >
-                  ⋯
+                  <Icon name="more" />
                 </button>
               </li>
             );
@@ -491,19 +484,22 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
             </>
           ) : null}
           <label>
-            {cn ? '通知' : 'Notifications'}{' '}
+            {t('settings_notifications')}{' '}
             <select
-              value={current.notificationMode}
+              value={current.notificationMode === 'none' ? current.notificationModeBeforeMute ?? 'mentions' : current.notificationMode}
+              disabled={current.notificationMode === 'none'}
               onChange={(e) => {
                 const notificationMode = e.target.value as InboxItem['notificationMode'];
                 run(() => controller.preferences(current, { notificationMode }));
               }}
             >
-              <option value="all">{labels.all}</option>
-              <option value="mentions">{cn ? '提及' : 'Mentions'}</option>
-              <option value="none">{cn ? '静音' : 'Mute'}</option>
+              <option value="all">{t('inbox_all')}</option>
+              <option value="mentions">{t('inbox_notification_mentions')}</option>
             </select>
           </label>
+          <button type="button" onClick={() => run(() => controller.preferences(current, {
+            notificationMode: current.notificationMode === 'none' ? current.notificationModeBeforeMute ?? 'mentions' : 'none',
+          }))}>{current.notificationMode === 'none' ? t('inbox_unmute') : t('inbox_mute')}</button>
         </div>
       ) : null}
     </section>

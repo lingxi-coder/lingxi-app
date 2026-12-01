@@ -16,3 +16,43 @@ internal object TeamsReadLogic {
         return newestRenderedSeq.takeIf { it > lastReadSeq }
     }
 }
+
+/** Measure each committed row independently using the caller's monotonic clock. */
+internal class MessageDwell<T> {
+    private val since = mutableMapOf<T, Long>()
+
+    fun pause() = since.clear()
+
+    fun observe(visible: Set<T>, nowMs: Long, countDepartures: Boolean = false): Set<T> {
+        val qualified = since.filter { (id, start) -> (countDepartures || id in visible) && nowMs - start >= 300 }.keys.toSet()
+        since.keys.retainAll(visible)
+        visible.forEach { since.putIfAbsent(it, nowMs) }
+        since.keys.removeAll(qualified)
+        return qualified
+    }
+
+    fun nextDelay(nowMs: Long): Long? = since.values.minOrNull()?.let { (it + 300 - nowMs).coerceAtLeast(1) }
+}
+
+internal class TeamReadVisibility {
+    private val dwell = MessageDwell<Long>()
+    private val seen = sortedSetOf<Long>()
+    private var through = 0L
+
+    fun pause() = dwell.pause()
+
+    fun observe(readThrough: Long, visible: Set<Long>, nowMs: Long): Long? {
+        through = maxOf(through, readThrough)
+        val previous = through
+        seen.headSet(through, true).clear()
+        val eligible = visible.filterTo(mutableSetOf()) {
+            it > through && it !in seen && (seen.size < 200 || it < seen.last())
+        }
+        seen.addAll(dwell.observe(eligible, nowMs, countDepartures = true).filter { it > through })
+        while (seen.remove(through + 1)) through++
+        while (seen.size > 200) seen.pollLast()
+        return through.takeIf { it > previous }
+    }
+
+    fun nextDelay(nowMs: Long) = dwell.nextDelay(nowMs)
+}

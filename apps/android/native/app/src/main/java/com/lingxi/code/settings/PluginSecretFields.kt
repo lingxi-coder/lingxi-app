@@ -8,6 +8,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 @Composable
 internal fun PluginSecretFields(plugin: String, fields: JSONObject, repository: PluginSecretRepository, onReconnect: (() -> Unit)?) {
@@ -23,7 +24,7 @@ internal fun PluginSecretFields(plugin: String, fields: JSONObject, repository: 
         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(fields.optJSONObject(field)?.optString("title")?.takeIf(String::isNotBlank) ?: field)
             Text(settingsLabel(when(configured) { true -> "Configured"; false -> "Not configured"; null -> "Unknown" }))
-            OutlinedTextField(draft,{draft=it},label={Text(settingsLabel("Plugin secret"))},visualTransformation=PasswordVisualTransformation(),singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(draft,{draft=it},label={Text(settingsLabel("Plugin secret"))},visualTransformation=PasswordVisualTransformation(),singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
             Button(enabled=!busy && draft.isNotEmpty(),onClick={coroutine.launch {
                 busy=true
                 runCatching { repository.save(plugin,field,draft) }.onSuccess {

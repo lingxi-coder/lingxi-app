@@ -51,6 +51,14 @@ class FriendsModelsTest {
         assertNull("an explicit null is no message", checkNotNull(parse(friend("lastMessage" to null))).lastMessage)
     }
 
+    @Test fun onlyTheCanonicalPairCountOverridesTheLegacyReadDistance() {
+        val marked = friend("lastSeq" to 7L, "lastReadSeq" to 4L, "unreadCount" to 0L, "manualUnread" to true, "unreadConversationId" to "friend_chat")
+        assertEquals(0, FriendsLogic.unreadOf(checkNotNull(parse(marked))))
+        assertEquals(true, checkNotNull(parse(marked)).manualUnread)
+        assertEquals(false, checkNotNull(parse(marked + ("unreadConversationId" to "bot_dm"))).manualUnread)
+        assertEquals(3, FriendsLogic.unreadOf(checkNotNull(parse(marked + ("unreadConversationId" to "bot_dm")))))
+    }
+
     @Test fun aPointerThatIsNotWholeCountsAsNoMessageAndNeverDropsTheCard() {
         val withoutPreview = pointer(3L).also { it.remove("preview") }
         for (bad in listOf<Any?>(withoutPreview, "text", 5L, pointer(3L, at = "yesterday"), pointer(1.5), pointer(3L).also { it["author"] = "u2" })) {

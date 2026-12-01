@@ -97,11 +97,15 @@ export class TeamsApiError extends Error {
   constructor(public readonly code: string, public readonly status: number) { super(code); }
 }
 export function teamsTransport(base: string, token: () => Promise<string>, fetcher: typeof fetch = fetch) {
-  return async <T>(path = '', body?: unknown): Promise<T> => {
+  return async <T>(path = '', body?: unknown, signal?: AbortSignal): Promise<T> => {
+    signal?.throwIfAborted();
     const credential = await token();
+    signal?.throwIfAborted();
+    const action = path === '/messages' && body && typeof body === 'object' && 'action' in body ? body.action : undefined;
+    const timeout = AbortSignal.timeout(action === 'putUploadParts' || action === 'readAttachmentParts' || action === 'finalizeUpload' ? 90_000 : 20_000);
     const response = await fetcher(`${base}/v1/teams${path}`, { method: body === undefined ? 'GET' : 'POST',
       headers: { Authorization: `Bearer ${credential}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }), cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(20000) });
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }), cache: 'no-store', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     const value = await response.json();
     if (!response.ok) throw new TeamsApiError(value?.error?.code ?? 'SERVICE_UNAVAILABLE', response.status);
     return value as T;

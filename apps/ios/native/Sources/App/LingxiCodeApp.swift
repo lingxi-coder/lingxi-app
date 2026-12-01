@@ -60,6 +60,7 @@ struct LingxiCodeApp: App {
                 conversationRoot
                 #endif
             }
+                .focusEffectDisabled()
                 .onOpenURL { _ = GIDSignIn.sharedInstance.handle($0) }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == ScenePhase.active, !IsolatedSimulatorTesting.enabled { PushRegistration.shared.refresh() }

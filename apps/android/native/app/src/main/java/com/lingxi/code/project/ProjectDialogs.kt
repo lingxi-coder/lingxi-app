@@ -18,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 @Composable
 fun CreateProjectDialog(
@@ -41,6 +42,7 @@ fun CreateProjectDialog(
                     label = { Text(stringResource(R.string.drawer_project_name_placeholder)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
+                    colors = lingxiOutlinedColors(),
                 )
             }
         },

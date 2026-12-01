@@ -38,30 +38,33 @@ struct InboxTransport {
 
     struct Ack: Decodable {}
     struct Item: Decodable { let item: InboxRow }
-    struct AccountPreferences: Decodable { let dmReceipts: Bool }
+    struct Rows: Decodable, Sendable {
+        let items: [InboxRow]
+        let unchanged: [String]?
+        let versions: [String: String]?
+    }
+
+    func inboxItems(_ keys: [String], known: [String: String]) async throws -> Rows {
+        try await request(["action": "inboxItems", "keys": keys, "known": known])
+    }
+    struct AccountPreferences: Decodable {
+        let dmReceipts: Bool
+        let dmReceiptsRevision: Int?
+    }
     struct AssistantSource: Decodable { let enabled: Bool; let generation: Int }
+    struct TeamUnread: Decodable {
+        struct Totals: Decodable {
+            var count: Int
+            var manualCount: Int
+        }
+        let byTeam: [String: Totals]
+    }
     struct PeerReceipt: Decodable { let readThrough: Int? }
     struct ReadBatchStatus: Decodable {
         enum State: String, Decodable { case queued, running, complete, expired }
         let jobId: String
         let state: State
     }
-    struct Notices: Decodable {
-        struct Notice: Decodable {
-            let id: String
-            let key: String
-            let generation: Int
-            let through: Int
-            let kind: String
-            let lastActivityAt: Int64
-            let deliverAfter: Int64
-            let deliverable: Bool
-            let messageId: String?
-            let taskId: String?
-        }
-        let items: [Notice]
-    }
-
     func noticeMessage(_ preview: InboxNotificationPreview) async throws -> TeamMessage? {
         let ref = preview.row.ref
         guard ref.kind != .assistant, let before = preview.target.exclusiveBefore else { return nil }
@@ -76,14 +79,34 @@ struct InboxTransport {
         }
     }
 
+    func noticeTask(_ preview: InboxNotificationPreview) async throws -> (TeamTask, String?)? {
+        let ref = preview.row.ref
+        guard ref.kind != .assistant, let taskId = preview.target.taskId else { return nil }
+        func execute<T: Decodable>(_ action: String, _ payload: [String: Any]) async throws -> T {
+            try await request([
+                "schemaVersion": 1, "commandId": UUID().uuidString.lowercased(),
+                ref.kind == .service ? "serviceId" : "teamId": ref.sourceId,
+                "generation": ref.generation, "action": action, "payload": payload
+            ], endpoint: "/v1/teams/messages")
+        }
+        let task: TeamTask = try await execute("getTask", ["taskId": taskId])
+        guard task.taskId == taskId, task.conversationId == ref.conversationId else { return nil }
+        guard ref.kind == .team, task.state == "awaiting_approval" else { return (task, nil) }
+        let held: TeamHeldAnswer = try await execute("listHeldReplies", [
+            "sharedBotId": task.sharedBotId, "conversationId": ref.conversationId
+        ])
+        return (task, held.replies.first(where: { $0.taskId == taskId })?.text)
+    }
+
     private static let session = URLSession(configuration: .ephemeral, delegate: TeamMessageRedirectPolicy(), delegateQueue: nil)
 
     struct OperationResult {
         var row: InboxRow?
         var source: AssistantSource?
+        var accountPreferences: AccountPreferences?
     }
 
-    func operation(_ operation: InboxOperation) async throws -> OperationResult {
+    func operation(_ operation: InboxOperation, privateNoticeVersions: InboxPrivateNoticeVersions = .init()) async throws -> OperationResult {
         var body: [String: Any] = [
             "action": operation.action.rawValue, "key": operation.key, "generation": operation.generation
         ]
@@ -95,6 +118,7 @@ struct InboxTransport {
             body["manualUnreadRevision"] = operation.manualUnreadRevision
             body["observedPendingActionRevision"] = operation.observedPendingActionRevision
             body["observedFailureRevision"] = operation.observedFailureRevision
+            body["preserveManualUnread"] = operation.preserveManualUnread
         case .markUnread:
             body["operationId"] = operation.id
             body["expectedManualUnreadRevision"] = operation.expectedManualUnreadRevision
@@ -105,6 +129,8 @@ struct InboxTransport {
             }
         case .peerReceipts:
             body = ["action": "accountPreferences", "dmReceipts": operation.enabled ?? false]
+            body["expectedDMReceiptsRevision"] = operation.expectedDMReceiptsRevision
+            body["operationId"] = operation.id
         case .assistantSync:
             guard let ref = InboxRef(key: operation.key, generation: operation.generation) else {
                 throw InboxTransportError.invalidData
@@ -132,6 +158,12 @@ struct InboxTransport {
                     "lastActivityAt": activity.lastMeaningfulAt, "state": summary.state,
                     "pendingActionCount": activity.pendingActionCount, "sourceLabel": "iOS",
                     "previewKind": activity.previewKind.map { $0 as Any } ?? NSNull()]
+            if let actions = activity.notificationActions {
+                body["pendingActions"] = actions.map { ["id": $0.id, "kind": $0.kind.rawValue] }
+            }
+            if !privateNoticeVersions.isEmpty {
+                body["privateNoticeVersions"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(privateNoticeVersions))
+            }
             if let pendingAt = activity.pendingActionAt { body["pendingActionAt"] = pendingAt }
             if let revision = activity.pendingActionRevision { body["pendingActionRevision"] = revision }
             if let failureAt = activity.failureAt { body["failureAt"] = failureAt }
@@ -152,7 +184,9 @@ struct InboxTransport {
         case .assistantSync:
             let source: AssistantSource = try await request(body)
             return OperationResult(source: source)
-        case .assistantSummary, .assistantRemove, .peerReceipts:
+        case .peerReceipts:
+            return OperationResult(accountPreferences: try await request(body))
+        case .assistantSummary, .assistantRemove:
             let _: Ack = try await request(body)
             return OperationResult(source: binding)
         }
@@ -237,7 +271,7 @@ struct InboxFiles: Sendable {
         }
     }
 
-    private static func write(_ data: Data, to url: URL) throws {
+    static func write(_ data: Data, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }

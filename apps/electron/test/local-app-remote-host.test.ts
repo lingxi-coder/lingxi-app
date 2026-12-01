@@ -61,7 +61,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, launchTimeou
     suspendStarts:(appId:string)=>{heldStarts.set(appId,(heldStarts.get(appId)??0)+1);return()=>{const count=(heldStarts.get(appId)??1)-1;if(count)heldStarts.set(appId,count);else heldStarts.delete(appId);};},
     phase:()=>running?'running':'stopped', revision:()=>running?revision:undefined, invocationId:()=>running?runId:undefined,manifest:()=>row.manifest,
     owner:()=>running?({appId:id,runId,revision,releaseDigest:row.releaseDigest}):undefined,
-    start:async(_id:string,_repair:boolean,signal?:AbortSignal)=>{if(heldStarts.has(_id))throw new Error('Application is stopping');await startHook(signal);if(honorAbort)signal?.throwIfAborted(); running=true;revision=row.revision;}, stop:async()=>{running=false;},exclusive:async(_id:string,fn:()=>Promise<unknown>)=>fn()};
+    start:async(_id:string,_repair:boolean,signal?:AbortSignal,_replace?:boolean,launchRevision = row.revision)=>{if(heldStarts.has(_id))throw new Error('Application is stopping');await startHook(signal);if(honorAbort)signal?.throwIfAborted(); running=true;revision=launchRevision;}, stop:async()=>{running=false;},exclusive:async(_id:string,fn:()=>Promise<unknown>)=>fn()};
   host.runtime=runtime;
   const gateway:any = {open:async(run:any,requestedOwner:any)=>{assert.equal(requestedOwner.deviceId,owner.deviceId); liveSession=true;return {app_id:run.appId,revision:run.revision,url:`https://${id}-${'1'.repeat(20)}.apps.example.com/__lingxi_remote_bootstrap#ticket`,expires_at:Date.now()+60000};},
     hasAccess:()=>liveSession,hasRun:(_id:string,run:string)=>liveSession && run===runId,hasSession:(_id:string,run:string,session:string)=>liveSession && run===runId && session==='s'.repeat(43),revokeApp:(revoked:string)=>{if(revoked===id)liveSession=false;},revokeOwner:(revoked:any)=>{if(revoked.deviceId===owner.deviceId)liveSession=false;},revokeAll:()=>{liveSession=false;},dispose:async()=>{liveSession=false;}};
@@ -84,6 +84,18 @@ test('remote access IPC defaults off, persists trusted opt-in, and launches head
   await f.host.request({action:'remote-access',id,enabled:false});
   assert.equal(f.liveSession,false); assert.equal(await f.host.remoteCurrent({appId:id,revision:1,runId:'run-one'}),false);
   assert.deepEqual(JSON.parse(JSON.stringify(await f.host.request({action:'remote-settings'}))),{});
+});
+
+test('remote access lists and opens the current release while a data migration is pending', async t => {
+  const f = await fixture(t);
+  const current = structuredClone(f.row);
+  Object.assign(f.row, { revision: 2, dataMigrationRequired: { from: 1, to: 2 } });
+  f.store.getRevision = async (_id: string, revision: number) => structuredClone(revision === 1 ? current : f.row);
+  await f.host.setRemoteAccess(id, true);
+
+  assert.equal((await f.host.remoteList())[0].revision, 1);
+  assert.equal((await f.host.remoteOpen(id, owner)).revision, 1);
+  assert.equal(await f.host.remoteCurrent({ appId: id, revision: 1, runId: 'run-one' }), true);
 });
 
 test('idle check sees a remote opening that arrives while the app list is loading', async t => {

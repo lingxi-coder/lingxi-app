@@ -1,10 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { InboxItem } from '../../../../../packages/inbox/contracts';
 import type { DesktopInboxApi, InboxNotification } from '../../shared/inbox';
 import { tr } from '../i18n/locale';
 import { Icon } from './Icon';
 
 const visibleMs = 8_000;
+export const ToastClockContext = createContext({
+  now: () => performance.now(),
+  schedule: (callback: () => void, delay: number) => {
+    const timer = window.setTimeout(callback, delay);
+    return () => window.clearTimeout(timer);
+  },
+});
 const eventLabels: Record<string, readonly [string, string]> = {
   mention: ['提到了你', 'Mentioned you'],
   reply: ['有新回复', 'New reply'],
@@ -23,9 +30,10 @@ type Props = {
   locale: string;
   onOpen: (notice: InboxNotification) => void;
   onDismiss: (notice: InboxNotification) => void;
+  onPresented: (notice: InboxNotification) => Promise<void>;
 };
 
-export function DesktopInboxToast({ notice, api, uid, locale, onOpen, onDismiss }: Props) {
+export function DesktopInboxToast({ notice, api, uid, locale, onOpen, onDismiss, onPresented }: Props) {
   const [resolved, setResolved] = useState<{
     notice: InboxNotification; uid: string | null; item: InboxItem; preview: string;
   }>();
@@ -66,35 +74,65 @@ export function DesktopInboxToast({ notice, api, uid, locale, onOpen, onDismiss 
       {notice && `${title}. ${body}`}
     </div>
     {notice && <InboxToastCard notice={notice} title={title ?? notice.title} body={body ?? notice.body}
-      viewLabel={chinese ? '查看' : 'View'} onOpen={onOpen} onDismiss={onDismiss} />}
+      viewLabel={chinese ? '查看' : 'View'} onOpen={onOpen} onDismiss={onDismiss} onPresented={onPresented} />}
   </>;
 }
 
-function InboxToastCard({ notice, title, body, viewLabel, onOpen, onDismiss }: {
+function InboxToastCard({ notice, title, body, viewLabel, onOpen, onDismiss, onPresented }: {
   notice: InboxNotification;
   title: string;
   body: string;
   viewLabel: string;
   onOpen: Props['onOpen'];
   onDismiss: Props['onDismiss'];
+  onPresented: Props['onPresented'];
 }) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const clock = useRef<{ notice: InboxNotification; remaining: number }>();
   const paused = hovered || focused;
+  const timer = useContext(ToastClockContext);
+  const card = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = card.current;
+    if (!element || !notice.presentationId) return;
+    let frame = 0;
+    const confirm = () => {
+      if (!element.isConnected || !element.getClientRects().length ||
+          document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      const style = getComputedStyle(element);
+      if (style.visibility !== 'visible') return;
+      if (Number(style.opacity) === 0) {
+        frame = requestAnimationFrame(confirm);
+        return;
+      }
+      observer.disconnect();
+      void onPresented(notice);
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting || !entry.intersectionRect.width || !entry.intersectionRect.height) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(confirm);
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [notice, onPresented]);
   useEffect(() => {
     if (clock.current?.notice !== notice) clock.current = { notice, remaining: visibleMs };
     if (paused) return;
     const state = clock.current;
-    const start = performance.now();
-    const timer = window.setTimeout(() => onDismiss(notice), state.remaining);
+    const start = timer.now();
+    const cancel = timer.schedule(() => onDismiss(notice), state.remaining);
     return () => {
-      window.clearTimeout(timer);
-      state.remaining = Math.max(0, state.remaining - (performance.now() - start));
+      cancel();
+      state.remaining = Math.max(0, state.remaining - (timer.now() - start));
     };
-  }, [notice, onDismiss, paused]);
+  }, [notice, onDismiss, paused, timer]);
 
-  return <div className="desktop-inbox-toast"
+  return <div ref={card} className="desktop-inbox-toast"
     onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}
     onFocusCapture={() => setFocused(true)}
     onBlurCapture={event => {

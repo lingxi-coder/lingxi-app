@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { HostNotifier, NOTIFICATION_COPY, type DelegatedTask, type HostNotifierDeps } from '../src/main/notifications';
+import { NotificationPresentations } from '../src/main/inbox/notificationPresentations';
 import { nativeTr, setNativeLocale } from '../src/shared/nativeLocale';
 import {
   DEFAULT_IDLE_NOTIF_THRESHOLD_MS,
@@ -284,6 +285,41 @@ test('current conversation stays inline, another focused conversation receives o
   h.advance(6000);
   assert.equal(banners.length,1);
   assert.deepEqual(h.shown,[]);
+});
+
+test('queued permission and question alerts are fenced by exact settlement and session end', async () => {
+  const presentations = new NotificationPresentations();
+  const delivered = new Set<string>();
+  const h = harness({}, {
+    ledger: { has: id => delivered.has(id), remember: ids => { for (const id of ids) delivered.add(id); } },
+    inApp: (title, body, ref, work) => {
+      presentations.enqueue({ title, body, ref }, { ...work, expiresAt: Date.now() + 5000 });
+    },
+  });
+  h.focus(true);
+  h.notifier.permissionRequested(SESSION, 1, 'Bash', REF);
+  h.notifier.askUserQuestion(SESSION, 2, REF);
+  h.advance(PERMISSION_PROMPT_NOTIFY_DELAY_MS);
+  h.notifier.permissionSettled(SESSION, 1);
+  h.notifier.questionSettled(SESSION, 2);
+  assert.equal(await presentations.next(1, () => true), null);
+  assert.equal(delivered.size, 0);
+
+  h.notifier.permissionRequested(SESSION, 1, 'Write', REF);
+  h.advance(PERMISSION_PROMPT_NOTIFY_DELAY_MS);
+  const claimed = await presentations.next(1, () => true);
+  assert.ok(claimed?.presentationId);
+  assert.equal(claimed.body, NOTIFICATION_COPY.permissionBody('Write'));
+  h.notifier.sessionEnded(SESSION);
+  assert.equal(presentations.acknowledge(1, claimed.presentationId), false);
+  assert.equal(delivered.size, 0);
+
+  h.notifier.permissionRequested(SESSION, 1, 'Search', REF);
+  h.advance(PERMISSION_PROMPT_NOTIFY_DELAY_MS);
+  const shown = await presentations.next(1, () => true);
+  assert.ok(shown?.presentationId);
+  assert.equal(presentations.acknowledge(1, shown.presentationId), true);
+  assert.deepEqual([...delivered], [`local:${SESSION}:permission:1`]);
 });
 
 test('generic OS preview hides tool and Bot names', () => {

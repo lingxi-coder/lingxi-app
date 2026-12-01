@@ -13,7 +13,7 @@ h1, h2, h3, h4, p { margin-top: 0; }
 h1, h2, h3, h4 { letter-spacing: -.035em; }
 p { color: var(--ink-2); line-height: 1.7; }
 ::selection { background: var(--accent); color: var(--on-accent); }
-:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 42%, transparent); outline-offset: 3px; }
+:focus-visible { outline: none; }
 
 .app-shell { position: relative; overflow: clip; }
 .ambient-grid { position: absolute; inset: 0 0 auto; height: 880px; pointer-events: none; background-image: linear-gradient(color-mix(in srgb, var(--accent) 5%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in srgb, var(--accent) 5%, transparent) 1px, transparent 1px); background-size: 64px 64px; mask-image: linear-gradient(to bottom, #000 20%, transparent 92%); }
@@ -197,7 +197,6 @@ p { color: var(--ink-2); line-height: 1.7; }
 .login-form, .modal-form { margin-top: 22px; display: grid; gap: 16px; }
 .login-form label, .modal-form label, .filter-bar label { display: grid; gap: 7px; color: var(--ink-2); font-size: 11px; font-weight: 600; }
 input, select { min-height: 43px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); outline: 0; }
-input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent); }
 .login-card > small { display: block; margin-top: 18px; color: var(--ink-3); line-height: 1.5; }
 
 .console-shell { min-height: 100vh; display: grid; grid-template-columns: 238px minmax(0, 1fr); background: var(--bg); }

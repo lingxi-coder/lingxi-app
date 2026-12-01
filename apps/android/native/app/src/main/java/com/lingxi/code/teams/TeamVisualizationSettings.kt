@@ -18,6 +18,7 @@ import com.lingxi.code.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 private data class Configuration(val limit: Int, val revision: Long, val canEdit: Boolean)
 
@@ -44,7 +45,8 @@ internal fun TeamVisualizationSettings(conversation: String, request: suspend (J
             val size = limit.toIntOrNull()?.takeIf { it in 1..ceiling }
             OutlinedTextField(limit, { limit = it.take(2).filter(Char::isDigit) },
                 label = { Text(stringResource(R.string.teams_visualization_limit)) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), enabled = !saving, singleLine = true)
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), enabled = !saving, singleLine = true,
+                colors = lingxiOutlinedColors())
             TextButton(enabled = !saving && size != null && size != configuration.limit, onClick = {
                 if (size == null || saving) return@TextButton
                 saving = true

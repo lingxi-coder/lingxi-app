@@ -68,6 +68,7 @@ import com.lingxi.code.theme.BotAvatar
 import com.lingxi.code.theme.ConfirmDialog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * What a screen keeps of the held replies it shows (`packages/teams/held-hooks.ts`, iOS `TeamHeldKeeper`): the list as of now ([list], state the screen reads) and the decisions on
@@ -224,6 +225,7 @@ private fun HeldEditor(id: String, text: String, enabled: Boolean, problem: Stri
         label = { Text(stringResource(R.string.teams_held_edit_label)) },
         supportingText = problem?.let { message -> { Text(message, Modifier.testTag("teams.held.problem.$id")) } },
         modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("teams.held.editor.$id"),
+        colors = lingxiOutlinedColors(),
     )
 }
 

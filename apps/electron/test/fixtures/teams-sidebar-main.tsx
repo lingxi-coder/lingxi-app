@@ -137,15 +137,22 @@ fake.execute = async command => {
 
 const desktopTeams = {
   localBots: async () => [],
+  selectSharedFiles: async () => [],
+  publishLocalBot: async () => { throw new Error('unexpected publication'); },
+  openBotMarket: async () => { throw new Error('unexpected marketplace navigation'); },
   hostStatus: async () => ({
-    bots: [], openAtLogin: { available: false, enabled: false, needsApproval: false },
+    bots: teamBotUi ? [{ teamId: 'team-aaaa', sharedBotId: ownerBot.sharedBotId, state: 'ready', running: 0 }] : [],
+    openAtLogin: { available: false, enabled: false, needsApproval: false },
     keepAwake: false, onBattery: false, decisionConfigured: false, isolationAvailable: true,
   }),
   list: async () => fake.api.list(),
   detail: async (_uid: string, teamId: string) => fake.api.detail(teamId),
   execute: async (_uid: string, command: any) => fake.api.execute(command),
   messages: async (_uid: string, command: any) => fake.api.messages(command),
-  datasets: async () => ({ resources: [], cursor: null, audience: {}, audienceDigest: '' }),
+  datasets: async (_uid: string, request: unknown) => {
+    calls.push(['datasets', request]);
+    return { resources: [], cursor: null, audience: {}, audienceDigest: '' };
+  },
   data: async () => ({ datasets: [], sources: [] }),
   onChanged: (callback: any) => fake.api.onChanged(callback),
   onMessagesChanged: (callback: any) => fake.api.onMessagesChanged(callback),

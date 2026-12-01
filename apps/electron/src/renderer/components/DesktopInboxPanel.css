@@ -80,7 +80,7 @@
 .desktop-inbox-toast .desktop-inbox-toast-view:active { background: color-mix(in srgb, var(--desktop-accent) 24%, transparent); }
 .desktop-inbox-toast .desktop-inbox-toast-dismiss:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 .desktop-inbox-toast .desktop-inbox-toast-dismiss:active { background: color-mix(in srgb, var(--text) 14%, transparent); }
-.desktop-inbox-toast button:focus-visible { outline: 2px solid var(--desktop-accent); outline-offset: 2px; }
+.desktop-inbox-toast button:focus-visible { outline: none; }
 
 @keyframes desktop-inbox-toast-enter {
   from { opacity: 0; transform: translateY(-4px); }

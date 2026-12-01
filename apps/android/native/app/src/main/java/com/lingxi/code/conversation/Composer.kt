@@ -95,6 +95,7 @@ import com.lingxi.code.settings.accountModelPermissionLabel
 import com.lingxi.code.settings.findModelAvailability
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.voice.voiceHold
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * The bottom composer pill — ported from the iOS `Composer`.
@@ -853,5 +854,6 @@ private fun ModelSearchField(
         leadingIcon = { LXIcon(LXIconName.Search, size = 20.dp) },
         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)
             .testTag(UiTags.MODEL_PICKER_SEARCH),
+            colors = lingxiOutlinedColors(),
     )
 }

@@ -2,10 +2,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { createElement } from 'react';
 import { TeamsWorkspace } from '../../../packages/teams/workspace';
 import type { MessageCommand, TeamMessage } from '../../../packages/teams/messages';
-import { ATTACHMENT_FILE_BYTES, ATTACHMENT_PART_BYTES, admitFiles, attachmentName, attachmentType, downloadAttachment, fileSize, uploadAttachment, type MessageAttachment } from '../../../packages/teams/attachments';
+import { ATTACHMENT_FILE_BYTES, ATTACHMENT_PART_BYTES, ATTACHMENT_READ_PARTS, admitFiles, attachmentName, attachmentType, downloadAttachment, fileSize, uploadAttachment, type MessageAttachment } from '../../../packages/teams/attachments';
 import { isMemberExecutionCommand } from '../../../packages/teams/execution-validation';
 import { firestoreMessage } from '../../../packages/teams/firestore';
 import { FakeTeams, conversation, memoryStorage, message, team, until } from './support/fakeTeams';
@@ -30,9 +32,14 @@ function uploads(more: { before?(command: Extract<MessageCommand, { schemaVersio
     const p = command.payload as Record<string, never>;
     if (command.action === 'createUpload') {
       if (!files.has(p.uploadId)) files.set(p.uploadId, { facts: p, parts: new Map(), state: 'uploading' });
-      return { uploadId: p.uploadId, state: files.get(p.uploadId)!.state, parts: Math.ceil(p.byteLength / ATTACHMENT_PART_BYTES), partBytes: ATTACHMENT_PART_BYTES };
+      const file = files.get(p.uploadId)!;
+      return { uploadId: p.uploadId, state: file.state, parts: Math.ceil(p.byteLength / ATTACHMENT_PART_BYTES), partBytes: ATTACHMENT_PART_BYTES, received: [...file.parts.keys()] };
     }
-    if (command.action === 'putUploadPart') { files.get(p.uploadId)!.parts.set(p.index, Uint8Array.from(Buffer.from(p.data, 'base64'))); return { index: p.index }; }
+    if (command.action === 'putUploadParts') {
+      const { uploadId, index, data } = command.payload;
+      for (const [offset, part] of data.entries()) files.get(uploadId)!.parts.set(index + offset, Buffer.from(part, 'base64'));
+      return { index };
+    }
     if (command.action === 'finalizeUpload') { files.get(p.uploadId)!.state = 'verified'; return { uploadId: p.uploadId, state: 'verified', parts: files.get(p.uploadId)!.parts.size, partBytes: ATTACHMENT_PART_BYTES }; }
     if (command.action === 'cancelUpload') { files.delete(p.uploadId); return { uploadId: p.uploadId, state: 'cancelled' }; }
     return {};
@@ -42,11 +49,15 @@ function uploads(more: { before?(command: Extract<MessageCommand, { schemaVersio
 }
 /** The read half: files by id, cut into parts as the service cuts them. */
 const reader = (stored: Map<string, Uint8Array>, calls: string[] = []) => async (command: MessageCommand): Promise<unknown> => {
-  if (!('schemaVersion' in command) || command.action !== 'readAttachmentPart') return undefined;
+  if (!('schemaVersion' in command) || command.action !== 'readAttachmentParts') return undefined;
   const bytes = stored.get(command.payload.attachmentId); calls.push(`${command.payload.attachmentId}:${command.payload.index}`);
   if (!bytes) throw new Error('ATTACHMENT_REVOKED');
-  return { attachmentId: command.payload.attachmentId, index: command.payload.index, parts: Math.max(1, Math.ceil(bytes.length / ATTACHMENT_PART_BYTES)),
-    data: Buffer.from(bytes.subarray(command.payload.index * ATTACHMENT_PART_BYTES, (command.payload.index + 1) * ATTACHMENT_PART_BYTES)).toString('base64') };
+  const { attachmentId, index } = command.payload;
+  const parts = Math.ceil(bytes.length / ATTACHMENT_PART_BYTES);
+  return { attachmentId, index, parts, data: Array.from({ length: Math.min(ATTACHMENT_READ_PARTS, parts - index) }, (_, offset) => {
+    const start = (index + offset) * ATTACHMENT_PART_BYTES;
+    return Buffer.from(bytes.subarray(start, start + ATTACHMENT_PART_BYTES)).toString('base64');
+  }) };
 };
 
 test('attachments: what kind a file is sent as comes from its type, else its name; other kinds are not taken', () => {
@@ -64,45 +75,69 @@ test('attachments: a draft takes five files of up to 10 MiB and 20 MiB together,
   const file = (name: string, size: number, type = 'image/png') => ({ name, type, size });
   const first = admitFiles([], [file('a.png', 100), file('b.gif', 100, 'image/gif'), file('empty.txt', 0, 'text/plain'), file('huge.pdf', ATTACHMENT_FILE_BYTES + 1, 'application/pdf'), file('max.pdf', ATTACHMENT_FILE_BYTES, 'application/pdf')]);
   assert.deepEqual(first.accepted.map(item => [item.name, item.mime]), [['a.png', 'image/png'], ['max.pdf', 'application/pdf']]);
-  assert.deepEqual(first.refused, [{ name: 'b.gif', code: 'ATTACHMENT_TYPE' }, { name: 'empty.txt', code: 'ATTACHMENT_EMPTY' }, { name: 'huge.pdf', code: 'ATTACHMENT_TOO_LARGE' }]);
+  assert.deepEqual(first.refused, [{ name: 'b.gif', code: 'ATTACHMENT_TYPE' }, { name: 'empty.txt', code: 'ATTACHMENT_EMPTY' }, { name: 'huge.pdf', code: 'ATTACHMENT_TOO_LARGE', byteLength: ATTACHMENT_FILE_BYTES + 1 }]);
   // Counted with what the draft already holds, in the order chosen.
   const six = admitFiles([{ byteLength: 1 }, { byteLength: 1 }, { byteLength: 1 }], [file('4.png', 1), file('5.png', 1), file('6.png', 1)]);
   assert.deepEqual([six.accepted.map(item => item.name), six.refused], [['4.png', '5.png'], [{ name: '6.png', code: 'ATTACHMENT_COUNT' }]]);
   const heavy = admitFiles([{ byteLength: ATTACHMENT_FILE_BYTES }], [file('second.pdf', ATTACHMENT_FILE_BYTES, 'application/pdf'), file('third.png', 1), file('fourth.txt', 5, 'text/plain')]);
-  assert.deepEqual([heavy.accepted.map(item => item.name), heavy.refused], [['second.pdf'], [{ name: 'third.png', code: 'ATTACHMENT_TOTAL' }, { name: 'fourth.txt', code: 'ATTACHMENT_TOTAL' }]]);
+  assert.deepEqual([heavy.accepted.map(item => item.name), heavy.refused], [['second.pdf'], [
+    { name: 'third.png', code: 'ATTACHMENT_TOTAL', byteLength: 2 * ATTACHMENT_FILE_BYTES + 1 },
+    { name: 'fourth.txt', code: 'ATTACHMENT_TOTAL', byteLength: 2 * ATTACHMENT_FILE_BYTES + 5 },
+  ]]);
 });
 
 test('attachments: an upload goes in parts under stable command ids, so a step repeated after a lost answer is the same step (L3)', async () => {
-  const bytes = bytesOf(ATTACHMENT_PART_BYTES * 2 + 77), service = uploads(), progress: number[] = [];
+  const bytes = bytesOf(ATTACHMENT_PART_BYTES * 3 + 77), service = uploads(), progress: number[] = [];
   let lose = 2;
   const api = { messages: async <T>(command: MessageCommand) => { const answer = await service.handle(command);
-    if ('schemaVersion' in command && command.action === 'putUploadPart' && command.payload.index === 1 && lose-- > 0) throw new Error('SERVICE_UNAVAILABLE');
+    if ('schemaVersion' in command && command.action === 'putUploadParts' && command.payload.index === 3 && lose-- > 0) throw new Error('SERVICE_UNAVAILABLE');
     return answer as T; } };
   await uploadAttachment(api, scope, 'test-chat', 'upload-0001', { name: 'photo.png', mime: 'image/png', bytes }, { onProgress: sent => progress.push(sent), wait: async () => {} });
-  assert.deepEqual(service.seen.map(command => command.commandId), ['upload-0001_c', 'upload-0001_p0', 'upload-0001_p1', 'upload-0001_p1', 'upload-0001_p1', 'upload-0001_p2', 'upload-0001_f']);
+  assert.deepEqual(service.seen.map(command => command.commandId), ['upload-0001_c', 'upload-0001_p0', 'upload-0001_p3', 'upload-0001_p3', 'upload-0001_p3', 'upload-0001_f']);
   assert.deepEqual(service.seen[0]!.payload, { conversationId: 'test-chat', uploadId: 'upload-0001', name: 'photo.png', mime: 'image/png', byteLength: bytes.length, sha256: sha(bytes) });
   assert.equal(sha(service.whole('upload-0001')), sha(bytes));
-  assert.deepEqual(progress, [ATTACHMENT_PART_BYTES, ATTACHMENT_PART_BYTES * 2, bytes.length]);
+  assert.deepEqual(progress, [ATTACHMENT_PART_BYTES * 3, bytes.length]);
   // Started again with the same id after it was checked: nothing is sent twice.
   const before = service.seen.length;
   await uploadAttachment(api, scope, 'test-chat', 'upload-0001', { name: 'photo.png', mime: 'image/png', bytes }, { wait: async () => {} });
   assert.deepEqual(service.seen.slice(before).map(command => command.action), ['createUpload']);
+  const partial = uploads({ before: command => {
+    if (command.action === 'putUploadParts' && command.payload.index === 3) throw new Error('SERVICE_UNAVAILABLE');
+  } });
+  const resume = (handle: typeof service.handle) => uploadAttachment({ messages: async <T>(command: MessageCommand) => await handle(command) as T },
+    scope, 'test-chat', 'upload_resume', { name: 'photo.png', mime: 'image/png', bytes }, { wait: async () => {} });
+  await assert.rejects(resume(partial.handle), /SERVICE_UNAVAILABLE/);
+  const resumed = uploads();
+  resumed.files.set('upload_resume', partial.files.get('upload_resume')!);
+  await resume(resumed.handle);
+  assert.deepEqual(resumed.seen.map(command => command.commandId), ['upload_resume_c', 'upload_resume_p3', 'upload_resume_f']);
+  assert.equal(sha(resumed.whole('upload_resume')), sha(bytes));
   // A refusal is final and is not asked again; a stopped upload sends nothing more.
   let asked = 0;
   await assert.rejects(uploadAttachment({ messages: async () => { asked += 1; throw new Error('UPLOAD_QUOTA_EXCEEDED'); } }, scope, 'test-chat', 'upload-0002', { name: 'a.png', mime: 'image/png', bytes }, { wait: async () => {} }), /UPLOAD_QUOTA_EXCEEDED/);
   assert.equal(asked, 1);
   const refused = { messages: async <T>(command: MessageCommand) => ('schemaVersion' in command && command.action === 'finalizeUpload' ? { state: 'failed', code: 'UPLOAD_TYPE_MISMATCH' } : await service.handle(command)) as T };
   await assert.rejects(uploadAttachment(refused, scope, 'test-chat', 'upload-0003', { name: 'a.png', mime: 'image/png', bytes: bytesOf(10) }), /UPLOAD_TYPE_MISMATCH/);
-  const stop = new AbortController(), stopped = uploads({ before: command => { if (command.action === 'putUploadPart') stop.abort(); } });
+  const stop = new AbortController(), stopped = uploads({ before: command => { if (command.action === 'putUploadParts') stop.abort(); } });
   await assert.rejects(uploadAttachment({ messages: async <T>(command: MessageCommand) => await stopped.handle(command) as T }, scope, 'test-chat', 'upload-0004', { name: 'a.png', mime: 'image/png', bytes }, { signal: stop.signal }));
-  assert.deepEqual(stopped.seen.map(command => command.action), ['createUpload', 'putUploadPart']);
+  assert.deepEqual(stopped.seen.map(command => command.action), ['createUpload', 'putUploadParts']);
+});
+
+test('media: nonconforming WAV is refused before the upload creates a draft on the server', async () => {
+  const { voiceWav } = await import('../../../packages/teams/voice-capture.js');
+  const bytes = new Uint8Array(await voiceWav([new Float32Array(16)], 16_000).arrayBuffer());
+  new DataView(bytes.buffer).setUint16(22, 2, true);
+  let calls = 0;
+  await assert.rejects(uploadAttachment({ messages: async () => { calls++; throw new Error('UNEXPECTED'); } },
+    scope, 'test-chat', 'upload-0001', { name: 'stereo.wav', mime: 'audio/wav', bytes }), /ATTACHMENT_VOICE_FORMAT/);
+  assert.equal(calls, 0);
 });
 
 test('attachments: a file is read back whole and must be the bytes its message names (L2)', async () => {
-  const bytes = bytesOf(ATTACHMENT_PART_BYTES + 5), file = attachment('photo.png', 'image/png', bytes), calls: string[] = [];
+  const bytes = bytesOf(ATTACHMENT_FILE_BYTES), file = attachment('photo.png', 'image/png', bytes), calls: string[] = [];
   const read = reader(new Map([[file.attachmentId, bytes]]), calls), api = { messages: async <T>(command: MessageCommand) => await read(command) as T };
   assert.equal(sha(await downloadAttachment(api, scope, file)), sha(bytes));
-  assert.deepEqual(calls, [`${file.attachmentId}:0`, `${file.attachmentId}:1`]);
+  assert.deepEqual(calls, [`${file.attachmentId}:0`, `${file.attachmentId}:5`, `${file.attachmentId}:10`]);
   await assert.rejects(downloadAttachment(api, scope, { ...file, sha256: sha(bytesOf(3)) }), /ATTACHMENT_DAMAGED/);
   await assert.rejects(downloadAttachment(api, scope, { ...file, attachmentId: 'file-gone-0' }), /ATTACHMENT_REVOKED/);
 });
@@ -160,7 +195,7 @@ scenario('Files are chosen, upload at once, and go out with the message; what ca
   await until(() => workspace.getSnapshot().draftFiles.every(file => file.state === 'ready') && workspace.getSnapshot().draftFiles.length === 2, 'both uploads');
   await page.during(() => {});
   assert.deepEqual(chips(), ['photo.png5 KB', 'notes.txt14 B']);
-  assert.match(textOf(page.oneByClass('tw-file-refusals')), /clip\.mov: Only PNG and JPEG pictures, PDF documents and plain text files can be sent/);
+  assert.match(textOf(page.oneByClass('tw-file-refusals')), /clip\.mov: This file format is unsupported here/);
   // Files alone are a message: nothing is typed.
   assert.equal(sendButton().props.disabled, false);
   await page.type(box(), 'Boarding passes'); await page.submit();
@@ -179,7 +214,7 @@ scenario('A message waits for its files, a file can be taken out again, and a fa
   let fail = '';
   const { workspace, page, sent, choose, chips, sendButton, submits, box } = await openGroup(context, [], async command => {
     if (!('schemaVersion' in command)) return undefined;
-    if (command.action === 'putUploadPart') await held;
+    if (command.action === 'putUploadParts') await held;
     if (command.action === 'finalizeUpload' && fail) return { state: 'failed', code: fail };
     return undefined;
   });
@@ -201,7 +236,7 @@ scenario('A message waits for its files, a file can be taken out again, and a fa
   fail = 'UPLOAD_TYPE_MISMATCH';
   await choose(picked('fake.png', 'image/png', bytesOf(50)));
   await until(() => workspace.getSnapshot().draftFiles.some(file => file.state === 'failed'), 'the refusal'); await page.during(() => {});
-  assert.match(chips()[1]!, /fake\.pngOnly PNG and JPEG pictures.*a file must be what its name says/);
+  assert.match(chips()[1]!, /fake\.pngThis file format is unsupported here/);
   assert.equal(sendButton().props.disabled, true); assert.match(page.text(), /Remove the file that could not be uploaded to send/);
   await page.click(page.oneByLabel('Remove fake.png'));
   await page.submit(); await until(() => submits().length === 1, 'the message');
@@ -210,7 +245,7 @@ scenario('A message waits for its files, a file can be taken out again, and a fa
 
 scenario('A file belongs to the conversation it was added in: switching while it uploads sends nothing elsewhere (L3)', async context => {
   let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; });
-  const { workspace, page, service, sent, choose, submits, box } = await openGroup(context, [], async command => { if ('schemaVersion' in command && command.action === 'putUploadPart') await held; return undefined; });
+  const { workspace, page, service, sent, choose, submits, box } = await openGroup(context, [], async command => { if ('schemaVersion' in command && command.action === 'putUploadParts') await held; return undefined; });
   await choose(picked('a.png', 'image/png', bytesOf(100)));
   await page.during(() => workspace.selectConversation('other-chat'));
   await until(() => workspace.getSnapshot().selectedConversationId === 'other-chat', 'the other chat'); await page.during(() => {});
@@ -227,6 +262,42 @@ scenario('A file belongs to the conversation it was added in: switching while it
   await until(() => workspace.getSnapshot().selectedConversationId === 'test-chat', 'back'); await page.during(() => {});
   assert.deepEqual(workspace.getSnapshot().draftFiles.map(file => [file.name, file.state]), [['a.png', 'ready']]);
   // Closing the workspace (another account, sign-out) ends every upload and forgets every draft.
+  workspace.close();
+});
+
+scenario('Retrying a draft attachment after reconnect uses the same upload and part commands', async context => {
+  let offline = true;
+  const { workspace, page, service, choose, sent } = await openGroup(context, [], command => {
+    if (offline && command.action === 'putUploadParts') throw new Error('SERVICE_UNAVAILABLE');
+  });
+  const content = bytesOf(23);
+  await choose(picked('retry.png', 'image/png', content));
+  await new Promise(resolve => setTimeout(resolve, 3_500));
+  await until(() => workspace.getSnapshot().draftFiles[0]?.retryable === true, 'the upload is retryable');
+  await page.during(() => {});
+  const id = workspace.getSnapshot().draftFiles[0]!.uploadId;
+  offline = false;
+  await page.click(page.button('Retry'));
+  await until(() => workspace.getSnapshot().draftFiles[0]?.state === 'ready', 'the same draft is ready');
+  assert.deepEqual([...service.files.keys()], [id]);
+  assert.equal(sha(service.whole(id)), sha(content));
+  assert.equal(new Set(sent.filter(c => c.action === 'putUploadParts').map(c => 'commandId' in c ? c.commandId : '')).size, 1);
+});
+
+scenario('A voice draft can still be previewed after switching conversations', async context => {
+  const { workspace, page } = await openGroup(context, []);
+  const { voiceWav } = await import('../../../packages/teams/voice-capture.js');
+  const voice = new File([voiceWav([new Float32Array(16)], 16_000)], 'voice.wav', { type: 'audio/wav' });
+  await page.during(() => { workspace.addFiles('test-chat', [voice]); });
+  await page.during(() => workspace.selectConversation('other-chat'));
+  await until(() => workspace.getSnapshot().selectedConversationId === 'other-chat', 'the other chat');
+  assert.deepEqual(workspace.getSnapshot().draftFiles, []);
+  await page.during(() => workspace.selectConversation('test-chat'));
+  await until(() => workspace.getSnapshot().selectedConversationId === 'test-chat', 'back');
+  const draft = workspace.getSnapshot().draftFiles[0]!;
+  assert.equal(draft.voicePreview, voice);
+  await page.during(() => workspace.removeFile('test-chat', draft.uploadId));
+  assert.deepEqual(workspace.getSnapshot().draftFiles, []);
   workspace.close();
 });
 
@@ -264,6 +335,37 @@ scenario('A message shows its files: a picture in place, a document to open and 
   assert.equal(page.byLabel('Take back mine.pdf').length, 0);
 });
 
+scenario('A small inline preview starts when visible and aborts when the row leaves', async context => {
+  withDom(context);
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
+  let intersect!: (entries: Array<{ isIntersecting: boolean }>) => void;
+  class Observer {
+    constructor(callback: typeof intersect) { intersect = callback; }
+    observe() {}
+    disconnect() {}
+  }
+  Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value: Observer });
+  context.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'IntersectionObserver', descriptor);
+    else Reflect.deleteProperty(globalThis, 'IntersectionObserver');
+  });
+  const requests: AbortSignal[] = [];
+  const api = { messages: <T,>(_command: MessageCommand, signal?: AbortSignal) => {
+    if (signal) requests.push(signal);
+    return new Promise<T>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  } };
+  const file = attachment('inline.png', 'image/png', bytesOf(10));
+  const store = { subscribe: () => () => {}, getSnapshot: () => 0 };
+  const page = await mount(store, () => createElement(MessageFiles, { api, scope, files: [file], locale: 'en' }));
+  assert.equal(requests.length, 0);
+  await page.during(() => intersect([{ isIntersecting: true }]));
+  assert.equal(requests[0]?.aborted, false);
+  await page.unmount();
+  assert.equal(requests[0]?.aborted, true);
+});
+
 scenario('Saving a file reads it through the service each time it is needed, and a refusal is said in words (L4)', async context => {
   withDom(context);
   const bytes = bytesOf(120, 4), file = attachment('tickets.pdf', 'application/pdf', bytes), stored = new Map([[file.attachmentId, bytes]]), calls: string[] = [], saved: [string, string][] = [];
@@ -294,4 +396,85 @@ test('a Bot reply names the files it read, and a stored message reads them back'
   assert.deepEqual(firestoreMessage('message_0002', { ...stored, readFiles: [{ attachmentId: 'attachment_01', name: 'ticket.png' }, { attachmentId: 7, name: 'x' }, { attachmentId: 'attachment_03', name: '' }, null] }).readFiles,
     [{ attachmentId: 'attachment_01', name: 'ticket.png' }]);
   assert.equal('readFiles' in firestoreMessage('message_0002', { ...stored, readFiles: 'ticket.png' }), false);
+});
+
+test('media: size details and scope admission, unified attachment reads, and 60-second WAV output', async () => {
+  const { limitTeamVoiceWav, voiceWav } = await import('../../../packages/teams/voice-capture.js');
+  const { firestoreMessage } = await import('../../../packages/teams/firestore.js');
+  const pcm = new Float32Array(16_000 * 61).fill(0.5);
+  const voice = Buffer.from(await voiceWav([pcm], 16_000).arrayBuffer());
+  assert.equal(voice.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(voice.readUInt32LE(24), 16_000);
+  assert.equal(voice.readUInt32LE(40), 16_000 * 60 * 2);
+  assert.equal(voice.length, 44 + 16_000 * 60 * 2);
+  const lateStop = new Uint8Array(voice.length + 512);
+  lateStop.set(voice);
+  const header = new DataView(lateStop.buffer);
+  header.setUint32(4, lateStop.length - 8, true);
+  header.setUint32(40, lateStop.length - 44, true);
+  assert.deepEqual(Buffer.from(await limitTeamVoiceWav(lateStop).arrayBuffer()), voice);
+  const files = [{ name: 'voice.wav', type: 'audio/x-wav', size: voice.length }, { name: 'movie.mp4', type: '', size: ATTACHMENT_FILE_BYTES + 1 }];
+  assert.deepEqual(admitFiles([], files).accepted.map(item => item.mime), ['audio/wav']);
+  assert.deepEqual(admitFiles([], files).refused, [{ name: 'movie.mp4', code: 'ATTACHMENT_TOO_LARGE', byteLength: ATTACHMENT_FILE_BYTES + 1 }]);
+  assert.equal(admitFiles([], files, false).accepted.length, 0);
+  const sound = attachment('voice.wav', 'audio/wav', voice);
+  const document = attachment('notes.pdf', 'application/pdf', bytesOf(4));
+  const data = { seq: 1, changeSeq: 1, changeId: 'change_01', kind: 'text', text: '', author: { kind: 'user', uid: 'me' }, attachments: [document] };
+  assert.deepEqual(firestoreMessage('message_01', { ...data, attachments: [document, sound] }).attachments, [document, sound]);
+  assert.deepEqual(firestoreMessage('message_01', data).attachments, [document]);
+  assert.equal(firestoreMessage('message_01', { ...data, attachments: [document, sound], recalled: true }).attachments, undefined);
+});
+
+test('media: the worklet delivers one transferable recording at stop or at the sample limit', () => {
+  type Port = { onmessage: (event: { data: string }) => void; postMessage(data: Float32Array, transfers: ArrayBuffer[]): void };
+  type Processor = new (options: { processorOptions: { maxFrames: number } }) => { port: Port; process(inputs: Float32Array[][]): boolean };
+  const replies: Float32Array[] = [];
+  class FakeWorklet {
+    port = { postMessage(data: Float32Array, transfer: ArrayBuffer[]) { replies.push(structuredClone(data, { transfer })); } };
+  }
+  let Processor!: Processor;
+  runInNewContext(readFileSync(new URL('../../../packages/teams/team-voice-worklet.js', import.meta.url), 'utf8'), {
+    AudioWorkletProcessor: FakeWorklet, registerProcessor: (_name: string, registered: Processor) => { Processor = registered; },
+  });
+  const make = (maxFrames: number) => new Processor({ processorOptions: { maxFrames } });
+  const early = make(10);
+  early.process([[Float32Array.of(.5, -.25)]]);
+  early.process([[Float32Array.of(.25)]]);
+  assert.deepEqual(replies, []);
+  early.port.onmessage({ data: 'stop' });
+  early.port.onmessage({ data: 'stop' });
+  assert.equal(early.process([[Float32Array.of(.5)]]), false);
+  const capped = make(3);
+  assert.equal(capped.process([[Float32Array.of(.25, .5), Float32Array.of(.75, -.5)]]), true);
+  assert.equal(capped.process([[Float32Array.of(-.25, .5)]]), false);
+  capped.port.onmessage({ data: 'stop' });
+  assert.deepEqual(replies.map(samples => Array.from(samples)), [[.5, -.25, .25], [.5, 0, -.25]]);
+});
+
+scenario('Media downloads when opened and releases the player source when recalled', async context => {
+  withDom(context);
+  const bytes = bytesOf(60);
+  const file = attachment('clip.mp4', 'video/mp4', bytes);
+  const calls: string[] = [];
+  const read = reader(new Map([[file.attachmentId, bytes]]), calls);
+  const api = { messages: async <T>(command: MessageCommand) => await read(command) as T };
+  let files: readonly MessageAttachment[] = [file];
+  let notify = () => {};
+  const store = { subscribe(listener: () => void) { notify = listener; return () => { notify = () => {}; }; }, getSnapshot: () => files };
+  const page = await mount(store, files => createElement(MessageFiles, { api, scope, files, locale: 'en' }));
+  context.after(() => page.unmount());
+  assert.deepEqual(calls, []);
+  assert.equal(page.find(node => node.type === 'video').length, 0);
+  const view = page.find(node => node.type === 'button' && classes(node).includes('tw-media-placeholder'))[0]!;
+  await page.click(view);
+  await until(() => page.find(node => node.type === 'video').length === 1, 'downloaded video');
+  const video = page.find(node => node.type === 'video')[0]!;
+  assert.equal(video.props.controls, true);
+  assert.deepEqual([video.props.width, video.props.height], [320, 180]);
+  assert.deepEqual(calls, [`${file.attachmentId}:0`]);
+  const src = String(video.props.src);
+  await page.during(() => { files = [{ ...file, revoked: true }]; notify(); });
+  assert.equal(page.find(node => node.type === 'video').length, 0);
+  assert.match(page.text(), /Taken back by its sender/);
+  await assert.rejects(fetch(src));
 });

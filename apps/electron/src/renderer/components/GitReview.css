@@ -2,10 +2,10 @@
 .git-review button,.git-topbar button,.git-dialog button { cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:7px; border:0; border-radius:7px; background:transparent; color:inherit; font:inherit; min-height:30px; padding:5px 9px; }
 .git-review button:hover,.git-topbar button:hover,.git-dialog button:hover { background:var(--git-hover,rgba(128,128,128,.12)); }
 .git-review button:disabled,.git-topbar button:disabled,.git-dialog button:disabled { opacity:.42; cursor:default; }
-.git-review button:focus-visible,.git-topbar button:focus-visible,.git-dialog button:focus-visible,.runtime-inspector-resize:focus-visible { outline:2px solid var(--git-accent,#7194dc); outline-offset:2px; }
+.git-review button:focus-visible,.git-topbar button:focus-visible,.git-dialog button:focus-visible,.runtime-inspector-resize:focus-visible { outline: none; }
 .git-review input,.git-review textarea,.git-review select,.git-dialog input,.git-dialog textarea,.git-dialog select { box-sizing:border-box; border:1px solid var(--git-border,rgba(128,128,128,.25)); border-radius:8px; background:transparent; color:inherit; font:inherit; padding:8px 10px; min-width:0; }
 .git-review select option,.git-dialog select option { color:var(--git-fg); background:var(--git-bg); }
-.git-review input:focus,.git-review textarea:focus,.git-dialog input:focus,.git-dialog textarea:focus { outline:2px solid var(--git-accent,#7194dc); outline-offset:-1px; }
+.git-review input:focus,.git-review textarea:focus,.git-dialog input:focus,.git-dialog textarea:focus { outline: none; }
 .git-topbar { position:relative; color:inherit; font-size:12px; }.git-branch-pill { max-width:240px; }.git-branch-pill>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:150px; }.git-branch-pill small { opacity:.65; white-space:nowrap; }
 .git-environment { position:absolute; top:39px; right:0; width:274px; padding:15px; display:flex; flex-direction:column; gap:5px; z-index:60; color:var(--git-fg); background:var(--git-bg); border:1px solid var(--git-border); border-radius:18px; box-shadow:0 10px 35px #0002; }.git-environment>button { justify-content:flex-start; min-height:40px; font-size:14px; }.git-environment small { margin-left:auto; }.git-caption { color:var(--git-muted); font-size:11px; line-height:1.6; }
 .desktop-changes-page { display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; overflow:hidden; }
@@ -92,9 +92,7 @@
   transition:border-color 140ms ease,box-shadow 140ms ease,background-color 140ms ease;
 }
 .git-branch-search:focus-within {
-  border-color:color-mix(in srgb,var(--git-accent) 62%,var(--git-border));
   background:color-mix(in oklab,var(--git-bg) 78%,transparent);
-  box-shadow:0 0 0 3px color-mix(in srgb,var(--git-accent) 14%,transparent);
 }
 .git-branch-search input {
   width:100%;
@@ -164,18 +162,18 @@
 }
 .git-branch-row:hover { background:color-mix(in oklab,var(--git-hover) 76%,transparent)!important; }
 .git-branch-row:active:not(:disabled) { scale:.985; }
-.git-branch-row:focus-visible { outline:2px solid var(--git-accent); outline-offset:1px; }
+.git-branch-row:focus-visible { outline: none; }
 .git-branch-row:disabled { opacity:1!important; cursor:default!important; }
-.git-branch-row.is-current { background:color-mix(in oklab,var(--git-accent) 8%,transparent); }
-.git-branch-row.is-current:hover { background:color-mix(in oklab,var(--git-accent) 12%,transparent)!important; }
+.git-branch-row.is-current { background:color-mix(in oklab,var(--git-fg) 8%,transparent); }
+.git-branch-row.is-current:hover { background:color-mix(in oklab,var(--git-fg) 12%,transparent)!important; }
 .git-branch-row-symbol { display:grid; flex:0 0 20px!important; place-items:center; color:var(--git-muted); }
-.git-branch-row.is-current .git-branch-row-symbol { color:var(--git-accent); }
+.git-branch-row.is-current .git-branch-row-symbol { color:var(--git-fg); }
 .git-branch-row-copy { display:grid; flex:1; min-width:0; gap:3px; overflow-wrap:anywhere; }
 .git-branch-name { overflow:hidden; color:var(--git-fg); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px; font-variant-ligatures:none; line-height:1.35; text-overflow:ellipsis; white-space:nowrap; }
 .git-branch-row-meta { display:flex!important; min-width:0; align-items:center; gap:6px; overflow:hidden; color:var(--git-muted)!important; font-size:10px!important; line-height:1.3; text-overflow:ellipsis; white-space:nowrap; }
 .git-branch-row-meta>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.git-branch-current-tag { padding:1px 6px; border-radius:999px; background:color-mix(in srgb,var(--git-accent) 12%,transparent); color:var(--git-accent); font-size:9px; font-weight:650; }
-.git-branch-row-check { display:grid; flex:0 0 24px; place-items:center; color:var(--git-accent); }
+.git-branch-current-tag { padding:1px 6px; border-radius:999px; background:color-mix(in srgb,var(--git-fg) 8%,transparent); color:var(--git-fg); font-size:9px; font-weight:650; }
+.git-branch-row-check { display:grid; flex:0 0 24px; place-items:center; color:var(--git-fg); }
 .git-branch-empty { display:grid; min-height:112px; align-content:center; justify-items:center; gap:8px; color:var(--git-muted); font-size:11px; text-align:center; }
 .git-branch-empty svg { color:color-mix(in srgb,var(--git-muted) 70%,transparent); }
 .git-branch-create {
@@ -190,7 +188,7 @@
 }
 .git-branch-create label { flex:1; min-width:0; gap:5px!important; color:var(--git-muted); font-size:10px!important; font-weight:600; }
 .git-branch-create input { width:100%; min-height:36px; padding:8px 10px!important; border-color:color-mix(in srgb,var(--git-border) 88%,transparent)!important; border-radius:9px!important; background:color-mix(in oklab,var(--git-hover) 48%,transparent)!important; font-family:ui-monospace,SFMono-Regular,Menlo,monospace!important; font-size:11px!important; }
-.git-branch-create input:focus { border-color:var(--git-accent)!important; outline:2px solid color-mix(in srgb,var(--git-accent) 18%,transparent)!important; }
+.git-branch-create input:focus { outline: none; }
 .git-branch-create .git-primary {
   min-height:36px;
   flex:0 0 auto;
@@ -220,7 +218,7 @@
   .git-branch-search { background:var(--git-hover); }
 }
 @media (prefers-contrast:more) {
-  .git-branch-search:focus-within { outline:3px solid var(--git-accent); outline-offset:2px; }
+  .git-branch-search:focus-within { outline:3px solid currentColor; outline-offset:2px; }
 }
 @media (max-width:520px) {
   .git-branch-create { align-items:stretch; flex-direction:column!important; }

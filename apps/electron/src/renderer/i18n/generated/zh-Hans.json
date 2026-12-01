@@ -849,6 +849,8 @@
   "desktop_apps_stopping": "正在停止",
   "desktop_apps_attention": "需要处理",
   "desktop_apps_update": "更新已就绪，重新启动以使用 v%1$s",
+  "desktop_apps_migration_pending": "v%1$s 需要迁移数据。打开应用会继续使用 v%2$s。",
+  "desktop_apps_migration_required": "需要迁移数据",
   "desktop_logs": "日志",
   "desktop_modify": "修改",
   "desktop_manage_app": "管理 %1$s",

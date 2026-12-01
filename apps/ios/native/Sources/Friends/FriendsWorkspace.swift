@@ -164,14 +164,21 @@ final class FriendsWorkspace {
         uid == nil ? 0 : FriendsLogic.badgeCount(cards.filter { $0.state != .friends }, offers: offers, nowMs: clockMs, reading: nil)
     }
     /// The team offers in the order of D27: live before expired, the newest first, then the team id.
-    var sortedOffers: [TeamOffer] { FriendsLogic.sortedOffers(offers, nowMs: clockMs) }
+    var focusedOffer: String?
+    var sortedOffers: [TeamOffer] {
+        let sorted = FriendsLogic.sortedOffers(offers, nowMs: clockMs)
+        guard let focusedOffer, let row = sorted.first(where: { $0.teamId == focusedOffer }) else { return sorted }
+        return [row] + sorted.filter { $0.teamId != focusedOffer }
+    }
     func isBusy(offer: TeamOffer) -> Bool { offerBusy.contains(offer.teamId) }
-    /// The unread count a row shows (D13): the card's, except for the chat on screen.
-    func unread(of card: FriendCard) -> Int {
-        guard uid == InboxStore.shared.uid, let team = card.teamId, let generation = card.generation else { return 0 }
+    func unread(of card: FriendCard) -> InboxUnread {
+        guard uid != nil, let team = card.teamId, let generation = card.generation else { return InboxUnread() }
         let ref = InboxRef(kind: .team, sourceId: team, conversationId: FriendsLogic.chatConversationID, generation: generation)
-        guard let row = InboxStore.shared.row(ref) else { return 0 }
-        return max(row.manualUnread ? 1 : 0, row.unreadCount)
+        if uid == InboxStore.shared.uid {
+            return InboxStore.shared.friendUnread(ref, count: card.unread, manual: card.manualUnread,
+                                                  head: card.lastSeq, through: card.lastReadSeq)
+        }
+        return InboxUnread(count: card.unread, manual: card.manualUnread)
     }
     func isBusy(_ uid: String) -> Bool { busy.contains(uid) }
 
@@ -214,7 +221,7 @@ final class FriendsWorkspace {
         chat = nil; chatUID = nil; readingUID = nil; chatDrafts = [:]; expecting = []
         cards = []; cardsLoaded = false; cardsFailed = false
         blocks = []; blocksLoaded = false; blocksFailed = false
-        offers = []; offersLoaded = false; offersFailed = false; offerBusy = []; offerFailures = [:]; offerAttempts = [:]
+        offers = []; focusedOffer = nil; offersLoaded = false; offersFailed = false; offerBusy = []; offerFailures = [:]; offerAttempts = [:]
         profile = nil; profileLoading = false; profileError = ""
         overrides = [:]; busy = []; actionError = ""; notice = nil
     }

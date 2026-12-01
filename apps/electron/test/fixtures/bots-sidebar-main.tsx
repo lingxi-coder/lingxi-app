@@ -1,4 +1,5 @@
 import { DESKTOP_BRIDGE_GLOBAL } from '../../src/shared/desktopBridge';
+import { BOT_REPLY_THRESHOLDS_DEFAULT, type BotTaskUi, type BotUi } from '../../src/shared/bots';
 import type { BotMarketRequest } from '../../src/shared/botMarket';
 import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
@@ -19,14 +20,27 @@ const now = Date.now();
 const chat = (uuid: string, title: string, minutesAgo: number) => ({
   uuid, title, modified_rfc3339: new Date(now - minutesAgo * MINUTE).toISOString(), message_count: 3, mode: 'code', path: `/fixture/transcripts/${uuid}.jsonl`,
 });
-const bots = [
-  { botId: 'alpha', name: 'Alpha', description: 'Writes things down', createdAt: now - 900 * MINUTE, updatedAt: now, revision: 1, workspaces: [], lastActivityAt: now - 30 * MINUTE },
-  { botId: 'beta', name: 'Beta', description: 'Reviews changes', createdAt: now - 800 * MINUTE, updatedAt: now, revision: 1, workspaces: [], lastActivityAt: now - 3 * MINUTE },
+const botDefaults = {
+  workspaces: [],
+  sandbox: { enabled: true, allowedDomains: [] },
+  scope: { localApps: [], datasets: [] },
+  autoReply: { policy: '', keywords: [], cooldownSec: 0, thresholds: BOT_REPLY_THRESHOLDS_DEFAULT, approval: 'never' },
+} satisfies Pick<BotUi, 'workspaces' | 'sandbox' | 'scope' | 'autoReply'>;
+const bots: BotUi[] = [
+  { ...botDefaults, botId: 'alpha', name: 'Alpha', description: 'Writes things down', createdAt: now - 900 * MINUTE, updatedAt: now, revision: 1, lastActivityAt: now - 30 * MINUTE },
+  { ...botDefaults, botId: 'beta', name: 'Beta', description: 'Reviews changes', createdAt: now - 800 * MINUTE, updatedAt: now, revision: 1, lastActivityAt: now - 3 * MINUTE },
 ];
 const chats: Record<string, ReturnType<typeof chat>[]> = {
   alpha: [chat('a-1', 'Plan the launch', 30), chat('a-2', 'Weekly notes', 60), chat('a-3', 'Draft the post', 90), chat('a-4', 'Fix the intro', 120), chat('a-5', 'Release checklist', 150), chat('a-6', 'Old ideas', 600), chat('a-7', 'Oldest thing', 700)],
   beta: [chat('b-1', 'Review the diff', 3)],
 };
+
+const completedTasks = Array.from({ length: 16 }, (_, index): BotTaskUi => ({
+  taskId: `task-${index}`, direction: 'received', peer: { botId: 'beta', name: 'Beta' },
+  state: 'completed', summary: 'Review the weekly notes', artifacts: [],
+  createdAt: now, updatedAt: now, deadlineAt: now,
+  receiver: { botId: 'alpha', sessionId: `task-session-${index}` }, turns: 1,
+}));
 
 const calls: unknown[][] = [];
 (window as any).fixtureCalls = calls;
@@ -72,7 +86,7 @@ const runtime = (session: { projectPath: string; sessionId: string }, botId?: st
   },
   scheduled: { scopes: async () => [], context: async () => ({ models: [], currentModel: '', sessions: [] }), manage: async () => [] },
   bots: {
-    availability: async () => botsOn ? { available: true } : { available: false, reason: 'Fixture: Bots are off.' },
+    availability: async () => botsOn ? { available: true, sandbox: { available: true } } : { available: false, reason: 'Fixture: Bots are off.' },
     list: async () => botsOn ? structuredClone(bots) : [],
     get: async (botId: string) => structuredClone(bots.find((bot) => bot.botId === botId)),
     delete: async (botId: string) => { calls.push(['delete', botId]); bots.splice(bots.findIndex((bot) => bot.botId === botId), 1); },
@@ -97,7 +111,7 @@ const runtime = (session: { projectPath: string; sessionId: string }, botId?: st
         files: [{ path: 'ROLE.md', text: 'Write clear weekly notes.' }],
       };
     },
-    tasks: { list: async () => ({ tasks: [], truncated: false, active: { received: 0, sent: 0 } }), cancel: async () => {}, onChanged: () => () => {} },
+    tasks: { list: async (botId: string) => ({ tasks: botId === 'alpha' ? completedTasks : [], truncated: false, active: { received: 0, sent: 0 } }), cancel: async () => {}, onChanged: () => () => {} },
     workspaceRequests: { list: async () => [], decide: async () => { throw new Error('Fixture: no request to answer.'); }, onChanged: () => () => {} },
     loginItem: { status: async () => ({ available: false, enabled: false, needsApproval: false }), set: async () => ({ available: false, enabled: false, needsApproval: false }), openSettings: async () => {} },
   },

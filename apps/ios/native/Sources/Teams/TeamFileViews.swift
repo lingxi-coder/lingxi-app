@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreTransferable
 import ImageIO
 import PhotosUI
 import QuickLook
@@ -14,42 +16,101 @@ enum TeamFileReader {
     /// What the document picker offers. A file of another kind that gets through is refused with the reason.
     static let documentTypes: [UTType] = [.png, .jpeg, .pdf, .plainText, .commaSeparatedText, .log] + ["md", "markdown"].compactMap { UTType(filenameExtension: $0) }
 
-    static func documents(_ urls: [URL]) async -> [TeamChosenFile] {
-        await Task.detached(priority: .userInitiated) {
-            urls.map { url in
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let name = url.lastPathComponent
-                let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? ""
-                // A file over the limit is refused before it is read.
-                if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > TeamAttachments.fileBytes {
-                    return TeamChosenFile(name: name, type: type, data: Data(), error: "ATTACHMENT_TOO_LARGE")
-                }
-                guard let data = try? Data(contentsOf: url) else { return TeamChosenFile(name: name, type: type, data: Data(), error: "ATTACHMENT_UNREADABLE") }
-                return TeamChosenFile(name: name, type: type, data: data)
+    nonisolated static func documents(_ urls: [URL], media: Bool, draft: [Int]) async -> [TeamChosenFile] {
+        var prepared = TeamAttachments.Preparation(draft: draft)
+        for url in urls {
+            guard !Task.isCancelled else { break }
+            let name = url.lastPathComponent
+            if prepared.full {
+                prepared.append(.init(name: name, type: "", data: Data(), error: "ATTACHMENT_COUNT"))
+                continue
             }
-        }.value
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? ""
+            if media && (type.hasPrefix("video/") || ["mov", "mp4"].contains(url.pathExtension.lowercased())) {
+                prepared.append(await TeamVideo.chosen(url, name: name))
+                continue
+            }
+            if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > TeamAttachments.fileBytes {
+                prepared.append(.init(name: name, type: type, data: Data(), error: "ATTACHMENT_TOO_LARGE", sourceSize: size))
+                continue
+            }
+            do {
+                let handle = try FileHandle(forReadingFrom: url)
+                defer { try? handle.close() }
+                let data = try handle.read(upToCount: TeamAttachments.fileBytes + 1) ?? Data()
+                prepared.append(.init(name: name, type: type, data: data, sourceSize: data.count))
+            } catch {
+                prepared.append(.init(name: name, type: type, data: Data(), error: "ATTACHMENT_UNREADABLE"))
+            }
+        }
+        return prepared.files
     }
 
-    /// Pictures from the photo library. A PNG or JPEG within the limit is sent as it is; anything else (HEIC, a
-    /// very large photo) is made into a JPEG of at most 4096 points a side.
-    static func pictures(_ items: [PhotosPickerItem], now: Date = Date()) async -> [TeamChosenFile] {
+    /// Keep the original PNG or JPEG when it fits, or make a smaller JPEG for the draft.
+    nonisolated static func pictures(_ items: [PhotosPickerItem], draft: [Int], now: Date = Date()) async -> [TeamChosenFile] {
         let stamp = now.formatted(.iso8601.year().month().day().dateSeparator(.dash)) + " " + now.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits)).replacingOccurrences(of: ":", with: ".")
-        var files: [TeamChosenFile] = []
+        var prepared = TeamAttachments.Preparation(draft: draft)
         for (index, item) in items.enumerated() {
+            guard !Task.isCancelled else { break }
             let base = "Photo \(stamp)" + (items.count > 1 ? " \(index + 1)" : "")
-            guard let data = try? await item.loadTransferable(type: Data.self) else {
-                files.append(TeamChosenFile(name: base + ".jpg", type: "image/jpeg", data: Data(), error: "ATTACHMENT_UNREADABLE")); continue
+            if prepared.full {
+                prepared.append(.init(name: base + ".jpg", type: "image/jpeg", data: Data(), error: "ATTACHMENT_COUNT"))
+            } else if let picture = try? await item.loadTransferable(type: TeamPickedPicture.self) {
+                prepared.append(picture.chosen(name: base))
+            } else {
+                prepared.append(.init(name: base + ".jpg", type: "image/jpeg", data: Data(), error: "ATTACHMENT_UNREADABLE"))
             }
-            files.append(await Task.detached(priority: .userInitiated) {
-                if let type = TeamAttachments.pictureType(data), data.count <= TeamAttachments.fileBytes {
-                    return TeamChosenFile(name: base + (type == "image/png" ? ".png" : ".jpg"), type: type, data: data)
-                }
-                guard let jpeg = TeamPictures.jpeg(data, side: 4096) else { return TeamChosenFile(name: base + ".jpg", type: "image/jpeg", data: Data(), error: "ATTACHMENT_TYPE") }
-                return TeamChosenFile(name: base + ".jpg", type: "image/jpeg", data: jpeg)
-            }.value)
         }
-        return files
+        return prepared.files
+    }
+
+    nonisolated static func videos(_ items: [PhotosPickerItem], draft: [Int]) async -> [TeamChosenFile] {
+        var prepared = TeamAttachments.Preparation(draft: draft)
+        for (index, item) in items.enumerated() {
+            guard !Task.isCancelled else { break }
+            let name = "Video \(index + 1).mp4"
+            if prepared.full {
+                prepared.append(.init(name: name, type: "video/mp4", data: Data(), error: "ATTACHMENT_COUNT"))
+            } else if let picked = try? await item.loadTransferable(type: TeamPickedVideo.self) {
+                prepared.append(await picked.chosen())
+            } else {
+                prepared.append(.init(name: name, type: "video/mp4", data: Data(), error: "ATTACHMENT_UNREADABLE"))
+            }
+        }
+        return prepared.files
+    }
+}
+
+private struct TeamPickedPicture: Transferable {
+    let type: String
+    let data: Data
+    var error: String? = nil
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { file in
+            // The picker owns the URL. Finish reading or downsampling before the import completes.
+            try Task.checkCancellation()
+            let url = file.file
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+            if (size ?? 0) <= TeamAttachments.fileBytes {
+                let source = try FileHandle(forReadingFrom: url)
+                defer { try? source.close() }
+                if let head = try source.read(upToCount: 8), let type = TeamAttachments.pictureType(head) {
+                    try source.seek(toOffset: 0)
+                    let data = try source.read(upToCount: TeamAttachments.fileBytes + 1) ?? Data()
+                    if data.count <= TeamAttachments.fileBytes { return Self(type: type, data: data) }
+                }
+            }
+            try Task.checkCancellation()
+            if let jpeg = TeamPictures.jpeg(url, side: 4096) { return Self(type: "image/jpeg", data: jpeg) }
+            return Self(type: "image/jpeg", data: Data(), error: "ATTACHMENT_TYPE")
+        }
+    }
+
+    func chosen(name: String) -> TeamChosenFile {
+        TeamChosenFile(name: name + (type == "image/png" ? ".png" : ".jpg"), type: type, data: data, error: error)
     }
 }
 
@@ -58,14 +119,19 @@ enum TeamPictures {
     /// The picture no larger than `side` pixels a side, upright.
     static func small(_ data: Data, side: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        return small(source, side: side)
+    }
+
+    private static func small(_ source: CGImageSource, side: Int) -> CGImage? {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: side, kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary)
     }
 
-    static func jpeg(_ data: Data, side: Int) -> Data? {
-        guard let image = small(data, side: side) else { return nil }
+    static func jpeg(_ url: URL, side: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = small(source, side: side) else { return nil }
         let out = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
@@ -78,12 +144,19 @@ enum TeamPictures {
 enum TeamFileStore {
     private static var root: URL { FileManager.default.temporaryDirectory.appendingPathComponent("TeamFiles", isDirectory: true) }
 
-    static func write(_ data: Data, name: String) throws -> URL {
+    nonisolated static func write(_ data: Data, name: String) async throws -> URL {
+        try Task.checkCancellation()
         let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent(TeamAttachments.name(name))
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
-        return url
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            try Task.checkCancellation()
+            return url
+        } catch {
+            remove(url)
+            throw error
+        }
     }
 
     static func remove(_ url: URL) { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -94,25 +167,42 @@ enum TeamFileStore {
 
 /// The "add files" button of the message box: pictures from the photo library or documents from Files.
 struct TeamAttachButton: View {
+    @Environment(\.scenePhase) private var scene
     let disabled: Bool
     let canAttach: Bool
+    let draftSizes: [Int]
+    @Binding var preparing: Bool
+    var media = false
+    var onDictate: (() -> Void)? = nil
     let onChosen: (([TeamChosenFile]) -> Void)?
     let onMention: (() -> Void)?
     let onFormat: (TeamTextStyle) -> Void
 
     @State private var showPhotos = false
     @State private var showDocuments = false
+    @State private var showVideos = false
+    @State private var camera = false
+    @State private var cameraProblem = false
+    @State private var cameraPermission: Task<Void, Never>?
+    @State private var videos: [PhotosPickerItem] = []
+    @State private var readingTask: Task<Void, Never>?
     @State private var photos: [PhotosPickerItem] = []
-    @State private var reading = false
 
     var body: some View {
         Menu {
             if onChosen != nil {
                 Button("teams_file_add_photos", systemImage: "photo.on.rectangle") { showPhotos = true }
-                    .disabled(!canAttach || reading)
+                    .disabled(!canAttach || preparing)
+                if media {
+                    Button("teams_media_add_video", systemImage: "play.rectangle") { showVideos = true }.disabled(!canAttach || preparing)
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        Button("teams_media_shoot", systemImage: "video") { requestCamera() }.disabled(!canAttach || preparing)
+                    }
+                }
                 Button("teams_file_add_documents", systemImage: "folder") { showDocuments = true }
-                    .disabled(!canAttach || reading)
+                    .disabled(!canAttach || preparing)
             }
+            if let onDictate { Button("composer_record", systemImage: "mic", action: onDictate) }
             if let onMention {
                 Button("teams_composer_mention", systemImage: "at", action: onMention)
                     .accessibilityIdentifier("teams.composer.ask")
@@ -125,7 +215,7 @@ struct TeamAttachButton: View {
             .menuOrder(.fixed)
         } label: {
             Group {
-                if reading { ProgressView() } else { Image(systemName: "plus").font(.title3.weight(.medium)) }
+                if preparing { ProgressView() } else { Image(systemName: "plus").font(.title3.weight(.medium)) }
             }
             .minimumHitTarget()
         }
@@ -133,24 +223,73 @@ struct TeamAttachButton: View {
         .disabled(disabled)
         .accessibilityLabel(Text("teams_composer_add"))
         .accessibilityIdentifier("teams.composer.attach")
-        .photosPicker(isPresented: $showPhotos, selection: $photos, maxSelectionCount: TeamAttachments.messageFiles, matching: .images)
+        .photosPicker(isPresented: $showPhotos, selection: $photos, maxSelectionCount: TeamAttachments.messageFiles,
+                      matching: .images, preferredItemEncoding: .current)
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             photos = []
-            read { await TeamFileReader.pictures(items) }
+            let sizes = draftSizes
+            read { await TeamFileReader.pictures(items, draft: sizes) }
         }
-        .fileImporter(isPresented: $showDocuments, allowedContentTypes: TeamFileReader.documentTypes, allowsMultipleSelection: true) { result in
+        .photosPicker(isPresented: $showVideos, selection: $videos, maxSelectionCount: TeamAttachments.messageFiles, matching: .videos)
+        .onChange(of: videos) { _, items in
+            guard !items.isEmpty else { return }
+            videos = []
+            let sizes = draftSizes
+            read { await TeamFileReader.videos(items, draft: sizes) }
+        }
+        .fullScreenCover(isPresented: $camera) {
+            TeamVideoCamera { url in
+                camera = false
+                if let url {
+                    read {
+                        defer { try? FileManager.default.removeItem(at: url) }
+                        return [await TeamVideo.chosen(url, name: String(localized: "teams_media_shoot") + " \(UUID().uuidString.prefix(8)).mp4")]
+                    }
+                }
+            }.ignoresSafeArea()
+        }
+        .inboxReadCovered(showPhotos || showVideos || showDocuments || camera || cameraProblem)
+        .alert("teams_media_camera_denied", isPresented: $cameraProblem) { Button("common_close", role: .cancel) {} }
+        .onChange(of: scene) { _, phase in
+            if phase == .background {
+                cameraPermission?.cancel()
+                camera = false
+            }
+        }
+        .onDisappear {
+            readingTask?.cancel()
+            cameraPermission?.cancel()
+            preparing = false
+        }
+        .fileImporter(isPresented: $showDocuments, allowedContentTypes: TeamFileReader.documentTypes + (media ? [.mpeg4Movie, .quickTimeMovie, .wav] : []), allowsMultipleSelection: true) { result in
             guard case let .success(urls) = result, !urls.isEmpty else { return }
-            read { await TeamFileReader.documents(urls) }
+            let allowMedia = media, sizes = draftSizes
+            read { await TeamFileReader.documents(urls, media: allowMedia, draft: sizes) }
+        }
+    }
+
+    private func requestCamera() {
+        cameraPermission?.cancel()
+        cameraPermission = Task {
+            guard UIImagePickerController.isSourceTypeAvailable(.camera) else { return }
+            let allowed = await AVCaptureDevice.requestAccess(for: .video)
+            guard !Task.isCancelled else { return }
+            if allowed {
+                _ = await AVAudioApplication.requestRecordPermission()
+                if !Task.isCancelled { camera = true }
+            } else { cameraProblem = true }
         }
     }
 
     private func read(_ load: @escaping @Sendable () async -> [TeamChosenFile]) {
-        reading = true
-        Task {
+        guard !preparing else { return }
+        preparing = true
+        readingTask = Task {
             let files = await load()
-            reading = false
+            guard !Task.isCancelled else { return }
             onChosen?(files)
+            preparing = false
         }
     }
 }
@@ -162,17 +301,24 @@ struct TeamDraftFilesView: View {
     let files: [TeamDraftFile]
     let refusals: [TeamFileRefusal]
     let onRemove: (String) -> Void
+    let onRetry: (String) -> Void
     let onDismissRefusals: () -> Void
 
     var body: some View {
         if !files.isEmpty || !refusals.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(files) { file in row(file) }
+                ForEach(files) { file in
+                    row(file)
+                    if let voice = file.voicePreview { TeamDraftVoicePreview(data: voice) }
+                }
                 if !refusals.isEmpty {
                     HStack(alignment: .top, spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(refusals) { refusal in
                                 Text("\(Text(verbatim: refusal.name + ": ").fontWeight(.semibold))\(Text(LocalizedStringKey(TeamsErrors.key(refusal.code))))").font(.caption)
+                                if let size = refusal.byteLength, let limit = sizeLimit(refusal.code) {
+                                    Text(verbatim: "\(TeamAttachments.size(size)) / \(TeamAttachments.size(limit))").font(.caption)
+                                }
                             }
                         }
                         .foregroundStyle(.orange)
@@ -192,6 +338,14 @@ struct TeamDraftFilesView: View {
         }
     }
 
+    private func sizeLimit(_ code: String) -> Int? {
+        switch code {
+        case "ATTACHMENT_TOO_LARGE": TeamAttachments.fileBytes
+        case "ATTACHMENT_TOTAL": TeamAttachments.messageBytes
+        default: nil
+        }
+    }
+
     private func row(_ file: TeamDraftFile) -> some View {
         HStack(spacing: 8) {
             Image(systemName: TeamFileIcon.name(file.mime)).foregroundStyle(.secondary).frame(width: iconWidth).accessibilityHidden(true)
@@ -208,6 +362,11 @@ struct TeamDraftFilesView: View {
                 }
             }
             Spacer(minLength: 8)
+            if file.retryable {
+                Button("common_retry") { onRetry(file.uploadId) }
+                    .font(.caption)
+                    .minimumHitTarget()
+            }
             Button { onRemove(file.uploadId) } label: {
                 // The row keeps its height; the button's 44 x 44 hit area overlaps the row's padding (U6).
                 Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -227,6 +386,8 @@ enum TeamFileIcon {
     static func name(_ mime: String) -> String {
         switch mime {
         case "image/png", "image/jpeg": "photo"
+        case "audio/wav": "waveform"
+        case "video/mp4": "play.rectangle"
         case "application/pdf": "doc.richtext"
         default: "doc.text"
         }
@@ -246,6 +407,7 @@ struct TeamMessageFilesView: View {
     let context: TeamConversationContext
 
     @State private var opening: String?
+    @State private var openingTask: Task<Void, Never>?
     @State private var preview: URL?
     /// Why a file could not be opened, by attachment id.
     @State private var failures: [String: String] = [:]
@@ -256,10 +418,15 @@ struct TeamMessageFilesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(message.files) { file in
-                if file.revoked == true { takenBack(file) } else { row(file) }
+                if file.revoked == true { takenBack(file) }
+                else if file.isMedia {
+                    TeamReceivedMedia(file: file, model: context.model, onRevoke: mine ? { takingBack = file } : nil)
+                } else { row(file) }
             }
         }
         .quickLookPreview($preview)
+        .onDisappear { openingTask?.cancel() }
+        .inboxReadCovered(preview != nil || takingBack != nil)
         .onChange(of: preview) { old, new in if new == nil, let old { TeamFileStore.remove(old) } }
         .confirmationDialog(Text("teams_file_take_back_confirm \(takingBack?.name ?? "")"), isPresented: Binding(get: { takingBack != nil }, set: { if !$0 { takingBack = nil } }),
                             titleVisibility: .visible, presenting: takingBack) { file in
@@ -327,11 +494,14 @@ struct TeamMessageFilesView: View {
         guard opening == nil else { return }
         opening = file.attachmentId; failures[file.attachmentId] = nil
         let model = context.model
-        Task {
-            defer { opening = nil }
+        openingTask = Task {
+            defer { opening = nil; openingTask = nil }
             do {
                 let data = try await model.download(file)
-                preview = try await Task.detached { try TeamFileStore.write(data, name: file.name) }.value
+                let url = try await TeamFileStore.write(data, name: file.name)
+                if Task.isCancelled { TeamFileStore.remove(url); return }
+                preview = url
+            } catch where Task.isCancelled {
             } catch {
                 failures[file.attachmentId] = (error as? TeamMessageFailure)?.code ?? "ATTACHMENT_UNREADABLE"
             }
@@ -370,6 +540,7 @@ private struct TeamInlinePicture: View {
                   let small = await Task.detached(priority: .utility, operation: { TeamPictures.small(data, side: 720) }).value else {
                 failed = !Task.isCancelled; return
             }
+            guard !Task.isCancelled else { return }
             model.pictures.setObject(small, forKey: file.attachmentId as NSString)
             image = small
         }

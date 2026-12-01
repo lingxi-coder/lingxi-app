@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { isUnread, type InboxItem } from '../../../../packages/inbox/contracts';
 import { inboxErrorText } from '../../../../packages/inbox/errors';
+import { useNotificationCount } from '../../../../packages/inbox/NotificationCenter';
+import { teamsText } from '../../../../packages/teams/i18n';
+import { formatListTime } from '../../../../packages/teams/stream';
 import type { ChatTarget } from '../app/router';
 import { IconChat, IconGlobe, IconMoon, IconSun } from '../components/Icons';
 import type { Locale } from '../utils/locale';
@@ -13,8 +16,11 @@ export interface ChatSidebarProps {
   target: ChatTarget;
   rows: readonly InboxItem[];
   agentChats: readonly AgentChatSummary[];
+  messageBadge: number;
   /** The inbox could not be listed: its error code. */
   rowsError?: string;
+  loadingRows?: boolean;
+  onMoreRows?(): void;
   account: string;
   onNewChat(): void;
   onOpenAgent(id: string): void;
@@ -46,9 +52,11 @@ function Section({ title, children, empty }: { title: string; children: ReactNod
 const initial = (text: string) => (text.trim()[0] ?? '·').toUpperCase();
 
 export function ChatSidebar(props: ChatSidebarProps) {
-  const { locale, target, rows, agentChats } = props;
+  const notificationCount = useNotificationCount();
+  const { locale, target, rows, agentChats, messageBadge } = props;
   const zh = locale === 'zh';
   const t = (en: string, cn: string) => zh ? cn : en;
+  const teamText = teamsText(locale);
   const [menu, setMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null);
   const items = () => [...(menuRef.current?.querySelectorAll<HTMLElement>('[role=menuitem]') ?? [])];
@@ -75,16 +83,29 @@ export function ChatSidebar(props: ChatSidebarProps) {
   const bySection: Record<ChatSection, InboxItem[]> = { teams: [], friends: [], bots: [], computers: [] };
   for (const row of rows) if (!row.archived) bySection[sectionOf(row)].push(row);
 
+  const now = Date.now();
   const rowItem = (row: InboxItem) => {
     const destination = destinationOf(row);
     const unread = isUnread(row);
-    const subtitle = row.preview || (row.sourceLabel && row.sourceLabel !== row.title ? row.sourceLabel : '');
+    const count = row.unreadCount > 99 ? '99+' : String(row.unreadCount);
+    const subtitle = row.previewRecalled ? teamText('teams_message_recalled')
+      : row.preview || (row.sourceLabel !== row.title ? row.sourceLabel : '');
+    const activity = new Date(row.lastActivityAt);
+    const at = row.lastActivityAt > 0 && Number.isFinite(activity.getTime()) ? activity.toISOString() : undefined;
     return <li key={row.key}>
-      <button type="button" className="chat-side-row" aria-current={isOpen(row, target) ? 'page' : undefined} disabled={!destination}
+      <button type="button" className="chat-side-row" data-unread={unread || undefined} aria-current={isOpen(row, target) ? 'page' : undefined} disabled={!destination}
         onClick={() => destination && props.onOpenRow(destination)}>
         <span className="chat-side-avatar" aria-hidden="true">{initial(row.title)}</span>
-        <span className="chat-side-text"><span className="chat-side-title">{row.title || t('Chat', '对话')}</span>{subtitle ? <span className="chat-side-sub">{subtitle}</span> : null}</span>
-        {unread ? <span className="chat-side-unread" aria-label={row.unreadCount > 0 ? t(`${row.unreadCount} unread`, `${row.unreadCount} 条未读`) : t('Unread', '未读')}>{row.unreadCount > 99 ? '99+' : row.unreadCount || ''}</span> : null}
+        <span className="chat-side-text">
+          <span className="chat-side-line">
+            <span className="chat-side-title">{row.title || t('Chat', '对话')}</span>
+            {at && <time dateTime={at}>{formatListTime(at, now, locale)}</time>}
+          </span>
+          {(subtitle || unread) && <span className="chat-side-line">
+            <span className="chat-side-sub">{subtitle}</span>
+            {unread && <span className="chat-side-unread" role="img" aria-label={row.unreadCount > 0 ? teamText('tw_unread_fmt', count) : teamText('inbox_unread')}>{row.unreadCount > 0 ? count : ''}</span>}
+          </span>}
+        </span>
       </button>
     </li>;
   };
@@ -108,6 +129,18 @@ export function ChatSidebar(props: ChatSidebarProps) {
       </a>
     </div>
     <button type="button" className="chat-side-new" onClick={props.onNewChat}><IconChat width={18} height={18} />{t('New chat', '开启新对话')}</button>
+    <div className="chat-side-destinations">
+      <button type="button" className="chat-side-row" aria-current={target.kind === 'messages' ? 'page' : undefined}
+        aria-label={messageBadge > 0 ? t(`Messages, ${messageBadge} unread`, `消息，${messageBadge} 条未读`) : undefined}
+        onClick={() => props.onOpen('/inbox')}>
+        {t('Messages', '消息')}
+        {messageBadge > 0 ? <span className="chat-side-unread" aria-hidden="true">{messageBadge}</span> : null}
+      </button>
+      <button type="button" className="chat-side-row" aria-current={target.kind === 'notifications' ? 'page' : undefined} onClick={() => props.onOpen('/notifications')}>
+        {t('Notifications', '通知')}
+        {notificationCount > 0 ? <span className="chat-side-unread" aria-label={t(`${notificationCount} unseen`, `${notificationCount} 条未看`)}>{notificationCount}</span> : null}
+      </button>
+    </div>
     <div className="chat-side-scroll">
       {props.rowsError ? <p className="chat-side-empty" role="alert">{inboxErrorText(props.rowsError, zh)}</p> : null}
       <Section title={t('Agent', 'Agent 对话')}>{agentItems}</Section>
@@ -115,6 +148,9 @@ export function ChatSidebar(props: ChatSidebarProps) {
       <Section title={t('Friends', '好友')}>{bySection.friends.map(rowItem)}</Section>
       <Section title="Bot">{bySection.bots.map(rowItem)}</Section>
       <Section title={t('My computers', '我的电脑')}>{bySection.computers.map(rowItem)}</Section>
+      {props.onMoreRows && <button className="chat-side-row chat-side-more" type="button" disabled={props.loadingRows} onClick={props.onMoreRows}>
+        {t('Show more conversations', '显示更多会话')}
+      </button>}
     </div>
     <div className="chat-side-account" ref={menuRef}>
       <button ref={trigger} type="button" className="chat-side-me" aria-expanded={menu} aria-haspopup="menu" onClick={() => setMenu(open => !open)}>

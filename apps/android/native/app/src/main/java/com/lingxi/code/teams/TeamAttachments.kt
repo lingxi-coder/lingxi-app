@@ -2,14 +2,17 @@ package com.lingxi.code.teams
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Base64
 
 /**
  * A file as a Team message carries it (Desktop `packages/teams/attachments.ts`). [revoked]: its sender took it back and its bytes
- * are gone. The bytes are read through the service every time, so they are only ever shown to someone who reads that conversation now.
+ * are inaccessible. The bytes are read through the service every time, so they are only ever shown to someone who reads that conversation now.
  */
 internal data class TeamMessageAttachment(val attachmentId: String, val name: String, val mime: String, val byteLength: Int, val sha256: String, val revoked: Boolean = false) {
+    val isMedia get() = mime == "audio/wav" || mime == "video/mp4"
     val isImage get() = mime == "image/png" || mime == "image/jpeg"
     companion object {
         /** The files of one stored message, read strictly: a list that breaks the contract fails the message, as any other bad field does. */
@@ -44,23 +47,28 @@ internal data class TeamReadFile(val attachmentId: String, val name: String) {
 }
 
 /** A file in an unsent message. [sent] is how many of its bytes the service has; [error] is the service's code, or a local one, when it failed. */
-internal data class TeamDraftFile(val uploadId: String, val name: String, val mime: String, val byteLength: Int, val state: State = State.Uploading, val sent: Int = 0, val error: String? = null) {
+internal data class TeamDraftFile(val uploadId: String, val name: String, val mime: String, val byteLength: Int, val state: State = State.Uploading, val sent: Int = 0, val error: String? = null, val voicePreview: ByteArray? = null, val retryable: Boolean = false) {
     enum class State { Uploading, Ready, Failed }
 }
 
 /** A file the viewer chose, read into memory. [error]: it could not be read or made into a kind Teams takes. */
-internal class TeamChosenFile(val name: String, val type: String, val bytes: ByteArray, val error: String? = null)
+internal class TeamChosenFile(val name: String, val type: String, val bytes: ByteArray, val error: String? = null, val sourceSize: Long? = null)
 
 /** A chosen file that did not go into the message, and why. */
-internal data class TeamFileRefusal(val name: String, val code: String)
+internal data class TeamFileRefusal(val name: String, val code: String, val byteLength: Long? = null)
 
 /** The rules for files in a Team message. No Android types, so they are tested on the JVM; iOS has the same in `TeamAttachments.swift`. */
 internal object TeamAttachments {
     const val PART_BYTES = 700 * 1024
     const val FILE_BYTES = 10 * 1024 * 1024
+    const val MAX_PARTS = (FILE_BYTES + PART_BYTES - 1) / PART_BYTES
+    const val ENCODED_PART_BYTES = 4 * ((PART_BYTES + 2) / 3)
+    const val UPLOAD_BATCH_PARTS = 3
+    const val DOWNLOAD_BATCH_PARTS = 5
     const val MESSAGE_FILES = 5
     const val MESSAGE_BYTES = 20 * 1024 * 1024
-    val TYPES = listOf("image/png", "image/jpeg", "application/pdf", "text/plain")
+    val TYPES = listOf("image/png", "image/jpeg", "application/pdf", "text/plain", "audio/wav", "video/mp4")
+    fun supportsMedia(kind: String): Boolean = kind == "channel" || kind == "dm" || kind == "bot_dm"
     /** What the system's file chooser is asked for. A picture of another kind is made into a JPEG; anything else that gets through is refused with the reason. */
     val CHOOSER_TYPES = arrayOf("image/*", "application/pdf", "text/plain", "text/markdown", "text/csv", "text/comma-separated-values")
     private val TEXT_ENDINGS = setOf("txt", "md", "markdown", "csv", "log")
@@ -68,14 +76,17 @@ internal object TeamAttachments {
     /** The type a file is sent as, from what the system says about it and from its name; null for a kind of file Teams does not take. */
     fun type(name: String, declared: String): String? {
         when (val given = declared.lowercase().substringBefore(';').trim()) {
-            "image/png", "image/jpeg", "application/pdf" -> return given
+            "image/png", "image/jpeg", "application/pdf", "audio/wav", "video/mp4" -> return given
+            "audio/x-wav", "audio/wave", "audio/vnd.wave" -> return "audio/wav"
             "image/jpg" -> return "image/jpeg"
             "text/plain", "text/markdown", "text/csv" -> return "text/plain"
-            "" -> Unit
+            "", "application/octet-stream" -> Unit
             else -> return null
         }
         val ending = if ('.' in name) name.substringAfterLast('.').lowercase() else ""
         return when (ending) {
+            "mp4" -> "video/mp4"
+            "wav" -> "audio/wav"
             "png" -> "image/png"
             "jpg", "jpeg" -> "image/jpeg"
             "pdf" -> "application/pdf"
@@ -103,7 +114,9 @@ internal object TeamAttachments {
     }
 
     /** 1.4 MB, 320 KB, 12 B. */
-    fun size(bytes: Int): String = when {
+    fun size(bytes: Int): String = size(bytes.toLong())
+
+    fun size(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> { val tenths = Math.round(bytes / (1024.0 * 1024.0) * 10); if (tenths % 10 == 0L) "${tenths / 10} MB" else "${tenths / 10}.${tenths % 10} MB" }
         bytes >= 1024 -> "${Math.round(bytes / 1024.0)} KB"
         else -> "$bytes B"
@@ -130,10 +143,73 @@ internal object TeamAttachments {
                 total + file.size > MESSAGE_BYTES -> "ATTACHMENT_TOTAL"
                 else -> null
             }
-            if (code != null) refused += TeamFileRefusal(sendName, code)
+            if (code != null) {
+                val size = when (code) {
+                    "ATTACHMENT_TOO_LARGE" -> file.size.toLong()
+                    "ATTACHMENT_TOTAL" -> total + file.size
+                    else -> null
+                }
+                refused += TeamFileRefusal(sendName, code, size)
+            }
             else { accepted += Accepted(index, sendName, mime!!); count += 1; total += file.size }
         }
         return Admission(accepted, refused)
+    }
+
+    class Preparation(draft: List<Int>) {
+        private val sizes = draft.toMutableList()
+        private val prepared = mutableListOf<TeamChosenFile>()
+        val files: List<TeamChosenFile> get() = prepared
+        val full: Boolean get() = sizes.size >= MESSAGE_FILES
+
+        fun add(file: TeamChosenFile) {
+            if (file.error != null) {
+                prepared += file
+                return
+            }
+            val admission = admit(sizes, listOf(Picked(file.name, file.type, file.bytes.size)))
+            val refusal = admission.refused.firstOrNull()
+            if (refusal != null) {
+                prepared += TeamChosenFile(file.name, file.type, ByteArray(0), refusal.code, refusal.byteLength)
+            } else if (admission.accepted.first().mime == "audio/wav" && !isVoiceWav(file.bytes)) {
+                prepared += TeamChosenFile(file.name, file.type, ByteArray(0), "ATTACHMENT_VOICE_FORMAT")
+            } else {
+                sizes += file.bytes.size
+                prepared += file
+            }
+        }
+    }
+
+    /** The PCM format shared by the recorder and the upload validator. */
+    fun isVoiceWav(bytes: ByteArray): Boolean {
+        if (bytes.size < 46) return false
+        val view = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        fun u16(at: Int) = view.getShort(at).toInt() and 0xffff
+        fun u32(at: Int) = view.getInt(at).toLong() and 0xffffffffL
+        if (view.getInt(0) != 0x46464952 || view.getInt(8) != 0x45564157 || u32(4) != (bytes.size - 8).toLong()) return false
+        var at = 12
+        var format = false
+        var samples = false
+        while (at < bytes.size) {
+            if (at + 8 > bytes.size) return false
+            val size = u32(at + 4)
+            val start = at + 8
+            val end = start + size + size % 2
+            if (end > bytes.size) return false
+            when (view.getInt(at)) {
+                0x20746d66 -> { // fmt
+                    if (format || size < 16 || u16(start) != 1 || u16(start + 2) != 1 || u32(start + 4) != 16_000L ||
+                        u32(start + 8) != 32_000L || u16(start + 12) != 2 || u16(start + 14) != 16) return false
+                    format = true
+                }
+                0x61746164 -> { // data
+                    if (samples || !format || size == 0L || size % 2 != 0L || size > 60 * 32_000L) return false
+                    samples = true
+                }
+            }
+            at = end.toInt()
+        }
+        return format && samples
     }
 
     fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -142,13 +218,49 @@ internal object TeamAttachments {
     fun isFinal(code: String): Boolean = code.startsWith("UPLOAD_") || code.startsWith("ATTACHMENT_") || code.startsWith("INVALID_") ||
         code in setOf("CONVERSATION_REQUIRED", "MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "SIGN_IN_REQUIRED", "REQUEST_TOO_LARGE", "COMMAND_ID_CONFLICT")
 
-    /** A file of a message put together from its parts and checked against what the message says it is. */
-    fun assemble(parts: List<String>, file: TeamMessageAttachment): ByteArray {
-        val out = java.io.ByteArrayOutputStream(file.byteLength)
-        for (part in parts) out.write(try { Base64.getDecoder().decode(part) } catch (_: IllegalArgumentException) { throw TeamMessageFailure("ATTACHMENT_DAMAGED") })
-        val bytes = out.toByteArray()
-        if (bytes.size != file.byteLength || sha256Hex(bytes) != file.sha256) throw TeamMessageFailure("ATTACHMENT_DAMAGED")
-        return bytes
+    fun boundedInt(value: Any?, range: IntRange): Int? {
+        val number = value as? Number ?: return null
+        val integer = number.toInt()
+        return integer.takeIf { it in range && number.toDouble() == it.toDouble() }
+    }
+
+    /** Assembles each page into the same exact-sized buffer and checks the whole file against the message. */
+    class Download(private val file: TeamMessageAttachment) {
+        private val bytes = ByteArray(file.byteLength.takeIf { it in 1..FILE_BYTES } ?: damaged())
+        private var totalParts: Int? = null
+        private var written = 0
+        var nextIndex = 0
+            private set
+        val complete get() = nextIndex == totalParts
+
+        fun append(page: JSONObject) {
+            val parts = boundedInt(page.opt("parts"), 1..MAX_PARTS) ?: damaged()
+            val index = boundedInt(page.opt("index"), 0 until parts) ?: damaged()
+            val data = page.optJSONArray("data") ?: damaged()
+            if (page.opt("attachmentId") != file.attachmentId || index != nextIndex ||
+                (totalParts != null && parts != totalParts) ||
+                data.length() !in 1..minOf(DOWNLOAD_BATCH_PARTS, parts - index)
+            ) damaged()
+
+            val decoder = Base64.getDecoder()
+            for (partIndex in 0 until data.length()) {
+                val encoded = data.opt(partIndex) as? String ?: damaged()
+                if (encoded.length !in 4..ENCODED_PART_BYTES) damaged()
+                val part = try { decoder.decode(encoded) } catch (_: IllegalArgumentException) { damaged() }
+                if (part.size !in 1..minOf(PART_BYTES, bytes.size - written)) damaged()
+                part.copyInto(bytes, written)
+                written += part.size
+            }
+            totalParts = parts
+            nextIndex += data.length()
+        }
+
+        fun finish(): ByteArray {
+            if (!complete || written != bytes.size || sha256Hex(bytes) != file.sha256) damaged()
+            return bytes
+        }
+
+        private fun damaged(): Nothing = throw TeamMessageFailure("ATTACHMENT_DAMAGED")
     }
 
     /** What a picture's bytes are: `image/png` or `image/jpeg` by their first bytes, null for anything else (which is made into a JPEG before it is sent). */

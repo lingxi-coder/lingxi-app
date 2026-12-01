@@ -552,6 +552,55 @@ async function main() {
   assert.equal((await host.list()).filter(row => row.authoring?.sourceDirectory === uncertainSource.projectPath).length, 1);
   await host.store.core.request({ op: 'remove', appId: committed[0]!.id });
 
+  const schemaSource = await nativeSource('schema-upgrade');
+  await host.request({ action: 'prepareAuthoring', session: schemaSource });
+  const schemaStage = join(host.store.importsRoot, 'schema-upgrade');
+  await fs.mkdir(schemaStage);
+  const writeSchemaRelease = async (version: number, heading: string) => {
+    await fs.writeFile(join(schemaStage, 'lingxi-app.json'), JSON.stringify({
+      schema: 2, targets: nativeTargets, name: 'Schema upgrade', entry: { type: 'static', path: 'index.html' },
+      dataSchema: { version, compatibleFrom: 1 },
+    }));
+    await fs.writeFile(join(schemaStage, 'index.html'), `<!doctype html><h1>${heading}</h1>`);
+  };
+  await writeSchemaRelease(1, 'Original release');
+  const schemaApp = await tool({ action: 'publish', staged_path: schemaStage, source_path: schemaSource.projectPath, source_session: schemaSource });
+  await tool({ action: 'start', id: schemaApp.id });
+  const schemaWindow = () => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().startsWith(`lingxi-app://${schemaApp.id}/`))!;
+  await schemaWindow().webContents.executeJavaScript("localStorage.setItem('old-data', 'retained')");
+  await host.request({ action: 'stop', id: schemaApp.id });
+
+  await writeSchemaRelease(2, 'Requires data migration');
+  const blocked = await publishUpdate(schemaApp.id, { staged_path: schemaStage });
+  assert.equal(blocked.revision, 2);
+  assert.equal(blocked.currentRevision, 1);
+  assert.deepEqual(blocked.dataMigrationRequired, { from: 1, to: 2 });
+  assert.match(blocked.warnings[0], /requires a verified data migration/);
+  await until(() => library.webContents.executeJavaScript(`(() => {
+    const open = [...document.querySelectorAll('.local-app-tile-open')].find(button => button.textContent.includes('Schema upgrade'));
+    const notice = document.getElementById(open?.getAttribute('aria-describedby') || '')?.textContent;
+    return notice?.includes('v2') && notice.includes('v1');
+  })()`));
+  await assert.rejects(host.request({ action: 'useVersion', id: schemaApp.id, revision: 2, expectedCurrentRevision: 1 }),
+    { code: 'dataMigrationRequired' });
+
+  const opened = await tool({ action: 'start', id: schemaApp.id });
+  assert.deepEqual([opened.latestRevision, opened.currentRevision, opened.runningRevision], [2, 1, 1]);
+  assert.deepEqual(opened.dataMigrationRequired, { from: 1, to: 2 });
+  assert.equal(await schemaWindow().webContents.executeJavaScript("localStorage.getItem('old-data')"), 'retained');
+  await host.request({ action: 'repair', id: schemaApp.id });
+  assert.equal(await schemaWindow().webContents.executeJavaScript("document.querySelector('h1').textContent"), 'Original release');
+
+  await writeSchemaRelease(1, 'Compatible update');
+  const compatible = await publishUpdate(schemaApp.id, { staged_path: schemaStage });
+  assert.equal(compatible.revision, 3);
+  assert.deepEqual(compatible.warnings, []);
+  const upgraded = await tool({ action: 'start', id: schemaApp.id });
+  assert.deepEqual([upgraded.latestRevision, upgraded.currentRevision, upgraded.runningRevision], [3, 3, 3]);
+  assert.equal(await schemaWindow().webContents.executeJavaScript("localStorage.getItem('old-data')"), 'retained');
+  await host.request({ action: 'useVersion', id: schemaApp.id, revision: 1, expectedCurrentRevision: 3 });
+  assert.equal(await schemaWindow().webContents.executeJavaScript("document.querySelector('h1').textContent"), 'Original release');
+
   await host.dispose(); library.destroy();
   trace('await host.dispose(); library.destroy();');
   process.stdout.write(JSON.stringify({ passed: true, library: true, backend: true, updates: true, grants: true, framework: Boolean(process.env.LINGXI_TEST_VITE_PROJECT) }) + '\n');

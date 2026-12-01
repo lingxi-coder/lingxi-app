@@ -184,6 +184,9 @@ export const strings = {
 
   // session
   sessionLoading: text('正在加载会话…', 'Loading the session…'),
+  conversationHistory: text('会话记录', 'Conversation history'),
+  emptyConversation: text('有什么可以帮你？', 'How can I help?'),
+  jumpToLatest: text('跳到最新消息', 'Jump to latest message'),
   sessionOffline: text('已离线，显示的是最后收到的内容。', 'Offline. Showing what was received last.'),
   sessionClosed: text('这个会话已不再共享。', 'This session is no longer shared.'),
   errUnknownSession: text('找不到这个会话。', 'That session could not be found.'),
@@ -222,6 +225,7 @@ export const strings = {
   send: text('发送', 'Send'),
   stop: text('停止', 'Stop'),
   attachImage: text('添加图片', 'Add image'),
+  removeFile: text('移除文件', 'Remove file'),
   removeImage: text('移除图片', 'Remove image'),
   imagesOnlyWhenIdle: text('运行中只能发送文字。', 'Only text can be sent while a turn is running.'),
   imageLimit: text('最多添加 {count} 张图片。', 'You can add up to {count} images.'),

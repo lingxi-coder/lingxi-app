@@ -3,6 +3,7 @@ package com.lingxi.code.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -90,6 +91,19 @@ internal fun Palette.toColorScheme(): ColorScheme {
         surfaceTint = accent,
     )
 }
+
+
+/**
+ * Outlined fields keep their resting border when focused. Material's default
+ * focused outline is the accent, which draws a blue frame around the field.
+ */
+@Composable
+fun lingxiOutlinedColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = LingXiTheme.palette.border,
+    unfocusedBorderColor = LingXiTheme.palette.border,
+    disabledBorderColor = LingXiTheme.palette.border.copy(alpha = 0.38f),
+    errorBorderColor = LingXiTheme.palette.danger,
+)
 
 /** The ink for content on [tone]: the palette's background or text colour, whichever contrasts more with it. */
 internal fun Palette.onTone(tone: Color): Color = if (contrastRatio(windowBg, tone) >= contrastRatio(text, tone)) windowBg else text

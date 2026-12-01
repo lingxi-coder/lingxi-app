@@ -245,16 +245,33 @@ test('legacy explicit directory watching respects monotonic reads and membership
   fake.emit(light!, { kind: 'read', conversationId: 'unknown', lastReadSeq: 9 });
   fake.conversations.set('team-bbbb', [conversation('chan-b', { lastSeq: 9, lastReadSeq: 2 }), conversation('other', { lastSeq: 3, lastReadSeq: 0 })]);
   fake.deliver(light!);
-  assert.equal(snapshot().unreadByTeam['team-bbbb'], 10);
+  assert.equal(snapshot().unreadByTeam['team-bbbb'], 8, 'a directory refresh keeps the higher read cursor');
   // Snapshots of another account or generation are ignored.
   light!.next({ uid: 'mallory', ...light!.scope, kind: 'directory', fromCache: false, conversations: [] });
   light!.next({ uid, teamId: 'team-bbbb', generation: 99, kind: 'directory', fromCache: false, conversations: [] });
-  assert.equal(snapshot().unreadByTeam['team-bbbb'], 10);
+  assert.equal(snapshot().unreadByTeam['team-bbbb'], 8);
+  const projection = { kind: 'read' as const, conversationId: 'chan-b', lastReadSeq: 4, unreadCount: 1, unreadSourceRevision: 9, unreadStateRevision: 3 };
+  fake.emit(light!, projection);
+  assert.equal(snapshot().unreadByTeam['team-bbbb'], 4, 'the projected incoming count excludes the viewer’s own messages');
+  fake.emit(light!, { ...projection, unreadCount: 5, unreadSourceRevision: 8, fromCache: true });
+  assert.equal(snapshot().unreadByTeam['team-bbbb'], 4);
   // A listener error stops that team's count; the next refresh starts it again.
   fake.emit(light!, { kind: 'error', error: 'MEMBERSHIP_REQUIRED' });
   assert.equal(light!.open, false); assert.equal('team-bbbb' in snapshot().unreadByTeam, false);
   await workspace.refresh();
   await until(() => fake.open('team-bbbb').length === 1 && 'team-bbbb' in snapshot().unreadByTeam, 'the restarted listener');
+});
+
+test('an inactive team changing membership generation drops its previous count while its new listener loads', async context => {
+  const { fake, workspace, snapshot } = workspaceFixture(() => {}, { maxWatchedTeams: 1 });
+  context.after(() => workspace.close());
+  await until(() => snapshot().unreadByTeam['team-bbbb'] === 2);
+  const originalWatch = fake.api.watchMessages;
+  fake.api.watchMessages = (scope, ...args) => scope.teamId === 'team-bbbb' && scope.generation === 3
+    ? () => {} : originalWatch(scope, ...args);
+  fake.teams = fake.teams.map(value => value.id === 'team-bbbb' ? { ...value, generation: 3 } : value);
+  await workspace.refresh();
+  assert.equal(snapshot().unreadByTeam['team-bbbb'], undefined);
 });
 
 test('unread: at most maxWatchedTeams other teams get a listener', async context => {
@@ -604,11 +621,30 @@ test('markRead: the open conversation goes through the controller, any other wit
   await until(() => snapshot().conversations.find(value => value.id === 'dm-a')?.lastSeq === 8, 'the new directory');
   assert.equal(await workspace.markRead('dm-a'), true);
   assert.deepEqual(reads().at(-1), { action: 'read', teamId: 'team-aaaa', generation: 1, conversationId: 'dm-a', lastReadSeq: 8 });
+  assert.equal(snapshot().conversations.find(row => row.id === 'dm-a')?.lastReadSeq, 8, 'the closed row also applies the acknowledged cursor');
   fake.messages = async () => { throw new Error('STALE_MEMBERSHIP'); };
   fake.conversations.set('team-aaaa', [conversation('chan-a', { lastSeq: 5, lastReadSeq: 5 }), conversation('dm-a', { kind: 'dm', lastSeq: 9, lastReadSeq: 3 })]);
   fake.deliver(fake.open('team-aaaa', 'chan-a')[0]!);
   await until(() => snapshot().conversations.find(value => value.id === 'dm-a')?.lastSeq === 9, 'the next directory');
   assert.equal(await workspace.markRead('dm-a'), false); assert.equal(snapshot().actionError, 'STALE_MEMBERSHIP');
+});
+
+test('explicit reads use the visible personal revisions for a closed DM and a channel whose history is still loading', async context => {
+  const calls: unknown[][] = [];
+  const { workspace, snapshot } = workspaceFixture(fake => {
+    const read = { lastSeq: 7, lastReadSeq: 7, unreadCount: 0, manualUnread: true, manualUnreadRevision: 4,
+      pendingActionRevision: 5, failureRevision: 6 };
+    fake.conversations.set('team-aaaa', [conversation('chan-a', read), conversation('dm-a', { kind: 'dm', ...read })]);
+    fake.api.readVisible = async (...args) => { calls.push(args); };
+  });
+  context.after(() => workspace.close());
+  await until(() => snapshot().conversations.length === 2);
+  assert.equal(await workspace.markRead('dm-a'), true);
+  workspace.selectConversation('chan-a');
+  assert.deepEqual(snapshot().messages, []);
+  assert.equal(await workspace.markRead(), true);
+  const team = { teamId: 'team-aaaa', generation: 1 };
+  assert.deepEqual(calls, [[team, 'dm-a', 7, 4, 5, 6], [team, 'chan-a', 7, 4, 5, 6]]);
 });
 
 test('drafts are kept per team and conversation until they are emptied', async context => {

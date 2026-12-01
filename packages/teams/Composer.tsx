@@ -6,7 +6,8 @@ import { ComposerActions, type FormatAction } from './ComposerActions';
 import { messageStyles, maxMessageFormats, type MessageFormat } from './message-format.js';
 import { editorRange, pasteMessageEditor, placeEditorCaret, readMessageEditor, replaceEditorFormats, restoreEditorRange, writeMessageEditor, type EditorDraft } from './message-editor.js';
 import { ChatTopbarTarget } from './ChatTopbar';
-import { ATTACHMENT_ACCEPT, PHOTO_ATTACHMENT_ACCEPT, type FileRefusal } from './attachments.js';
+import { ATTACHMENT_ACCEPT, ATTACHMENT_FILE_BYTES, ATTACHMENT_MESSAGE_BYTES, ATTACHMENT_MESSAGE_FILES, MEDIA_ATTACHMENT_ACCEPT, PHOTO_ATTACHMENT_ACCEPT, VIDEO_ATTACHMENT_ACCEPT, fileSize, supportsMediaAttachments, type FileRefusal } from './attachments.js';
+import { VoiceComposer } from './VoiceComposer';
 import { DraftFiles } from './MessageFiles';
 import { BotMemberDetails, botAvailabilityText } from './BotMemberDetails';
 import { messageErrorText } from './errors.js';
@@ -69,6 +70,7 @@ export interface ComposerProps {
   onAnswered(): void;
   /** Up arrow in an empty box: edit the viewer's newest message. */
   onEditLast(): void;
+  onAddData?(): void;
 }
 
 /**
@@ -79,7 +81,7 @@ export interface ComposerProps {
  * Files are added through the + menu, by pasting or by dropping them on the box. Each starts uploading at once for this
  * conversation and shows as a chip; the message can be sent once every file has arrived, and may be files alone.
  */
-export function Composer({ workspace, snapshot, conversation, label, locale, renderAvatar, editing, reply, answering, focusToken, onClearEditing, onClearReply, onClearAnswering, onAnswered, onEditLast }: ComposerProps): ReactElement {
+export function Composer({ workspace, snapshot, conversation, label, locale, renderAvatar, editing, reply, answering, focusToken, onClearEditing, onClearReply, onClearAnswering, onAnswered, onEditLast, onAddData }: ComposerProps): ReactElement {
   const t = useTeamsText(locale);
   const listId = useId();
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
@@ -95,8 +97,10 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
   const [formats, setFormats] = useState(() => workspace.draftFormats(conversation.id));
   const [targets, setTargets] = useState<string[]>([]);
   const [caret, setCaret] = useState(0), [active, setActive] = useState(0), [dismissed, setDismissed] = useState(-1);
-  const picker = useRef<HTMLInputElement>(null), photoPicker = useRef<HTMLInputElement>(null);
-  const [refused, setRefused] = useState<{ name: string; code: FileRefusal }[]>([]);
+  const picker = useRef<HTMLInputElement>(null), photoPicker = useRef<HTMLInputElement>(null), videoPicker = useRef<HTMLInputElement>(null);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const allowMedia = supportsMediaAttachments(conversation.kind);
+  const [refused, setRefused] = useState<{ name: string; code: FileRefusal; byteLength?: number }[]>([]);
   // Files belong to a new message: an edit and an answer to a Bot's question carry none.
   const files = editing || answering ? [] : snapshot.draftFiles;
   const ready = files.filter(file => file.state === 'ready').map(file => file.uploadId), filesSettled = ready.length === files.length;
@@ -339,7 +343,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
     setActive(0);
     input.current?.focus();
   };
-  const add = (chosen: readonly PickedFile[]) => { if (chosen.length && !editing && !answering && !lock) setRefused(workspace.addFiles(conversation.id, chosen)); };
+  const add = (chosen: readonly PickedFile[]) => { if (chosen.length && !editing && !answering && !lock) setRefused(workspace.addFiles(conversation.id, chosen, allowMedia)); };
   const paste = (event: ClipboardEvent<HTMLDivElement>) => {
     const pasted = [...event.clipboardData.files];
     event.preventDefault();
@@ -350,7 +354,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
     if (!event.dataTransfer.files.length) return;
     event.preventDefault(); add([...event.dataTransfer.files]);
   };
-  const sendable = (canSendText(text) || (ready.length > 0 && !text.trim())) && filesSettled && bytes <= MESSAGE_BYTES && formats.length <= maxMessageFormats;
+  const sendable = !voiceBusy && (canSendText(text) || (ready.length > 0 && !text.trim())) && filesSettled && bytes <= MESSAGE_BYTES && formats.length <= maxMessageFormats;
 
   const send = async () => {
     if (lock || unavailable || !sendable || snapshot.messageBusy) return;
@@ -411,9 +415,11 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
           {targets.map(key => <li key={key} className="tw-target">@{botName(key)}
             <button type="button" className="tw-icon-btn" aria-label={t('teams_composer_remove_bot_fmt', botName(key))} onClick={() => setTargets(old => old.filter(value => value !== key))}><Icon name="x" size={12} /></button></li>)}
         </ul> : null}
-        <DraftFiles files={files} locale={locale} onRemove={uploadId => workspace.removeFile(conversation.id, uploadId)} />
+        <DraftFiles files={files} locale={locale} onRemove={uploadId => workspace.removeFile(conversation.id, uploadId)}
+          onRetry={uploadId => workspace.retryFile(conversation.id, uploadId)} />
         {refused.length ? <ul className="tw-file-refusals" role="alert">
-          {refused.map((item, index) => <li key={`${item.name}:${index}`}><b>{item.name}</b>: {messageErrorText(item.code, locale)}</li>)}
+          {refused.map((item, index) => <li key={`${item.name}:${index}`}><b>{item.name}</b>: {messageErrorText(item.code, locale)}{item.byteLength !== undefined ?
+            ` (${fileSize(item.byteLength, locale)} / ${fileSize(item.code === 'ATTACHMENT_TOTAL' ? ATTACHMENT_MESSAGE_BYTES : ATTACHMENT_FILE_BYTES, locale)})` : ''}</li>)}
           <li><button type="button" className="tw-link" onClick={() => setRefused([])}>{t('tw_dismiss')}</button></li>
         </ul> : null}
       </div> : null}
@@ -447,16 +453,23 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
       <ComposerToolbar>
         <div className="tw-compose-leading">
           {!editing && !answering ? <>
-            {[{ ref: picker, accept: ATTACHMENT_ACCEPT }, { ref: photoPicker, accept: PHOTO_ATTACHMENT_ACCEPT }].map(({ ref, accept }) =>
+            {[{ ref: picker, accept: allowMedia ? `${ATTACHMENT_ACCEPT},${MEDIA_ATTACHMENT_ACCEPT}` : ATTACHMENT_ACCEPT },
+              { ref: photoPicker, accept: PHOTO_ATTACHMENT_ACCEPT }, ...(allowMedia ? [{ ref: videoPicker, accept: VIDEO_ATTACHMENT_ACCEPT }] : [])].map(({ ref, accept }) =>
               <input key={accept} ref={ref} type="file" multiple hidden accept={accept} aria-hidden="true" tabIndex={-1}
                 onChange={event => { add([...(event.currentTarget.files ?? [])]); event.currentTarget.value = ''; }} />)}
           </> : null}
           <ComposerActions locale={locale} onOpen={openActions}
-            onAttach={editing || answering ? undefined : kind => (kind === 'photos' ? photoPicker : picker).current?.click()}
+            onAttach={editing || answering ? undefined : kind => (kind === 'photos' ? photoPicker : kind === 'video' ? videoPicker : picker).current?.click()}
+            canAttachVideo={allowMedia}
             onMention={canMention && ((roster.members.length > 0 && entities.length < MAX_MEMBER_MENTIONS)
               || (askable && targets.length < MAX_TARGETS)) ? insertMention : undefined}
             onFormat={applyFormat} activeStyles={activeStyles} />
+          {!editing && !answering && onAddData ? <button type="button" className="tw-icon-btn" aria-label={t('tw_dataset_add')}
+            title={t('tw_dataset_add')} aria-haspopup="dialog" onClick={onAddData}><Icon name="dataset" /></button> : null}
         </div>
+        {allowMedia && !editing && !answering && <VoiceComposer locale={locale} onBusy={setVoiceBusy}
+          disabled={snapshot.messageBusy || unavailable || files.length >= ATTACHMENT_MESSAGE_FILES}
+          onFile={file => setRefused(workspace.addFiles(conversation.id, [file], true))} />}
         {bytes > MESSAGE_BYTES * 0.9 ? <span className="tw-count" data-over={bytes > MESSAGE_BYTES} role="status">{bytes.toLocaleString(intlTag(locale))} / {MESSAGE_BYTES.toLocaleString(intlTag(locale))}</span> : null}
         {editing ? <button type="button" onClick={onClearEditing}>{t('common_cancel')}</button> : null}
         <button type="submit" className="tw-primary tw-send" data-post={newPost || undefined} disabled={snapshot.messageBusy || unavailable || !sendable} aria-label={editing ? t('teams_message_save') : newPost ? postLabel : t('teams_message_send')}>
@@ -469,7 +482,8 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
       {unavailable ? `${t('tw_composer_unavailable')} ` : ''}
       {!editing && !answering ? requestedBots.filter(hostWaiting).map(id => `${t('teams_bot_offline_wait_fmt', botName(id))} `).join('') : ''}
       {editing && conversation.kind !== 'dm' ? `${t('teams_edit_no_notify_hint')} ` : ''}
-      {files.length && !filesSettled ? `${files.some(file => file.state === 'failed') ? t('teams_file_note_failed') : t('teams_file_note_uploading')} ` : ''}
+      {files.some(file => file.state === 'failed' && !file.retryable) ? `${t('teams_file_note_failed')} `
+        : files.some(file => file.state === 'uploading') ? `${t('teams_file_note_uploading')} ` : ''}
       {answering ? t('tw_composer_reply_note')
         : conversation.kind === 'bot_dm' ? t('teams_composer_note_bot_dm')
         : askable && !editing ? t('teams_composer_note_group')

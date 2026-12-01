@@ -39,7 +39,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
+
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
@@ -113,12 +113,10 @@ private fun ChatRow(chat: Chat, active: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 2.dp)
-            .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) t.surfaceActive else Color.Transparent)
             .clickable(onClick = onClick),
     ) {
-        AccentBar(visible = active, color = t.accent, inset = 12.dp)
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Text(
                 text = chat.title,
@@ -220,12 +218,10 @@ private fun EngineSessionRow(row: SessionRow, active: Boolean, onClick: () -> Un
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 2.dp)
-            .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) t.surfaceActive else Color.Transparent)
             .clickable(onClick = onClick),
     ) {
-        AccentBar(visible = active, color = t.accent, inset = 12.dp)
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Text(
                 text = row.title,
@@ -244,24 +240,6 @@ private fun EngineSessionRow(row: SessionRow, active: Boolean, onClick: () -> Un
             )
         }
     }
-}
-
-/**
- * The 2.5dp accent bar pinned to the leading edge of an active row. Reserves its
- * width even when hidden so selecting a row doesn't shift its text — the bar
- * stretches to the row's intrinsic height (caller wraps in
- * `Modifier.height(IntrinsicSize.Min)`).
- */
-@Composable
-private fun AccentBar(visible: Boolean, color: Color, inset: Dp) {
-    Box(
-        modifier = Modifier
-            .padding(vertical = inset)
-            .width(2.5.dp)
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(2.dp))
-            .background(if (visible) color else Color.Transparent),
-    )
 }
 
 // MARK: - 项目 (projects) ----------------------------------------------------
@@ -480,12 +458,10 @@ private fun SessionRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 4.dp)
-            .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(8.dp))
             .background(if (active) t.surfaceActive else Color.Transparent)
             .clickable(onClick = onClick),
     ) {
-        AccentBar(visible = active, color = project.color, inset = 8.dp)
         Column(modifier = Modifier.padding(start = 13.5.dp, end = 12.dp).padding(vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 if (session.pinned) {

@@ -8,6 +8,21 @@ import XCTest
 final class TeamsListLogicTests: XCTestCase {
     private let uid = "u1"
 
+    func testStaleDirectorySnapshotCannotUndoTheLatestPreviewOrRecall() {
+        func conversation(_ seq: Int, revision: Int, read: Int, recalled: Bool = false) -> TeamMessageConversation {
+            let last = TeamLastMessage(id: "m\(seq)", seq: seq, atMs: Int64(seq), authorKind: "user", authorUid: "u2",
+                                       authorSharedBotId: nil, preview: recalled ? "" : "m\(seq)", recalled: recalled)
+            return TeamMessageConversation(id: "channel", kind: "channel", title: "", participants: [],
+                                           lastSeq: seq, lastChangeSeq: revision, lastReadSeq: read, lastMessage: last)
+        }
+        let recalled = conversation(5, revision: 8, read: 1, recalled: true)
+        let staleEdit = conversation(5, revision: 7, read: 3).merging(recalled)
+        XCTAssertEqual(staleEdit.lastMessage, recalled.lastMessage)
+        XCTAssertEqual(staleEdit.lastReadSeq, 3)
+        XCTAssertEqual(conversation(4, revision: 4, read: 0).merging(staleEdit), staleEdit)
+        XCTAssertEqual(conversation(6, revision: 9, read: 2).merging(staleEdit).lastMessage?.id, "m6")
+    }
+
     // MARK: adapters (vector shape -> app types)
 
     private func members() throws -> [TeamMember] {

@@ -14,6 +14,53 @@ import java.security.MessageDigest
  */
 internal data class TeamLastMessage(val id: String, val seq: Long, val atMs: Long?, val authorKind: String, val authorUid: String, val authorSharedBotId: String?, val preview: String, val recalled: Boolean = false, val authorTaskName: String? = null)
 
+/** Recipient state for a directory row outside the current Inbox page. The signal revision identifies the batch's observation. */
+internal data class TeamDirectoryRead(
+    val shard: String, val signalRevision: Long, val lastReadSeq: Long, val unreadCount: Int?, val manualUnread: Boolean,
+    val manualRevision: Long, val pendingRevision: Long?, val failureRevision: Long?,
+    val sourceRevision: Long?, val stateRevision: Long?, val personalMissing: Boolean,
+) {
+    fun supersedes(row: com.lingxi.code.inbox.InboxItem?): Boolean = row == null || personalMissing ||
+        ((sourceRevision ?: -1) >= row.sourceRevision && (stateRevision ?: -1) >= row.stateRevision &&
+            manualRevision >= row.manualUnreadRevision && lastReadSeq >= row.readThrough &&
+            (sourceRevision != row.sourceRevision || stateRevision != row.stateRevision || manualRevision > row.manualUnreadRevision ||
+                lastReadSeq > row.readThrough))
+
+    fun badge(lastSeq: Long): com.lingxi.code.inbox.ConversationUnread {
+        val messages = unreadCount ?: (lastSeq - lastReadSeq).coerceIn(0, 100).toInt()
+        return com.lingxi.code.inbox.ConversationUnread(messages, manualUnread)
+    }
+
+    companion object {
+        /** A changed shard may still carry a newer versioned observation. Its request revision leaves it eligible for another refresh. */
+        fun applyBatch(previous: Map<String, TeamDirectoryRead>, requested: Set<String>, returned: Map<String, TeamDirectoryRead>,
+                       observed: Map<String, Long>, current: Map<String, Long>): Map<String, TeamDirectoryRead> = previous.toMutableMap().apply {
+            for (id in requested) {
+                val old = previous[id]
+                val next = returned[id]
+                if (next == null) {
+                    if (old == null || observed[old.shard] == current[old.shard]) remove(id)
+                    continue
+                }
+                val stable = observed[next.shard] == current[next.shard]
+                val accept = if (next.sourceRevision == null || next.stateRevision == null) stable
+                    else next.sourceRevision >= (old?.sourceRevision ?: -1L) && next.stateRevision >= (old?.stateRevision ?: -1L) &&
+                        next.manualRevision >= (old?.manualRevision ?: 0L) && next.lastReadSeq >= (old?.lastReadSeq ?: 0L)
+                if (accept) put(id, next.copy(lastReadSeq = maxOf(next.lastReadSeq, old?.lastReadSeq ?: 0)))
+            }
+        }
+
+        fun parse(row: JSONObject, signals: Map<String, Long>): TeamDirectoryRead {
+            val shard = row.getString("shard")
+            fun revision(key: String) = (row.opt(key) as? Number)?.toLong()
+            return TeamDirectoryRead(shard, signals[shard] ?: 0, row.getLong("lastReadSeq"),
+                revision("unreadCount")?.coerceIn(0, 100)?.toInt(), row.optBoolean("manualUnread"),
+                row.optLong("manualUnreadRevision"), revision("pendingActionRevision"), revision("failureRevision"),
+                revision("unreadSourceRevision"), revision("unreadStateRevision"), row.optBoolean("personalMissing"))
+        }
+    }
+}
+
 /**
  * The Bots of a Chat that judge for themselves whether to answer its messages. [maxReplies] (1 to 5) is how many of them may answer one message nobody asked them about,
  * and [humanMentions] (`quiet` or `judge`) whether a message that mentions only people is judged like any other; both are null until someone sets them, which reads as 1 and `quiet`.
@@ -26,7 +73,15 @@ internal data class TeamMessageConversation(val id: String, val kind: String, va
     val autoReply: TeamConversationAutoReply? = null,
     /** What this Chat narrowed each of its Bots to use here, by shared Bot id, within what the Bot published. A Bot with no entry is not narrowed. */
     val botScopes: Map<String, TeamBotScopeEntry>? = null) {
-    fun merging(old: TeamMessageConversation?) = copy(lastSeq = maxOf(old?.lastSeq ?: 0, lastSeq), lastChangeSeq = maxOf(old?.lastChangeSeq ?: 0, lastChangeSeq), lastReadSeq = maxOf(old?.lastReadSeq ?: 0, lastReadSeq))
+    fun merging(old: TeamMessageConversation?): TeamMessageConversation {
+        if (old == null) return this
+        return copy(
+            lastSeq = maxOf(old.lastSeq, lastSeq),
+            lastChangeSeq = maxOf(old.lastChangeSeq, lastChangeSeq),
+            lastReadSeq = maxOf(old.lastReadSeq, lastReadSeq),
+            lastMessage = if (lastSeq < old.lastSeq || lastChangeSeq < old.lastChangeSeq) old.lastMessage else lastMessage,
+        )
+    }
     val unread get() = (lastSeq - lastReadSeq).coerceAtLeast(0)
     /** The raw SharedBot ID carried by the Chat's explicit `shared_bot:` participant. */
     val sharedBotId: String? get() = sharedBotIds.firstOrNull()
@@ -104,6 +159,9 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
     val files: List<TeamMessageAttachment> get() = if (recalled) emptyList() else attachments
     /** The request to show under this message, if it is one a Bot made. */
     val approvalRequest: TeamListApproval? get() = approval.takeIf { authorKind != "user" && !recalled && waitId != null }
+    fun notificationObservationId(viewerUid: String): String? = id.takeIf {
+        !recalled && (authorKind == "user" && authorUid != viewerUid || authorKind == "shared_bot" && taskId != null)
+    }
     val createdAtMs: Long? get() = createdAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
     companion object { fun parse(v: JSONObject): TeamMessage {
         val author = v.getJSONObject("author"); val authorKind = author.getString("kind")
@@ -114,7 +172,8 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
             v.stringOrNull("editedAt"), v.getString("kind"), if (authorKind == "shared_bot") author.getString("sharedBotId") else null,
             v.stringOrNull("taskId"), v.stringOrNull("artifactId"), v.optJSONArray("targets")?.strings() ?: emptyList(), v.stringOrNull("createdAt"), v.optJSONArray("taskIds")?.strings() ?: emptyList(), author.stringOrNull("displayName"), v.stringOrNull("waitId"),
             TeamListApproval.parse(v.opt("approval")), when (v.opt("decision")) { "approve" -> true; "deny" -> false; else -> null },
-            if (v.has("attachments") && !v.isNull("attachments")) TeamMessageAttachment.list(v.optJSONArray("attachments") ?: throw TeamMessageFailure("INVALID_DATA")) else emptyList(),
+            if (v.has("attachments") && !v.isNull("attachments"))
+                TeamMessageAttachment.list(v.optJSONArray("attachments") ?: throw TeamMessageFailure("INVALID_DATA")) else emptyList(),
             TeamReadFile.list(v.optJSONArray("readFiles")),
             if (v.isNull("resourceRef")) null else DatasetResourceRef.parse(v.getJSONObject("resourceRef")) ?: throw TeamMessageFailure("INVALID_DATA"),
             v.stringOrNull("resourceGrant"), TeamMentionEntity.parse(v.optJSONArray("mentionEntities"), v.getString("text")),

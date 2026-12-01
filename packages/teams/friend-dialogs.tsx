@@ -100,8 +100,8 @@ export function MemberFriendDialog({ workspace, locale, teamId, member, renderAv
  * D10: a friend's profile, from the chat's menu or from the friend's row: the picture, the username and since when the two are friends.
  * The friend's profile is read again while it is open, so a name or username that changed shows up in this session.
  */
-export function FriendProfileDialog({ workspace, uid, name, handle, since, locale, renderAvatar, onClose }: {
-  workspace: FriendsWorkspace; uid: string; name: string; handle?: string; since?: number; locale: string; renderAvatar?: RenderAvatar; onClose(): void;
+export function FriendProfileDialog({ workspace, uid, name, handle, since, photo, locale, renderAvatar, onClose }: {
+  workspace: FriendsWorkspace; uid: string; name: string; handle?: string; since?: number; photo?: string | null; locale: string; renderAvatar?: RenderAvatar; onClose(): void;
 }): ReactElement {
   const t = useTeamsText(locale);
   useEffect(() => { void workspace.refreshFriend(uid); }, [workspace, uid]);
@@ -109,7 +109,7 @@ export function FriendProfileDialog({ workspace, uid, name, handle, since, local
   return <Dialog title={name} onClose={onClose}>
     <div className="tw-form">
       <div className="tw-profile">
-        <Avatar identity={{ kind: 'user', id: uid, name }} size={56} render={renderAvatar} />
+        <Avatar identity={{ kind: 'user', id: uid, name }} size={56} render={renderAvatar} photo={photo} />
         <div className="tw-person-text">
           {handle ? <p>@{handle}</p> : null}
           {date ? <p className="tw-hint">{t('friends_since_fmt', date)}</p> : null}

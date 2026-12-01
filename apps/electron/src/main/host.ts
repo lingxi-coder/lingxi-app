@@ -3922,13 +3922,14 @@ export class HostController {
       });
   }
 
-  dispose(providerAccountsStopped?: Promise<void>): void {
+  dispose(providerAccountsStopped?: Promise<void>): Promise<void> {
     ++this.navigationGeneration;
     // Credential publication uses this catalog's metadata helper. Retire it
     // only after already admitted account operations have committed.
     const disposeCatalog = () => this.sessionCatalog.dispose?.();
-    if (providerAccountsStopped) void providerAccountsStopped.then(disposeCatalog, disposeCatalog);
-    else disposeCatalog();
+    const catalogStopped = providerAccountsStopped
+      ? providerAccountsStopped.then(disposeCatalog, disposeCatalog)
+      : Promise.resolve(disposeCatalog());
     this.metadataLifecycleEpoch++;
     for (const token of this.metadataSources.keys()) this.releaseMetadataSource(token);
     this.realtimeAudioStartToken = undefined;
@@ -3961,7 +3962,7 @@ export class HostController {
     for (const target of this.gitWatches.keys()) this.detachGit(target);
     for (const delivery of this.terminalDeliveries.values()) delivery.dispose();
     this.terminalDeliveries.clear();
-    if (!this.registered) return;
+    if (!this.registered) return catalogStopped;
     for (const channel of [
       CH_DECISION, CH_APPLICATION_ICON, CH_IMAGE_SAVE,
       CH_GIT_REQUEST, CH_TERMINAL_REQUEST, CH_BOOTSTRAP, CH_SETTINGS_GET, CH_SETTINGS_UPDATE, CH_SETTINGS_FILE_OPEN, CH_WORKSPACE_PICK, CH_WORKSPACE_SET,
@@ -3982,5 +3983,6 @@ export class HostController {
     this.offNativeAudio = undefined;
     this.registered = false;
     this.targets.clear();
+    return catalogStopped;
   }
 }

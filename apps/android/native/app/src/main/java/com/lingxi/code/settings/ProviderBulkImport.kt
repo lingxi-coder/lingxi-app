@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 @Composable
 internal fun ProviderBulkImport(bridge: SettingsEngineBridge, layer: String) {
@@ -53,7 +54,7 @@ internal fun ProviderBulkImport(bridge: SettingsEngineBridge, layer: String) {
         if (expanded) {
             Text(settingsLabel("Paste LingXi providers JSON or OpenCode provider JSON. Review the selected profiles before importing."))
             if (preview == null) {
-                OutlinedTextField(text,{text=it;error=null},label={Text(settingsLabel("Provider import JSON"))},readOnly=locked || busy,modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(text,{text=it;error=null},label={Text(settingsLabel("Provider import JSON"))},readOnly=locked || busy,modifier=Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
                 TextButton(enabled=!locked && !busy,onClick={filePicker.launch(arrayOf("application/json","text/plain","application/octet-stream"))}) {Text(settingsLabel("Choose JSON file"))}
                 Button(enabled=!locked && !busy && text.isNotBlank(),onClick={
                     runCatching {

@@ -79,6 +79,8 @@ export function messageErrorText(code: string, locale: string): string {
       return t('teams_file_error_type');
     case 'ATTACHMENT_EMPTY':
       return t('teams_file_error_empty');
+    case 'ATTACHMENT_VOICE_FORMAT':
+      return t('teams_file_error_voice_format');
     case 'ATTACHMENT_TOO_LARGE':
       return t('teams_file_error_too_large');
     case 'ATTACHMENT_COUNT':

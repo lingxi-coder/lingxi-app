@@ -48,6 +48,23 @@ internal data class AssistantActivity(
 internal object LocalAssistantActivity {
     fun summary(home: File, session: String): String? = read(home, session, "summary.json")
 
+    fun actions(home: File, session: String, activity: AssistantActivity): Set<LocalAssistantAction>? {
+        if (activity.pendingActions == 0) return emptySet()
+        val raw = read(home, session, "actions.json") ?: return null
+        return runCatching {
+            val state = JSONObject(raw)
+            val leases = state.getJSONArray("leases")
+            if (state.getLong("revision") != activity.pendingActionRevision || leases.length() != activity.pendingActions) return null
+            buildSet {
+                for (index in 0 until leases.length()) {
+                    val lease = leases.getJSONObject(index)
+                    val action = LocalAssistantAction.parse(lease.getString("key"), lease.getString("kind")) ?: return null
+                    add(action)
+                }
+            }.takeIf { actions -> actions.size == activity.pendingActions && actions.distinctBy { it.key }.size == actions.size }
+        }.getOrNull()
+    }
+
     fun through(home: File, session: String, sourceId: String, after: Long, head: Long, visible: Set<String>): Long {
         if (after >= head || visible.isEmpty()) return after
         val activity = AssistantActivity.parse(summary(home, session)) ?: return after
@@ -87,6 +104,32 @@ internal object LocalAssistantActivity {
         }.getOrNull()
     }
 }
+
+@ConsistentCopyVisibility
+internal data class LocalAssistantAction private constructor(val key: String, val kind: String) {
+    val publishedId get() = digestAssistantNoticeId(key)
+
+    companion object {
+        fun parse(key: String, kind: String): LocalAssistantAction? {
+            if (kind != "approval" && kind != "input") return null
+            val normalized = runCatching { java.util.UUID.fromString(key).toString() }.getOrNull() ?: return null
+            return LocalAssistantAction(normalized, kind).takeIf { normalized.equals(key, ignoreCase = true) }
+        }
+    }
+}
+
+internal fun localAssistantNoticeId(key: String, identity: String, kind: String): String =
+    digestAssistantNoticeId("$key:$identity:$kind")
+
+private fun digestAssistantNoticeId(value: String): String =
+    java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+
+internal fun localAssistantResultId(item: InboxItem, kind: String): String =
+    localAssistantNoticeId(item.key, "result:${item.sourceCursor}", kind)
+
+internal fun localAssistantFailureId(item: InboxItem): String =
+    localAssistantNoticeId(item.key, "failure:${item.failureRevision ?: item.sourceRevision}", "failure")
 
 
 internal data class AssistantConsent(val enabled: Boolean = false, val revision: Long = 1) {

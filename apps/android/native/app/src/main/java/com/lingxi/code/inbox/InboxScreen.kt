@@ -33,6 +33,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,8 +46,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -55,11 +61,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lingxi.code.R
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 @Composable
 internal fun InboxScreen(
@@ -67,9 +75,10 @@ internal fun InboxScreen(
     onOpen: (InboxItem) -> Unit,
     onOpenProjects: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    InboxScreenContent(state, controller, onOpen, onOpenProjects, modifier)
+    InboxScreenContent(state, controller, onOpen, onOpenProjects, modifier, onOpenSettings)
 }
 
 @Composable
@@ -79,6 +88,7 @@ internal fun InboxScreenContent(
     onOpen: (InboxItem) -> Unit,
     onOpenProjects: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     var filter by rememberSaveable(state.uid) { mutableStateOf(InboxFilter.All) }
     var search by rememberSaveable(state.uid) { mutableStateOf("") }
@@ -114,6 +124,7 @@ internal fun InboxScreenContent(
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.session_details_messages), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                if (onOpenSettings != null) NotificationsSettingsButton(onOpenSettings)
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.inbox_options)) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -173,6 +184,7 @@ internal fun InboxScreenContent(
                     label = { Text(stringResource(R.string.inbox_search)) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                         .focusRequester(searchFocus).testTag("inbox.search"),
+                        colors = lingxiOutlinedColors(),
                 )
             }
             if (filter == InboxFilter.Archived) Text(stringResource(R.string.inbox_archived), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelLarge)
@@ -243,18 +255,19 @@ private fun InboxRow(
     var menu by remember { mutableStateOf(false) }
     val fallback = stringResource(R.string.inbox_untitled)
     val source = stringResource(inboxCategoryRes(row.category))
+    val preview = if (row.previewRecalled) stringResource(R.string.teams_message_recalled) else row.preview
     val stateLabel = when {
         row.offline -> stringResource(R.string.inbox_offline_summary)
         row.pendingActionCount > 0 -> stringResource(R.string.inbox_attention)
         row.attentionKind == "failure" -> stringResource(R.string.inbox_failure)
         row.notificationMode == "none" -> stringResource(R.string.inbox_muted)
-        row.preview.isBlank() -> when (row.state) {
+        preview.isBlank() -> when (row.state) {
             "completed" -> stringResource(R.string.inbox_completed)
             else -> ""
         }
         else -> ""
     }
-    val detail = listOf(row.context.ifBlank { source }, stateLabel, row.preview).filter { it.isNotBlank() }.joinToString(" · ")
+    val detail = listOf(row.context.ifBlank { source }, stateLabel, preview).filter { it.isNotBlank() }.joinToString(" · ")
     val time = remember(row.lastActivityAt) {
         row.lastActivityAt.takeIf { it > 0 }?.let {
             Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT))
@@ -275,8 +288,13 @@ private fun InboxRow(
             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (row.unread) {
-            Badge(Modifier.padding(start = 8.dp)) {
-                Text(if (row.unreadCount >= 100) "99+" else maxOf(row.unreadCount, 1).toString())
+            val modifier = Modifier.padding(start = 8.dp)
+            val unreadLabel = stringResource(R.string.inbox_unread)
+            if (row.unreadCount > 0) {
+                val count = if (row.unreadCount >= 100) "99+" else row.unreadCount.toString()
+                Badge(modifier.clearAndSetSemantics { contentDescription = "$unreadLabel, $count" }) { Text(count) }
+            } else {
+                Badge(modifier.semantics { contentDescription = unreadLabel })
             }
         }
         Box {
@@ -301,7 +319,7 @@ private fun InboxRow(
                     )
                 }
                 DropdownMenuItem(text = { Text(stringResource(if (row.notificationMode == "none") R.string.inbox_unmute else R.string.inbox_mute)) },
-                    onClick = { change(InboxOperation.preferences(row, JSONObject().put("notificationMode", if (row.notificationMode == "none") "mentions" else "none"))) })
+                    onClick = { change(InboxOperation.preferences(row, JSONObject().put("notificationMode", if (row.notificationMode == "none") row.restoredNotificationMode else "none"))) })
                 DropdownMenuItem(text = { Text(stringResource(if (row.archived) R.string.inbox_unarchive else R.string.inbox_archive)) },
                     onClick = { change(InboxOperation.preferences(row, JSONObject().put("archived", !row.archived))) })
             }
@@ -317,12 +335,46 @@ private fun inboxCategoryRes(category: String): Int = when (category) {
 }
 
 @Composable
+internal fun InboxAlertStatus(
+    controller: InboxController,
+    presentation: InboxAlertPresentation,
+    onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val alert = presentation.alert
+    var placed by remember(presentation) { mutableStateOf(false) }
+    LaunchedEffect(controller, presentation, placed) {
+        val remaining = alert.expiresAt - System.currentTimeMillis()
+        if (remaining > 0) {
+            if (placed) controller.confirmAlertDisplayed(presentation)
+            delay(if (placed) minOf(5_000L, remaining) else remaining)
+        }
+        controller.dismissAlert(presentation)
+    }
+    if (alert.expiresAt <= System.currentTimeMillis()) return
+    val label = stringResource(notificationKindLabel(alert.kind))
+    Snackbar(
+        modifier = modifier.testTag("inbox.alert.${presentation.disposition.name.lowercase()}")
+            .onGloballyPositioned { coordinates ->
+                if (coordinates.isAttached && !coordinates.boundsInWindow().isEmpty) placed = true
+            },
+        action = {
+            TextButton(onClick = {
+                controller.dismissAlert(presentation)
+                onOpen(alert.event)
+            }) { Text(stringResource(R.string.notifications_title)) }
+        },
+    ) {
+        Text(if (presentation.disposition == InboxAlertDisposition.Inline || alert.title.isBlank()) label else "${alert.title} · $label")
+    }
+}
+
+@Composable
 internal fun InboxNoticeDialog(
     preview: InboxNoticePreview?,
     loading: Boolean,
     onDismiss: () -> Unit,
     onOpen: (InboxNoticePreview) -> Unit,
-    onMarkRead: (InboxNoticePreview) -> Unit,
 ) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
@@ -344,8 +396,6 @@ internal fun InboxNoticeDialog(
             if (preview != null) TextButton(onClick = { onOpen(preview) }) { Text(stringResource(R.string.inbox_open_conversation)) }
             else TextButton(onClick = onDismiss) { Text(stringResource(R.string.inbox_dismiss)) }
         },
-        dismissButton = {
-            if (preview != null) TextButton(onClick = { onMarkRead(preview) }) { Text(stringResource(R.string.inbox_mark_read)) }
-        },
+        dismissButton = { if (preview != null) TextButton(onClick = onDismiss) { Text(stringResource(R.string.inbox_dismiss)) } },
     )
 }

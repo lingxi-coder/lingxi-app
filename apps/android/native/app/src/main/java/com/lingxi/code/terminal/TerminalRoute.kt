@@ -67,6 +67,7 @@ import com.lingxi.code.terminal.emulator.TerminalEmulator
 import com.lingxi.code.terminal.view.TerminalInputView
 import com.lingxi.code.terminal.view.TerminalNativeView
 import com.lingxi.code.terminal.view.rememberTerminalInputController
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 private val TerminalBackground = Color.Black
 private val TerminalForeground = Color(0xffd4d4d4)
@@ -131,7 +132,8 @@ fun TerminalScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.workspace_browser_current_folder) + ": " + state.args.cwd)
                     OutlinedTextField(value = draft, onValueChange = { onAction(TerminalAction.EditCommand(it)) },
-                        label = { Text(stringResource(R.string.terminal_command)) })
+                        label = { Text(stringResource(R.string.terminal_command)) },
+                        colors = lingxiOutlinedColors())
                 }
             },
             confirmButton = { TextButton(enabled = state.connectionState == TerminalConnectionState.CONNECTED && draft.isNotBlank(), onClick = { onAction(TerminalAction.ConfirmCommand) }) { Text(stringResource(R.string.terminal_run)) } },

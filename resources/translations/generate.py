@@ -28,9 +28,9 @@ TEAMS_TEXT_FILE = Path("packages") / "teams" / "i18n.generated.ts"
 # `tw_` keys are text only Desktop and Web need: the bundle carries them, the iOS and Android outputs do not.
 DESKTOP_WEB_ONLY_PREFIX = "tw_"
 TEAMS_TEXT_LOCALES = ["en", "zh-Hans", "zh-Hant", "ja", "ko"]
-# packages/teams is scanned whole. A host file (a Web page, an Electron component) is scanned when it imports packages/teams/i18n.
-TEAMS_TEXT_ROOTS = ["packages/teams", "apps/web/src", "apps/electron/src/renderer"]
-TEAMS_TEXT_OWN_ROOT = "packages/teams"
+# The shared Teams and Inbox packages are scanned whole. A host file (a Web page, an Electron component) is scanned when it imports packages/teams/i18n.
+TEAMS_TEXT_OWN_ROOTS = ["packages/teams", "packages/inbox"]
+TEAMS_TEXT_ROOTS = [*TEAMS_TEXT_OWN_ROOTS, "apps/web/src", "apps/electron/src/renderer"]
 _TEAMS_TEXT_IMPORT = re.compile(r"""from\s+['"][^'"]*packages/teams/i18n(?:\.js)?['"]""")
 # A key is referenced as the first argument of t(...) or tk(...), or as any string literal in one of the families packages/teams owns.
 # Only plain identifiers can be referenced: a parameterised string is its `_fmt` sibling, whose value has positional %1$s / %1$d.
@@ -289,7 +289,7 @@ def _teams_text_sources(repo_root: Path) -> list[Path]:
                 continue
             if path.name.endswith((".test.ts", ".test.tsx", ".d.ts")) or path.name == TEAMS_TEXT_FILE.name:
                 continue
-            if root_name == TEAMS_TEXT_OWN_ROOT or _TEAMS_TEXT_IMPORT.search(path.read_text(encoding="utf-8")):
+            if root_name in TEAMS_TEXT_OWN_ROOTS or _TEAMS_TEXT_IMPORT.search(path.read_text(encoding="utf-8")):
                 files.append(path)
     return files
 
@@ -404,7 +404,7 @@ def _generator_produced_files(out_dir: Path, kind: str) -> list[Path]:
 
 
 def stale_problems(locales: dict[str, dict], ios_out: Path, android_out: Path, teams_out: Path | None = None, repo_root: Path | None = None) -> list:
-    """Regenerate into a temp dir and byte-diff against the committed outputs."""
+    """Regenerate into a temp dir and compare the committed outputs."""
     problems = []
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -416,8 +416,13 @@ def stale_problems(locales: dict[str, dict], ios_out: Path, android_out: Path, t
             generated = tmp_dir / "ios" / rel
             if not committed.exists():
                 problems.append(f"error: missing generated file {committed}; run generate.py")
-            elif generated.read_bytes() != committed.read_bytes():
-                problems.append(f"error: {committed} is out of date; run generate.py")
+            else:
+                try:
+                    catalog = json.loads(committed.read_text(encoding="utf-8"))
+                except json.JSONDecodeError:
+                    catalog = None
+                if catalog != json.loads(generated.read_text(encoding="utf-8")):
+                    problems.append(f"error: {committed} is out of date; run generate.py")
         generated_android = set()
         for xml in sorted((tmp_dir / "android").rglob("*.xml")):
             rel = xml.relative_to(tmp_dir / "android")

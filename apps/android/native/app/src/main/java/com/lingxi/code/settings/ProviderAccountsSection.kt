@@ -42,6 +42,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 /** Official credential pages; custom providers intentionally have no inferred destination. */
 private fun providerCredentialManagementUrl(providerId: String): String? = when (providerId) {
@@ -297,10 +298,12 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
                     if (adding) Text(providerName, color = palette.text3)
                     if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (!adding) OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = name, onValueChange = { name = it }, enabled = !busy, singleLine = true,
-                        label = { Text(stringResource(R.string.settings_display_name)) })
+                        label = { Text(stringResource(R.string.settings_display_name)) },
+                        colors = lingxiOutlinedColors())
                     if (!oauth) OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = key, onValueChange = { key = it }, enabled = !busy, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
-                        label = { Text(stringResource(R.string.settings_provider_api_key)) })
+                        label = { Text(stringResource(R.string.settings_provider_api_key)) },
+                        colors = lingxiOutlinedColors())
                     if (!oauth) providerCredentialManagementUrl(bindingId)?.let { url ->
                         TextButton(onClick = {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)) }
@@ -315,6 +318,7 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
                         value = name, onValueChange = { name = it }, enabled = !busy, singleLine = true,
                         placeholder = { Text(providerName) },
                         label = { Text(stringResource(R.string.provider_account_optional_name)) },
+                        colors = lingxiOutlinedColors(),
                     )
                     edit?.let { account ->
                         TextButton(enabled = !busy, onClick = {

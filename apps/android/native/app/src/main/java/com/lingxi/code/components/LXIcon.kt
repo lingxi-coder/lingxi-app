@@ -14,6 +14,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -62,7 +63,7 @@ import androidx.compose.ui.unit.dp
 
 enum class LXIconName {
     Menu, SideChat, Edit, Search, Sparkle, Book, Workflow, Cog, Plus, Mic, AudioWave, Paperclip,
-    Chevron, Sun, Moon, Check, Pin, Brain, ArrowUp, Folder, Clock, Message,
+    Chevron, Sun, Moon, Check, Pin, Brain, ArrowUp, Folder, Clock, Message, Bell,
     ChevronR, Play, Pause, X, Skill, Plug, Dream, Link, Copy, Share, ListChecks, Send,
     ShieldTerminal, ArrowRight, Terminal, Lightbulb, Apps, AppBuilder, McpFallback, Globe, Computer,
     /** The Bots tab: a robot head, distinct from [Sparkle] (which already means "AI" elsewhere). */
@@ -144,6 +145,7 @@ val LXIconName.materialIcon: ImageVector get() = when (this) {
     LXIconName.Folder -> Icons.Outlined.Folder
     LXIconName.Clock -> Icons.Outlined.Schedule
     LXIconName.Message -> Icons.Outlined.ChatBubbleOutline
+    LXIconName.Bell -> Icons.Outlined.Notifications
     LXIconName.ChevronR -> Icons.AutoMirrored.Outlined.KeyboardArrowRight
     LXIconName.Play -> Icons.Outlined.PlayArrow
     LXIconName.Pause -> Icons.Outlined.Pause

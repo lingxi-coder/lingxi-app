@@ -106,8 +106,9 @@ export class LocalAppRuntime {
   private readonly cancellations = new CancellationTombstones(1000);
   constructor(readonly store: LocalAppStore, private readonly changed: () => void, private readonly options: RuntimeOptions = {}) {}
   status(row: DesktopLocalApp): DesktopLocalApp {
-    const run = this.preparing.get(row.id) ?? this.invocations.get(row.id);
-    return { ...row, phase: run?.phase ?? 'stopped', runningRevision: run?.revision, runId: run?.id, error: run?.error,
+    const invocation = this.invocations.get(row.id);
+    const run = this.preparing.get(row.id) ?? invocation;
+    return { ...row, phase: run?.phase ?? 'stopped', runningRevision: invocation?.phase === 'running' ? invocation.revision : undefined, runId: run?.id, error: run?.error,
       ...(this.options.mcp ? { mcp: this.options.mcp.status(row.id, run?.id) } : {}) };
   }
   hasRunning(): boolean { return [...this.invocations.values()].some(run => ['running', 'installing', 'building', 'starting'].includes(run.phase)); }

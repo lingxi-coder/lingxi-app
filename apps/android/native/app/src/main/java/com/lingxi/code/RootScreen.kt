@@ -350,6 +350,7 @@ internal fun RootScreen(
     inboxOpen: Boolean = false,
     inboxProjectsRequest: Int = 0,
     onOpenInbox: (() -> Unit)? = null,
+    onOpenInboxAlert: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val resources by rememberUpdatedState(androidx.compose.ui.platform.LocalResources.current)
@@ -876,11 +877,16 @@ internal fun RootScreen(
         for (batch in initialInboxEntries.chunked(50)) {
             val entries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 batch.map { entry ->
-                    if (entry.publishable) entry else {
-                        val json = com.lingxi.code.inbox.LocalAssistantActivity.summary(home, entry.route.sessionId)
-                        com.lingxi.code.inbox.assistantEntry(entry.route, entry.item.title, entry.item.context, entry.item.ref.sourceId,
-                            entry.item.lastActivityAt, json, offline = false) ?: entry
-                    }
+                    val json = com.lingxi.code.inbox.LocalAssistantActivity.summary(home, entry.route.sessionId)
+                    val activity = com.lingxi.code.inbox.AssistantActivity.parse(json)
+                    val refreshed = if (activity != null && activity.revision >= entry.item.sourceRevision) {
+                        com.lingxi.code.inbox.assistantEntry(entry.route, entry.item.title, entry.item.context,
+                            entry.item.ref.sourceId, entry.item.lastActivityAt, json, offline = false) ?: entry
+                    } else entry
+                    refreshed.copy(actions = activity?.takeIf { it.revision == refreshed.item.sourceRevision &&
+                        it.sourceId == refreshed.item.ref.sourceId }?.let {
+                        com.lingxi.code.inbox.LocalAssistantActivity.actions(home, entry.route.sessionId, it)
+                    })
                 }
             }
             collected += entries
@@ -3109,9 +3115,16 @@ internal fun RootScreen(
     val localInboxEntry = inboxLocalEntries.firstOrNull { it.route.sessionId == canonicalSessionId(state.session.id) }
     val inboxRow = inboxState?.value?.rows?.firstOrNull { it.key == localInboxEntry?.item?.key }
     val currentInboxRef = inboxRow?.ref ?: localInboxEntry?.item?.ref
+    val sideChatVisible by chatViewModel.sideChats.visible.collectAsState()
+    val inboxSurfaceVisible = com.lingxi.code.inbox.inboxSurfaceVisible()
     val inboxForeground = !inboxOpen && tabState?.selected == AppTab.Chats && pushedPages == 0 &&
-        !drawerOpenOrOpening && !voiceActive && requestedDeepLink == null && linkedMessageUuid == null
+        !drawerOpenOrOpening && !voiceActive && requestedDeepLink == null && linkedMessageUuid == null &&
+        !filesBrowserOpen && !workspacePickerOpen && !sessionPanelOpen && !showCreateProject && !sideChatVisible &&
+        pendingPermission == null && state.pendingQuestions.isEmpty() && draftLinkReview == null && inboxSurfaceVisible
     com.lingxi.code.inbox.InboxPresence(inbox, currentInboxRef.takeIf { inboxForeground })
+    val inlineAlert = inbox?.alert?.collectAsState()?.value?.takeIf {
+        it.disposition == com.lingxi.code.inbox.InboxAlertDisposition.Inline && it.alert.ref == currentInboxRef
+    }
     val activityHead = inboxRow?.let {
         rawSessionState.rows.firstOrNull { row -> canonicalSessionId(row.uuid) == it.ref.conversationId }
     }?.inboxActivityJson?.let { raw ->
@@ -3230,6 +3243,7 @@ internal fun RootScreen(
                 val messageRequest = linkedMessageRequest
                 ChatScreen(
                     onOpenInbox = onOpenInbox,
+                    onOpenSettings = onOpenSettings,
                     onInboxVisibleMessages = if (inboxForeground && inboxRow != null && !state.streaming) { visible ->
                         val current = maxOf(inboxRow.readThrough, inboxRow.baselineCursor)
                         val verified = if (activityHead != null && inboxRow.sourceCursor == current + 1 &&
@@ -3242,8 +3256,9 @@ internal fun RootScreen(
                         } else current
                         if (verified > current) inbox?.mutate(com.lingxi.code.inbox.InboxOperation.read(inboxRow, verified, observeFailure = false), inboxRow, automatic = true)
                     } else null,
+                    inboxReadKey = currentInboxRef?.let { "${it.key}:${it.generation}" },
                     inboxActivityCursor = inboxRow?.sourceCursor ?: 0,
-                    onInboxJumpLatest = { inboxRow?.let { inbox?.mutate(com.lingxi.code.inbox.InboxOperation.read(it), it) } },
+                    inboxReadThrough = inboxRow?.readThrough ?: 0,
                     onOpenFiles = { filesBrowserOpen = true },
                     linkedDetailKey = linkedDetailKey,
                     onLinkedDetailHandled = { linkedDetailKey = null },
@@ -3468,6 +3483,10 @@ internal fun RootScreen(
                     onToggleToolCall = chatViewModel::toggleToolCall,
                     onTogglePlan = chatViewModel::togglePlanExpanded,
                 )
+                if (inbox != null && inlineAlert != null && inboxForeground && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused) {
+                    com.lingxi.code.inbox.InboxAlertStatus(inbox, inlineAlert, onOpenInboxAlert,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp, start = 12.dp, end = 12.dp))
+                }
             }
         }
 

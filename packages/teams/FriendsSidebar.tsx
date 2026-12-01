@@ -21,6 +21,7 @@ export interface FriendsViewProps {
 export interface FriendsSidebarProps extends FriendsViewProps {
   /** The current time, for the "Yesterday" and weekday labels. Defaults to now. */
   now?: number | Date;
+  compactSentRequests?: boolean;
 }
 
 /**
@@ -29,7 +30,7 @@ export interface FriendsSidebarProps extends FriendsViewProps {
  * The friends are one tab stop: the arrow keys, Home and End move between the rows, and a row's menu (View profile, Shared Bots, Remove friend)
  * opens from its more button, a right click, the Menu key or Shift+F10.
  */
-export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now }: FriendsSidebarProps): ReactElement {
+export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now, compactSentRequests }: FriendsSidebarProps): ReactElement {
   const t = useTeamsText(locale);
   const tag = intlTag(locale);
   const collator = useMemo(() => friendCollator(tag), [tag]);
@@ -54,7 +55,7 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now 
   useEffect(() => { if (shown) workspace.recount(); }, [shown, workspace]);
   useEffect(() => {
     if (snapshot.requestsFocus) requestsRef.current?.scrollIntoView?.({ block: 'start' });
-  }, [snapshot.requestsFocus]);
+  }, [snapshot.requestsFocus, snapshot.offers.length]);
   // A row's menu belongs to the list it was opened on.
   useEffect(() => { setMenuFor(''); }, [query]);
   useEffect(() => { if (dialog && !dialogCard) setDialog(undefined); }, [dialog, dialogCard]);
@@ -84,7 +85,7 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now 
 
     {!searching && <div className="tw-friend-me" data-selected={snapshot.page === 'me'}>
       <button type="button" className="tw-me-main" aria-current={snapshot.page === 'me' ? 'page' : undefined} onClick={() => workspace.show('me')}>
-        <Avatar identity={{ kind: 'user', id: snapshot.uid, name: snapshot.profile?.displayName ?? t('friends_me') }} size={40} render={renderAvatar} />
+        <Avatar identity={{ kind: 'user', id: snapshot.uid, name: snapshot.profile?.displayName ?? t('friends_me') }} size={40} render={renderAvatar} photo={snapshot.profile?.avatar} />
         <span className="tw-person-text"><b>{t('friends_me')}</b>
           <small>{snapshot.profile?.handle ? `@${snapshot.profile.handle}` : t('friends_my_card')}</small>
         </span>
@@ -111,14 +112,14 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now 
       : <div className="tw-sections" onKeyDown={rovingKeys}>
         {snapshot.offers.length ? <section ref={requestsRef} className="tw-section" aria-labelledby="tw-friends-offers">
           <div className="tw-section-head"><h3 id="tw-friends-offers">{t('friends_section_offers')}</h3></div>
-          <Offers offers={snapshot.offers} now={snapshot.now} tag={tag} workspace={workspace} locale={locale}
+          <Offers offers={snapshot.offers} focus={snapshot.focusedOffer} now={snapshot.now} tag={tag} workspace={workspace} locale={locale}
             onJoined={name => setNotice(t('friends_offer_joined_fmt', name))} />
         </section> : null}
         {requests ? <section ref={snapshot.offers.length ? undefined : requestsRef} className="tw-section" aria-labelledby="tw-friends-requests">
           <div className="tw-section-head"><h3 id="tw-friends-requests">{t('friends_section_requests')}</h3></div>
           <Requests title={t('friends_requests_received')} cards={sections.received} kind="received" workspace={workspace} locale={locale} renderAvatar={renderAvatar}
             onAccepted={name => setNotice(t('friends_now_friends_fmt', name))} />
-          <Requests title={t('friends_requests_sent')} cards={sections.sent} kind="sent" workspace={workspace} locale={locale} renderAvatar={renderAvatar} />
+          <Requests title={t('friends_requests_sent')} cards={sections.sent} kind="sent" workspace={workspace} locale={locale} renderAvatar={renderAvatar} compact={compactSentRequests} />
         </section> : null}
         <input type="search" className="tw-friends-filter" aria-label={t('friends_filter_placeholder')} placeholder={t('friends_filter_placeholder')}
           value={query} onChange={event => setQuery(event.target.value)} />
@@ -132,7 +133,7 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now 
       </div>}
 
     {dialog?.kind === 'profile' && dialogCard ? <FriendProfileDialog workspace={workspace} uid={dialogCard.uid} name={dialogCard.displayName} handle={dialogCard.handle}
-      since={dialogCard.since} locale={tag} renderAvatar={renderAvatar} onClose={() => setDialog(undefined)} /> : null}
+      since={dialogCard.since} photo={dialogCard.avatar} locale={tag} renderAvatar={renderAvatar} onClose={() => setDialog(undefined)} /> : null}
     {dialog?.kind === 'remove' && dialogCard ? <FriendLeaveDialog workspace={workspace} locale={locale} uid={dialogCard.uid} teamId={dialogCard.teamId} name={dialogCard.displayName} action="remove"
       onClose={() => setDialog(undefined)} /> : null}
   </nav>;
@@ -152,16 +153,16 @@ function FriendRow({ card, uid, locale, tag, now, renderAvatar, selected, tabSto
     { id: 'remove', label: t('friends_menu_remove'), danger: true, separated: true, onSelect: onRemove },
   ];
   const open = (from: 'main' | 'more') => { origin.current = from; onMenu(menuOpen ? '' : card.uid); };
-  return <li className="tw-row" data-selected={selected} data-unread={unread > 0}>
+  return <li className="tw-row" data-selected={selected} data-unread={unread > 0 || card.manualUnread === true}>
     {/* The browser raises `contextmenu` for the Menu key and Shift+F10 on the focused row too. */}
     <button ref={mainRef} type="button" className="tw-row-main" data-row={card.uid} aria-current={selected ? 'page' : undefined} tabIndex={tabStop ? 0 : -1}
       onClick={onOpen} onFocus={() => onFocusRow(card.uid)} onContextMenu={event => { event.preventDefault(); open('main'); }}>
-      <span className="tw-row-lead"><Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={40} render={renderAvatar} /></span>
+      <span className="tw-row-lead"><Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={40} render={renderAvatar} photo={card.avatar} /></span>
       <span className="tw-row-text">
         <span className="tw-row-top"><span className="tw-row-title">{card.displayName}</span>{time ? <time className="tw-row-time" dateTime={card.lastMessage?.at ?? undefined}>{time}</time> : null}</span>
         <span className="tw-row-bottom">
           <span className="tw-row-preview">{card.lastMessage ? pointerPreview(card.lastMessage, uid, locale) : t('teams_preview_none')}</span>
-          <UnreadBadge count={unread} locale={locale} />
+          <UnreadBadge count={unread} manual={card.manualUnread} locale={locale} />
         </span>
       </span>
     </button>
@@ -173,8 +174,8 @@ function FriendRow({ card, uid, locale, tag, now, renderAvatar, selected, tabSto
 }
 
 /** One group of requests (D4): at most 20 rows, then "Show all (n)". A row is disabled while one of its actions runs. */
-function Requests({ title, cards, kind, workspace, locale, renderAvatar, onAccepted }: {
-  title: string; cards: FriendCard[]; kind: 'received' | 'sent'; workspace: FriendsWorkspace; locale: string; renderAvatar?: RenderAvatar; onAccepted?(name: string): void;
+function Requests({ title, cards, kind, workspace, locale, renderAvatar, compact, onAccepted }: {
+  title: string; cards: FriendCard[]; kind: 'received' | 'sent'; workspace: FriendsWorkspace; locale: string; renderAvatar?: RenderAvatar; compact?: boolean; onAccepted?(name: string): void;
 }): ReactElement | null {
   const t = useTeamsText(locale);
   const [all, setAll] = useState(false);
@@ -188,23 +189,25 @@ function Requests({ title, cards, kind, workspace, locale, renderAvatar, onAccep
     setBusy(undefined);
     if (code) setFailed({ uid: card.uid, code }); else if (action === 'accept') onAccepted?.(card.displayName);
   };
-  return <div className="tw-friends-requests">
+  return <div className="tw-friends-requests tw-friend-request-group">
     <h4 className="tw-friends-group">{title}</h4>
     <ul className="tw-people" aria-label={title}>
-      {shown.map(card => <li key={card.uid} className="tw-request" aria-busy={busy === card.uid}>
-        <Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={40} render={renderAvatar} />
+      {shown.map(card => <li key={card.uid} className="tw-request" data-compact={compact || undefined} aria-busy={busy === card.uid}>
+        <Avatar identity={{ kind: 'user', id: card.uid, name: card.displayName }} size={32} render={renderAvatar} photo={card.avatar} />
         <div className="tw-person-text">
           <b>{card.displayName}</b>
-          {card.handle ? <small>@{card.handle}</small> : null}
-          {card.note ? <small className="tw-request-note">{card.note}</small> : null}
-          {kind === 'sent' ? <small>{t('friends_request_sent')}</small> : null}
+          {card.handle ? <small className="tw-request-handle" title={`@${card.handle}`}>@{card.handle}</small> : null}
+          {card.note ? <small className="tw-request-note" title={card.note}>{card.note}</small> : null}
+          {kind === 'sent' && !compact ? <small>{t('friends_request_sent')}</small> : null}
           {failed?.uid === card.uid ? <small role="alert" className="tw-error">{friendsErrorText(failed.code, locale)}</small> : null}
         </div>
         <div className="tw-person-actions">
           {kind === 'received' ? <>
             <button type="button" className="tw-primary" disabled={busy === card.uid} onClick={() => void act(card, 'accept')}>{t('friends_request_accept')}</button>
             <button type="button" disabled={busy === card.uid} onClick={() => void act(card, 'decline')}>{t('friends_request_decline')}</button>
-          </> : <button type="button" disabled={busy === card.uid} onClick={() => void act(card, 'cancel')}>{t('friends_request_cancel')}</button>}
+          </> : <button type="button" title={compact ? t('friends_request_cancel') : undefined} disabled={busy === card.uid} onClick={() => void act(card, 'cancel')}>
+            {t(compact ? 'common_cancel' : 'friends_request_cancel')}
+          </button>}
         </div>
       </li>)}
     </ul>
@@ -216,14 +219,16 @@ function Requests({ title, cards, kind, workspace, locale, renderAvatar, onAccep
  * The team invitations (D27): at most 20 rows, then "Show all (n)". Join and Decline for a live offer, Dismiss for an expired one; a row is
  * disabled while one of its actions runs, and what a failed action says (D30) stays under the row.
  */
-function Offers({ offers, now, tag, workspace, locale, onJoined }: {
-  offers: readonly TeamOffer[]; now: number; tag: string; workspace: FriendsWorkspace; locale: string; onJoined(teamName: string): void;
+function Offers({ offers, focus, now, tag, workspace, locale, onJoined }: {
+  offers: readonly TeamOffer[]; focus?: string; now: number; tag: string; workspace: FriendsWorkspace; locale: string; onJoined(teamName: string): void;
 }): ReactElement {
   const t = useTeamsText(locale);
   const [all, setAll] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<{ teamId: string; action: OfferAction; code: string }>();
-  const shown = all ? offers : offers.slice(0, SECTION_ROWS);
+  const focused = offers.find(offer => offer.teamId === focus);
+  const ordered = focused ? [focused, ...offers.filter(offer => offer !== focused)] : offers;
+  const shown = all ? ordered : ordered.slice(0, SECTION_ROWS);
   const act = async (offer: TeamOffer, action: 'acceptOffer' | 'declineOffer') => {
     setBusy(offer.teamId); setFailed(undefined);
     const code = await (action === 'acceptOffer' ? workspace.acceptOffer(offer.teamId, offer.version ?? LEGACY_FRIEND_VERSION) : workspace.declineOffer(offer.teamId, offer.version ?? LEGACY_FRIEND_VERSION));

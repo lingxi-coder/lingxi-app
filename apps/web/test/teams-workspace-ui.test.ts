@@ -269,13 +269,14 @@ test('the default palette meets contrast in light and dark, and the stylesheet k
   assert.match(css, /\.tw-row-preview\s*\{[^}]*font-size:\s*12px/, 'previews are 12px');
   assert.match(css, /\.tw-scope button, \.tw-dialog button\s*\{[^}]*min-height:\s*28px/, 'controls are at least 28px tall');
   assert.match(css, /\.tw-scope \.tw-icon-btn[^{]*\{[^}]*width:\s*28px/, 'icon buttons are 28px wide');
-  assert.match(css, /\.tw-scope :focus-visible[^{]*\{[^}]*outline:\s*2px solid var\(--tw-focus\)/, 'keyboard focus is outlined');
+  assert.match(css, /\.tw-scope :focus-visible[^{]*\{[^}]*outline:\s*none/, 'keyboard focus does not draw an outer ring');
   assert.match(css, /prefers-reduced-motion:\s*reduce\)\s*\{[^}]*transition:\s*none/, 'motion can be turned off');
   for (const hidden of ['.tw-row-more', '.tw-msg-actions']) {
     assert.match(css, new RegExp(`${hidden.replace('.', '\\.')}[^{]*\\{[^}]*opacity:\\s*0`), `${hidden} starts hidden`);
     assert.match(css, new RegExp(`:focus-within [^{]*${hidden.replace('.', '\\.')}|\\.tw-row:focus-within ${hidden.replace('.', '\\.')}`), `${hidden} also shows on focus-within`);
   }
-  assert.doesNotMatch(css, /display:\s*none/, 'nothing is removed from the accessibility tree by CSS');
+  const elementStyles = css.replace(/[^{}\n]*::-webkit-(?:details-marker|search-cancel-button)\s*\{[^}]*\}/g, '');
+  assert.doesNotMatch(elementStyles, /display:\s*none/, 'authored elements are not removed from the accessibility tree by CSS');
 });
 
 test('the stylesheet: tokens reach dialogs, an outline is one token that clears 3:1, native menus follow the scheme and touch targets are 44px', () => {
@@ -389,6 +390,22 @@ test('sidebar: unread rows have a row menu, zh text, and details when the host o
   assert.equal(count(/<header class="tw-sidebar-head">[^]*?<\/header>/.exec(withHost)?.[0] ?? '', /<button/g), 1, 'the team switcher is the only control in its row');
 });
 
+test('a manually unread DM with no incoming count has an accessible dot and a mark-as-read action', async context => {
+  const { workspace, snapshot } = await open(fake => {
+    const row = fake.conversations.get('team-aaaa')!.find(value => value.id === 'dm-bob')!;
+    Object.assign(row, { unreadCount: 0, manualUnread: true, manualUnreadRevision: 3 });
+  });
+  context.after(() => workspace.close());
+  const markup = html(sidebar(workspace, snapshot(), { query: 'Lunch?' }));
+  assert.match(markup, /data-unread="true" data-kind="dm"/);
+  assert.match(markup, /class="tw-badge tw-badge-dot" role="img" aria-label="Unread"><\/span>/);
+  assert.doesNotMatch(markup, /aria-label="0 unread"/);
+  assert.match(markup, /aria-label="Conversation actions"/);
+  workspace.selectConversation('dm-bob');
+  await until(() => snapshot().conversation?.id === 'dm-bob');
+  assert.match(html(view(workspace, snapshot())), /aria-label="Mark as read"/);
+});
+
 test('sidebar: avatars come from the host when it renders them, from initials otherwise', async context => {
   const { workspace, snapshot } = await open(); context.after(() => workspace.close());
   const asked: string[] = [];
@@ -477,7 +494,7 @@ test('conversation view: header, stream with day and unread dividers, grouped ru
   const header = /<header class="tw-conv-head">[^]*?<\/header>/.exec(markup)?.[0] ?? '';
   assert.match(header, /class="tw-chan"[^>]*>#</, 'a channel\'s header has the # tile'); assert.match(header, /<h2>general<\/h2>/, 'and its title is the name alone'); assert.match(header, /<p>2 members · 1 Bot<\/p>/, 'Bots are not counted as members');
   assert.equal(count(header.replace(/<[^>]*>/g, ''), /#/g), 1, 'one #, the tile\'s: the title does not repeat it');
-  assert.match(markup, /class="tw-platform" title="[^"]*readable by the platform[^"]*"[^]*?<span>Platform readable<\/span>/);
+  assert.doesNotMatch(header, /Platform readable|Add data/);
   assert.match(markup, /role="log" aria-label="Messages" tabindex="0"/);
   assert.equal(count(markup, /class="tw-date"/g), 1); assert.match(markup, /class="tw-date"><span>Today<\/span>/);
   assert.equal(count(markup, /data-unread-divider/g), 1); assert.match(markup, /<span>New messages<\/span>/);
@@ -486,6 +503,10 @@ test('conversation view: header, stream with day and unread dividers, grouped ru
   assert.equal(count(markup, /data-grouped="true"/g), 2, 'messages 2 and 3 continue message 1');
   assert.equal(count(markup, /class="tw-msg"/g), 7);
   assert.match(markup, /data-message-id="message-1" data-message-seq="1"/);
+  assert.deepEqual(
+    [...markup.matchAll(/data-message-id="([^"]+)"[^>]*data-notification-candidate="true"/g)].map(match => match[1]),
+    ['message-1', 'message-2', 'message-3', 'message-5', 'message-7'],
+  );
   assert.match(markup, /<b class="tw-msg-author">Bob<\/b>/);
   assert.doesNotMatch(markup, /<b class="tw-msg-author">(?:You|Alice)<\/b>/, 'outgoing messages omit the sender line');
   assert.match(markup, /class="tw-msg-delivery" data-state="sent" role="img" aria-label="Sent"/);
@@ -499,7 +520,7 @@ test('conversation view: header, stream with day and unread dividers, grouped ru
   assert.equal(count(markup, /aria-label="Reply"/g), 6, 'every message that is not recalled can be answered');
   assert.equal(count(markup, /aria-label="Edit"/g), 1, 'only the viewer\'s own'); assert.equal(count(markup, /aria-label="Recall"/g), 1);
   assert.match(markup, /aria-label="Mark as read" title="Mark as read"><svg/);
-  assert.match(markup, /aria-pressed="false" aria-label="Channel details"/);
+  assert.match(markup, /aria-expanded="false" aria-label="Channel details and settings"/);
   assert.match(markup, /<div[^>]*role="textbox"[^>]*aria-label="Message"[^>]*aria-placeholder="Message #general"/); assert.match(markup, /Type @ to ask a Bot/);
   assert.doesNotMatch(markup, /aria-label="Mention \(@\)"/); assert.match(markup, /aria-label="Add to message"[^>]*aria-haspopup="menu"/); assert.match(markup, /class="tw-primary tw-send" disabled="" aria-label="Send"/, 'nothing to send yet');
   assert.doesNotMatch(markup, /tw-jump/, 'pinned to the newest message: no jump button');
@@ -518,6 +539,7 @@ test('conversation view: only a shared Bot\'s messages go through the host\'s Ma
   const calls: string[] = [];
   const renderMarkdown = (text: string) => { calls.push(text); return createElement('div', { className: 'host-md' }, text); };
   const markup = html(view(workspace, snapshot(), { renderMarkdown }));
+  assert.equal(count(markup, /data-notification-candidate="true"/g), 1, 'only the human row can mark a notification seen');
   assert.deepEqual(calls, ['## Plan\n- [ ] one', 'edited **reply**'], 'the person\'s and the recalled message never reach the renderer');
   assert.match(markup, /<p class="tw-msg-body">\*\*typed\*\* by a person<\/p>/, 'a person\'s text is a plain paragraph');
   assert.match(markup, /<div class="tw-msg-body tw-md" data-markdown="true"><div class="host-md">## Plan\n- \[ \] one<\/div><\/div>/);
@@ -614,8 +636,46 @@ test('an unavailable Bot keeps the failed message visible with a retry action, w
   assert.match(markup, /Host offline · Maintainer: Owner/); assert.match(markup, /Hello/); assert.match(markup, />Retry<\/button>/);
   assert.doesNotMatch(markup, /No messages yet\. Say hello\./);
   assert.match(html(sidebar(workspace, snapshot())), /Not sent: Hello/);
+  assert.deepEqual(rowTags(html(sidebar(workspace, snapshot(), { query: 'Hello' }))).map(row => row.id), ['bot-chat']);
   workspace.selectConversation('dm-bob');
   assert.match(html(sidebar(workspace, snapshot())), /Not sent: Hello/, 'the failed message remains visible after switching conversations');
+  const conversations = snapshot().conversations.map(value => value.id === 'bot-chat' ? {
+    ...value, lastSeq: 1, lastMessage: { seq: 1, id: 'incoming', at: at(2), author: { kind: 'user' as const, uid: 'bob' }, preview: 'New incoming message' },
+  } : value);
+  const withIncoming = { ...snapshot(), conversations };
+  assert.match(html(sidebar(workspace, withIncoming)), /New incoming message/);
+  assert.doesNotMatch(html(sidebar(workspace, withIncoming)), /Not sent: Hello/);
+  assert.deepEqual(rowTags(html(sidebar(workspace, withIncoming, { query: 'Hello' }))), []);
+});
+
+test('queued previews retain send order across Firestore and command acknowledgements from either side of the clock', async context => {
+  const { fake, workspace, snapshot } = await open();
+  context.after(() => workspace.close());
+  workspace.selectConversation('dm-bob');
+  await until(() => snapshot().conversation?.id === 'dm-bob' && !snapshot().offline);
+  const original = fake.messages;
+  const waiting = new Map<string, (value: { changeSeq: number }) => void>();
+  fake.messages = async <T>(command: Parameters<typeof original>[0]): Promise<T> => {
+    if (command.action !== 'mutate') return original<T>(command);
+    return new Promise(resolve => waiting.set(command.messageId, value => resolve(value as T)));
+  };
+  const model = snapshot().messaging!;
+  await model.queue('create', 'First local', 'first-local');
+  await until(() => waiting.has('first-local'));
+  await model.queue('create', 'Second local', 'second-local');
+  const base = snapshot().conversations.find(value => value.id === 'dm-bob')!;
+  const committed = (id: string, seq: number, change: number, preview: string) => {
+    const row = { ...base, lastSeq: seq, lastChangeSeq: change, lastMessage: { id, seq, at: at(1), author: { kind: 'user' as const, uid }, preview } };
+    return html(sidebar(workspace, { ...snapshot(), conversations: [row] }));
+  };
+  assert.match(committed('first-local', 2, 4, 'First local'), /Pending: Second local/);
+  waiting.get('first-local')!({ changeSeq: 4 });
+  await until(() => waiting.has('second-local'));
+  assert.match(committed('first-local', 2, 5, 'Edited first'), /Pending: Second local/);
+  assert.match(committed('other-device', 3, 6, 'From my other device'), /You: From my other device/);
+  assert.doesNotMatch(committed('second-local', 3, 6, 'Second local'), /Pending:/);
+  waiting.get('second-local')!({ changeSeq: 6 });
+  await until(() => !model.state.outbox.length);
 });
 
 test('conversation view: no team, no conversations, a pending creation', async context => {
@@ -691,7 +751,9 @@ test('team settings: General, members, invitations, channel administration and B
   const shared = html(teamSettings(workspace, snapshot(), { initialSection: 'invites' }));
   assert.match(shared, new RegExp(`value="https://lingxios.net/open/team/join\\?code=${'A'.repeat(32)}"`)); assert.match(shared, /Copy<\/button>/);
   const bots = html(teamSettings(workspace, snapshot(), { initialSection: 'bots' }));
-  assert.match(bots, /Fixture Bot/); assert.match(bots, /Message Bot/); assert.match(bots, /class="tw-embed"/);
+  assert.match(bots, /aria-label="Fixture Bot" aria-haspopup="dialog"/);
+  assert.doesNotMatch(bots, /Message Bot|Publish a Desktop Bot|Find Bots in the market|This Mac|Open LingXi Desktop/);
+  assert.match(bots, /class="tw-embed"/);
   assert.match(html(teamSettings(workspace, snapshot(), { locale: 'zh-Hans' })), /删除团队/);
   workspace.selectConversation('chan-general');
   await until(() => !!snapshot().conversation, 'the selected conversation');

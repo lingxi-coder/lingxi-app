@@ -59,6 +59,7 @@ export function RemoteRead({
     const preview = query.has('message') || query.has('preview') || !!location.hash;
     const node = scroller.current,
       controller = new InboxController({ uid: user.uid, request: webInboxRequest(user) });
+    controller.startOutbox();
     const uuids = new Map<string, number>();
     let liveView = true,
       working = false,
@@ -70,6 +71,17 @@ export function RemoteRead({
       frontier: VisibleReadFrontier | undefined,
       after = 0,
       sourceThrough = 0;
+    const resetReader = () => {
+      if (stopObserve) stopObserve();
+      else frontier?.close();
+      stopObserve = undefined;
+      frontier = undefined;
+      capture = undefined;
+      uuids.clear();
+      sourceThrough = 0;
+      after = 0;
+      clearTimeout(retry);
+    };
     const load = async () => {
       if (!liveView) return;
       if (working) {
@@ -79,19 +91,13 @@ export function RemoteRead({
       working = true;
       try {
         const row = await controller.get(key);
-        if (
-          !liveView ||
-          (row.remoteHostId && row.remoteHostId !== hostId) ||
-          row.ref.conversationId !== sessionId ||
-          user.uid !== auth.currentUser?.uid
-        )
-          return;
-        if (capture && row.ref.generation !== capture.ref.generation) {
-          stopObserve?.();
+        if (!liveView || user.uid !== auth.currentUser?.uid) return;
+        if ((row.remoteHostId && row.remoteHostId !== hostId) || row.ref.conversationId !== sessionId) {
+          resetReader();
           setCurrent(undefined);
-          setError(true);
           return;
         }
+        if (capture && row.ref.generation !== capture.ref.generation) resetReader();
         setCurrent({ controller, row });
         setError(false);
         if (!capture) {
@@ -109,7 +115,7 @@ export function RemoteRead({
               void controller
                 .mutate({ action: 'markRead', ...frozen })
                 .then(() => {
-                  if (liveView) {
+                  if (liveView && capture?.ref.generation === row.ref.generation) {
                     sourceThrough = Math.max(sourceThrough, through);
                     void load();
                   }
@@ -171,7 +177,7 @@ export function RemoteRead({
             const cursor = JSON.parse(source).cursor;
             if (Number.isSafeInteger(cursor) && cursor > row.sourceCursor) {
               clearTimeout(retry);
-              retry = setTimeout(() => void load(), 1500);
+              retry = setTimeout(() => { if (document.visibilityState === 'visible') void load(); }, 1500);
             }
           } catch {
             /* No projection watermark is available on older hosts. */
@@ -185,7 +191,7 @@ export function RemoteRead({
           )
         ) {
           setCurrent(undefined);
-          stopObserve?.();
+          resetReader();
         } else if (!capture) setError(true);
       } finally {
         working = false;
@@ -195,12 +201,20 @@ export function RemoteRead({
         }
       }
     };
-    refresh.current = () => void load();
-    void load();
+    const refreshNow = () => { if (document.visibilityState === 'visible') void load(); };
+    refresh.current = refreshNow;
+    // Remote Control has a restricted content policy. Poll only its active,
+    // authorized row through the same-origin API while the page is visible.
+    const readStatusTimer = window.setInterval(refreshNow, 10_000);
+    document.addEventListener('visibilitychange', refreshNow);
+    window.addEventListener('online', refreshNow);
+    refreshNow();
     return () => {
-      stopObserve?.();
-      clearTimeout(retry);
+      window.clearInterval(readStatusTimer);
+      document.removeEventListener('visibilitychange', refreshNow);
+      window.removeEventListener('online', refreshNow);
       liveView = false;
+      resetReader();
       refresh.current = undefined;
       controller.close();
     };

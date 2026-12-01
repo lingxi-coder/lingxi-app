@@ -69,7 +69,8 @@ export function Controls({ locale, client, controller, controls, disabled }: Con
       {options.length > 0 ? (
         <label>
           <span>{t(locale, 'model')}</span>
-          <select value={current} disabled={disabled} onChange={(event) => apply(controller.setModel(event.target.value))}>
+          <select className="rc-model-select" title={modelNames.get(current) || displayText(current, 80)}
+            value={current} disabled={disabled} onChange={(event) => apply(controller.setModel(event.target.value))}>
             {options.map((model) => (
               <option key={model} value={model}>
                 {modelNames.get(model) || displayText(model, 80)}
@@ -107,7 +108,7 @@ export function Controls({ locale, client, controller, controls, disabled }: Con
           </select>
         </label>
       ) : null}
-      {failed ? <p className="rc-note rc-danger">{t(locale, 'controlsFailed')}</p> : null}
+      {failed ? <p className="rc-note rc-danger" role="alert">{t(locale, 'controlsFailed')}</p> : null}
     </div>
   );
 }

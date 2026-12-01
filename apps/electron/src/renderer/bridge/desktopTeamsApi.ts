@@ -1,5 +1,6 @@
 import type { InboxController } from '../../../../../packages/inbox/controller';
 import { inboxKey, type InboxMutation } from '../../../../../packages/inbox/contracts';
+import { withDirectoryReads } from '../../../../../packages/teams/directory-reads.js';
 import { browserInboxStorage, enqueue } from '../../../../../packages/inbox/storage';
 import type { DesktopInboxApi } from '../../shared/inbox';
 import { DESKTOP_BRIDGE_GLOBAL } from '../../shared/desktopBridge';
@@ -92,7 +93,9 @@ export function desktopTeamsApi(
             }),
         }
       : {}),
-    watchMessages: (scope, conversationId, next, postId) => desktop.watchMessages(uid, scope, conversationId, next, postId),
+    watchMessages: withDirectoryReads(uid, (scope, id, next, postId) =>
+      desktop.watchMessages(uid, scope, id, next, postId),
+      (scope, conversationIds) => desktop.messages(uid, { ...scope, action: 'readStates', conversationIds })),
     prefetchMessages: desktop.prefetchMessages ? (scope, id) => desktop.prefetchMessages!(uid, scope, id) : undefined,
     services: (command) => desktop.services(uid, command),
     serviceMessages: (command) => desktop.serviceMessages(uid, command),

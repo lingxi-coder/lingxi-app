@@ -27,6 +27,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod default_marketplace_seed;
+
 use bridge::McpEndpoint;
 use bridge_server::boot::{self, BridgeArgs};
 use client::protocol::events::{ClientEvent, ErrorKindDto};
@@ -91,6 +93,10 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
         .map_err(anyhow::Error::msg)?;
         println!("{}", serde_json::to_string(&events)?);
         return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--default-marketplace-seed") {
+        let home = boot::brand_home().ok_or_else(|| anyhow::anyhow!("settings home unavailable"))?;
+        return default_marketplace_seed::run(&home).await;
     }
     if std::env::args().nth(1).as_deref() == Some("--provider-settings-command") {
         let home = boot::brand_home()

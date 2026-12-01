@@ -24,6 +24,7 @@ interface LayoutProps {
   route: '/friends' | '/friends/add';
   /** A friend whose chat to open (`/friends?chat=`), once. */
   chat?: string;
+  offer?: string;
   /** A friend link from the address bar or a kept intent: looked up and confirmed in a dialog, never redeemed on open (D8). */
   code: string;
   onCodeHandled(): void;
@@ -32,13 +33,15 @@ interface LayoutProps {
 }
 
 /** The Friends workspace of a signed-in account, opened with it and closed when the account or the page goes (D19). */
-export function FriendsWorkspaceView({ notificationTarget,friends, teams, uid, locale, route, chat, code, onCodeHandled, onBadge }: LayoutProps & { friends: FriendsApi; teams: TeamsApi; uid: string }) {
+export function FriendsWorkspaceView({ notificationTarget,friends, teams, uid, locale, route, chat, offer, code, onCodeHandled, onBadge }: LayoutProps & { friends: FriendsApi; teams: TeamsApi; uid: string }) {
   const t = useTeamsText(locale);
   const { workspace, snapshot } = useFriendsWorkspace(friends, teams, uid);
-  const start = useRef({ route, chat });
+  const start = useRef({ route, chat, offer });
   useEffect(() => {
     if (!workspace) return;
-    if (start.current.chat) workspace.openChat(start.current.chat); else if (start.current.route === '/friends/add') workspace.show('add');
+    if (start.current.offer) workspace.showRequests(start.current.offer);
+    else if (start.current.chat) workspace.openChat(start.current.chat);
+    else if (start.current.route === '/friends/add') workspace.show('add');
   }, [workspace]);
   const badge = snapshot ? badgeText(snapshot.badge) : null;
   useEffect(() => { onBadge(badge); return () => onBadge(null); }, [badge, onBadge]);

@@ -305,7 +305,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.botsSection(
 @Composable
 internal fun ConversationDetailsSheet(
     conversation: TeamMessageConversation, label: String, members: List<TeamMember>, bots: List<TeamBotCard>, uid: String, strings: TeamsListStrings,
-    unread: Int, online: Boolean, onMarkRead: () -> Unit, onDismiss: () -> Unit,
+    hasUnread: Boolean, online: Boolean, onMarkRead: () -> Unit, onDismiss: () -> Unit,
     /**
      * Sends the Bots of this Chat that answer on their own, with the setting that changed beside them: how many answer one message and whether a message that mentions
      * only people is judged (`judge` or `quiet`). What is null is left as it is.
@@ -316,13 +316,29 @@ internal fun ConversationDetailsSheet(
     /** The Bots of this Chat whose auto-reply log this person reads here (the ones they maintain that answer on their own in it), and what opens one of them; null where the Chat has none. */
     triageBots: List<TeamBotCard> = emptyList(), onTriageLog: ((TeamBotCard) -> Unit)? = null,
     visualization: (suspend (JSONObject) -> JSONObject)? = null,
+    notificationMode: String? = null, restoredNotificationMode: String? = null,
+    onNotificationMode: (String) -> Unit = {},
 ) {
     TeamsSheet(stringResource(R.string.teams_conversation_details), onDismiss) {
         DetailIdentity(label, conversationSubtitle(conversation, bots)) {
             ConversationLead(conversation, members, bots, uid, strings, 56.dp, label)
         }
         if (conversation.kind == "channel" && online && visualization != null) TeamVisualizationSettings(conversation.id, visualization)
-        if (unread > 0 && online) TextButton(onClick = { onMarkRead(); onDismiss() }) { Text(stringResource(R.string.teams_mark_read)) }
+        if (conversation.kind == "channel" && notificationMode != null) {
+            Text(stringResource(R.string.notifications_title), style = MaterialTheme.typography.titleSmall)
+            val modes = listOf("all" to R.string.inbox_notification_all, "mentions" to R.string.inbox_notification_mentions, "none" to R.string.inbox_mute)
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                modes.forEachIndexed { index, (mode, labelRes) ->
+                    SegmentedButton(selected = notificationMode == mode, onClick = {
+                        if (notificationMode != mode) onNotificationMode(mode)
+                    }, shape = SegmentedButtonDefaults.itemShape(index, modes.size)) { Text(stringResource(labelRes)) }
+                }
+            }
+            if (notificationMode == "none" && restoredNotificationMode != null) {
+                TextButton(onClick = { onNotificationMode(restoredNotificationMode) }) { Text(stringResource(R.string.inbox_unmute)) }
+            }
+        }
+        if (hasUnread && online) TextButton(onClick = { onMarkRead(); onDismiss() }) { Text(stringResource(R.string.teams_mark_read)) }
         val participants = TeamsListLogic.conversationParticipants(conversation, members, bots, uid, strings)
         if (participants.isNotEmpty()) Text(
             stringResource(R.string.teams_members), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall,

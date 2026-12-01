@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 internal data class LocalAppDatasetBinding(val dataset: String = "", val grant: String = "")
 
@@ -184,10 +185,12 @@ internal fun LocalAppDatasetConnectionDialog(
                     val binding = values[alias] ?: LocalAppDatasetBinding()
                     OutlinedTextField(value = binding.dataset, enabled = !saving,
                         onValueChange = { values = values + (alias to binding.copy(dataset = it.trim())) },
-                        label = { Text("数据集 ID") }, singleLine = true)
+                        label = { Text("数据集 ID") }, singleLine = true,
+                        colors = lingxiOutlinedColors())
                     OutlinedTextField(value = binding.grant, enabled = !saving,
                         onValueChange = { values = values + (alias to binding.copy(grant = it.trim())) },
-                        label = { Text("共享授权（可选）") }, singleLine = true)
+                        label = { Text("共享授权（可选）") }, singleLine = true,
+                        colors = lingxiOutlinedColors())
                 }
                 Row(Modifier.toggleable(sync, enabled = !saving) { sync = it }) {
                     Checkbox(checked = sync, onCheckedChange = null, enabled = !saving)

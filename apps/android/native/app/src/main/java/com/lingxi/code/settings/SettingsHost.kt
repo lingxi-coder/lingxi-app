@@ -234,7 +234,7 @@ fun SettingsHost(
         Column(Modifier.fillMaxSize()) {
             SettingsTopBar(
                 title = titleFor(backEntry, state),
-                showBack = depth > 0,
+                showBack = depth > 0 || backAction is SettingsBackAction.LeaveTo,
                 onBack = goBack,
             )
 

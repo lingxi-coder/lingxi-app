@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactElement } from 'react';
 import { ChatPageHeading } from './ChatTopbar';
 import { friendsErrorText } from './errors.js';
 import { classifyQuery, NOTE_MAX, relationAction, type LookupResult, type Proof } from './friends.js';
@@ -62,9 +62,17 @@ export function AddFriendView({ workspace, snapshot, locale, renderAvatar }: Fri
   const [searchedHandle, setSearchedHandle] = useState<string>();
   const cooldownUntil = snapshot.handleSearchRetryUntil ?? 0;
   const [confirming, setConfirming] = useState(false);
+  const headingId = useId();
+  const hintId = `${headingId}-hint`;
   const input = useRef<HTMLInputElement>(null);
+  const resultToFocus = useRef<string>();
   const round = useRef(0);
   const request = useRef<AbortController>();
+  const focusButton = useCallback((button: HTMLButtonElement | null) => { button?.focus(); }, []);
+  useEffect(() => {
+    const field = input.current;
+    if (field?.ownerDocument?.defaultView?.matchMedia?.('(pointer: fine)').matches) field.focus();
+  }, []);
   useEffect(() => {
     return () => { round.current++; request.current?.abort(); };
   }, [workspace]);
@@ -77,8 +85,13 @@ export function AddFriendView({ workspace, snapshot, locale, renderAvatar }: Fri
     round.current++;
     request.current?.abort();
     request.current = undefined;
+    resultToFocus.current = undefined;
     setFound(undefined); setMatches(undefined); setSearchedHandle(undefined);
     setBusy(false); setError(''); setSent('');
+  };
+  const clear = () => {
+    edit('');
+    input.current?.focus();
   };
   const look = useCallback(async (proof: Proof) => {
     const current = ++round.current;
@@ -103,53 +116,78 @@ export function AddFriendView({ workspace, snapshot, locale, renderAvatar }: Fri
     setBusy(false);
   }, [workspace]);
   useEffect(() => {
-    if (!handle || composing || cooldownUntil || searchedHandle === handle) return;
+    const proof = classifyQuery(text);
+    if (composing || busy || found || error || proof.kind === 'invalid') return;
+    if (proof.kind === 'handle' && (cooldownUntil || searchedHandle === handle)) return;
     const current = round.current;
     const timer = setTimeout(() => {
-      if (current === round.current) void look({ kind: 'handle', handle });
+      if (current === round.current) void look(proof);
     }, 350);
     return () => clearTimeout(timer);
-  }, [handle, composing, cooldownUntil, searchedHandle, look]);
+  }, [text, composing, busy, found, error, cooldownUntil, searchedHandle, handle, look]);
+  const showHint = query.kind === 'invalid' && !sent;
   const disableSearch = query.kind === 'invalid' || busy || confirming || (handle !== undefined && ((matches?.length ?? 0) > 0 || cooldownUntil > 0));
   const errorCode = handle && cooldownUntil ? 'RATE_LIMITED' : error;
+  const noMatch = errorCode === 'NOT_FOUND' || (!found && matches?.length === 0);
   const selectionRound = round.current;
-  return <section className="tw-scope tw-friends-page" aria-labelledby="tw-friends-add">
-    <ChatPageHeading id="tw-friends-add" title={t('friends_add')} />
-    <section className="tw-friends-discovery" aria-label={t('friends_search_title')}>
-      <search>
-        <form className="tw-friends-find" onSubmit={event => {
-          event.preventDefault();
-          if (!composing && !disableSearch) void look(query);
-        }}>
-          <div className="tw-friend-search-field">
-            <Icon name="search" size={17} />
-            <input ref={input} type="search" name="query" disabled={confirming} aria-label={t('friends_search_title')} placeholder={t('friends_search_placeholder')}
-              autoCapitalize="off" autoCorrect="off" spellCheck={false} value={text} onChange={event => { if (!confirming) edit(event.target.value); }}
-              onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} />
-            {text ? <button type="button" className="tw-icon-btn tw-friend-search-clear" disabled={confirming} aria-label={t('friends_search_clear')}
-              onClick={() => { edit(''); input.current?.focus(); }}><Icon name="x" /></button> : null}
-          </div>
-          <button type="submit" className="tw-primary" disabled={disableSearch}>{t('friends_search_action')}</button>
-        </form>
-      </search>
-      {query.kind === 'invalid' ? <p className="tw-hint">{t('friends_search_hint')}</p> : null}
-      {errorCode ? <p role="alert" className="tw-error">{friendsErrorText(errorCode, locale)}</p> : null}
-      {busy ? <p role="status" className="tw-hint">{t('teams_loading')}</p> : null}
-      {!found && matches?.length === 0 ? <p role="status" className="tw-hint">{t('friends_error_not_found')}</p> : null}
+  return <section className="tw-scope tw-friends-page tw-friends-add-page" aria-labelledby={headingId}>
+    <ChatPageHeading id={headingId} title={t('friends_search_title')} />
+    <div className="tw-friends-discovery">
+      <form role="search" aria-labelledby={headingId} className="tw-friends-find" onSubmit={event => {
+        event.preventDefault();
+        if (!composing && !disableSearch) void look(query);
+      }}>
+        <Icon name="search" size={17} />
+        <input ref={input} type="search" name="query" disabled={confirming} aria-label={t('friends_search_title')}
+          aria-describedby={showHint ? hintId : undefined} placeholder={t('friends_search_placeholder')}
+          autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} enterKeyHint="search"
+          value={text} onChange={event => { if (!confirming) edit(event.target.value); }}
+          onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || !text || confirming || composing || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            clear();
+          }} />
+        {text ? <button type="button" className="tw-icon-btn tw-friend-search-clear" disabled={confirming}
+          aria-label={t('friends_search_clear')} title={t('friends_search_clear')} onClick={clear}><Icon name="x" size={14} /></button> : null}
+      </form>
+      {showHint ? <p id={hintId} className="tw-hint tw-friend-search-hint">{t('friends_search_hint')}</p> : null}
+      <div role="status" aria-atomic="true" className="tw-friend-search-status">
+        {noMatch ? <div className="tw-friend-no-match">
+          <span className="tw-friend-no-match-icon"><Icon name="search" size={22} /></span>
+          {handle ? <strong dir="auto">@{handle}</strong> : null}
+          <p>{t('friends_error_not_found')}</p>
+        </div> : null}
+        {!noMatch && !sent && (found || matches?.length) ? <span className="tw-sr">
+          {found ? found.result.displayName : t('chat_result_matches_found_label', matches?.length ?? 0)}
+        </span> : null}
+        {sent ? <p><Icon name="check" size={17} />{sent}</p> : null}
+      </div>
+      {busy ? <div role="progressbar" aria-label={t('teams_loading')} className="tw-friend-search-progress">
+        <Icon name="spinner" size={16} />{t('teams_loading')}
+      </div> : null}
+      {errorCode && !noMatch ? <p role="alert" className="tw-error tw-friend-search-error">{friendsErrorText(errorCode, locale)}</p> : null}
       {!found && matches?.length ? <ul className="tw-friend-results" aria-label={t('friends_search_title')}>
         {matches.map(result => {
           const { handle } = result;
           if (!handle) return null;
           return <li key={result.uid}><button type="button" className="tw-lookup-who"
-            onClick={() => setFound({ proof: { kind: 'handle', handle, expectedUid: result.uid }, result })}>
-            <Avatar identity={{ kind: 'user', id: result.uid, name: result.displayName }} size={40} render={renderAvatar} />
+            ref={resultToFocus.current === result.uid ? focusButton : undefined}
+            onClick={() => {
+              resultToFocus.current = result.uid;
+              setFound({ proof: { kind: 'handle', handle, expectedUid: result.uid }, result });
+            }}>
+            <Avatar identity={{ kind: 'user', id: result.uid, name: result.displayName }} size={34} render={renderAvatar} />
             <span className="tw-person-text"><b>{result.displayName}</b><small>@{handle}</small></span>
             <Icon name="chevronRight" size={16} />
           </button></li>;
         })}
       </ul> : null}
       {found ? <>
-        {matches ? <button type="button" disabled={confirming} onClick={() => setFound(undefined)}>{t('friends_search_back')}</button> : null}
+        {matches ? <button ref={focusButton} type="button" className="tw-friend-search-back" disabled={confirming} onClick={() => setFound(undefined)}>
+          <Icon name="chevronLeft" size={14} />{t('friends_search_back')}
+        </button> : null}
         <LookupCard key={found.result.uid} workspace={workspace} locale={locale} proof={found.proof} result={found.result} renderAvatar={renderAvatar}
           stillActive={() => selectionRound === round.current}
           onConfirmingChange={value => { if (selectionRound === round.current) setConfirming(value); }}
@@ -158,7 +196,6 @@ export function AddFriendView({ workspace, snapshot, locale, renderAvatar }: Fri
             edit(''); if (done?.done === 'sent') setSent(requestSentTo(done.name, locale));
           }} />
       </> : null}
-      {sent ? <p role="status" className="tw-hint">{sent}</p> : null}
-    </section>
+    </div>
   </section>;
 }

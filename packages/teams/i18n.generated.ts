@@ -9,6 +9,7 @@ export type TeamsKey =
   | 'account_google'
   | 'account_password'
   | 'chat_message_copy'
+  | 'chat_result_matches_found_label'
   | 'chat_status_completed'
   | 'chat_status_failed'
   | 'chat_status_unknown'
@@ -121,7 +122,6 @@ export type TeamsKey =
   | 'friends_request_sent_to_fmt'
   | 'friends_requests_received'
   | 'friends_requests_sent'
-  | 'friends_search_action'
   | 'friends_search_back'
   | 'friends_search_clear'
   | 'friends_search_hint'
@@ -1287,6 +1287,7 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   account_google: { en: 'Continue with Google', 'zh-Hans': '通过 Google 登录', 'zh-Hant': '透過 Google 登入', ja: 'Google で続行', ko: 'Google로 계속하기' },
   account_password: { en: 'Password', 'zh-Hans': '密码', 'zh-Hant': '密碼', ja: 'パスワード', ko: '비밀번호' },
   chat_message_copy: { en: 'Copy', 'zh-Hans': '复制', 'zh-Hant': '複製', ja: 'コピー', ko: '복사' },
+  chat_result_matches_found_label: { en: 'Found %1$d match(es)', 'zh-Hans': '匹配 %1$d 处', 'zh-Hant': '符合 %1$d 處', ja: '%1$d 件が一致', ko: '%1$d건 일치' },
   chat_status_completed: { en: 'Completed', 'zh-Hans': '已完成', 'zh-Hant': '已完成', ja: '完了', ko: '완료됨' },
   chat_status_failed: { en: 'Failed', 'zh-Hans': '失败', 'zh-Hant': '失敗', ja: '失敗', ko: '실패' },
   chat_status_unknown: { en: 'Unknown', 'zh-Hans': '未知', 'zh-Hant': '未知', ja: '不明', ko: '알 수 없음' },
@@ -1399,7 +1400,6 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   friends_request_sent_to_fmt: { en: 'Friend request sent to %1$s', 'zh-Hans': '已向 %1$s 发送好友请求', 'zh-Hant': '已向 %1$s 傳送好友請求', ja: '%1$s さんに友だちリクエストを送信しました', ko: '%1$s 님에게 친구 요청을 보냈습니다' },
   friends_requests_received: { en: 'Received', 'zh-Hans': '收到的请求', 'zh-Hant': '收到的請求', ja: '受信したリクエスト', ko: '받은 요청' },
   friends_requests_sent: { en: 'Sent', 'zh-Hans': '已发送的请求', 'zh-Hant': '已傳送的請求', ja: '送信したリクエスト', ko: '보낸 요청' },
-  friends_search_action: { en: 'Look up', 'zh-Hans': '查找', 'zh-Hant': '尋找', ja: '検索', ko: '찾기' },
   friends_search_back: { en: 'Back to results', 'zh-Hans': '返回搜索结果', 'zh-Hant': '返回搜尋結果', ja: '検索結果に戻る', ko: '검색 결과로 돌아가기' },
   friends_search_clear: { en: 'Clear search', 'zh-Hans': '清空搜索', 'zh-Hant': '清除搜尋', ja: '検索をクリア', ko: '검색 지우기' },
   friends_search_hint: { en: 'Enter at least 3 username characters, an email address or a friend link.', 'zh-Hans': '请输入至少 3 个用户名字符、邮箱地址或好友链接。', 'zh-Hant': '請輸入至少 3 個使用者名稱字元、電子郵件地址或好友連結。', ja: 'ユーザー名を3文字以上、メールアドレス、または友だちリンクを入力してください。', ko: '사용자 이름을 3자 이상 입력하거나 이메일 주소 또는 친구 링크를 입력하세요.' },

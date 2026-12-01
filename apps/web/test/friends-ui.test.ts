@@ -283,18 +283,17 @@ scenario('Add friend: one field accepts a username, an email or a friend link, a
   const { fake, page, field } = await addPage(context);
   fake.searchHandles({ uid: 'sam', handle: 'sam' });
   fake.lookup({ uid: 'sam' });
-  assert.equal(page.button('Look up').props.disabled, true, 'nothing to look up');
+  assert.equal(page.find(node => node.type === 'button' && node.props.type === 'submit').length, 0);
   await page.type(field(), 'not a person!');
-  assert.equal(page.button('Look up').props.disabled, true); assert.ok(page.text().includes('Enter at least 3 username characters, an email address or a friend link.'));
+  assert.ok(page.text().includes('Enter at least 3 username characters, an email address or a friend link.'));
   await page.type(field(), '@sam');
-  assert.equal(page.button('Look up').props.disabled, false);
   await page.submit(page.find(node => node.type === 'form')[0]);
   assert.deepEqual(fake.commands, [{ action: 'searchHandles', query: 'sam' }]);
   await page.type(field(), '  Sam@Example.com ');
-  await page.submit(page.find(node => node.type === 'form')[0]);
+  await page.during(() => until(() => fake.commands.length === 2, 'automatic email lookup'));
   const code = 'aB0_aB0_aB0_aB0_aB0_aB0_aB0_aB0-';
   await page.type(field(), `https://lingxios.net/open/friend/add?code=${code}`);
-  await page.submit(page.find(node => node.type === 'form')[0]);
+  await page.during(() => until(() => fake.commands.length === 3, 'automatic link lookup'));
   assert.deepEqual(fake.commands.slice(1), [{ action: 'lookup', email: 'sam@example.com' }, { action: 'lookup', code }]);
 });
 
@@ -324,7 +323,7 @@ scenario('equivalent username edits, Enter, and returning to results reuse the c
   const submit = () => page.submit(page.find(node => node.type === 'form')[0]);
   await page.type(field(), 'sam'); await submit();
   await page.type(field(), ' @SAM '); await submit();
-  assert.equal(page.button('Look up').props.disabled, true);
+  await page.submit(page.find(node => node.type === 'form')[0]);
   await page.click(page.byClass('tw-lookup-who').find(node => node.type === 'button')!);
   await page.click(page.button('Back to results'));
   assert.ok(page.text().includes('@sami') && page.text().includes('@sam_2'));
@@ -336,7 +335,7 @@ scenario('live search waits for the rate-limit cooldown before auto-searching ne
   fake.replies.set('searchHandles', new FriendApiError('RATE_LIMITED', 429, 700));
   await page.type(field(), 'sam'); await page.submit(page.find(node => node.type === 'form')[0]);
   await page.type(field(), 'alex');
-  assert.equal(page.button('Look up').props.disabled, true);
+  await page.submit(page.find(node => node.type === 'form')[0]);
   fake.searchHandles({ uid: 'alex', handle: 'alex' });
   await page.during(() => new Promise(resolve => setTimeout(resolve, 420)));
   assert.equal(fake.executed('searchHandles').length, 1);
@@ -349,11 +348,17 @@ scenario('an empty result can be submitted again without changing the username',
   const { fake, page, field } = await addPage(context);
   fake.searchHandles();
   await page.type(field(), 'alice'); await page.submit(page.find(node => node.type === 'form')[0]);
-  assert.equal(page.button('Look up').props.disabled, false);
+  const status = () => textOf(page.byClass('tw-friend-search-status')[0]!);
+  assert.ok(status().includes('No match found.'));
   fake.searchHandles({ uid: 'alice', handle: 'alice' });
   await page.submit(page.find(node => node.type === 'form')[0]);
   assert.ok(page.text().includes('@alice'));
   assert.equal(fake.executed('searchHandles').length, 2);
+  await page.during(() => field().props.onKeyDown({ key: 'Escape', nativeEvent: { isComposing: true } }));
+  assert.equal(field().props.value, 'alice');
+  await page.during(() => field().props.onKeyDown({ key: 'Escape', nativeEvent: { isComposing: false }, preventDefault() {}, stopPropagation() {} }));
+  assert.equal(field().props.value, '');
+  assert.equal(page.byClass('tw-friend-results').length, 0);
 });
 
 scenario('reopening Add Friend in one account preserves the search cooldown', async context => {
@@ -368,7 +373,7 @@ scenario('reopening Add Friend in one account preserves the search cooldown', as
   await page.during(() => workspace.show('profile'));
   await page.during(() => workspace.show('add'));
   await page.type(field(), 'alice');
-  assert.equal(page.button('Look up').props.disabled, true);
+  await page.submit(page.find(node => node.type === 'form')[0]);
   await page.during(() => new Promise(resolve => setTimeout(resolve, 420)));
   assert.equal(fake.executed('searchHandles').length, 1);
 });

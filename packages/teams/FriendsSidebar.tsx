@@ -84,6 +84,12 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now,
       </div>
     </header>
 
+    {sections.friends.length || searching ? <div className="tw-friends-filter">
+      <Icon name="search" size={14} />
+      <input type="search" aria-label={t('friends_filter_placeholder')} placeholder={t('friends_filter_placeholder')}
+        value={query} onChange={event => setQuery(event.target.value)} />
+    </div> : null}
+
     {!searching && <div className="tw-friend-me" data-selected={snapshot.page === 'me'}>
       <button type="button" className="tw-me-main" aria-current={snapshot.page === 'me' ? 'page' : undefined} onClick={() => workspace.show('me')}>
         <Avatar identity={{ kind: 'user', id: snapshot.uid, name: snapshot.profile?.displayName ?? t('friends_me') }} size={40} render={renderAvatar} photo={snapshot.profile?.avatar} />
@@ -122,8 +128,6 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now,
             onAccepted={name => setNotice(t('friends_now_friends_fmt', name))} />
           <Requests title={t('friends_requests_sent')} cards={sections.sent} kind="sent" workspace={workspace} locale={locale} renderAvatar={renderAvatar} compact={compactSentRequests} />
         </section> : null}
-        <input type="search" className="tw-friends-filter" aria-label={t('friends_filter_placeholder')} placeholder={t('friends_filter_placeholder')}
-          value={query} onChange={event => setQuery(event.target.value)} />
         {searching && !friends.length ? <p className="tw-empty-line" role="status">{t('friends_filter_empty')}</p> : null}
         <ul className="tw-rows" aria-label={t('friends_title')}>
           {friends.map(card => <FriendRow key={card.uid} card={card} uid={snapshot.uid} locale={locale} tag={tag} now={nowMs} renderAvatar={renderAvatar}

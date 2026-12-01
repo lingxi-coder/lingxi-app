@@ -22,9 +22,15 @@ export interface NotificationCache {
   invalidated?: { id: string; local: boolean }[];
 }
 
+export interface NotificationCachePatch {
+  metadata: Omit<NotificationCache, 'rows'>;
+  upsert: CachedNotification[];
+  remove: string[];
+}
+
 export interface NotificationStorage {
   read(uid: string): Promise<{ cache?: NotificationCache; queue: NotificationIntent[] }>;
-  cache(uid: string, value?: NotificationCache): Promise<void>;
+  cache(uid: string, patch?: NotificationCachePatch): Promise<void>;
   admit(uid: string, intents: readonly NotificationIntent[]): Promise<void>;
   claim(uid: string, owner: string): Promise<{ items?: NotificationIntent[]; until?: number }>;
   finish(uid: string, owner: string, consumed?: readonly string[]): Promise<void>;
@@ -42,12 +48,16 @@ function openDatabase() {
     deletion.onerror = () => { oldDatabaseDeletionStarted = false; };
   }
   return (database ??= new Promise((resolve, reject) => {
-    const open = indexedDB.open('lingxi-notifications-v2', 1);
+    const open = indexedDB.open('lingxi-notifications-v2', 2);
     open.onupgradeneeded = () => {
       const db = open.result;
+      if (db.objectStoreNames.contains('cache')) db.deleteObjectStore('cache');
       db.createObjectStore('cache');
-      db.createObjectStore('outbox', { keyPath: ['uid', 'id'] }).createIndex('uid', 'uid');
-      db.createObjectStore('leases');
+      db.createObjectStore('rows', { keyPath: ['uid', 'id'] }).createIndex('uid', 'uid');
+      if (!db.objectStoreNames.contains('outbox')) {
+        db.createObjectStore('outbox', { keyPath: ['uid', 'id'] }).createIndex('uid', 'uid');
+        db.createObjectStore('leases');
+      }
     };
     open.onsuccess = () => {
       open.result.onversionchange = () => {
@@ -76,18 +86,34 @@ async function transact<T>(
 }
 
 export const browserNotificationStorage: NotificationStorage = {
-  read: uid => transact(['cache', 'outbox'], 'readonly', (tx, send) => {
-    const result: { cache?: NotificationCache; queue: NotificationIntent[] } = { queue: [] };
+  read: uid => transact(['cache', 'rows', 'outbox'], 'readonly', (tx, send) => {
+    const result: { cache?: NotificationCache; queue: NotificationIntent[] } = { cache: undefined, queue: [] };
     const cache = tx.objectStore('cache').get(uid);
-    cache.onsuccess = () => { result.cache = cache.result; };
+    const rows = tx.objectStore('rows').index('uid').getAll(uid);
+    rows.onsuccess = () => {
+      if (cache.result) result.cache = { ...cache.result, rows: rows.result.map(entry => entry.row) };
+    };
     const outbox = tx.objectStore('outbox').index('uid').getAll(uid);
     outbox.onsuccess = () => { result.queue = outbox.result; };
     send(result);
   }),
-  cache: (uid, value) => transact(['cache'], 'readwrite', tx => {
-    const store = tx.objectStore('cache');
-    if (value) store.put(value, uid);
-    else store.delete(uid);
+  cache: (uid, patch) => transact(['cache', 'rows'], 'readwrite', tx => {
+    const cache = tx.objectStore('cache'), rows = tx.objectStore('rows');
+    if (patch) {
+      for (const id of patch.remove) rows.delete([uid, id]);
+      for (const row of patch.upsert) rows.put({ uid, id: row.item.id, row });
+      cache.put(patch.metadata, uid);
+    } else {
+      cache.delete(uid);
+      const keys = rows.index('uid').openKeyCursor(IDBKeyRange.only(uid));
+      keys.onsuccess = () => {
+        const cursor = keys.result;
+        if (cursor) {
+          rows.delete(cursor.primaryKey);
+          cursor.continue();
+        }
+      };
+    }
   }),
   admit: (uid, intents) => transact(['outbox'], 'readwrite', tx => {
     const store = tx.objectStore('outbox');

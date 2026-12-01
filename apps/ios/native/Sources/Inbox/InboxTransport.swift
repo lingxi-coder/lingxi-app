@@ -38,6 +38,15 @@ struct InboxTransport {
 
     struct Ack: Decodable {}
     struct Item: Decodable { let item: InboxRow }
+    struct Rows: Decodable, Sendable {
+        let items: [InboxRow]
+        let unchanged: [String]?
+        let versions: [String: String]?
+    }
+
+    func inboxItems(_ keys: [String], known: [String: String]) async throws -> Rows {
+        try await request(["action": "inboxItems", "keys": keys, "known": known])
+    }
     struct AccountPreferences: Decodable {
         let dmReceipts: Bool
         let dmReceiptsRevision: Int?

@@ -30,7 +30,7 @@ export async function runNotificationTransaction(db, work, options, onCommit) {
       for (const { ref, delta, changes } of shards.values()) {
         tx.set(ref, {
           count: FieldValue.increment(delta), revision: FieldValue.increment(1),
-          changes: Array.from(changes, ([id, state]) => ({ id, state }))
+          changes: [...changes.values()]
         }, { merge: true });
       }
       metrics.notificationBadgeWrites = shards.size;
@@ -43,7 +43,7 @@ export async function runNotificationTransaction(db, work, options, onCommit) {
   return value;
 }
 
-export function notificationChanged(tx, account, key, id, state, delta = 0) {
+export function notificationChanged(tx, account, key, id, state, delta = 0, seenAt) {
   const ref = account.collection('notificationBadges').doc(shard(key));
   const shards = attempts.get(tx);
   let bucket = shards.get(ref.path);
@@ -52,7 +52,8 @@ export function notificationChanged(tx, account, key, id, state, delta = 0) {
     shards.set(ref.path, bucket);
   }
   bucket.delta += delta;
-  bucket.changes.set(id, state);
+  const previous = bucket.changes.get(id);
+  bucket.changes.set(id, { id, state, ...(seenAt !== undefined && !previous ? { seenAt } : {}) });
 }
 
 export async function notificationCount(tx, account) {
@@ -87,7 +88,7 @@ export function markNotificationSeen(tx, account, doc, now, result) {
   const first = event.seenAt === null;
   if (!first && (!result || event.result === result)) return;
   tx.update(doc.ref, { ...(first ? { seenAt: now } : {}), ...(result ? { result } : {}) });
-  notificationChanged(tx, account, event.key, doc.id, 'seen', first ? -1 : 0);
+  notificationChanged(tx, account, event.key, doc.id, 'seen', first ? -1 : 0, result ? undefined : now);
 }
 
 export function retireNotification(tx, account, doc) {

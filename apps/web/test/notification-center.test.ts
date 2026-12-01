@@ -108,7 +108,14 @@ test('consecutive ordinary notifications fold across pages and only exact entrie
   };
   const storage: NotificationStorage = {
     async read(account) { return structuredClone(accountRecord(account)); },
-    async cache(account, value) { accountRecord(account).cache = structuredClone(value); },
+    async cache(account, patch) {
+      const record = accountRecord(account);
+      if (!patch) { delete record.cache; return; }
+      const rows = new Map(record.cache?.rows.map(row => [row.item.id, row]));
+      for (const id of patch.remove) rows.delete(id);
+      for (const row of patch.upsert) rows.set(row.item.id, row);
+      record.cache = structuredClone({ ...patch.metadata, rows: [...rows.values()] });
+    },
     async admit(account, intents) {
       const state = accountRecord(account);
       const queue = new Map([...state.queue, ...structuredClone(intents)].map(intent => [intent.id, intent]));

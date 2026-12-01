@@ -11,9 +11,19 @@ const accounts = () => {
   const queue = new Map<string, NotificationIntent>();
   let cached: NotificationCache | undefined;
   let lease: string | undefined;
+  const patches: NonNullable<Parameters<NotificationStorage['cache']>[1]>[] = [];
   return {
+    patches,
     async read() { return { cache: cached, queue: [...queue.values()] }; },
-    async cache(_, value) { cached = structuredClone(value); },
+    async cache(_, patch) {
+      if (!patch) { cached = undefined; return; }
+      patches.push(structuredClone(patch));
+      const rows = new Map(cached?.rows.map(row => [row.item.id, row]));
+      for (const id of patch.remove) rows.delete(id);
+      for (const row of patch.upsert) rows.set(row.item.id, row);
+      cached = structuredClone({ ...patch.metadata, rows: [...rows.values()] });
+    },
+    async seed(value: NotificationCache) { cached = structuredClone(value); },
     async admit(_, items) { for (const item of items) queue.set(item.id, item); },
     async claim(_, owner) {
       if (lease && lease !== owner) return { until: Date.now() + 45_000 };
@@ -26,7 +36,10 @@ const accounts = () => {
       for (const id of items) queue.delete(id);
       lease = undefined;
     },
-  } satisfies NotificationStorage;
+  } satisfies NotificationStorage & {
+    patches: typeof patches;
+    seed(value: NotificationCache): Promise<void>;
+  };
 };
 
 const rows = (size: number) => Array.from({ length: size }, (_, index): InboxNotice => ({
@@ -62,7 +75,8 @@ test('confirmed shard updates publish the badge immediately and fetch only the c
     }
   };
   let receive: (snapshot?: NotificationBadgeSnapshot) => void = () => {};
-  const model = new NotificationsController('uid', request, update => { receive = update; return () => {}; }, accounts());
+  const storage = accounts();
+  const model = new NotificationsController('uid', request, update => { receive = update; return () => {}; }, storage);
   try {
     await model.start();
     receive({ count: 500, shards: { '0': { revision: 21, changes: [] } } });
@@ -79,9 +93,48 @@ test('confirmed shard updates publish the badge immediately and fetch only the c
     await settled(() => model.getSnapshot().items[475]?.seenAt === 123);
     assert.deepEqual(calls, [{ action: 'notificationItems', ids: [changed.id] }]);
     assert.equal(model.getSnapshot().items.length, 500);
+
+    const plainRead = items[476]!;
+    calls.length = 0;
+    storage.patches.length = 0;
+    receive({ count: 498, shards: { '0': { revision: 23, changes: [{ id: plainRead.id, state: 'seen', seenAt: 124 }] } } });
+    assert.equal(model.getCount(), 498);
+    assert.equal(model.getSnapshot().items.find(item => item.id === plainRead.id)?.seenAt, 124);
+    await delay(80);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(storage.patches.map(patch => patch.upsert.map(row => row.item.id)), [[plainRead.id]]);
   } finally {
     model.close();
   }
+});
+
+test('an exact receipt for an unloaded item needs no detail request and updates an in-flight page', async () => {
+  const items = rows(51), older = items[50]!, tail = items[49]!;
+  let receive: (snapshot: NotificationBadgeSnapshot) => void = () => {};
+  let finishPage: ((value: unknown) => void) | undefined;
+  const calls: InboxCommand[] = [];
+  const request: InboxRequest = async <T>(command: InboxCommand) => {
+    calls.push(command);
+    assert.equal(command.action, 'notices');
+    if (!command.after) return { items: items.slice(0, 50), next: { key: tail.id, lastActivityAt: tail.lastActivityAt } } as T;
+    return await new Promise<unknown>(resolve => { finishPage = resolve; }) as T;
+  };
+  const model = new NotificationsController('uid', request, update => { receive = update; return () => {}; }, accounts());
+  try {
+    await model.start();
+    receive({ count: 51, shards: { '0': { revision: 1, changes: [] } } });
+    model.setActive(true);
+    await settled(() => model.getSnapshot().items.length === 50);
+    const page = model.more();
+    await settled(() => !!finishPage);
+    receive({ count: 50, shards: { '0': { revision: 2, changes: [{ id: older.id, state: 'seen', seenAt: 21 }] } } });
+    assert.equal(model.getCount(), 50);
+    finishPage?.({ items: [older], next: null });
+    await page;
+    await delay(65);
+    assert.equal(model.getSnapshot().items.at(-1)?.seenAt, 21);
+    assert.deepEqual(calls.map(call => call.action), ['notices', 'notices']);
+  } finally { model.close(); }
 });
 
 test('a resolved approval on an older page is reconciled after restarting with the same shard revision', async () => {
@@ -91,7 +144,7 @@ test('a resolved approval on an older page is reconciled after restarting with t
   const store = accounts();
   const cursor = (index: number) => ({ key: items[index]!.id, lastActivityAt: items[index]!.lastActivityAt });
   const now = Date.now();
-  await store.cache('uid', { rows: items.slice(0, 100).map(item => ({ item, verifiedAt: now })),
+  await store.seed({ rows: items.slice(0, 100).map(item => ({ item, verifiedAt: now })),
     next: cursor(99), paged: true, cloudCount: 150, localCount: 0, countAt: now, revisions: { '0': 1 } });
   const calls: InboxCommand[] = [];
   const request: InboxRequest = async <T>(command: InboxCommand) => {
@@ -138,7 +191,7 @@ test('a resolved approval on an older page is reconciled after restarting with t
 test('an overflow discards older cached cloud pages whose changes would otherwise be lost', async () => {
   const items = rows(250), now = Date.now();
   const store = accounts();
-  await store.cache('uid', { rows: items.slice(0, 100).map(item => ({ item, verifiedAt: now })),
+  await store.seed({ rows: items.slice(0, 100).map(item => ({ item, verifiedAt: now })),
     next: { key: items[99]!.id, lastActivityAt: items[99]!.lastActivityAt }, paged: true, cloudCount: 250,
     localCount: 0, countAt: now, revisions: { '0': 1 } });
   let receive: (snapshot?: NotificationBadgeSnapshot) => void = () => {};
@@ -285,7 +338,7 @@ test('a delayed history page cannot revert an item read confirmed by a newer det
 test('a fallback count never reapplies the same cached decrement', async () => {
   const [item] = rows(1);
   const store = accounts();
-  await store.cache('uid', { rows: [{ item: item!, verifiedAt: Date.now() }], paged: false,
+  await store.seed({ rows: [{ item: item!, verifiedAt: Date.now() }], paged: false,
     cloudCount: 9, localCount: 0, countAt: Date.now() });
   await store.admit('uid', [{ id: 'seen/' + item!.id, action: 'notificationSeen', noticeId: item!.id }]);
   let release!: () => void;
@@ -348,7 +401,7 @@ test('an available HTTP tally cannot extend a cloud row lease after the live sou
   context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now });
   const [item] = rows(1);
   const store = accounts();
-  await store.cache('uid', { rows: [{ item: item!, verifiedAt: now - 299_650 }], paged: false,
+  await store.seed({ rows: [{ item: item!, verifiedAt: now - 299_650 }], paged: false,
     cloudCount: 1, localCount: 0, countAt: now, revisions: {} });
   let watchError: (error: Error) => void = () => {};
   const request: InboxRequest = async <T>(command: InboxCommand) => {

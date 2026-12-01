@@ -255,9 +255,7 @@ export const onDatasetTaskDelivery = onDocumentCreated(
 // Both SDK rules and server writers advance the conversation ledger with each message commit.
 const conversationTrigger = (collection, kind) =>
   onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}' }, e => {
-    const { before, after } = e.data;
-    const commitSecond = after.updateTime?.seconds ?? Math.floor(Date.parse(e.time) / 1000);
-    return jobs.conversation(refOf(kind, e.params), before.data(), after.data(), commitSecond);
+    return jobs.conversation(refOf(kind, e.params), e.data.before.data(), e.data.after.data(), e.data.after.updateTime);
   });
 export const onInboxTeamConversation = conversationTrigger('teams', 'team');
 export const onInboxServiceConversation = conversationTrigger('services', 'service');

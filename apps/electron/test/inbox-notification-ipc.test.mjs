@@ -19,6 +19,7 @@ test('the notification database starts before an old window closes and then dele
         contents: `
           import { browserNotificationStorage } from '../../packages/inbox/notification-storage.ts';
           window.readNotificationStorage = () => browserNotificationStorage.read('fixture');
+          window.patchNotificationStorage = patch => browserNotificationStorage.cache('fixture', patch);
         `,
         resolveDir: root,
       },
@@ -64,6 +65,19 @@ test('the notification database starts before an old window closes and then dele
           })()
         \`);
         assert.deepEqual(databases, ['lingxi-notifications-v2']);
+        const cached = await newWindow.webContents.executeJavaScript(\`
+          (async () => {
+            const metadata = { paged: false, cloudCount: 2, localCount: 0, countAt: 1 };
+            const row = (id, seenAt = null) => ({ item: { id, seenAt }, verifiedAt: 1 });
+            await window.patchNotificationStorage({ metadata, upsert: [row('one'), row('two')], remove: [] });
+            await window.patchNotificationStorage({
+              metadata: { ...metadata, cloudCount: 1 }, upsert: [row('one', 2)], remove: []
+            });
+            return (await window.readNotificationStorage()).cache;
+          })()
+        \`);
+        assert.equal(cached.cloudCount, 1);
+        assert.deepEqual(cached.rows.map(({ item }) => [item.id, item.seenAt]), [['one', 2], ['two', null]]);
         oldWindow.destroy();
         newWindow.destroy();
         app.exit(0);

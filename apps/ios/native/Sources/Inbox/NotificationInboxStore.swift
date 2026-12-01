@@ -31,21 +31,29 @@ struct NotificationPage: Codable, Sendable {
     let next: InboxCursor?
 }
 
+struct NotificationShardChange: Equatable, Sendable {
+    let state: String
+    let seenAt: Int64?
+}
+
 struct NotificationBadgeShard: Equatable, Sendable {
     let count: Int
     let revision: Int
-    let changes: [String: String]?
+    let changes: [String: NotificationShardChange]?
 
     init(data: [String: Any]) {
         count = max(0, (data["count"] as? NSNumber)?.intValue ?? 0)
         revision = (data["revision"] as? NSNumber)?.intValue ?? 0
-        guard let values = data["changes"] as? [[String: String]],
-              values.allSatisfy({ $0["id"].map(NotificationRow.validID) == true &&
-                  ["changed", "seen", "removed"].contains($0["state"] ?? "") }) else {
-            changes = nil
-            return
+        guard let values = data["changes"] as? [[String: Any]] else { changes = nil; return }
+        var decoded: [String: NotificationShardChange] = [:]
+        for value in values {
+            guard let id = value["id"] as? String, NotificationRow.validID(id),
+                  let state = value["state"] as? String, ["changed", "seen", "removed"].contains(state)
+            else { changes = nil; return }
+            let seenAt = (value["seenAt"] as? NSNumber)?.int64Value
+            decoded[id] = NotificationShardChange(state: state, seenAt: seenAt.flatMap { $0 >= 0 ? $0 : nil })
         }
-        changes = Dictionary(values.map { ($0["id"]!, $0["state"]!) }, uniquingKeysWith: { _, last in last })
+        changes = decoded
     }
 }
 
@@ -116,36 +124,147 @@ struct NotificationCache: Codable, Sendable {
 
 // All operations for every account pass through the same FIFO. Switching away
 // and back therefore observes prior enqueues, acknowledgements and cache writes.
-private struct NotificationDisk: Sendable {
+struct NotificationDisk: Sendable {
+    private struct Row: Codable, Equatable {
+        let item: NotificationRow
+        let verifiedAt: Int64?
+    }
+    private struct Change: Codable {
+        let metadata: NotificationCache
+        let rows: [Row]
+        let removed: [String]
+    }
+
     static let sharedQueue = DispatchQueue(label: "com.lingxi.notification-storage", qos: .utility)
     let root: URL
     let accountKey: String
     let io: DispatchQueue
     var directory: URL { root.appending(path: "v2", directoryHint: .isDirectory).appending(path: accountKey, directoryHint: .isDirectory) }
-    var cache: URL { directory.appending(path: "rows.json") }
+    private var cache: URL { directory.appending(path: "rows.json") }
+    private var rowDirectory: URL { directory.appending(path: "entries", directoryHint: .isDirectory) }
+    private var journal: URL { directory.appending(path: "cache-write.json") }
     var operations: URL { directory.appending(path: "operations", directoryHint: .isDirectory) }
 
     func file(_ id: Int64) -> URL { operations.appending(path: "\(id).json") }
 
     func load() throws -> (NotificationCache, [NotificationOperation]) {
         let fs = FileManager.default
+        // A disposable history file must never block the durable operation queue.
+        let files = try fs.fileExists(atPath: operations.path)
+            ? fs.contentsOfDirectory(at: operations, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) : []
+        let pending = try files.filter { $0.pathExtension == "json" }.map {
+            try JSONDecoder().decode(NotificationOperation.self, from: Data(contentsOf: $0))
+        }.sorted { $0.id < $1.id }
+        return (loadCache(), pending)
+    }
+
+    private func loadCache() -> NotificationCache {
+        let fs = FileManager.default
         if fs.fileExists(atPath: root.path) {
             let properties: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
-            let entries = try fs.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(properties))
+            let entries = (try? fs.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(properties))) ?? []
             for entry in entries where NotificationRow.validID(entry.lastPathComponent) {
-                let values = try entry.resourceValues(forKeys: properties)
-                if values.isDirectory == true && values.isSymbolicLink != true {
-                    try fs.removeItem(at: entry)
+                if let values = try? entry.resourceValues(forKeys: properties),
+                   values.isDirectory == true && values.isSymbolicLink != true {
+                    try? fs.removeItem(at: entry)
                 }
             }
         }
-        let cache = try fs.fileExists(atPath: cache.path)
-            ? JSONDecoder().decode(NotificationCache.self, from: Data(contentsOf: cache)) : NotificationCache()
-        let files = try fs.fileExists(atPath: operations.path)
-            ? fs.contentsOfDirectory(at: operations, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) : []
-        return (cache, try files.filter { $0.pathExtension == "json" }.map {
-            try JSONDecoder().decode(NotificationOperation.self, from: Data(contentsOf: $0))
-        }.sorted { $0.id < $1.id })
+        _ = try? replayWrite()
+        var snapshot = (try? JSONDecoder().decode(NotificationCache.self, from: Data(contentsOf: cache))) ?? NotificationCache()
+        if !snapshot.rows.isEmpty || !snapshot.local.isEmpty {
+            // Split the current on-device cache once, including device-only history.
+            try? save(snapshot, previous: NotificationCache())
+        } else if let restored = try? readRows() {
+            for row in restored.rows.values {
+                if let verifiedAt = row.verifiedAt {
+                    snapshot.rows[row.item.id] = row.item
+                    snapshot.verified[row.item.id] = verifiedAt
+                } else {
+                    snapshot.local.append(row.item)
+                }
+            }
+            if restored.damaged { snapshot.next = nil }
+            snapshot.local.sort { $0.lastActivityAt > $1.lastActivityAt }
+        } else {
+            snapshot.next = nil
+        }
+        return snapshot
+    }
+
+    func save(_ snapshot: NotificationCache, previous: NotificationCache?) throws {
+        let recovered = try replayWrite()
+        let previousRows = if let previous, !recovered { rows(in: previous) } else { try readRows().rows }
+        let currentRows = rows(in: snapshot)
+        var metadata = snapshot
+        metadata.rows = [:]; metadata.verified = [:]; metadata.local = []
+        let changed = currentRows.values.filter { previousRows[$0.item.id] != $0 }
+        let removed = previousRows.keys.filter { currentRows[$0] == nil }
+        if changed.isEmpty && removed.isEmpty {
+            try InboxFiles.write(JSONEncoder().encode(metadata), to: cache)
+            return
+        }
+        let change = Change(metadata: metadata, rows: changed, removed: removed)
+        try InboxFiles.write(JSONEncoder().encode(change), to: journal)
+        try apply(change)
+    }
+
+    private func rows(in snapshot: NotificationCache) -> [String: Row] {
+        var rows = Dictionary(uniqueKeysWithValues: snapshot.rows.values.compactMap { row in
+            snapshot.verified[row.id].map { (row.id, Row(item: row, verifiedAt: $0)) }
+        })
+        for local in snapshot.local { rows[local.id] = Row(item: local, verifiedAt: nil) }
+        return rows
+    }
+
+    private func readRows() throws -> (rows: [String: Row], damaged: Bool) {
+        let fs = FileManager.default
+        guard fs.fileExists(atPath: rowDirectory.path) else { return ([:], false) }
+        let files = try fs.contentsOfDirectory(at: rowDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        var rows: [String: Row] = [:], damaged = false
+        let decoder = JSONDecoder()
+        for file in files where file.pathExtension == "json" && NotificationRow.validID(file.deletingPathExtension().lastPathComponent) {
+            do {
+                let row = try decoder.decode(Row.self, from: Data(contentsOf: file))
+                guard row.item.id == file.deletingPathExtension().lastPathComponent else {
+                    damaged = true
+                    try? fs.removeItem(at: file)
+                    continue
+                }
+                rows[row.item.id] = row
+            } catch is DecodingError {
+                damaged = true
+                try? fs.removeItem(at: file)
+            }
+        }
+        return (rows, damaged)
+    }
+
+    private func replayWrite() throws -> Bool {
+        let fs = FileManager.default
+        guard fs.fileExists(atPath: journal.path) else { return false }
+        let change: Change
+        do {
+            change = try JSONDecoder().decode(Change.self, from: Data(contentsOf: journal))
+        } catch is DecodingError {
+            try fs.removeItem(at: journal)
+            return false
+        }
+        try apply(change)
+        return true
+    }
+
+    private func apply(_ change: Change) throws {
+        let fs = FileManager.default, encoder = JSONEncoder()
+        for id in change.removed where NotificationRow.validID(id) {
+            let file = rowDirectory.appending(path: id + ".json")
+            if fs.fileExists(atPath: file.path) { try fs.removeItem(at: file) }
+        }
+        for row in change.rows where NotificationRow.validID(row.item.id) {
+            try InboxFiles.write(encoder.encode(row), to: rowDirectory.appending(path: row.item.id + ".json"))
+        }
+        try InboxFiles.write(encoder.encode(change.metadata), to: cache)
+        try fs.removeItem(at: journal)
     }
 
     func add(_ op: NotificationOperation) throws {
@@ -201,6 +320,7 @@ final class NotificationInboxStore {
     @ObservationIgnored private var uid: String?
     @ObservationIgnored private var disk: NotificationDisk?
     @ObservationIgnored private var cache = NotificationCache()
+    @ObservationIgnored private var savedCache: NotificationCache?
     @ObservationIgnored private var queue: ArraySlice<NotificationOperation> = []
     @ObservationIgnored private var queued: Set<NotificationMutation> = []
     @ObservationIgnored private var durable: Set<Int64> = []
@@ -233,6 +353,7 @@ final class NotificationInboxStore {
     @ObservationIgnored private var listenerReady = false
     @ObservationIgnored private var receiptClock = 0
     @ObservationIgnored private var revisionsByID: [String: Int] = [:]
+    @ObservationIgnored private var exactSeenByID: [String: Int64] = [:]
     @ObservationIgnored private var deferredLocal: [LocalUpdate] = []
     private enum LocalUpdate { case insert(NotificationRow), resolve(String) }
 
@@ -274,7 +395,7 @@ final class NotificationInboxStore {
         _ = startAt
         if ready, dirty, let disk {
             let snapshot = cache
-            disk.submit({ try InboxFiles.write(JSONEncoder().encode(snapshot), to: disk.cache) }) { _ in }
+            disk.submit({ try disk.save(snapshot, previous: nil) }) { _ in }
         }
         self.uid = uid
         account += 1
@@ -283,9 +404,10 @@ final class NotificationInboxStore {
         readTask?.cancel(); writeTask?.cancel(); retry?.cancel(); expiry?.cancel(); storageRetry?.cancel(); fallback?.cancel(); fallback = nil; fallbackAllowed = false
         readTask = nil; writeTask = nil; storageRetry = nil
         cache = NotificationCache()
+        savedCache = nil
         queue = []; queued = []; durable = []; admitted = []; pendingWrites = [:]; nextID = 0
         changedIDs = []; shards = nil; revokedShards = nil; accountDenied = false; discardRestoredCloud = false
-        deferredShards = nil; revisionsByID = [:]
+        deferredShards = nil; revisionsByID = [:]; exactSeenByID.removeAll()
         wantsHead = false; wantsMore = false; wantsCount = false; listenerReady = false
         activeSave = false; dirty = false; ready = false; deferredLocal = []
         groups = []; restartPaging = true; openRequests = 0; loading = false; offline = uid != nil; storageFailed = false
@@ -302,6 +424,7 @@ final class NotificationInboxStore {
             let (restored, operations) = try await storage.run { try storage.load() }
             guard life == account else { return }
             cache = restored
+            savedCache = restored
             if fence != authority || discardRestoredCloud { cache = NotificationCache(local: restored.local) }
             expireCachedRows()
             let localCutoff = clock() - 2_592_000_000
@@ -427,9 +550,12 @@ final class NotificationInboxStore {
             save(); publish(); scheduleExpiry()
             return
         }
-        if readTask == nil && openRequests == 0 { revisionsByID.removeAll(keepingCapacity: true) }
+        if readTask == nil && openRequests == 0 {
+            revisionsByID.removeAll(keepingCapacity: true)
+            exactSeenByID.removeAll(keepingCapacity: true)
+        }
         var gap = shards == nil || shards?.keys.contains(where: { snapshot[$0] == nil }) == true
-        var changes: [String: String] = [:]
+        var changes: [String: NotificationShardChange] = [:]
         for (id, value) in snapshot where shards?[id] != value {
             if value.revision == (shards?[id]?.revision ?? 0) + 1, let delta = value.changes {
                 changes.merge(delta) { _, last in last }
@@ -443,10 +569,17 @@ final class NotificationInboxStore {
             invalidateReads()
             cache.rows = [:]; cache.verified = [:]; cache.next = nil; restartPaging = true
             resetCountDeductions()
-            revisionsByID = [:]; changedIDs.removeAll()
+            revisionsByID = [:]; exactSeenByID.removeAll(); changedIDs.removeAll()
             wantsHead = isShown
         } else {
-            for (id, state) in changes {
+            for (id, change) in changes {
+                let state = change.state
+                if state == "seen", let seenAt = change.seenAt {
+                    if readTask != nil || openRequests > 0 { exactSeenByID[id] = seenAt }
+                    cache.optimisticReads.remove(id)
+                    if cache.rows[id]?.seenAt == nil { cache.rows[id]?.seenAt = seenAt }
+                    continue
+                }
                 revisionsByID[id] = receiptClock
                 if state == "removed" || state == "seen" { cache.optimisticReads.remove(id) }
                 if state == "removed" {
@@ -454,7 +587,9 @@ final class NotificationInboxStore {
                     cache.verified.removeValue(forKey: id)
                     changedIDs.remove(id)
                 } else {
-                    if state == "seen", cache.rows[id]?.seenAt == nil { cache.rows[id]?.seenAt = clock() }
+                    if state == "seen", cache.rows[id] != nil {
+                        if cache.rows[id]?.seenAt == nil { cache.rows[id]?.seenAt = clock() }
+                    }
                     if isShown || !cache.rows.isEmpty { changedIDs.insert(id) }
                 }
             }
@@ -469,6 +604,7 @@ final class NotificationInboxStore {
     private func invalidateReads() {
         authority += 1
         readTask?.cancel(); readTask = nil
+        exactSeenByID.removeAll()
         loading = false; wantsMore = false
     }
 
@@ -587,7 +723,12 @@ final class NotificationInboxStore {
     }
 
     private func merge(_ values: [NotificationRow], since revision: Int) {
-        let current = values.filter { (revisionsByID[$0.id] ?? 0) <= revision }
+        let current = values.compactMap { input -> NotificationRow? in
+            guard (revisionsByID[input.id] ?? 0) <= revision else { return nil }
+            var row = input
+            row.seenAt = row.seenAt ?? exactSeenByID[row.id]
+            return row
+        }
         cache.merge(current, at: clock())
     }
 
@@ -677,7 +818,8 @@ final class NotificationInboxStore {
             item = cache.rows[id]
             verifiedAt = verified
         }
-        guard fence == authority, (revisionsByID[id] ?? 0) <= revision, let item else { return nil }
+        guard fence == authority, (revisionsByID[id] ?? 0) <= revision, var item else { return nil }
+        item.seenAt = item.seenAt ?? exactSeenByID[id] ?? cache.rows[id]?.seenAt
         if item.seenAt == nil { _ = await enqueue(NotificationMutation(id)) }
         guard !Task.isCancelled, fence == authority, (revisionsByID[id] ?? 0) <= revision,
               verifiedAt + 300_000 > clock(), !fromCache || cache.rows[id] != nil else { return nil }
@@ -798,12 +940,15 @@ final class NotificationInboxStore {
         dirty = true
         guard !activeSave else { return }
         dirty = false; activeSave = true
-        let snapshot = cache, life = account
-        disk.submit({ try InboxFiles.write(JSONEncoder().encode(snapshot), to: disk.cache) }) { [weak self] result in
+        let snapshot = cache, previous = savedCache, life = account
+        disk.submit({ try disk.save(snapshot, previous: previous) }) { [weak self] result in
             guard let self, account == life else { return }
             activeSave = false
             if case .failure = result { dirty = true; retryStorage() }
-            else if dirty { save() }
+            else {
+                savedCache = snapshot
+                if dirty { save() }
+            }
         }
     }
 

@@ -1,10 +1,10 @@
-import type { InboxCommand, InboxCursor, NotificationBadgeSnapshot, NotificationPage } from '../../../../packages/inbox/contracts.js';
+import type { InboxCommand, InboxCursor, InboxSignalSnapshot, NotificationBadgeSnapshot, NotificationPage } from '../../../../packages/inbox/contracts.js';
 import type { SessionRef } from './settings.js';
 
 export const CH_INBOX = 'lingxi:inbox';
 export const CH_INBOX_CHANGED = 'lingxi:inbox:changed';
 export const CH_INBOX_NOTIFICATION = 'lingxi:inbox:notification';
-export type InboxSignal = { uid: string | null; type: 'dirty' | 'badge' | 'messageBadge' | 'error' | 'notifications'; count?: number; snapshot?: NotificationBadgeSnapshot; error?: string };
+export type InboxSignal = { uid: string | null; type: 'dirty' | 'badge' | 'messageBadge' | 'error' | 'notifications' | 'connection'; count?: number; snapshot?: NotificationBadgeSnapshot; inboxSignals?: InboxSignalSnapshot; local?: boolean; online?: boolean; error?: string };
 export interface InboxNotification {
   title: string;
   body: string;
@@ -34,10 +34,12 @@ export interface DesktopInboxApi {
   request<T>(uid: string | null, command: InboxCommand): Promise<T>;
   watch(
     uid: string | null,
-    dirty: () => void,
+    dirty: (signals?: InboxSignalSnapshot) => void,
     badge: (count: number) => void,
     error: (error: Error) => void,
     messageBadge?: (count: number | undefined) => void,
+    localDirty?: () => void,
+    connection?: (online: boolean) => void,
   ): () => void;
   setVisible(sessionId: string | null, key?: string | null, generation?: number): Promise<void>;
   onNotification(fn: (notice: InboxNotification) => void): () => void;

@@ -285,11 +285,112 @@ test('observations after a mode change clear only existing exact notices and bat
   const third = (await badge.get()).data();
   assert.equal(third.revision, 3);
   assert.equal(third.count, 37);
-  assert.deepEqual(third.changes, [{ id: rows.find(row => row.messageId === 'message_0003').id, state: 'seen' }]);
+  assert.deepEqual(third.changes, [{ id: rows.find(row => row.messageId === 'message_0003').id, state: 'seen', seenAt: now }]);
   await seed(41, false);
   await store.execute('me', observed('message_0041'));
   assert.equal((await db.collection('users/me/notificationReceipts').get()).size, 40);
   assert.equal((await get()).unreadCount, 40);
+});
+
+test('Inbox head versions and exact rows share authority across member changes', options, async () => {
+  await seed(1, false);
+  await store.fold('me', ref);
+  const signal = shard(key);
+  const page = await store.execute('me', { action: 'list', category: 'messages', includeSignals: true, includeVersions: true });
+  assert.equal(page.items[0].key, key);
+  assert.ok(page.signals[signal] > 0);
+  const document = () => db.doc('users/me/inboxSignals/' + signal).get();
+  assert.equal((await document()).data().revision, page.signals[signal]);
+  assert.deepEqual((await document()).data().changes, [{ key, revision: page.signals[signal] }]);
+  const exact = await store.execute('me', { action: 'inboxItems', keys: [key, key] });
+  assert.deepEqual(exact.items, page.items);
+  const known = page.versions;
+  assert.ok(known[key]);
+  assert.deepEqual(await store.execute('me', { action: 'inboxItems', keys: [key], known }),
+    { items: [], unchanged: [key], versions: {} });
+  await db.doc(team + '/members/me').delete();
+  assert.deepEqual(await store.execute('me', { action: 'inboxItems', keys: [key], known }),
+    { items: [], unchanged: [], versions: {} });
+  assert.deepEqual(await store.execute('me', { action: 'inboxItems', keys: [key] }), { items: [] });
+  await store.fold('me', ref);
+  const changed = (await document()).data();
+  assert.equal(changed.revision, page.signals[signal] + 1);
+  assert.deepEqual(changed.changes, [{ key, revision: changed.revision }]);
+  assert.equal(changed.historyFloor, 0);
+});
+
+test('a burst keeps each distinct change once, with an explicit retained revision floor', options, async () => {
+  await seed(1, false);
+  await store.fold('me', ref);
+  const signal = shard(key), document = db.doc('users/me/inboxSignals/' + signal);
+  const first = (await document.get()).data().revision;
+  for (let version = 0; version < 20; version++)
+    await store.execute('me', { action: 'preferences', key, generation: 1, expectedPreferencesRevision: version,
+      patch: { notificationMode: version % 2 ? 'none' : 'all' } });
+  let current = (await document.get()).data();
+  assert.equal(current.historyFloor, 0);
+  assert.deepEqual(current.changes, [{ key, revision: first + 20 }]);
+  const template = (await db.doc(thread).get()).data();
+  const ids = [];
+  for (let i = 0; ids.length < 16; i++) {
+    const conversationId = 'collision_' + i;
+    if (shard('team:' + tid + ':' + conversationId) === signal) ids.push(conversationId);
+  }
+  const { lastSeq, lastChangeSeq, lastMessage, ...empty } = template;
+  const batch = db.batch();
+  for (const id of ids) batch.set(db.doc(team + '/conversations/' + id), { ...empty, lastSeq: 0, lastChangeSeq: 0 });
+  await batch.commit();
+  for (const id of ids) await store.fold('me', { ...ref, conversationId: id });
+  current = (await document.get()).data();
+  assert.equal(current.historyFloor, first + 20);
+  assert.equal(current.changes.length, 16);
+  assert.equal(current.changes.at(-1).revision, current.revision);
+});
+
+test('opening a notice returns its authorized navigation target and revocation removes it', options, async () => {
+  store = new InboxStore(db, () => now, null, null, now - 60_000);
+  await seed(1, false);
+  await store.fold('me', ref);
+  const [notice] = (await store.execute('me', { action: 'notices' })).items;
+  assert.ok(notice?.id);
+  const command = { action: 'notice', id: notice.id, includeRoute: true };
+  const { item } = await store.execute('me', command);
+  assert.deepEqual(item.route, { key, ref: { ...ref, generation: 1 }, category: 'team' });
+  assert.equal(item.messageId, 'message_0001');
+  await db.doc(team + '/members/me').delete();
+  await assert.rejects(store.execute('me', command), /NOTICE_MISSING/);
+});
+
+test('an immediate fold drains an arriving commit and prioritizes a mention', options, async () => {
+  const third = 'targeted';
+  await db.doc(team + '/members/' + third).set({ generation: 1, joinedAt: new Date(0) });
+  await db.doc(thread).update({ kind: 'channel', memberUids: ['peer', 'me', third] });
+  await seed(1, false, () => ({ mentionRecipientUids: [third] }));
+  const queue = [], recipients = [];
+  const originalFold = store.fold.bind(store), originalFanout = store.fanout.bind(store);
+  store.fold = async (uid, ...args) => { recipients.push(uid); return originalFold(uid, ...args); };
+  const runner = new InboxJobs(store, null, async (payload, _, wait = 0) => {
+    assert.equal(wait, 0);
+    queue.push(payload);
+  });
+  let passes = 0;
+  store.fanout = async (...args) => {
+    const more = await originalFanout(...args);
+    if (++passes === 1) {
+      await seed(2, false, i => ({ mentionRecipientUids: i === 1 ? [third] : ['me'] }));
+      await runner.wake(ref);
+    }
+    return more;
+  };
+  await runner.wake(ref);
+  await runner.run(queue[0]);
+  assert.equal(queue.length, 1);
+  assert.equal(passes, 2);
+  assert.equal(recipients[0], third);
+  assert.equal((await get()).sourceCursor, 2);
+  assert.equal(await unseen(), 1);
+  await runner.run(queue[0]);
+  assert.equal(await unseen(), 1);
 });
 
 test('a 50-item history page batches source ACLs and exact targets, and exact lookup omits recalled messages', options, async t => {

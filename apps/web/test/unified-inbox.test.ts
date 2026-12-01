@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
 import {
   freezeRead,
   inboxKey,
@@ -8,8 +9,10 @@ import {
   type InboxItem,
   type InboxPage,
   type InboxRequest,
+  type InboxSignalSnapshot,
 } from '../../../packages/inbox/contracts';
 import { InboxController } from '../../../packages/inbox/controller';
+import { shareInboxWatch } from '../../../packages/inbox/firestore';
 import { emptyRecord, enqueue, type InboxRecord, type InboxStorage } from '../../../packages/inbox/storage';
 import { mergeRanges, VisibleReadFrontier } from '../../../packages/inbox/visibility';
 import {
@@ -710,4 +713,113 @@ test('All hides archived conversations while Unread and Attention can include th
   } finally {
     model.close();
   }
+});
+
+test('batched Inbox changes and an expired signal window preserve loaded Messages pages', async () => {
+  const rows = Array.from({ length: 500 }, (_, i) => row(i));
+  let signal: (value: InboxSignalSnapshot) => void = () => {};
+  const calls: InboxCommand[] = [];
+  let revision = 1;
+  const model = new InboxController({
+    uid: 'alice', scope: 'messages', storage: memory().storage,
+    watch: change => { signal = change; return () => {}; },
+    request: async <T>(command: InboxCommand) => {
+      calls.push(command);
+      if (command.action === 'inboxItems') return { items: rows.filter(row => command.keys.includes(row.key)) } as T;
+      assert.equal(command.action, 'list');
+      const offset = command.after ? rows.findIndex(r => r.key === command.after?.key) + 1 : 0;
+      const items = rows.slice(offset, offset + 50), last = items.at(-1)!;
+      return { items, next: offset + items.length < rows.length
+        ? { lastActivityAt: last.lastActivityAt, key: last.key, pinOrder: last.pinOrder } : null,
+        signals: command.includeSignals ? { '0': revision } : undefined } as T;
+    }
+  });
+  async function settled(check: () => boolean) {
+    for (let i = 0; i < 100; i++) {
+      if (check()) return;
+      await wait(10);
+    }
+    assert.fail('Inbox did not converge');
+  }
+  try {
+    signal({ '0': { revision } });
+    await model.start();
+    for (let i = 1; i < 10; i++) await model.more();
+    assert.equal(model.getSnapshot().items.length, 500);
+    calls.length = 0;
+    rows[475] = { ...rows[475]!, preview: 'new' };
+    const key = rows[475]!.key;
+    revision += 2;
+    signal({ '0': { revision, historyFloor: 0, changes: [{ key, revision }] } });
+    await settled(() => model.getSnapshot().items.find(row => row.key === key)?.preview === 'new');
+    assert.deepEqual(calls, [{ action: 'inboxItems', keys: [key] }]);
+    rows.splice(475, 1);
+    signal({ '0': { revision: ++revision, historyFloor: 0, changes: [{ key, revision }] } });
+    await settled(() => !model.getSnapshot().items.some(row => row.key === key));
+    calls.length = 0;
+    revision += 2;
+    signal({ '0': { revision, historyFloor: revision - 1, changes: [{ key: rows[0]!.key, revision }] } });
+    await settled(() => !model.getSnapshot().busy && calls.length === 10);
+    assert.equal(model.getSnapshot().items.length, 499);
+    assert.ok(calls.every(call => call.action === 'list'));
+    assert.deepEqual(calls[0], { action: 'list', filter: 'all', category: 'messages', includeSignals: true });
+  } finally { model.close(); }
+});
+
+test('a shared Inbox watch replays the confirmed account snapshot to a second view', () => {
+  let starts = 0, stops = 0;
+  const snapshot = { '0': { revision: 3, historyFloor: 0, changes: [{ key: row(1).key, revision: 3 }] } };
+  const watch = shareInboxWatch((dirty, badge, _, messages, connection) => {
+    starts++;
+    connection?.(true);
+    dirty(snapshot); badge(4); messages?.(9);
+    return () => { stops++; };
+  });
+  const values: unknown[] = [];
+  const add = () => watch(value => values.push(value), value => values.push(value),
+    assert.fail, value => values.push(value), value => values.push(value));
+  const first = add(), second = add();
+  assert.deepEqual(values, [true, snapshot, 4, 9, true, snapshot, 4, 9]);
+  assert.equal(starts, 1);
+  first();
+  assert.equal(stops, 0);
+  second();
+  assert.equal(stops, 1);
+});
+
+test('a remote update outside the cached page neither rewrites it nor scans the outbox', async () => {
+  let record = emptyRecord(), writeCount = 0, updateCount = 0;
+  const storage: InboxStorage = {
+    async read(_, select) { return select(structuredClone(record)); },
+    async update(_, reduce, shouldWrite) {
+      updateCount++;
+      const copy = structuredClone(record);
+      const result = reduce(copy);
+      if (!shouldWrite || shouldWrite(result)) { writeCount++; record = copy; }
+      return result;
+    },
+  };
+  let receive: (value: InboxSignalSnapshot) => void = () => {};
+  const head = row(0), older = row(99);
+  let lookedUp = false;
+  const model = new InboxController({
+    uid: 'fixture', scope: 'messages', storage,
+    watch: dirty => { receive = dirty; return () => {}; },
+    request: async <T>(command: InboxCommand) => {
+      if (command.action === 'list') return { items: [head], signals: { '0': 1 },
+        next: { key: head.key, lastActivityAt: head.lastActivityAt, pinOrder: null } } as T;
+      assert.equal(command.action, 'inboxItems');
+      lookedUp = true;
+      return { items: [older] } as T;
+    },
+  });
+  try {
+    await model.start();
+    writeCount = updateCount = 0;
+    receive({ '0': { revision: 2, historyFloor: 0, changes: [{ key: older.key, revision: 2 }] } });
+    for (let i = 0; i < 50 && !lookedUp; i++) await wait(10);
+    assert.equal(lookedUp, true);
+    assert.equal(writeCount, 0);
+    assert.equal(updateCount, 1);
+  } finally { model.close(); }
 });

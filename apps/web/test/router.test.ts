@@ -132,3 +132,15 @@ test('the chat workspace shares one security zone with Inbox, Teams, Friends and
   for (const route of ['/chat', '/chat/team/T/C', '/inbox', '/teams', '/friends/add', '/services/s_abcdef']) assert.equal(securityZone(route), 'workspace', route);
   assert.equal(securityZone('/chatter'), 'site');
 });
+
+test('a chat notification keeps the exact preview target through normal routing and history', () => {
+  const preview = { key: 'team:T_Ab1:Conv_X9', generation: 12, through: 56, messageId: 'message_1', taskId: 'task_1' };
+  const team = { kind: 'team' as const, teamId: 'T_Ab1', conversationId: 'Conv_X9', preview };
+  const friend = { kind: 'friend' as const, uid: 'UidAbC', preview };
+  for (const target of [team, friend]) {
+    const route = chatRoute(target);
+    assert.equal(resolveRoute(route), route);
+    assert.deepEqual(parseChatRoute(route), target);
+    assert.equal(securityZone(route), 'workspace');
+  }
+});

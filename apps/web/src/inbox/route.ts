@@ -1,27 +1,9 @@
-import { inboxKey, type InboxItem, type InboxNoticeTarget } from '../../../../packages/inbox/contracts';
+import { inboxKey, type InboxRoute, type InboxNoticeTarget } from '../../../../packages/inbox/contracts';
 import { remoteSessionRoute } from '../app/router';
-const safe = /^[A-Za-z0-9_-]{1,128}$/u;
-export function noticeTargetFromSearch(search: string): InboxNoticeTarget | undefined {
-  const params = new URLSearchParams(search);
-  if (params.get('preview') !== '1') return;
-  const raw = params.get('through'),
-    through = raw && /^\d+$/u.test(raw) ? Number(raw) : -1;
-  const messageId = params.get('messageId'),
-    taskId = params.get('taskId');
-  const gen = params.get('generation'),
-    key = params.get('inbox');
-  return {
-    through:
-      Number.isSafeInteger(through) && (!messageId || safe.test(messageId)) && (!taskId || safe.test(taskId))
-        ? through
-        : -1,
-    ...(messageId && safe.test(messageId) ? { messageId } : {}),
-    ...(taskId && safe.test(taskId) ? { taskId } : {}),
-    ...(gen ? { generation: Number(gen) } : {}),
-    ...(key ? { key } : {}),
-  };
-}
-export function sourceRoute(row: InboxItem, target?: InboxNoticeTarget): string | undefined {
+import { appendInboxNoticeTarget } from './noticeTarget';
+export { noticeTargetFromSearch } from './noticeTarget';
+
+export function sourceRoute(row: InboxRoute, target?: InboxNoticeTarget): string | undefined {
   const { ref } = row;
   if (
     inboxKey(ref) !== row.key ||
@@ -46,13 +28,6 @@ export function sourceRoute(row: InboxItem, target?: InboxNoticeTarget): string 
     params.set('team', ref.sourceId);
     params.set('chat', ref.conversationId);
   }
-  if (target) {
-    params.set('preview', '1');
-    params.set('through', String(target.through));
-    params.set('inbox', row.key);
-    params.set('generation', String(ref.generation));
-    if (target.messageId) params.set('messageId', target.messageId);
-    if (target.taskId) params.set('taskId', target.taskId);
-  }
+  if (target) appendInboxNoticeTarget(params, { ...target, key: row.key, generation: ref.generation });
   return path + '?' + params;
 }

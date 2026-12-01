@@ -72,10 +72,11 @@ function NotificationGroup({ items, chinese, row }: {
   );
 }
 
-export function NotificationCenter({ controller, locale, onOpen }: {
+export function NotificationCenter({ controller, locale, onOpen, includeRoute }: {
   controller: NotificationsController;
   locale: string;
   onOpen: (item: InboxNotice) => void | Promise<void>;
+  includeRoute?: boolean;
 }) {
   const snapshot = useNotificationSnapshot(controller);
   const [error, setError] = useState(false);
@@ -94,7 +95,7 @@ export function NotificationCenter({ controller, locale, onOpen }: {
   const open = async (id: string) => {
     setError(false);
     setOpening(id);
-    try { await onOpen(await controller.open(id)); }
+    try { await onOpen(await controller.open(id, includeRoute)); }
     catch { setError(true); }
     finally { setOpening(undefined); }
   };

@@ -29,8 +29,15 @@ admission with the Functions emulator.
    `prunePushRegistrations`. When `onInboxTeamConversation` is active, retire the
    old `onTeamMessage` trigger in that project. Both SDK rules and server writers
    commit the message and conversation change together, so the conversation
-   trigger handles both creates and updates. Retries reuse the source revision's
-   task ID. Keep the dedicated friend-card summary triggers in place.
+   trigger handles both creates and updates. Each conversation starts one fold
+   task immediately. One worker owns each pass, and the completed source version
+   absorbs redelivered events. The worker checks for newer commits before retiring
+   the task.
+   Deploy Firebase before publishing clients that use the bounded changed-key
+   history on the existing `inboxSignals` shards, first-page signal versions,
+   conditional `inboxItems` requests, and authorized notification route data.
+   Track `signalReads` with committed signal writes when measuring Firestore cost.
+   Keep the dedicated friend-card summary triggers in place.
 4. Run the same command with `--phase after-functions`. It additionally checks
    deployed cutoff values, function state, the two queues and the sweep schedule.
    Verify the scoped IAM bindings below and use test accounts to check the route

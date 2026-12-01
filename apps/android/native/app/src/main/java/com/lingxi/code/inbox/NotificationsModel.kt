@@ -68,7 +68,9 @@ private fun notificationStartTime(context: Context): Long {
         ?: System.currentTimeMillis().also { prefs.edit().putLong("startedAt", it).apply() }
 }
 
-internal data class NotificationShard(val count: Long, val revision: Long, val changes: Map<String, String>?)
+internal data class NotificationShard(
+    val count: Long, val revision: Long, val changes: Map<String, String>?, val exactSeen: Set<String> = emptySet(),
+)
 
 internal class NotificationsModel(
     private val disk: NotificationStorage,
@@ -97,6 +99,7 @@ internal class NotificationsModel(
     private var liveBadges = false
     private var sequence = 0L
     private val edits = mutableMapOf<String, Long>()
+    private val receiptsInFlight = mutableSetOf<String>()
     private val opening = mutableMapOf<String, Int>()
     private val page = mutableMapOf<String, LeasedNotification>()
     private val local = mutableMapOf<String, NotificationEntry>()
@@ -150,7 +153,7 @@ internal class NotificationsModel(
         reload?.cancel(); sending?.cancel(); expiry?.cancel(); fallbackTimer?.cancel()
         cloudCount = 0; countAt = 0; next = null; loadedHead = false; shards = null; liveBadges = false
         head = false; reset = false; append = false; fallback = false; loading = false
-        page.clear(); local.clear(); commands.clear(); optimistic.clear(); edits.clear(); changedIds.clear(); opening.clear()
+        page.clear(); local.clear(); commands.clear(); optimistic.clear(); edits.clear(); changedIds.clear(); opening.clear(); receiptsInFlight.clear()
         offline = uid != null
         publish()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -217,30 +220,37 @@ internal class NotificationsModel(
         fallbackTimer?.cancel()
         var gap = previous == null || previous.keys.any { it !in snapshot }
         val changes = mutableMapOf<String, String>()
+        val exactSeen = mutableSetOf<String>()
         for ((key, shard) in snapshot) {
             val before = previous?.get(key)?.revision ?: 0L
             if (before == shard.revision) continue
             if (shard.revision != before + 1 || shard.changes.isNullOrEmpty()) gap = true
-            else changes.putAll(shard.changes)
+            else {
+                changes.putAll(shard.changes)
+                exactSeen.addAll(shard.exactSeen)
+            }
         }
         val removed = mutableSetOf<String>()
         val updated = mutableListOf<LeasedNotification>()
         if (!gap && changes.isNotEmpty()) {
             sequence++
             for ((id, state) in changes) {
-                edits[id] = sequence
+                val exactReceipt = state == "seen" && id in exactSeen
+                if (exactReceipt) {
+                    if (reload?.isActive == true || opening.containsKey(id)) receiptsInFlight.add(id)
+                } else edits[id] = sequence
                 optimistic.remove(id)
                 val existing = page[id]
                 when (state) {
                     "removed" -> { page.remove(id); removed.add(id); changedIds.remove(id) }
                     "seen" -> {
-                        if (existing != null) {
+                        if (existing != null && !existing.entry.seen) {
                             val seen = existing.copy(entry = existing.entry.copy(seen = true))
                             page[id] = seen
                             updated.add(seen)
                         }
-                        // The result can change with seenAt, even while this ID is being fetched.
-                        if (existing != null || watch) changedIds.add(id)
+                        // A business result still needs its current fields.
+                        if (!exactReceipt && (existing != null || watch)) changedIds.add(id)
                     }
                     else -> {
                         if (existing != null || watch) changedIds.add(id)
@@ -270,7 +280,7 @@ internal class NotificationsModel(
         authority++
         next = null
         loadedHead = false
-        page.clear(); optimistic.clear(); changedIds.clear(); edits.clear()
+        page.clear(); optimistic.clear(); changedIds.clear(); edits.clear(); receiptsInFlight.clear()
         reset = true
         head = true
         append = false
@@ -369,15 +379,18 @@ internal class NotificationsModel(
                     if (life == epoch) { loading = false; publish(); scheduleExpiry() }
                 }
             }
-            if (life == epoch) edits.keys.retainAll(opening.keys)
+            if (life == epoch) {
+                edits.keys.retainAll(opening.keys)
+                receiptsInFlight.retainAll(opening.keys)
+            }
         }
     }
 
     private fun mergeReadState(incoming: NotificationEntry): NotificationEntry {
-        val previous = page[incoming.id]?.entry ?: return incoming
+        val previous = page[incoming.id]?.entry
         val outcome = if (incoming.result == null || incoming.result == "pending")
-            previous.result?.takeUnless { it == "pending" } ?: incoming.result else incoming.result
-        return incoming.copy(seen = incoming.seen || previous.seen, result = outcome)
+            previous?.result?.takeUnless { it == "pending" } ?: incoming.result else incoming.result
+        return incoming.copy(seen = incoming.seen || previous?.seen == true || incoming.id in receiptsInFlight, result = outcome)
     }
 
     private fun applyRows(result: JSONObject, ids: Set<String>, revision: Long) {
@@ -445,7 +458,10 @@ internal class NotificationsModel(
         } finally {
             if (life == epoch) {
                 val remaining = opening.getValue(id) - 1
-                if (remaining == 0) opening.remove(id) else opening[id] = remaining
+                if (remaining == 0) {
+                    opening.remove(id)
+                    if (reload?.isActive != true) receiptsInFlight.remove(id)
+                } else opening[id] = remaining
             }
         }
     }

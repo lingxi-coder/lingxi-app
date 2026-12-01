@@ -1,6 +1,6 @@
 import { SharedBotsStore } from './shared-bots.mjs';
 import { capped, digest, makeKey, millis } from './inbox-model.mjs';
-import { access, conversationNotice, captureTiming, initialChatInboxRow, owner, writeRow } from './inbox-store.mjs';
+import { access, conversationNotice, captureTiming, initialChatInboxRow, owner, prepareInboxRow } from './inbox-store.mjs';
 import { runNotificationTransaction, markNotificationSeen, notificationId, notifications, prepareNotifications, retireNotification } from './notifications.mjs';
 
 export async function taskAllowed(tx, db, acl, task, uid) {
@@ -117,12 +117,13 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
       }
       writeNotice = await prepareNotifications(tx, account, [notice], now, store.notificationsStartAt);
     }
+    const write = await prepareInboxRow(tx, account, doc, before, row, now);
     if (handled?.data()?.result === 'pending') markNotificationSeen(tx, account, handled, now, result);
     if (revoked) retireNotification(tx, account, revoked);
     writeNotice?.();
     if (kind) tx.set(marker, { revision, kind, pendingUntil: wait ? task.deadline : 0 });
     else tx.delete(marker);
-    writeRow(tx, account, doc, before, row, now);
+    write();
     return wait ? task.deadline : null;
   });
   if (expires)

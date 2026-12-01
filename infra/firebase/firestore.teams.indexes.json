@@ -925,6 +925,16 @@
       "indexes": []
     },
     {
+      "collectionGroup": "inboxFoldJobs",
+      "fieldPath": "*",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "inboxSignals",
+      "fieldPath": "*",
+      "indexes": []
+    },
+    {
       "collectionGroup": "notificationReceipts",
       "fieldPath": "*",
       "indexes": []

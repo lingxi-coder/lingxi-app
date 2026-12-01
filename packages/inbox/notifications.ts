@@ -64,7 +64,7 @@ export class NotificationsController {
   private readonly owner = crypto.randomUUID();
   private readonly lifetime = new AbortController();
   private readonly invalidated = new Map<string, { local: boolean; sequence: number }>();
-  private readonly live = new Map<string, { change: NotificationBadgeChange['state']; sequence: number }>();
+  private readonly live = new Map<string, { change: NotificationBadgeChange['state']; sequence: number; seenAt?: number }>();
   private sequence = 0;
   private epoch = 0;
   private cloudCount = 0;
@@ -72,6 +72,7 @@ export class NotificationsController {
   private countAt = 0;
   private revisions?: Record<string, number>;
   private liveCount = false;
+  private cacheChanges = new Map<string, CachedNotification | undefined>();
   private next: NotificationPage['next'];
   private localNext: NotificationPage['next'];
   private paged = false;
@@ -133,13 +134,25 @@ export class NotificationsController {
   }
 
   private saveCache() {
-    void this.storage.cache(this.uid, {
-      rows: [...this.rows.values()], next: this.next, paged: this.paged,
+    const upsert: CachedNotification[] = [], remove: string[] = [];
+    for (const [id, row] of this.cacheChanges) {
+      if (row) upsert.push(row);
+      else remove.push(id);
+    }
+    this.cacheChanges.clear();
+    const epoch = this.epoch;
+    void this.storage.cache(this.uid, { upsert, remove, metadata: {
+      next: this.next, paged: this.paged,
       cloudCount: this.cloudCount, localCount: this.localCount, countAt: this.countAt, revisions: this.revisions,
       countUnverifiedIds: this.countUnverified.size ? [...this.countUnverified] : undefined,
       invalidated: this.invalidated.size
         ? [...this.invalidated].map(([id, { local }]) => ({ id, local })) : undefined,
-    }).catch(error => this.emit({ error: errCode(error) }));
+    } }).catch(error => {
+      if (this.closed || this.epoch !== epoch) return;
+      for (const row of upsert) this.cacheChanges.set(row.item.id, this.rows.get(row.item.id));
+      for (const id of remove) this.cacheChanges.set(id, this.rows.get(id));
+      this.emit({ error: errCode(error) });
+    });
   }
   private keepUntil() {
     clearTimeout(this.expiry);
@@ -177,6 +190,7 @@ export class NotificationsController {
         const time = Date.now();
         for (const row of cache.rows)
           if (row.verifiedAt + cacheLease > time) this.rows.set(row.item.id, row);
+          else this.cacheChanges.set(row.item.id, undefined);
         if (this.rows.size === cache.rows.length) {
           this.next = cache.next;
           this.paged = cache.paged;
@@ -236,6 +250,7 @@ export class NotificationsController {
       this.epoch++;
       this.liveCount = false;
       this.rows.clear();
+      this.cacheChanges.clear();
       this.confirming.clear();
       this.countUnverified.clear();
       this.invalidated.clear();
@@ -331,12 +346,15 @@ export class NotificationsController {
   };
 
   private remove(id: string) {
+    this.cacheChanges.set(id, undefined);
     if (this.rows.delete(id)) this.projection = undefined;
     this.confirming.delete(id);
     this.countUnverified.delete(id);
   }
   private applyChange(change: NotificationBadgeChange, local: boolean) {
-    this.live.set(change.id, { change: change.state, sequence: ++this.sequence });
+    const seenAt = change.seenAt;
+    const exact = change.state === 'seen' && typeof seenAt === 'number' && Number.isSafeInteger(seenAt) && seenAt >= 0;
+    this.live.set(change.id, { change: change.state, sequence: ++this.sequence, ...(exact ? { seenAt } : {}) });
     if (change.state === 'removed') {
       this.remove(change.id);
       this.invalidated.delete(change.id);
@@ -345,10 +363,13 @@ export class NotificationsController {
     const previous = this.rows.get(change.id);
     if (change.state === 'seen') {
       this.confirming.delete(change.id);
-      if (previous?.item.seenAt === null) {
-        this.rows.set(change.id, { ...previous, item: { ...previous.item, seenAt: 0 } });
+      if (previous && (previous.item.seenAt === null || (exact && previous.item.seenAt === 0))) {
+        const updated = { ...previous, item: { ...previous.item, seenAt: exact ? seenAt : 0 } };
+        this.rows.set(change.id, updated);
+        this.cacheChanges.set(change.id, updated);
         this.projection = undefined;
       }
+      if (exact && !this.invalidated.has(change.id)) return;
     }
     this.invalidated.set(change.id, { local, sequence: this.sequence });
   }
@@ -449,15 +470,17 @@ export class NotificationsController {
 
   private insert(item: InboxNotice, local: boolean, sequence: number) {
     const newer = this.live.get(item.id);
+    const previous = this.rows.get(item.id)?.item;
     if (newer && newer.sequence > sequence) {
       if (newer.change === 'removed') return;
-      if (newer.change === 'seen' && item.seenAt === null) item = { ...item, seenAt: 0 };
+      if (newer.change === 'seen' && item.seenAt === null) item = { ...item, seenAt: newer.seenAt ?? previous?.seenAt ?? 0 };
     }
-    const previous = this.rows.get(item.id)?.item;
     if (previous?.seenAt != null && item.seenAt === null) item = { ...item, seenAt: previous.seenAt };
     if (previous?.result && previous.result !== 'pending' && item.result === 'pending')
       item = { ...item, result: previous.result };
-    this.rows.set(item.id, { item, local, verifiedAt: Date.now() });
+    const row = { item, local, verifiedAt: Date.now() };
+    this.rows.set(item.id, row);
+    this.cacheChanges.set(item.id, row);
     if (item.seenAt !== null) {
       this.confirming.delete(item.id);
       this.countUnverified.delete(item.id);
@@ -521,7 +544,7 @@ export class NotificationsController {
     if (this.closed || this.epoch !== epoch || this.live.get(id)?.change === 'removed')
       throw new Error('NOTICE_MISSING');
   }
-  async open(id: string): Promise<InboxNotice> {
+  async open(id: string, includeRoute = false): Promise<InboxNotice> {
     const epoch = this.epoch, sequence = this.sequence;
     this.singleReads++;
     try {
@@ -529,7 +552,7 @@ export class NotificationsController {
       let item = this.usableItem(id);
       if (!this.state.offline || !item || cached?.local) {
         try {
-          const result = await this.send<{ item: InboxNotice; local?: boolean }>({ action: 'notice', id });
+          const result = await this.send<{ item: InboxNotice; local?: boolean }>({ action: 'notice', id, ...(includeRoute ? { includeRoute: true } : {}) });
           this.verifyOpen(id, epoch);
           if (result.item?.id !== id) throw new Error('NOTICE_MISSING');
           this.insert(result.item, result.local ?? cached?.local ?? false, sequence);
@@ -551,7 +574,7 @@ export class NotificationsController {
       this.verifyOpen(id, epoch);
       const current = this.usableItem(id);
       if (!current) throw new Error('NOTICE_MISSING');
-      return current;
+      return item.route && !current.route ? { ...current, route: item.route } : current;
     } finally {
       this.singleReads--;
       this.clearLiveWhenIdle();

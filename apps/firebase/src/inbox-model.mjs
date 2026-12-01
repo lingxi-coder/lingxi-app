@@ -9,6 +9,7 @@ const generation = cursor.positive();
 const key = z.string().regex(/^(team|service|assistant):[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$/u);
 const target = { key, generation };
 const noticeId = z.string().regex(/^[a-f0-9]{64}$/u);
+const rowVersion = z.string().regex(/^\d{1,12}\.\d{1,9}$/u);
 const page = {
   after: z
     .object({
@@ -63,10 +64,13 @@ const listScope = {
 };
 export const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('bootstrapMessageUnread') }).strict(),
-  z.object({ action: z.literal('list'), ...page, ...listScope }).strict(),
+  z.object({ action: z.literal('list'), ...page, ...listScope, includeSignals: z.boolean().optional(), includeVersions: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal('inboxItems'), keys: z.array(key).min(1).max(50),
+    known: z.record(key, rowVersion).refine(values => Object.keys(values).length <= 50).optional()
+  }).strict(),
   z.object({ action: z.literal('teamUnread'), teamIds: z.array(id).max(30).optional() }).strict(),
   z
-    .object({ action: z.literal('notice'), id: noticeId, deviceId: id.optional() })
+    .object({ action: z.literal('notice'), id: noticeId, deviceId: id.optional(), includeRoute: z.literal(true).optional() })
     .strict(),
   z.object({ action: z.literal('notices'), deviceId: id.optional(), ...page }).strict(),
   z.object({ action: z.literal('notificationCandidates'), deviceId: id, ...page }).strict(),

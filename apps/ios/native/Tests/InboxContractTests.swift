@@ -479,7 +479,31 @@ extension InboxContractTests {
         XCTAssertFalse(api.requests.contains { $0["action"] as? String == "notificationCount" })
         let targets = api.requests.filter { $0["action"] as? String == "notificationItems" }.compactMap { $0["ids"] as? [String] }
         XCTAssertEqual(targets, [[api.rows[0].id]])
+        let pureReceipt = api.rows[1].id
+        center.receive(["0": .init(data: ["count": 7, "revision": 3,
+            "changes": [["id": pureReceipt, "state": "seen", "seenAt": 123]]])])
+        XCTAssertEqual(center.count, 7)
+        XCTAssertEqual(center.items.first { $0.id == pureReceipt }?.seenAt, 123)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(api.requests.filter { $0["action"] as? String == "notificationItems" }.count, 1)
         await center.configure(nil)
+    }
+
+    func testAnUnreadableNotificationHistoryRowDoesNotBlockQueuedOperations() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = NotificationDisk(root: root, accountKey: "fixture", io: .main)
+        let good = fixtureNotice(1), damaged = fixtureNotice(2)
+        let snapshot = NotificationCache(rows: [good.id: good, damaged.id: damaged],
+                                         verified: [good.id: 10, damaged.id: 10])
+        try disk.save(snapshot, previous: NotificationCache())
+        let file = disk.directory.appending(path: "entries").appending(path: damaged.id + ".json")
+        try Data("broken".utf8).write(to: file)
+        try disk.add(NotificationOperation(id: 43, mutation: NotificationMutation(good.id)))
+        let (restored, operations) = try disk.load()
+        XCTAssertEqual(restored.rows, [good.id: good])
+        XCTAssertEqual(operations.map(\.id), [43])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
     @MainActor

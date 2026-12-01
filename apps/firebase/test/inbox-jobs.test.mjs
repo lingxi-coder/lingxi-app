@@ -17,35 +17,123 @@ test('notification admission stays disabled until an explicit valid UTC cutoff',
     assert.throws(() => notificationStartTime(invalid), /NOTIFICATIONS_START_AT/u);
 });
 
-test('one Team trigger coalesces a 50-update burst and delayed retries by commit second', async () => {
+function foldHarness(fanout) {
+  const thread = 'teams/team-one/conversations/conversation-one';
+  let version = 1;
+  const versionAt = () => {
+    const seconds = version;
+    return { version: seconds, seconds, nanoseconds: 0, isEqual: earlier => earlier.seconds === seconds };
+  };
+  const documents = new Map([[thread, {}]]), queue = new Map(), removed = [];
+  const snapshot = path => ({
+    exists: documents.has(path), data: () => documents.get(path),
+    updateTime: path === thread && versionAt()
+  });
+  const collection = prefix => ({ doc: id => {
+    const path = prefix + '/' + id;
+    return { path, collection: name => collection(path + '/' + name) };
+  } });
+  const db = {
+    collection,
+    runTransaction: async callback => callback({
+      get: async doc => snapshot(doc.path),
+      getAll: async (...docs) => docs.map(doc => snapshot(doc.path)),
+      set: (doc, data) => documents.set(doc.path, data),
+      update: (doc, patch) => documents.set(doc.path, { ...documents.get(doc.path), ...patch }),
+      delete: doc => documents.delete(doc.path)
+    })
+  };
+  let failContinuation = false;
+  const jobs = new InboxJobs({ db, clock: () => 42_000, fanout, fold: async uid => removed.push(uid) }, null,
+    async (payload, id, delay = 0) => {
+      assert.equal(delay, 0);
+      if (payload.pass && failContinuation) { failContinuation = false; throw Error('enqueue unavailable'); }
+      if (!queue.has(id)) queue.set(id, payload);
+    });
+  return { jobs, queue, removed, versionAt, advance() { version++; },
+    failContinuation() { failContinuation = true; },
+    ref: { kind: 'team', sourceId: 'team-one', conversationId: 'conversation-one' } };
+}
+
+test('one immediate fold coalesces a burst and catches a commit made during a running pass', async () => {
   assert.equal('onTeamMessage' in functions, false);
   assert.equal(functions.onInboxTeamConversation.__endpoint.eventTrigger.eventFilterPathPatterns.document,
     'teams/{sourceId}/conversations/{conversationId}');
   assert.equal(functions.onInboxTeamConversation.__endpoint.eventTrigger.retry, true);
-  let now = 42_050;
-  const taskIds = [], folds = [], queued = new Map();
-  const jobs = new InboxJobs({ clock: () => now, fold: async uid => folds.push(uid) }, null,
-    async (payload, id, delay) => {
-      assert.equal(payload.type, 'fold');
-      taskIds.push(id);
-      if (!queued.has(id)) queued.set(id, now + delay * 1000);
-    });
-  const ref = { kind: 'team', sourceId: 'team-one', conversationId: 'conversation-one' };
-  const before = { memberUids: ['sender', 'former-member'] }, after = { memberUids: ['sender'] };
-  await jobs.conversation(ref, before, after, 42);
-  for (let i = 0; i < 49; i++) {
-    now += 18;
-    await jobs.conversation(ref, after, after, 42);
-  }
-  assert.equal(queued.size, 1);
-  assert.ok(queued.get(taskIds[0]) >= 43_000);
-  now += 5_000;
-  await jobs.conversation(ref, before, after, 42);
-  assert.equal(taskIds.at(-1), taskIds[0]);
-  await jobs.conversation(ref, after, after, 43);
-  assert.equal(queued.size, 2);
-  assert.notEqual(taskIds.at(-1), taskIds[0]);
-  assert.deepEqual(folds, ['former-member', 'former-member']);
+  const heads = [];
+  const harness = foldHarness(async (_, __, head) => {
+    heads.push(head.updateTime.version);
+    if (heads.length === 1) { harness.advance(); await harness.jobs.wake(harness.ref); }
+    return false;
+  });
+  const { jobs, queue, ref, removed } = harness;
+  const current = { memberUids: ['sender'] };
+  await jobs.conversation(ref, { memberUids: ['sender', 'former-member'] }, current);
+  for (let i = 0; i < 49; i++) { harness.advance(); await jobs.conversation(ref, current, current); }
+  assert.equal(queue.size, 1);
+  const first = queue.values().next().value;
+  await jobs.run(first);
+  assert.deepEqual(heads, [50, 51]);
+  assert.deepEqual(removed, ['former-member']);
+  await jobs.run(first);
+  assert.equal(heads.length, 2);
+  harness.advance();
+  await jobs.wake(ref);
+  assert.equal(queue.size, 2);
+});
+
+test('retry recovers a continuation after its enqueue failed', async () => {
+  let passes = 0;
+  const { jobs, queue, ref, failContinuation } = foldHarness(async () => ++passes <= 4);
+  await jobs.wake(ref);
+  const initial = queue.values().next().value;
+  failContinuation();
+  await assert.rejects(jobs.run(initial), /enqueue unavailable/);
+  assert.equal(passes, 4);
+  await jobs.run(initial);
+  assert.equal(queue.size, 2);
+  await jobs.run([...queue.values()][1]);
+  assert.equal(passes, 5);
+});
+
+test('one worker owns a fold and a redelivered source version cannot run it again', async () => {
+  let release, entered, runs = 0;
+  const started = new Promise(resolve => { entered = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const { jobs, queue, ref, versionAt, advance } = foldHarness(async () => {
+    runs++;
+    entered();
+    await blocked;
+    return false;
+  });
+  const thread = { memberUids: ['sender'] }, commit = versionAt();
+  await jobs.conversation(ref, thread, thread, commit);
+  const task = queue.values().next().value;
+  const working = jobs.run(task);
+  await started;
+  try {
+    await assert.rejects(jobs.run(task), /INBOX_FOLD_IN_PROGRESS/);
+    assert.equal(runs, 1);
+  } finally { release(); }
+  await working;
+  await jobs.conversation(ref, thread, thread, commit);
+  assert.equal(queue.size, 1);
+  advance();
+  await jobs.conversation(ref, thread, thread, versionAt());
+  assert.equal(queue.size, 2);
+});
+
+test('a failing worker releases the same pass for its retry', async () => {
+  let attempts = 0;
+  const {jobs, queue, ref} = foldHarness(async () => {
+    if (++attempts === 1) throw Error('transient');
+    return false;
+  });
+  await jobs.wake(ref);
+  const task = queue.values().next().value;
+  await assert.rejects(jobs.run(task), /transient/);
+  await jobs.run(task);
+  assert.equal(attempts, 2);
 });
 
 test('cutover requires explicit, ready collection indexes for retention and source cleanup', async () => {

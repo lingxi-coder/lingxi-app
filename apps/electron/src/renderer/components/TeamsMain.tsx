@@ -8,11 +8,10 @@ import type { ChannelInvite } from '../../../../../packages/teams/channel-settin
 import type { ChannelPostTarget } from '../../../../../packages/teams/share';
 import { DesktopTeamVoice } from './DesktopTeamVoice';
 import { TeamConversationView } from '../../../../../packages/teams/TeamConversationView';
-import { TeamDetailsDrawer } from '../../../../../packages/teams/TeamDetailsDrawer';
+import { TeamSettingsDialog } from '../../../../../packages/teams/TeamSettingsDialog';
 import { TeamSettingsSurface, type TeamsPanel } from '../../../../../packages/teams/TeamSettingsSurface';
 import type { UseFriends } from '../../../../../packages/teams/useFriendsWorkspace';
 import type { UseTeams } from '../../../../../packages/teams/useTeamsWorkspace';
-import type { TeamsDrawer } from '../bridge/useTeamsDrawer';
 import type { RenderMarkdown } from '../../../../../packages/teams/ui';
 import { tr } from '../i18n/locale';
 import { MarkdownContent } from './MarkdownContent';
@@ -29,13 +28,13 @@ import type { InboxNoticeTarget } from '../../../../../packages/inbox/contracts'
 export const renderTeamMarkdown: RenderMarkdown = text => <MarkdownContent text={text} trustedHtml={false} botProposals={false} externalLinksOnly />;
 
 /**
- * The Teams page: the open conversation and its details panel. The sidebar
+ * The Teams page: the open conversation and its settings window. The sidebar
  * (`TeamsSidebar`) is the other half; both read the one workspace the window holds. This is a separate chunk, so
  * the conversation and the Bot cards in it load when the page is first shown and not when the window opens.
  * A member of the team can be added as a friend (D15) and, by a manager, friends can be invited to it (D26) once the window has a
  * Friends workspace. `locale` orders the friends of the picker as the Friends list is ordered (D5).
  */
-export function TeamsMain({ teams, friends, locale, drawer, panel, services, inboxTarget, notificationTarget, sharedPost, onExitPost, channelInvite, onChannelInviteHandled, onCloseServices, onVisibleService }: { teams: UseTeams; friends: UseFriends; locale: string; drawer: TeamsDrawer;
+export function TeamsMain({ teams, friends, locale, panel, services, inboxTarget, notificationTarget, sharedPost, onExitPost, channelInvite, onChannelInviteHandled, onCloseServices, onVisibleService }: { teams: UseTeams; friends: UseFriends; locale: string;
   panel: TeamsPanel;
   inboxTarget?: { serviceId: string; sessionId: string };
   onVisibleService?: HostedServicesProps['onVisibleSession'];
@@ -71,14 +70,13 @@ export function TeamsMain({ teams, friends, locale, drawer, panel, services, inb
   const status = invited ? <InviteNotice names={invited} locale={locale} onDone={() => setInvited(undefined)} /> : null;
   return (
     <div className="teams-page">
-      <TeamSettingsSurface controller={panel} panel={panel.hasSession ? <TeamDetailsDrawer controller={panel} workspace={workspace} snapshot={snapshot} locale={locale}
-        renderAvatar={renderTeamAvatar} status={status} width={drawer.width} onWidthChange={drawer.setWidth}
-        onClose={panel.close} onAddFriend={addFriend} onInviteFriends={friends.workspace ? () => setInviting(snapshot.selectedTeamId) : undefined} /> : undefined}>
+      <TeamSettingsSurface controller={panel} panel={panel.open ? <TeamSettingsDialog controller={panel} workspace={workspace} snapshot={snapshot} locale={locale}
+        renderAvatar={renderTeamAvatar} status={status} onAddFriend={addFriend} onInviteFriends={friends.workspace ? () => setInviting(snapshot.selectedTeamId) : undefined} /> : undefined}>
         <div className="teams-conversation">
           {!panel.open ? status : null}
           <DesktopTeamVoice><TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown}
             sharedPostId={sharedPost && sharedPost.teamId === snapshot.team?.id && sharedPost.conversationId === snapshot.conversation?.id ? sharedPost.postId : undefined} onExitPost={onExitPost}
-            panelId={panel.id} covered={panel.covered || !!adding || !!inviting || !!channelInvite}
+            panelId={panel.id} settingsInDialog covered={panel.open || !!adding || !!inviting || !!channelInvite}
             onOpenTeamSettings={opener => panel.show({ scope: 'team', teamId: snapshot.selectedTeamId }, opener)}
             detailsOpen={panel.open} onToggleDetails={opener => {
               if (snapshot.conversation) panel.toggle({ scope: 'conversation', teamId: snapshot.selectedTeamId, conversationId: snapshot.conversation.id }, opener);

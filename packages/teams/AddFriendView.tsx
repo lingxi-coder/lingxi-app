@@ -4,7 +4,7 @@ import { friendsErrorText } from './errors.js';
 import { classifyQuery, NOTE_MAX, relationAction, type LookupResult, type Proof } from './friends.js';
 import type { Confirmed, FriendsWorkspace } from './friends-workspace.js';
 import type { FriendsViewProps } from './FriendsSidebar';
-import { Avatar, Icon, type RenderAvatar } from './ui';
+import { Avatar, Dialog, Icon, useIsoLayoutEffect, type RenderAvatar } from './ui';
 import { teamsText, useTeamsText } from './i18n.js';
 
 export const nowFriends = (name: string, locale: string): string => teamsText(locale)('friends_now_friends_fmt', name);
@@ -51,9 +51,18 @@ export function LookupCard({ workspace, locale, proof, result, renderAvatar, onD
   </div>;
 }
 
-/** The Add friend page (D6): live username search, and exact email or link lookup. */
-export function AddFriendView({ workspace, snapshot, locale, renderAvatar }: FriendsViewProps): ReactElement {
+export function AddFriendDialog({ onClose, ...props }: FriendsViewProps & { onClose(): void }): ReactElement {
+  const t = useTeamsText(props.locale);
+  return <Dialog className="tw-friend-dialog" title={t('friends_add')} closeLabel={t('common_close')} onClose={onClose}
+    icon={<span className="tw-dialog-icon"><Icon name="person" size={19} /></span>}>
+    <AddFriendView {...props} onOpenChat={onClose} />
+  </Dialog>;
+}
+
+/** Live username search, and exact email or link lookup. */
+export function AddFriendView({ workspace, snapshot, locale, renderAvatar, onOpenChat }: FriendsViewProps & { onOpenChat?(): void }): ReactElement {
   const t = useTeamsText(locale);
+  const inDialog = !!onOpenChat;
   const [text, setText] = useState('');
   const [found, setFound] = useState<{ proof: Proof; result: LookupResult }>();
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [sent, setSent] = useState('');
@@ -71,11 +80,14 @@ export function AddFriendView({ workspace, snapshot, locale, renderAvatar }: Fri
   const focusButton = useCallback((button: HTMLButtonElement | null) => { button?.focus(); }, []);
   useEffect(() => {
     const field = input.current;
-    if (field?.ownerDocument?.defaultView?.matchMedia?.('(pointer: fine)').matches) field.focus();
-  }, []);
-  useEffect(() => {
+    if (!inDialog && field?.ownerDocument?.defaultView?.matchMedia?.('(pointer: fine)').matches) field.focus();
+  }, [inDialog]);
+  useIsoLayoutEffect(() => {
     return () => { round.current++; request.current?.abort(); };
   }, [workspace]);
+  useIsoLayoutEffect(() => {
+    if (sent) input.current?.focus();
+  }, [sent]);
   const query = classifyQuery(text);
   const handle = query.kind === 'handle' ? query.handle.toLowerCase() : undefined;
   const edit = (value: string) => {
@@ -130,15 +142,14 @@ export function AddFriendView({ workspace, snapshot, locale, renderAvatar }: Fri
   const errorCode = handle && cooldownUntil ? 'RATE_LIMITED' : error;
   const noMatch = errorCode === 'NOT_FOUND' || (!found && matches?.length === 0);
   const selectionRound = round.current;
-  return <section className="tw-scope tw-friends-page tw-friends-add-page" aria-labelledby={headingId}>
-    <ChatPageHeading id={headingId} title={t('friends_search_title')} />
-    <div className="tw-friends-discovery">
-      <form role="search" aria-labelledby={headingId} className="tw-friends-find" onSubmit={event => {
+  const discovery = <div className={inDialog ? 'tw-scope tw-friends-add-page tw-friends-discovery' : 'tw-friends-discovery'}>
+      <form role="search" aria-labelledby={inDialog ? undefined : headingId} aria-label={inDialog ? t('friends_search_title') : undefined}
+        className="tw-friends-find" onSubmit={event => {
         event.preventDefault();
         if (!composing && !disableSearch) void look(query);
       }}>
         <Icon name="search" size={17} />
-        <input ref={input} type="search" name="query" disabled={confirming} aria-label={t('friends_search_title')}
+        <input ref={input} type="search" name="query" data-autofocus={inDialog ? '' : undefined} disabled={confirming} aria-label={t('friends_search_title')}
           aria-describedby={showHint ? hintId : undefined} placeholder={t('friends_search_placeholder')}
           autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} enterKeyHint="search"
           value={text} onChange={event => { if (!confirming) edit(event.target.value); }}
@@ -193,9 +204,14 @@ export function AddFriendView({ workspace, snapshot, locale, renderAvatar }: Fri
           onConfirmingChange={value => { if (selectionRound === round.current) setConfirming(value); }}
           onDone={done => {
             if (selectionRound !== round.current) return;
-            edit(''); if (done?.done === 'sent') setSent(requestSentTo(done.name, locale));
+            edit('');
+            if (done?.done === 'sent') setSent(requestSentTo(done.name, locale));
+            else onOpenChat?.();
           }} />
       </> : null}
-    </div>
+    </div>;
+  return inDialog ? discovery : <section className="tw-scope tw-friends-page tw-friends-add-page" aria-labelledby={headingId}>
+    <ChatPageHeading id={headingId} title={t('friends_search_title')} />
+    {discovery}
   </section>;
 }

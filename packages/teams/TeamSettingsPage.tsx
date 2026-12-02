@@ -23,6 +23,7 @@ export interface TeamSettingsPageProps {
   locale: string;
   initialSection?: TeamSettingsSection;
   embedded?: boolean;
+  inDialog?: boolean;
   visible?: boolean;
   vertical?: boolean;
   sectionRequest?: number;
@@ -36,7 +37,7 @@ export interface TeamSettingsPageProps {
 
 interface Confirmation { command: TeamCommand; title: string; body: string; confirm: string; danger: boolean }
 
-export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, embedded, visible = true, vertical, sectionRequest, renderAvatar, onClose, onOpenChat, onAddFriend, onInviteFriends, status }: TeamSettingsPageProps) {
+export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, embedded, inDialog, visible = true, vertical, sectionRequest, renderAvatar, onClose, onOpenChat, onAddFriend, onInviteFriends, status }: TeamSettingsPageProps) {
   const t = useTeamsText(locale), tag = intlTag(locale);
   const [section, setSection] = useState<TeamSettingsSection>(initialSection ?? 'general');
   const [confirmation, setConfirmation] = useState<Confirmation>();
@@ -117,7 +118,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
       <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} />
     </header></ChatTopbarHeader> : null}
     {status}
-    <SettingsLayout tabs={embedded} vertical={vertical} label={label} sections={sections} active={active} heading={heading} onSelect={selectSection}
+    <SettingsLayout tabs={embedded && !inDialog} inDialog={inDialog} vertical={vertical} label={label} sections={sections} active={active} heading={heading} onSelect={selectSection}
       headingAction={active.id === 'members' && canManage ? <button type="button" className="tw-primary tw-team-invite-member"
         aria-haspopup={onInviteFriends ? 'dialog' : undefined} disabled={!detail || busy}
         onClick={() => onInviteFriends ? onInviteFriends() : selectSection('invites')}>
@@ -156,7 +157,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
                   {identity}<span className="tw-person-more"><Icon name="more" /></span>
                 </summary>
                 <div className="tw-person-actions">
-                  {friend ? <button type="button" onClick={() => onAddFriend(member)}>{t('friends_add')}</button> : null}
+                  {friend ? <button type="button" aria-haspopup="dialog" onClick={() => onAddFriend(member)}>{t('friends_add')}</button> : null}
                   {manage && team.role === 'owner' ? <>
                     <button type="button" disabled={busy} onClick={() => ask(
                       { action: 'role', teamId: team.id, uid: member.uid, generation: member.generation, role: member.role === 'admin' ? 'member' : 'admin' },

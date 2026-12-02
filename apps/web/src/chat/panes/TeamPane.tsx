@@ -33,7 +33,7 @@ export function TeamPane({ teams: { workspace, snapshot }, teamId, conversationI
   const [adding, setAdding] = useState<TeamMember>();
   useEffect(() => { workspace?.openConversation(teamId, conversationId); }, [workspace, teamId, conversationId]);
   const selected = snapshot?.selectedTeamId === teamId ? snapshot.selectedConversationId : '';
-  const panel = useTeamsPanel(snapshot, 50, { teamId, conversationId });
+  const panel = useTeamsPanel(snapshot, { route: { teamId, conversationId } });
   // Follow only a change made after the requested conversation opened, never the previous one still selected.
   const settled = useRef('');
   useEffect(() => {

@@ -3734,6 +3734,7 @@
   "tw_conv_reply_earlier": "이전 메시지에 답장",
   "tw_mark_as_read": "읽음으로 표시",
   "tw_conv_connecting": "연결 중… 서버가 접근 권한을 확인하기를 기다리는 중입니다.",
+  "tw_conversation_settings": "대화 설정",
   "tw_conv_read_files_fmt": "%1$s 읽음",
   "tw_list_separator": ", ",
   "tw_conv_recall_message": "메시지 회수",

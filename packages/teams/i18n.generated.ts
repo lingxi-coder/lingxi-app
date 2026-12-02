@@ -829,6 +829,7 @@ export type TeamsKey =
   | 'tw_conv_recall_message'
   | 'tw_conv_reply_earlier'
   | 'tw_conv_start_hint'
+  | 'tw_conversation_settings'
   | 'tw_copied'
   | 'tw_copy'
   | 'tw_dataset_access'
@@ -2107,6 +2108,7 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_conv_recall_message: { en: 'Recall message', 'zh-Hans': '撤回消息', 'zh-Hant': '收回訊息', ja: 'メッセージを取り消す', ko: '메시지 회수' },
   tw_conv_reply_earlier: { en: 'Reply to an earlier message', 'zh-Hans': '回复早前的消息', 'zh-Hant': '回覆較早的訊息', ja: '以前のメッセージに返信', ko: '이전 메시지에 답장' },
   tw_conv_start_hint: { en: 'Create a channel, or start a message with a teammate or a Bot from the sidebar.', 'zh-Hans': '在侧边栏新建频道，或与成员、Bot 开始对话。', 'zh-Hant': '在側邊欄新增頻道，或與成員、Bot 開始對話。', ja: 'サイドバーからチャンネルを作成するか、メンバーや Bot とメッセージを始めてください。', ko: '사이드바에서 채널을 만들거나 팀원 또는 Bot과 대화를 시작하세요.' },
+  tw_conversation_settings: { en: 'Conversation settings', 'zh-Hans': '会话设置', 'zh-Hant': '會話設定', ja: '会話の設定', ko: '대화 설정' },
   tw_copied: { en: 'Copied', 'zh-Hans': '已复制', 'zh-Hant': '已複製', ja: 'コピーしました', ko: '복사됨' },
   tw_copy: { en: 'Copy', 'zh-Hans': '复制', 'zh-Hant': '複製', ja: 'コピー', ko: '복사' },
   tw_dataset_access: { en: 'Access', 'zh-Hans': '访问权限', 'zh-Hant': '存取權限', ja: 'アクセス権', ko: '접근 권한' },

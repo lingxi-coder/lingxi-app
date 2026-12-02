@@ -3734,6 +3734,7 @@
   "tw_conv_reply_earlier": "以前のメッセージに返信",
   "tw_mark_as_read": "既読にする",
   "tw_conv_connecting": "接続中… サーバーがアクセスを確認するのを待っています。",
+  "tw_conversation_settings": "会話の設定",
   "tw_conv_read_files_fmt": "%1$s を読み取りました",
   "tw_list_separator": "、",
   "tw_conv_recall_message": "メッセージを取り消す",

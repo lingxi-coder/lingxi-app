@@ -58,13 +58,13 @@ function AdministratorList({ management, snapshot, locale, busy, change, renderA
 }
 type Section = 'general' | 'posting' | 'members' | 'invites' | 'admins' | 'bots';
 
-export function ChannelPanelContent({ workspace, snapshot, locale, conversation, renderAvatar, visible = true, vertical, onAddFriend }: Context & { conversation: TeamConversation; renderAvatar?: RenderAvatar; visible?: boolean; vertical?: boolean; onAddFriend?(member: TeamMember): void }) {
+export function ChannelPanelContent({ workspace, snapshot, locale, conversation, renderAvatar, visible = true, vertical, inDialog, onAddFriend }: Context & { conversation: TeamConversation; renderAvatar?: RenderAvatar; visible?: boolean; vertical?: boolean; inDialog?: boolean; onAddFriend?(member: TeamMember): void }) {
   const t = useTeamsText(locale), team = snapshot.team!, scope = { teamId: team.id, generation: team.generation };
   const isTeamManager = team.role !== 'member';
   const canManage = isTeamManager || conversation.channelAdmins?.[`user:${snapshot.uid}`] === team.generation;
   const participants = conversationParticipants(conversation, snapshot.directory, snapshot.bots, snapshot.uid, locale);
   const people = !conversation.participants.length ? panelParticipants(conversation, snapshot, locale) : participants;
-  const [section, setSection] = useState<Section>('members');
+  const [section, setSection] = useState<Section>(inDialog ? 'general' : 'members');
   const [profile, setProfile] = useState<{ title: string; description: string }>();
   const [posting, setPosting] = useState<ChannelPosting>();
   const [management, setManagement] = useState<Management>();
@@ -73,10 +73,12 @@ export function ChannelPanelContent({ workspace, snapshot, locale, conversation,
   const [blocked, setBlocked] = useState<{ id: string; name: string }[]>([]);
   const page = useRef<HTMLElement>(null);
   const fieldsId = useId();
+  const memberSection = { id: 'members', text: t('teams_members'), icon: 'person' } as const;
   const sections: { id: Section; text: string; icon: IconName }[] = [
-    { id: 'members', text: t('teams_members'), icon: 'person' },
+    ...(!inDialog ? [memberSection] : []),
     { id: 'general', text: t('settings_group_general'), icon: 'sliders' },
     { id: 'posting', text: t('tw_channel_posting'), icon: 'send' },
+    ...(inDialog ? [memberSection] : []),
     ...(canManage ? [{ id: 'invites' as const, text: t('tw_channel_invite_links'), icon: 'link' as const }] : []),
     { id: 'admins', text: t('tw_channel_roles'), icon: 'lock' },
     ...(people.some(person => person.kind === 'bot') ? [{ id: 'bots' as const, text: t('remote_bots'), icon: 'bot' as const }] : []),
@@ -107,7 +109,7 @@ export function ChannelPanelContent({ workspace, snapshot, locale, conversation,
   const knownAdmins = snapshot.directory.filter(member => conversation.channelAdmins?.[`user:${member.uid}`] === member.generation
     && conversation.participants.includes(`user:${member.uid}`));
   return <section ref={page} className="tw-panel-settings" aria-label={t('tw_channel_settings')}>
-    <SettingsLayout tabs vertical={vertical} label={t('tw_channel_settings')} sections={sections} active={active}
+    <SettingsLayout tabs={!inDialog} inDialog={inDialog} vertical={vertical} label={t('tw_channel_settings')} sections={sections} active={active}
       onSelect={next => {
         setSection(next);
         setError('');
@@ -156,7 +158,7 @@ export function ChannelPanelContent({ workspace, snapshot, locale, conversation,
           return <li key={person.kind + ':' + person.id}>
             <ChannelMemberIdentity identity={person} admin={person.kind === 'user' && knownAdmins.some(m => m.uid === person.id)}
               teamRole={person.self ? team.role : member?.role} locale={locale} renderAvatar={renderAvatar} />
-            {onAddFriend && person.kind === 'user' && !person.self && member ? <button type="button" onClick={() => onAddFriend(member)}>{t('friends_add')}</button> : null}
+            {onAddFriend && person.kind === 'user' && !person.self && member ? <button type="button" aria-haspopup="dialog" onClick={() => onAddFriend(member)}>{t('friends_add')}</button> : null}
             {canManage && person.kind === 'user' && conversation.participants.includes('user:' + person.id) && !person.self && member?.role === 'member' && !knownAdmins.some(m => m.uid === person.id)
               ? <button type="button" disabled={busy || snapshot.offline} onClick={() => setConfirmation({ title: t('tw_channel_remove_fmt', person.name),
                 action: () => { setBlocked([]); void run({ op: 'remove', conversationId: id, uid: person.id }, result => {

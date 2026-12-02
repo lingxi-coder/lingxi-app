@@ -32,7 +32,7 @@ export function TeamsSidebar({ teams, locale, query, initialInvite, onInviteHand
     <div className="no-drag teams-sidebar" style={hostStyle} onClickCapture={onShowTeams}>
       <TeamSidebar workspace={workspace} snapshot={snapshot} locale={locale} query={query} renderAvatar={renderTeamAvatar}
         initialInvite={initialInvite} onInviteHandled={onInviteHandled} onOpenSettings={onOpenSettings}
-        onOpenServices={workspace.api.services && workspace.api.serviceMessages ? onOpenServices : undefined} onConversationSelected={onConversationSelected} onOpenDetails={onOpenDetails} />
+        onOpenServices={workspace.api.services && workspace.api.serviceMessages ? onOpenServices : undefined} onConversationSelected={onConversationSelected} onOpenDetails={onOpenDetails} settingsInDialog />
     </div>
   );
 }

@@ -10,12 +10,12 @@ import electronBinary from 'electron';
 import { createServer } from 'vite';
 
 // TEAMS_E2E_SCREENSHOTS=<directory> also leaves screenshots of the window there (light and dark, Teams and Bots).
-test('the Teams mode of the sidebar works in the whole window: rail count, conversations, stream, sending, details panel, View menu, invitation link, saved mode', async () => {
+test('the Teams mode of the sidebar works in the whole window: rail count, conversations, stream, sending, settings window, View menu, invitation link, saved mode', async () => {
   const result = await runFixture();
-  for (const name of ['railBadge', 'teamsMode', 'search', 'stream', 'sends', 'drawer', 'drawerMenu', 'appsWorkspace', 'pageForward', 'badgeFollowsReading', 'focus', 'invite', 'dialogs', 'restored', 'signedOut', 'cappedBadge', 'botAvatar']) assert.equal(result[name], true, name);
+  for (const name of ['railBadge', 'teamsMode', 'search', 'stream', 'sends', 'settingsPopup', 'settingsMenu', 'appsWorkspace', 'pageForward', 'badgeFollowsReading', 'focus', 'invite', 'dialogs', 'restored', 'signedOut', 'cappedBadge', 'botAvatar']) assert.equal(result[name], true, name);
 });
 
-test('Teams chat bubbles, dataset action and resize affordance work together', async () => {
+test('Teams chat bubbles, dataset action and settings window work together', async () => {
   assert.equal((await runFixture({ LINGXI_TEST_TEAMS_CHAT_CHROME: '1' })).chatChrome, true);
 });
 
@@ -25,6 +25,10 @@ test('Team Bot rows open details and composer focus keeps the editor background'
 
 test('Team settings opens from the home gear and menu, keeps the chat draft and adapts to the window', async () => {
   assert.equal((await runFixture({ LINGXI_TEST_TEAM_SETTINGS: '1' })).teamSettings, true);
+});
+
+test('DM settings and Add Friend open over the chat and return focus to their triggers', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_FRIEND_SETTINGS: '1' })).friendSettings, true);
 });
 
 async function runFixture(fixtureEnv = {}) {

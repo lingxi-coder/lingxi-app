@@ -37,7 +37,6 @@ import { NotificationsContext } from '../../../../packages/inbox/notification-co
 import { isTranscriptOccluded, watchTranscriptOcclusion } from '../../../../packages/inbox/visibility';
 import type { InboxNotification } from '../shared/inbox';
 import { friendLink, type FriendLink } from '../../../../packages/teams/friends';
-import { useTeamsDrawer } from './bridge/useTeamsDrawer';
 import { teamsThemeVariables } from './theme/teamsTheme';
 import { useTeamsPanel } from '../../../../packages/teams/TeamSettingsSurface';
 import { botScopesKey } from './bridge/botRoutines';
@@ -294,12 +293,15 @@ export function App() {
   // Teams: one workspace for the window, which the sidebar, the page and the rail's unread count all read.
   const teams = useTeams({}, bridge.setBotsKeepAwake);
   const friends = useFriends();
-  const teamsDrawer = useTeamsDrawer({
-    savedWidth: bridge.bootstrap?.settings.sidebar?.teamsDrawerWidth,
-    save: (width) => { void bridge.updateSidebarPreferences({ teamsDrawerWidth: width }).catch(() => undefined); },
-  });
-  const teamsPanel = useTeamsPanel(teams.snapshot);
+  const [addFriendWorkspace, setAddFriendWorkspace] = useState<typeof friends.workspace>();
+  const openAddFriend = useCallback(() => setAddFriendWorkspace(friends.workspace), [friends.workspace]);
+  const closeAddFriend = useCallback(() => setAddFriendWorkspace(undefined), []);
+  useEffect(() => {
+    if (addFriendWorkspace && (page !== 'friends' || addFriendWorkspace !== friends.workspace)) closeAddFriend();
+  }, [page, addFriendWorkspace, friends.workspace, closeAddFriend]);
+  const teamsPanel = useTeamsPanel(teams.snapshot, { presentation: 'dialog' });
   const { toggle: toggleTeamDetails, show: showTeamPanel, dismiss: dismissTeamSettings, followSelection } = teamsPanel;
+  useEffect(() => { if (page !== 'teams') dismissTeamSettings(); }, [page, dismissTeamSettings]);
   const teamId = teams.snapshot?.team?.id;
   const conversationId = teams.snapshot?.conversation?.id;
   const teamsTheme = useMemo(() => teamsThemeVariables(palette), [palette]);
@@ -1011,7 +1013,7 @@ export function App() {
                   onOpenChat={showChat} onLeave={leaveBots} onOpenBot={openBot} onCreateBot={createBot} />
               : mode === 'friends'
               ? <FriendsPanel friends={friends} locale={locale} initialCode={friendTarget?.kind === 'add' ? friendTarget.code : undefined}
-                  onCodeHandled={handledFriendCode} onShowFriends={showFriends} />
+                  onCodeHandled={handledFriendCode} onShowFriends={showFriends} onAddFriend={openAddFriend} />
               : <TeamsSidebar teams={teams} locale={locale} query={search} initialInvite={teamInvite} onInviteHandled={handledTeamInvite}
                   onShowTeams={showTeams} onOpenSettings={openTeamSettings} onOpenServices={openBotServices} onConversationSelected={onTeamConversationSelected} onOpenDetails={(id, opener) => {
                     closeBotServices();
@@ -1063,13 +1065,14 @@ export function App() {
             <NotificationCenter controller={inbox.notifications} locale={locale} onOpen={openNoticeItem}
               emptyIcon={<DesktopIcon name="bell" size={26} />} />
           ) : null}
-          {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}><TeamsMain teams={teams} friends={friends} locale={locale} drawer={teamsDrawer} panel={teamsPanel} services={botServices} inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)} channelInvite={channelInvite} onChannelInviteHandled={() => setChannelInvite(undefined)} onCloseServices={closeBotServices} onVisibleService={setVisibleService} /></Suspense>}
+          {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}><TeamsMain teams={teams} friends={friends} locale={locale} panel={teamsPanel} services={botServices} inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)} channelInvite={channelInvite} onChannelInviteHandled={() => setChannelInvite(undefined)} onCloseServices={closeBotServices} onVisibleService={setVisibleService} /></Suspense>}
           <DesktopInboxToast notice={inboxNotice} onPresented={presentInboxNotice}
             api={inbox.api} uid={inbox.uid} locale={locale} onDismiss={dismissInboxNotice} onOpen={notice => {
               dismissInboxNotice(notice);
               void openInboxNotification(notice).catch(() => setLocalAppNavigationError(locale.startsWith('zh') ? '此会话暂时不可用。' : 'This conversation is unavailable.'));
             }} />
-          {page === 'friends' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>}><FriendsPage friends={friends} locale={locale} notificationTarget={conversationNoticeTarget} /></Suspense>}
+          {page === 'friends' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>}><FriendsPage friends={friends} locale={locale} notificationTarget={conversationNoticeTarget}
+            addFriendOpen={!!addFriendWorkspace && addFriendWorkspace === friends.workspace} onAddFriend={openAddFriend} onCloseAddFriend={closeAddFriend} /></Suspense>}
           <div style={{ display: page === 'apps' ? 'contents' : 'none' }}><LocalApps sidebarTarget={pageSidebar} visible={page === 'apps'} onCreate={() => openLocalAppChat()} onDevelopmentBlocked={() => setLocalAppNavigationError(tr('local_app_development_requires_code'))} canDevelop={bridge.bootstrap?.conversationSpaces.activeMode === 'code' && !bridge.sessionLoading} /></div>
           {page === 'datasets' && <LocalAppDatasets locale={locale} teamsTheme={teamsTheme} sidebarTarget={sidebarCollapsed ? null : pageSidebar}
             workspace={teams.workspace && teams.snapshot ? { uid: teams.snapshot.uid, api: teams.workspace.api, teams: teams.snapshot.teams } : undefined} />}

@@ -3734,6 +3734,7 @@
   "tw_conv_reply_earlier": "回覆較早的訊息",
   "tw_mark_as_read": "標為已讀",
   "tw_conv_connecting": "正在連線…等待伺服器確認存取權限。",
+  "tw_conversation_settings": "會話設定",
   "tw_conv_read_files_fmt": "已讀取 %1$s",
   "tw_list_separator": "、",
   "tw_conv_recall_message": "收回訊息",

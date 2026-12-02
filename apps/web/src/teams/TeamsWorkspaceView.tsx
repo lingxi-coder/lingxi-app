@@ -49,7 +49,7 @@ export function TeamsWorkspaceView({ api, uid, ...layout }: LayoutProps & { api:
  */
 export function TeamsWorkspaceLayout({ teams: { workspace, snapshot }, locale, invite, channelInvite, onChannelInviteHandled, onInviteHandled, onInviteResolved, friends }: LayoutProps & { teams: UseTeams }) {
   const t = useTeamsText(locale);
-  const panel = useTeamsPanel(snapshot, 69);
+  const panel = useTeamsPanel(snapshot, { breakpoint: 69 });
   const [adding, setAdding] = useState<{ teamId: string; member: TeamMember }>();
   const [inviting, setInviting] = useState<string>();
   const [invited, setInvited] = useState<string[]>();

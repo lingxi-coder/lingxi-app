@@ -3749,6 +3749,7 @@
   "tw_conv_reply_earlier": "Reply to an earlier message",
   "tw_mark_as_read": "Mark as read",
   "tw_conv_connecting": "Connecting… Waiting for the server to confirm access.",
+  "tw_conversation_settings": "Conversation settings",
   "tw_conv_read_files_fmt": "Read %1$s",
   "tw_list_separator": ", ",
   "tw_conv_recall_message": "Recall message",

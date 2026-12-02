@@ -173,28 +173,49 @@ export function UnreadBadge({ count, manual = false, locale }: { count: number; 
  * keeps focus inside, closes on Escape or a click outside its panel, and gives focus back to what
  * opened it. Render it only while it is open; theme variables still inherit from its parent.
  */
-export function Dialog({ title, role = 'dialog', description, closeLabel, onClose, children }: {
-  title: string; role?: 'dialog' | 'alertdialog'; description?: ReactNode; closeLabel?: string; onClose(): void; children: ReactNode;
+export function Dialog({ id, title, role, description, subtitle, icon, className, closeLabel, onClose, children }: {
+  id?: string; title: string; role?: 'dialog' | 'alertdialog'; description?: ReactNode; subtitle?: string;
+  icon?: ReactNode; className?: string; closeLabel?: string; onClose(): void; children: ReactNode;
 }): ReactElement {
-  const ref = useRef<HTMLDialogElement>(null), id = useId(), bodyId = `${id}-body`;
+  const ref = useRef<HTMLDialogElement>(null), headingId = useId();
+  const bodyId = `${headingId}-body`, subtitleId = `${headingId}-subtitle`;
   const close = useRef(onClose);
+  const pressedBackdrop = useRef(false);
   close.current = onClose;
-  useEffect(() => {
+  useIsoLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (typeof node.showModal === 'function') { if (!node.open) node.showModal(); } else node.setAttribute('open', '');
-    (node.querySelector<HTMLElement>('[data-autofocus]') ?? node.querySelector<HTMLElement>('input:not([type=hidden]), textarea, select, button'))?.focus();
-    return () => { if (node.open && typeof node.close === 'function') node.close(); opener?.focus(); };
+    const initial = node.querySelector<HTMLElement>('[data-autofocus]');
+    if (initial) initial.autofocus = true;
+    if (typeof node.showModal === 'function') {
+      if (!node.open) node.showModal();
+      return () => { if (node.open) node.close(); };
+    }
+    const opener = node.ownerDocument.activeElement;
+    node.setAttribute('open', '');
+    (initial ?? node.querySelector<HTMLElement>('input:not([type=hidden]), textarea, select, button'))?.focus();
+    return () => { if (opener instanceof HTMLElement) opener.focus(); };
   }, []);
-  const heading = <h2 id={id} className="tw-dialog-title">{title}</h2>;
-  return <dialog ref={ref} className="tw-dialog" role={role} aria-labelledby={id} aria-describedby={description ? bodyId : undefined}
-    onCancel={event => { event.preventDefault(); close.current(); }}
-    onClick={event => { if (event.target === event.currentTarget) close.current(); }}>
+  const heading = <h1 id={headingId} className="tw-dialog-title">{title}</h1>;
+  return <dialog id={id} ref={ref} className={className ? `tw-dialog ${className}` : 'tw-dialog'} role={role} aria-labelledby={headingId}
+    aria-describedby={description ? bodyId : subtitle ? subtitleId : undefined}
+    onCancel={event => {
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close.current();
+    }}
+    onPointerDown={event => { pressedBackdrop.current = event.target === event.currentTarget && event.button === 0; }}
+    onClick={event => {
+      if (!pressedBackdrop.current || event.target !== event.currentTarget) return;
+      const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom) close.current();
+    }}>
     <div className="tw-dialog-panel">
       {closeLabel ? <div className="tw-dialog-heading">
-        {heading}
-        <button type="button" className="tw-icon-btn" data-autofocus aria-label={closeLabel} onClick={onClose}><Icon name="x" /></button>
+        {icon}
+        <div className="tw-dialog-heading-text">{heading}{subtitle ? <p id={subtitleId}>{subtitle}</p> : null}</div>
+        <button type="button" className="tw-icon-btn" aria-label={closeLabel} title={closeLabel} onClick={onClose}><Icon name="x" /></button>
       </div> : heading}
       {description ? <p id={bodyId} className="tw-dialog-body">{description}</p> : null}
       {children}

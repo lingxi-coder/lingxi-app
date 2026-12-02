@@ -1,5 +1,5 @@
-import { useId, type ReactNode, type Ref } from 'react';
-import { Icon, type IconName } from './ui';
+import { useId, useRef, type ReactNode, type Ref } from 'react';
+import { Icon, useIsoLayoutEffect, type IconName } from './ui';
 
 export interface SettingsSection<Id extends string> { id: Id; text: string; icon: IconName }
 
@@ -32,7 +32,7 @@ export function PanelTabs<Id extends string>({ label, items, active, onSelect, v
   </div>;
 }
 
-export function SettingsLayout<Id extends string>({ label, sections, active, onSelect, heading, headingAction, children, tabs, vertical }: {
+export function SettingsLayout<Id extends string>({ label, sections, active, onSelect, heading, headingAction, children, tabs, vertical, inDialog }: {
   label: string;
   sections: readonly SettingsSection<Id>[];
   active: SettingsSection<Id>;
@@ -42,16 +42,21 @@ export function SettingsLayout<Id extends string>({ label, sections, active, onS
   children: ReactNode;
   tabs?: boolean;
   vertical?: boolean;
+  inDialog?: boolean;
 }) {
   const id = useId();
+  const content = useRef<HTMLDivElement>(null);
+  useIsoLayoutEffect(() => {
+    if (inDialog && content.current) content.current.scrollTop = 0;
+  }, [active.id, inDialog]);
   return <div className="tw-settings-layout">
     {tabs ? <PanelTabs label={label} items={sections} active={active.id} onSelect={onSelect} vertical={vertical} id={id} className="tw-settings-nav" />
       : <nav className="tw-settings-nav" aria-label={label}>
-      <p>{label}</p>
+      {inDialog ? null : <p>{label}</p>}
       {sections.map(item => <button key={item.id} type="button" aria-current={active.id === item.id ? 'page' : undefined}
         onClick={() => onSelect(item.id)}><Icon name={item.icon} />{item.text}</button>)}
     </nav>}
-    <div className="tw-settings-section" {...(tabs ? { role: 'tabpanel', id: id + '-body', 'aria-labelledby': id + '-' + active.id, tabIndex: 0 } : {})}>
+    <div ref={content} className="tw-settings-section" {...(tabs ? { role: 'tabpanel', id: id + '-body', 'aria-labelledby': id + '-' + active.id, tabIndex: 0 } : {})}>
       <div className="tw-settings-heading">
         <h2 ref={heading} tabIndex={-1}>{active.text}</h2>
         {headingAction}

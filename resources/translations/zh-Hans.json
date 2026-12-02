@@ -3734,6 +3734,7 @@
   "tw_conv_reply_earlier": "回复早前的消息",
   "tw_mark_as_read": "标为已读",
   "tw_conv_connecting": "正在连接…等待服务器确认访问权限。",
+  "tw_conversation_settings": "会话设置",
   "tw_conv_read_files_fmt": "已读取 %1$s",
   "tw_list_separator": "、",
   "tw_conv_recall_message": "撤回消息",

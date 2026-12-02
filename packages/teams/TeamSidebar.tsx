@@ -27,6 +27,7 @@ export interface TeamSidebarProps {
   onTeamSelected?(id: string): void;
   /** Show a conversation's details. Without it the row menu has no such entry. */
   onOpenDetails?(id: string, opener?: HTMLElement): void;
+  settingsInDialog?: boolean;
   /** Show Bot services (Bots offered outside Teams). Without it the sidebar has no such entry. */
   onOpenServices?(): void;
   /** An invitation opened from a link. The join dialog opens with it filled in, but never joins by itself. */
@@ -51,7 +52,7 @@ type DialogState = { kind: 'createTeam' } | { kind: 'joinTeam'; code: string } |
  * Channels, Direct messages and Bot chats. It owns only transient UI state (menus, dialogs, the
  * focused row); everything else comes from the workspace.
  */
-export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onTeamSelected, onOpenDetails, onOpenServices, initialInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
+export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onTeamSelected, onOpenDetails, settingsInDialog, onOpenServices, initialInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
   const t = useTeamsText(locale);
   const tag = intlTag(locale);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -196,7 +197,7 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
               {section.visible.map(conversation => <ConversationRow key={conversation.id} conversation={conversation} snapshot={snapshot} renderAvatar={renderAvatar} {...summary(conversation)}
                 selected={conversation.id === selectedId} tabStop={conversation.id === tabStop} locale={tag} now={nowMs}
                 menuOpen={menuFor === conversation.id} onMenu={setMenuFor} onFocusRow={setFocusId}
-                onSelect={select} onMarkRead={id => void workspace.markRead(id)} onOpenDetails={onOpenDetails}
+                onSelect={select} onMarkRead={id => void workspace.markRead(id)} onOpenDetails={onOpenDetails} settingsInDialog={settingsInDialog}
                 onPrefetch={workspace.prefetchConversation} onCancelPrefetch={workspace.cancelConversationPrefetch} />)}
             </ul> : loadingRows || searching ? null : <p className="tw-empty-line">{section.empty}</p>}
             {section.hidden > 0 ? <button type="button" className="tw-link tw-more" onClick={() => setLimits(old => ({ ...old, [section.id]: old[section.id] + ROW_LIMIT }))}>{t('mobile_bots_show_more_fmt', section.hidden)}</button> : null}
@@ -213,10 +214,11 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
   </nav>;
 }
 
-function ConversationRow({ conversation, snapshot, renderAvatar, selected, tabStop, locale, now, byline, preview, at, menuOpen, onMenu, onFocusRow, onSelect, onMarkRead, onOpenDetails, onPrefetch, onCancelPrefetch }: {
+function ConversationRow({ conversation, snapshot, renderAvatar, selected, tabStop, locale, now, byline, preview, at, menuOpen, onMenu, onFocusRow, onSelect, onMarkRead, onOpenDetails, settingsInDialog, onPrefetch, onCancelPrefetch }: {
   conversation: TeamConversation; snapshot: TeamsSnapshot; renderAvatar?: RenderAvatar; selected: boolean; tabStop: boolean; locale: string; now: number;
   byline?: string; preview: string; at?: string | null; menuOpen: boolean;
   onMenu(id: string): void; onFocusRow(id: string): void; onSelect(id: string): void; onMarkRead(id: string): void; onOpenDetails?(id: string, opener?: HTMLElement): void;
+  settingsInDialog?: boolean;
   onPrefetch(id: string): void; onCancelPrefetch(id: string): void;
 }): ReactElement {
   const t = useTeamsText(locale);
@@ -225,9 +227,11 @@ function ConversationRow({ conversation, snapshot, renderAvatar, selected, tabSt
   const label = conversationLabel(conversation, snapshot.directory, snapshot.uid, { bots: snapshot.bots, locale });
   const markedUnread = unread > 0 || conversation.manualUnread === true;
   const time = formatListTime(at, now, locale);
+  const settingsLabel = t(settingsInDialog ? conversation.kind === 'channel' ? 'tw_channel_settings' : 'tw_conversation_settings' : 'teams_conversation_details');
   const items: MenuItem[] = [
     ...(markedUnread ? [{ id: 'read', label: t('tw_mark_as_read'), icon: 'check' as const, disabled: snapshot.offline, onSelect: () => onMarkRead(conversation.id) }] : []),
-    ...(onOpenDetails ? [{ id: 'details', label: t('teams_conversation_details'), icon: 'info' as const, onSelect: () => onOpenDetails(conversation.id, (origin.current === 'more' ? moreRef : mainRef).current ?? undefined) }] : []),
+    ...(onOpenDetails ? [{ id: 'details', label: settingsLabel, icon: settingsInDialog ? 'gear' as const : 'info' as const,
+      onSelect: () => onOpenDetails(conversation.id, (origin.current === 'more' ? moreRef : mainRef).current ?? undefined) }] : []),
   ];
   const open = (from: 'main' | 'more') => { origin.current = from; onMenu(menuOpen ? '' : conversation.id); };
   return <li className="tw-row" data-selected={selected} data-unread={markedUnread} data-kind={conversation.kind}>

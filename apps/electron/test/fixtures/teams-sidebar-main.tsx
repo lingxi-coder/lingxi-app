@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { FakeTeams, botCard, conversation, message, team } from '../../../web/test/support/fakeTeams';
-import { card, FakeFriends } from '../../../web/test/support/fakeFriends';
+import { card, FakeFriends, pairTeamId } from '../../../web/test/support/fakeFriends';
 import '../../src/renderer/global.css';
 
 // A real renderer with a signed-in account, a Teams fixture, three personal Bots
@@ -72,10 +72,16 @@ fake.threads.set('chan-general', [
   message(6, { text: 'Summary: three items are open and one is blocked.', author: { kind: 'shared_bot', sharedBotId: ownerBot.sharedBotId, displayName: ownerBot.name }, createdAt: ago(25) }),
   message(7, { text: 'Ship it', createdAt: ago(20) }),
 ]);
+fake.threads.set('dm-bob', [message(1, { id: 'dm-1', text: 'Lunch?', author: { kind: 'user', uid: 'alice' }, createdAt: ago(10) })]);
 
 const calls: unknown[][] = [];
 const friends = new FakeFriends();
-friends.cards = [card('bob'), card('dana')];
+friends.cards = [card('bob', { handle: 'bob_design' }), card('dana')];
+friends.searchHandles({ uid: 'casey', handle: 'casey_design' });
+fake.conversations.set(pairTeamId('bob'), [conversation('friend_chat', {
+  kind: 'dm', title: '', participants: ['user:alice', 'user:bob'], lastSeq: 1, lastReadSeq: 1,
+})]);
+fake.threads.set('friend_chat', [message(1, { text: 'Are we still on for the design review?', createdAt: ago(15) })]);
 (window as any).fixtureCalls = calls;
 (window as any).fixtureWatchedTeams = () => [...new Set(fake.watches.filter(watch => watch.open).map(watch => watch.scope.teamId))];
 (window as any).cacheOnlyTeams = () => {

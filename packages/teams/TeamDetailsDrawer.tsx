@@ -1,12 +1,13 @@
 import { PanelTabs } from './SettingsLayout';
 import { ChannelPanelContent } from './ChannelManagement';
+import { ConversationPeople } from './ConversationPeople';
 import { TeamSettingsPage } from './TeamSettingsPage';
 import { ChatTopbarHeader, TopbarConnection } from './ChatTopbar';
 import type { TeamsPanel } from './TeamSettingsSurface';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTeamsText } from './i18n.js';
 import type { TeamMember } from './index.js';
-import { Avatar, ConversationLead, Icon, TeamMark, type RenderAvatar } from './ui';
+import { ConversationLead, Icon, TeamMark, type RenderAvatar } from './ui';
 import { conversationLabel, panelParticipants, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
 
 export const DRAWER_MIN = 280;
@@ -145,24 +146,9 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
       {workspace && conversation && channel ? <div hidden={scope !== 'conversation'} role="tabpanel" id={id + '-body-conversation'} aria-labelledby={id + '-conversation'}>
         <ChannelPanelContent key={conversation.id} vertical={vertical} onAddFriend={onAddFriend} visible={controller?.open && scope === 'conversation'} workspace={workspace} snapshot={snapshot} conversation={conversation} locale={locale} renderAvatar={renderAvatar} />
       </div> : null}
-      {(!embedded || !channel && conversation) ? <div hidden={embedded && scope !== 'conversation'} {...(embedded ? { role: 'tabpanel', id: id + '-body-conversation', 'aria-labelledby': id + '-conversation' } : {})}><ul className="tw-people" aria-label={t('teams_members')}>
-        {people.map(person => {
-          const member = person.kind === 'user' && !person.self ? directory.find(candidate => candidate.uid === person.id) : undefined;
-          const identity = <>
-            <Avatar identity={person} size={40} render={renderAvatar} />
-            <div className="tw-person-text"><b>{person.name}</b>{person.self && person.name !== t('teams_you') ? <small>{t('teams_you')}</small>
-              : person.kind === 'bot' ? <small>{t('teams_bot_tag')}</small> : null}</div>
-          </>;
-          return <li key={`${person.kind}:${person.id}`}>
-            {member && onAddFriend ? <details className="tw-member-actions">
-              <summary className="tw-person-row" aria-label={`${person.name} · ${t('tw_more')}`}>
-                {identity}<span className="tw-person-more"><Icon name="more" /></span>
-              </summary>
-              <div className="tw-person-actions"><button type="button" onClick={() => onAddFriend(member)}>{t('friends_add')}</button></div>
-            </details> : <div className="tw-person-row">{identity}</div>}
-          </li>;
-        })}
-      </ul></div> : null}
+      {(!embedded || !channel && conversation) ? <div hidden={embedded && scope !== 'conversation'} {...(embedded ? { role: 'tabpanel', id: id + '-body-conversation', 'aria-labelledby': id + '-conversation' } : {})}>
+        <ConversationPeople people={people} directory={directory} locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />
+      </div> : null}
     </div>
   </aside>;
 }

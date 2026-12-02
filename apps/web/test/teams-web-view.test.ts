@@ -220,7 +220,7 @@ scenario('panel targets wait for both route and directory, and a newer request s
   let routeId = a.id;
   let controller!: ReturnType<typeof useTeamsPanel>;
   function Probe() {
-    controller = useTeamsPanel(current, 50, { teamId: original.team!.id, conversationId: routeId });
+    controller = useTeamsPanel(current, { route: { teamId: original.team!.id, conversationId: routeId } });
     return createElement('div', { 'data-mode': controller.mode });
   }
   const page = await mount(workspace, () => createElement(Probe));

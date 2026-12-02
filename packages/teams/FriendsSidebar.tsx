@@ -23,6 +23,7 @@ export interface FriendsSidebarProps extends FriendsViewProps {
   /** The current time, for the "Yesterday" and weekday labels. Defaults to now. */
   now?: number | Date;
   compactSentRequests?: boolean;
+  onAddFriend?(): void;
 }
 
 /**
@@ -31,7 +32,7 @@ export interface FriendsSidebarProps extends FriendsViewProps {
  * The friends are one tab stop: the arrow keys, Home and End move between the rows, and a row's menu (View profile, Shared Bots, Remove friend)
  * opens from its more button, a right click, the Menu key or Shift+F10.
  */
-export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now, compactSentRequests }: FriendsSidebarProps): ReactElement {
+export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now, compactSentRequests, onAddFriend }: FriendsSidebarProps): ReactElement {
   const t = useTeamsText(locale);
   const tag = intlTag(locale);
   const collator = useMemo(() => friendCollator(tag), [tag]);
@@ -71,11 +72,12 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now,
     { id: 'blocked', label: t('friends_blocked_title'), onSelect: () => workspace.show('blocked') },
   ];
   const empty = !snapshot.loading && !snapshot.loadError && !snapshot.cards.length && !snapshot.offers.length;
+  const addFriend = onAddFriend ?? (() => workspace.show('add'));
 
   return <nav className="tw-scope tw-sidebar" aria-label={t('friends_title')}>
     <header className="tw-sidebar-head">
       <h2 className="tw-friends-title">{t('friends_title')}</h2>
-      <button type="button" className="tw-primary" onClick={() => workspace.show('add')}><Icon name="plus" size={14} />{t('friends_add')}</button>
+      <button type="button" className="tw-primary" aria-haspopup={onAddFriend ? 'dialog' : undefined} onClick={addFriend}><Icon name="plus" size={14} />{t('friends_add')}</button>
       <div className="tw-switcher-wrap tw-friends-more">
         <button ref={moreRef} type="button" className="tw-icon-btn" aria-haspopup="menu" aria-expanded={menu} aria-label={t('tw_more')} title={t('tw_more')}
           onClick={() => setMenu(open => !open)}><Icon name="more" /></button>
@@ -113,7 +115,7 @@ export function FriendsSidebar({ workspace, snapshot, renderAvatar, locale, now,
       : empty ? <div className="tw-empty">
         <h2>{t('friends_empty_title')}</h2>
         <p>{t('friends_empty_body')}</p>
-        <div className="tw-empty-actions"><button type="button" className="tw-primary" onClick={() => workspace.show('add')}>{t('friends_add')}</button></div>
+        <div className="tw-empty-actions"><button type="button" className="tw-primary" aria-haspopup={onAddFriend ? 'dialog' : undefined} onClick={addFriend}>{t('friends_add')}</button></div>
       </div>
       : <div className="tw-sections" onKeyDown={rovingKeys}>
         {snapshot.offers.length ? <section ref={requestsRef} className="tw-section" aria-labelledby="tw-friends-offers">

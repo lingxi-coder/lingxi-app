@@ -138,8 +138,9 @@
 }
 .tw-dialog::backdrop { background: rgba(0, 0, 0, 0.45); overflow: hidden; overscroll-behavior: contain; }
 .tw-dialog-panel { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
-.tw-dialog-title { font-size: 16px; line-height: 1.4; }
+.tw-dialog-title { margin: 0; font-size: 16px; line-height: 1.4; }
 .tw-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.tw-dialog-heading-text { flex: 1; min-inline-size: 0; }
 .tw-dialog-heading .tw-dialog-title { min-inline-size: 0; overflow-wrap: anywhere; }
 .tw-dialog-heading .tw-icon-btn:focus-visible { background: var(--tw-selected); color: var(--tw-accent-text); }
 /* U8: the sentence under the title says what follows; the dialog's aria-describedby points at it. */
@@ -1751,6 +1752,166 @@ button.tw-lookup-who { text-align: start; }
 
 @media (max-width: 760px) {
   .tw-drawer-head .tw-connection-label > span:last-child { inline-size: 0; overflow: hidden; }
+}
+
+/* Conversation settings and friend discovery share the same window chrome. */
+.tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog) {
+  border-radius: 1.125rem;
+  box-shadow: 0 1.25rem 4rem rgba(0, 0, 0, .30), 0 .25rem 1rem rgba(0, 0, 0, .10);
+  max-block-size: calc(100dvh - 2rem);
+}
+.tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog)::backdrop {
+  background: rgba(12, 16, 23, .36);
+  backdrop-filter: blur(2px);
+}
+.tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog) > .tw-dialog-panel > .tw-dialog-heading {
+  align-items: center;
+  gap: .75rem;
+}
+.tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog) .tw-dialog-heading-text > h1 {
+  font-size: 1.1875rem;
+  font-weight: 680;
+  line-height: 1.2;
+  letter-spacing: -.02em;
+}
+.tw-dialog-heading-text > p { color: var(--tw-muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog) .tw-dialog-heading-text > p { margin-block-start: .1875rem; }
+.tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog) .tw-dialog-heading > .tw-icon-btn {
+  inline-size: 2.125rem;
+  min-block-size: 2.125rem;
+  border-radius: .625rem;
+  color: var(--tw-muted);
+}
+.tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog) .tw-dialog-heading > .tw-icon-btn:focus-visible {
+  background: var(--tw-selected);
+  color: var(--tw-accent-text);
+}
+.tw-dialog-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  border-radius: .6875rem;
+  background: color-mix(in srgb, var(--tw-accent) 12%, var(--tw-surface));
+  color: var(--tw-accent-text);
+}
+
+.tw-dialog.tw-settings-dialog {
+  --tw-panel-group: color-mix(in srgb, var(--tw-fg) 4%, var(--tw-surface));
+  inline-size: min(54rem, calc(100% - 2rem));
+  max-inline-size: none;
+  block-size: 35rem;
+  container: teams-settings-dialog / inline-size;
+}
+.tw-dialog.tw-settings-dialog-compact { inline-size: min(34rem, calc(100% - 2rem)); block-size: 25rem; }
+.tw-settings-dialog > .tw-dialog-panel { block-size: 100%; padding: 0; gap: 0; }
+.tw-settings-dialog > .tw-dialog-panel > .tw-dialog-heading { flex: none; padding: 1.125rem 1.375rem; }
+.tw-settings-dialog-toolbar { flex: none; padding: 0 1.375rem .75rem; display: flex; }
+.tw-settings-dialog-scope { display: inline-flex; flex-wrap: wrap; gap: .125rem; padding: .1875rem; border-radius: .625rem; background: var(--tw-hover); }
+.tw-scope .tw-settings-dialog-scope > .tw-tab { flex: 1 0 auto; padding: .25rem .75rem; border: 0; border-radius: .4375rem; line-height: 1.3; }
+.tw-scope .tw-settings-dialog-scope > .tw-tab[aria-selected='true'] { background: var(--tw-surface); color: var(--tw-fg); }
+.tw-scope .tw-settings-dialog-scope > .tw-tab:focus-visible { background: var(--tw-fg); color: var(--tw-bg); }
+.tw-settings-dialog-body {
+  display: flex;
+  flex: 1;
+  min-block-size: 0;
+  background: var(--tw-bg);
+  border-block-start: 1px solid var(--tw-line);
+}
+.tw-settings-dialog-pane:not([hidden]) { display: grid; flex: 1; min-inline-size: 0; min-block-size: 0; }
+.tw-settings-dialog-pane > .tw-panel-settings { min-block-size: 0; }
+.tw-settings-dialog .tw-panel-settings > .tw-settings-layout {
+  grid-template-columns: 13.75rem minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0;
+  block-size: 100%;
+  max-inline-size: none;
+  padding: 0;
+}
+.tw-settings-dialog .tw-panel-settings .tw-settings-nav {
+  grid-template-columns: minmax(0, 1fr);
+  padding: .75rem;
+  border: 0;
+  border-inline-end: 1px solid var(--tw-line);
+  border-radius: 0;
+  overflow: auto;
+  background: var(--tw-sidebar-bg);
+}
+.tw-settings-dialog .tw-panel-settings .tw-settings-nav > button {
+  gap: .625rem;
+  padding: .4375rem .6875rem;
+  min-block-size: 2.375rem;
+}
+.tw-settings-dialog .tw-settings-section {
+  padding: 1.375rem clamp(1.375rem, 4cqi, 2rem) 1.75rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.tw-settings-dialog .tw-settings-heading > h2 { font-size: 1.375rem; }
+.tw-settings-dialog .tw-panel-settings .tw-settings-nav button[aria-current]:not(:focus-visible) .tw-icon { color: var(--tw-accent-text); }
+.tw-scope .tw-settings-dialog-members > .tw-people { padding: .375rem .75rem; border-radius: .875rem; background: var(--tw-panel-group); }
+.tw-settings-dialog-members > .tw-people li:last-child { border-block-end: 0; }
+.tw-settings-dialog-members .tw-member-actions summary:focus-visible { background: var(--tw-selected); color: var(--tw-accent-text); }
+
+.tw-dialog.tw-friend-dialog { max-inline-size: 31rem; block-size: fit-content; }
+.tw-friend-dialog > .tw-dialog-panel { padding: 1.25rem 1.375rem 1.375rem; gap: 1rem; }
+.tw-friend-dialog > .tw-dialog-panel > .tw-friends-discovery { align-items: stretch; padding: 0; }
+.tw-friend-dialog .tw-friends-find { border-radius: .625rem; }
+.tw-friend-dialog .tw-friends-find:has(input:focus-visible) > .tw-icon { color: var(--tw-accent-text); }
+.tw-friend-dialog .tw-friends-find input[type='search'] { font-size: .875rem; }
+.tw-friend-dialog .tw-friend-no-match { padding-block: 1.5rem; }
+.tw-friend-dialog .tw-friend-search-status > p > .tw-icon { color: var(--tw-online); }
+.tw-friend-settings-actions, .tw-friend-settings-actions > div { display: grid; gap: .25rem; }
+.tw-friend-settings-actions { gap: .625rem; }
+.tw-friend-settings-actions > div { background: var(--tw-hover); border-radius: .75rem; padding: .25rem; }
+.tw-dialog .tw-friend-settings-actions button {
+  justify-content: flex-start;
+  gap: .625rem;
+  min-block-size: 2.375rem;
+  padding: .375rem .625rem;
+  border: 0;
+  text-align: start;
+}
+.tw-friend-settings-actions button > span { flex: 1; overflow-wrap: anywhere; }
+.tw-dialog .tw-friend-settings-actions button:hover:enabled { background: var(--tw-selected); }
+.tw-dialog .tw-friend-settings-actions .tw-danger { color: var(--tw-danger); }
+.tw-dialog .tw-friend-settings-actions button:focus-visible { background: var(--tw-fg); color: var(--tw-bg); }
+
+@container teams-settings-dialog (width < 38rem) {
+  .tw-settings-dialog-body { display: block; overflow: auto; overscroll-behavior: contain; }
+  .tw-settings-dialog-pane:not([hidden]) { display: block; }
+  .tw-settings-dialog .tw-panel-settings > .tw-settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+  .tw-settings-dialog .tw-panel-settings .tw-settings-nav {
+    grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--tw-line);
+  }
+  .tw-settings-dialog .tw-settings-section { padding: 1rem; overflow: visible; }
+  .tw-settings-dialog .tw-panel-settings .tw-form-row { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+  .tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog) .tw-dialog-heading > .tw-icon-btn,
+  .tw-scope .tw-settings-dialog-scope > .tw-tab, .tw-settings-dialog .tw-panel-settings .tw-settings-nav > button,
+  .tw-dialog .tw-friend-settings-actions button { min-block-size: 2.75rem; }
+  .tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog) .tw-dialog-heading > .tw-icon-btn { inline-size: 2.75rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog):modal { animation: tw-dialog-enter .16s cubic-bezier(.2, .75, .25, 1); }
+  @keyframes tw-dialog-enter {
+    from { opacity: .5; transform: translateY(4px) scale(.99); }
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog)::backdrop { backdrop-filter: none; }
+}
+@media (forced-colors: active) {
+  .tw-dialog:is(.tw-settings-dialog, .tw-friend-dialog) :is(button, summary, input, textarea, select):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .tw-settings-dialog :is([aria-current='page'], [aria-selected='true']) { outline: 1px solid Highlight; outline-offset: -1px; }
 }
 
 .tw-voice-composer,

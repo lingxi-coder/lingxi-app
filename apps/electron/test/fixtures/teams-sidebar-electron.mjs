@@ -39,18 +39,22 @@ async function load(query = '') {
   await win.loadURL(`${url}${query}`);
 }
 const click = selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
+const press = selector => run(`(() => { const button = document.querySelector(${JSON.stringify(selector)}); button.focus(); button.click(); })()`);
+async function clickAt(x, y) {
+  const mouse = { x, y, button: 'left', clickCount: 1 };
+  await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', ...mouse });
+  await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...mouse });
+}
 const rail = name => `.desktop-nav-rail [aria-label="${name}"]`;
 const railTeams = '.desktop-nav-rail .desktop-rail-teams';
 const sidebar = '.teams-sidebar';
 const row = id => `${sidebar} [data-row="${id}"]`;
-const channelDetails = '.desktop-window-toolbar .tw-head-actions button[aria-expanded][aria-label="Channel details and settings"]';
-const pickSettingsSection = (page, title) => run(`Array.from(document.querySelectorAll(${JSON.stringify(page + ' [role=tablist] button')})).find(button => button.textContent.trim() === ${JSON.stringify(title)}).click()`);
-const teamSettings = '.tw-drawer [aria-label="Team settings"].tw-panel-settings';
-const channelSettings = '.tw-drawer [aria-label="Channel settings"].tw-panel-settings';
-const teamSettingsBack = '.tw-drawer-head button[aria-label="Close details"], .tw-drawer-head button[aria-label^="Back to"]';
-const channelSettingsGear = channelDetails;
-const expandPanel = '.tw-drawer-head button[aria-label="Expand panel"]';
-const restorePanel = '.tw-drawer-head button[aria-label="Restore panel size"]';
+const settingsDialog = 'dialog.tw-settings-dialog[open]';
+const channelDetails = '.desktop-window-toolbar .tw-head-actions button[aria-haspopup="dialog"][aria-label="Channel settings"]';
+const pickSettingsSection = (page, title) => run(`Array.from(document.querySelectorAll(${JSON.stringify(page + ' .tw-settings-nav button')})).find(button => button.textContent.trim() === ${JSON.stringify(title)}).click()`);
+const teamSettings = `${settingsDialog} .tw-settings-dialog-pane:not([hidden]) [aria-label="Team settings"].tw-panel-settings`;
+const channelSettings = `${settingsDialog} .tw-settings-dialog-pane:not([hidden]) [aria-label="Channel settings"].tw-panel-settings`;
+const teamSettingsBack = `${settingsDialog} > .tw-dialog-panel > .tw-dialog-heading button[aria-label="Close"]`;
 async function openTeamSettings() {
   await click(`${sidebar} .tw-switcher`);
   await wait(`document.querySelector('${sidebar} [role="menu"]')`);
@@ -71,16 +75,16 @@ const setEditor = (selector, value) => run(`(() => {
   editor.textContent = ${JSON.stringify(value)};
   editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
 })()`);
-const drawerWidth = () => run(`Math.round(document.querySelector('.tw-drawer').getBoundingClientRect().width)`);
-async function assertDialogCentered() {
+async function assertDialogCentered(selector = 'dialog.tw-dialog[open]') {
+  await wait(`document.querySelector(${JSON.stringify(selector)})?.getAnimations().every(animation => animation.playState === 'finished')`);
   const geometry = await run(`(() => {
-    const dialog = document.querySelector('dialog.tw-dialog[open]'), box = dialog.getBoundingClientRect();
+    const dialog = document.querySelector(${JSON.stringify(selector)}), box = dialog.getBoundingClientRect();
     return { x: Math.abs(box.left + box.width / 2 - innerWidth / 2), y: Math.abs(box.top + box.height / 2 - innerHeight / 2),
       left: box.left, top: box.top, right: innerWidth - box.right, bottom: innerHeight - box.bottom,
       focusInside: dialog.contains(document.activeElement) };
   })()`);
   assert.ok(geometry.x <= 1 && geometry.y <= 1, `dialog must be centered in the window: ${JSON.stringify(geometry)}`);
-  assert.ok(geometry.left >= 15 && geometry.right >= 15 && geometry.top >= 23 && geometry.bottom >= 23,
+  assert.ok(geometry.left >= 15 && geometry.right >= 15 && geometry.top >= 15 && geometry.bottom >= 15,
     `dialog must keep viewport margins: ${JSON.stringify(geometry)}`);
   assert.equal(geometry.focusInside, true, 'keyboard focus stays inside the modal');
 }
@@ -92,7 +96,7 @@ try {
     await setViewport(1280, 850);
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     const homeGear = '.desktop-window-toolbar button[data-team-settings-home]';
-    const nav = `${teamSettings} [role=tablist]`;
+    const nav = `${teamSettings} .tw-settings-nav`;
     const layout = `${teamSettings} .tw-settings-layout`;
     const inviteMember = `${teamSettings} .tw-team-invite-member`;
     const field = `${teamSettings} input[maxlength="80"]`;
@@ -106,11 +110,10 @@ try {
     assert.equal(await run(`document.querySelector('${groupLead}').getBoundingClientRect().width`), 36);
     const sidebarWidth = () => run(`document.querySelector('${sidebar}').clientWidth`);
     const initialWidth = await sidebarWidth();
-    await click(homeGear);
-    await wait(`document.querySelector('.tw-settings-surface').dataset.panelMode === 'docked'`);
+    await press(homeGear);
+    await wait(`document.querySelector(${JSON.stringify(settingsDialog)})?.matches(':modal')`);
+    await assertDialogCentered(settingsDialog);
     assert.equal(await sidebarWidth(), initialWidth);
-    await click(expandPanel);
-    await wait(`document.querySelector('.tw-settings-underlay').inert && document.querySelector(${JSON.stringify(field)}).getClientRects().length > 0`);
     const columns = () => run(`getComputedStyle(document.querySelector('${layout}')).gridTemplateColumns.split(' ').length`);
     assert.equal(await columns(), 2);
     await run(`(() => {
@@ -126,7 +129,7 @@ try {
       writeFileSync(join(screenshots, 'team-members-light.png'), (await win.webContents.capturePage()).toPNG());
     }
     await click(inviteMember);
-    await wait(`document.querySelector(${JSON.stringify(nav + ' [aria-selected=true]')})?.textContent === 'Invites'`);
+    await wait(`document.querySelector(${JSON.stringify(nav + ' [aria-current=page]')})?.textContent === 'Invites'`);
     assert.equal(await run(`document.querySelector('${teamSettings} .tw-invites button[type="submit"]:enabled').textContent`), 'Create invite link');
     await pickSettingsSection(teamSettings, 'General');
     assert.equal(await run(`document.querySelector(${JSON.stringify(field)}).value`), 'Fieldwork Studio');
@@ -149,30 +152,21 @@ try {
       window.settingsTestEditor = node;
     })()`);
     await openTeamSettings();
-    assert.equal(await shown(channelSettingsGear), true, 'docking leaves the conversation toolbar available');
-    assert.equal(await run(`document.querySelector('.tw-settings-underlay').inert`), false);
-    await click(expandPanel);
-    await wait(`document.querySelector('.tw-settings-underlay').inert`);
-    assert.equal(await run(`document.querySelector(${JSON.stringify(nav + ' [aria-selected=true]')}).textContent`), 'General');
-    await setViewport(900, 700);
+    assert.equal(await shown(channelDetails), true, 'the conversation toolbar remains visible behind the settings');
+    assert.equal(await run(`(() => { document.querySelector('${editor}').focus(); return document.activeElement.closest('dialog')?.matches(':modal'); })()`), true);
+    assert.equal(await run(`document.querySelector(${JSON.stringify(nav + ' [aria-current=page]')}).textContent`), 'General');
+    await setViewport(600, 575);
     assert.equal(await columns(), 1);
+    await assertDialogCentered(settingsDialog);
     await setViewport(1280, 850);
-    await wait(`document.querySelector(${JSON.stringify(restorePanel)})`);
-    await click(restorePanel);
-    await wait(`!document.querySelector('.tw-settings-underlay').inert`);
     await click(teamSettingsBack);
     await wait(`document.activeElement === document.querySelector('${sidebar} .tw-switcher')`);
     assert.equal(await run(`document.querySelector('${editor}') === window.settingsTestEditor`), true);
     assert.equal(await run(`document.querySelector('${editor}').textContent`), 'Draft from Electron');
-    await click(channelSettingsGear);
+    await press(channelDetails);
     await wait(`document.querySelector(${JSON.stringify(channelSettings)})`);
     assert.equal(await shown(teamSettings), false);
-    await run(`document.querySelector('.tw-resize').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))`);
-    await wait(`window.fixtureCalls.some(call => call[0] === 'updateSettings' && call[1].sidebar?.teamsDrawerWidth === 376)`);
-    await click(expandPanel);
-    await wait(`document.querySelector('.tw-settings-underlay').inert`);
-    await click(restorePanel);
-    await wait(`document.querySelector('.tw-drawer').getBoundingClientRect().width === 376`);
+    assert.equal(await run(`document.querySelector(${JSON.stringify(channelSettings + ' h2')}).textContent`), 'General');
     await pickSettingsSection(channelSettings, 'Roles');
     const roster = `${channelSettings} .tw-channel-roster`;
     const appointBob = `${roster} [aria-label="Make administrator · Bob"]`;
@@ -186,18 +180,18 @@ try {
       await delay(150);
       writeFileSync(join(screenshots, 'channel-roles-desktop.png'), (await win.webContents.capturePage()).toPNG());
     }
-    await setViewport(900, 700);
+    await setViewport(600, 575);
     assert.equal(await run(`document.querySelector(${JSON.stringify(channelSettings)}).scrollWidth === document.querySelector(${JSON.stringify(channelSettings)}).clientWidth`), true);
     await click(removeBob);
     await wait(`document.querySelector('${appointBob}')`);
     await run(`document.querySelector('${appointBob}').focus()`);
     await win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
-    await wait(`!document.querySelector(${JSON.stringify(channelSettings)}) && document.activeElement === document.querySelector(${JSON.stringify(channelSettingsGear)})`);
+    await wait(`!document.querySelector(${JSON.stringify(channelSettings)}) && document.activeElement === document.querySelector(${JSON.stringify(channelDetails)})`);
     await load('?saved=teams&theme=light&channelAdmin=1');
     await wait(`document.querySelector(${JSON.stringify(row('chan-general'))})`);
     await click(row('chan-general'));
-    await wait(`document.querySelector(${JSON.stringify(channelSettingsGear)})`);
-    await click(channelSettingsGear);
+    await wait(`document.querySelector(${JSON.stringify(channelDetails)})`);
+    await click(channelDetails);
     await pickSettingsSection(channelSettings, 'Roles');
     assert.equal(await run(`document.querySelector('${roster} .tw-settings-role').textContent`), 'Channel admin');
     assert.equal(await run(`document.querySelectorAll('${roster} button').length`), 0);
@@ -209,7 +203,7 @@ try {
     await openTeamSettings();
     await pickSettingsSection(teamSettings, 'Members & roles');
     await wait(`document.querySelector('${inviteMember}:enabled')`);
-    await setViewport(720, 700);
+    await setViewport(600, 700);
     assert.equal(await columns(), 1, 'the settings pane adapts in a narrow window');
     assert.equal(await run(`document.querySelector('${layout}').scrollWidth <= document.querySelector('${layout}').clientWidth`), true);
     if (screenshots) {
@@ -218,7 +212,7 @@ try {
     }
     await run(`document.querySelector('${inviteMember}').focus()`);
     await click(inviteMember);
-    const inviteDialog = 'dialog.tw-dialog[open]';
+    const inviteDialog = 'dialog.tw-friend-dialog[open]';
     await wait(`document.querySelector('${inviteDialog} .tw-invite-picker li button')`);
     assert.equal(await run(`document.activeElement.matches('${inviteDialog} input[type=search]')`), true);
     assert.deepEqual(await run(`Array.from(document.querySelectorAll('${inviteDialog} .tw-invite-picker li b'), name => name.textContent)`), ['Dana']);
@@ -230,11 +224,11 @@ try {
     await wait(`document.activeElement?.matches('${inviteMember}')`);
     await run(`window.deliverLink('team/bot', { team: 'team-bbbb', bot: 'assistant-fixture' })`);
     await wait(`document.querySelector('${sidebar} .tw-switcher-name')?.textContent === 'Beta' &&
-      document.querySelector(${JSON.stringify(nav + ' [aria-selected=true]')})?.textContent === 'Bots'`);
+      document.querySelector(${JSON.stringify(nav + ' [aria-current=page]')})?.textContent === 'Bots'`);
     await menuAction('team-details');
-    await wait(`!document.querySelector('.tw-drawer')`);
+    await wait(`!document.querySelector('${settingsDialog}')`);
     await menuAction('team-details');
-    await wait(`document.querySelector(${JSON.stringify(nav + ' [aria-selected=true]')})?.textContent === 'General'`);
+    await wait(`document.querySelector(${JSON.stringify(nav + ' [aria-current=page]')})?.textContent === 'General'`);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ teamSettings: true }));
     win.destroy(); app.exit(0);
@@ -271,7 +265,7 @@ try {
     await openTeamSettings();
     await pickSettingsSection(teamSettings, 'Bots');
     const botRow = `${teamSettings} .tw-team-bot-row[aria-label="Fixture Bot"]`;
-    const botDetails = 'dialog[open][role="dialog"]';
+    const botDetails = `${settingsDialog} dialog.tw-dialog[open]`;
     const botPanel = `${teamSettings} .tw-team-bot-settings`;
     await wait(`document.querySelector('${botRow}')`);
     assert.equal(await run(`document.querySelectorAll('${botPanel} button').length`), 3, 'the directory has one action per Bot');
@@ -283,7 +277,7 @@ try {
     await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r' });
     await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' });
     await wait(`document.querySelector('${botDetails}')`);
-    await assertDialogCentered();
+    await assertDialogCentered(botDetails);
     assert.match(await run(`document.querySelector('${botDetails}').innerText`), /Fixture Bot[\s\S]*Studio Mac · macOS[\s\S]*Message Bot/);
     assert.equal(await run('document.activeElement?.getAttribute("aria-label")'), 'Close');
     if (screenshots) {
@@ -305,20 +299,22 @@ try {
       await run(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))`);
       writeFileSync(join(screenshots, 'team-bot-settings.png'), (await win.webContents.capturePage()).toPNG());
     }
-    await setViewport(900, 700);
+    await setViewport(600, 700);
     await wait(`getComputedStyle(document.querySelector('${teamSettings} .tw-settings-layout')).gridTemplateColumns.split(' ').length === 1`);
     assert.equal(await run(`document.querySelector('${botRow}').scrollWidth <= document.querySelector('${botRow}').clientWidth`), true, 'the Bot row fits the narrow settings page');
     await click(botRow);
     await wait(`document.querySelector('${botDetails}')`);
+    const botConfirmation = `${settingsDialog} dialog[open][role="alertdialog"]`;
     await click(`${botDetails} .tw-bot-delete`);
     await wait(`document.activeElement?.textContent === 'Cancel'`);
-    await click('dialog[open][role="alertdialog"] [data-autofocus]');
+    await click(`${botConfirmation} [data-autofocus]`);
     assert.equal((await calls()).some(call => call[1]?.action === 'deleteSharedBot'), false);
     await click(`${botDetails} .tw-bot-delete`);
-    await click('dialog[open] .tw-danger-btn');
-    await wait(`!document.querySelector('${botRow}') && document.querySelectorAll('${botPanel} .tw-team-bot-row').length === 2 && !document.querySelector('dialog[open]')`);
+    await click(`${botConfirmation} .tw-danger-btn`);
+    await wait(`!document.querySelector('${botRow}') && document.querySelectorAll('${botPanel} .tw-team-bot-row').length === 2 && !document.querySelector('${botDetails}')`);
     assert.deepEqual((await calls()).find(call => call[1]?.action === 'deleteSharedBot')[1].payload,
       { sharedBotId: 'assistant-fixture', expectedRevision: 1 });
+    await click(teamSettingsBack);
     await setViewport(1280, 850);
     await click(rail('Bots'));
     const personalCard = '.bots-page .bots-card';
@@ -333,6 +329,86 @@ try {
     await wait(`document.querySelector('.bots-detail-header h1')`);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ teamBotUi: true }));
+    win.destroy(); app.exit(0);
+    return;
+  }
+
+  if (process.env.LINGXI_TEST_FRIEND_SETTINGS === '1') {
+    await load('?saved=teams&theme=dark&friends=1');
+    await configureFixtureWindow(win);
+    await setViewport(1150, 760);
+    const capture = async (name, selector) => {
+      await assertDialogCentered(selector);
+      if (screenshots) {
+        mkdirSync(screenshots, { recursive: true });
+        await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        writeFileSync(join(screenshots, name), (await win.webContents.capturePage()).toPNG());
+      }
+    };
+    const dmRow = row('dm-bob');
+    await wait(`document.querySelector(${JSON.stringify(dmRow)})`);
+    await run(`(() => { const row = document.querySelector(${JSON.stringify(dmRow)}); row.focus(); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); })()`);
+    await wait(`document.querySelector('${sidebar} [role="menuitem"]')`);
+    assert.equal(await run(`document.querySelector('${sidebar} [role="menuitem"]').textContent.trim()`), 'Conversation settings');
+    await click(`${sidebar} [role="menuitem"]`);
+    await capture('team-dm-settings-dark.png', settingsDialog);
+    assert.equal(await run(`document.querySelector('${settingsDialog} .tw-dialog-heading-text p').textContent`), 'Bob');
+    assert.match(await run(`document.querySelector('${settingsDialog} .tw-people').textContent`), /Bob/);
+    await click(teamSettingsBack);
+    await wait(`document.activeElement?.matches(${JSON.stringify(dmRow)})`);
+
+    await click(rail('Friends'));
+    const friend = '.friends-sidebar [data-row="bob"]';
+    await wait(`document.querySelector(${JSON.stringify(friend)})`);
+    await click(friend);
+    const editor = '.friends-page .tw-message-editor';
+    await wait(`document.querySelector('${editor}')`);
+    await setEditor(editor, 'Draft for the review');
+    const settings = '.desktop-window-toolbar button[aria-label="Conversation settings"][aria-haspopup="dialog"]';
+    const dialog = 'dialog.tw-friend-dialog[open]';
+    await press(settings);
+    await capture('friend-dm-settings-dark.png', dialog);
+    const block = await run(`(() => {
+      const button = Array.from(document.querySelectorAll('${dialog} .tw-friend-settings-actions button')).find(button => button.textContent.trim() === 'Block');
+      const box = button.getBoundingClientRect();
+      return [box.x + box.width / 2, box.y + box.height / 2];
+    })()`);
+    await clickAt(...block);
+    await wait(`document.querySelector('dialog[role="alertdialog"][open]')`);
+    assert.equal(await run('document.activeElement.textContent'), 'Cancel');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await wait(`!document.querySelector('dialog[role="alertdialog"][open]') && document.querySelector('${dialog}')`);
+    await click(`${dialog} button[aria-label="Close"]`);
+    await wait(`document.activeElement?.matches(${JSON.stringify(settings)})`);
+
+    const add = '.friends-sidebar .tw-sidebar-head button.tw-primary';
+    const search = `${dialog} input[type="search"]`;
+    await press(add);
+    await wait(`document.activeElement?.matches(${JSON.stringify(search)})`);
+    assert.equal(await run(`document.querySelector('${editor}').textContent`), 'Draft for the review');
+    await setValue(search, 'casey');
+    await wait(`document.querySelector('${dialog} .tw-friend-results')?.textContent.includes('@casey_design')`);
+    const searchLayout = await run(`(() => {
+      const popup = document.querySelector('${dialog}');
+      const result = popup.querySelector('.tw-friend-results button');
+      const bounds = popup.getBoundingClientRect();
+      const row = result.getBoundingClientRect();
+      return { height: bounds.height, bottom: bounds.bottom, rowBottom: row.bottom, rowHeight: row.height };
+    })()`);
+    assert.ok(searchLayout.height < 320 && searchLayout.rowBottom <= searchLayout.bottom && searchLayout.rowHeight >= 44,
+      `a single result fits in the compact discovery window: ${JSON.stringify(searchLayout)}`);
+    await capture('add-friend-results-dark.png', dialog);
+    await click(`${dialog} .tw-friend-results button`);
+    await setValue(`${dialog} textarea`, 'See you at the review');
+    await click(`${dialog} .tw-lookup-actions button.tw-primary`);
+    await wait(`document.querySelector('${dialog} [role="status"]')?.textContent.includes('Casey')`);
+    assert.ok((await calls()).some(([type, command]) => type === 'friends' && command.action === 'request' && command.note === 'See you at the review'));
+    await clickAt(8, 64);
+    await wait(`!document.querySelector('${dialog}') && document.activeElement?.matches(${JSON.stringify(add)})`);
+    assert.equal(await run(`document.querySelector('${editor}').textContent`), 'Draft for the review');
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ friendSettings: true }));
     win.destroy(); app.exit(0);
     return;
   }
@@ -454,27 +530,15 @@ try {
     await openComposerDialog('Add visualization');
     await closeComposerDialog();
     await setViewport(1280, 570);
-    await click(channelDetails);
-    await wait(`document.querySelector('.tw-drawer')`);
-    const dividerGeometry = await run(`(() => {
-      const stream = document.querySelector('.teams-conversation .tw-stream');
-      const handle = document.querySelector('.tw-resize').getBoundingClientRect();
-      const grip = getComputedStyle(document.querySelector('.tw-resize'), '::after');
-      return { gap: handle.left - stream.getBoundingClientRect().right, gripWidth: grip.inlineSize,
-        scrollbarWidth: getComputedStyle(stream).scrollbarWidth };
-    })()`);
-    assert.ok(dividerGeometry.gap >= 6, 'the scroll area leaves room beside the resize target');
-    assert.equal(dividerGeometry.gripWidth, '3px');
-    assert.equal(dividerGeometry.scrollbarWidth, 'thin');
+    const thread = '.teams-conversation .tw-stream';
+    const threadWidth = await run(`document.querySelector('${thread}').clientWidth`);
+    await press(channelDetails);
+    await assertDialogCentered(settingsDialog);
+    assert.equal(await run(`document.querySelector('${thread}').clientWidth`), threadWidth);
+    assert.equal(await run(`getComputedStyle(document.querySelector('${thread}')).scrollbarWidth`), 'thin');
     await wait(`(() => { const stream = document.querySelector('.teams-conversation .tw-stream'); return stream.scrollHeight > stream.clientHeight; })()`);
-    const handle = "document.querySelector('.tw-resize')";
-    await run(`${handle}.focus()`);
-    assert.equal(await run(`getComputedStyle(${handle}, '::after').opacity`), '1');
-    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Left' });
-    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Left' });
-    await wait(`document.querySelector('.tw-drawer').getBoundingClientRect().width === 376`);
-    if (screenshots) writeFileSync(join(screenshots, 'chat-details-divider.png'), (await win.webContents.capturePage()).toPNG());
-    await click('.tw-drawer button[aria-label="Close details"]');
+    if (screenshots) writeFileSync(join(screenshots, 'channel-settings-short-window.png'), (await win.webContents.capturePage()).toPNG());
+    await click(teamSettingsBack);
     await click(row('dm-bob'));
     await wait(`document.querySelector('${row('dm-bob')}[aria-current="page"]')`);
     assert.doesNotMatch(await run(`document.querySelector('.desktop-window-toolbar .tw-conv-head').innerText`), /Add data|Platform readable/);
@@ -518,46 +582,26 @@ try {
   assert.equal(await run(`document.querySelector('${composerInput}').textContent`), '', 'and the box is empty again');
   result.sends = true;
 
-  // The details panel: the header button, the width the keyboard sets and the window keeps, the View menu, and the sidebar's team menu.
-  assert.equal(await shown('.tw-drawer'), false);
-  await click('.desktop-window-toolbar .tw-conv-identity-button');
-  await wait(`document.querySelector('.teams-page .tw-drawer')`);
-  assert.equal(await run(`document.querySelector(${JSON.stringify(channelDetails)}).getAttribute('aria-expanded')`), 'true');
-  assert.equal(await run(`document.querySelector('.tw-drawer h2').textContent`), 'general');
-  assert.equal(await run(`document.querySelector('.tw-drawer .tw-drawer-title p').textContent`), 'Channel · 2 members');
-  assert.equal(await shown('.tw-drawer-footer'), false);
+  assert.equal(await shown(settingsDialog), false);
+  const conversationWidth = await run(`document.querySelector('.teams-conversation').clientWidth`);
+  const identityOpener = '.desktop-window-toolbar .tw-conv-identity-button';
+  await press(identityOpener);
+  await assertDialogCentered(settingsDialog);
+  assert.equal(await run(`document.querySelector('${settingsDialog} .tw-dialog-title').textContent`), 'Channel settings');
+  assert.equal(await run(`document.querySelector('${settingsDialog} .tw-dialog-heading-text p').textContent`), '#general');
+  assert.equal(await run(`document.querySelector('.teams-conversation').clientWidth`), conversationWidth);
   assert.doesNotMatch(await run(`document.querySelector('.desktop-window-toolbar .tw-conv-head').innerText`), /Add data|Platform readable/);
   assert.equal(await shown(channelSettings), true);
-  await pickSettingsSection(channelSettings, 'General');
-  await click(expandPanel);
-  await wait(`document.querySelector('.tw-settings-underlay').inert && document.querySelector('${channelSettings} input').getClientRects().length > 0`);
-  await click(restorePanel);
-  await wait(`!document.querySelector('.tw-settings-underlay').inert`);
-  assert.equal(await drawerWidth(), 360, 'the panel\'s own default, when none was chosen');
-  await run(`(() => { const handle = document.querySelector('.tw-resize'); handle.focus(); handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })); })()`);
-  await wait(`document.querySelector('.tw-drawer').getBoundingClientRect().width === 376`);
-  await wait(`window.fixtureCalls.some(call => call[0] === 'updateSettings' && call[1].sidebar?.teamsDrawerWidth === 376)`);
-  assert.equal((await writes()).filter(call => call[1].sidebar?.teamsDrawerWidth !== undefined).length, 1, 'one write for the width, not one for every step');
-  result.drawer = true;
+  assert.equal(await shown(`${settingsDialog} .tw-settings-dialog-scope`), false, 'Channel settings contains only channel navigation');
+  await click(teamSettingsBack);
+  await wait(`document.activeElement?.matches(${JSON.stringify(identityOpener)})`);
+  result.settingsPopup = true;
 
   await menuAction('team-details');
-  await wait(`!document.querySelector('.tw-drawer')`);
+  await assertDialogCentered(settingsDialog);
   await menuAction('team-details');
-  await wait(`document.querySelector('.tw-drawer')`);
-  assert.equal(await drawerWidth(), 376, 'and it comes back as wide as it was');
-  // In a narrow window the panel lies over the conversation, which keeps the whole page; in a wide one it stands beside it.
-  const beside = () => run(`(() => { const page = document.querySelector('.teams-page').getBoundingClientRect(), conversation = document.querySelector('.teams-conversation').getBoundingClientRect(), panel = document.querySelector('.tw-drawer').getBoundingClientRect(); return { sameWidth: Math.round(conversation.width) === Math.round(page.width), flush: Math.round(panel.right) === Math.round(page.right), position: getComputedStyle(document.querySelector('.tw-drawer')).position }; })()`);
-  assert.deepEqual(await beside(), { sameWidth: false, flush: true, position: 'relative' });
-  await setViewport(900, 700);
-  await wait(`getComputedStyle(document.querySelector('.tw-drawer')).position === 'absolute'`);
-  assert.deepEqual(await beside(), { sameWidth: true, flush: true, position: 'absolute' });
-  assert.equal(await run(`document.querySelector('.tw-settings-underlay').inert`), true, 'the narrow overlay covers the conversation');
-  await setViewport(1280, 850);
-  await wait(`getComputedStyle(document.querySelector('.tw-drawer')).position === 'relative'`);
-  assert.deepEqual(await beside(), { sameWidth: false, flush: true, position: 'relative' });
-  await click('.tw-drawer button[aria-label="Close details"]');
-  await wait(`!document.querySelector('.tw-drawer')`);
-  // The header's button is the one control for the panel: the sidebar's row of the team switcher holds the switcher alone, and the team menu has the entry.
+  await wait(`!document.querySelector('${settingsDialog}')`);
+  // The team switcher menu is also a direct route to Team settings.
   assert.equal(await run(`document.querySelectorAll('${sidebar} .tw-sidebar-head button').length`), 1);
   assert.equal(await run(`Boolean(document.querySelector('${sidebar} [aria-label="Team members & settings"]'))`), false);
   await openTeamSettings();
@@ -580,8 +624,8 @@ try {
   await delay(150);
   await click(railTeams);
   await wait(`document.querySelector('.teams-conversation .tw-msg')`);
-  assert.equal(await shown('.tw-drawer'), false, 'the item was ignored on Messages');
-  result.drawerMenu = true;
+  assert.equal(await shown(settingsDialog), false, 'the item was ignored on Messages');
+  result.settingsMenu = true;
 
   // Apps owns a separate workspace; Teams restores the selected conversation.
   await click(rail('Apps'));
@@ -666,7 +710,7 @@ try {
   await wait(`!document.querySelector('dialog.tw-dialog[open]')`);
   result.dialogs = true;
 
-  // A window that was last in Teams mode opens in it, with the panel as wide as the file says.
+  // A saved Teams mode still opens Teams when an older settings file includes a drawer width.
   await load('?saved=teams&drawerWidth=420');
   await wait(`document.querySelectorAll('${sidebar} [data-row]').length === 4 && document.querySelector('.teams-page')`);
   assert.deepEqual(await marked(), ['Teams']);
@@ -674,11 +718,10 @@ try {
   assert.deepEqual(await writes(), [], 'bringing the mode back is not a change to save');
   await click(row('chan-general'));
   await wait(`document.querySelector('.teams-conversation .tw-msg')`);
-  await click(channelDetails);
-  await wait(`document.querySelector('.tw-drawer')`);
-  assert.equal(await drawerWidth(), 420);
+  await press(channelDetails);
+  await assertDialogCentered(settingsDialog);
   await delay(600);
-  assert.deepEqual(await writes(), [], 'and showing the saved width is not a change either');
+  assert.deepEqual(await writes(), [], 'opening a settings window does not write settings');
   result.restored = true;
 
   // Without an account Teams says what to do, in the sidebar and on the page, and the rail has no count.
@@ -752,9 +795,9 @@ try {
       await delay(500);
       await snap(`teams-${theme}.png`);
       await click(channelDetails);
-      await wait(`document.querySelector('.tw-drawer')`);
+      await wait(`document.querySelector('${settingsDialog}')`);
       await delay(500);
-      await snap(`teams-drawer-${theme}.png`);
+      await snap(`channel-overview-${theme}.png`);
       await pickSettingsSection(channelSettings, 'Posting');
       await snap(`teams-channel-settings-${theme}.png`);
       await load(`?saved=bots&theme=${theme}`);
@@ -771,7 +814,7 @@ try {
       await delay(500);
       await snap(`bot-chat-${theme}.png`);
     }
-    // Beyond those, for a look at the places a layout gives way first: the panel's Bots tab, the narrowest window with the panel open, and Teams without an account.
+    // Capture Bots settings, the narrow layout and Teams without an account.
     await load('?saved=teams&theme=light');
     await wait(`document.querySelectorAll('${sidebar} [data-row]').length === 4`);
     await click(row('chan-general'));
@@ -779,8 +822,8 @@ try {
     await openTeamSettings();
     await pickSettingsSection(teamSettings, 'Bots');
     await delay(500);
-    await snap('teams-drawer-bots-light.png');
-    await setViewport(900, 700);
+    await snap('teams-bot-settings-light.png');
+    await setViewport(600, 700);
     await delay(500);
     await snap('teams-narrow-light.png');
     await setViewport(1280, 850);

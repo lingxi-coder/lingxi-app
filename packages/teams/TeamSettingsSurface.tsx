@@ -3,13 +3,19 @@ import { ChatTopbarTarget } from './ChatTopbar';
 import type { TeamSettingsSection } from './TeamSettingsPage';
 import type { TeamsSnapshot } from './workspace';
 
-export type PanelMode = 'closed' | 'docked' | 'overlay' | 'expanded';
+export type PanelMode = 'closed' | 'docked' | 'overlay' | 'expanded' | 'dialog';
 export type PanelTarget =
   | { scope: 'team'; teamId: string; section?: TeamSettingsSection }
   | { scope: 'conversation'; teamId: string; conversationId: string };
 type Request = { target: PanelTarget; authority: string; opener?: HTMLElement; revision: number; scope?: PanelTarget['scope'] };
 
-export function useTeamsPanel(snapshot?: TeamsSnapshot, breakpoint = 50, route?: { teamId: string; conversationId: string }) {
+interface TeamsPanelOptions {
+  breakpoint?: number;
+  route?: { teamId: string; conversationId: string };
+  presentation?: 'drawer' | 'dialog';
+}
+
+export function useTeamsPanel(snapshot?: TeamsSnapshot, { breakpoint = 50, route, presentation = 'drawer' }: TeamsPanelOptions = {}) {
   const id = useId();
   const [surface, setSurface] = useState<HTMLDivElement | null>(null);
   const [dockable, setDockable] = useState(false);
@@ -24,18 +30,19 @@ export function useTeamsPanel(snapshot?: TeamsSnapshot, breakpoint = 50, route?:
   const routeReady = !route || route.teamId === team?.id && route.conversationId === (snapshot?.conversation?.id ?? '');
   const open = !!target && routeReady && (target.scope === 'team' ||
     target.conversationId === snapshot?.selectedConversationId && target.conversationId === snapshot?.conversation?.id);
-  const mode: PanelMode = !open ? 'closed' : !dockable ? 'overlay' : expanded ? 'expanded' : 'docked';
+  const modal = presentation === 'dialog';
+  const mode: PanelMode = !open ? 'closed' : modal ? 'dialog' : !dockable ? 'overlay' : expanded ? 'expanded' : 'docked';
 
   useEffect(() => {
     const view = surface?.ownerDocument.defaultView;
-    if (!surface || !view) return;
+    if (!surface || !view || modal) return;
     const workspace = breakpoint === 69 ? surface.closest('.teams-web-body') ?? surface : surface;
     const measure = () => setDockable(workspace.clientWidth >= breakpoint * (parseFloat(view.getComputedStyle(surface.ownerDocument.documentElement).fontSize) || 16));
     measure();
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
     observer?.observe(workspace);
     return () => observer?.disconnect();
-  }, [surface, breakpoint]);
+  }, [surface, breakpoint, modal]);
 
   useEffect(() => {
     if (!request) return;
@@ -51,6 +58,7 @@ export function useTeamsPanel(snapshot?: TeamsSnapshot, breakpoint = 50, route?:
   const dismiss = useCallback(() => { setRequest(undefined); setExpanded(false); }, []);
   const close = useCallback(() => {
     dismiss();
+    if (modal) return; // The native dialog restores its opener.
     const restore = (retry: boolean) => {
       const usable = (element?: HTMLElement | null) => element?.isConnected && element.getClientRects().length > 0 &&
         !element.closest('[inert], :disabled') && getComputedStyle(element).visibility === 'visible';
@@ -67,7 +75,7 @@ export function useTeamsPanel(snapshot?: TeamsSnapshot, breakpoint = 50, route?:
       if (usable(row)) row?.focus({ preventScroll: true });
     };
     window.requestAnimationFrame(() => restore(true));
-  }, [current, dismiss, id, surface]);
+  }, [current, dismiss, id, modal, surface]);
 
   const finishNavigation = useCallback((conversationId: string) => {
     dismiss();

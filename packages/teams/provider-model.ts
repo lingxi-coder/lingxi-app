@@ -21,7 +21,7 @@ export interface LiveProvider { id: string; name: string; plane: ProviderPlane; 
 export interface ProviderNode {
   id: string;
   name: string;
-  /** `cloud`: the Data service runs it, so it is always available. `desktop`: its owner's computer runs it. */
+  /** `cloud`: the Data service runs it, so it is available while it is on. `desktop`: its owner's computer runs it. */
   plane: ProviderPlane;
   /** Only a provider this account lists with its configuration knows its kind. */
   kind?: ProviderKind;

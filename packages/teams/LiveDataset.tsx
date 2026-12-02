@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { createCloudProvidersApi, type CloudProvidersApi, type DatasetTransport } from './cloud-providers.js';
 import { DestinationPicker, type Target } from './DatasetDestination.js';
-import { QueryGrid, nodeStateText, providerErrorText, type GridColumn } from './DatasetProviders.js';
+import { QueryGrid, liveProviderStateText, nodeStateText, providerErrorText, type GridColumn } from './DatasetProviders.js';
 import { datasetErrorText } from './dataset-errors.js';
 import { codeOf, datasetRequest, labelOf, randomId, type Described } from './dataset-workspace-model.js';
 import type { DataProvidersApi, ProviderRow, QueryPage } from './data-providers.js';
@@ -94,7 +94,7 @@ export function LiveStructure({ locale, described, node }: { locale: string; des
   const required = new Set(described.schema.required ?? []);
   return <div className="tw-dsw-structure tw-dp-structure">
     {described.provider && <dl className="tw-dp-facts">
-      <div><dt>{d('v_source_fmt', described.provider.name)}</dt><dd>{node ? nodeStateText(node, d) : described.provider.plane === 'cloud' ? d('state_always') : described.provider.online ? d('state_online') : d('state_offline')}</dd></div>
+      <div><dt>{d('v_source_fmt', described.provider.name)}</dt><dd>{node ? nodeStateText(node, d) : liveProviderStateText(described.provider, d)}</dd></div>
       {table?.table && <div><dt>{d('v_table')}</dt><dd>{[table.namespace, table.table].filter(Boolean).join('.')}</dd></div>}
       {table?.partition && <div><dt>{d('v_partition')}</dt><dd>{table.partition}</dd></div>}
     </dl>}

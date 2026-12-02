@@ -123,7 +123,7 @@ export interface ProviderRow {
   host?: { connected: boolean; error: string | null; served: number };
 }
 /**
- * A provider the Data service runs for its owner. It has no host key, no device and no keychain item: it is always online, the
+ * A provider the Data service runs for its owner. It has no host key, no device and no keychain item: it is online while it is enabled, the
  * credential is never returned (only `secretSet`), and `hint` is the part of it a person may see (a host, a user or a bucket).
  */
 export interface CloudProviderRow {
@@ -133,7 +133,8 @@ export interface CloudProviderRow {
   name: string;
   version: number;
   enabled: boolean;
-  online: true;
+  /** The service answers for it while it is enabled. */
+  online: boolean;
   capabilities: ProviderCapabilities;
   /** The connection without its credential. */
   connection: Record<string, unknown>;

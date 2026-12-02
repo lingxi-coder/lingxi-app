@@ -49,6 +49,11 @@ test('provider groups are listed by name; only one configured here, registered a
   assert.deepEqual(providerNodes(undefined, undefined, new Map([['p9', { id: 'p9', name: 'Friend DB', plane: 'desktop', online: false }]])).map(node => [node.name, node.state, node.browsable]), [['Friend DB', 'offline', false]]);
 });
 
+test('a cloud provider that a dataset names and that is turned off is offline and cannot be browsed', () => {
+  const [off] = providerNodes(undefined, undefined, new Map([['c1', { id: 'c1', name: 'Analytics', plane: 'cloud', online: false }]]));
+  assert.deepEqual([off!.state, off!.browsable], ['offline', false]);
+});
+
 test('a provider the service runs is always available while it is on, browsable without a Mac, and sorts with the others by name', () => {
   const nodes = providerNodes([row('p1', { name: 'Zeta files', kind: 'files' })], [cloudRow('c1', { name: 'Analytics' }), cloudRow('c2', { name: 'Archive', enabled: false })],
     new Map([['c1', { id: 'c1', name: 'Analytics', plane: 'cloud', online: true }], ['c9', { id: 'c9', name: 'Shared cloud', plane: 'cloud', online: true }]]));

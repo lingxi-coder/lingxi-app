@@ -9,6 +9,8 @@ import { classes, mount, scenario, textOf, withDom } from './support/workspacePa
 // The Datasets workspace with Data providers: the provider groups, tables, a new live dataset, a live dataset's records and sharing, a report,
 // and what a host without the Desktop provider host (Web) shows instead.
 const { DatasetsWorkspace } = loadTeamsModule<typeof import('../../../packages/teams/DatasetsWorkspace')>('DatasetsWorkspace');
+const { liveProviderStateText } = loadTeamsModule<typeof import('../../../packages/teams/DatasetProviders')>('DatasetProviders');
+const { dataText } = loadTeamsModule<typeof import('../../../packages/teams/data-text')>('data-text');
 
 const still = { subscribe: () => () => {}, getSnapshot: () => 0 };
 type Req = { protocol: number; dataset: string; operation?: string; via?: string; command: Record<string, any> } & Record<string, any>;
@@ -802,6 +804,24 @@ scenario('a cloud live dataset is read by the service on Web: filter, sort and k
   assert.match(page.text(), /Read live from Analytics DB/u);
   await page.click(tab(page, 'Structure'));
   assert.match(page.text(), /Analytics DB[\s\S]*Always available/u);
+});
+
+scenario('a cloud provider that is turned off reads as Offline, not Always available, wherever a live dataset names it', async context => {
+  withDom(context);
+  const off = { id: 'c1', name: 'Analytics DB', plane: 'cloud', online: false };
+  const { api } = fake({ desktop: false, cloud: [], datasets: request => request.command.action === 'discover'
+    ? { cursor: null, resources: [{ reference: { kind: 'dataset', dataset: 'live1' }, via: null, access: 'live', canShare: true, mode: 'live', provider: off }] }
+    : request.command.action === 'describe' && request.dataset === 'live1' ? cloudLive({ provider: off }) : undefined });
+  const page = await mount(still, workspace(api));
+  await page.click(item(page, 'Orders live'));
+  await page.click(tab(page, 'Structure'));
+  assert.match(page.text(), /Analytics DB[\s\S]*Offline/u);
+  assert.doesNotMatch(page.text(), /Always available/u);
+  const d = dataText('en');
+  assert.equal(liveProviderStateText({ plane: 'cloud', online: true }, d), 'Always available');
+  assert.equal(liveProviderStateText({ plane: 'cloud', online: false }, d), 'Offline');
+  assert.equal(liveProviderStateText({ plane: 'desktop', online: true }, d), 'Online');
+  assert.equal(liveProviderStateText({ plane: 'desktop', online: false }, d), 'Offline');
 });
 
 scenario('a failed cloud read says why: busy, turned off, refused credential or an address that cannot be reached; and a lowercase query refusal is a query refusal', async context => {

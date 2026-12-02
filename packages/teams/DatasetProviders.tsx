@@ -45,6 +45,11 @@ export function nodeStateText(node: Pick<ProviderNode, 'plane' | 'state'>, d: Da
   return node.plane === 'cloud' && node.state === 'online' ? d('state_always') : providerStateText(node.state, d);
 }
 
+/** What the provider a live dataset reads through reads as to a reader, who only sees whether it answers: a cloud provider answers while it is on. */
+export function liveProviderStateText(provider: { plane: ProviderPlane; online: boolean }, d: DataText): string {
+  return nodeStateText({ plane: provider.plane, state: provider.online ? 'online' : 'offline' }, d);
+}
+
 /** The line under a provider's name: its kind, `Cloud` for a provider the service runs, and its state (`PostgreSQL · Cloud · Off`). */
 export function providerLine(node: Pick<ProviderNode, 'kind' | 'plane' | 'state'>, d: DataText): string {
   return [node.kind ? PROVIDER_KIND_NAMES[node.kind] : undefined, node.plane === 'cloud' ? d('badge_cloud') : undefined,

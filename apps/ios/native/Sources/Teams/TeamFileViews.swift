@@ -177,6 +177,8 @@ struct TeamAttachButton: View {
     let onChosen: (([TeamChosenFile]) -> Void)?
     let onMention: (() -> Void)?
     let onFormat: (TeamTextStyle) -> Void
+    var onAddData: (() -> Void)?
+    var onAddVisualization: (() -> Void)?
 
     @State private var showPhotos = false
     @State private var showDocuments = false
@@ -207,6 +209,8 @@ struct TeamAttachButton: View {
                 Button("teams_composer_mention", systemImage: "at", action: onMention)
                     .accessibilityIdentifier("teams.composer.ask")
             }
+            if let onAddData { Button("teams_dataset_title", systemImage: "cylinder", action: onAddData) }
+            if let onAddVisualization { Button("teams_visualization_add", systemImage: "chart.bar", action: onAddVisualization) }
             Menu("teams_composer_format", systemImage: "textformat") {
                 ForEach(TeamTextStyle.allCases, id: \.rawValue) { style in
                     Button(LocalizedStringKey(style.title), systemImage: style.symbol) { onFormat(style) }

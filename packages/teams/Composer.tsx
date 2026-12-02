@@ -71,6 +71,7 @@ export interface ComposerProps {
   /** Up arrow in an empty box: edit the viewer's newest message. */
   onEditLast(): void;
   onAddData?(): void;
+  onAddVisualization?(): void;
 }
 
 /**
@@ -81,7 +82,7 @@ export interface ComposerProps {
  * Files are added through the + menu, by pasting or by dropping them on the box. Each starts uploading at once for this
  * conversation and shows as a chip; the message can be sent once every file has arrived, and may be files alone.
  */
-export function Composer({ workspace, snapshot, conversation, label, locale, renderAvatar, editing, reply, answering, focusToken, onClearEditing, onClearReply, onClearAnswering, onAnswered, onEditLast, onAddData }: ComposerProps): ReactElement {
+export function Composer({ workspace, snapshot, conversation, label, locale, renderAvatar, editing, reply, answering, focusToken, onClearEditing, onClearReply, onClearAnswering, onAnswered, onEditLast, onAddData, onAddVisualization }: ComposerProps): ReactElement {
   const t = useTeamsText(locale);
   const listId = useId();
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
@@ -401,16 +402,23 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
   const moved = botDmHandedOver(conversation, snapshot.bots) ? snapshot.bots.find(bot => sharedBotUsable(bot) && conversation.participants.includes(`shared_bot:${bot.sharedBotId}`)) : undefined;
   if (lock) return <div className="tw-composer tw-composer-locked"><p className="tw-readonly" role="status">{lock}</p>
     {reply && postingDenied ? <button type="button" onClick={onClearReply}>{t('common_cancel')}</button> : null}
+    {onAddVisualization ? <button type="button" className="tw-link" aria-haspopup="dialog" onClick={onAddVisualization}>
+      {t('teams_visualization_add')}
+    </button> : null}
     {moved ? <button type="button" disabled={snapshot.messageBusy} onClick={() => void workspace.openBotDm(moved)}>{t('tw_composer_new_chat')}</button> : null}</div>;
   return <form className="tw-composer" onSubmit={event => { event.preventDefault(); void send(); }} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={drop}>
     {contextBots.map(bot => <div key={bot.sharedBotId}>{!dmBot ? <b>{bot.name}</b> : null}<BotMemberDetails bot={bot} bots={snapshot.bots} locale={locale} conversation={conversation} busy={snapshot.messageBusy || !!editing || !!answering} onExample={dmBot ? example => workspace.fillExample(conversation.id, example) : undefined} /></div>)}
     <ComposerSurface className="tw-compose-box">
       {editing || reply || answering || targets.length > 0 || files.length > 0 || refused.length > 0 ? <div className="tw-compose-context">
-        {editing ? <div className="tw-context"><Icon name="edit" /><span>{t('teams_editing_message')}</span></div> : null}
+        {editing ? <div className="tw-context"><Icon name="edit" /><b className="tw-context-text">{t('teams_editing_message')}</b>
+          <button type="button" className="tw-icon-btn" aria-label={t('common_cancel')} title={t('common_cancel')}
+            onClick={() => { onClearEditing(); input.current?.focus(); }}><Icon name="x" /></button></div> : null}
         {reply ? <div className="tw-context"><Icon name="reply" /><span className="tw-context-text">{withSlot(t('teams_replying_to_fmt', SLOT), <b>{reply.author}</b>)}: {snippet(reply.message.recalled ? t('tw_composer_recalled') : reply.message.text)}</span>
-          <button type="button" className="tw-icon-btn" aria-label={t('teams_cancel_reply')} onClick={onClearReply}><Icon name="x" /></button></div> : null}
+          <button type="button" className="tw-icon-btn" aria-label={t('teams_cancel_reply')}
+            onClick={() => { onClearReply(); input.current?.focus(); }}><Icon name="x" /></button></div> : null}
         {answering ? <div className="tw-context"><Icon name="reply" /><span className="tw-context-text">{withSlot(t('tw_composer_answering_fmt', SLOT), <b>{answering.author}</b>)}{answering.question ? <>: {snippet(answering.question.text)}</> : null}</span>
-          <button type="button" className="tw-icon-btn" aria-label={t('teams_cancel_reply')} onClick={onClearAnswering}><Icon name="x" /></button></div> : null}
+          <button type="button" className="tw-icon-btn" aria-label={t('teams_cancel_reply')}
+            onClick={() => { onClearAnswering(); input.current?.focus(); }}><Icon name="x" /></button></div> : null}
         {targets.length && !answering ? <ul className="tw-targets" aria-label={t('teams_composer_bots_asked')}>
           {targets.map(key => <li key={key} className="tw-target">@{botName(key)}
             <button type="button" className="tw-icon-btn" aria-label={t('teams_composer_remove_bot_fmt', botName(key))} onClick={() => setTargets(old => old.filter(value => value !== key))}><Icon name="x" size={12} /></button></li>)}
@@ -463,15 +471,14 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
             canAttachVideo={allowMedia}
             onMention={canMention && ((roster.members.length > 0 && entities.length < MAX_MEMBER_MENTIONS)
               || (askable && targets.length < MAX_TARGETS)) ? insertMention : undefined}
+            onAddData={editing || answering ? undefined : onAddData}
+            onAddVisualization={onAddVisualization}
             onFormat={applyFormat} activeStyles={activeStyles} />
-          {!editing && !answering && onAddData ? <button type="button" className="tw-icon-btn" aria-label={t('tw_dataset_add')}
-            title={t('tw_dataset_add')} aria-haspopup="dialog" onClick={onAddData}><Icon name="dataset" /></button> : null}
         </div>
         {allowMedia && !editing && !answering && <VoiceComposer locale={locale} onBusy={setVoiceBusy}
           disabled={snapshot.messageBusy || unavailable || files.length >= ATTACHMENT_MESSAGE_FILES}
           onFile={file => setRefused(workspace.addFiles(conversation.id, [file], true))} />}
         {bytes > MESSAGE_BYTES * 0.9 ? <span className="tw-count" data-over={bytes > MESSAGE_BYTES} role="status">{bytes.toLocaleString(intlTag(locale))} / {MESSAGE_BYTES.toLocaleString(intlTag(locale))}</span> : null}
-        {editing ? <button type="button" onClick={onClearEditing}>{t('common_cancel')}</button> : null}
         <button type="submit" className="tw-primary tw-send" data-post={newPost || undefined} disabled={snapshot.messageBusy || unavailable || !sendable} aria-label={editing ? t('teams_message_save') : newPost ? postLabel : t('teams_message_send')}>
           {editing ? t('common_save') : newPost ? postLabel : <Icon name="arrowUp" />}
         </button>

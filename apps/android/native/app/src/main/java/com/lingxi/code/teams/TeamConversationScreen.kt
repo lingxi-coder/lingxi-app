@@ -26,7 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowDownward
-import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -83,10 +83,13 @@ import com.lingxi.code.theme.ConfirmDialog
 import com.lingxi.code.theme.ConversationLead
 import com.lingxi.code.theme.PersonAvatar
 import com.lingxi.code.theme.rememberReduceMotion
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.time.ZoneId
+
+private val ConversationContentWidth = 832.dp
 
 /** One entry of the stream list; the keys are stable across updates. */
 private sealed interface StreamItem {
@@ -184,7 +187,7 @@ internal fun TeamConversationScreen(
                     subtitle = conversationSubtitle(conversation, bots),
                     actionLabel = stringResource(R.string.teams_conversation_details),
                     onOpen = { showDetails = true },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).testTag(TeamsTags.INFO),
                 ) { ConversationLead(conversation, members, bots, uid, strings, 40.dp, label) }
                 // A friendship's Bot chat (D22) has no link of its own: its pair team is not one Teams opens.
                 val shareLink = if (team.id.startsWith("f_")) null else TeamShareLinks.conversation(team.id, conversation)
@@ -192,7 +195,6 @@ internal fun TeamConversationScreen(
                     val context = androidx.compose.ui.platform.LocalContext.current
                     IconButton(onClick = { TeamShareLinks.share(context, shareLink, label) }, modifier = Modifier.testTag(TeamsTags.SHARE_LINK)) { Icon(Icons.Outlined.Share, stringResource(R.string.teams_share_link)) }
                 }
-                IconButton(onClick = { showDetails = true }, modifier = Modifier.testTag(TeamsTags.INFO)) { Icon(Icons.Outlined.Info, stringResource(R.string.teams_conversation_details)) }
             } else {
                 Text(
                     creation?.let { (it.optJSONObject("payload") ?: it).optString("title").takeIf(String::isNotBlank) }
@@ -283,7 +285,14 @@ private fun ConversationHeaderIdentity(
     ) {
         avatar()
         Column(Modifier.weight(1f)) {
-            Text(label, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    label, Modifier.weight(1f, fill = false).semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -300,6 +309,7 @@ internal fun conversationSubtitle(conversation: TeamMessageConversation, bots: L
         ).joinToString(" · ").ifEmpty { null }
     }
     "bot_dm" -> bots.firstOrNull { it.sharedBotId == conversation.sharedBotId }?.let { botAvailabilityText(it) }
+    "dm" -> stringResource(R.string.teams_label_direct)
     else -> null
 }
 
@@ -503,6 +513,7 @@ private fun ConversationBody(
     var editingId by remember(conversationId) { mutableStateOf<String?>(null) }
     val replyTo = draft.replyToId?.let { byId[it] }
     val editing = editingId?.let { byId[it] }
+    var composerFocusRequest by remember(uid, inboxRef) { mutableIntStateOf(0) }
     fun setDraft(next: ComposerDraft) { workspace.setDraft(conversationId, next) }
     fun personName(id: String) = members.firstOrNull { it.uid == id }?.displayName?.takeIf { it.isNotEmpty() } ?: if (id == uid) strings.you else strings.member
     // U3: the signed-in person reads "You" in the stream and in "Replying to", whatever their display name.
@@ -533,16 +544,44 @@ private fun ConversationBody(
     val fileRefusals by workspace.fileRefusals.collectAsState()
     val fileKey = workspace.draftKey(conversationId)
     val files = if (carriesFiles) draftFiles[fileKey].orEmpty() else emptyList()
+    val canShareResources = online && "user:$uid" in conversation.participants
+    val canAddResources = canShareResources && editing == null
+    var showDataset by remember(uid, inboxRef) { mutableStateOf(false) }
+    var showVisualization by remember(uid, inboxRef) { mutableStateOf(false) }
+    val messagingModel = workspace.messagingModel
+    var visualizationAudience by remember(uid, inboxRef, messagingModel) { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(inboxRef, messagingModel, canShareResources, conversation.kind) {
+        visualizationAudience = null
+        if (canShareResources && conversation.kind == "channel") {
+            visualizationAudience = try { messagingModel.visualization(conversationId, objectOf("action" to "audience")) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        }
+    }
+    LaunchedEffect(canAddResources) {
+        if (!canAddResources) {
+            showDataset = false
+            showVisualization = false
+        }
+    }
+    if (canAddResources && showDataset) {
+        TeamDatasetShareDialog(conversation, messagingModel, ::personName) { showDataset = false }
+    }
+    if (canAddResources && showVisualization) visualizationAudience?.let { audience ->
+        TeamVisualizationComposer(conversationId, messagingModel, ::personName, audience, close = { showVisualization = false })
+    }
     // Small copies of the pictures shown, in memory, for as long as this conversation is open.
     val pictures = remember(conversationId) { mutableStateMapOf<String, androidx.compose.ui.graphics.ImageBitmap>() }
 
-    Column(modifier) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+    Column(
+        modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLowest),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.weight(1f).widthIn(max = ConversationContentWidth).fillMaxWidth()) {
             if (thread == null || !openingReady) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.teams_loading_messages), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             else if (messages.isEmpty() && outbox.isEmpty()) TeamsMessageState(stringResource(R.string.teams_preview_none), body = stringResource(R.string.teams_empty_thread_hint))
             else LazyColumn(
-                Modifier.fillMaxSize().nestedScroll(openingScroll)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest).testTag(TeamsTags.STREAM),
+                Modifier.fillMaxSize().nestedScroll(openingScroll).testTag(TeamsTags.STREAM),
                 state = listState,
                 contentPadding = PaddingValues(vertical = 8.dp),
                 verticalArrangement = Arrangement.Bottom,
@@ -574,8 +613,8 @@ private fun ConversationBody(
                         is StreamItem.Msg -> Column {
                             MessageCell(
                                 item, uid, viewer, pendingWaits, ::personName, conversation, bots, members, strings, messaging, tick, byId, ::authorOf, workspace, pictures,
-                                onReply = { setDraft(draft.copy(replyToId = it.id)); editingId = null },
-                                onEdit = { editingId = it.id; setDraft(draft.copy(replyToId = null)) },
+                                onReply = { setDraft(draft.copy(replyToId = it.id)); editingId = null; composerFocusRequest++ },
+                                onEdit = { editingId = it.id; setDraft(draft.copy(replyToId = null)); composerFocusRequest++ },
                                 onRecall = onRecall, onCopy = { copyText(it.text) }, onArtifact = { workspace.messagingModel.openArtifact(it) }, onRefreshTask = { workspace.messagingModel.refreshTask(it) }, onCancelTask = { workspace.messagingModel.cancelTask(it) }, onReviewTask = { reviewing = it },
                                 onDecideWait = { waitId, taskId, approve, ids -> workspace.messagingModel.decideWait(waitId, taskId, approve, ids) },
                                 held = held,
@@ -605,8 +644,11 @@ private fun ConversationBody(
                         unseen = 0
                     }
                 },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).testTag(TeamsTags.PILL),
-                shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, shadowElevation = 4.dp,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp).testTag(TeamsTags.PILL),
+                shape = CircleShape,
+                color = if (unseen > 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                contentColor = if (unseen > 0) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                shadowElevation = 4.dp,
             ) { JumpPill(unseen) }
         }
         // The replies that wait could not be read: the cards would show no draft and no buttons, so say why.
@@ -616,18 +658,8 @@ private fun ConversationBody(
             TeamBotMemberInfo(
                 bot, bots = bots, enabled = editing == null && draft == ComposerDraft() && files.isEmpty() && lock == ComposerLock.None,
                 onExample = { example -> workspace.botEntryContext(uid)?.let { workspace.seedBotExample(it, conversationId, example) } },
-                modifier = Modifier.padding(horizontal = 16.dp), conversation = conversation,
+                modifier = Modifier.widthIn(max = ConversationContentWidth).padding(horizontal = 16.dp), conversation = conversation,
             )
-        }
-        if (!messaging.offline && editing == null && "user:$uid" in conversation.participants) {
-            if (conversation.kind == "channel") {
-                TeamVisualizationComposerButton(conversation.id, workspace.messagingModel) { id ->
-                    members.firstOrNull { it.uid == id }?.displayName?.takeIf(String::isNotBlank) ?: id
-                }
-            }
-            TeamDatasetShareButton(conversation, workspace.messagingModel) { id ->
-                members.firstOrNull { it.uid == id }?.displayName?.takeIf(String::isNotBlank) ?: id
-            }
         }
         TeamComposer(
             conversation = conversation, label = label, uid = uid, messaging = messaging, draft = draft, members = members,
@@ -635,6 +667,10 @@ private fun ConversationBody(
             onDraft = ::setDraft, onCancelReply = { setDraft(draft.copy(replyToId = null)) }, onCancelEdit = { editingId = null },
             voiceTarget = workspace.draftKey(conversationId),
             readDraft = { workspace.draft(conversationId) },
+            modifier = Modifier.widthIn(max = ConversationContentWidth),
+            onAddData = if (canAddResources) ({ showDataset = true }) else null,
+            onAddVisualization = if (canAddResources && visualizationAudience != null) ({ showVisualization = true }) else null,
+            focusRequest = composerFocusRequest,
             onSend = { text, targets, mentions, formats, done ->
                 val editingMessage = editing
                 val submittedDraft = workspace.draft(conversationId)
@@ -670,12 +706,17 @@ private fun LazyListState.isAtBottom(): Boolean {
 
 @Composable
 private fun JumpPill(unseen: Int) {
-    Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Icon(Icons.Outlined.ArrowDownward, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-        Text(
-            if (unseen > 0) stringResource(R.string.teams_new_messages_pill_fmt, unseen) else stringResource(R.string.teams_jump_latest),
-            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer,
+    Row(
+        Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    ) {
+        Icon(
+            Icons.Outlined.ArrowDownward,
+            if (unseen == 0) stringResource(R.string.teams_jump_latest) else null,
+            Modifier.size(18.dp),
         )
+        if (unseen > 0) Text(stringResource(R.string.teams_new_messages_pill_fmt, unseen), style = MaterialTheme.typography.labelLarge)
     }
 }
 

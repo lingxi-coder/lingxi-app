@@ -1,6 +1,7 @@
 package com.lingxi.code.teams
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.HorizontalDivider
@@ -24,6 +26,7 @@ import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
@@ -37,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
@@ -83,21 +87,27 @@ internal fun TeamComposer(
     /** What the unsent message belongs to (the workspace's draft key). Words spoken into the box are for it alone. Null: no microphone here. */
     voiceTarget: String? = null,
     readDraft: () -> ComposerDraft = { draft },
+    onAddData: (() -> Unit)? = null,
+    onAddVisualization: (() -> Unit)? = null,
+    focusRequest: Int = 0,
 ) {
     val bots = messaging.bots
     val lock = TeamsComposeLogic.composerLock(uid, conversation.kind, conversation.participants, bots, messaging.botsLoaded, messaging.botsFailed, conversation.readers)
     if (lock != ComposerLock.None) {
         Surface(modifier.fillMaxWidth().testTag(TeamsTags.COMPOSER_LOCK), color = MaterialTheme.colorScheme.surfaceVariant) {
-            Text(
-                stringResource(when (lock) {
-                    ComposerLock.OwnerReading -> R.string.teams_composer_lock_owner_reading
-                    ComposerLock.BotHandedOver -> R.string.teams_composer_lock_bot_handed_over
-                    ComposerLock.BotUnverified -> R.string.teams_composer_lock_bot_unverified
-                    ComposerLock.BotChecking -> R.string.teams_composer_lock_bot_checking
-                    else -> R.string.teams_composer_lock_bot_unavailable
-                }),
-                Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column(Modifier.padding(16.dp)) {
+                Text(
+                    stringResource(when (lock) {
+                        ComposerLock.OwnerReading -> R.string.teams_composer_lock_owner_reading
+                        ComposerLock.BotHandedOver -> R.string.teams_composer_lock_bot_handed_over
+                        ComposerLock.BotUnverified -> R.string.teams_composer_lock_bot_unverified
+                        ComposerLock.BotChecking -> R.string.teams_composer_lock_bot_checking
+                        else -> R.string.teams_composer_lock_bot_unavailable
+                    }),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (onAddData != null) TextButton(onClick = onAddData) { Text(stringResource(R.string.teams_dataset_title)) }
+            }
         }
         return
     }
@@ -225,7 +235,6 @@ internal fun TeamComposer(
     }
 
     Column(modifier.fillMaxWidth()) {
-        HorizontalDivider()
         val openVoiceSettings = LocalOpenVoiceSettings.current
         voice?.guidance?.let { AudioSetupBanner(it, onConfigure = openVoiceSettings, onDismiss = voice.dismiss) }
         if (voice?.listening == true) TeamVoiceListening()
@@ -282,7 +291,11 @@ internal fun TeamComposer(
         }
         ComposerInputSurface(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             if (editing != null || replyTo != null) {
-                Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer).padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                         Text(
                             if (editing != null) stringResource(R.string.teams_editing_message) else stringResource(R.string.teams_replying_to_fmt, replyAuthor),
@@ -293,7 +306,9 @@ internal fun TeamComposer(
                         // An edit never asks a Bot (rule 8): said while a message is edited where Bots can be.
                         if (editing != null && conversation.kind != "dm") Text(stringResource(R.string.teams_edit_no_notify_hint), Modifier.testTag("teams.composer.editnotify"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    IconButton(onClick = { if (editing != null) onCancelEdit() else onCancelReply() }) { Icon(Icons.Outlined.Close, stringResource(R.string.teams_cancel_reply)) }
+                    IconButton(onClick = { if (editing != null) onCancelEdit() else onCancelReply() }) {
+                        Icon(Icons.Outlined.Close, stringResource(if (editing != null) R.string.common_cancel else R.string.teams_cancel_reply))
+                    }
                 }
             }
             if (draft.targets.isNotEmpty() && editing == null && !answeringWait) {
@@ -328,6 +343,9 @@ internal fun TeamComposer(
             if (staleTargets.isNotEmpty() || staleBotDm) Text(stringResource(R.string.teams_error_bot_access_changed), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             val palette = LingXiTheme.palette
             val focus = remember { FocusRequester() }
+            LaunchedEffect(focusRequest) {
+                if (focusRequest != 0) focus.requestFocus()
+            }
             val placeholder = if (editing != null) stringResource(R.string.teams_composer_edit_hint)
                 else stringResource(R.string.teams_composer_hint_fmt, if (conversation.kind == "channel") "#$label" else label)
             BasicTextField(
@@ -365,6 +383,8 @@ internal fun TeamComposer(
                     TeamAttachButton(
                         enabled = !messaging.submitting && !voiceBusy,
                         allowMedia = allowMedia, onDictate = if (allowMedia && voice != null) ({ voice.toggle() }) else null,
+                        onAddData = onAddData,
+                        onAddVisualization = onAddVisualization,
                         onChosen = onChooseFiles,
                         canAttach = files.size < TeamAttachments.MESSAGE_FILES,
                         draftSizes = files.map { it.byteLength },

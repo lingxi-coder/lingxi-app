@@ -9,12 +9,14 @@ const actions = [
   ['underline', 'U', 'tw_format_underline'], ['strikeThrough', 'S', 'tw_format_strike'],
 ] as const;
 
-export function ComposerActions({ locale, onOpen, onAttach, onMention, onFormat, activeStyles, canAttachVideo }: {
+export function ComposerActions({ locale, onOpen, onAttach, onMention, onAddData, onAddVisualization, onFormat, activeStyles, canAttachVideo }: {
   locale: string;
   onOpen(): void;
   onAttach?: (kind: 'photos' | 'video' | 'files') => void;
   canAttachVideo?: boolean;
   onMention?: () => void;
+  onAddData?: () => void;
+  onAddVisualization?: () => void;
   onFormat(action: FormatAction): void;
   activeStyles: number;
 }) {
@@ -43,7 +45,7 @@ export function ComposerActions({ locale, onOpen, onAttach, onMention, onFormat,
     };
   }, [menu]);
 
-  const hasAddActions = Boolean(onAttach || onMention);
+  const hasAddActions = Boolean(onAttach || onMention || onAddData || onAddVisualization);
   const open = () => {
     onOpen();
     setMenu(hasAddActions ? 'add' : 'format');
@@ -81,10 +83,10 @@ export function ComposerActions({ locale, onOpen, onAttach, onMention, onFormat,
     event.stopPropagation();
   };
 
-  const attach = (kind: 'photos' | 'video' | 'files') => {
-    setMenu(undefined);
+  const openFromTrigger = (action: () => void) => {
     trigger.current?.focus();
-    onAttach?.(kind);
+    setMenu(undefined);
+    action();
   };
   const label = t('tw_composer_add');
   const format = t('tw_composer_format');
@@ -99,19 +101,25 @@ export function ComposerActions({ locale, onOpen, onAttach, onMention, onFormat,
     {menu ? <div id={id} role="menu" aria-label={menu === 'add' ? label : format} className="tw-compose-menu" data-page={menu} key={menu}>
       {menu === 'add' ? <>
         {onAttach ? <>
-          <button type="button" role="menuitem" tabIndex={-1} onClick={() => attach('photos')}>
+          <button type="button" role="menuitem" tabIndex={-1} onClick={() => openFromTrigger(() => onAttach('photos'))}>
             <span className="tw-compose-menu-icon"><Icon name="image" size={17} /></span>{t('teams_file_add_photos')}
           </button>
-          {canAttachVideo && <button type="button" role="menuitem" tabIndex={-1} onClick={() => attach('video')}>
+          {canAttachVideo && <button type="button" role="menuitem" tabIndex={-1} onClick={() => openFromTrigger(() => onAttach('video'))}>
             <span className="tw-compose-menu-icon"><Icon name="playCircle" size={17} /></span>{t('teams_media_add_video')}
           </button>}
           <button type="button" role="menuitem" tabIndex={-1} title={t('tw_composer_attach')}
-            onClick={() => attach('files')}>
+            onClick={() => openFromTrigger(() => onAttach('files'))}>
             <span className="tw-compose-menu-icon"><Icon name="clip" size={17} /></span>{t('teams_file_add_documents')}
           </button>
         </> : null}
         {onMention ? <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setMenu(undefined); onMention(); }}>
           <span className="tw-compose-menu-icon" aria-hidden="true">@</span>{t('teams_composer_mention')}
+        </button> : null}
+        {onAddData ? <button type="button" role="menuitem" tabIndex={-1} aria-haspopup="dialog" onClick={() => openFromTrigger(onAddData)}>
+          <span className="tw-compose-menu-icon"><Icon name="dataset" size={17} /></span>{t('tw_dataset_add')}
+        </button> : null}
+        {onAddVisualization ? <button type="button" role="menuitem" tabIndex={-1} aria-haspopup="dialog" onClick={() => openFromTrigger(onAddVisualization)}>
+          <span className="tw-compose-menu-icon"><Icon name="views" size={17} /></span>{t('teams_visualization_add')}
         </button> : null}
         <button type="button" role="menuitem" tabIndex={-1} aria-haspopup="menu" onClick={() => setMenu('format')}>
           <span className="tw-compose-menu-icon tw-compose-menu-letters" aria-hidden="true">Aa</span>{format}

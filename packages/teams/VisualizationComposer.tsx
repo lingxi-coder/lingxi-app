@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DATA_PROTOCOL_VERSION } from './dataset-resource.js';
 import type { TeamsApi } from './index.js';
 import { VisualizationSurface } from './VisualizationSurface.js';
@@ -12,10 +12,12 @@ const safeAlias = /^[A-Za-z0-9_-]{1,64}$/u;
 const list = (input: string) => [...new Set(input.split(',').map(value => value.trim()).filter(Boolean))];
 const errorCode = (error: unknown) => error instanceof Error ? error.message : 'VISUALIZATION_UNAVAILABLE';
 
-export function VisualizationComposer({ api, scope, locale, source, participantName, onPublished, forward }: {
+export function VisualizationComposer({ api, scope, locale, source, participantName, onPublished, forward, enabled = true, children }: {
   api: TeamsApi; scope: VisualizationScope; locale: string; source?: VisualizationBundle;
   participantName(uid: string): string; onPublished?(): void;
   forward?: { targets: { id: string; title: string }[]; close(): void };
+  enabled?: boolean;
+  children?(open?: () => void): ReactNode;
 }) {
   const labels = visualizationLabels(locale), heading = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -49,10 +51,11 @@ export function VisualizationComposer({ api, scope, locale, source, participantN
   useEffect(() => {
     let alive = true;
     setAudience(undefined);
+    if (!enabled) return;
     void visualizationRequest<VisualizationAudience>(api, { teamId, conversationId, generation }, { action: 'audience' })
       .then(value => { if (alive) setAudience(value); }, failure => { if (alive && forwarding) setError(errorCode(failure)); });
     return () => { alive = false; };
-  }, [api, teamId, conversationId, generation, forwarding]);
+  }, [api, teamId, conversationId, generation, forwarding, enabled]);
   useEffect(() => { if (forwarding && !dialog.current?.open) dialog.current?.showModal(); }, [forwarding]);
 
   async function discover(next: Location, targetId = conversationId, after?: string) {
@@ -138,12 +141,14 @@ export function VisualizationComposer({ api, scope, locale, source, participantN
     } finally { setBusy(false); }
   }
 
-  if (!audience && !forward) return null;
+  const canPublish = enabled && audience !== undefined;
+  const open = () => {
+    dialog.current?.showModal();
+    void discover('mine');
+  };
   return <>
-    {!forward && <button type="button" className="tw-link" onClick={() => {
-      dialog.current?.showModal(); void discover('mine');
-    }}>{labels.add}</button>}
-    <dialog className="tw-dialog tw-data-record" ref={dialog} aria-labelledby={heading}
+    {children?.(canPublish ? open : undefined)}
+    {(canPublish || forwarding) && <dialog className="tw-dialog tw-data-record" ref={dialog} aria-labelledby={heading}
       onCancel={event => { if (busy) event.preventDefault(); }}
       onClose={() => { setPreview(undefined); ++sequence.current; forward?.close(); }}>
       <div className="tw-dialog-panel">
@@ -207,6 +212,6 @@ export function VisualizationComposer({ api, scope, locale, source, participantN
           </button>
         </form>
       </div>
-    </dialog>
+    </dialog>}
   </>;
 }

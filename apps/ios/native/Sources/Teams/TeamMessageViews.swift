@@ -188,6 +188,7 @@ struct TeamMessageCell: View {
     let onReply: ((TeamMessage) -> Void)?
     let onEdit: ((TeamMessage) -> Void)?
     let onRecall: ((TeamMessage) -> Void)?
+    var showsReadReceipt = false
 
     private var recalled: Bool { message.recalled == true }
 
@@ -214,6 +215,9 @@ struct TeamMessageCell: View {
                         .modifier(TeamBubbleSurface(own: own, grouped: grouped))
                 }
                 cards
+                if showsReadReceipt {
+                    Text("inbox_read_receipt").font(.caption2).foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: bot ? 700 : 520, alignment: own ? .trailing : .leading)
             .layoutPriority(1)
@@ -228,7 +232,7 @@ struct TeamMessageCell: View {
             }
         }
         .onChange(of: recalled) { _, recalled in if recalled { openedDataset = false } }
-        .inboxReadCovered(openedReport != nil || openedDataset)
+        .inboxReadCovered(openedDataset)
         .frame(maxWidth: 832)
         .frame(maxWidth: .infinity)
         .contextMenu {

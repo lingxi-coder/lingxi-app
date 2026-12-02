@@ -434,6 +434,25 @@ try {
     writeFileSync(join(screenshots, 'chat-message-list.png'), (await win.webContents.capturePage()).toPNG());
   }
   if (process.env.LINGXI_TEST_TEAMS_CHAT_CHROME === '1') {
+    const add = '.tw-compose-leading .tw-compose-add';
+    const openComposerDialog = async label => {
+      const trigger = `document.querySelector(${JSON.stringify(add)})`;
+      await run(`${trigger}.focus()`);
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Down' });
+      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Down' });
+      const action = `Array.from(document.querySelectorAll('.tw-compose-menu [role="menuitem"]')).find(button => button.textContent.trim() === ${JSON.stringify(label)})`;
+      await wait(`Boolean(${action}) && document.activeElement.matches('.tw-compose-menu [role="menuitem"]')`);
+      await run(`${action}.click()`);
+      await wait(`document.querySelector('dialog.tw-data-record[open] h2')?.textContent === ${JSON.stringify(label)}`);
+    };
+    const closeComposerDialog = async () => {
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+      await wait(`!document.querySelector('dialog.tw-data-record[open]') && document.activeElement.matches(${JSON.stringify(add)})`);
+    };
+    assert.doesNotMatch(await run(`document.querySelector('.desktop-window-toolbar .tw-conv-head').innerText`), /Add visualization/);
+    await openComposerDialog('Add visualization');
+    await closeComposerDialog();
     await setViewport(1280, 570);
     await click(channelDetails);
     await wait(`document.querySelector('.tw-drawer')`);
@@ -459,15 +478,9 @@ try {
     await click(row('dm-bob'));
     await wait(`document.querySelector('${row('dm-bob')}[aria-current="page"]')`);
     assert.doesNotMatch(await run(`document.querySelector('.desktop-window-toolbar .tw-conv-head').innerText`), /Add data|Platform readable/);
-    const addData = '.tw-compose-leading button[aria-label="Add data"]';
-    await wait(`document.querySelector(${JSON.stringify(addData)})`);
-    await run(`document.querySelector(${JSON.stringify(addData)}).focus()`);
-    await click(addData);
-    await wait(`document.querySelector('dialog.tw-data-record[open] h2')?.textContent === 'Add data'`);
+    await openComposerDialog('Add data');
     await wait(`window.fixtureCalls.some(([method, request]) => method === 'datasets' && request.command?.action === 'discover')`);
-    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
-    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-    await wait(`!document.querySelector('dialog.tw-data-record[open]') && document.activeElement === document.querySelector(${JSON.stringify(addData)})`);
+    await closeComposerDialog();
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ chatChrome: true }));
     win.destroy(); app.exit(0);

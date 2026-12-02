@@ -30,14 +30,7 @@ import org.json.JSONObject
 private data class DatasetChoice(val id: String, val title: String, val fields: List<String>, val digest: String, val people: List<String>, val live: Boolean)
 
 @Composable
-internal fun TeamDatasetShareButton(conversation: TeamMessageConversation, model: TeamMessagingModel, person: (String) -> String) {
-    var open by remember(conversation.id) { mutableStateOf(false) }
-    TextButton(onClick = { open = true }) { Text(stringResource(R.string.teams_dataset_title)) }
-    if (open) TeamDatasetShareDialog(conversation, model, person) { open = false }
-}
-
-@Composable
-private fun TeamDatasetShareDialog(
+internal fun TeamDatasetShareDialog(
     conversation: TeamMessageConversation,
     model: TeamMessagingModel,
     person: (String) -> String,

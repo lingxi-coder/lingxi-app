@@ -6,17 +6,15 @@ struct TeamInboxRoute: Equatable {
     let verifiedMessageID: String?
 }
 
-/// The five tabs of the app shell (spec D1; Friends: docs/FRIENDS-CLIENTS.md D1): Chats is the chat-first screen
-/// with its drawer, unchanged inside; Bots, Teams, Friends and Settings own one `NavigationStack` each.
+/// Stable restoration and route keys. Teams is presented from Messages.
 enum AppTab: String, CaseIterable, Hashable, Sendable {
-    case chats, notifications, bots, teams, friends, settings
-    static let destinations: [AppTab] = [.chats, .notifications, .bots, .teams, .friends]
+    case chats, projects, friends, bots, cron, notifications, settings, teams
+    static let destinations: [AppTab] = [.chats, .projects, .friends, .bots, .cron, .notifications, .settings]
+    var drawerSection: AppTab { self == .teams ? .chats : self }
 }
 
 extension EnvironmentValues {
-    /// `true` at >= 840 pt (`TabLogic.wideBreakpoint`), measured once by `TabShell` on the window (D3).
-    /// Panes inside the tabs (Bots / Teams / Friends / Settings two-pane) read this instead of measuring themselves.
-    /// The shell draws a rail at this breakpoint and hides the native TabView bar.
+    /// Available content width after reserving the persistent main sidebar.
     @Entry var isWideLayout = false
 }
 

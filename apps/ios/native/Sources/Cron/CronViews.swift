@@ -63,13 +63,7 @@ struct CronRootView: View {
     private var taskList: some View {
         CronListView(repository: repository)
             .toolbar {
-                if let onDismiss {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(String(localized: "common_close")) {
-                            if repository.hasUnsavedChanges { closeAlert = true } else { onDismiss() }
-                        }
-                    }
-                }
+                ToolbarItem(placement: .topBarLeading) { MainDrawerButton() }
             }
     }
 

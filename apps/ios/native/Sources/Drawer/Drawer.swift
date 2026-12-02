@@ -32,7 +32,6 @@ struct Drawer: View {
     let openCron: (String?, String?) -> Void
     let openProjects: () -> Void
     let openProject: (String) -> Void
-    let closeSidebar: () -> Void
     let onOpenSession: (ConversationScope, SessionMode, String, String?) -> Void
     let onToggleSessionPinned: (String) -> Void
     let onContinueInMode: (ConversationScope, String, SessionMode, SessionMode) -> Void
@@ -64,7 +63,6 @@ struct Drawer: View {
         openCron: @escaping (String?, String?) -> Void = { _, _ in },
         openProjects: @escaping () -> Void = {},
         openProject: @escaping (String) -> Void = { _ in },
-        closeSidebar: @escaping () -> Void,
         onOpenSession: @escaping (ConversationScope, SessionMode, String, String?) -> Void,
         onToggleSessionPinned: @escaping (String) -> Void = { _ in },
         onContinueInMode: @escaping (ConversationScope, String, SessionMode, SessionMode) -> Void = { _, _, _, _ in },
@@ -89,7 +87,6 @@ struct Drawer: View {
         self.openCron = openCron
         self.openProjects = openProjects
         self.openProject = openProject
-        self.closeSidebar = closeSidebar
         self.onOpenSession = onOpenSession
         self.onToggleSessionPinned = onToggleSessionPinned
         self.onContinueInMode = onContinueInMode
@@ -209,20 +206,8 @@ struct Drawer: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { t.sidebarBg.ignoresSafeArea() }
         .onAppear { source.listSessions() }
-        .navigationTitle(String(localized: "app_name"))
+        .navigationTitle("session_details_workspace")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if horizontalSizeClass == .compact {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: closeSidebar) {
-                        Label("drawer_close_sidebar_a11y", systemImage: "xmark")
-                            .labelStyle(.iconOnly)
-                    }
-                    .accessibilityIdentifier("drawer.close")
-                }
-            }
-        }
-        .navigationSplitViewColumnWidth(min: 300, ideal: 330, max: 420)
     }
 
     // MARK: search

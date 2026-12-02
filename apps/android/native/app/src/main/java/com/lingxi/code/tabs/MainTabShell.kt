@@ -1,52 +1,15 @@
 package com.lingxi.code.tabs
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarDefaults
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailDefaults
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -55,12 +18,10 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
+import com.lingxi.code.AdaptiveConversationDrawer
 import com.lingxi.code.R
 import com.lingxi.code.bots.BotsBadge
 import com.lingxi.code.bots.BotsTab
@@ -70,31 +31,27 @@ import com.lingxi.code.components.UiTags
 import com.lingxi.code.friends.FriendsBadge
 import com.lingxi.code.friends.FriendsTab
 import com.lingxi.code.inbox.ConversationUnread
+import com.lingxi.code.inbox.LocalInboxSurfaceCovered
 import com.lingxi.code.settings.SettingsRoutes
 import com.lingxi.code.teams.LocalOpenVoiceSettings
 import com.lingxi.code.teams.TeamsBadge
 import com.lingxi.code.teams.TeamsTab
-import com.lingxi.code.theme.rememberReduceMotion
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
-/** The one wide breakpoint (decision D3): the rail, the persistent drawer and every two-pane tab switch here. */
 internal val WideBreakpoint = 840.dp
+private val sidebarWidth = 232.dp
+internal val LocalBackToMessages = staticCompositionLocalOf<(() -> Unit)?> { null }
+private val LocalOpenMainDrawer = staticCompositionLocalOf<(() -> Unit)?> { null }
 
-/**
- * The app shell: five tabs behind a Material 3 bottom bar (a rail from [WideBreakpoint] up).
- *
- * - **Chats** ([chats], the existing `RootScreen`) is always composed: it owns the live engine, the
- *   transcript and the drawer. When another tab is selected it is still measured but not placed,
- *   has no semantics, and its `BackHandler`s are parked on an inert dispatcher.
- * - **Bots / Teams / Friends / Settings** are composed while selected and restored through a
- *   `SaveableStateHolder`, so each keeps its own stack.
- * - The bar shows by [TabLogic.tabBarVisible]; its height is subtracted from the bottom system-bar
- *   inset that the content below would otherwise pad a second time.
- * - Back: the selected tab's own handlers first, then "select Chats"; Chats keeps its behaviour.
- *
- * [overlayOpen] is true while a full-screen overlay drawn above the shell (onboarding, the
- * terminal, the import preview) covers the bar.
- */
+@Composable
+internal fun MainDrawerButton() {
+    val open = LocalOpenMainDrawer.current ?: return
+    IconButton(onClick = open, modifier = Modifier.testTag("navigation.open")) {
+        Icon(androidx.compose.material.icons.Icons.Default.Menu, stringResource(R.string.drawer_open_sidebar_a11y))
+    }
+}
+
 @Composable
 internal fun MainTabShell(
     state: TabShellState,
@@ -111,90 +68,80 @@ internal fun MainTabShell(
     chatsBadge: StateFlow<Int> = emptyChatBadge,
     notificationCount: Int = 0,
     notifications: @Composable (Modifier) -> Unit = {},
+    messagesAtRoot: Boolean = true,
+    onMessages: () -> Unit = { state.onTabClick(AppTab.Chats) },
 ) {
     val botsCount by botsBadge.collectAsState()
     val teamsUnread by teamsBadge.collectAsState()
     val friendsCount by friendsBadge.collectAsState()
     val chatsCount by chatsBadge.collectAsState()
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val selected = state.selected
+    val covered = overlayOpen || (selected.usesLocalHost && state.chatsFullScreenOverlay)
+    val keyboard = LocalSoftwareKeyboardController.current
+    val open: () -> Unit = { keyboard?.hide(); scope.launch { drawer.open() } }
+    val close: () -> Unit = { scope.launch { drawer.close() } }
+    var revealing by remember { mutableStateOf(false) }
+
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val wide = maxWidth >= WideBreakpoint
-        val density = LocalDensity.current
-        val ime = WindowInsets.ime
-        val keyboardVisible by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
-        val selected = state.selected
-        val fullScreenOverlay = overlayOpen || (selected == AppTab.Chats && state.chatsFullScreenOverlay)
-        val barVisible = TabLogic.tabBarVisible(
-            wide = wide,
-            depth = state.depthOf(selected),
-            keyboardVisible = keyboardVisible,
-            drawerOpen = state.chatsDrawerOpen,
-            selectedTab = selected,
-            overlayOpen = fullScreenOverlay,
-        )
-
-        // The bar pads the bottom system-bar inset itself, so the content above it must not pad it
-        // again: it consumes as much of that inset as the bar currently covers (a smooth hand-over
-        // while the bar slides in or out). Next to the rail the content consumes the start inset.
-        var barHeightPx by remember { mutableIntStateOf(0) }
-        val navigationBarInsets by rememberUpdatedState(NavigationBarDefaults.windowInsets)
-        val railStartInsets by rememberUpdatedState(NavigationRailDefaults.windowInsets.only(WindowInsetsSides.Start))
-        val phoneLayout by rememberUpdatedState(!wide)
-        val railShown by rememberUpdatedState(wide && barVisible)
-        val barConsumed = remember {
-            BarConsumedInsets(navigationBar = { navigationBarInsets }, barHeightPx = { if (phoneLayout) barHeightPx else 0 })
+        val persistent = maxWidth >= WideBreakpoint
+        val showSidebar = persistent && !covered
+        val featureWide = maxWidth - (if (showSidebar) sidebarWidth else 0.dp) >= WideBreakpoint
+        val root = TabLogic.drawerAvailable(selected, state.depthOf(selected), messagesAtRoot, covered)
+        LaunchedEffect(selected, covered, persistent, root) {
+            if (drawer.targetValue == DrawerValue.Open || drawer.isOpen) drawer.snapTo(DrawerValue.Closed)
         }
-        val railConsumed = remember { RailConsumedInsets(railStart = { railStartInsets }, shown = { railShown }) }
-
-        CompositionLocalProvider(
-            LocalWideLayout provides wide,
-            LocalTabHost provides state,
-            LocalTabReselects provides state.reselects,
-        ) {
-            // Only roots leave their tab. Pushed screens and overlays own Back independently of
-            // callback registration order across recompositions.
-            BackHandler(enabled = selected != AppTab.Chats && state.depthOf(selected) == 0 && !fullScreenOverlay) {
-                state.select(AppTab.Chats)
-            }
-            Row(Modifier.fillMaxSize()) {
-                if (wide && barVisible) {
-                    TabRail(selected, botsCount, teamsUnread, friendsCount, chatsCount, notificationCount, state::onTabClick)
-                }
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    TabBodies(
-                        state = state,
-                        chats = chats,
-                        settings = settings,
-                        bots = bots,
-                        teams = teams,
-                        friends = friends,
-                        notifications = notifications,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .consumeWindowInsets(railConsumed)
-                            .consumeWindowInsets(barConsumed),
-                    )
-                    if (!wide) {
-                        PhoneBar(
-                            visible = barVisible,
-                            keyboardVisible = keyboardVisible,
-                            selected = selected,
-                            botsCount = botsCount,
-                            teamsUnread = teamsUnread,
-                            friendsCount = friendsCount,
-                            chatsCount = chatsCount,
-                            notificationCount = notificationCount,
-                            onSelect = state::onTabClick,
-                            onHeightChanged = { barHeightPx = it },
-                        )
+        CompositionLocalProvider(LocalWideLayout provides persistent, LocalTabHost provides state, LocalTabReselects provides state.reselects) {
+            AdaptiveConversationDrawer(
+                drawerState = drawer,
+                scrimColor = DrawerDefaults.scrimColor,
+                enabled = !covered,
+                gesturesEnabled = root,
+                persistentWidth = sidebarWidth,
+                onOpenOrOpeningChange = { revealing = it },
+                drawerContent = {
+                    val navLabel = stringResource(R.string.tabs_navigation_a11y)
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Column(Modifier.width(if (persistent) sidebarWidth else 288.dp).fillMaxHeight()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
+                            .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 16.dp)
+                            .testTag("navigation.drawer").semantics { contentDescription = navLabel }) {
+                            AppTab.destinations.forEach { item ->
+                                val badge = tabBadge(item, botsCount, teamsUnread, friendsCount, chatsCount, notificationCount)
+                                NavigationDrawerItem(
+                                    selected = item == selected.drawerSection,
+                                    label = { Text(stringResource(item.labelRes())) },
+                                    icon = { TabIcon(item, badge) },
+                                    onClick = {
+                                        if (!persistent) close()
+                                        when (item) {
+                                            AppTab.Chats -> onMessages()
+                                            AppTab.Settings -> state.openSettings()
+                                            else -> state.onTabClick(item)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag(UiTags.tab(item.key)).tabBadgeState(item, badge),
+                                )
+                            }
+                        }
                     }
+                },
+            ) {
+                BackHandler(enabled = selected != AppTab.Chats && state.depthOf(selected) == 0 && !covered) {
+                    if (selected == AppTab.Settings && state.settingsNav.origin != null) state.closeSettings() else onMessages()
                 }
+                CompositionLocalProvider(LocalWideLayout provides featureWide,
+                    LocalBackToMessages provides onMessages,
+                    LocalOpenMainDrawer provides (if (!persistent && !covered && root) open else null),
+                    LocalInboxSurfaceCovered provides (LocalInboxSurfaceCovered.current || revealing)) {
+                    TabBodies(state, chats, settings, bots, teams, friends, notifications, Modifier.fillMaxSize())
+                }
+                BackHandler(enabled = !persistent && !covered && drawer.isOpen, onBack = close)
             }
         }
     }
 }
-
-// --- bodies -------------------------------------------------------------------------------------
 
 @Composable
 private fun TabBodies(
@@ -219,8 +166,8 @@ private fun TabBodies(
         }
     }
     Box(modifier) {
-        ChatsHost(active = selected == AppTab.Chats, content = chats)
-        if (selected != AppTab.Chats) {
+        ChatsHost(active = selected.usesLocalHost, content = chats)
+        if (!selected.usesLocalHost) {
             saveable.SaveableStateProvider(selected.key) {
                 val body = Modifier.fillMaxSize()
                 when (selected) {
@@ -231,7 +178,7 @@ private fun TabBodies(
                         LocalOpenVoiceSettings provides { state.openSettings(SettingsRoutes.VOICE, selected) },
                     ) { if (selected == AppTab.Teams) teams(body) else friends(body) }
                     AppTab.Settings -> settings(body)
-                    AppTab.Chats -> Unit
+                    AppTab.Chats, AppTab.Projects, AppTab.Cron -> Unit
                 }
             }
         }
@@ -264,98 +211,6 @@ internal fun ChatsHost(active: Boolean, content: @Composable () -> Unit) {
     }
 }
 
-// --- insets -------------------------------------------------------------------------------------
-
-/** The bottom inset the bar covers: its current height, never more than the navigation-bar inset it pads. */
-private class BarConsumedInsets(
-    private val navigationBar: () -> WindowInsets,
-    private val barHeightPx: () -> Int,
-) : WindowInsets {
-    override fun getLeft(density: Density, layoutDirection: LayoutDirection): Int = 0
-    override fun getTop(density: Density): Int = 0
-    override fun getRight(density: Density, layoutDirection: LayoutDirection): Int = 0
-    override fun getBottom(density: Density): Int = minOf(barHeightPx(), navigationBar().getBottom(density))
-}
-
-/** The start inset the rail pads, while the rail is on screen. */
-private class RailConsumedInsets(
-    private val railStart: () -> WindowInsets,
-    private val shown: () -> Boolean,
-) : WindowInsets {
-    override fun getLeft(density: Density, layoutDirection: LayoutDirection): Int =
-        if (shown()) railStart().getLeft(density, layoutDirection) else 0
-    override fun getTop(density: Density): Int = 0
-    override fun getRight(density: Density, layoutDirection: LayoutDirection): Int =
-        if (shown()) railStart().getRight(density, layoutDirection) else 0
-    override fun getBottom(density: Density): Int = 0
-}
-
-// --- bar and rail -------------------------------------------------------------------------------
-
-@Composable
-private fun PhoneBar(
-    visible: Boolean,
-    keyboardVisible: Boolean,
-    selected: AppTab,
-    botsCount: Int,
-    teamsUnread: ConversationUnread,
-    friendsCount: Int,
-    chatsCount: Int,
-    notificationCount: Int,
-    onSelect: (AppTab) -> Unit,
-    onHeightChanged: (Int) -> Unit,
-) {
-    // U10: with "Remove animations" on, the bar appears and disappears without the expand and fade.
-    val reduceMotion = rememberReduceMotion()
-    Box(Modifier.fillMaxWidth().onSizeChanged { onHeightChanged(it.height) }) {
-        AnimatedVisibility(
-            visible = visible,
-            enter = if (reduceMotion) EnterTransition.None else expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-            // The keyboard takes the bottom edge at once; nothing else should linger beside it.
-            exit = if (keyboardVisible || reduceMotion) ExitTransition.None else shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-        ) {
-            val label = stringResource(R.string.tabs_navigation_a11y)
-            NavigationBar(Modifier.testTag(UiTags.TABS_BAR).semantics { contentDescription = label }) {
-                AppTab.destinations.forEach { tab ->
-                    val badge = tabBadge(tab, botsCount, teamsUnread, friendsCount, chatsCount, notificationCount)
-                    NavigationBarItem(
-                        selected = tab == selected,
-                        onClick = { onSelect(tab) },
-                        icon = { TabIcon(tab, badge) },
-                        label = { TabLabel(tab) },
-                        alwaysShowLabel = true,
-                        modifier = Modifier.testTag(UiTags.tab(tab.key)).tabBadgeState(tab, badge),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TabRail(selected: AppTab, botsCount: Int, teamsUnread: ConversationUnread, friendsCount: Int, chatsCount: Int, notificationCount: Int, onSelect: (AppTab) -> Unit) {
-    val label = stringResource(R.string.tabs_navigation_a11y)
-    NavigationRail(Modifier.width(80.dp).testTag(UiTags.TABS_RAIL).semantics { contentDescription = label }) {
-        AppTab.destinations.forEach { tab ->
-            val badge = tabBadge(tab, botsCount, teamsUnread, friendsCount, chatsCount, notificationCount)
-            NavigationRailItem(
-                selected = tab == selected,
-                onClick = { onSelect(tab) },
-                icon = { TabIcon(tab, badge) },
-                label = { TabLabel(tab) },
-                alwaysShowLabel = true,
-                modifier = Modifier.testTag(UiTags.tab(tab.key)).tabBadgeState(tab, badge),
-            )
-        }
-    }
-}
-
-@Composable
-private fun TabLabel(tab: AppTab) {
-    Text(stringResource(tab.labelRes()), minLines = if (LocalDensity.current.fontScale > 1.3f) 2 else 1,
-        maxLines = 2, overflow = TextOverflow.Ellipsis)
-}
-
 private val emptyChatBadge: StateFlow<Int> = kotlinx.coroutines.flow.MutableStateFlow(0)
 
 private fun tabBadge(tab: AppTab, botsCount: Int, teamsUnread: ConversationUnread, friendsCount: Int, chatsCount: Int, notificationCount: Int): ConversationUnread = when (tab) {
@@ -364,7 +219,7 @@ private fun tabBadge(tab: AppTab, botsCount: Int, teamsUnread: ConversationUnrea
     AppTab.Friends -> ConversationUnread(friendsCount)
     AppTab.Chats -> ConversationUnread(chatsCount)
     AppTab.Notifications -> ConversationUnread(notificationCount)
-    AppTab.Settings -> ConversationUnread(0)
+    AppTab.Projects, AppTab.Cron, AppTab.Settings -> ConversationUnread(0)
 }
 
 @Composable
@@ -377,7 +232,7 @@ private fun Modifier.tabBadgeState(tab: AppTab, badge: ConversationUnread): Modi
         AppTab.Chats -> stringResource(if (count == 1) R.string.inbox_badge_one_fmt else R.string.inbox_badge_other_fmt, count)
         AppTab.Notifications -> stringResource(R.string.notifications_unseen_count, count)
         AppTab.Bots -> stringResource(R.string.remote_bot_waiting_fmt, count)
-        AppTab.Settings -> ""
+        AppTab.Projects, AppTab.Cron, AppTab.Settings -> ""
     }
     return semantics { stateDescription = description }
 }
@@ -401,8 +256,10 @@ private fun TabIcon(tab: AppTab, badge: ConversationUnread) {
 
 private fun AppTab.labelRes(): Int = when (this) {
     AppTab.Chats -> R.string.session_details_messages
-    AppTab.Notifications -> R.string.notifications_title
-    AppTab.Bots -> R.string.remote_bots
+    AppTab.Projects -> R.string.drawer_entry_projects
+    AppTab.Cron -> R.string.drawer_cron
+    AppTab.Notifications -> R.string.drawer_notification
+    AppTab.Bots -> R.string.drawer_remote_controllers
     AppTab.Teams -> R.string.teams_title
     AppTab.Friends -> R.string.friends_title
     AppTab.Settings -> R.string.settings_title_main
@@ -410,8 +267,10 @@ private fun AppTab.labelRes(): Int = when (this) {
 
 private fun AppTab.icon(): LXIconName = when (this) {
     AppTab.Chats -> LXIconName.Message
+    AppTab.Projects -> LXIconName.Folder
+    AppTab.Cron -> LXIconName.Clock
     AppTab.Notifications -> LXIconName.Bell
-    AppTab.Bots -> LXIconName.Bot
+    AppTab.Bots -> LXIconName.Computer
     AppTab.Teams -> LXIconName.Users
     AppTab.Friends -> LXIconName.User
     AppTab.Settings -> LXIconName.Cog

@@ -215,7 +215,7 @@ struct RootView: View {
     @State private var botsBadge = BotsBadge()
     @State private var teamsWorkspace = TeamsWorkspace()
     @State private var inbox = InboxStore.shared
-    @State private var showsInbox = Self.startsInInbox
+    private var conversationVisible: Bool { navigation.selectedTab == .chats && navigation.path.last == .conversation }
 
     private static var startsInInbox: Bool {
         #if DEBUG
@@ -572,7 +572,9 @@ struct RootView: View {
             preferences.setCronResultsSeenAt(Date())
         }
         _settingsStore = State(initialValue: settings)
-        _navigation = State(initialValue: AppNavigationModel())
+        let navigation = AppNavigationModel()
+        if !Self.startsInInbox { navigation.showConversation() }
+        _navigation = State(initialValue: navigation)
         #if canImport(harness_runtimeFFI)
         _remoteManager = State(initialValue: RemoteControlManager(
             mediaHostComposition: mediaHostComposition,
@@ -820,7 +822,11 @@ struct RootView: View {
     private var rootStack: some View {
         ZStack {
             TabShell(navigation: navigation) {
-                ShellWideLayout { width in chatsTab(wide: width) }
+                messagesSection
+            } projects: {
+                projectsSection
+            } cron: {
+                NavigationStack { destination(navigation.cronEntry).id(navigation.cronEntryRevision) }
             } settings: {
                 settingsTab
             }
@@ -922,24 +928,25 @@ struct RootView: View {
         #endif
     }
 
-    /// The Chats tab: the conversation, its drawer and the pages pushed above it.
-    private func chatsTab(wide: Bool) -> some View {
-        Group {
-            if showsInbox && navigation.path.isEmpty {
-                NavigationStack {
-                    UnifiedInboxView(open: openInboxRow, openProjects: {
-                        showsInbox = false
-                        navigation.showSidebar()
-                    }, openSettings: { navigation.showSettings(.main, origin: .chats) })
-                }
-            } else {
-                assistantChatsTab(wide: wide)
-            }
+    private var projectsSection: some View {
+        @Bindable var navigation = navigation
+        return NavigationStack(path: $navigation.projectPath) {
+            destination(.projects)
+                .mainDrawerToolbar()
+                .navigationDestination(for: AppRoute.self) { destination($0) }
         }
-        .onChange(of: navigation.tabs.scrollToTopRequests[.chats]) { _, _ in
-            guard Self.startsInInbox, navigation.path.isEmpty else { return }
-            showsInbox = true
+    }
+
+    private var messagesSection: some View {
+        @Bindable var navigation = navigation
+        return NavigationStack(path: $navigation.path) {
+            UnifiedInboxView(open: openInboxRow, openWorkspace: { navigation.path.append(.workspace) },
+                newConversation: { requestScopeNavigation(to: .global, mode: activeMode, startNew: true) },
+                openTeams: { navigation.tabs.select(.teams) })
+                .mainDrawerToolbar()
+                .navigationDestination(for: AppRoute.self) { destination($0) }
         }
+        .onChange(of: navigation.path) { old, new in navigation.messagePathChanged(from: old, to: new) }
         .onChange(of: localInboxContext, initial: true) { old, new in
             assistantReadWindow = InboxAssistantReadWindow()
             if let new { inbox.setCurrent(new) }
@@ -960,7 +967,7 @@ struct RootView: View {
     @State private var assistantReadWindow = InboxAssistantReadWindow()
 
     private var localInboxContext: InboxRef? {
-        guard scenePhase == .active, !showsInbox, navigation.tabs.selected == .chats, navigation.path.isEmpty,
+        guard scenePhase == .active, conversationVisible,
               navigation.runningAppID == nil, externalImport == nil, externalActionApproval == nil,
               !navigation.drawerOpenOrOpening, app.setupDone, !source.model.sessionTransitionPending else { return nil }
         return localInboxRows.values.first { local in
@@ -1067,10 +1074,8 @@ struct RootView: View {
         switch row.ref.kind {
         case .assistant:
             if let local = localInboxRows[row.key] {
-                navigation.path = []
-                navigation.tabs.select(.chats)
+                navigation.showConversation()
                 inboxPreviewSession = nil
-                showsInbox = false
                 openRecentSession(scope: local.scope, mode: local.session.mode, sessionID: local.session.sessionId,
                                   transcriptPath: local.session.transcriptPath)
             } else if let host = row.remoteHostId, !row.offline, InboxRef.safe(host) {
@@ -1100,18 +1105,9 @@ struct RootView: View {
         }
     }
 
-    private func assistantChatsTab(wide: Bool) -> some View {
-        @Bindable var navigation = navigation
-        return GeometryReader { geometry in
+    private var assistantConversation: some View {
+        GeometryReader { geometry in
           ZStack {
-            AdaptiveConversationSidebar(
-                navigation: navigation,
-                gesturesEnabled: app.setupDone && navigation.path.isEmpty
-            ) {
-                sidebar
-                    .id(localization.language)
-            } detail: {
-                NavigationStack(path: $navigation.path) {
                     HStack(spacing: 0) {
                         detailSurface.frame(minWidth: 0, maxWidth: .infinity)
                             .environment(\.openPlanDocument, { document, previous in
@@ -1147,43 +1143,17 @@ struct RootView: View {
                             .background(theme.windowBg)
                         }
                     }
-                        .toolbar {
-                            if navigation.path.isEmpty {
-                                ToolbarItem(placement: .topBarTrailing) {
-                                    Button("settings_title_main", systemImage: "gearshape") {
-                                        navigation.showSettings(.main, origin: .chats)
-                                    }
-                                    .labelStyle(.iconOnly)
-                                    .accessibilityIdentifier("settings.gear")
-                                }
-                                ToolbarItem(placement: .topBarLeading) {
-                                    Button("session_details_messages", systemImage: "bubble.left.and.bubble.right") {
-                                        navigation.closeSidebar()
-                                        showsInbox = true
-                                    }
-                                    .accessibilityIdentifier("inbox.back")
-                                }
-                            }
-                            if !wide && navigation.path.isEmpty {
-                                ToolbarItem(placement: .topBarLeading) {
-                                    Button(action: navigation.showSidebar) {
-                                        Label("drawer_open_sidebar_a11y", systemImage: UIDevice.current.userInterfaceIdiom == .phone
-                                              ? "line.3.horizontal" : "sidebar.left")
-                                            .labelStyle(.iconOnly)
-                                    }
-                                    .tint(theme.text)
-                                    .accessibilityIdentifier("drawer.open")
-                                }
-                            }
+                    .toolbar {
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            Button("settings_title_main", systemImage: "gearshape") {
+                                navigation.showSettings(.main, origin: .chats)
+                            }.accessibilityIdentifier("settings.gear")
+                            Button("session_details_workspace", systemImage: "folder") { navigation.path.append(.workspace) }
+                                .labelStyle(.iconOnly)
+                                .accessibilityIdentifier("drawer.open")
                         }
-                        .navigationDestination(for: AppRoute.self) { route in
-                            destination(route).hidesTabBarWhenPushed(in: .chats, overlay: route.isTerminal)
-                        }
-                        .id(localization.language)
-                }
-            }
-
-            .environment(\.horizontalSizeClass, wide ? .regular : .compact)
+                    }
+                    .id(localization.language)
             #if DEBUG
             if ProcessInfo.processInfo.environment["LINGXI_UI_TEST_GATE_PROBE"] == "1" {
                 HStack {
@@ -1677,7 +1647,6 @@ struct RootView: View {
             openCron: { scopeID, taskID in navigation.openCron(scopeID: scopeID, taskID: taskID) },
             openProjects: { navigation.openProjects() },
             openProject: { navigation.openProject($0) },
-            closeSidebar: { navigation.closeSidebar() },
             onOpenSession: openRecentSession,
             onToggleSessionPinned: toggleSessionPinned,
             onContinueInMode: requestContinueInMode,
@@ -2070,8 +2039,7 @@ struct RootView: View {
                             throw CancellationError()
                         }
                         if sessionHost.selectedEntryID == retained.id, source === retained.source {
-                            navigation.path.removeAll()
-                            navigation.closeSidebar()
+                            navigation.showConversation()
                         } else {
                             _ = switchScope(to: scope, mode: .code, resumeSessionID: retained.sessionID, retainedEntry: retained)
                         }
@@ -2110,8 +2078,7 @@ struct RootView: View {
                         }
                     }
                     if sessionHost.selectedEntryID == retained.id, source === retained.source {
-                        navigation.path.removeAll()
-                        navigation.closeSidebar()
+                        navigation.showConversation()
                         return
                     }
                     _ = switchScope(to: scope, mode: .code, resumeSessionID: sessionID,
@@ -2238,7 +2205,7 @@ struct RootView: View {
         defer { retryDeferredAppActions() }
         Task { @MainActor in
             await VoicePreviewPlayback.shared.stop()
-            guard navigation.path.isEmpty
+            guard conversationVisible
             else { return }
             voiceInteraction.reloadConfigurationAndResumeIfPossible()
         }
@@ -2247,6 +2214,8 @@ struct RootView: View {
     @ViewBuilder
     private func destination(_ route: AppRoute) -> some View {
         switch route {
+        case .conversation: assistantConversation
+        case .workspace: sidebar
         case .terminal(let sessionID, let initialCommand, let projectID, let requestedCwd):
             let project = terminalProject(for: projectID)
             let descriptor = TerminalRuntimeDescriptor.make(
@@ -2264,32 +2233,11 @@ struct RootView: View {
                 onDraftChanged: { hasUnsavedTerminalInput = $0 }
             )
         case .cron(let scopeID, let taskID):
-            let route = scopeID.map { CronRoute.task(scopeID: $0, taskID: taskID) }
-            CronRootView(repository: cronRepository, initialRoute: route, onDismiss: { popRoute() })
-                .onAppear {
-                    configureCronEditor()
-                    markCronResultsSeen()
-                }
-                .onChange(of: cronRepository.state.generatedSessions) { _, _ in configureCronEditor() }
+            cronPage(initial: scopeID.map { .task(scopeID: $0, taskID: taskID) })
         case .cronRun(let runID):
-            CronRootView(repository: cronRepository, initialRoute: .run(runID: runID), onDismiss: { popRoute() })
-                .onAppear {
-                    configureCronEditor()
-                    markCronResultsSeen()
-                }
-                .onChange(of: cronRepository.state.generatedSessions) { _, _ in configureCronEditor() }
+            cronPage(initial: .run(runID: runID))
         case .cronNew(let prompt):
-            CronRootView(
-                repository: cronRepository,
-                initialRoute: .task(scopeID: activeScope.projectID ?? globalCronScopeID, taskID: nil),
-                initialPrompt: prompt,
-                onDismiss: { popRoute() }
-            )
-            .onAppear {
-                configureCronEditor()
-                markCronResultsSeen()
-            }
-            .onChange(of: cronRepository.state.generatedSessions) { _, _ in configureCronEditor() }
+            cronPage(initial: .task(scopeID: activeScope.projectID ?? globalCronScopeID, taskID: nil), prompt: prompt)
         case .apps:
             AppsPage(library: LocalApps.library, market: LocalApps.market, projectStore: projectStore,
                 onOpenApp: { navigation.runApp($0) }, onShowDetails: { navigation.openLocalApp($0) },
@@ -2387,6 +2335,16 @@ struct RootView: View {
             projectID: projectStore.activeProjectId,
             requestedCwd: .guestPath(currentWorkspaceGuestPath)
         )
+    }
+
+    private func cronPage(initial: CronRoute?, prompt: String? = nil) -> some View {
+        CronRootView(repository: cronRepository, initialRoute: initial, initialPrompt: prompt,
+            onDismiss: { navigation.openCron() })
+            .onAppear { configureCronEditor(); markCronResultsSeen() }
+            .onChange(of: cronRepository.state.generatedSessions) { _, _ in configureCronEditor() }
+            .onChange(of: cronRepository.routePath.count, initial: true) { _, count in
+                navigation.tabs.reportDepth(.cron, count)
+            }
     }
 
     private func popRoute() {
@@ -3348,19 +3306,16 @@ struct RootView: View {
            (source as? EngineConversationSource)?.needsAuthoringMountAuthorization == true {
             allowBlankAuthoringRetryFor = entry.id
             sourceGeneration = UUID()
-            navigation.path.removeAll()
-            navigation.closeSidebar()
+            navigation.showConversation()
             return true
         }
         #endif
         if selectedTranscriptPath == nil, expectedAuthoringWorkspace == nil, !startNew, !recoverAuthoring, scope == activeScope, targetMode == activeMode,
            (targetID.isEmpty || canonicalSessionID(targetID) == canonicalSessionID(source.model.activeSessionId)) {
-            navigation.path.removeAll()
-            navigation.closeSidebar()
+            navigation.showConversation()
             return true
         }
-        navigation.path.removeAll()
-        navigation.closeSidebar()
+        navigation.showConversation()
         scopedPreferences.setDraft(draft, scope: activeScope, mode: activeMode, ownerSessionID: draftOwnerSessionID)
         sessionHost.entry(for: source)?.draft = draft
         let previousSource = source
@@ -3766,7 +3721,7 @@ struct RootView: View {
     }
 
     private var isConversationSurfaceVisible: Bool {
-        !showsInbox && navigation.path.isEmpty && navigation.tabs.selected == .chats && navigation.runningAppID == nil && externalImport == nil && externalActionApproval == nil
+        conversationVisible && navigation.runningAppID == nil && externalImport == nil && externalActionApproval == nil
     }
 
     private func markHandoffNavigationChanged() {
@@ -3932,8 +3887,7 @@ struct RootView: View {
         let landing = landingTab(for: action)
         if let landing { navigation.selectedTab = landing }
         if landing == .chats {
-            navigation.path.removeAll()
-            if action != .openApp { showsInbox = false }
+            if action != .openApp { navigation.showConversation() }
         }
 
         switch action {

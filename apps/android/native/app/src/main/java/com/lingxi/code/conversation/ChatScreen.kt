@@ -47,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
@@ -746,9 +747,12 @@ private fun TopBar(
         },
         navigationIcon = {
             Row {
-                onOpenInbox?.let { open -> IconButton(LXIconName.Message, t.text, 20.dp, open, stringResource(R.string.inbox_back)) }
-                IconButton(LXIconName.Menu, t.text, 22.dp, onOpenDrawer,
-                    stringResource(R.string.chat_open_side_drawer), Modifier.testTag(UiTags.OPEN_DRAWER))
+                onOpenInbox?.let { open -> androidx.compose.material3.IconButton(onClick = open) {
+                    androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
+                        stringResource(R.string.onboarding_back))
+                } }
+                IconButton(LXIconName.Folder, t.text, 22.dp, onOpenDrawer,
+                    stringResource(R.string.session_details_workspace), Modifier.testTag(UiTags.OPEN_DRAWER))
             }
         },
         actions = {

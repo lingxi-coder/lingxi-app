@@ -8,23 +8,11 @@ import org.junit.Test
 
 /** Section 8.6 "Shell": every row of the shared tables, plus the edges the tables do not spell out. */
 class TabLogicTest {
-    @Test fun tabBarVisibleMatchesTheSharedTable() {
-        val rows = SharedVectors.mobile.getJSONArray("tabBarVisible").objects()
-        assertEquals(8, rows.size)
-        rows.forEach { row ->
-            val tab = requireNotNull(AppTab.fromKey(row.getString("selectedTab")))
-            assertEquals(
-                row.toString(),
-                row.getBoolean("expect"),
-                TabLogic.tabBarVisible(
-                    wide = row.getBoolean("wide"),
-                    depth = row.getInt("depth"),
-                    keyboardVisible = row.getBoolean("keyboardVisible"),
-                    drawerOpen = row.getBoolean("drawerOpen"),
-                    selectedTab = tab,
-                    overlayOpen = row.getBoolean("overlayOpen"),
-                ),
-            )
+    @Test fun onlyPrimaryRootsOfferTheCompactDrawer() {
+        for (row in SharedVectors.mobile.getJSONArray("drawerAvailable").objects()) {
+            val tab = requireNotNull(AppTab.fromKey(row.getString("tab")))
+            assertEquals(row.toString(), row.getBoolean("expect"), TabLogic.drawerAvailable(
+                tab, row.getInt("depth"), row.getBoolean("messagesRoot"), row.getBoolean("covered")))
         }
     }
 
@@ -65,22 +53,6 @@ class TabLogicTest {
         assertEquals(0, TabLogic.botsBadgeCount(emptyList()))
     }
 
-    @Test fun theRailStaysOnEveryWideDepthUntilAnOverlayCoversIt() {
-        for (tab in AppTab.entries) for (depth in 0..3) {
-            assertTrue(TabLogic.tabBarVisible(true, depth, keyboardVisible = true, drawerOpen = true, selectedTab = tab, overlayOpen = false))
-            assertEquals(false, TabLogic.tabBarVisible(true, depth, keyboardVisible = false, drawerOpen = false, selectedTab = tab, overlayOpen = true))
-        }
-    }
-
-    @Test fun onlyTheChatsDrawerHidesThePhoneBar() {
-        for (tab in AppTab.entries) {
-            assertEquals(
-                tab != AppTab.Chats,
-                TabLogic.tabBarVisible(false, 0, keyboardVisible = false, drawerOpen = true, selectedTab = tab, overlayOpen = false),
-            )
-        }
-    }
-
     @Test fun aLinkTargetNamesItsTabOrNone() {
         assertEquals(AppTab.Chats, LinkTarget.Chats.tab)
         assertEquals(AppTab.Bots, LinkTarget.Bots.tab)
@@ -92,7 +64,9 @@ class TabLogicTest {
     }
 
     @Test fun tabKeysAreTheSavedStateAndTagNames() {
-        assertEquals(listOf("chats", "notifications", "bots", "teams", "friends"), AppTab.destinations.map { it.key })
+        assertEquals(listOf("chats", "projects", "friends", "bots", "cron", "notifications", "settings"), AppTab.destinations.map { it.key })
+        assertEquals(AppTab.Chats, AppTab.fromKey("teams")?.drawerSection)
+        assertEquals(AppTab.Bots, AppTab.fromKey("bots")?.drawerSection)
         AppTab.entries.forEach { assertEquals(it, AppTab.fromKey(it.key)) }
         assertNull(AppTab.fromKey("home"))
         assertNull(AppTab.fromKey(null))

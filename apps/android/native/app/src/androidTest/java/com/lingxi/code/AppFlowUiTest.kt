@@ -4,7 +4,11 @@ import android.view.WindowManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performClick
@@ -12,6 +16,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.drawer.RecentsFilter
+import com.lingxi.code.settings.SettingsTags
 import com.lingxi.code.theme.AppearanceStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -61,6 +66,8 @@ class AppFlowUiTest {
 
     @Test
     fun keyboardKeepsTheActualComposerAboveTheIme() {
+        rule.onNodeWithContentDescription(rule.activity.getString(R.string.inbox_options)).performClick()
+        rule.onNodeWithText(rule.activity.getString(R.string.chat_new_conversation)).performClick()
         val input = rule.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasImeAction(androidx.compose.ui.text.input.ImeAction.Send))
         input.performClick()
         rule.runOnUiThread {
@@ -90,10 +97,57 @@ class AppFlowUiTest {
         rule.onNodeWithText("语音模式集成").assertDoesNotExist()
     }
 
-    /** Open the drawer via the conversation top-bar hamburger. */
-    private fun openDrawer() {
-        rule.onNodeWithTag(UiTags.OPEN_DRAWER).performClick()
+    private fun chooseSection(key: String) {
+        val menu = rule.onAllNodesWithTag("navigation.open").fetchSemanticsNodes()
+        if (menu.isNotEmpty()) rule.onNodeWithTag("navigation.open").performClick()
+        rule.onNodeWithTag(UiTags.tab(key)).performClick()
         rule.waitForIdle()
+    }
+
+    private fun openDrawer() {
+        rule.onNodeWithContentDescription(rule.activity.getString(R.string.inbox_options)).performClick()
+        rule.onNodeWithText(rule.activity.getString(R.string.session_details_workspace)).performClick()
+        rule.waitForIdle()
+    }
+
+    private fun awaitPage(tag: String, timeout: Long = 10_000) {
+        try {
+            rule.waitUntil(timeout) { rule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+        } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+            throw AssertionError("Page did not appear ($tag)\n" + rule.onRoot().printToString(), failure)
+        }
+    }
+
+    @Test fun mainDrawerOpensAllSevenProductionPages() {
+        val pages = listOf("projects" to UiTags.PROJECTS_PAGE, "friends" to "friends.root", "bots" to "bots.root",
+            "cron" to "cron.page", "notifications" to "notifications.root", "settings" to SettingsTags.TOP_BAR,
+            "chats" to "inbox.root")
+        for ((destination, page) in pages) {
+            chooseSection(destination)
+            awaitPage(page)
+            rule.onNodeWithTag(page).assertIsDisplayed()
+        }
+        rule.onNodeWithTag("inbox.teams").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("teams.root").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.onNodeWithTag("inbox.root").assertIsDisplayed()
+    }
+
+    @Test fun projectConversationReturnsToItsProject() {
+        chooseSection("projects")
+        rule.onNodeWithTag(UiTags.PROJECTS_CREATE).performClick()
+        rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("Drawer " + System.currentTimeMillis())
+        rule.onNodeWithText(rule.activity.getString(R.string.project_dialog_create_internal_button)).performClick()
+        rule.waitUntil(15_000) { rule.onAllNodesWithTag(UiTags.PROJECT_NEW_SESSION).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag(UiTags.PROJECT_NEW_SESSION).performClick()
+        awaitPage(UiTags.OPEN_DRAWER, 20_000)
+        rule.waitForIdle()
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag(UiTags.PROJECT_PAGE).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag(UiTags.PROJECT_NEW_SESSION).assertIsDisplayed()
+        rule.waitForIdle()
+        rule.onNodeWithTag(UiTags.PROJECTS_PAGE).assertDoesNotExist()
     }
 
     // --- 1. drawer entries + recents filter --------------------------------
@@ -105,7 +159,7 @@ class AppFlowUiTest {
         rule.onNodeWithText("知识库").assertDoesNotExist()
         rule.onNodeWithText("记忆").assertDoesNotExist()
 
-        // 定时任务 and 项目 are fixed entries, no longer tabs.
+        // Workspace keeps its shortcuts to Cron and Projects.
         rule.onNodeWithTag(UiTags.DRAWER_ENTRY_CRON).assertIsDisplayed()
         rule.onNodeWithTag(UiTags.DRAWER_ENTRY_PROJECTS).assertIsDisplayed()
 
@@ -127,8 +181,7 @@ class AppFlowUiTest {
 
     @Test
     fun settings_pushNavToAppearance_andSystemBackReturnsToRoot() {
-        // The Settings tab of the bottom bar opens the settings surface.
-        rule.onNodeWithTag(UiTags.TAB_SETTINGS).performClick()
+        chooseSection("settings")
         rule.waitForIdle()
         // The root page (the tab label reads 设置 too, so the root is told apart by its search field).
         rule.onNodeWithTag(UiTags.SETTINGS_SEARCH).assertIsDisplayed()
@@ -156,14 +209,14 @@ class AppFlowUiTest {
         androidx.test.platform.app.InstrumentationRegistry
             .getInstrumentation().runOnMainSync { rule.activity.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
-        rule.onNodeWithTag(UiTags.OPEN_DRAWER).assertIsDisplayed()
+        rule.onNodeWithTag("inbox.root").assertIsDisplayed()
     }
 
     // --- 3. theme + accent toggle -----------------------------------------
 
     @Test
     fun appearance_themeRadioAndAccentSwatchApply() {
-        rule.onNodeWithTag(UiTags.TAB_SETTINGS).performClick()
+        chooseSection("settings")
         rule.waitForIdle()
         rule.onNodeWithTag(UiTags.settingsGroup("general")).performScrollTo().performClick()
         rule.onNodeWithText("外观").performScrollTo().performClick()

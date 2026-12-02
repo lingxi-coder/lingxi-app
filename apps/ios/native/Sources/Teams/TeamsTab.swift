@@ -157,6 +157,7 @@ struct TeamsTab: View {
         } else {
             NavigationStack(path: $path) {
                 root
+                    .toolbar { messagesBackButton }
                     .navigationDestination(for: TeamsRoute.self) { destination($0) }
             }
         }
@@ -182,12 +183,20 @@ struct TeamsTab: View {
         }
     }
 
+    @ToolbarContentBuilder private var messagesBackButton: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("session_details_messages", systemImage: "chevron.backward") { navigation.userSelectedTab(.chats) }
+                .accessibilityIdentifier("teams.back.messages")
+        }
+    }
+
     private func widePanes(uid: String, team: TeamSummary) -> some View {
         HStack(spacing: 0) {
             NavigationStack {
                 TeamsListView(
                     uid: uid, team: team, selectedConversation: paneConversation, scrollToTop: scrollToTop,
                     onOpen: { open($0) }, onSwitchTeam: { sheet = .switcher }, onDetails: { showDetails() }, onNew: { sheet = $0 })
+                    .toolbar { messagesBackButton }
             }
             .frame(width: 360)
             Divider()

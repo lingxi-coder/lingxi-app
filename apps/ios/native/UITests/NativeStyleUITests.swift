@@ -91,7 +91,7 @@ final class NativeStyleUITests: XCTestCase {
             back.tap()
             previousQuery = page
         }
-        app.tabButton(.chats).tap()
+        app.selectTab(.chats)
         XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 8))
     }
 

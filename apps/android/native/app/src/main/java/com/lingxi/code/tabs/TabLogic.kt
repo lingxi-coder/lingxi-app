@@ -6,6 +6,8 @@ package com.lingxi.code.tabs
  */
 internal enum class LinkTarget(val key: String) {
     Chats("chats"),
+    Projects("projects"),
+    Cron("cron"),
     Bots("bots"),
     Teams("teams"),
     Friends("friends"),
@@ -17,6 +19,8 @@ internal enum class LinkTarget(val key: String) {
     val tab: AppTab?
         get() = when (this) {
             Chats -> AppTab.Chats
+            Projects -> AppTab.Projects
+            Cron -> AppTab.Cron
             Bots -> AppTab.Bots
             Teams -> AppTab.Teams
             Friends -> AppTab.Friends
@@ -33,28 +37,14 @@ internal object TabLogic {
     /** Badges stop counting here; the text then reads `99+`. */
     const val BADGE_CAP = 99
 
-    /**
-     * Whether the bottom bar (phone) or the rail (wide) is on screen.
-     *
-     * A full-screen overlay hides both; otherwise the rail is always there, and the bar is there only
-     * on a tab's root, without the keyboard, and not while the Chats drawer is open or opening.
-     */
-    fun tabBarVisible(
-        wide: Boolean,
-        depth: Int,
-        keyboardVisible: Boolean,
-        drawerOpen: Boolean,
-        selectedTab: AppTab,
-        overlayOpen: Boolean,
-    ): Boolean = when {
-        overlayOpen -> false
-        wide -> true
-        else -> depth == 0 && !keyboardVisible && !(selectedTab == AppTab.Chats && drawerOpen)
-    }
+    fun drawerAvailable(tab: AppTab, depth: Int, messagesRoot: Boolean, covered: Boolean): Boolean =
+        !covered && depth == 0 && tab != AppTab.Teams && (tab != AppTab.Chats || messagesRoot)
 
     /** The tab a link route opens, by its first path segment. */
     fun tabForLink(route: String): LinkTarget = when (route.substringBefore('/')) {
-        "session", "new", "project", "apps", "market", "runtime", "terminal", "cron" -> LinkTarget.Chats
+        "session", "new", "apps", "market", "runtime", "terminal" -> LinkTarget.Chats
+        "project" -> LinkTarget.Projects
+        "cron" -> LinkTarget.Cron
         "remote" -> LinkTarget.Bots
         "team" -> LinkTarget.Teams
         "friend" -> LinkTarget.Friends

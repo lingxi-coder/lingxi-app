@@ -20,20 +20,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import com.lingxi.code.tabs.LocalWideLayout
 
 /**
- * Keep native mobile drawer gestures; expose persistent navigation on tablets.
- *
- * "Tablet" is the shell's call, not this component's: [LocalWideLayout] is measured once for the
- * whole window (decision D3). [onOpenOrOpeningChange] reports the phone drawer being open, being
- * dragged open or animating, so the shell can take its tab bar away (the drawer owns the full height).
+ * Shows an edge-swipe drawer on compact windows and a persistent sidebar on wide windows.
+ * [onOpenOrOpeningChange] lets the inbox defer visibility tracking while the drawer covers it.
  */
 @Composable
 internal fun AdaptiveConversationDrawer(
     modifier: Modifier = Modifier,
     drawerState: DrawerState,
     scrimColor: Color,
+    enabled: Boolean = true,
+    gesturesEnabled: Boolean = true,
+    persistentWidth: Dp = 320.dp,
     onOpenOrOpeningChange: (Boolean) -> Unit = {},
     drawerContent: @Composable () -> Unit,
     content: @Composable () -> Unit,
@@ -60,15 +67,31 @@ internal fun AdaptiveConversationDrawer(
     val latestOnChange by rememberUpdatedState(onOpenOrOpeningChange)
     LaunchedEffect(reportedOpen) { latestOnChange(reportedOpen) }
 
+    val scope = rememberCoroutineScope()
     Box(modifier) {
-        if (wide) {
+        if (!enabled) {
+            stableContent()
+        } else if (wide) {
             Row(Modifier.fillMaxSize()) {
-                Box(Modifier.width(320.dp)) { stableDrawer() }
+                Box(Modifier.width(persistentWidth)) { stableDrawer() }
                 Box(Modifier.weight(1f)) { stableContent() }
             }
         } else {
             ModalNavigationDrawer(
                 drawerState = drawerState,
+                gesturesEnabled = drawerState.isOpen,
+                modifier = Modifier.pointerInput(drawerState, gesturesEnabled) {
+                    if (!gesturesEnabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (drawerState.isClosed && down.position.x <= 24.dp.toPx()) {
+                            val swipe = awaitHorizontalTouchSlopOrCancellation(down.id) { change, distance ->
+                                if (distance > 0) change.consume()
+                            }
+                            if (swipe != null) scope.launch { drawerState.open() }
+                        }
+                    }
+                },
                 scrimColor = scrimColor,
                 drawerContent = { Box(Modifier.onSizeChanged { sheetWidthPx = it.width }) { stableDrawer() } },
                 content = stableContent,

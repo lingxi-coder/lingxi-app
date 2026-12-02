@@ -92,6 +92,7 @@ fun CronScreen(
     projectStore: com.lingxi.code.project.ProjectStore? = null,
     onOpenSession: (CronRunRecord) -> Unit = {},
     vm: CronManagementViewModel = viewModel(),
+    onDetailChanged: (Boolean) -> Unit = {},
 ) {
     val state by vm.state.collectAsState()
     val modelState = engineSource?.modelState?.collectAsState()?.value
@@ -116,6 +117,7 @@ fun CronScreen(
     var dirty by rememberSaveable { mutableStateOf(false) }
     var discardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var selectedRunId by rememberSaveable(initialRunId) { mutableStateOf(initialRunId) }
+    LaunchedEffect(detail, selectedRunId) { onDetailChanged(detail || selectedRunId != null) }
     var formError by remember { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
     var appliedInitialTask by rememberSaveable(initialTaskKey) { mutableStateOf(false) }
@@ -199,6 +201,7 @@ fun CronScreen(
     // STACKS its children — without an explicit Column the run history,
     // divider, banners and notices draw on top of the task list.
     Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
+        androidx.activity.compose.BackHandler(enabled = !detail && selectedRunId != null) { selectedRunId = null }
         androidx.activity.compose.BackHandler(enabled = detail) { navigate { detail = false } }
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
             val wide = maxWidth >= 760.dp

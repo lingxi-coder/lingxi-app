@@ -28,6 +28,8 @@ enum TerminalRouteCwd: Hashable {
 }
 
 enum AppRoute: Hashable {
+    case conversation
+    case workspace
     case terminal(
         sessionID: String,
         initialCommand: String?,
@@ -60,6 +62,8 @@ extension AppRoute {
 extension AppRoute: Identifiable {
     var id: String {
         switch self {
+        case .conversation: return "conversation"
+        case .workspace: return "workspace"
         case .terminal(let sessionID, _, let projectID, let requestedCwd):
             return "terminal:\(projectID ?? "global"):\(sessionID):\(requestedCwd?.displayValue ?? "default")"
         case .cron(let scopeID, let taskID):
@@ -101,13 +105,11 @@ final class AppNavigationModel {
     /// The sidebar's recents filter chip. A list filter only — it never decides
     /// which mode the live conversation is in.
     var drawerFilter: RecentsFilter = .all
-    /// Sidebar visibility in a regular-width (iPad) split layout. Ignored while
-    /// the split view is collapsed.
-    var columnVisibility: NavigationSplitViewVisibility = .all
-    /// Compact sidebar state shared with the iPhone SwiftUI drawer. Keep it
-    /// independent from iPad column visibility so choosing a session on iPad
-    /// preserves the user's split layout.
-    var compactColumn: NavigationSplitViewColumn = .detail
+    var mainDrawerOpen = false
+    var projectPath: [AppRoute] = []
+    var cronEntry: AppRoute = .cron(scopeID: nil, taskID: nil)
+    private(set) var cronEntryRevision = 0
+    private(set) var conversationOrigin: AppTab?
     /// The shell's tab state. The model owns it so every navigation entry point below can select a tab;
     /// `TabShell` reads it and injects it with `.environment(_:)`.
     let tabs: TabCoordinator
@@ -140,30 +142,30 @@ final class AppNavigationModel {
     func depth(of tab: AppTab) -> Int {
         switch tab {
         case .chats: path.count
+        case .projects: projectPath.count
+        case .cron: tabs.depth[.cron] ?? 0
         case .settings: settingsPath.count
         case .notifications, .bots, .teams, .friends: tabs.depth[tab] ?? 0
         }
     }
 
-    /// The drawer of the Chats tab is open, or being dragged open (phone layout).
-    var drawerOpenOrOpening: Bool { drawerRevealed || compactColumn == .sidebar }
+    var drawerOpenOrOpening: Bool { drawerRevealed || mainDrawerOpen }
 
-    /// Reveals the sidebar from the toolbar, deep links or app actions.
-    /// The SwiftUI drawer writes interactive gesture results to this same state.
-    func showSidebar() {
-        columnVisibility = .all
-        compactColumn = .sidebar
+    func showSidebar() { mainDrawerOpen = true }
+    func closeSidebar() { mainDrawerOpen = false }
+    func focusDetail() { closeSidebar() }
+
+    func showConversation() {
+        if selectedTab == .projects || selectedTab == .cron { conversationOrigin = selectedTab }
+        tabs.select(.chats)
+        closeSidebar()
+        path = [.conversation]
     }
 
-    func closeSidebar() { compactColumn = .detail }
-
-    /// Focus the main surface on every size class. `closeSidebar()` only
-    /// changes compact navigation, which is correct for ordinary conversation
-    /// selection but not for launching an app: on iPad the running app should
-    /// receive the full canvas too.
-    func focusDetail() {
-        columnVisibility = .detailOnly
-        compactColumn = .detail
+    func messagePathChanged(from old: [AppRoute], to new: [AppRoute]) {
+        guard selectedTab == .chats, new.isEmpty, old.first == .conversation, let origin = conversationOrigin else { return }
+        conversationOrigin = nil
+        tabs.select(origin)
     }
 
     // MARK: Settings tab (the Jump API, §5)
@@ -252,7 +254,11 @@ final class AppNavigationModel {
     /// The user tapped `tab` in the bar. A new tab is selected and the Settings origin is forgotten
     /// (`userSelectedTab`); the already-selected one unwinds its stack, or scrolls to top at its root.
     func userSelectedTab(_ tab: AppTab) {
+        closeSidebar()
+        conversationOrigin = nil
         adopt(settingsJump.reduced(by: .userSelectedTab).state)
+        if tab == .chats { path = [] }
+        if tab == .settings && tabs.selected != .settings { resetSettings() }
         if tab == tabs.selected {
             reselect(tab)
         } else {
@@ -264,6 +270,8 @@ final class AppNavigationModel {
         switch tab {
         case .chats:
             if !path.isEmpty { path.removeAll() }
+        case .projects: projectPath = []
+        case .cron: break // The editor owns its unsaved draft.
         case .settings:
             if settingsPath.isEmpty { tabs.requestScrollToTop(.settings) } else { resetSettings() }
         case .notifications, .bots, .teams, .friends:
@@ -302,26 +310,30 @@ final class AppNavigationModel {
         )
     }
 
-    /// Scheduled tasks are a page of their own, pushed like the terminal — not
-    /// a sheet over the chat and not a settings sub-page.
+    private func showCron(_ entry: AppRoute) {
+        closeSidebar()
+        cronEntry = entry
+        cronEntryRevision += 1
+        tabs.select(.cron)
+    }
+
     func openCron(scopeID: String? = nil, taskID: String? = nil) {
-        pushPage(.cron(scopeID: scopeID, taskID: taskID))
+        showCron(.cron(scopeID: scopeID, taskID: taskID))
     }
 
-    func openCronRun(_ runID: String) {
-        pushPage(.cronRun(runID: runID))
-    }
-
-    func openCronCreate(prompt: String) {
-        pushPage(.cronNew(prompt: prompt))
-    }
+    func openCronRun(_ runID: String) { showCron(.cronRun(runID: runID)) }
+    func openCronCreate(prompt: String) { showCron(.cronNew(prompt: prompt)) }
 
     func openProjects() {
-        pushPage(.projects)
+        closeSidebar()
+        projectPath = []
+        tabs.select(.projects)
     }
 
     func openProject(_ projectID: String) {
-        pushPage(.project(id: projectID))
+        closeSidebar()
+        projectPath = [.project(id: projectID)]
+        tabs.select(.projects)
     }
 
     func openApps() {

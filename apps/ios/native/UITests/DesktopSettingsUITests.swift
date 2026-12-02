@@ -178,7 +178,7 @@ final class DesktopSettingsUITests: XCTestCase {
             XCTAssertTrue(submit.isEnabled)
             attach("Account-keyboard-\(theme)-\(largeText ? "large" : "standard")")
             app.navigationBars.buttons.element(boundBy: 0).tap()
-            app.tabButton(.chats).tap()
+            app.selectTab(.chats)
             XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 8))
             app.terminate()
         }
@@ -188,7 +188,7 @@ final class DesktopSettingsUITests: XCTestCase {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         for theme in ["light", "dark"] {
             let app = launch(theme: theme)
-            app.tabButton(.chats).tap()
+            app.selectTab(.chats)
             let transcript = app.scrollViews["conversation.message-list"]
             XCTAssertTrue(transcript.waitForExistence(timeout: 5), app.debugDescription)
             app.buttons["conversation.project-context"].tap()

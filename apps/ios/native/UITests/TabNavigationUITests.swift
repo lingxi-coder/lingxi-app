@@ -1,257 +1,147 @@
 import UIKit
 import XCTest
 
-/// The five shell tabs as UI tests address them. The app sets the `tab.<name>` accessibility identifier on
-/// each `Tab`; if the system tab bar does not surface it, the bar's buttons are found by position.
 enum ShellTab: String, CaseIterable {
-    case chats, notifications, bots, teams, friends
-
-    var identifier: String { "tab.\(rawValue)" }
-    var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
-    var tabSymbol: String {
-        switch self {
-        case .chats: "bubble.left.and.bubble.right"
-        case .bots: "cpu"
-        case .teams: "person.2"
-        case .friends: "person.crop.circle"
-        case .notifications: "bell"
-        }
-    }
+    case chats, projects, friends, bots, cron, notifications, settings
+    var identifier: String { "tab." + rawValue }
 }
 
 extension XCUIApplication {
-    /// The system tab bar button for `tab`.
-    func tabButton(_ tab: ShellTab) -> XCUIElement {
-        let rail = descendants(matching: .any)["tabs.rail"].firstMatch
-        if rail.exists { return rail.buttons[tab.identifier].firstMatch }
-        let byIdentifier = tabBars.buttons[tab.identifier]
-        if byIdentifier.exists { return byIdentifier }
-        let byPosition = tabBars.buttons.element(boundBy: tab.index)
-        return byPosition.exists ? byPosition : floatingTabButton(tab)
+    func openMainNavigation(timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
+        if buttons[ShellTab.chats.identifier].firstMatch.isHittable { return }
+        let open = buttons["navigation.open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: timeout), debugDescription, file: file, line: line)
+        open.tap()
     }
 
-    /// Compact, floating system tabs can expose their icon buttons outside an XCUI tab bar.
-    private func floatingTabButton(_ tab: ShellTab) -> XCUIElement {
-        let symbol = tab.tabSymbol
-        let filled = buttons.containing(.image, identifier: symbol + ".fill").firstMatch
-        return filled.exists ? filled : buttons.containing(.image, identifier: symbol).firstMatch
-    }
-
-    /// Whether the system tab bar is on screen and usable (it is hidden on pushed screens, with the
-    /// keyboard, under the open drawer and under overlays).
-    var tabBarIsShown: Bool {
-        let rail = descendants(matching: .any)["tabs.rail"].firstMatch
-        if rail.exists && rail.buttons[ShellTab.chats.identifier].firstMatch.isHittable { return true }
-        let bar = tabBars.firstMatch
-        if bar.exists && bar.isHittable { return true }
-        return floatingTabButton(.chats).isHittable && floatingTabButton(.teams).isHittable
-    }
-
-    /// Taps `tab` in the bar once it is on screen, and returns its button.
     @discardableResult
-    func selectTab(_ tab: ShellTab, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        let button = tabButton(tab)
-        XCTAssertTrue(button.waitForExistence(timeout: timeout), "tab bar button \(tab.identifier): \(debugDescription)", file: file, line: line)
-        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: button)
-        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 10), .completed, "\(tab.identifier) is not hittable", file: file, line: line)
+    func selectTab(_ tab: ShellTab, timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        openMainNavigation(timeout: timeout, file: file, line: line)
+        let button = buttons[tab.identifier].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: timeout), debugDescription, file: file, line: line)
         button.tap()
         return button
     }
 
-    func openSettingsTab(timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {
+    func openSettingsTab(timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
         let gear = buttons["settings.gear"].firstMatch
-        XCTAssertTrue(gear.waitForExistence(timeout: timeout), debugDescription, file: file, line: line)
-        gear.tap()
+        if gear.isHittable { gear.tap() }
+        else { selectTab(.settings, timeout: timeout, file: file, line: line) }
     }
 
-    /// Replaces the old `drawer.remote-control` tap: Remote Control is the Bots tab.
-    func openBotsTab(timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {
+    func openBotsTab(timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
+        if !buttons["navigation.open"].firstMatch.isHittable && !buttons["tab.bots"].firstMatch.isHittable {
+            navigationBars.buttons.firstMatch.tap()
+        }
         selectTab(.bots, timeout: timeout, file: file, line: line)
-    }
-
-    /// Waits until the bar's visibility is `shown` (it animates in and out).
-    func waitForTabBar(shown: Bool, timeout: TimeInterval = 8) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
-            if tabBarIsShown == shown { return true }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        } while Date() < deadline
-        return tabBarIsShown == shown
     }
 }
 
-/// Shell behaviour of spec §2 / §13.2 (device or simulator; written against the system `TabView`).
-/// The identifiers of the bar buttons and the re-tap behaviour are the two things SwiftUI does not
-/// document: they are what these tests verify first on a device.
 final class TabNavigationUITests: XCTestCase {
     private var app: XCUIApplication!
-    private var isPhone: Bool { app.windows.firstMatch.frame.width < 840 }
-
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app = XCUIApplication()
         XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        app = XCUIApplication()
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
+        app.launchEnvironment["LINGXI_UI_TEST_INBOX"] = "1"
+        app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launch()
-        XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 20), app.debugDescription)
     }
 
-    func testTabletRotationPreservesSelectionAcrossTheRailBreakpoint() throws {
+    func testTabletRotationPreservesTheSelectedDestination() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         app.selectTab(.notifications)
-        let rail = app.descendants(matching: .any)["tabs.rail"].firstMatch
-        XCTAssertTrue(rail.waitForExistence(timeout: 5))
+        let row = app.buttons["tab.notifications"].firstMatch
+        XCTAssertTrue(row.isSelected)
         XCUIDevice.shared.orientation = .portrait
-        defer { XCUIDevice.shared.orientation = .landscapeLeft }
-        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: rail)
-        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 10), .completed)
-        XCTAssertTrue(app.waitForTabBar(shown: true))
-        XCTAssertTrue(app.tabButton(.notifications).isSelected)
+        XCTAssertTrue(app.descendants(matching: .any)["notifications.list"].firstMatch.waitForExistence(timeout: 10))
         XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(rail.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.tabButton(.notifications).isSelected)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.isSelected)
     }
 
-    func testFiveTabsArePresentAndChatsIsSelectedAtLaunch() {
-        for tab in ShellTab.allCases {
-            XCTAssertTrue(app.tabButton(tab).waitForExistence(timeout: 10), "\(tab.identifier): \(app.debugDescription)")
+    func testProjectConversationReturnsToTheProject() {
+        app.selectTab(.projects)
+        app.buttons["projects.create"].tap()
+        app.buttons["新建本地项目"].tap()
+        let alert = app.alerts.firstMatch
+        alert.textFields.firstMatch.tap()
+        alert.textFields.firstMatch.typeText("Drawer " + UUID().uuidString.prefix(8))
+        alert.buttons["创建"].tap()
+        let newChat = app.buttons["project.new-session"].firstMatch
+        XCTAssertTrue(newChat.waitForExistence(timeout: 15), app.debugDescription)
+        newChat.tap()
+        XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 15), app.debugDescription)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(newChat.waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    func testSevenSectionsOpenTheirPages() {
+        app.openMainNavigation()
+        let rows = ShellTab.allCases.map { app.buttons[$0.identifier].firstMatch }
+        XCTAssertTrue(rows.allSatisfy(\.exists))
+        XCTAssertEqual(rows.map { $0.frame.minY }, rows.map { $0.frame.minY }.sorted())
+        XCTAssertFalse(app.buttons["tab.teams"].exists)
+        XCTAssertFalse(app.tabBars.firstMatch.exists)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Main navigation"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        let titles: [(ShellTab, String)] = [
+            (.projects, "项目"), (.friends, "好友"), (.bots, "远程控制器"), (.cron, "定时任务"), (.notifications, "通知")
+        ]
+        for (section, title) in titles {
+            app.selectTab(section)
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 12), "\(section): \(app.debugDescription)")
         }
-        XCTAssertTrue(app.tabButton(.chats).isSelected, app.debugDescription)
-        XCTAssertTrue(app.tabBarIsShown, "the bar is visible on the Chats root")
-    }
-
-    /// Chats is never disposed: a draft survives a visit to another tab.
-    func testSwitchingTabsKeepsTheChatsDraft() {
-        app.textViews["composer.input"].tap()
-        app.textViews["composer.input"].typeText("keep me")
-        dismissKeyboard()
-        XCTAssertTrue(app.waitForTabBar(shown: true), "keyboard down: bar visible")
-
-        app.selectTab(.teams)
-        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        app.selectTab(.settings)
+        XCTAssertTrue(app.descendants(matching: .any)["settings.root"].firstMatch.waitForExistence(timeout: 10))
         app.selectTab(.chats)
-        XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(String(describing: app.textViews["composer.input"].value).contains("keep me"), app.debugDescription)
+        XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 10))
     }
 
-    func testTheBarLeavesPushedScreensAndReturnsAtTheRoot() throws {
-        try XCTSkipUnless(isPhone, "on wide layouts the bar stays on pushed screens (D2)")
-        openDrawer()
-        app.buttons["drawer.entry.projects"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["projects.page"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.waitForTabBar(shown: false), "pushed Chats page: bar hidden")
-
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.waitForTabBar(shown: true), "back at the Chats root: bar visible")
+    func testCompactDrawerUsesTheEdgeAndDismissesFromTheBackdrop() throws {
+        try XCTSkipUnless(app.windows.firstMatch.frame.width < 840)
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+        let projects = app.buttons["tab.projects"].firstMatch
+        XCTAssertTrue(projects.waitForExistence(timeout: 5))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 5))
+        XCTAssertFalse(projects.isHittable)
     }
 
-    func testTheBarLeavesWhileTheDrawerIsOpen() throws {
-        try XCTSkipUnless(isPhone, "the drawer rule is the phone layout's")
-        openDrawer()
-        XCTAssertTrue(app.waitForTabBar(shown: false), "drawer open: bar hidden")
-        app.buttons["drawer.entry.projects"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["projects.page"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+    func testTeamsAndWorkspaceReturnToMessages() {
+        app.buttons["inbox.teams"].tap()
+        let back = app.buttons["teams.back.messages"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 12))
+        back.tap()
+        app.buttons["inbox.options"].tap()
+        app.buttons["inbox.workspace"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["drawer.search"].firstMatch.waitForExistence(timeout: 12))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 12))
     }
 
-    func testTheBarLeavesWhileTheKeyboardIsUp() throws {
-        try XCTSkipUnless(isPhone, "wide layouts keep the bar with the keyboard")
-        app.textViews["composer.input"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.waitForTabBar(shown: false), "keyboard up: bar hidden")
-        dismissKeyboard()
-        XCTAssertTrue(app.waitForTabBar(shown: true), "keyboard down: bar visible")
+    func testNewConversationWorksFromTheEmptyInboxAndKeepsItsDraft() {
+        app.buttons["inbox.options"].tap()
+        app.buttons["inbox.new-conversation"].tap()
+        let input = app.textViews["composer.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        input.tap()
+        input.typeText("drawer draft")
+        app.buttons["settings.gear"].tap()
+        app.buttons["settings.done"].tap()
+        XCTAssertEqual(input.value as? String, "drawer draft")
     }
 
-    func testTheDrawerOffersNeitherRemoteTeamsNorSettings() {
-        openDrawer()
-        XCTAssertFalse(app.buttons["drawer.remote-control"].exists)
-        XCTAssertFalse(app.buttons["drawer.entry.teams"].exists)
-        XCTAssertFalse(app.buttons["drawer.settings"].exists)
-        XCTAssertTrue(app.buttons["drawer.account"].exists, "the account row stays")
-        XCTAssertTrue(app.buttons["drawer.terminal"].exists, "the terminal button stays")
-    }
-
-    func testTheSettingsGearReturnsToTheConversation() {
-        app.openSettingsTab()
-        let done = app.buttons["settings.done"].firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 10), app.debugDescription)
-        done.tap()
-        XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.tabButton(.chats).isSelected)
-    }
-
-    func testNotificationSettingsReturnsToNotifications() {
+    func testNotificationSettingsReturnToTheirSource() {
         app.selectTab(.notifications)
-        app.openSettingsTab()
-        let done = app.buttons["settings.done"].firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 10), app.debugDescription)
-        done.tap()
-        XCTAssertTrue(app.tabButton(.notifications).isSelected)
-    }
-
-    func testTheAccountRowJumpsToSettingsAccountAndBackReturnsToChats() throws {
-        try XCTSkipUnless(isPhone, "uses the compact drawer")
-        openDrawer()
-        app.buttons["drawer.account"].tap()
-        XCTAssertTrue(app.waitForTabBar(shown: false), "Settings/Account is a pushed page: bar hidden")
-        XCTAssertTrue(app.staticTexts["LingXi 账户"].waitForExistence(timeout: 10), app.debugDescription)
-
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 10), "Back leaves to the tab the jump came from")
-        XCTAssertTrue(app.tabButton(.chats).isSelected, app.debugDescription)
-        let drawerRow = app.buttons["drawer.filter.chat"]
-        XCTAssertFalse(drawerRow.exists && drawerRow.isHittable, "the drawer is closed")
-    }
-
-    func testASettingsSubPageHidesTheBarOnPhones() throws {
-        try XCTSkipUnless(isPhone, "wide layouts keep the bar on pushed screens (D2)")
-        app.openSettingsTab()
-        XCTAssertTrue(app.waitForTabBar(shown: false), "Settings covers the primary navigation")
-        let group = app.buttons["settings.group.models"]
-        XCTAssertTrue(group.waitForExistence(timeout: 10), app.debugDescription)
-        group.tap()
-        XCTAssertTrue(app.buttons["provider.add"].waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.waitForTabBar(shown: false), "Settings sub-page: bar hidden")
-
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.buttons["settings.done"].firstMatch.waitForExistence(timeout: 10))
-    }
-
-    /// The three tabs stay in the bar and keep it on their roots, signed in or not (the screens explain themselves).
-    func testBotsTeamsAndFriendsTabsAreReachable() {
-        app.openBotsTab()
-        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.tabBarIsShown, "the Bots root keeps the bar")
-        app.selectTab(.teams)
-        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.tabBarIsShown, "the Teams root keeps the bar")
-        app.selectTab(.friends)
-        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.tabBarIsShown, "the Friends root keeps the bar")
-    }
-
-    // MARK: helpers
-
-    private func openDrawer() {
-        let chatsFilter = app.buttons["drawer.filter.chat"]
-        if chatsFilter.exists && chatsFilter.isHittable { return }
-        let trigger = app.buttons["drawer.open"]
-        XCTAssertTrue(trigger.waitForExistence(timeout: 10), app.debugDescription)
-        trigger.tap()
-        XCTAssertTrue(chatsFilter.waitForExistence(timeout: 10), app.debugDescription)
-    }
-
-    /// Best effort across iPhone and iPad keyboards: the iPad's dismiss key, else a downward drag on the transcript.
-    private func dismissKeyboard() {
-        guard app.keyboards.firstMatch.exists else { return }
-        let composerDismiss = app.buttons["composer.keyboard.dismiss"]
-        if composerDismiss.waitForExistence(timeout: 2), composerDismiss.isHittable { composerDismiss.tap(); return }
-        let hide = app.keyboards.buttons.matching(
-            NSPredicate(format: "label IN {'Hide keyboard', '隐藏键盘', '收起键盘'}")
-        ).firstMatch
-        if hide.exists { hide.tap(); return }
-        app.scrollViews["conversation.message-list"].swipeDown()
+        app.buttons["settings.gear"].tap()
+        app.buttons["settings.done"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["notifications.list"].firstMatch.waitForExistence(timeout: 10))
     }
 }

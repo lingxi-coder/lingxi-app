@@ -94,7 +94,7 @@ struct TeamConversationView: View {
         }
         .environment(\.inboxSourceCoverage, sourceCoverage)
         .navigationBarTitleDisplayMode(.inline)
-        .hidesTabBarWhenPushed(in: workspace.pair == nil ? .teams : .friends)
+
         // The model is replaced when the team or its membership generation changes; the new one must open this thread.
         .task(id: ThreadVisibility(model: workspace.messaging.map(ObjectIdentifier.init), visible: selectedTabIsVisible)) {
             if selectedTabIsVisible { workspace.openConversation(conversationID) }

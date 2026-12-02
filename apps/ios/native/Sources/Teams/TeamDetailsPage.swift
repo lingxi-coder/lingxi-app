@@ -125,7 +125,7 @@ struct TeamDetailsPage: View {
                 ToolbarItem(placement: .cancellationAction) { Button("common_close", action: onClose) }
             }
         }
-        .hidesTabBarWhenPushed(in: .teams)
+
         // A change of account or membership invalidates what the person was about to confirm.
         .onChange(of: workspace.authority) { _, _ in
             confirmation = nil; stopping = nil; listOf = nil; triageOf = nil; triageDenied = []

@@ -48,7 +48,7 @@ class InboxSearchUiTest {
         ))
         compose.setContent {
             LingXiTheme(darkTheme = false) {
-                InboxScreenContent(state, controller, onOpen = {}, onOpenProjects = {})
+                InboxScreenContent(state, controller, onOpen = {}, onOpenWorkspace = {})
             }
         }
 

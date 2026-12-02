@@ -451,12 +451,15 @@ internal fun BotsRootContent(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier) {
-        Text(
-            stringResource(R.string.remote_bots),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).semantics { heading() },
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            com.lingxi.code.tabs.MainDrawerButton()
+            Text(
+                stringResource(R.string.drawer_remote_controllers),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).semantics { heading() },
+            )
+        }
         when {
             state == RootState.SignedOut -> Box(Modifier.fillMaxSize().testTag(BotsTags.SIGNED_OUT)) { RemoteSignedOut(actions.onSignIn) }
             state == RootState.Loading || loading -> Box(Modifier.fillMaxSize().testTag(BotsTags.LOADING), contentAlignment = Alignment.Center) {

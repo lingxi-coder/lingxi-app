@@ -27,7 +27,6 @@ struct FriendChatView: View {
     var body: some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) { banners }
-            .hidesTabBarWhenPushed(in: .friends)
             .confirmationDialog(
                 pending.map { question($0, name: friends.friend(uid)?.displayName ?? "") } ?? Text(verbatim: ""),
                 isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),

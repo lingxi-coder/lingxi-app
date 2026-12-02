@@ -110,19 +110,21 @@ class BotsSignedOutRouteUiTest {
                     shell = remember { TabShellState(AppTab.Bots).apply { requestBots("validation-host", "validation-session") } }
                     Box(Modifier.requiredSize(if (wide) 900.dp else 400.dp, 1200.dp)
                         .consumeWindowInsets(WindowInsets.safeDrawing)) {
-                        MainTabShell(shell, false, chats = { Text("fixture-chats") }, settings = {})
+                        MainTabShell(shell, false, chats = { androidx.compose.foundation.layout.Column { com.lingxi.code.tabs.MainDrawerButton(); Text("fixture-chats") } }, settings = {})
                     }
                 }
             }
         }
         rule.onNodeWithTag(BotsTags.SIGNED_OUT).assertIsDisplayed()
-        AppTab.entries.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
+        if (!wide) rule.onNodeWithTag("navigation.open").performClick()
+        AppTab.destinations.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
         rule.runOnIdle {
             assertEquals(0, shell.depthOf(AppTab.Bots))
             assertNotNull("The route must wait for sign-in", shell.botsRequest)
         }
         rule.onNodeWithTag(UiTags.tab("chats")).performClick()
         rule.onNodeWithText("fixture-chats").assertIsDisplayed()
+        if (!wide) rule.onNodeWithTag("navigation.open").performClick()
         rule.onNodeWithTag(UiTags.tab("bots")).performClick()
         rule.onNodeWithTag(BotsTags.SIGNED_OUT).assertIsDisplayed()
         rule.runOnIdle { assertNotNull(shell.botsRequest) }

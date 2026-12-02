@@ -175,6 +175,7 @@ internal fun FriendsTab(
 
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.systemBars).imePadding().testTag(FriendsTags.ROOT)) {
         if (uid == null) {
+            com.lingxi.code.tabs.MainDrawerButton()
             TeamsMessageState(
                 stringResource(R.string.friends_title), Modifier.testTag(FriendsTags.SIGN_IN), icon = Icons.Outlined.PersonOutline, body = stringResource(R.string.friends_signin),
                 action = { Button(onClick = { host.openSettings(SettingsRoutes.ACCOUNT, origin = AppTab.Friends) }) { Text(stringResource(R.string.remote_sign_in)) } },

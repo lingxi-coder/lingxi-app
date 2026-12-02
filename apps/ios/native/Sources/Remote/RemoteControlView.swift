@@ -26,7 +26,7 @@ struct RemoteControlView: View {
                 }
             } else {
                 NavigationStack(path: $path) {
-                    tree.navigationDestination(for: RemoteRoute.self) { destination($0).hidesTabBarWhenPushed(in: .bots) }
+                    tree.navigationDestination(for: RemoteRoute.self) { destination($0) }
                 }
             }
         }
@@ -90,7 +90,8 @@ struct RemoteControlView: View {
                     .accessibilityIdentifier("bots.tree")
                 }
             }
-            .navigationTitle("remote_bots")
+            .navigationTitle("drawer_remote_controllers")
+            .mainDrawerToolbar()
             .onChange(of: tabs.scrollToTopRequests[.bots]) { _, _ in proxy.scrollTo("bots.top", anchor: .top) }
         }
     }

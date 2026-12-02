@@ -14,13 +14,9 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Snackbar
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -276,22 +272,9 @@ internal fun shouldTransferNewDraft(
     !transitioning && isNew && newDraftScope == scope
 
 /**
- * Root composable for the app shell.
- *
- * Wraps the conversation surface in a Material 3 [ModalNavigationDrawer] that
- * hosts the 对话/项目/定时 [DrawerContent] (the Android analog of the iOS
- * `RootView`, which overlaid the `Drawer` over `ChatView`). The conversation's
- * menu button opens the drawer; selecting a chat/session closes it and switches
- * the [ChatViewModel] to that session; the account row invokes [onOpenAccount]
- * (Settings is a tab of the shell). Drawer + conversation read
- * the same hoisted state, and the system back gesture closes an open drawer
- * (handled by [ModalNavigationDrawer]).
- *
- * This is the Chats tab of the app shell: it is always composed (it owns the live engine), reports
- * its pushed pages, drawer and full-screen overlays through [onChromeChanged] so the shell can
- * decide whether its tab bar shows, and asks the shell for every other tab through the callbacks.
- *
- * @param onOpenSettings opens the Settings tab (the shell remembers Chats as the way back).
+ * Hosts local conversations, Workspace, Projects and Cron. The shell keeps this host composed
+ * so the selected session can continue streaming while another section is visible.
+ * [onChromeChanged] reports detail and overlay visibility for navigation and Back handling.
  */
 @Composable
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -348,7 +331,9 @@ internal fun RootScreen(
     onProjectSwitchHandled: () -> Unit = {},
     inbox: com.lingxi.code.inbox.InboxController? = null,
     inboxOpen: Boolean = false,
-    inboxProjectsRequest: Int = 0,
+    workspaceRequest: Int = 0,
+    newChatRequest: Int = 0,
+    onShowProjectConversation: () -> Unit = {},
     onOpenInbox: (() -> Unit)? = null,
     onOpenInboxAlert: (String) -> Unit = {},
 ) {
@@ -626,7 +611,8 @@ internal fun RootScreen(
     val hasActiveEngineWork = if (viewModel == null) hostBusy else state.blocksEngineReconnect(hasPendingPermission = pendingPermission != null)
     LaunchedEffect(hasActiveEngineWork) { onConversationBusyChanged(hasActiveEngineWork) }
     val drawerUi = rememberDrawerUiState()
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var workspaceOpen by rememberSaveable { mutableStateOf(false) }
+    var workspaceFromInbox by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(sessionHost, chatViewModel, scopeStateValid, projectState.loading, projectState.storageUnavailable) {
@@ -973,8 +959,8 @@ internal fun RootScreen(
     // list is fresh each time the user reaches for it (the engine re-reports via
     // SessionList). `isOpen` flips on the open animation's start, so this fires
     // once per open, not per frame.
-    LaunchedEffect(drawerState.isOpen) {
-        if (drawerState.isOpen) {
+    LaunchedEffect(workspaceOpen) {
+        if (workspaceOpen) {
             chatViewModel.refreshSessions()
             cronRepository.refresh()
         }
@@ -1429,7 +1415,7 @@ internal fun RootScreen(
         runCatching { chatViewModel.engineSource.value.submitClientCommand(ClientCommand.RefreshProviderCatalog(if (isOnline) "network_restored" else "network_lost")) }
     }
 
-    fun closeDrawer() = scope.launch { drawerState.close() }
+    fun closeDrawer() { workspaceOpen = false }
 
     /**
      * Transactionally rebind the conversation engine to [engineScope]. For a
@@ -2443,8 +2429,11 @@ internal fun RootScreen(
                 try {
                     if (parts.first() !in setOf("project", "apps", "market")) {
                         appPageSequence.incrementAndGet()
-                        projectsPageOpen = false; projectPageId = null; appsPageOpen = false; marketInstallId = null; localAppDetailsId = null; sessionPanelOpen = false
-                        projectsPageOpen = false; projectPageId = null; appsPageOpen = false; marketInstallId = null; localAppDetailsId = null; sessionPanelOpen = false; cronPage = null
+                        appsPageOpen = false
+                        marketInstallId = null
+                        localAppDetailsId = null
+                        sessionPanelOpen = false
+                        workspaceOpen = false
                     }
                     if (parts.first() in setOf("settings", "provider", "extensions", "cron", "terminal", "runtime", "import") && link.params["workspace"] != null) {
                         val targetScope = resolveLinkedScope(link.params["workspace"])
@@ -2457,8 +2446,13 @@ internal fun RootScreen(
                     }
                     when (parts.first()) {
                         "settings", "provider", "extensions", "terminal" -> onDeepLinkNativeReady(link, currentEngineSource)
-                        // cron/run/<id> and cron/job/<id> open the scheduled-task page over the chat.
-                        "cron" -> cronPage = if (parts[1] == "run") CronPageRoute.Run(id) else CronPageRoute.task(id)
+                        "cron" -> {
+                            cronPage = if (parts[1] == "run") CronPageRoute.Run(id) else {
+                                val scopeId = link.params["scope"] ?: (sourceScope as? ConversationScope.Project)?.projectId
+                                    ?: com.lingxi.code.cron.GLOBAL_CRON_SCOPE_ID
+                                CronPageRoute.Task("$scopeId:$id")
+                            }
+                        }
                         "session" -> {
                             val targetScope = resolveScope() ?: error(resources.getString(R.string.deep_link_conversation_ambiguous))
                             val rows = when (targetScope) {
@@ -2597,8 +2591,20 @@ internal fun RootScreen(
     // Leaves the projects pages, e.g. once a project was created or imported from
     // them and the conversation has moved into it.
     fun closeProjectPages() {
+        if (tabState?.selected == AppTab.Projects) {
+            onShowProjectConversation()
+            return
+        }
         projectPageId = null
         projectsPageOpen = false
+    }
+    suspend fun showCreatedProject(project: ProjectSnapshot) {
+        if (tabState?.selected == AppTab.Projects) {
+            projectPageId = project.record.id
+        } else if (switchEngineScope(project, null, true)) {
+            closeDrawer()
+            closeProjectPages()
+        }
     }
     val importProjectLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -2610,12 +2616,7 @@ internal fun RootScreen(
         if (uri != null && name != null) {
             scope.launch {
                 runCatching { projectStore.importSaf(name, uri, activeSessionMode) }
-                    .onSuccess { created ->
-                        if (switchEngineScope(created, null, true)) {
-                            closeDrawer()
-                            closeProjectPages()
-                        }
-                }
+                    .onSuccess { created -> showCreatedProject(created) }
             }
         } else if (uri != null && reauthorizeProjectId != null) {
             runProjectSync(reauthorizeProjectId) {
@@ -2734,11 +2735,19 @@ internal fun RootScreen(
         }
     }
 
-    var handledInboxProjects by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(inboxProjectsRequest) {
-        if (inboxProjectsRequest != handledInboxProjects) {
-            handledInboxProjects = inboxProjectsRequest
-            drawerState.open()
+    var handledNewChat by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(newChatRequest) {
+        if (newChatRequest != handledNewChat) {
+            handledNewChat = newChatRequest
+            startNewSessionIn(ConversationScope.Global, activeSessionMode)
+        }
+    }
+    var handledWorkspaceRequest by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(workspaceRequest) {
+        if (workspaceRequest != handledWorkspaceRequest) {
+            handledWorkspaceRequest = workspaceRequest
+            workspaceFromInbox = true
+            workspaceOpen = true
         }
     }
 
@@ -3092,22 +3101,37 @@ internal fun RootScreen(
         }
     }
 
-    // The shell's bar rule: pages pushed over the chat, the phone drawer being open or opening, and
-    // full-screen overlays (a running app, the voice flow) that cover everything.
-    var drawerOpenOrOpening by remember { mutableStateOf(false) }
+    val localTab = tabState?.selected ?: AppTab.Chats
+    val inProjects = localTab == AppTab.Projects
+    val inCron = localTab == AppTab.Cron
+    val openedProject = projectPageId?.let { id -> drawerProductionData.projects.orEmpty().firstOrNull { it.id == id } }
+    val showProjectList = inProjects || (tabState == null && projectsPageOpen)
+    val projectVisible = showProjectList || (tabState == null && projectPageId != null)
+    val showWorkspace = localTab == AppTab.Chats && workspaceOpen
+    fun leaveWorkspace() {
+        closeDrawer()
+        if (workspaceFromInbox) onOpenInbox?.invoke()
+    }
+    LaunchedEffect(inProjects, openedProject?.id) {
+        if (inProjects) tabState?.reportDepth(AppTab.Projects, if (openedProject == null) 0 else 1)
+    }
+    LaunchedEffect(inCron) { if (inCron) markCronResultsSeen() }
+    OnTabReselected(AppTab.Projects) { projectPageId = null }
     val pushedPages = listOf(
-        projectsPageOpen, projectPageId != null, appsPageOpen, marketInstallId != null,
-        localAppDetailsId != null, runtimeAppId != null, cronPage != null,
+        showWorkspace, appsPageOpen, marketInstallId != null, localAppDetailsId != null, runtimeAppId != null,
     ).count { it }
     val latestOnChromeChanged by rememberUpdatedState(onChromeChanged)
-    LaunchedEffect(pushedPages, drawerOpenOrOpening, runtimeAppId != null, voiceActive, inboxOpen) {
-        latestOnChromeChanged(pushedPages, drawerOpenOrOpening, runtimeAppId != null || voiceActive)
+    LaunchedEffect(pushedPages, runtimeAppId != null, voiceActive, inboxOpen, localTab) {
+        latestOnChromeChanged(pushedPages, false, runtimeAppId != null || voiceActive)
     }
-    // Tapping the Chats tab again with pages pushed (the wide rail stays reachable) pops back to the chat.
+    // Reselecting Messages dismisses its pushed pages.
     OnTabReselected(AppTab.Chats) { pushed ->
         if (pushed > 0) {
-            projectsPageOpen = false; projectPageId = null; appsPageOpen = false; marketInstallId = null
-            localAppDetailsId = null; runtimeAppId = null; cronPage = null
+            workspaceOpen = false
+            appsPageOpen = false
+            marketInstallId = null
+            localAppDetailsId = null
+            runtimeAppId = null
         }
     }
 
@@ -3118,7 +3142,7 @@ internal fun RootScreen(
     val sideChatVisible by chatViewModel.sideChats.visible.collectAsState()
     val inboxSurfaceVisible = com.lingxi.code.inbox.inboxSurfaceVisible()
     val inboxForeground = !inboxOpen && tabState?.selected == AppTab.Chats && pushedPages == 0 &&
-        !drawerOpenOrOpening && !voiceActive && requestedDeepLink == null && linkedMessageUuid == null &&
+        !showWorkspace && !voiceActive && requestedDeepLink == null && linkedMessageUuid == null &&
         !filesBrowserOpen && !workspacePickerOpen && !sessionPanelOpen && !showCreateProject && !sideChatVisible &&
         pendingPermission == null && state.pendingQuestions.isEmpty() && draftLinkReview == null && inboxSurfaceVisible
     com.lingxi.code.inbox.InboxPresence(inbox, currentInboxRef.takeIf { inboxForeground })
@@ -3132,106 +3156,91 @@ internal fun RootScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        AdaptiveConversationDrawer(
-            modifier = Modifier.fillMaxSize(),
-            drawerState = drawerState,
-            scrimColor = Color.Black.copy(alpha = 0.4f),
-            onOpenOrOpeningChange = { drawerOpenOrOpening = it },
-            drawerContent = {
-                ModalDrawerSheet(
-                    drawerContainerColor = LingXiTheme.palette.sidebarBg,
-                    drawerTonalElevation = 0.dp,
-                    modifier = Modifier.width(320.dp),
-                ) {
-                    DrawerContent(
-                        ui = drawerUi,
-                        onSelectSession = selectSession@ { ref ->
-                            val row = globalDrawerSessions.rows.firstOrNull { it.uuid == ref.id } ?: return@selectSession
-                            val targetScope = if (scheduledSessionRows.any { it.uuid == ref.id }) ConversationScope.Scheduled else ConversationScope.Global
-                            scope.launch {
-                                if (switchEngineScope(targetScope, null, ref, false,
-                                        sessionModeOverride = row.mode)) closeDrawer()
-                            }
-                        },
-                        onOpenAccount = {
+        if (showWorkspace) {
+            BackHandler(onBack = ::leaveWorkspace)
+            DrawerContent(
+                ui = drawerUi,
+                onSelectSession = selectSession@ { ref ->
+                    val row = globalDrawerSessions.rows.firstOrNull { it.uuid == ref.id } ?: return@selectSession
+                    val targetScope = if (scheduledSessionRows.any { it.uuid == ref.id }) ConversationScope.Scheduled else ConversationScope.Global
+                    scope.launch {
+                        if (switchEngineScope(targetScope, null, ref, false,
+                                sessionModeOverride = row.mode)) closeDrawer()
+                    }
+                },
+                onOpenAccount = onOpenAccount,
+                onOpenTerminal = { openCurrentOwnerTerminal("interactive", null) },
+                onClose = ::leaveWorkspace,
+                engineSessions = drawerEngineSessions,
+                onResumeSession = { uuid ->
+                    globalDrawerSessions.rows.firstOrNull { it.uuid == uuid }?.let { row ->
+                        val targetScope = if (scheduledSessionRows.any { it.uuid == uuid }) ConversationScope.Scheduled else ConversationScope.Global
+                        scope.launch {
+                            if (switchEngineScope(targetScope, null, SessionRef(row.uuid, row.title), false,
+                                    sessionModeOverride = row.mode)) closeDrawer()
+                        }
+                    }
+                },
+                onContinueSession = { sessionScope, row, targetMode ->
+                    launchHandoff(sessionScope, row, targetMode)
+                },
+                onToggleSessionPinned = { sessionId ->
+                    drawerUi.toggleSessionPinned(sessionId)
+                    queueScopeStateWrite { scopeStore.persistSessionPinned(sessionId, drawerUi.sessionPinnedAt(sessionId)) }
+                },
+                productionData = drawerProductionData,
+                onOpenRecentSession = { row ->
+                    val intent = nextNavigationIntent()
+                    val targetScope = row.scope
+                    val project = projectSnapshotForScope(targetScope)
+                    scope.launch {
+                        if (switchEngineScope(targetScope, project, SessionRef(row.uuid, row.title), false,
+                                sessionModeOverride = row.mode, navigationIntent = intent,
+                                selectedTranscriptPath = row.transcriptPath, requireSelectedTranscript = true)) {
                             closeDrawer()
-                            onOpenAccount()
-                        },
-                        onOpenTerminal = {
-                            closeDrawer()
-                            openCurrentOwnerTerminal("interactive", null)
-                        },
-                        onClose = { closeDrawer() },
-                        engineSessions = drawerEngineSessions,
-                        onResumeSession = { uuid ->
-                            globalDrawerSessions.rows.firstOrNull { it.uuid == uuid }?.let { row ->
-                                val targetScope = if (scheduledSessionRows.any { it.uuid == uuid }) ConversationScope.Scheduled else ConversationScope.Global
-                                scope.launch {
-                                    if (switchEngineScope(targetScope, null, SessionRef(row.uuid, row.title), false,
-                                            sessionModeOverride = row.mode)) closeDrawer()
-                                }
-                            }
-                        },
-                        onContinueSession = { sessionScope, row, targetMode ->
-                            launchHandoff(sessionScope, row, targetMode)
-                        },
-                        onToggleSessionPinned = { sessionId ->
-                            drawerUi.toggleSessionPinned(sessionId)
-                            queueScopeStateWrite { scopeStore.persistSessionPinned(sessionId, drawerUi.sessionPinnedAt(sessionId)) }
-                        },
-                        productionData = drawerProductionData,
-                        onOpenRecentSession = { row ->
-                            val intent = nextNavigationIntent()
-                            val targetScope = row.scope
-                            val project = projectSnapshotForScope(targetScope)
-                            scope.launch {
-                                if (switchEngineScope(targetScope, project, SessionRef(row.uuid, row.title), false,
-                                        sessionModeOverride = row.mode, navigationIntent = intent,
-                                        selectedTranscriptPath = row.transcriptPath, requireSelectedTranscript = true)) {
-                                    closeDrawer()
-                                    closeProjectPages()
-                                }
-                            }
-                        },
-                        onOpenCron = { taskKey ->
-                            markCronResultsSeen()
-                            closeDrawer()
-                            cronPage = CronPageRoute.task(taskKey)
-                        },
-                        onOpenCronList = {
-                            markCronResultsSeen()
-                            closeDrawer()
-                            cronPage = CronPageRoute.Tasks
-                        },
-                        onOpenProjects = {
-                            closeDrawer()
-                            projectsPageOpen = true
-                        },
-                        onOpenProject = { projectId ->
-                            closeDrawer()
-                            projectPageId = projectId
-                        },
-                        runningSessionId = state.session.id.takeIf { it != "new" && state.isStreaming },
-                        awaitingSessionId = state.session.id.takeIf {
-                            it != "new" && (pendingPermission != null || state.pendingQuestions.isNotEmpty())
-                        },
-                        newCronResults = newCronResults,
-                        account = drawerAccount,
-                        apps = drawerApps,
-                        onOpenApps = {
-                            closeDrawer()
-                            appPageSequence.incrementAndGet()
-                            appsPageOpen = true
-                        },
-                        onOpenApp = { appId ->
-                            closeDrawer()
-                            appPageSequence.incrementAndGet()
-                            runtimeAppId = appId
-                        },
-                    )
-                }
-            },
-        ) {
+                            closeProjectPages()
+                        }
+                    }
+                },
+                onOpenCron = { taskKey ->
+                    markCronResultsSeen()
+                    closeDrawer()
+                    tabState?.select(AppTab.Cron)
+                    cronPage = CronPageRoute.task(taskKey)
+                },
+                onOpenCronList = {
+                    markCronResultsSeen()
+                    closeDrawer()
+                    tabState?.select(AppTab.Cron)
+                    cronPage = CronPageRoute.Tasks
+                },
+                onOpenProjects = {
+                    closeDrawer()
+                    if (tabState == null) projectsPageOpen = true else tabState.select(AppTab.Projects)
+                },
+                onOpenProject = { projectId ->
+                    closeDrawer()
+                    tabState?.select(AppTab.Projects)
+                    projectPageId = projectId
+                },
+                runningSessionId = state.session.id.takeIf { it != "new" && state.isStreaming },
+                awaitingSessionId = state.session.id.takeIf {
+                    it != "new" && (pendingPermission != null || state.pendingQuestions.isNotEmpty())
+                },
+                newCronResults = newCronResults,
+                account = drawerAccount,
+                apps = drawerApps,
+                onOpenApps = {
+                    appPageSequence.incrementAndGet()
+                    appsPageOpen = true
+                },
+                onOpenApp = { appId ->
+                    appPageSequence.incrementAndGet()
+                    runtimeAppId = appId
+                },
+            )
+        }
+        com.lingxi.code.tabs.ChatsHost(active = localTab == AppTab.Chats && !showWorkspace) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -3308,7 +3317,7 @@ internal fun RootScreen(
                     },
                     modeSelectionEnabled = !state.sessionTransitioning,
                     onPickWorkspace = { workspacePickerOpen = true },
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onOpenDrawer = { workspaceFromInbox = false; workspaceOpen = true },
                     // Ordinary mic and Flow Mode are separate controls.
                     onMicClick = {
                         if (!voiceActive && (!settingsState.voiceCapability.recognitionSupported ||
@@ -3524,31 +3533,30 @@ internal fun RootScreen(
             onResolve = ComputerUseFeatureProvider::resolveApproval,
         )
 
-        // The list stays underneath an opened project, so a project page slides
-        // over it and back reveals it, like any pushed page.
+        val sectionState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+        // Save the list's scroll position while a project owns focus and accessibility.
         AnimatedVisibility(
-            visible = projectsPageOpen,
+            visible = showProjectList && openedProject == null,
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it }),
         ) {
-            BackHandler { projectsPageOpen = false }
-            ProjectsPage(
-                projects = drawerProductionData.projects.orEmpty(),
-                pinnedWorkspaces = drawerUi.pinnedWorkspaces.filterKeys { it.startsWith("${activeSessionMode.wireValue}:") }
-                    .mapKeys { it.key.removePrefix("${activeSessionMode.wireValue}:") },
-                statusMessage = drawerProductionData.projectStatusMessage,
-                onBack = { projectsPageOpen = false },
-                onOpenProject = { projectPageId = it },
-                onTogglePinned = { projectId ->
-                    val key = "project.$projectId"
-                    drawerUi.toggleWorkspacePinned(activeSessionMode, key)
-                    queueScopeStateWrite { scopeStore.persistWorkspacePinned("${activeSessionMode.wireValue}:$key", drawerUi.pinnedAt(activeSessionMode, key)) }
-                },
-                onCreateProject = { showCreateProject = true },
-            )
-        }
-        val openedProject = projectPageId?.let { id ->
-            drawerProductionData.projects.orEmpty().firstOrNull { it.id == id }
+            BackHandler(enabled = !inProjects) { projectsPageOpen = false }
+            sectionState.SaveableStateProvider("projects") {
+                ProjectsPage(
+                    projects = drawerProductionData.projects.orEmpty(),
+                    pinnedWorkspaces = drawerUi.pinnedWorkspaces.filterKeys { it.startsWith("${activeSessionMode.wireValue}:") }
+                        .mapKeys { it.key.removePrefix("${activeSessionMode.wireValue}:") },
+                    statusMessage = drawerProductionData.projectStatusMessage,
+                    onBack = if (inProjects) null else ({ projectsPageOpen = false }),
+                    onOpenProject = { projectPageId = it },
+                    onTogglePinned = { projectId ->
+                        val key = "project.$projectId"
+                        drawerUi.toggleWorkspacePinned(activeSessionMode, key)
+                        queueScopeStateWrite { scopeStore.persistWorkspacePinned("${activeSessionMode.wireValue}:$key", drawerUi.pinnedAt(activeSessionMode, key)) }
+                    },
+                    onCreateProject = { showCreateProject = true },
+                )
+            }
         }
         // `openedProject` is already null while the page slides out; the page
         // keeps drawing the last project until the exit animation is done.
@@ -3556,7 +3564,7 @@ internal fun RootScreen(
         var lastOpenedProject by remember { mutableStateOf<Project?>(null) }
         LaunchedEffect(openedProject) { if (openedProject != null) lastOpenedProject = openedProject }
         AnimatedVisibility(
-            visible = openedProject != null,
+            visible = projectVisible && openedProject != null,
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it }),
         ) {
@@ -3577,7 +3585,7 @@ internal fun RootScreen(
                     onOpenSession = { selected -> openProjectSession(shown.id, selected) },
                     onOpenCron = { taskKey ->
                         markCronResultsSeen()
-                        closeProjectPages()
+                        tabState?.select(AppTab.Cron)
                         cronPage = CronPageRoute.task(taskKey)
                     },
                     onReimport = { runProjectSync(shown.id) { projectStore.reimport(shown.id) } },
@@ -3607,7 +3615,7 @@ internal fun RootScreen(
                 com.lingxi.code.apps.AuthoringIntentStore(appContext))
         }
         AnimatedVisibility(
-            visible = appsPageOpen,
+            visible = localTab == AppTab.Chats && appsPageOpen,
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it }),
         ) {
@@ -3638,7 +3646,7 @@ internal fun RootScreen(
         var lastLocalAppDetailsId by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(localAppDetailsId) { if (localAppDetailsId != null) lastLocalAppDetailsId = localAppDetailsId }
         AnimatedVisibility(
-            visible = localAppDetailsId != null,
+            visible = localTab == AppTab.Chats && localAppDetailsId != null,
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it }),
         ) {
@@ -3694,19 +3702,25 @@ internal fun RootScreen(
         var lastCronPage by remember { mutableStateOf<CronPageRoute?>(null) }
         LaunchedEffect(cronPage) { if (cronPage != null) lastCronPage = cronPage }
         AnimatedVisibility(
-            visible = cronPage != null,
+            visible = inCron || (tabState == null && cronPage != null),
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it }),
         ) {
-            val shown = cronPage ?: lastCronPage
+            val shown = cronPage ?: if (inCron) CronPageRoute.Tasks else lastCronPage
             if (shown != null) {
-                CronPage(
-                    route = shown,
-                    engineSource = currentEngineSource,
-                    projectStore = projectStore,
-                    onOpenSession = { run -> cronPage = null; onOpenScheduledSession(run) },
-                    onClose = { cronPage = null },
-                )
+                sectionState.SaveableStateProvider("cron") {
+                    androidx.compose.runtime.key(shown) {
+                        CronPage(
+                            route = shown,
+                            engineSource = currentEngineSource,
+                            projectStore = projectStore,
+                            onOpenSession = { run -> cronPage = null; onOpenScheduledSession(run) },
+                            drawerRoot = inCron,
+                            onDepthChanged = { if (inCron) tabState?.reportDepth(AppTab.Cron, it) },
+                            onClose = { cronPage = null; if (inCron) onOpenInbox?.invoke() },
+                        )
+                    }
+                }
             }
         }
         if (sessionPanelOpen) {
@@ -3770,6 +3784,7 @@ internal fun RootScreen(
                 },
                 onMakeScheduled = {
                     sessionPanelOpen = false
+                    tabState?.select(AppTab.Cron)
                     cronPage = CronPageRoute.new(
                         state.messages.firstOrNull { it.role == com.lingxi.code.model.Role.User }
                             ?.text.orEmpty().take(500),
@@ -3911,12 +3926,7 @@ internal fun RootScreen(
                 showCreateProject = false
                 scope.launch {
                     runCatching { projectStore.createInternal(name, activeSessionMode) }
-                        .onSuccess { created ->
-                            if (switchEngineScope(created, null, true)) {
-                                closeDrawer()
-                                closeProjectPages()
-                            }
-                        }
+                        .onSuccess { created -> showCreatedProject(created) }
                 }
             },
             onChooseExternal = { name ->

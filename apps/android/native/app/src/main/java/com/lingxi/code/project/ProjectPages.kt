@@ -96,7 +96,7 @@ fun ProjectsPage(
     projects: List<Project>,
     pinnedWorkspaces: Map<String, Long>,
     statusMessage: String?,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onOpenProject: (String) -> Unit,
     onTogglePinned: (String) -> Unit,
     onCreateProject: () -> Unit,

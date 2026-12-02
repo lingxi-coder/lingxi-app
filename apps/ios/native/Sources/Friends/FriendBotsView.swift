@@ -35,7 +35,7 @@ struct FriendBotsView: View {
                     }
                 }
             }
-            .hidesTabBarWhenPushed(in: .friends)
+
             // An account change, or the end of the friendship, drops what the person was about to confirm.
             .onChange(of: friends.authority) { _, _ in stopping = nil; listOf = nil; triageOf = nil; triageDenied = [] }
             .accessibilityIdentifier("friends.bots")
@@ -174,7 +174,7 @@ struct FriendBotChatView: View {
                     }
                 }
             }
-            .hidesTabBarWhenPushed(in: .friends)
+
     }
 
     @ViewBuilder

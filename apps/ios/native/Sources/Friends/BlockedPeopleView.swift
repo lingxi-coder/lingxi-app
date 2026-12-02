@@ -41,7 +41,7 @@ struct BlockedPeopleView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("friends_blocked_title")
         .navigationBarTitleDisplayMode(.inline)
-        .hidesTabBarWhenPushed(in: .friends)
+
         .onAppear { friends.clearActionError() }
         .accessibilityIdentifier("friends.blocked")
     }

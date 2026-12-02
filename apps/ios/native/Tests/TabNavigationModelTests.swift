@@ -147,9 +147,9 @@ final class TabNavigationModelTests: XCTestCase {
         let navigation = AppNavigationModel()
         navigation.openProjects()
         navigation.openProject("project-a")
-        XCTAssertEqual(navigation.depth(of: .chats), 2)
-        navigation.userSelectedTab(.chats)
-        XCTAssertEqual(navigation.path, [])
+        XCTAssertEqual(navigation.depth(of: .projects), 1)
+        navigation.userSelectedTab(.projects)
+        XCTAssertEqual(navigation.projectPath, [])
 
         navigation.showSettings(.account, origin: .chats)
         navigation.pushSettings(.voice)
@@ -184,9 +184,6 @@ final class TabNavigationModelTests: XCTestCase {
         let navigation = AppNavigationModel()
         let opens: [(String, (AppNavigationModel) -> Void)] = [
             ("terminal", { $0.openTerminal() }),
-            ("cron", { $0.openCron() }),
-            ("cron run", { $0.openCronRun("run-1") }),
-            ("projects", { $0.openProjects() }),
             ("apps", { $0.openApps() }),
             ("session details", { $0.openSessionDetails(sessionID: "s1") }),
             ("market app", { $0.openMarketApp("app-1") }),
@@ -205,10 +202,26 @@ final class TabNavigationModelTests: XCTestCase {
         XCTAssertEqual(navigation.runningAppID, "app-1")
     }
 
+    func testProjectConversationReturnsToItsProjectAndCronLinksOpenTheirRun() {
+        let nav = AppNavigationModel()
+        nav.openProject("p1")
+        nav.showConversation()
+        XCTAssertEqual(nav.selectedTab, .chats)
+        XCTAssertEqual(nav.path, [.conversation])
+        nav.path = []
+        nav.messagePathChanged(from: [.conversation], to: [])
+        XCTAssertEqual(nav.selectedTab, .projects)
+        XCTAssertEqual(nav.projectPath, [.project(id: "p1")])
+        nav.openCronRun("r1")
+        XCTAssertEqual(nav.selectedTab, .cron)
+        XCTAssertEqual(nav.cronEntry, .cronRun(runID: "r1"))
+    }
+
     func testTheTerminalRouteIsTheOnlyOverlayRoute() {
         let navigation = AppNavigationModel()
         navigation.openProjects()
-        XCTAssertFalse(navigation.path.last?.isTerminal ?? true)
+        XCTAssertEqual(navigation.selectedTab, .projects)
+        XCTAssertFalse(AppRoute.projects.isTerminal)
         navigation.openTerminal()
         XCTAssertTrue(navigation.path.last?.isTerminal ?? false)
     }

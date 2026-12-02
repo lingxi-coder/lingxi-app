@@ -142,6 +142,7 @@ internal fun FriendsListScreen(
                 )
                 IconButton(onClick = { searching = false; query = "" }) { Icon(Icons.Outlined.Close, stringResource(R.string.common_close)) }
             } else {
+                com.lingxi.code.tabs.MainDrawerButton()
                 Text(stringResource(R.string.friends_title), Modifier.weight(1f).padding(start = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconButton(onClick = { searching = true }, modifier = Modifier.testTag(FriendsTags.SEARCH)) { Icon(Icons.Outlined.Search, stringResource(R.string.friends_filter_placeholder)) }
                 IconButton(onClick = onAdd, modifier = Modifier.testTag(FriendsTags.ADD)) { Icon(Icons.Outlined.PersonAdd, stringResource(R.string.friends_add)) }

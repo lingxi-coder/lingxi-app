@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
@@ -93,9 +95,12 @@ fun CronPage(
     projectStore: ProjectStore?,
     onOpenSession: (CronRunRecord) -> Unit,
     onClose: () -> Unit,
+    drawerRoot: Boolean = false,
+    onDepthChanged: (Int) -> Unit = {},
 ) {
     // Registered before the screen's own handler (which closes its form first), so this one only
     // runs when the screen has nothing left to close.
+    var detail by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(route != CronPageRoute.Tasks) }
     BackHandler(onBack = onClose)
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     Column(
@@ -109,7 +114,7 @@ fun CronPage(
     ) {
         PageTopBar(
             title = stringResource(R.string.settings_title_cron),
-            onBack = { dispatcher?.onBackPressed() ?: onClose() },
+            onBack = if (drawerRoot && !detail) null else ({ dispatcher?.onBackPressed() ?: onClose() }),
             modifier = Modifier.testTag(CronPageTags.BACK),
         )
         Box(
@@ -127,6 +132,7 @@ fun CronPage(
                 engineSource = engineSource,
                 projectStore = projectStore,
                 onOpenSession = onOpenSession,
+                onDetailChanged = { detail = it; onDepthChanged(if (it) 1 else 0) },
             )
         }
     }

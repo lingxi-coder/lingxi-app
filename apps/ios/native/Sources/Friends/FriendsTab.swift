@@ -102,6 +102,7 @@ struct FriendsTab: View {
         } else {
             NavigationStack(path: $path) {
                 root
+                    .mainDrawerToolbar()
                     .navigationDestination(for: FriendsRoute.self) { destination($0) }
             }
         }

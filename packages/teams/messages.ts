@@ -35,7 +35,12 @@ export interface TeamConversation extends ConversationReadState {
   readers?: string[];
   description?: string;
   posting?: ChannelPosting;
-  channelAdmins?: Record<string, number>;
+  channelGrants?: Record<string, import('./channel-settings').ChannelGrant>;
+  channelMemberGenerations?: Record<string, number>;
+  inviteRevision?: number;
+  applicationRevision?: number;
+  visibility?: import('./channel-settings').ChannelAccess['visibility'];
+  admission?: import('./channel-settings').ChannelAccess['admission'];
   lastSeq: number; lastChangeSeq: number;
   /** Newest message for conversation lists. Absent until the conversation has a message; then always the full pointer. */
   lastMessage?: { id: string; seq: number; at: string | null; author: MessageAuthor; preview: string; recalled?: true };
@@ -74,7 +79,16 @@ export interface TeamMessage {
 }
 export interface MessageScope { teamId: string; generation: number }
 export type MessageMutation = MessageScope & { action: 'mutate'; conversationId: string; messageId: string; changeId: string;
-  operation: 'create' | 'edit' | 'recall'; channelMode?: ChannelPosting['mode']; text: string; replyTo?: string; mentionEntities?: MentionEntity[]; formats?: MessageFormat[] };
+  operation: 'create' | 'edit' | 'recall'; channelGeneration?: number; channelMode?: ChannelPosting['mode']; text: string; replyTo?: string; mentionEntities?: MentionEntity[]; formats?: MessageFormat[] };
+export function channelWriteScope(conversation: TeamConversation, uid: string): { channelGeneration?: number } {
+  if (conversation.kind !== 'channel') return {};
+  const principal = 'user:' + uid;
+  // Explicit members of pre-generation channels have epoch 1 on the server.
+  const generation = conversation.channelMemberGenerations?.[principal] ?? 1;
+  if (!conversation.participants.includes(principal) || !Number.isSafeInteger(generation) || generation < 1)
+    throw new Error('STALE_CHANNEL_MEMBERSHIP');
+  return { channelGeneration: generation };
+}
 export type MessageCommand = MessageMutation | MemberExecutionCommand | ChannelCommand
   | MessageScope & { action: 'create'; conversationId: string; kind: TeamConversation['kind']; title: string; participantUids: string[];  }
   | MessageScope & { action:'history';conversationId:string;before?:number }
@@ -99,10 +113,30 @@ export type MessageSnapshot = MessageScope & { uid: string; fromCache: boolean }
   | (ConversationReadState & { kind: 'read'; conversationId: string })
   | { kind: 'readInvalidation'; shards: string[]; revisions?: Record<string, number> }
   | { kind: 'signal'; signal?: MessageSignal }
-  | { kind: 'error'; error: string }
+  | { kind: 'error'; error: string; retryable?: boolean; conversationId?: string }
 );
+type TranscriptSnapshot = Extract<MessageSnapshot, { kind: 'messages' }>;
+export type TranscriptChanges = Map<string, TeamMessage | null>;
+
+export function rememberTranscriptChanges(changes: TranscriptChanges, snapshot: TranscriptSnapshot) {
+  for (const message of snapshot.messages) {
+    const previous = changes.get(message.id);
+    if (previous !== null && (!previous || previous.changeSeq <= message.changeSeq)) changes.set(message.id, message);
+  }
+  for (const id of snapshot.removed ?? []) changes.set(id, null);
+}
+
+export function reconcileMessage(message: TeamMessage, changes: TranscriptChanges): TeamMessage | undefined {
+  const newer = changes.get(message.id);
+  if (newer === null) return;
+  return newer && newer.changeSeq >= message.changeSeq ? newer : message;
+}
+
+function reconcileHistory(messages: TeamMessage[], changes: TranscriptChanges): TeamMessage[] {
+  return changes.size ? messages.flatMap(message => reconcileMessage(message, changes) ?? []) : messages;
+}
 interface CommandMetadata {
-  error?: string; leaseUntil?: number; attempted?: boolean; retryDelay?: number; enqueuedAt?: string;
+  error?: string; leaseUntil?: number; leaseId?: string; attempted?: boolean; retryDelay?: number; enqueuedAt?: string;
   /** The committed head observed when composing, and the last preceding send accepted from this queue. */
   enqueuedAfterSeq?: number;
   previousLocalSend?: { messageId: string; changeSeq: number };
@@ -110,10 +144,17 @@ interface CommandMetadata {
 type CreationCommand = Extract<MessageCommand, { action: 'create' | 'createConversation' }>;
 type OutboxCommand = MessageMutation | Extract<MemberExecutionCommand, { action: 'submit' | 'answerWait' }>;
 export interface PendingCommand<C> extends CommandMetadata { command: C }
+interface AcceptedSend {
+  changeId: string;
+  conversationId: string;
+  acceptedAt: number;
+  position?: CommandMetadata['previousLocalSend'];
+}
 export interface PendingCommands {
   version: 2; uid: string; teamId: string; generation: number;
   creation?: PendingCommand<CreationCommand>;
   outbox: PendingCommand<OutboxCommand>[];
+  accepted?: AcceptedSend[];
 }
 export type VisiblePendingMessage = PendingCommand<OutboxCommand> & { acknowledged?: true };
 export function pendingPayload<C extends MessageCommand>(value: PendingCommand<C>): C extends { payload: infer P } ? P : C {
@@ -128,13 +169,18 @@ export interface MessageProjection extends PendingCommands {
 }
 export interface CommandStorage {
   onChanged?(key: string, callback: () => void): () => void;
+  onAccountChanged?(uid: string, callback: (key: string) => void): () => void;
+  pendingScopes?(uid: string): Promise<MessageScope[]>;
+  close?(): void;
   load(key: string): Promise<PendingCommands | undefined>;
   /** Only command identities/payloads commit atomically, including across tabs. */
   update(key: string, reduce: (old: PendingCommands | undefined) => PendingCommands): Promise<PendingCommands>;
 }
+const RECENT_ACCEPTANCE_MS = 60_000;
 export function pendingCommands(value: PendingCommands): PendingCommands {
   const { version, uid, teamId, generation, creation, outbox } = value;
-  return { version, uid, teamId, generation, creation, outbox };
+  const accepted = value.accepted?.filter(receipt => receipt.acceptedAt > Date.now() - RECENT_ACCEPTANCE_MS).slice(-200);
+  return { version, uid, teamId, generation, creation, outbox, ...(accepted?.length ? { accepted } : {}) };
 }
 export const projectionKey = (uid: string, scope: MessageScope) => JSON.stringify([uid, scope.teamId, scope.generation]);
 export const emptyProjection = (uid: string, scope: MessageScope): MessageProjection => ({ version: 2, uid, ...scope, conversations: [], threads: {}, outbox: [] });
@@ -186,7 +232,10 @@ export function mergeConversation(old: TeamConversation | undefined, value: Team
     && old.autoReply?.revision === merged.autoReply?.revision && (old.autoReply?.targets ?? []).join('\n') === (merged.autoReply?.targets ?? []).join('\n')
     && old.autoReply?.maxReplies === merged.autoReply?.maxReplies && old.autoReply?.humanMentions === merged.autoReply?.humanMentions
     && old.description === merged.description && JSON.stringify(old.posting) === JSON.stringify(merged.posting)
-    && JSON.stringify(old.channelAdmins) === JSON.stringify(merged.channelAdmins) && sameBotScopes(old.botScopes, merged.botScopes)) return old;
+    && old.visibility === merged.visibility && old.admission === merged.admission
+    && JSON.stringify(old.channelGrants) === JSON.stringify(merged.channelGrants)
+    && JSON.stringify(old.channelMemberGenerations) === JSON.stringify(merged.channelMemberGenerations)
+    && old.inviteRevision === merged.inviteRevision && old.applicationRevision === merged.applicationRevision && sameBotScopes(old.botScopes, merged.botScopes)) return old;
   return merged;
 }
 export function mergeDirectory(state: MessageProjection, incoming: TeamConversation[], replace: boolean): MessageProjection {
@@ -223,8 +272,9 @@ function failedCommand<T extends CommandMetadata>(intent: T, error: unknown, per
 }
 /** Server verdicts that end an answer to a Bot's question for good: the wait is over, is not the viewer's, or the task lost its authority. */
 export const ANSWER_REFUSED = ['WAIT_CLOSED', 'WAIT_RECIPIENT_REQUIRED', 'WAIT_REQUIRED', 'TASK_REVOKED'];
-const isRevokedAccessError = (error: unknown) => error instanceof Error && ['MEMBERSHIP_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_SESSION', 'SIGN_IN_REQUIRED', 'CONVERSATION_REQUIRED'].includes(error.message);
-const isPermanentMessageError = (error: unknown) => error instanceof Error && ['MESSAGE_ID_CONFLICT', 'DATA_REFERENCE_UNAVAILABLE', 'DATA_ACCESS_REQUIRED', 'DATA_NOT_FOUND', 'MESSAGE_RECALLED', 'MESSAGE_AUTHOR_REQUIRED', 'REPLY_REQUIRED', 'CHANNEL_POSTING_DENIED', 'CHANNEL_POST_REQUIRED', 'CHANNEL_MODE_CHANGED', 'ATTACHMENT_REQUIRED', 'ATTACHMENT_LIMIT', 'ATTACHMENT_TYPE', 'UPLOAD_EXPIRED', 'MENTION_TARGET_REQUIRED', 'INVALID_INPUT', 'BOT_USE_REQUIRED', 'BOT_PARTICIPANT_REQUIRED', 'INVALID_BOT_TARGET', 'HOST_UNAVAILABLE', 'REQUEST_QUOTA_EXCEEDED', 'CONVERSATION_POLICY_REQUIRED', 'INPUT_GRANT_REQUIRED', 'BOT_RETIRED', 'COMMAND_ID_CONFLICT', ...ANSWER_REFUSED].includes(error.message);
+const isRevokedAccessError = (error: unknown) => error instanceof Error && ['MEMBERSHIP_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_SESSION', 'SIGN_IN_REQUIRED'].includes(error.message);
+const isMissingConversation = (error: unknown) => error instanceof Error && error.message === 'CONVERSATION_REQUIRED';
+const isPermanentMessageError = (error: unknown) => error instanceof Error && ['MESSAGE_ID_CONFLICT', 'DATA_REFERENCE_UNAVAILABLE', 'DATA_ACCESS_REQUIRED', 'DATA_NOT_FOUND', 'MESSAGE_RECALLED', 'MESSAGE_AUTHOR_REQUIRED', 'REPLY_REQUIRED', 'CHANNEL_POSTING_DENIED', 'CHANNEL_POST_REQUIRED', 'CHANNEL_MODE_CHANGED', 'STALE_CHANNEL_MEMBERSHIP', 'ATTACHMENT_REQUIRED', 'ATTACHMENT_LIMIT', 'ATTACHMENT_TYPE', 'UPLOAD_EXPIRED', 'MENTION_TARGET_REQUIRED', 'INVALID_INPUT', 'BOT_USE_REQUIRED', 'BOT_PARTICIPANT_REQUIRED', 'INVALID_BOT_TARGET', 'BOT_MAINTAINER_CHANGED', 'HOST_UNAVAILABLE', 'REQUEST_QUOTA_EXCEEDED', 'CONVERSATION_POLICY_REQUIRED', 'INPUT_GRANT_REQUIRED', 'BOT_RETIRED', 'COMMAND_ID_CONFLICT', ...ANSWER_REFUSED].includes(error.message);
 const PREFETCH_HOVER_MS = 80;
 const PREFETCH_TIMEOUT_MS = 1500;
 const PREFETCH_MIN_INTERVAL_MS = 750;
@@ -241,43 +291,67 @@ export class TeamMessaging {
   private messagesCached = true;
   private closed = false;
   private revoked = false;
+  private watching = true;
+  private deliveryEnabled = true;
+  private delivery?: Promise<void>;
+  private stopSignals?: () => void;
+  private readonly lifetime = new AbortController();
   private pageRevision=0;
+  private pageChanges?: TranscriptChanges;
   private pageBusy=false;
   private historicalWindow=false;
   private running?: Promise<void>;
   private again = false;
   private stops: (() => void)[] = [];
   private callbacks = new Set<() => void>();
+  private transcriptCallbacks = new Set<(snapshot: TranscriptSnapshot) => void>();
   private key: string;
   private retry?: ReturnType<typeof setTimeout>;
   private retryDelay = 1000;
   private stopWatch?: () => void;
   private watchVersion = 0;
+  private watchRetry?: ReturnType<typeof setTimeout>;
+  private watchRetryDelay = 1000;
+  private recoverHistoryFor = '';
   private prefetch?: { id: string; timer: ReturnType<typeof setTimeout>; stop?: () => void };
   private prefetchedAt = new Map<string, number>();
   private nextPrefetchAt = 0;
   private connectionTimeout?: ReturnType<typeof setTimeout>;
-  private creationEcho?: { id: string; timer: ReturnType<typeof setTimeout> };
-  private awaitingEcho: VisiblePendingMessage[] = [];
+  private creationEcho?: { id: string; channelGeneration?: number; timer: ReturnType<typeof setTimeout> };
+  private readonly awaitingEcho = new Map<string, VisiblePendingMessage[]>();
+  private readonly acceptedChanges = new Map<string, AcceptedSend>();
   private pendingView?: {
     selected: string; messages?: TeamMessage[]; outbox: PendingCommands['outbox'];
     awaitingEcho: VisiblePendingMessage[]; value: VisiblePendingMessage[];
   };
-  constructor(private api: MessageApi, private storage: CommandStorage, readonly uid: string, readonly scope: MessageScope) {
+  constructor(private api: MessageApi, private storage: CommandStorage, readonly uid: string, readonly scope: MessageScope,
+    private readonly refreshDelivery?: () => Promise<void>) {
     this.state = emptyProjection(uid, scope); this.key = projectionKey(uid, scope);
   }
+  get isClosed() { return this.closed; }
+  setDeliveryEnabled(enabled: boolean) {
+    if (this.deliveryEnabled === enabled || this.closed) return;
+    this.deliveryEnabled = enabled;
+    if (enabled) void this.refresh();
+    else { clearTimeout(this.retry); this.retry = undefined; }
+  }
   onChanged(callback: () => void) { this.callbacks.add(callback); return () => { this.callbacks.delete(callback); }; }
+  onTranscriptChanged(callback: (snapshot: TranscriptSnapshot) => void) {
+    this.transcriptCallbacks.add(callback);
+    return () => { this.transcriptCallbacks.delete(callback); };
+  }
   get visiblePending(): VisiblePendingMessage[] {
-    const { selected, awaitingEcho } = this;
+    const { selected } = this;
+    const awaitingEcho = this.awaitingEcho.get(selected) ?? EMPTY_PENDING;
     const { outbox, threads } = this.state;
     if (!selected || (!outbox.length && !awaitingEcho.length)) return EMPTY_PENDING;
     const messages = threads[selected]?.messages;
     const previous = this.pendingView;
     if (previous?.selected === selected && previous.messages === messages
       && previous.outbox === outbox && previous.awaitingEcho === awaitingEcho) return previous.value;
-    const queued = new Set(outbox.map(intent => pendingPayload(intent).changeId));
+    const accepted = new Set(awaitingEcho.map(intent => pendingPayload(intent).changeId));
     const confirmed = new Set(messages?.filter(row => row.author.kind === 'user' && row.author.uid === this.uid).map(row => row.id));
-    const value = [...awaitingEcho.filter(intent => !queued.has(pendingPayload(intent).changeId)), ...outbox].filter(intent => {
+    const value = [...awaitingEcho, ...outbox.filter(intent => !accepted.has(pendingPayload(intent).changeId))].filter(intent => {
       const payload = pendingPayload(intent);
       return payload.conversationId === selected && (intent.error || !createsMessage(intent) || !confirmed.has(payload.messageId));
     });
@@ -293,12 +367,28 @@ export class TeamMessaging {
   private applyPending(value: PendingCommands): void {
     if (this.closed) return;
     const previousCreation = this.state.creation;
-    this.state = { ...this.state, ...value };
+    if (value.accepted?.length && this.state.outbox.length) {
+      const accepted = new Map(value.accepted.map(receipt => [receipt.changeId, receipt]));
+      for (const intent of this.state.outbox) {
+        const receipt = accepted.get(pendingPayload(intent).changeId);
+        if (receipt) this.showAccepted(intent, receipt);
+      }
+    }
+    this.state = { ...this.state, ...value, accepted: value.accepted };
     if (previousCreation && pendingPayload(previousCreation).conversationId === this.selected
       && (!value.creation || pendingPayload(value.creation).conversationId !== this.selected)) {
       // The command may settle in another window. Replace the watch to ignore directory results queued before settlement.
       this.watch('replace');
     }
+  }
+  private showAccepted(intent: PendingCommands['outbox'][number], receipt: AcceptedSend) {
+    if (!createsMessage(intent)) return;
+    const { conversationId, position } = receipt;
+    const waiting = this.awaitingEcho.get(conversationId) ?? EMPTY_PENDING;
+    const { messageId } = pendingPayload(intent);
+    if (waiting.some(row => pendingPayload(row).messageId === messageId) ||
+        this.state.threads[conversationId]?.messages.some(row => row.id === messageId && row.author.kind === 'user' && row.author.uid === this.uid)) return;
+    this.awaitingEcho.set(conversationId, [...waiting, { ...intent, acknowledged: true, previousLocalSend: position }]);
   }
   private validPending(value: PendingCommands | undefined): PendingCommands {
     if (!value || value.version !== 2 || value.uid !== this.uid || value.teamId !== this.scope.teamId || value.generation !== this.scope.generation)
@@ -315,15 +405,19 @@ export class TeamMessaging {
       && (kind === 'creation' ? command.action === 'createConversation' : command.action === 'submit' || command.action === 'answerWait');
     // Human-message commands retain the existing transport; no execution targets are accepted here.
     const fields = kind === 'creation' ? ['action', 'teamId', 'generation', 'conversationId', 'kind', 'title', 'participantUids']
-      : ['action', 'teamId', 'generation', 'conversationId', 'messageId', 'changeId', 'operation', 'text', 'replyTo', 'mentionEntities', 'channelMode', 'formats'];
+      : ['action', 'teamId', 'generation', 'conversationId', 'messageId', 'changeId', 'operation', 'text', 'replyTo', 'mentionEntities', 'channelGeneration', 'channelMode', 'formats'];
     return command.action === (kind === 'creation' ? 'create' : 'mutate') && Object.keys(command).every(key => fields.includes(key))
-      && (command.action !== 'mutate' || command.formats === undefined || validMessageFormats(command.text, command.formats));
+      && (command.action !== 'mutate' || ((command.formats === undefined || validMessageFormats(command.text, command.formats))
+        && (command.channelGeneration === undefined || (Number.isSafeInteger(command.channelGeneration) && command.channelGeneration > 0))));
   }
   private async reload(): Promise<void> {
     const value = await this.storage.load(this.key);
     if (!this.closed) this.applyPending(this.validPending(value));
   }
   private watch(mode: 'overlap' | 'replace' = 'overlap'): void {
+    if (!this.watching || this.closed) return;
+    clearTimeout(this.watchRetry);
+    this.watchRetry = undefined;
     const previous = this.stopWatch;
     this.stopWatch = undefined;
     const version = ++this.watchVersion;
@@ -344,13 +438,46 @@ export class TeamMessaging {
       if (mode === 'overlap') previous?.();
     }
   }
+  private retryLiveWatch(retryable: boolean): void {
+    const version = ++this.watchVersion;
+    const previous = this.stopWatch;
+    this.stopWatch = undefined;
+    previous?.();
+    this.recoverHistoryFor = this.selected;
+    this.directoryCached = true;
+    this.messagesCached = true;
+    if (!retryable) return;
+    this.watchRetry = setTimeout(() => {
+      if (this.closed || version !== this.watchVersion) return;
+      this.watch();
+      this.emit();
+    }, this.watchRetryDelay);
+    this.watchRetryDelay = Math.min(30000, this.watchRetryDelay * 2);
+  }
   private finishConnecting(): void { clearTimeout(this.connectionTimeout); this.connectionTimeout = undefined; this.connecting = false; }
   private receive(snapshot: MessageSnapshot): void {
     if (this.closed || snapshot.uid !== this.uid || snapshot.teamId !== this.scope.teamId || snapshot.generation !== this.scope.generation) return;
-    if (snapshot.kind === 'error') { this.cancelPrefetch(); this.finishConnecting(); this.error = snapshot.error; this.offline = true; void this.deny(new Error(snapshot.error)); this.emit(); return; }
+    if (snapshot.kind === 'error') {
+      if (snapshot.error === 'CONVERSATION_REQUIRED') {
+        const id = snapshot.conversationId ?? this.selected;
+        const echo = this.creationEcho;
+        if (echo && id === echo.id && echo.channelGeneration !== undefined) return;
+        if (id) void this.rejectConversation(id).catch(() => this.scheduleRetry());
+        return;
+      }
+      this.cancelPrefetch();
+      this.finishConnecting();
+      this.error = snapshot.error;
+      this.offline = true;
+      if (snapshot.error === 'MESSAGE_LISTENER_FAILED') this.retryLiveWatch(snapshot.retryable !== false);
+      void this.deny(new Error(snapshot.error));
+      this.emit();
+      return;
+    }
     if (snapshot.kind === 'postStats' || snapshot.kind === 'readInvalidation') return;
     if (snapshot.kind === 'read') {
-      const index = this.state.conversations.findIndex(row => row.id === snapshot.conversationId);
+      const id = snapshot.conversationId;
+      const index = this.state.conversations.findIndex(row => row.id === id);
       if (index < 0) return;
       const previous = this.state.conversations[index]!;
       const next = mergeConversationRead(previous, snapshot);
@@ -364,20 +491,42 @@ export class TeamMessaging {
     }
     const wasOffline = this.offline;
     if (snapshot.kind === 'directory') {
-      this.state = mergeDirectory(this.state, snapshot.conversations, true);
-      const allowed = new Set(snapshot.conversations.map(value => value.id));
-      if (!snapshot.fromCache && this.creationEcho && allowed.has(this.creationEcho.id)) this.clearCreationEcho();
+      const echo = this.creationEcho;
+      const conversations = echo?.channelGeneration === undefined ? snapshot.conversations : snapshot.conversations.filter(row =>
+        row.id !== echo.id || (!snapshot.fromCache && row.channelMemberGenerations?.['user:' + this.uid] === echo.channelGeneration));
+      this.state = mergeDirectory(this.state, conversations, true);
+      const allowed = new Set(conversations.map(value => value.id));
+      if (!snapshot.fromCache && echo && allowed.has(echo.id)) {
+        this.clearCreationEcho();
+        // An earlier generation's cache may already have produced a head we ignored.
+        if (echo.channelGeneration !== undefined) this.watch('replace');
+      }
+      if (!snapshot.fromCache) for (const id of this.awaitingEcho.keys()) {
+        if (!allowed.has(id) && !this.isAwaitingCreation(id)) this.awaitingEcho.delete(id);
+      }
       if (this.prefetch && !allowed.has(this.prefetch.id)) this.cancelPrefetch();
       const threads = this.state.threads;
       if (Object.keys(threads).some(id => !allowed.has(id))) {
         this.state = { ...this.state, threads: Object.fromEntries(Object.entries(threads).filter(([id]) => allowed.has(id))) };
       }
       if (!snapshot.fromCache && this.selected && !allowed.has(this.selected) && !this.isAwaitingCreation(this.selected)) {
-        this.selected = ''; this.awaitingEcho = []; this.watch();
+        this.select('');
       }
       this.directoryCached = snapshot.fromCache;
     } else if (snapshot.kind === 'messages') {
       if (snapshot.conversationId !== this.selected) return;
+      if (this.creationEcho?.id === snapshot.conversationId && this.creationEcho.channelGeneration !== undefined) return;
+      // A replacement watch starts at the current directory watermark. Its authoritative
+      // head covers recent rows, but older edits during the outage can precede that watermark.
+      if (!snapshot.fromCache && snapshot.replace && snapshot.conversationId === this.recoverHistoryFor) {
+        this.recoverHistoryFor = '';
+        snapshot = { ...snapshot, rebase: true };
+      }
+      if (!snapshot.fromCache) {
+        if (this.pageChanges) rememberTranscriptChanges(this.pageChanges, snapshot);
+        if (snapshot.rebase || snapshot.messages.length || snapshot.removed?.length)
+          for (const callback of this.transcriptCallbacks) callback(snapshot);
+      }
       const previous=this.state.threads[this.selected]?.messages;
       if(snapshot.rebase && previous?.length && this.historicalWindow) {
         void this.reloadWindow(previous[previous.length-1]!.seq+1,previous.length);
@@ -385,16 +534,25 @@ export class TeamMessaging {
         const through=this.historicalWindow ? previous?.[previous.length-1]?.seq : undefined;
         this.state = applyMessageSnapshot(this.state, through===undefined ? snapshot : {...snapshot,replace:false,messages:snapshot.messages.filter(row=>row.seq<=through)});
       }
-      if (this.awaitingEcho.length) {
-        const confirmed = new Set(this.state.threads[this.selected]?.messages.filter(row => row.author.kind === 'user' && row.author.uid === this.uid).map(row => row.id));
-        const remaining = this.awaitingEcho.filter(intent => !confirmed.has(pendingPayload(intent).messageId));
-        if (remaining.length !== this.awaitingEcho.length) this.awaitingEcho = remaining;
+      const waiting = this.awaitingEcho.get(snapshot.conversationId);
+      if (!snapshot.fromCache && waiting?.length) {
+        const visible = new Set(this.state.threads[snapshot.conversationId]?.messages.map(row => row.id));
+        const confirmed = new Set(snapshot.messages.filter(row => row.author.kind === 'user' && row.author.uid === this.uid).map(row => row.id));
+        const remaining = waiting.filter(intent => {
+          const { messageId } = pendingPayload(intent);
+          return !confirmed.has(messageId) || !visible.has(messageId);
+        });
+        if (!remaining.length) this.awaitingEcho.delete(snapshot.conversationId);
+        else if (remaining.length !== waiting.length) this.awaitingEcho.set(snapshot.conversationId, remaining);
       }
       this.messagesCached = snapshot.fromCache;
       if (!snapshot.fromCache && snapshot.replace) this.cancelPrefetch(snapshot.conversationId);
     }
     this.offline = this.directoryCached || (!!this.selected && this.messagesCached);
-    if (!this.offline) this.finishConnecting();
+    if (!this.offline) {
+      this.finishConnecting();
+      this.watchRetryDelay = 1000;
+    }
     if (!snapshot.fromCache) {
       this.error = '';
       this.retryDelay = 1000;
@@ -406,7 +564,7 @@ export class TeamMessaging {
   }
   private scheduleRetry(): void {
     clearTimeout(this.retry); this.retry = undefined;
-    if (this.closed) return;
+    if (this.closed || !this.deliveryEnabled) return;
     const pending = [this.state.creation, ...this.state.outbox].filter(value => value && !value.error);
     if (!pending.length) { this.retryDelay = 1000; return; }
     const lease = Math.min(...pending.map(value => Math.max(0, (value!.leaseUntil ?? 0) - Date.now())));
@@ -415,15 +573,52 @@ export class TeamMessaging {
   }
   async start() {
     if (this.closed) return;
-    this.stops.push(this.api.onMessagesChanged(() => void this.refresh()));
+    this.watching = true;
+    this.stopSignals ??= this.api.onMessagesChanged(() => void this.refresh());
+    if (!this.stopWatch) this.watch();
+    return this.startOutbox();
+  }
+  startOutbox() {
+    if (this.closed) return Promise.resolve();
+    return this.delivery ??= this.initializeOutbox();
+  }
+  private async initializeOutbox() {
     const stopCommands = this.storage.onChanged?.(this.key, () => void this.refresh());
     if (stopCommands) this.stops.push(stopCommands);
-    this.watch();
     try { await this.reload(); }
     catch { this.finishConnecting(); this.error = 'STORAGE_FAILED'; this.emit(); return; }
     if (!this.closed) void this.refresh();
   }
-  reconnect(): void { if (this.closed) return; this.error = ''; this.watch(); this.emit(); void this.refresh(); }
+  suspendView() {
+    this.watching = false;
+    this.recoverHistoryFor = '';
+    this.watchVersion++;
+    this.pageRevision++;
+    this.pageBusy = false;
+    this.pageChanges = undefined;
+    this.historicalWindow = false;
+    this.selected = '';
+    this.directoryCached = this.messagesCached = true;
+    this.offline = true;
+    this.state = { ...this.state, conversations: [], threads: {} };
+    this.clearCreationEcho();
+    this.cancelPrefetch();
+    this.finishConnecting();
+    clearTimeout(this.watchRetry);
+    this.watchRetry = undefined;
+    this.stopWatch?.();
+    this.stopWatch = undefined;
+    this.stopSignals?.();
+    this.stopSignals = undefined;
+  }
+  reconnect(): void {
+    if (this.closed) return;
+    this.error = '';
+    this.recoverHistoryFor = this.selected;
+    this.watch();
+    this.emit();
+    void this.refresh();
+  }
   private canPrefetch(id: string): boolean {
     return !this.closed && !this.offline && !this.error && id !== this.selected
       && !!this.api.prefetchMessages && this.state.conversations.some(row => row.id === id && row.lastSeq > 0);
@@ -452,19 +647,21 @@ export class TeamMessaging {
     clearTimeout(active.timer);
     active.stop?.();
   }
-  select(id: string) {
+  select(id: string, awaitingAdmission = false, channelGeneration?: number) {
+    if (id !== this.selected) this.recoverHistoryFor = '';
     if (this.creationEcho && this.creationEcho.id !== id) this.clearCreationEcho();
     // An in-flight prefetch for the selected channel can share its SDK query with the new watch.
     if (this.prefetch?.id !== id || !this.prefetch.stop) this.cancelPrefetch();
     this.pageRevision++;
     this.pageBusy = false;
+    this.pageChanges = undefined;
     this.historicalWindow = false;
-    if (id !== this.selected) this.awaitingEcho = [];
     this.selected = id;
     this.messagesCached = true;
     this.offline = this.directoryCached || !!id;
     const thread = this.state.threads[id];
     this.state = { ...this.state, threads: thread ? { [id]: thread } : {} };
+    if (awaitingAdmission) this.awaitCreationEcho(id, channelGeneration);
     this.watch();
     this.error = '';
     this.emit();
@@ -477,10 +674,14 @@ export class TeamMessaging {
     clearTimeout(this.creationEcho?.timer);
     this.creationEcho = undefined;
   }
-  private awaitCreationEcho(id: string): void {
-    if (!this.directoryCached && this.state.conversations.some(row => row.id === id)) return;
+  private awaitCreationEcho(id: string, channelGeneration?: number): void {
+    if (!this.directoryCached && this.state.conversations.some(row =>
+      row.id === id && (channelGeneration === undefined || row.channelMemberGenerations?.['user:' + this.uid] === channelGeneration))) return;
     this.clearCreationEcho();
-    this.creationEcho = { id, timer: setTimeout(() => {
+    if (channelGeneration !== undefined) {
+      this.state = { ...this.state, threads: {}, conversations: this.state.conversations.filter(row => row.id !== id) };
+    }
+    this.creationEcho = { id, channelGeneration, timer: setTimeout(() => {
       this.creationEcho = undefined;
       if (this.selected === id && !this.directoryCached && !this.isAwaitingCreation(id) &&
           !this.state.conversations.some(row => row.id === id)) this.select('');
@@ -491,21 +692,26 @@ export class TeamMessaging {
     if(!this.api.historyPage || this.pageBusy || !before || before<=1 || this.closed) return;
     const id=this.selected, revision=this.pageRevision;
     this.pageBusy=true;
+    const changes = this.pageChanges = new Map<string, TeamMessage | null>();
     try {
-      const messages=await this.api.historyPage(this.scope,id,before);
+      const page=await this.api.historyPage(this.scope,id,before);
       if(this.closed || revision!==this.pageRevision) return;
+      const messages = reconcileHistory(page, changes);
       if(!messages.length) return;
       beforePrepend?.(messages[0].id);
       this.historicalWindow=this.historicalWindow || (thread?.length??0)+messages.length>200;
       this.state=applyMessageSnapshot(this.state,{kind:'messages',uid:this.uid,...this.scope,conversationId:id,fromCache:false,messages,replace:false,older:true});
       this.emit();
       return messages[0]?.id;
-    } finally {if(revision===this.pageRevision)this.pageBusy=false;}
+    } finally {
+      if (revision===this.pageRevision) { this.pageBusy=false; this.pageChanges=undefined; }
+    }
   }
   private async reloadWindow(before:number,count:number) {
     if(!this.api.historyPage)return;
     const revision=++this.pageRevision,id=this.selected;
     this.pageBusy=true;
+    const changes = this.pageChanges = new Map<string, TeamMessage | null>();
     try {
       const messages:TeamMessage[]=[];
       while(messages.length<count) {
@@ -515,10 +721,10 @@ export class TeamMessaging {
         if(page.length<50 || !page[0] || page[0].seq>=before) break;
         before=page[0].seq;
       }
-      this.state=applyMessageSnapshot(this.state,{kind:'messages',uid:this.uid,...this.scope,conversationId:id,fromCache:false,messages,replace:true});
+      this.state=applyMessageSnapshot(this.state,{kind:'messages',uid:this.uid,...this.scope,conversationId:id,fromCache:false,messages:reconcileHistory(messages,changes),replace:true});
       this.emit();
     } catch(error) {if(revision===this.pageRevision){this.error=error instanceof Error?error.message:'MESSAGE_LISTENER_FAILED';this.emit();}}
-    finally {if(revision===this.pageRevision)this.pageBusy=false;}
+    finally {if (revision===this.pageRevision) { this.pageBusy=false; this.pageChanges=undefined; }}
   }
   async visibleRead(id:string,through:number,revision:number,pendingRevision?:number,failureRevision?:number) {
     if(this.closed || this.selected!==id)return;
@@ -542,7 +748,7 @@ export class TeamMessaging {
     return {
       enqueuedAt: new Date().toISOString(),
       enqueuedAfterSeq: Math.max(conversation?.lastSeq ?? 0, tail?.seq ?? 0),
-      previousLocalSend: this.awaitingEcho.at(-1)?.previousLocalSend,
+      previousLocalSend: this.awaitingEcho.get(this.selected)?.at(-1)?.previousLocalSend,
     };
   }
   /** `attachments`: checked uploads of this sender for the open conversation. A new message may be files alone. */
@@ -552,12 +758,13 @@ export class TeamMessaging {
     if (attachments.length > ATTACHMENT_MESSAGE_FILES || new Set(attachments).size !== attachments.length) throw new Error('ATTACHMENT_LIMIT');
     if (targets.length > 8 || new Set(targets).size !== targets.length) throw new Error('INVALID_BOT_TARGET');
     const conversation = this.state.conversations.find(value => value.id === this.selected);
+    if (!conversation) throw new Error('CONVERSATION_REQUIRED');
     const selectedTargets = targets.length ? targets : operation === 'create' && conversation?.kind === 'bot_dm'
       ? conversation.participants.filter(value => value.startsWith('shared_bot:')).map(value => value.slice(11)) : [];
     if (formats !== undefined && !validMessageFormats(text, formats)) throw new Error('INVALID_INPUT');
     const changeId = crypto.randomUUID();
     const channelMode = conversation?.kind === 'channel' && operation === 'create' ? conversation.posting?.mode ?? 'chat' : undefined;
-    const channel = channelMode ? { channelMode } : {};
+    const channel = { ...channelWriteScope(conversation, this.uid), ...(channelMode ? { channelMode } : {}) };
     // Files alone carry no text: surrounding spaces are not a message.
     const command: OutboxCommand = operation === 'create' && (selectedTargets.length || attachments.length)
       ? executionCommand(this.scope, 'submit', { conversationId: this.selected, messageId, changeId, text: text.trim() ? text : '', targets: [...selectedTargets], ...channel,
@@ -573,16 +780,43 @@ export class TeamMessaging {
    * lost response repeats the same ids. A refused answer is dropped from the queue and thrown, so the caller keeps the text;
    * any other failure stays queued and is retried like a message.
    */
-  async answer(waitId: string, text: string, formats?: MessageFormat[]) {
+  async answer(waitId: string, text: string, formats?: MessageFormat[]): Promise<{ status: 'accepted' | 'queued'; changeId: string }> {
     if (this.closed || !this.selected || !text.trim() || new TextEncoder().encode(text).length > 8192) throw new Error('INVALID_INPUT');
     const changeId = crypto.randomUUID();
     if (formats !== undefined && !validMessageFormats(text, formats)) throw new Error('INVALID_INPUT');
-    const command = executionCommand(this.scope, 'answerWait', { conversationId: this.selected, waitId, messageId: crypto.randomUUID(), changeId, text, ...(formats?.length ? { formats } : {}) });
-    const intent = { command, ...this.newMessagePosition(this.state.conversations.find(row => row.id === this.selected)) };
-    await this.commit(old => ({ ...old, outbox: [...old.outbox, intent] }));
-    await this.refresh();
-    const refused = this.state.outbox.find(item => pendingPayload(item).changeId === changeId)?.error;
-    if (refused && ANSWER_REFUSED.includes(refused)) { await this.discard(changeId); throw new Error(refused); }
+    const conversation = this.state.conversations.find(row => row.id === this.selected);
+    if (!conversation) throw new Error('CONVERSATION_REQUIRED');
+    const command = executionCommand(this.scope, 'answerWait', { conversationId: conversation.id, ...channelWriteScope(conversation, this.uid),
+      waitId, messageId: crypto.randomUUID(), changeId, text, ...(formats?.length ? { formats } : {}) });
+    const intent = { command, ...this.newMessagePosition(conversation) };
+    await this.commit(old => {
+      if (old.outbox.some(item => !item.error && item.command.action === 'answerWait'
+          && item.command.payload.waitId === waitId && item.command.payload.conversationId === conversation.id)) throw new Error('MESSAGE_IN_FLIGHT');
+      return { ...old, outbox: [...old.outbox, intent] };
+    });
+    if (this.refreshDelivery) {
+      await this.refreshDelivery();
+      await this.reload();
+    } else await this.refresh();
+    if (this.closed) throw new Error('INVALID_SESSION');
+    const outcome = this.sendOutcome(changeId);
+    if ('error' in outcome) {
+      if (ANSWER_REFUSED.includes(outcome.error)) {
+        await this.discard(changeId);
+        throw new Error(outcome.error);
+      }
+      if (outcome.error === 'STALE_CHANNEL_MEMBERSHIP') throw new Error(outcome.error);
+      return { status: 'queued', changeId };
+    }
+    return { ...outcome, changeId };
+  }
+  sendOutcome(changeId: string): { status: 'accepted' | 'queued' } | { error: string } {
+    const failed = this.state.outbox.find(item => pendingPayload(item).changeId === changeId)?.error;
+    if (failed) return { error: failed };
+    const accepted = this.acceptedChanges.has(changeId) || this.state.accepted?.some(receipt => receipt.changeId === changeId)
+      || this.awaitingEcho.get(this.selected)?.some(intent => pendingPayload(intent).changeId === changeId)
+      || this.state.threads[this.selected]?.messages.some(row => row.author.kind === 'user' && row.author.uid === this.uid && row.changeId === changeId);
+    return { status: accepted ? 'accepted' : 'queued' };
   }
   async discard(changeId: string) { await this.commit(old => { if (old.outbox.some(item => pendingPayload(item).changeId === changeId && ((item.attempted && !item.error) || (item.leaseUntil ?? 0) > Date.now()))) throw new Error('MESSAGE_IN_FLIGHT'); return { ...old, outbox: old.outbox.filter(item => pendingPayload(item).changeId !== changeId) }; }); }
   /** Retry an explicit host-unavailable verdict with the original idempotent command. */
@@ -613,7 +847,8 @@ export class TeamMessaging {
     try {
       value = await this.api.messages<{ lastReadSeq: number }>({ action: 'read', ...this.scope, conversationId: id, lastReadSeq: seq });
     } catch (error) {
-      if (id === this.selected || !(error instanceof Error && error.message === 'CONVERSATION_REQUIRED')) await this.deny(error);
+      if (isMissingConversation(error)) await this.rejectConversation(id);
+      else await this.deny(error);
       throw error;
     }
     if (this.closed) return;
@@ -635,25 +870,63 @@ export class TeamMessaging {
   }
   private async deny(error: unknown) {
     if (!isRevokedAccessError(error)) return;
-    this.offline = true; this.error = (error as Error).message; this.revoked = true;
+    this.offline = true; this.error = (error as Error).message;
+    this.revoked = this.error === 'STALE_MEMBERSHIP' || this.error === 'MEMBERSHIP_REQUIRED';
     this.state = emptyProjection(this.uid, this.scope); this.selected = ''; this.emit(); this.close();
-    try { await this.storage.update(this.key, () => emptyProjection(this.uid, this.scope)); } catch { /* The view is cleared even if durable storage has failed. */ }
+    if (this.revoked) {
+      try { await this.storage.update(this.key, () => emptyProjection(this.uid, this.scope)); } catch { /* The view is cleared even if durable storage has failed. */ }
+    }
+  }
+  private async rejectConversation(id: string) {
+    const channel = this.state.conversations.some(row => row.id === id && row.kind === 'channel');
+    this.awaitingEcho.delete(id);
+    const threads = { ...this.state.threads };
+    delete threads[id];
+    this.state = { ...this.state, threads, conversations: this.state.conversations.filter(row => row.id !== id) };
+    if (this.selected === id) this.select('');
+    await this.commit(old => ({
+      ...old,
+      outbox: old.outbox.flatMap(item => {
+        const payload = pendingPayload(item);
+        if (payload.conversationId !== id) return [item];
+        return channel || payload.channelGeneration !== undefined || ('channelMode' in payload && payload.channelMode !== undefined)
+          ? [{ ...item, error: 'STALE_CHANNEL_MEMBERSHIP', leaseUntil: undefined }] : [];
+      }),
+    }));
+  }
+  private async retireAccepted(receipt: AcceptedSend) {
+    const { changeId, conversationId, position } = receipt;
+    await this.commit(old => {
+      const outbox: PendingCommands['outbox'] = [];
+      let retired = false;
+      for (const item of old.outbox) {
+        const next = pendingPayload(item);
+        if (next.changeId === changeId) { retired = true; continue; }
+        const follows = retired && position && item.enqueuedAfterSeq !== undefined && createsMessage(item)
+          && next.conversationId === conversationId && (item.previousLocalSend?.changeSeq ?? 0) < position.changeSeq;
+        outbox.push(follows ? { ...item, previousLocalSend: position } : item);
+      }
+      return retired ? { ...old, outbox, accepted: [...(old.accepted ?? []), receipt] } : old;
+    });
+    this.acceptedChanges.delete(changeId);
   }
   private async cycle() {
     try {
       await this.reload();
+      if (!this.deliveryEnabled || this.closed) { this.emit(); return; }
       let creation: MessageProjection['creation'];
       const hadCreation = !!this.state.creation;
       if (hadCreation) await this.commit(old => {
         if (!old.creation || old.creation.error || (old.creation.leaseUntil ?? 0) > Date.now()) return old;
-        creation = { ...old.creation, leaseUntil: Date.now() + 30000, attempted: true }; return { ...old, creation };
+        creation = { ...old.creation, leaseId: crypto.randomUUID(), leaseUntil: Date.now() + 30000, attempted: true }; return { ...old, creation };
       });
       if (creation) {
         const command = creation.command;
         const conversationId = pendingPayload(creation).conversationId;
-        const unselectedWatchVersion = this.selected ? undefined : this.watchVersion;
+        const leaseId = creation.leaseId;
+        const unselectedWatchVersion = this.watching && !this.selected ? this.watchVersion : undefined;
         try {
-          await this.api.messages(command);
+          await this.api.messages(command, this.lifetime.signal);
           if (this.closed) return;
           // The successful write can reach us before an older directory snapshot.
           if (this.selected === conversationId || unselectedWatchVersion === this.watchVersion) this.awaitCreationEcho(conversationId);
@@ -661,53 +934,66 @@ export class TeamMessaging {
             ? { ...old, creation: undefined } : old);
           if (!this.closed && unselectedWatchVersion === this.watchVersion) this.select(conversationId);
         } catch (error) {
+          if (this.closed) return;
           if (isRevokedAccessError(error)) throw error;
-          const isPermanent = isPermanentMessageError(error) || error instanceof Error && ['CONVERSATION_REJECTED', 'PARTICIPANT_REQUIRED'].includes(error.message);
-          await this.commit(old => ({ ...old, creation: old.creation ? failedCommand(old.creation, error, isPermanent) : undefined }));
+          const isPermanent = isMissingConversation(error) || isPermanentMessageError(error) || error instanceof Error && ['CONVERSATION_REJECTED', 'PARTICIPANT_REQUIRED'].includes(error.message);
+          await this.commit(old => old.creation?.leaseId === leaseId && old.creation
+            ? { ...old, creation: failedCommand(old.creation, error, isPermanent) } : old);
           if (!isPermanent) throw error;
         }
       }
       // Another window can append to the queue while this one is creating a conversation.
       if (hadCreation) await this.reload();
       const blockedConversations = new Set<string>();
+      let deliveryError: unknown;
       for (const pending of this.state.outbox) {
-        if (pending.error || this.closed || blockedConversations.has(pendingPayload(pending).conversationId)) continue;
+        if (this.closed || !this.deliveryEnabled) return;
+        const { changeId, conversationId } = pendingPayload(pending);
+        const accepted = this.acceptedChanges.get(changeId);
+        if (accepted) {
+          await this.retireAccepted(accepted);
+          continue;
+        }
+        if (pending.error || blockedConversations.has(conversationId)) continue;
         let intent: MessageProjection['outbox'][number] | undefined;
-        await this.commit(old => ({ ...old, outbox: old.outbox.map(item => { if (pendingPayload(item).changeId !== pendingPayload(pending).changeId || item.error || (item.leaseUntil ?? 0) > Date.now()) return item; intent = { ...item, leaseUntil: Date.now() + 30000, attempted: true }; return intent; }) }));
-        if (!intent || this.closed) { blockedConversations.add(pendingPayload(pending).conversationId); continue; }
-        const changeId = pendingPayload(intent).changeId;
+        await this.commit(old => ({ ...old, outbox: old.outbox.map(item => {
+          if (pendingPayload(item).changeId !== changeId || item.error || (item.leaseUntil ?? 0) > Date.now()) return item;
+          intent = { ...item, leaseId: crypto.randomUUID(), leaseUntil: Date.now() + 30000, attempted: true };
+          return intent;
+        }) }));
+        if (!intent || this.closed) { blockedConversations.add(conversationId); continue; }
+        const leaseId = intent.leaseId;
+        let receipt: { changeSeq?: number } | undefined;
         try {
-          const command = intent.command;
-          const receipt = await this.api.messages<{ changeSeq?: number }>(command);
-          if (this.closed) return;
-          const payload = pendingPayload(intent);
-          const previousLocalSend = createsMessage(intent) && typeof receipt?.changeSeq === 'number' && Number.isSafeInteger(receipt.changeSeq)
-            ? { messageId: payload.messageId, changeSeq: receipt.changeSeq } : undefined;
-          // Transport can settle before Firestore delivers the row. Keep the bubble and the
-          // order of later queued sends across either arrival order.
-          if (createsMessage(intent) && this.selected === payload.conversationId
-            && !this.state.threads[this.selected]?.messages.some(row =>
-              row.id === payload.messageId && row.author.kind === 'user' && row.author.uid === this.uid)
-            && !this.awaitingEcho.some(value => pendingPayload(value).changeId === changeId)) {
-            this.awaitingEcho = [...this.awaitingEcho, { ...intent, acknowledged: true, previousLocalSend }];
-          }
-          await this.commit(old => {
-            const outbox: PendingCommands['outbox'] = [];
-            let retired = false;
-            for (const item of old.outbox) {
-              const next = pendingPayload(item);
-              if (next.changeId === changeId) { retired = true; continue; }
-              const follows = retired && previousLocalSend && item.enqueuedAfterSeq !== undefined && createsMessage(item)
-                && next.conversationId === payload.conversationId && (item.previousLocalSend?.changeSeq ?? 0) < previousLocalSend.changeSeq;
-              outbox.push(follows ? { ...item, previousLocalSend } : item);
-            }
-            return retired ? { ...old, outbox } : old;
-          });
+          receipt = await this.api.messages<{ changeSeq?: number }>(intent.command, this.lifetime.signal);
         } catch (error) {
-          await this.commit(old => ({ ...old, outbox: old.outbox.map(item => pendingPayload(item).changeId === changeId ? failedCommand(item, error, isPermanentMessageError(error)) : item) }));
-          if (!isPermanentMessageError(error)) throw error;
+          if (this.closed) return;
+          if (isMissingConversation(error)) {
+            await this.rejectConversation(conversationId);
+            blockedConversations.add(conversationId);
+            continue;
+          }
+          await this.commit(old => ({ ...old, outbox: old.outbox.map(item => pendingPayload(item).changeId === changeId && item.leaseId === leaseId
+            ? failedCommand(item, error, isPermanentMessageError(error)) : item) }));
+          if (!isPermanentMessageError(error)) {
+            if (isRevokedAccessError(error)) throw error;
+            deliveryError ??= error;
+            blockedConversations.add(conversationId);
+          }
+          continue;
+        }
+        const { messageId } = pendingPayload(intent);
+        const position = createsMessage(intent) && typeof receipt?.changeSeq === 'number' && Number.isSafeInteger(receipt.changeSeq)
+          ? { messageId, changeSeq: receipt.changeSeq } : undefined;
+        if (!this.closed) {
+          const accepted = { changeId, conversationId, position, acceptedAt: Date.now() };
+          this.acceptedChanges.set(changeId, accepted);
+          this.showAccepted(intent, accepted);
+          this.emit();
+          await this.retireAccepted(accepted);
         }
       }
+      if (deliveryError) throw deliveryError;
     } catch (error) {
       if (this.closed) return;
       this.again = false;
@@ -717,5 +1003,26 @@ export class TeamMessaging {
     }
     this.scheduleRetry(); this.emit();
   }
-  close() { this.closed = true; this.cancelPrefetch(); this.prefetchedAt.clear(); this.awaitingEcho = []; this.pendingView = undefined; this.clearCreationEcho(); this.finishConnecting(); clearTimeout(this.retry); this.stopWatch?.(); this.stopWatch = undefined; this.stops.forEach(stop => stop()); this.stops = []; this.callbacks.clear(); }
+  close() {
+    this.closed = true;
+    this.lifetime.abort();
+    this.stopSignals?.();
+    this.stopSignals = undefined;
+    this.cancelPrefetch();
+    this.prefetchedAt.clear();
+    this.awaitingEcho.clear();
+    this.acceptedChanges.clear();
+    this.pendingView = undefined;
+    this.clearCreationEcho();
+    this.finishConnecting();
+    clearTimeout(this.retry);
+    clearTimeout(this.watchRetry);
+    this.watchRetry = undefined;
+    this.stopWatch?.();
+    this.stopWatch = undefined;
+    this.stops.forEach(stop => stop());
+    this.stops = [];
+    this.callbacks.clear();
+    this.transcriptCallbacks.clear();
+  }
 }

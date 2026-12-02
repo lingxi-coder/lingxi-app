@@ -1,5 +1,5 @@
 import type { RenderAvatar } from '../../../../packages/teams/ui';
-import { AGENT_AVATARS, agentAvatarIndex, teamBotAvatarId } from '../remote/reuse';
+import { AGENT_AVATARS, agentAvatarIndex, teamBotAvatarId } from '@lingxi/electron/renderer/components/agentAvatarArt';
 
 /**
  * Bots wear the avatar they have on the Desktop (`TeamAvatar.tsx` there): the same art, picked from the same id by the same

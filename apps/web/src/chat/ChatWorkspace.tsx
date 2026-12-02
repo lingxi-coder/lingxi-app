@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Suspense, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { signOut, type User } from 'firebase/auth';
 import * as sdk from 'firebase/firestore';
 import { InboxController, type InboxSnapshot } from '../../../../packages/inbox/controller';
@@ -23,10 +23,19 @@ import type { Locale } from '../utils/locale';
 import { OpenInAppBanner } from './OpenInAppBanner';
 import type { AgentChatSummary } from './agent/history';
 import { ChatSidebar } from './ChatSidebar';
-import { BotPane } from './panes/BotPane';
-import { FriendPane } from './panes/FriendPane';
-import { TeamPane } from './panes/TeamPane';
+import { PaneNotice } from './panes/PaneNotice';
+import { lazyWorkspace, WorkspaceLoadFailure } from '../utils/lazyWorkspace';
 import './chat.css';
+
+const BotPane = lazyWorkspace<ComponentProps<typeof import('./panes/BotPane').BotPane>>(
+  () => import('./panes/BotPane').then(module => ({ default: module.BotPane })), WorkspaceLoadFailure,
+);
+const FriendPane = lazyWorkspace<ComponentProps<typeof import('./panes/FriendPane').FriendPane>>(
+  () => import('./panes/FriendPane').then(module => ({ default: module.FriendPane })), WorkspaceLoadFailure,
+);
+const TeamPane = lazyWorkspace<ComponentProps<typeof import('./panes/TeamPane').TeamPane>>(
+  () => import('./panes/TeamPane').then(module => ({ default: module.TeamPane })), WorkspaceLoadFailure,
+);
 
 /** A friendship's chat lives in a pair team, whose id starts with `f_`; links name it so both friends can open them. */
 export const isPairTeam = (teamId: string) => teamId.startsWith('f_');
@@ -195,7 +204,7 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
     <main className="chat-main">
       <button type="button" className="chat-drawer-toggle" aria-label={zh ? '打开对话列表' : 'Open the conversation list'} aria-expanded={drawer} onClick={() => setDrawer(true)}><span /><span /><span /></button>
       {viaLink && <OpenInAppBanner target={target} prompt={viaLink.prompt} locale={locale} onClose={() => setViaLink(undefined)} />}
-      {pane}
+      <Suspense fallback={<PaneNotice busy text={t('teams_loading')} />}>{pane}</Suspense>
     </main>
   </div>;
 }

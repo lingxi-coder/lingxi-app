@@ -1,5 +1,6 @@
 import { OpenLinkPage } from '../pages/OpenLinkPage';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { hasTeamsCatalog } from '../../../../packages/teams/i18n';
 import WorkspaceNotifications from '../inbox/WorkspaceNotifications';
 import { ConsoleLayout } from '../layouts/ConsoleLayout';
 import { PrivacyPage, DataDeletionPage } from '../pages/PrivacyPage';
@@ -12,6 +13,7 @@ import {
 } from '../pages/ConsolePages';
 import { DownloadPage, HomePage, PricingPage } from '../pages/PublicPages';
 import { PublicLayout } from '../layouts/PublicLayout';
+import { loadTeamsCatalog } from '../teams/locale';
 import { detectInitialRegion, Locale, Region } from '../utils/locale';
 import { usePersistentState } from './usePersistentState';
 import { isRemoteRoute, parseChatRoute, parseServiceRoute, useRouter } from './router';
@@ -22,13 +24,21 @@ const DocsPage = lazy(async () => {
   const [page] = await Promise.all([import('../pages/DocsPage'), import('../docs.css')]);
   return { default: page.DocsPage };
 });
-const RemotePage = lazy(() => import('../pages/RemotePage'));
 const RemoteSignInPage = lazy(() => import('../pages/RemoteSignInPage'));
-const InboxPage = lazy(() => import('../pages/InboxPage'));
-const TeamsPage = lazy(() => import('../pages/TeamsPage'));
-const FriendsPage = lazy(() => import('../pages/FriendsPage'));
-const ServicesPage = lazy(() => import('../pages/ServicesPage'));
-const ChatPage = lazy(() => import('../pages/ChatPage'));
+const workspacePages = {
+  remote: () => import('../pages/RemotePage'),
+  inbox: () => import('../pages/InboxPage'),
+  teams: () => import('../pages/TeamsPage'),
+  friends: () => import('../pages/FriendsPage'),
+  services: () => import('../pages/ServicesPage'),
+  chat: () => import('../pages/ChatPage'),
+};
+const RemotePage = lazy(workspacePages.remote);
+const InboxPage = lazy(workspacePages.inbox);
+const TeamsPage = lazy(workspacePages.teams);
+const FriendsPage = lazy(workspacePages.friends);
+const ServicesPage = lazy(workspacePages.services);
+const ChatPage = lazy(workspacePages.chat);
 
 export function App() {
   const route = useRouter();
@@ -37,6 +47,42 @@ export function App() {
   const [theme, setTheme] = useTheme();
   // The unread badge of Friends (D14), reported by the page for its header and the document title.
   const [friendsBadge, setFriendsBadge] = useState<string | null>(null);
+  const chat = parseChatRoute(route);
+  const remote = isRemoteRoute(route);
+  const inbox = route === '/inbox' || route.startsWith('/inbox/');
+  const teams = route === '/teams' || route === '/teams/join';
+  const friends = route === '/friends' || route === '/friends/add';
+  const services = route === '/services' || route.startsWith('/services/');
+  const preparePage = chat ? workspacePages.chat : remote ? workspacePages.remote : (inbox || route === '/projects') ? workspacePages.inbox
+    : teams ? workspacePages.teams : friends ? workspacePages.friends : services ? workspacePages.services : undefined;
+  const [catalog, setCatalog] = useState<{ locale: Locale; failed: boolean }>();
+  const [languageSwitchFailed, setLanguageSwitchFailed] = useState(false);
+  const languageRequest = useRef(0);
+
+  useEffect(() => {
+    if (!preparePage || hasTeamsCatalog(locale)) return;
+    let active = true;
+    // Begin both imports together. The lazy view reuses the page module when the catalog is ready.
+    void preparePage().catch(() => {});
+    void loadTeamsCatalog(locale).then(
+      () => { if (active) setCatalog({ locale, failed: false }); },
+      () => { if (active) setCatalog({ locale, failed: true }); },
+    );
+    return () => { active = false; };
+  }, [preparePage, locale]);
+
+  const changeLanguage = (next: Locale) => {
+    const request = ++languageRequest.current;
+    setLanguageSwitchFailed(false);
+    if (!preparePage || hasTeamsCatalog(next)) {
+      setLocale(next);
+      return;
+    }
+    void loadTeamsCatalog(next).then(
+      () => { if (request === languageRequest.current) setLocale(next); },
+      () => { if (request === languageRequest.current) setLanguageSwitchFailed(true); },
+    );
+  };
 
   useEffect(() => {
     document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
@@ -84,30 +130,39 @@ export function App() {
   const common = {
     locale,
     region,
-    onLocaleChange: setLocale,
+    onLocaleChange: changeLanguage,
     onRegionChange: setRegion,
   };
 
-  const chat = parseChatRoute(route);
+  const languageError = locale === 'zh' ? '无法加载语言包。' : 'Could not load the language pack.';
+  if (preparePage && !hasTeamsCatalog(locale)) {
+    return catalog?.locale === locale && catalog.failed ? <main>
+      <p role="alert">{languageError}</p>
+      <button type="button" onClick={() => window.location.reload()}>
+        {locale === 'zh' ? '重试' : 'Retry'}
+      </button>
+    </main> : <main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>;
+  }
   const workspace = (content: React.ReactNode, httpOnly = false) => <WorkspaceNotifications httpOnly={httpOnly}>
+    {languageSwitchFailed && <p role="alert">{languageError}</p>}
     <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>}>
       {content}
     </Suspense>
   </WorkspaceNotifications>;
-  if (chat) return workspace(<ChatPage locale={locale} target={chat} theme={theme} onLocaleChange={setLocale} onThemeToggle={() => setTheme((current) => (current === 'light' ? 'dark' : 'light'))} />);
+  if (chat) return workspace(<ChatPage locale={locale} target={chat} theme={theme} onLocaleChange={changeLanguage} onThemeToggle={() => setTheme((current) => (current === 'light' ? 'dark' : 'light'))} />);
   if (route === '/projects') return <Suspense fallback={null}><InboxPage locale={locale} projects /></Suspense>;
-  if (route === '/inbox' || route.startsWith('/inbox/')) return <Suspense fallback={null}><InboxPage locale={locale} focusKey={route.startsWith('/inbox/')?decodeURIComponent(route.slice(7)):undefined} /></Suspense>;
+  if (inbox) return <Suspense fallback={null}><InboxPage locale={locale} focusKey={route.startsWith('/inbox/')?decodeURIComponent(route.slice(7)):undefined} /></Suspense>;
   if (route.startsWith('/open/')) return <OpenLinkPage locale={locale} />;
-  if (route === '/teams' || route === '/teams/join') return workspace(<TeamsPage locale={locale} />);
+  if (teams) return workspace(<TeamsPage locale={locale} />);
 
-  if (route === '/services' || route.startsWith('/services/')) return workspace(
+  if (services) return workspace(
     <ServicesPage locale={locale} serviceId={parseServiceRoute(route) ?? undefined} />,
   );
 
-  if (route === '/friends' || route === '/friends/add') return workspace(<FriendsPage locale={locale} route={route} badge={friendsBadge} onBadge={setFriendsBadge} />);
+  if (friends) return workspace(<FriendsPage locale={locale} route={route} badge={friendsBadge} onBadge={setFriendsBadge} />);
 
-  if (isRemoteRoute(route)) return workspace(
-    <RemotePage locale={locale} theme={theme} route={route} onLocaleChange={setLocale}
+  if (remote) return workspace(
+    <RemotePage locale={locale} theme={theme} route={route} onLocaleChange={changeLanguage}
       onThemeToggle={() => setTheme(current => current === 'light' ? 'dark' : 'light')} />,
     true,
   );

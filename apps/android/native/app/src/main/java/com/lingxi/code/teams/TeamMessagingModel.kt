@@ -5,7 +5,9 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.EventListener
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.lingxi.code.inbox.InboxController
 import com.lingxi.code.inbox.InboxItem
 import com.lingxi.code.inbox.InboxOperation
@@ -14,6 +16,7 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -38,6 +41,49 @@ import java.io.File
 import java.util.Base64
 import java.util.UUID
 
+internal data class TeamOutboxRow(val intent: JSONObject, val acknowledged: Boolean)
+
+internal fun outboxPayload(intent: JSONObject): JSONObject = intent.optJSONObject("payload") ?: intent
+private val recoverableChannelErrors = setOf("CHANNEL_MODE_CHANGED", "STALE_CHANNEL_MEMBERSHIP", "CHANNEL_POST_REQUIRED", "CHANNEL_POSTING_DENIED", "BOT_MAINTAINER_CHANGED")
+
+internal fun recoverChannelDraft(intent: JSONObject): ComposerDraft? {
+    val payload = outboxPayload(intent)
+    val error = intent.optString("error")
+    val removedChannel = error == "CONVERSATION_REQUIRED" && payload.optLong("channelGeneration") > 0
+    if (!removedChannel && error !in recoverableChannelErrors) return null
+    val text = payload.optString("text")
+    if (text.isEmpty() && payload.optJSONArray("attachments") == null) return null
+    return ComposerDraft(text = text, targets = payload.optJSONArray("targets")?.strings().orEmpty().toSet(),
+        mentionEntities = TeamMentionEntity.parse(payload.optJSONArray("mentionEntities"), text),
+        formats = TeamMessageFormat.parse(payload.optJSONArray("formats"), text))
+}
+
+internal fun canRetryChannelMode(intent: JSONObject, currentMode: String, currentAdmission: Long): Boolean {
+    val payload = outboxPayload(intent)
+    val oldMode = payload.stringOrNull("channelMode")
+    return intent.optString("error") == "CHANNEL_MODE_CHANGED" && createsMessage(intent) &&
+        payload.stringOrNull("replyTo") == null && oldMode != null && oldMode != currentMode &&
+        currentAdmission > 0 && payload.optLong("channelGeneration") == currentAdmission
+}
+
+internal fun retryChannelModeIntent(intent: JSONObject, mode: String, changeId: String, messageId: String): JSONObject =
+    JSONObject(intent.toString()).also { next ->
+        val payload = outboxPayload(next)
+        payload.put("channelMode", mode).put("changeId", changeId).put("messageId", messageId)
+        if (next.has("schemaVersion")) next.put("commandId", changeId)
+        next.remove("leaseUntil")
+        next.remove("attempted")
+        next.remove("error")
+    }
+
+private val lostTeamSession = setOf("MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED")
+
+private fun createsMessage(intent: JSONObject): Boolean = when (intent.optString("action")) {
+    "mutate" -> outboxPayload(intent).optString("operation") == "create"
+    "submit", "answerWait" -> true
+    else -> false
+}
+
 /**
  * [offline] = the SDK serves the directory or the open thread from its cache, or an HTTP step failed; [directoryCached] is the
  * directory snapshot alone and [directoryReady] says the first one has arrived. [readsReady] means the open thread's
@@ -49,9 +95,38 @@ internal data class TeamMessagingState(val cache: TeamMessageCache? = null, val 
     val botSignals: Long = 0, val loadingHistory: Boolean = false,
     /** Why the Bot of a Bot DM stayed silent, by task: the rows of the Bot's auto-reply log, read for the person who maintains the Bot and for nobody else ([TeamMessagingModel.loadTriageReasons]). */
     val triageReasons: Map<String, TeamTriageItem> = emptyMap(),
-    val directoryReads: Map<String, TeamDirectoryRead> = emptyMap(), val directoryReadEpoch: Long = -1) {
+    val directoryReads: Map<String, TeamDirectoryRead> = emptyMap(), val directoryReadEpoch: Long = -1,
+    val messageEchoes: Map<String, List<JSONObject>> = emptyMap()) {
     fun authorizedDirectoryReads(signals: com.lingxi.code.inbox.InboxSignalRevisions?): Map<String, TeamDirectoryRead> =
         if (!directoryCached && signals?.epoch == directoryReadEpoch) directoryReads else emptyMap()
+
+    fun visibleOutbox(conversationId: String): List<TeamOutboxRow> {
+        val waiting = messageEchoes[conversationId].orEmpty()
+        val queued = cache?.outbox.orEmpty().filter { outboxPayload(it).optString("conversationId") == conversationId }
+        if (waiting.isEmpty() && queued.isEmpty()) return emptyList()
+        val confirmed = cache?.threads?.get(conversationId)?.messages.orEmpty()
+            .filter { it.authorKind == "user" && it.authorUid == cache?.uid }.mapTo(mutableSetOf()) { it.id }
+        val accepted = waiting.mapTo(mutableSetOf()) { outboxPayload(it).optString("changeId") }
+        return buildList {
+            for (intent in waiting) {
+                if (outboxPayload(intent).optString("messageId") !in confirmed) add(TeamOutboxRow(intent, acknowledged = true))
+            }
+            for (intent in queued) {
+                val payload = outboxPayload(intent)
+                if (payload.optString("changeId") in accepted) continue
+                if (createsMessage(intent) && !intent.has("error") && payload.optString("messageId") in confirmed) continue
+                add(TeamOutboxRow(intent, acknowledged = false))
+            }
+        }
+    }
+
+    fun confirmOutbox(conversationId: String, messages: List<TeamMessage>, uid: String): TeamMessagingState {
+        val waiting = messageEchoes[conversationId] ?: return this
+        val confirmed = messages.filter { it.authorKind == "user" && it.authorUid == uid }.mapTo(mutableSetOf()) { it.id }
+        val remaining = waiting.filterNot { outboxPayload(it).optString("messageId") in confirmed }
+        if (remaining.size == waiting.size) return this
+        return copy(messageEchoes = if (remaining.isEmpty()) messageEchoes - conversationId else messageEchoes + (conversationId to remaining))
+    }
 }
 /**
  * The selected team's full messaging: directory, reads, signals, the open thread, the HTTP command journal and the Bot
@@ -60,10 +135,30 @@ internal data class TeamMessagingState(val cache: TeamMessageCache? = null, val 
 internal class TeamMessagingModel @JvmOverloads constructor(private val scope: CoroutineScope, storageDirectory: File, private val apiRoot: String = TEAMS_API_ROOT, private val auth: FirebaseAuth = FirebaseAuth.getInstance(), private val db: FirebaseFirestore = FirebaseFirestore.getInstance(), private val inbox: InboxController? = null) {
     private data class VisualizationCard(val conversation: String, val message: String, val version: String)
     private data class VisualizationLease(val expiresAt: Long, val results: Map<VisualizationCard, Boolean>)
+    private class Watch {
+        var registration: ListenerRegistration? = null
+        var retry: Job? = null
+        var attempt = 0L
+        var delayMs = 1_000L
+        var failed = false
+
+        fun detach() {
+            attempt++
+            retry?.cancel(); retry = null
+            registration?.remove(); registration = null
+        }
+
+        fun reset() {
+            detach()
+            delayMs = 1_000L
+            failed = false
+        }
+    }
     private val visibleVisualizations = mutableMapOf<VisualizationCard, Int>()
     private val visualizationLeases = mutableMapOf<String, VisualizationLease>()
     private val visualizationChecks = Mutex()
     private val storage = TeamCommandStorage(storageDirectory)
+    private val acceptedOutbox = mutableSetOf<String>()
     private val mutable = MutableStateFlow(TeamMessagingState())
     val state = mutable.asStateFlow()
     /** The signed-in member this model reads for. */
@@ -73,6 +168,9 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     private var generation = 0L
     private var active = false
     private var lifecycle = 0L
+    private var viewAttached = false
+    private var pendingOperations = 0
+    private var onDeliveryIdle: (() -> Unit)? = null
     private var running = false
     private var again = false
     private var artifactNeedsValidation = false
@@ -80,88 +178,229 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     private var retry: Job? = null
     private var retryDelay = 1000L
     private var deadline: Job? = null
-    private var listener: ListenerRegistration? = null
-    private var readListener: ListenerRegistration? = null
+    private val directoryWatch = Watch()
+    private val readWatch = Watch()
     private var historyJob: Job? = null
+    private var historyChanges: MutableMap<String, TeamMessage>? = null
     private var syncJob: Job? = null
     private var lastChange = 0L
     private var selectionEpoch = 0L
-    private var memberListener: ListenerRegistration? = null
-    private var signalListener: ListenerRegistration? = null
+    private val memberWatch = Watch()
+    private val signalWatch = Watch()
     private var membershipReady = false
     private var directoryCached = true
     private var directoryEpoch = 0L
     private var messagesCached = true
+    private var needsAuthoritativeHistory = true
     private var botsDirty = true
     /** The tasks whose reason was already looked for, found or not: a task is looked for once. */
     private val triageLooked = mutableSetOf<String>()
     private val authListener = FirebaseAuth.AuthStateListener { if (active && it.currentUser?.uid != uid) invalidate() }
     fun start(uid: String, team: TeamSummary) {
-        stop(); active = true; lifecycle++; this.uid = uid; teamId = team.id; generation = team.generation
+        stop(); active = true; viewAttached = true; lifecycle++; this.uid = uid; teamId = team.id; generation = team.generation
         botsDirty = true; directoryCached = true; messagesCached = true; triageLooked.clear()
         mutable.value = TeamMessagingState()
         auth.addAuthStateListener(authListener)
         val life = lifecycle
         mutable.update { it.copy(cache = TeamMessageCache(uid, team.id, generation)) }
-        val root = db.collection("teams").document(team.id)
-        memberListener = root.collection("members").document(uid).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (!active || lifecycle != life || auth.currentUser?.uid != uid) return@addSnapshotListener
-            if (error != null) { listenerFailed(error); return@addSnapshotListener }
-            if (snapshot?.getLong("generation") == generation) {
-                if (!membershipReady) { membershipReady = true; listenDirectory(life) }
-            } else if (membershipReady || snapshot?.metadata?.isFromCache == false) invalidate()
-        }
+        listenMember(life)
         scope.launch { try { reload(life); refresh() } catch (error: Exception) { if (active && lifecycle == life) mutable.update { it.copy(error = "STORAGE_FAILED") } } }
     }
+
+    /** Keep the journal worker alive when its screen closes, releasing every Firestore view subscription. */
+    fun detachView(onIdle: () -> Unit) {
+        if (!active) { onIdle(); return }
+        viewAttached = false
+        onDeliveryIdle = onIdle
+        deadline?.cancel(); deadline = null
+        directoryWatch.reset(); readWatch.reset(); memberWatch.reset(); signalWatch.reset()
+        historyJob?.cancel(); historyJob = null; historyChanges = null
+        syncJob?.cancel(); syncJob = null
+        membershipReady = false
+        selectionEpoch++
+        visualizationLeases.clear(); visibleVisualizations.clear(); triageLooked.clear()
+        directoryCached = true
+        directoryEpoch++
+        needsAuthoritativeHistory = true
+        messagesCached = true
+        lastChange = 0
+        mutable.update { current ->
+            TeamMessagingState(cache = current.cache?.copy(conversations = emptyList(), threads = emptyMap()),
+                messageEchoes = current.messageEchoes)
+        }
+        auth.removeAuthStateListener(authListener)
+        refresh()
+    }
+
+    fun reattachView(uid: String, team: TeamSummary) {
+        if (!active) { start(uid, team); return }
+        onDeliveryIdle = null
+        viewAttached = true
+        botsDirty = true
+        auth.addAuthStateListener(authListener)
+        listenMember(lifecycle)
+        refresh()
+    }
+
+    fun endAccountDelivery() = invalidate()
+
+    private fun maybeRetireDelivery() {
+        if (active && !viewAttached && !running && pendingOperations == 0 && !hasPendingDelivery()) onDeliveryIdle?.invoke()
+    }
+
+    private fun hasPendingDelivery(): Boolean = mutable.value.cache?.let { cache ->
+        (cache.outbox + cache.commands + listOfNotNull(cache.creation)).any { !it.has("error") }
+    } == true
+
+    private fun listenMember(life: Long) {
+        if (!viewAttached) return
+        val member = db.collection("teams").document(teamId).collection("members").document(uid)
+        attachWatch(memberWatch, { sessionCurrent(life) }, { member.addSnapshotListener(MetadataChanges.INCLUDE, it) },
+            { it.metadata.isFromCache }, onFailure = {
+                // Recheck the membership generation before reading the directory or selected thread again.
+                directoryWatch.reset(); signalWatch.reset(); readWatch.reset()
+                markDirectoryCached()
+                mutable.update { it.copy(readsReady = false) }
+            }) { snapshot, cached ->
+            if (snapshot.getLong("generation") == generation) {
+                membershipReady = true
+                if (!memberWatch.failed) listenTeam(life)
+            } else if (membershipReady || !cached) invalidate()
+        }
+    }
+
+    private fun listenTeam(life: Long, manual: Boolean = false) {
+        if (!teamWatchCurrent(life)) return
+        if (manual || !directoryWatch.failed) listenDirectory(life)
+        if (manual || !signalWatch.failed) listenSignals(life)
+    }
+
     private fun listenDirectory(life: Long) {
-        val root = db.collection("teams").document(teamId)
-        listener = root.collection("conversations").whereArrayContains("memberUids", uid).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (!active || lifecycle != life || auth.currentUser?.uid != uid) return@addSnapshotListener
-            if (error != null) { listenerFailed(error); return@addSnapshotListener }
-            if (snapshot == null) return@addSnapshotListener
+        if (directoryWatch.registration != null) return
+        val query = db.collection("teams").document(teamId).collection("conversations").whereArrayContains("memberUids", uid)
+        var received = false
+        attachWatch(directoryWatch, { teamWatchCurrent(life) }, { query.addSnapshotListener(MetadataChanges.INCLUDE, it) },
+            { it.metadata.isFromCache }, onFailure = { received = false; markDirectoryCached() }) { snapshot, cached ->
+            // A new registration's changes are relative to that registration. Keep the current view until the server confirms it.
+            if (!received && cached && mutable.value.directoryReady) return@attachWatch
             try {
                 val previous = mutable.value.cache?.conversations.orEmpty()
                 val changes = snapshot.documentChanges
                 val conversations = try {
-                    if (changes.isEmpty()) previous else previous.toMutableList().apply {
-                        for (change in changes) {
-                            val old = if (change.oldIndex >= 0) removeAt(change.oldIndex) else null
-                            if (change.newIndex < 0) continue
-                            val doc = change.document
-                            add(change.newIndex, TeamMessageConversation.fromDocument(doc.id, doc.data, 0, ::firestoreMillis).merging(old))
+                    when {
+                        received && changes.isEmpty() -> previous
+                        received && changes.all { it.oldIndex >= 0 && it.oldIndex == it.newIndex &&
+                            previous.getOrNull(it.newIndex)?.id == it.document.id } -> previous.toMutableList().apply {
+                            for (change in changes) {
+                                val index = change.newIndex
+                                val doc = change.document
+                                this[index] = TeamMessageConversation.fromDocument(doc.id, doc.data, 0, ::firestoreMillis).merging(this[index])
+                            }
+                        }
+                        else -> {
+                            val previousById = previous.associateBy { it.id }
+                            val changedIds = changes.mapTo(mutableSetOf()) { it.document.id }
+                            snapshot.documents.map { doc ->
+                                val old = previousById[doc.id]
+                                if (received && old != null && doc.id !in changedIds) old
+                                else TeamMessageConversation.fromDocument(doc.id, doc.data.orEmpty(), 0, ::firestoreMillis).merging(old)
+                            }
                         }
                     }
                 } catch (_: TeamMessageFailure) {
                     // One bad conversation document stops this team's listeners; a half-parsed list is never shown.
-                    invalidData(); return@addSnapshotListener
+                    invalidData(); return@attachWatch
                 }
+                received = true
                 val ids = conversations.map { it.id }.toSet()
-                if (!directoryCached && snapshot.metadata.isFromCache) directoryEpoch++
-                directoryCached = snapshot.metadata.isFromCache
+                if (!directoryCached && cached) directoryEpoch++
+                directoryCached = cached
                 mutable.update { it.copy(cache = it.cache?.copy(conversations = conversations, threads = it.cache.threads.filterKeys(ids::contains)), offline = sdkOffline(), directoryCached = directoryCached, directoryReady = true,
-                    directoryReads = if (directoryCached) emptyMap() else it.directoryReads) }
+                    directoryReads = if (directoryCached) emptyMap() else it.directoryReads,
+                    messageEchoes = if (directoryCached) it.messageEchoes else it.messageEchoes.filterKeys(ids::contains)) }
                 val selectedId = mutable.value.selected
-                if (selectedId in ids && readListener == null) select(selectedId)
+                if (selectedId in ids) resumeSelected(life, requireServer = !cached)
                 syncChanges()
-                if (!snapshot.metadata.isFromCache) {
+                if (!cached) {
                     val selected = mutable.value.selected
                     if (selected.isNotEmpty() && selected !in ids && mutable.value.cache?.creation?.optString("conversationId") != selected) select("")
                     refresh()
                 }
             } catch (_: Exception) { mutable.update { it.copy(error = "INVALID_MESSAGE_SNAPSHOT") } }
         }
-        signalListener = root.collection("signals").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (!active || lifecycle != life || auth.currentUser?.uid != uid) return@addSnapshotListener
-            if (error != null) listenerFailed(error) else if (snapshot?.metadata?.isFromCache == false) {
+    }
+
+    private fun listenSignals(life: Long) {
+        val query = db.collection("teams").document(teamId).collection("signals")
+        attachWatch(signalWatch, { teamWatchCurrent(life) }, { query.addSnapshotListener(MetadataChanges.INCLUDE, it) },
+            { it.metadata.isFromCache }) { _, cached ->
+            if (!cached) {
                 artifactNeedsValidation = true; botsDirty = true; mutable.update { it.copy(botSignals = it.botSignals + 1) }; refresh()
             }
         }
     }
+
+    private fun <T : Any> attachWatch(watch: Watch, current: () -> Boolean, subscribe: (EventListener<T>) -> ListenerRegistration,
+        fromCache: (T) -> Boolean, onFailure: () -> Unit = {}, onDenied: () -> Unit = ::invalidate, receive: (T, Boolean) -> Unit) {
+        if (!current() || watch.registration != null) return
+        watch.retry?.cancel(); watch.retry = null
+        val attempt = ++watch.attempt
+        val registration = subscribe(EventListener<T> { snapshot, error ->
+            if (watch.attempt != attempt || !current()) return@EventListener
+            if (error != null) {
+                if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) { onDenied(); return@EventListener }
+                if (error.code == FirebaseFirestoreException.Code.UNAUTHENTICATED) { invalidate(); return@EventListener }
+                watch.detach()
+                watch.failed = true
+                onFailure()
+                listenerFailed(error)
+                if (error.code == FirebaseFirestoreException.Code.UNAVAILABLE || error.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED) {
+                    val failedAttempt = watch.attempt
+                    val wait = watch.delayMs
+                    watch.delayMs = (wait * 2).coerceAtMost(30_000L)
+                    watch.retry = scope.launch {
+                        delay(wait)
+                        if (watch.attempt != failedAttempt || !current()) return@launch
+                        watch.retry = null
+                        attachWatch(watch, current, subscribe, fromCache, onFailure, onDenied, receive)
+                    }
+                }
+            } else if (snapshot != null) {
+                val cached = fromCache(snapshot)
+                val recovered = watch.failed && !cached
+                if (!cached) { watch.delayMs = 1_000L; watch.failed = false }
+                receive(snapshot, cached)
+                if (recovered && watch.attempt == attempt && current()) updateListenerStatus()
+            }
+        })
+        if (watch.attempt == attempt && current()) watch.registration = registration else registration.remove()
+    }
+
+    private fun markDirectoryCached() {
+        if (!directoryCached) directoryEpoch++
+        directoryCached = true
+        mutable.update { it.copy(directoryCached = true, directoryReads = emptyMap()) }
+    }
+
+    private fun sessionCurrent(life: Long) = active && lifecycle == life && auth.currentUser?.uid == uid
+    private fun teamWatchCurrent(life: Long) = viewAttached && sessionCurrent(life) && membershipReady && !memberWatch.failed
+    private fun lostFirestoreAccess(error: FirebaseFirestoreException) = error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+        error.code == FirebaseFirestoreException.Code.UNAUTHENTICATED
+
     private fun listenerFailed(error: FirebaseFirestoreException) {
-        if (error.code in setOf(FirebaseFirestoreException.Code.PERMISSION_DENIED, FirebaseFirestoreException.Code.UNAUTHENTICATED)) invalidate()
+        if (lostFirestoreAccess(error)) invalidate()
         else mutable.update { it.copy(offline = true, error = "MESSAGE_LISTENER_FAILED") }
     }
-    private fun sdkOffline(selected: String = mutable.value.selected): Boolean = directoryCached || (selected.isNotEmpty() && messagesCached)
+
+    private fun failedWatch(selected: String = mutable.value.selected) =
+        memberWatch.failed || directoryWatch.failed || signalWatch.failed || (selected.isNotEmpty() && readWatch.failed)
+
+    private fun sdkOffline(selected: String = mutable.value.selected): Boolean =
+        directoryCached || failedWatch(selected) || (selected.isNotEmpty() && messagesCached)
+
+    private fun updateListenerStatus() {
+        mutable.update { it.copy(offline = sdkOffline(), error = if (it.error == "MESSAGE_LISTENER_FAILED" && !failedWatch()) "" else it.error) }
+    }
 
     /** The Inbox already covers its loaded page. Fetch other directory rows in batches and revalidate only changed account shards. */
     suspend fun watchDirectoryReads() {
@@ -228,29 +467,36 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         mutable.update { it.copy(cache = it.cache?.copy(conversations = emptyList(), threads = emptyMap()), selected = "", error = "INVALID_DATA", offline = true, bots = emptyList(), tasks = emptyList(), artifact = null, readsReady = false, triageReasons = emptyMap()) }
         stop()
     }
-    /** The banner's Reconnect: ask the server again (Bot cards and runs included); the SDK listeners reconnect on their own. */
+    /** The banner's Reconnect skips the wait for a terminal listener and asks the server again. */
     fun reconnect() {
+        val life = lifecycle
+        if (!sessionCurrent(life)) return
         botsDirty = true
-        val id = mutable.value.selected
-        if (id.isNotEmpty() && mutable.value.cache?.threads?.get(id) == null && historyJob?.isActive != true) select(id)
-        else syncChanges()
+        listenMember(life)
+        listenTeam(life, manual = true)
+        resumeSelected(life, manual = true, requireServer = true)
+        syncChanges()
         refresh()
     }
     fun stop() {
-        active = false; lifecycle++; job?.cancel(); retry?.cancel(); deadline?.cancel(); deadline = null; job = null; retry = null
+        active = false; viewAttached = false; onDeliveryIdle = null; pendingOperations = 0; lifecycle++; job?.cancel(); retry?.cancel(); deadline?.cancel(); deadline = null; job = null; retry = null
         visualizationLeases.clear(); visibleVisualizations.clear()
-        listener?.remove(); readListener?.remove(); memberListener?.remove(); signalListener?.remove()
-        listener = null; readListener = null; memberListener = null; signalListener = null
-        historyJob?.cancel(); syncJob?.cancel(); membershipReady = false; selectionEpoch++; triageLooked.clear()
+        directoryWatch.reset(); readWatch.reset(); memberWatch.reset(); signalWatch.reset()
+        historyJob?.cancel(); historyChanges = null; syncJob?.cancel(); membershipReady = false; selectionEpoch++; triageLooked.clear()
         auth.removeAuthStateListener(authListener); running = false; again = false
+        acceptedOutbox.clear()
+        mutable.update { it.copy(messageEchoes = emptyMap()) }
     }
     /** Sign-out or account change: stop everything and forget the team. */
     fun reset() { stop(); mutable.value = TeamMessagingState() }
     private fun invalidate() {
+        if (!active) return
+        val retire = onDeliveryIdle
         val owner = uid; val team = teamId; val epoch = generation
         mutable.value = TeamMessagingState(error = "MEMBERSHIP_REQUIRED", revoked = true)
-        scope.launch { try { withContext(Dispatchers.IO) { storage.update(owner, team, epoch) { TeamMessageCache(owner, team, epoch) } } } catch (_: Exception) { } }
+        scope.launch { try { withContext(Dispatchers.IO) { storage.update(owner, team, epoch) { TeamMessageCache(owner, team, epoch) }; storage.clearDraftFiles(owner, team, epoch) } } catch (_: Exception) { } }
         stop()
+        retire?.invoke()
     }
     private suspend fun commit(life: Long, reduce: (TeamMessageCache) -> TeamMessageCache) {
         if (!active || life != lifecycle || auth.currentUser?.uid != uid) throw CancellationException()
@@ -259,6 +505,11 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         if (!active || life != lifecycle || auth.currentUser?.uid != uid) throw CancellationException()
         mutable.update { it.copy(cache = cache.copy(conversations = it.cache?.conversations ?: emptyList(), threads = it.cache?.threads ?: emptyMap())) }
     }
+    private suspend fun retireAcceptedOutbox(life: Long, id: String) {
+        commit(life) { cache -> cache.copy(outbox = cache.outbox.filterNot { outboxPayload(it).optString("changeId") == id }) }
+        acceptedOutbox.remove(id)
+    }
+
     private suspend fun reload(life: Long) {
         if (!active || life != lifecycle || auth.currentUser?.uid != uid) throw CancellationException()
         val owner = uid; val team = teamId; val epoch = generation
@@ -267,81 +518,159 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         mutable.update { it.copy(cache = cache.copy(conversations = it.cache?.conversations ?: emptyList(), threads = it.cache?.threads ?: emptyMap())) }
     }
     fun select(id: String) {
-        val conversation = mutable.value.cache?.conversations?.firstOrNull { it.id == id }
-        val epoch = ++selectionEpoch
+        selectionEpoch++
         visualizationLeases.clear(); visibleVisualizations.clear()
         val life = lifecycle
         messagesCached = true
-        lastChange = conversation?.lastChangeSeq ?: 0
-        readListener?.remove()
-        readListener = null
+        needsAuthoritativeHistory = true
+        lastChange = 0
+        readWatch.reset()
         historyJob?.cancel()
+        historyChanges = null
         syncJob?.cancel()
         mutable.update { it.copy(selected = id, offline = sdkOffline(id), tasks = emptyList(), artifact = null,
             readsReady = false, loadingHistory = false, cache = it.cache?.copy(threads = emptyMap())) }
-        if (id.isEmpty() || conversation == null) { refresh(); return }
-        val thread = db.collection("teams").document(teamId).collection("conversations").document(id)
-        readListener = thread.collection("reads").document(uid).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (!selectionCurrent(life, epoch, id)) return@addSnapshotListener
-            if (error != null) { listenerFailed(error); return@addSnapshotListener }
-            if (snapshot == null) return@addSnapshotListener
-            val current = snapshot.getLong("generation") == generation
-            val seq = if (current) snapshot.getLong("lastReadSeq") ?: 0 else 0
-            mutable.update { it.copy(readsReady = it.readsReady || current || !snapshot.metadata.isFromCache,
-                cache = it.cache?.copy(conversations = it.cache.conversations.map { c -> if (c.id == id) c.copy(lastReadSeq = maxOf(c.lastReadSeq, seq)) else c })) }
-        }
-        scope.launch { inbox?.prime(InboxRef("team", teamId, id, generation)) }
-        loadHistory(id, older = false)
+        resumeSelected(life)
         refresh()
     }
 
-    private fun selectionCurrent(life: Long, epoch: Long, id: String) =
-        active && lifecycle == life && epoch == selectionEpoch && mutable.value.selected == id && auth.currentUser?.uid == uid
+    private fun resumeSelected(life: Long, manual: Boolean = false, requireServer: Boolean = false) {
+        val id = mutable.value.selected
+        if (id.isEmpty() || !teamWatchCurrent(life)) return
+        val conversation = mutable.value.cache?.conversations?.firstOrNull { it.id == id } ?: return
+        val epoch = selectionEpoch
+        if (manual || !readWatch.failed) listenSelectedRead(life, epoch, id)
+        if (historyJob?.isActive == true || !needsAuthoritativeHistory) return
+        if (!requireServer && mutable.value.cache?.threads?.containsKey(id) == true) return
+        val target = InboxRef("team", teamId, id, generation)
+        scope.launch { if (selectionCurrent(life, epoch, id)) inbox?.prime(target) }
+        loadHistory(id, older = false, requireServer = requireServer, baseline = conversation.lastChangeSeq)
+    }
 
-    private fun loadHistory(id: String, older: Boolean) {
+    private fun listenSelectedRead(life: Long, epoch: Long, id: String) {
+        val readMark = db.collection("teams").document(teamId).collection("conversations").document(id).collection("reads").document(uid)
+        attachWatch(readWatch, { teamWatchCurrent(life) && selectionCurrent(life, epoch, id) },
+            { readMark.addSnapshotListener(MetadataChanges.INCLUDE, it) }, { it.metadata.isFromCache },
+            onFailure = { mutable.update { it.copy(readsReady = false) } },
+            onDenied = { loseConversation(id) }) { snapshot, cached ->
+            val current = snapshot.getLong("generation") == generation
+            val seq = if (current) snapshot.getLong("lastReadSeq") ?: 0 else 0
+            mutable.update { it.copy(readsReady = it.readsReady || current || !cached,
+                cache = it.cache?.copy(conversations = it.cache.conversations.map { c -> if (c.id == id) c.copy(lastReadSeq = maxOf(c.lastReadSeq, seq)) else c })) }
+        }
+    }
+
+    private fun selectionCurrent(life: Long, epoch: Long, id: String) =
+        sessionCurrent(life) && epoch == selectionEpoch && mutable.value.selected == id
+
+    private fun loseConversation(id: String) {
+        if (teamId.startsWith("f_")) { invalidate(); return }
+        if (mutable.value.selected == id) select("")
+        mutable.update {
+            it.copy(cache = it.cache?.let { cache ->
+                cache.copy(conversations = cache.conversations.filterNot { row -> row.id == id }, threads = cache.threads - id)
+            }, messageEchoes = it.messageEchoes - id)
+        }
+    }
+
+    private fun losesMessagingWorkspace(code: String): Boolean =
+        code in lostTeamSession || teamId.startsWith("f_") && code == "CONVERSATION_REQUIRED"
+
+    private fun loadHistory(id: String, older: Boolean, requireServer: Boolean = false, baseline: Long? = null) {
         historyJob?.cancel()
         val life = lifecycle
         val epoch = selectionEpoch
         val prior = mutable.value.cache?.threads?.get(id)
         val before = if (older) prior?.messages?.firstOrNull()?.seq ?: return else null
+        val changesDuringRead = mutableMapOf<String, TeamMessage>()
+        historyChanges = changesDuringRead
         mutable.update { it.copy(loadingHistory = true) }
-        historyJob = scope.launch {
+        historyJob = scope.launch(start = CoroutineStart.LAZY) {
             val messages = db.collection("teams").document(teamId).collection("conversations").document(id).collection("messages")
             var query = messages.orderBy("seq", Query.Direction.DESCENDING).limit(50)
             if (before != null) query = query.startAfter(before)
             try {
-                val snapshot = query.get().await()
+                val snapshot = (if (requireServer) query.get(Source.SERVER) else query.get()).await()
                 if (!selectionCurrent(life, epoch, id)) return@launch
-                val page = snapshot.documents.map(::parseMessage).sortedBy { it.seq }
+                val page = snapshot.documents.map(::parseMessage).map { message ->
+                    changesDuringRead[message.id]?.takeIf { it.changeSeq > message.changeSeq } ?: message
+                }.sortedBy { it.seq }
                 val latestWindow = mutable.value.cache?.threads?.get(id)
-                val merged = if (older) (page + latestWindow?.messages.orEmpty()).distinctBy { it.id }.sortedBy { it.seq } else page
+                val latest = latestWindow?.messages.orEmpty()
+                val merged = if (older) mergeTeamHistory(page, latest) else {
+                    val first = page.firstOrNull()?.seq
+                    mergeTeamHistory(page, changesDuringRead.values.filter { first == null || it.seq >= first })
+                }
                 val window = TeamMessageThread(
                     messages = if (older) merged.take(200) else merged.takeLast(200),
                     hasEarlier = page.size == 50 && (page.firstOrNull()?.seq ?: 0) > 1,
                     hasLater = older && (merged.size > 200 || latestWindow?.hasLater == true),
                 )
-                messagesCached = snapshot.metadata.isFromCache
-                mutable.update { it.copy(cache = it.cache?.copy(threads = mapOf(id to window)), offline = sdkOffline()) }
+                if (!older) {
+                    messagesCached = snapshot.metadata.isFromCache
+                    needsAuthoritativeHistory = messagesCached
+                    if (!messagesCached && baseline != null) lastChange = maxOf(lastChange, baseline)
+                }
+                mutable.update {
+                    val next = it.copy(cache = it.cache?.copy(threads = mapOf(id to window)), offline = sdkOffline())
+                    if (snapshot.metadata.isFromCache) next else next.confirmOutbox(id, window.messages, uid)
+                }
                 if (!messagesCached) syncChanges()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (selectionCurrent(life, epoch, id)) {
-                    if (failure is FirebaseFirestoreException) listenerFailed(failure)
+                    if (failure is FirebaseFirestoreException && failure.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) loseConversation(id)
+                    else if (failure is FirebaseFirestoreException) listenerFailed(failure)
                     else mutable.update { it.copy(error = "INVALID_MESSAGE_SNAPSHOT") }
                 }
             } finally {
-                if (selectionCurrent(life, epoch, id)) mutable.update { it.copy(loadingHistory = false) }
+                if (selectionCurrent(life, epoch, id) && historyJob === coroutineContext[Job]) {
+                    historyJob = null; historyChanges = null
+                    mutable.update { it.copy(loadingHistory = false) }
+                    if (!older && !requireServer && needsAuthoritativeHistory && !directoryCached) {
+                        resumeSelected(life, requireServer = true)
+                    } else if (!messagesCached) syncChanges()
+                }
             }
         }
+        historyJob?.start()
     }
 
     fun loadEarlier(id: String) {
-        if (mutable.value.selected == id && historyJob?.isActive != true) loadHistory(id, older = true)
+        if (mutable.value.selected == id && historyJob?.isActive != true) loadHistory(id, older = true, requireServer = !directoryCached)
     }
 
     fun jumpLatest(id: String) {
-        if (mutable.value.selected == id) loadHistory(id, older = false)
+        if (mutable.value.selected == id) {
+            val latest = mutable.value.cache?.conversations?.firstOrNull { it.id == id }
+            loadHistory(id, older = false, requireServer = !directoryCached, baseline = latest?.lastChangeSeq)
+        }
+    }
+
+    suspend fun postHistory(id: String, postId: String, before: Long? = null): TeamPostPage {
+        val life = lifecycle
+        val selection = selectionEpoch
+        if (!selectionCurrent(life, selection, id)) throw CancellationException()
+        val request = JSONObject().put("action", "postHistory").put("conversationId", id).put("postId", postId)
+        if (before != null) request.put("before", before)
+        val result = call(request, life)
+        if (!selectionCurrent(life, selection, id)) throw CancellationException()
+        return TeamPostPage(TeamMessage.parse(result.getJSONObject("root")),
+            result.getJSONArray("replies").objects().map(TeamMessage::parse),
+            result.optLong("next").takeIf { it > 0L })
+    }
+
+    /** Resolve a notification target with a current, scoped server read. */
+    suspend fun messageForNavigation(conversationId: String, messageId: String): TeamMessage? {
+        val life = lifecycle
+        val selection = selectionEpoch
+        if (!selectionCurrent(life, selection, conversationId)) return null
+        if (!Regex("^[A-Za-z0-9_-]{1,128}$").matches(messageId)) return null
+        val document = db.collection("teams").document(teamId).collection("conversations").document(conversationId)
+            .collection("messages").document(messageId).get(Source.SERVER).await()
+        if (!selectionCurrent(life, selection, conversationId) || !document.exists()) return null
+        return parseMessage(document)
     }
 
     private fun parseMessage(doc: DocumentSnapshot): TeamMessage {
@@ -355,7 +684,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     private fun syncChanges() {
         val id = mutable.value.selected
         val initial = mutable.value.cache?.threads?.get(id) ?: return
-        if (!active || id.isEmpty() || syncJob?.isActive == true || directoryCached) return
+        if (!active || id.isEmpty() || syncJob?.isActive == true || directoryCached || needsAuthoritativeHistory) return
         if (initial.messages.isEmpty() && historyJob?.isActive == true) return
         val life = lifecycle
         val epoch = selectionEpoch
@@ -372,6 +701,11 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                         throw TeamMessageFailure("CHANGE_GAP")
                     }
                     val updated = response.getJSONArray("messages").objects().map(TeamMessage::parse)
+                    historyChanges?.let { inFlight ->
+                        for (message in updated) {
+                            if ((inFlight[message.id]?.changeSeq ?: -1) < message.changeSeq) inFlight[message.id] = message
+                        }
+                    }
                     val current = mutable.value.cache?.threads?.get(id) ?: return@launch
                     val byId = current.messages.associateBy { it.id }.toMutableMap()
                     val first = current.messages.firstOrNull()?.seq
@@ -386,14 +720,18 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                     val window = current.copy(messages = merged.takeLast(200), hasEarlier = current.hasEarlier || merged.size > 200)
                     lastChange = changes.last().getLong("seq")
                     messagesCached = false
-                    mutable.update { it.copy(cache = it.cache?.copy(threads = mapOf(id to window)), offline = sdkOffline()) }
+                    mutable.update {
+                        it.copy(cache = it.cache?.copy(threads = mapOf(id to window)), offline = sdkOffline())
+                            .confirmOutbox(id, window.messages, uid)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (selectionCurrent(life, epoch, id)) {
                     val code = (failure as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE"
-                    if (code in setOf("STALE_MEMBERSHIP", "MEMBERSHIP_REQUIRED", "CONVERSATION_REQUIRED", "INVALID_SESSION")) invalidate()
+                    if (losesMessagingWorkspace(code)) invalidate()
+                    else if (code == "CONVERSATION_REQUIRED" || code == "STALE_CHANNEL_MEMBERSHIP") loseConversation(id)
                     else mutable.update { it.copy(offline = true, error = code) }
                 }
             }
@@ -407,37 +745,72 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         job = scope.launch {
             try {
                 reload(life)
+                var retryFailure: Exception? = null
+                val blockedConversations = mutableSetOf<String>()
                 val creationLease = System.currentTimeMillis() + 30000
                 if (mutable.value.cache?.creation != null) commit(life) { old -> val creation = old.creation; if (creation != null && !creation.has("error") && creation.optLong("leaseUntil") <= System.currentTimeMillis()) old.copy(creation = JSONObject(creation.toString()).put("leaseUntil", creationLease).put("attempted", true)) else old }
                 mutable.value.cache?.creation?.takeIf { it.optLong("leaseUntil") == creationLease }?.let { creation ->
                     try {
                         val body = JSONObject(creation.toString()).also { it.remove("error"); it.remove("leaseUntil"); it.remove("attempted") }; call(body, life)
                         commit(life) { it.copy(creation = null) }
-                        if (mutable.value.selected.isEmpty()) select(creation.optJSONObject("payload")?.getString("conversationId") ?: creation.getString("conversationId"))
+                        if (viewAttached && mutable.value.selected.isEmpty()) select(creation.optJSONObject("payload")?.getString("conversationId") ?: creation.getString("conversationId"))
                     } catch (error: CancellationException) { throw error }
                     catch (error: Exception) {
                         val code = (error as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE"
-                        if (code in setOf("MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED")) throw error
-                        val permanent = code in setOf("CONVERSATION_REJECTED", "PARTICIPANT_REQUIRED", "BOT_USE_REQUIRED", "INVALID_BOT_TARGET", "BOT_PARTICIPANT_REQUIRED", "INVALID_INPUT")
+                        if (losesMessagingWorkspace(code)) throw error
+                        val permanent = code in setOf("CONVERSATION_REQUIRED", "CONVERSATION_REJECTED", "PARTICIPANT_REQUIRED", "BOT_USE_REQUIRED", "INVALID_BOT_TARGET", "BOT_PARTICIPANT_REQUIRED", "INVALID_INPUT")
                         commit(life) { it.copy(creation = it.creation?.let { value -> JSONObject(value.toString()).also { item -> item.remove("leaseUntil"); if (permanent) item.put("error", code) } }) }
-                        if (!permanent) throw error
+                        if (!permanent) retryFailure = error
                     }
                 }
                 reload(life)
                 for (pending in mutable.value.cache?.outbox ?: emptyList()) {
                     if (pending.has("error")) continue
-                    val id = pending.optJSONObject("payload")?.getString("changeId") ?: pending.getString("changeId"); val lease = System.currentTimeMillis() + 30000
+                    val payload = outboxPayload(pending)
+                    val destination = payload.getString("conversationId")
+                    if (destination in blockedConversations) continue
+                    val id = payload.getString("changeId")
+                    if (id in acceptedOutbox) {
+                        retireAcceptedOutbox(life, id)
+                        continue
+                    }
+                    val lease = System.currentTimeMillis() + 30000
                     commit(life) { it.copy(outbox = it.outbox.map { value -> if ((value.optJSONObject("payload")?.getString("changeId") ?: value.getString("changeId")) == id && !value.has("error") && value.optLong("leaseUntil") <= System.currentTimeMillis()) JSONObject(value.toString()).put("leaseUntil", lease).put("attempted", true) else value }) }
-                    val intent = mutable.value.cache?.outbox?.find { (it.optJSONObject("payload")?.getString("changeId") ?: it.getString("changeId")) == id && it.optLong("leaseUntil") == lease } ?: continue
-                    val body = JSONObject(intent.toString()).also { it.remove("error"); it.remove("leaseUntil"); it.remove("attempted"); it.remove("attachmentNames") }
-                    try { call(body, life); commit(life) { it.copy(outbox = it.outbox.filter { pending -> (pending.optJSONObject("payload")?.getString("changeId") ?: pending.getString("changeId")) != id }) } }
+                    val claimed = mutable.value.cache?.outbox?.find { outboxPayload(it).getString("changeId") == id }
+                    if (claimed == null || claimed.optLong("leaseUntil") != lease || claimed.has("error")) {
+                        if (claimed != null && !claimed.has("error")) blockedConversations.add(destination)
+                        continue
+                    }
+                    val intent = claimed
+                    val body = JSONObject(intent.toString()).also { it.remove("error"); it.remove("leaseUntil"); it.remove("attempted"); it.remove("attachmentNames"); it.remove("attachmentDrafts") }
+                    try { call(body, life) }
                     catch (error: CancellationException) { throw error }
                     catch (error: Exception) {
                         val code = (error as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE"
-                        val permanent = code in setOf("MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "INVALID_BOT_TARGET", "BOT_PARTICIPANT_REQUIRED", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "TASK_REVOKED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "ATTACHMENT_TYPE", "UPLOAD_EXPIRED")
+                        if (losesMessagingWorkspace(code)) throw error
+                        val permanent = code in setOf("CONVERSATION_REQUIRED", "STALE_CHANNEL_MEMBERSHIP", "MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "INVALID_BOT_TARGET", "BOT_PARTICIPANT_REQUIRED", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "TASK_REVOKED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "ATTACHMENT_TYPE", "UPLOAD_EXPIRED", "BOT_MAINTAINER_CHANGED")
                         commit(life) { it.copy(outbox = it.outbox.map { value -> if ((value.optJSONObject("payload")?.getString("changeId") ?: value.getString("changeId")) == id) JSONObject(value.toString()).also { it.remove("leaseUntil"); if (permanent) it.put("error", code) } else value }) }
-                        if (!permanent) throw error
+                        if (!permanent) {
+                            blockedConversations.add(destination)
+                            retryFailure = error
+                        }
+                        continue
                     }
+                    acceptedOutbox.add(id)
+                    if (viewAttached && createsMessage(intent)) {
+                        val payload = outboxPayload(intent)
+                        val conversation = payload.getString("conversationId")
+                        val message = payload.getString("messageId")
+                        mutable.update { current ->
+                            val alreadyPublished = current.cache?.threads?.get(conversation)?.messages.orEmpty().any {
+                                it.id == message && it.authorKind == "user" && it.authorUid == uid
+                            }
+                            if (alreadyPublished) current else current.copy(messageEchoes = current.messageEchoes +
+                                (conversation to (current.messageEchoes[conversation].orEmpty() + intent)))
+                        }
+                    }
+                    retireAcceptedOutbox(life, id)
+                    removeLocalDraftFiles(outboxPayload(intent).optJSONArray("attachments")?.strings().orEmpty(), life)
                 }
                 for (pending in mutable.value.cache?.commands ?: emptyList()) {
                     if (pending.has("error")) continue
@@ -451,10 +824,15 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                     } catch (error: CancellationException) { throw error }
                     catch (error: Exception) {
                         val code = (error as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE"
-                        val permanent = code in setOf("INVALID_INPUT", "COMMAND_ID_CONFLICT", "BOT_REVISION_CONFLICT", "MAINTAINER_REQUIRED")
+                        val permanent = code in setOf("INVALID_INPUT", "COMMAND_ID_CONFLICT", "BOT_REVISION_CONFLICT", "MAINTAINER_REQUIRED", "BOT_MAINTAINER_CHANGED")
                         commit(life) { it.copy(commands = it.commands.map { value -> if (value.getString("commandId") == commandId) JSONObject(value.toString()).also { item -> item.remove("leaseUntil"); if (permanent) item.put("error", code) } else value }) }
-                        if (!permanent) throw error
+                        if (!permanent) retryFailure = error
                     }
+                }
+                retryFailure?.let { throw it }
+                if (!viewAttached) {
+                    retryDelay = 1000L
+                    return@launch
                 }
                 if (botsDirty) {
                     botsDirty = false
@@ -471,23 +849,37 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                 }
                 val id = mutable.value.selected
                 observeTasks(id.takeIf { selected -> mutable.value.cache?.conversations?.any { it.id == selected } == true }, life)
-                mutable.update { it.copy(error = it.cache?.commands?.firstOrNull { intent -> intent.has("error") }?.getString("error") ?: "") }; retryDelay = 1000L
+                mutable.update { it.copy(error = it.cache?.commands?.firstOrNull { intent -> intent.has("error") }?.getString("error")
+                    ?: if (failedWatch()) "MESSAGE_LISTENER_FAILED" else "") }; retryDelay = 1000L
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
                 if (active && lifecycle == life) {
                     val code = (error as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE"
                     again = false
                     mutable.update { it.copy(offline = true, error = code, bots = it.bots.map(TeamBotEntry::unverified), tasks = emptyList(), artifact = null, botsFailed = true) }
-                    if (code in setOf("MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED", "CONVERSATION_REQUIRED")) invalidate()
+                    if (losesMessagingWorkspace(code)) invalidate()
                 }
-            } finally { if (lifecycle == life) { running = false; scheduleRetry(); scheduleDeadline(); if (again) { again = false; refresh() } } }
+            } finally {
+                if (lifecycle == life) {
+                    running = false
+                    scheduleRetry()
+                    if (viewAttached) scheduleDeadline()
+                    if (again) { again = false; refresh() } else maybeRetireDelivery()
+                }
+            }
         }
     }
     private suspend fun observeTasks(conversationId: String?, life: Long) {
         val payload = JSONObject(); conversationId?.let { payload.put("conversationId", it) }
         val selection = mutable.value.selected
-        val tasks = execute("listTasks", payload, life).getJSONArray("tasks").objects().map(TeamTask::parse)
-        mutable.update { if (it.selected == selection) it.copy(tasks = tasks) else it }
+        val tasks = try {
+            execute("listTasks", payload, life).getJSONArray("tasks").objects().map(TeamTask::parse)
+        } catch (error: TeamMessageFailure) {
+            if (conversationId == null || losesMessagingWorkspace(error.code) ||
+                error.code !in setOf("CONVERSATION_REQUIRED", "STALE_CHANNEL_MEMBERSHIP")) throw error
+            emptyList()
+        }
+        mutable.update { if (viewAttached && it.selected == selection) it.copy(tasks = tasks) else it }
     }
     fun refreshTask(taskId: String) = launchOperation {
         val selection = mutable.value.selected
@@ -526,6 +918,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     /** Approves or declines the list change a task waits on. [ids] are made once per decision by the caller: sending them again repeats the same command. */
     fun decideWait(waitId: String, taskId: String, approve: Boolean, ids: TeamDecisionIds) = launchOperation {
         val payload = JSONObject().put("conversationId", mutable.value.selected).put("waitId", waitId).put("messageId", ids.messageId).put("changeId", ids.changeId).put("decision", if (approve) "approve" else "deny")
+        channelAdmission(payload.getString("conversationId"))?.let { payload.put("channelGeneration", it) }
         call(executionCommand("decideWait", payload, ids.commandId), lifecycle)
         refreshTask(taskId)
     }
@@ -631,49 +1024,83 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
      * [files]: checked uploads of [conversationId] that a new message carries; it may then have no text and ask no Bot. A message with
      * files is only ever queued for the conversation they were uploaded for.
      */
+    private fun channelAdmission(conversationId: String): Long? =
+        channelAdmission(mutable.value.cache?.conversations?.find { it.id == conversationId })
+
+    private fun channelAdmission(value: TeamMessageConversation?): Long? {
+        val conversation = value ?: throw TeamMessageFailure("CONVERSATION_REQUIRED")
+        if (conversation.kind != "channel") return null
+        return conversation.channelGeneration("user:$uid").takeIf { it > 0 }
+            ?: throw TeamMessageFailure("STALE_CHANNEL_MEMBERSHIP")
+    }
+
     fun queue(operation: String, text: String, messageId: String? = null, replyTo: String? = null, targets: List<String> = emptyList(), waitId: String? = null,
               files: List<TeamDraftFile> = emptyList(), conversationId: String? = null,
               mentionEntities: List<TeamMentionEntity>? = null, formats: List<TeamMessageFormat>? = null, onSuccess: () -> Unit = {}) {
         if (mutable.value.submitting) return
-        mutable.update { it.copy(submitting = true) }; val life = lifecycle
+        val destination = conversationId ?: mutable.value.selected
+        val selection = selectionEpoch
+        val life = lifecycle
+        val conversation = mutable.value.cache?.conversations?.find { it.id == destination }
+        val expectedMode = conversation?.channelPosting?.mode?.takeIf { conversation.kind == "channel" && operation == "create" }
+        mutable.update { it.copy(submitting = true) }
         launchOperation {
             try {
                 val carries = operation == "create" && waitId == null && files.isNotEmpty()
-                if (files.isNotEmpty() && (!carries || files.size > TeamAttachments.MESSAGE_FILES || files.any { it.state != TeamDraftFile.State.Ready } || conversationId != mutable.value.selected)) throw TeamMessageFailure("INVALID_INPUT")
-                if (!active || mutable.value.revoked || mutable.value.selected.isEmpty() || (operation != "recall" && ((text.isBlank() && !carries) || text.toByteArray(Charsets.UTF_8).size > 8192))) throw TeamMessageFailure("INVALID_INPUT")
+                if (files.isNotEmpty() && (conversationId == null || !carries || files.size > TeamAttachments.MESSAGE_FILES ||
+                    files.any { it.state != TeamDraftFile.State.Ready })) throw TeamMessageFailure("INVALID_INPUT")
+                if (!selectionCurrent(life, selection, destination) || mutable.value.revoked || destination.isEmpty() ||
+                    (operation != "recall" && ((text.isBlank() && !carries) || text.toByteArray(Charsets.UTF_8).size > 8192))) throw TeamMessageFailure("INVALID_INPUT")
+                val admission = channelAdmission(conversation)
+                if (files.any { it.channelGeneration != admission }) throw TeamMessageFailure("STALE_CHANNEL_MEMBERSHIP")
                 val hasBody = !(carries && text.isBlank())
                 if (formats != null && !TeamMessageFormat.valid(formats, text)) throw TeamMessageFailure("INVALID_INPUT")
                 val runs = formats?.let { JSONArray(if (hasBody) it.map(TeamMessageFormat::json) else emptyList()) }
                 if (waitId != null) {
                     if (operation != "create") throw TeamMessageFailure("INVALID_INPUT")
                     val changeId = UUID.randomUUID().toString()
-                    val payload = JSONObject().put("conversationId", mutable.value.selected).put("waitId", waitId).put("messageId", UUID.randomUUID().toString()).put("changeId", changeId).put("text", text)
+                    val payload = JSONObject().put("conversationId", destination).put("waitId", waitId).put("messageId", UUID.randomUUID().toString()).put("changeId", changeId).put("text", text)
+                    admission?.let { payload.put("channelGeneration", it) }
                     if (runs != null) payload.put("formats", runs)
                     commit(life) { it.copy(outbox = it.outbox + executionCommand("answerWait", payload, changeId)) }; onSuccess(); refresh()
                     return@launchOperation
                 }
                 val targetsForSubmit = if (operation == "create") {
-                    val conversation = mutable.value.cache?.conversations?.find { it.id == mutable.value.selected } ?: throw TeamMessageFailure("CONVERSATION_REQUIRED")
-                    if (conversation.kind == "bot_dm" && conversation.sharedBotIds.size != 1) throw TeamMessageFailure("BOT_SELECTION_STALE")
-                    val selected = if (conversation.kind == "bot_dm") conversation.sharedBotIds else targets
-                    requireTeamBotSelections(selected, mutable.value.bots, conversation.participants)
+                    val currentConversation = conversation ?: throw TeamMessageFailure("CONVERSATION_REQUIRED")
+                    val isThreadReply = expectedMode == "posts" && replyTo != null
+                    if (!currentConversation.canSendInChannel(uid, isThreadReply)) throw TeamMessageFailure("CHANNEL_POSTING_DENIED")
+                    if (currentConversation.kind == "bot_dm" && currentConversation.sharedBotIds.size != 1) throw TeamMessageFailure("BOT_SELECTION_STALE")
+                    val selected = if (currentConversation.kind == "bot_dm") currentConversation.sharedBotIds else targets
+                    requireTeamBotSelections(selected, mutable.value.bots, currentConversation.participants)
                     // A group or channel still takes a message for a Bot whose Desktop is off (rule 6); a Bot DM does not.
-                    TeamBotEntry.requireNewRequest(selected, mutable.value.bots, waitsForHost = conversation.kind != "bot_dm")
+                    TeamBotEntry.requireNewRequest(selected, mutable.value.bots, waitsForHost = currentConversation.kind != "bot_dm")
                     selected
                 } else emptyList()
                 val said = if (carries && text.isBlank()) "" else text
-                val intent = JSONObject().put("action", "mutate").put("teamId", teamId).put("generation", generation).put("conversationId", mutable.value.selected).put("messageId", messageId ?: UUID.randomUUID().toString()).put("changeId", UUID.randomUUID().toString()).put("operation", operation).put("text", said)
+                val intent = JSONObject().put("action", "mutate").put("teamId", teamId).put("generation", generation).put("conversationId", destination).put("messageId", messageId ?: UUID.randomUUID().toString()).put("changeId", UUID.randomUUID().toString()).put("operation", operation).put("text", said)
+                admission?.let { intent.put("channelGeneration", it) }
+                expectedMode?.let { intent.put("channelMode", it) }
                 replyTo?.let { intent.put("replyTo", it) }
                 val entities = mentionEntities?.let { JSONArray(it.map { entity -> entity.json() }) }
                 if (entities != null) intent.put("mentionEntities", entities)
                 if (runs != null) intent.put("formats", runs)
                 val command = if (targetsForSubmit.isNotEmpty() || carries) {
                     val payload = JSONObject().put("conversationId", intent.getString("conversationId")).put("messageId", intent.getString("messageId")).put("changeId", intent.getString("changeId")).put("text", said).put("targets", JSONArray(targetsForSubmit.distinct().sorted()))
+                    admission?.let { payload.put("channelGeneration", it) }
+                    expectedMode?.let { payload.put("channelMode", it) }
                     replyTo?.let { payload.put("replyTo", it) }
                     if (entities != null) payload.put("mentionEntities", entities)
                     if (runs != null) payload.put("formats", runs)
                     if (carries) payload.put("attachments", JSONArray(files.map { it.uploadId }))
-                    executionCommand("submit", payload, intent.getString("changeId")).also { if (carries) it.put("attachmentNames", JSONArray(files.map { file -> file.name })) }
+                    executionCommand("submit", payload, intent.getString("changeId")).also { command ->
+                        if (carries) {
+                            command.put("attachmentNames", JSONArray(files.map { it.name }))
+                            if (admission != null) command.put("attachmentDrafts", JSONArray(files.map { file ->
+                                JSONObject().put("id", file.uploadId).put("name", file.name)
+                                    .put("mime", file.mime).put("byteLength", file.byteLength)
+                            }))
+                        }
+                    }
                 } else intent
                 commit(life) { it.copy(outbox = it.outbox + command) }; onSuccess(); refresh()
             } finally { if (life == lifecycle) mutable.update { it.copy(submitting = false) } }
@@ -689,10 +1116,58 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         if (!intent.has("error") || intent.optLong("leaseUntil") > System.currentTimeMillis()) throw TeamMessageFailure("MESSAGE_IN_FLIGHT")
         cache.copy(commands = cache.commands.filter { it.getString("commandId") != commandId })
     }; refresh() }
+    fun confirmChannelModeRetry(conversationId: String, id: String) = launchOperation {
+        val current = mutable.value
+        if (current.directoryCached || current.selected != conversationId) throw TeamMessageFailure("CONVERSATION_REQUIRED")
+        val conversation = current.cache?.conversations?.firstOrNull { it.id == conversationId && it.kind == "channel" }
+            ?: throw TeamMessageFailure("CONVERSATION_REQUIRED")
+        val mode = conversation.channelPosting.mode
+        val admission = channelAdmission(conversation) ?: throw TeamMessageFailure("STALE_CHANNEL_MEMBERSHIP")
+        if (!conversation.canSendInChannel(uid, reply = false)) throw TeamMessageFailure("CHANNEL_POSTING_DENIED")
+        val changeId = UUID.randomUUID().toString()
+        val messageId = UUID.randomUUID().toString()
+        commit(lifecycle) { cache ->
+            cache.copy(outbox = cache.outbox.map { value ->
+                val payload = outboxPayload(value)
+                if (payload.optString("changeId") == id && payload.optString("conversationId") == conversationId &&
+                    canRetryChannelMode(value, mode, admission)) retryChannelModeIntent(value, mode, changeId, messageId)
+                else value
+            })
+        }
+        refresh()
+    }
+
+    suspend fun recoverChannelFiles(conversationId: String, intent: JSONObject): List<TeamChosenFile> {
+        val life = lifecycle
+        val selection = selectionEpoch
+        val owner = uid; val team = teamId; val epoch = generation
+        val payload = outboxPayload(intent)
+        if (!selectionCurrent(life, selection, conversationId) || payload.optString("conversationId") != conversationId)
+            throw CancellationException()
+        val uploads = payload.optJSONArray("attachments")?.strings().orEmpty()
+        val files = intent.optJSONArray("attachmentDrafts")?.objects().orEmpty()
+        if (files.map { it.getString("id") } != uploads) throw TeamMessageFailure("UPLOAD_FAILED")
+        val restored = withContext(Dispatchers.IO) {
+            files.map { file -> TeamChosenFile(file.getString("name"), file.getString("mime"),
+                storage.loadDraftFile(owner, team, epoch, file.getString("id"), file.getInt("byteLength"))) }
+        }
+        if (!selectionCurrent(life, selection, conversationId)) throw CancellationException()
+        return restored
+    }
+
+    private suspend fun removeLocalDraftFiles(ids: List<String>, life: Long) {
+        if (ids.isEmpty() || !sessionCurrent(life)) return
+        val owner = uid; val team = teamId; val epoch = generation
+        withContext(Dispatchers.IO) {
+            runCatching { storage.removeDraftFiles(owner, team, epoch, ids) }
+        }
+    }
+
     fun discard(id: String) = launchOperation {
         // The files of a message that was refused are no message's: they are given up, so they stop counting against the sender.
         val files = mutable.value.cache?.outbox?.firstOrNull { value -> value.has("error") && value.optJSONObject("payload")?.optString("changeId") == id }?.optJSONObject("payload")?.optJSONArray("attachments")?.strings() ?: emptyList()
         commit(lifecycle) { if (it.outbox.any { value -> (value.optJSONObject("payload")?.getString("changeId") ?: value.getString("changeId")) == id && ((value.optBoolean("attempted") && !value.has("error")) || value.optLong("leaseUntil") > System.currentTimeMillis()) }) throw TeamMessageFailure("MESSAGE_IN_FLIGHT"); it.copy(outbox = it.outbox.filter { value -> (value.optJSONObject("payload")?.getString("changeId") ?: value.getString("changeId")) != id }) }
+        removeLocalDraftFiles(files, lifecycle)
         for (uploadId in files) cancelUpload(uploadId)
     }
     fun discardCreation() = launchOperation { commit(lifecycle) { if ((it.creation?.optBoolean("attempted") == true && !it.creation.has("error")) || (it.creation?.optLong("leaseUntil") ?: 0) > System.currentTimeMillis()) throw TeamMessageFailure("MESSAGE_IN_FLIGHT"); it.copy(creation = null) } }
@@ -714,7 +1189,26 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             mutable.update { it.copy(cache = it.cache?.copy(conversations = it.cache.conversations.map { c -> if (c.id == conversationId) c.copy(lastReadSeq = maxOf(c.lastReadSeq, value)) else c })) }
         }
     }
-    private fun launchOperation(block: suspend () -> Unit) { val life = lifecycle; scope.launch { try { block() } catch (error: CancellationException) { throw error } catch (error: Exception) { if (active && life == lifecycle) { val code = (error as? TeamMessageFailure)?.code ?: "STORAGE_FAILED"; mutable.update { it.copy(error = code) }; if (code in setOf("MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED", "CONVERSATION_REQUIRED")) invalidate() } } } }
+    private fun launchOperation(block: suspend () -> Unit) {
+        val life = lifecycle
+        pendingOperations++
+        scope.launch {
+            try { block() }
+            catch (error: CancellationException) { throw error }
+            catch (error: Exception) {
+                if (active && life == lifecycle) {
+                    val code = (error as? TeamMessageFailure)?.code ?: "STORAGE_FAILED"
+                    mutable.update { it.copy(error = code) }
+                    if (losesMessagingWorkspace(code)) invalidate()
+                }
+            } finally {
+                if (life == lifecycle) {
+                    pendingOperations--
+                    maybeRetireDelivery()
+                }
+            }
+        }
+    }
     private fun scheduleDeadline() {
         deadline?.cancel(); deadline = null
         val now = System.currentTimeMillis()
@@ -748,10 +1242,20 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
      * `UPLOAD_DIGEST_MISMATCH`, `UPLOAD_QUOTA_EXCEEDED`, …) and `INVALID_SESSION` when this team was closed or the account changed
      * meanwhile: nothing more is sent then.
      */
-    suspend fun upload(conversationId: String, uploadId: String, name: String, mime: String, bytes: ByteArray, onProgress: (Int) -> Unit) = onModel {
+    suspend fun upload(conversationId: String, uploadId: String, name: String, mime: String, bytes: ByteArray, expectedChannelGeneration: Long? = null, onProgress: (Int) -> Unit) = onModel {
         val life = lifecycle
+        if (!sessionCurrent(life)) throw TeamMessageFailure("INVALID_SESSION")
+        val admission = channelAdmission(conversationId)
+        if (admission != expectedChannelGeneration) throw TeamMessageFailure("STALE_CHANNEL_MEMBERSHIP")
+        if (admission != null) {
+            val owner = uid; val team = teamId; val epoch = generation
+            withContext(Dispatchers.IO) { storage.saveDraftFile(owner, team, epoch, uploadId, bytes) }
+        }
         val digest = withContext(Dispatchers.Default) { TeamAttachments.sha256Hex(bytes) }
-        val created = insist { call(executionCommand("createUpload", JSONObject().put("conversationId", conversationId).put("uploadId", uploadId).put("name", name).put("mime", mime).put("byteLength", bytes.size).put("sha256", digest), "${uploadId}_c"), life) }
+        val payload = JSONObject().put("conversationId", conversationId).put("uploadId", uploadId)
+            .put("name", name).put("mime", mime).put("byteLength", bytes.size).put("sha256", digest)
+        admission?.let { payload.put("channelGeneration", it) }
+        val created = insist { call(executionCommand("createUpload", payload, "${uploadId}_c"), life) }
         if (created.optString("state") == "verified") { onProgress(bytes.size); return@onModel }
         if (created.optString("state") != "uploading") throw TeamMessageFailure(created.optString("code").ifEmpty { "UPLOAD_FAILED" })
         val partBytes = TeamAttachments.boundedInt(created.opt("partBytes"), 1..TeamAttachments.PART_BYTES) ?: throw TeamMessageFailure("UPLOAD_FAILED")
@@ -793,7 +1297,11 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     }
     /** Gives up a file that no message carries. Best effort: one that is not given up here ends by itself after a day. */
     suspend fun cancelUpload(uploadId: String) {
-        try { onModel { execute("cancelUpload", JSONObject().put("uploadId", uploadId), lifecycle) } }
+        try { onModel {
+            val life = lifecycle
+            removeLocalDraftFiles(listOf(uploadId), life)
+            execute("cancelUpload", JSONObject().put("uploadId", uploadId), life)
+        } }
         catch (error: CancellationException) { throw error } catch (_: Exception) { }
     }
     /**
@@ -812,8 +1320,11 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         withContext(Dispatchers.Default) { download.finish() }
     }
     /** The sender takes a file of their message back: its bytes are deleted and the message says so. */
-    suspend fun revokeAttachment(attachmentId: String) {
-        onModel { execute("revokeAttachment", JSONObject().put("attachmentId", attachmentId).put("changeId", UUID.randomUUID().toString()), lifecycle) }
+    suspend fun revokeAttachment(attachmentId: String, conversationId: String = mutable.value.selected) = onModel {
+        val payload = JSONObject().put("attachmentId", attachmentId).put("changeId", UUID.randomUUID().toString())
+        channelAdmission(conversationId)?.let { payload.put("channelGeneration", it) }
+        execute("revokeAttachment", payload, lifecycle)
+        Unit
     }
     /** A step of an upload: tried again, a little later each time, unless the answer will not change by asking again. */
     private suspend fun insist(step: suspend () -> JSONObject): JSONObject {

@@ -75,6 +75,7 @@ function PairChat({ notificationTarget,workspace, snapshot, renderAvatar, render
   const back = () => workspace.show('home');
   // D9, D25: a send, a reconnect or a Bot command that finds the friendship over, or a server-confirmed directory without the chat.
   const gone = chatEnded(view.messagingError) || chatEnded(view.actionError) || chatEnded(view.botsError)
+    || view.creation?.error === 'CONVERSATION_REQUIRED'
     || (!view.conversations.some(value => value.id === FRIEND_CHAT) && !view.messagingConnecting && !view.offline);
   if (gone) return <Unavailable locale={locale} onBack={back} />;
   const conversation = view.conversation;

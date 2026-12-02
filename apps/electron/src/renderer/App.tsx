@@ -142,11 +142,27 @@ export function App() {
     setNotifiedSession(undefined);
   }, []);
   const [channelInvite, setChannelInvite] = useState<import('../../../../packages/teams/channel-settings').ChannelInvite>();
+  const [channelInviteVisible, setChannelInviteVisible] = useState(false);
+  const [channelTeamCode, setChannelTeamCode] = useState<string>();
+  const activeChannelInvite = useRef<typeof channelInvite>();
+  const dismissChannelInvite = () => {
+    if (activeChannelInvite.current === channelInvite) setChannelInviteVisible(false);
+  };
+  const completeChannelInvite = () => {
+    if (activeChannelInvite.current !== channelInvite) return;
+    activeChannelInvite.current = undefined;
+    setChannelInvite(undefined);
+    setChannelInviteVisible(false);
+    setChannelTeamCode(undefined);
+  };
   const [teamInvite, setTeamInvite] = useState<string>();
-  const handledTeamInvite = useCallback(() => setTeamInvite(undefined), []);
+  const activeTeamInvite = useRef<string>();
+  const handledTeamInvite = useCallback((code: string) => setTeamInvite(current => current === code ? undefined : current), []);
+  const isCurrentTeamInvite = useCallback((code: string) => activeTeamInvite.current === code, []);
   // A friend link waits here, in memory only (D8), until the Friends workspace of a signed-in account can take it.
   const [friendTarget, setFriendTarget] = useState<FriendLink>();
-  const [teamLink, setTeamLink] = useState<TeamLinkRequest>();
+  const [teamLink, setTeamLink] = useState<{ request: TeamLinkRequest; navigation: number; isCurrent?(): boolean }>();
+  const openedTeamLink = useRef<{ link: NonNullable<typeof teamLink>; workspace: NonNullable<ReturnType<typeof useTeams>['workspace']> }>();
   const [sharedPost, setSharedPost] = useState<import('../../../../packages/teams/share').ChannelPostTarget>();
   const handledFriendCode = useCallback((code: string) => {
     setFriendTarget(current => current?.kind === 'add' && current.code === code ? undefined : current);
@@ -159,8 +175,9 @@ export function App() {
   const palette = useMemo(() => tokens(theme === 'dark'), [theme, locale]);
   const bridge = useBridge();
   const inbox = useDesktopInbox();
-  const notificationOwner = useRef(inbox.uid);
-  notificationOwner.current = inbox.uid;
+  const inboxOwner = useMemo(() => ({ uid: inbox.uid, api: inbox.api }), [inbox.uid, inbox.api]);
+  const notificationOwner = useRef(inboxOwner);
+  notificationOwner.current = inboxOwner;
   const projectReads = useProjectAssistantReads(inbox);
   const notificationCount = useNotificationCount(inbox.notifications);
   const botsApi = window.lingxi?.bots;
@@ -361,35 +378,37 @@ export function App() {
   const openBotServices = useCallback(() => { dismissTeamSettings(); setBotServices(true); }, [dismissTeamSettings]);
   const closeBotServices = useCallback(() => setBotServices(false), []);
   const onTeamConversationSelected = useCallback((id: string) => {
+    cancelLocalAppNavigation();
     clearInboxPreview();
     if (teamId) followSelection(teamId, id);
     closeBotServices();
-  }, [teamId, followSelection, closeBotServices, clearInboxPreview]);
-  const openInboxItem = useCallback(async (item: InboxRoute, target?: InboxNoticeTarget) => {
-    const checkNoticeRoute = () => {
-      if (!target) return;
-      if (sessionNavigationBlocked()) throw new Error('NAVIGATION_BLOCKED');
-      if (notificationOwner.current !== inbox.uid) throw new Error('INVALID_SESSION');
-    };
-    checkNoticeRoute();
-    if (sessionNavigationBlocked()) return;
+  }, [teamId, followSelection, closeBotServices, clearInboxPreview, cancelLocalAppNavigation]);
+  const navigateInbox = useCallback(async (navigate: (current: () => boolean) => Promise<void>) => {
+    if (sessionNavigationBlocked()) throw new Error('NAVIGATION_BLOCKED');
+    if (notificationOwner.current !== inboxOwner) throw new Error('INVALID_SESSION');
+    cancelLocalAppNavigation();
+    const navigation = localAppNavigation.current;
+    const current = () => localAppNavigation.current === navigation && notificationOwner.current === inboxOwner && !sessionNavigationBlocked();
+    try { await navigate(current); }
+    catch (error) { if (current()) throw error; }
+  }, [inboxOwner, cancelLocalAppNavigation, sessionNavigationBlocked]);
+  const routeInboxItem = useCallback(async (item: InboxRoute, current: () => boolean, target?: InboxNoticeTarget) => {
+    if (!current()) return;
     if (target && (target.key && target.key !== item.key || target.generation !== undefined && target.generation !== item.ref.generation))
       throw new Error('STALE_MEMBERSHIP');
-    if (target && item.ref.kind !== 'assistant') {
-      const workspace = item.category === 'friend' ? friends.workspace : teams.workspace;
-      if (!workspace || workspace.uid !== inbox.uid) throw new Error('WORKSPACE_NOT_READY');
-    }
-    cancelLocalAppNavigation();
-    setNotifiedSession(undefined);
-    setInboxSourceTarget(target ? { ...target, key: item.key, generation: item.ref.generation, uid: inbox.uid } : undefined);
-    setMessageTarget(null);
+    const presentTarget = () => {
+      setNotifiedSession(undefined);
+      setInboxSourceTarget(target ? { ...target, key: item.key, generation: item.ref.generation, uid: inbox.uid } : undefined);
+      setMessageTarget(null);
+    };
     if (item.ref.kind === 'assistant') {
       const ref = await inbox.api?.localRef(item.key);
-      checkNoticeRoute();
+      if (!current()) return;
       if (ref) {
         const opened = await localAppBridge.current.openSession(ref.projectPath, ref.sessionId, undefined, ref.mode);
-        checkNoticeRoute();
+        if (!current()) return;
         if (!opened) throw new Error(locale.startsWith('zh') ? '暂时无法打开此会话，请重试。' : 'This conversation could not be opened. Please retry.');
+        presentTarget();
         setProjectBrowser(true); setSidebarMode('home'); setPage('chat'); setActivityView(false);
       } else if (item.remoteHostId && /^[A-Za-z0-9_-]{22}$/.test(item.remoteHostId)) {
         const url = new URL(`https://lingxios.net/remote/${item.remoteHostId}/${encodeURIComponent(item.ref.conversationId)}`);
@@ -404,30 +423,34 @@ export function App() {
         }
         window.open(url.toString(), '_blank', 'noopener,noreferrer');
       } else throw new Error(locale.startsWith('zh') ? '请在原设备开启此会话的远程访问，并确认设备在线。' : 'Enable remote access for this conversation on its source device and make sure it is online.');
-    } else if (item.category === 'friend' && item.peerUid && friends.workspace) {
+    } else if (item.category === 'friend') {
+      if (!item.peerUid) throw new Error('SOURCE_ACCESS_REQUIRED');
+      if (!friends.workspace || friends.workspace.uid !== inbox.uid) throw new Error('WORKSPACE_NOT_READY');
+      presentTarget();
       friends.workspace.openChat(item.peerUid);
       setProjectBrowser(false); setSidebarMode('home'); setPage('friends');
     } else if (item.ref.kind === 'service') {
+      if (!teams.workspace || teams.workspace.uid !== inbox.uid) throw new Error('WORKSPACE_NOT_READY');
+      presentTarget();
       dismissTeamSettings();
       setServiceInboxTarget({ serviceId: item.ref.sourceId, sessionId: item.ref.conversationId });
       setBotServices(true); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
-    } else if (teams.workspace) {
+    } else {
       const workspace = teams.workspace;
-      dismissTeamSettings();
+      if (!workspace || workspace.uid !== inbox.uid) throw new Error('WORKSPACE_NOT_READY');
       await workspace.refresh();
-      checkNoticeRoute();
-      if (target) {
-        const directory = workspace.getSnapshot();
-        if (!directory.teams.some(team => team.id === item.ref.sourceId))
-          throw new Error(directory.loading || directory.loadError ? 'WORKSPACE_NOT_READY' : 'SOURCE_ACCESS_REQUIRED');
-      }
-      workspace.openConversation(item.ref.sourceId, item.ref.conversationId);
+      if (!current()) return;
+      const directory = workspace.getSnapshot();
+      if (!directory.teams.some(team => team.id === item.ref.sourceId && team.generation === item.ref.generation))
+        throw new Error(directory.loading || directory.loadError ? 'WORKSPACE_NOT_READY' : 'SOURCE_ACCESS_REQUIRED');
+      presentTarget();
+      dismissTeamSettings();
+      setTeamLink({ request: { kind: 'conversation', teamId: item.ref.sourceId, conversationId: item.ref.conversationId }, navigation: localAppNavigation.current, isCurrent: current });
       setBotServices(false); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
-    } else throw new Error(locale.startsWith('zh') ? '请先登录后再打开此会话。' : 'Sign in before opening this conversation.');
-  }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, locale, setSidebarMode, cancelLocalAppNavigation, sessionNavigationBlocked, dismissTeamSettings]);
-  const openNoticeItem = useCallback(async (notice: InboxNotice) => {
-    if (sessionNavigationBlocked()) throw new Error('NAVIGATION_BLOCKED');
-    if (notificationOwner.current !== inbox.uid) throw new Error('INVALID_SESSION');
+    }
+  }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, locale, setSidebarMode, dismissTeamSettings]);
+  const routeNoticeItem = useCallback(async (notice: InboxNotice, current: () => boolean) => {
+    if (!current()) return;
     if (notice.offerId) {
       if (notice.result === 'pending') {
         const workspace = friends.workspace;
@@ -439,8 +462,7 @@ export function App() {
         const workspace = teams.workspace;
         if (!workspace || workspace.uid !== inbox.uid) throw new Error('WORKSPACE_NOT_READY');
         await workspace.refresh();
-        if (sessionNavigationBlocked()) throw new Error('NAVIGATION_BLOCKED');
-        if (notificationOwner.current !== inbox.uid) throw new Error('INVALID_SESSION');
+        if (!current()) return;
         const directory = workspace.getSnapshot();
         if (!directory.teams.some(team => team.id === notice.offerId))
           throw new Error(directory.loading || directory.loadError ? 'WORKSPACE_NOT_READY' : 'SOURCE_ACCESS_REQUIRED');
@@ -453,27 +475,27 @@ export function App() {
     if (notice.route) {
       if (notice.route.key !== notice.key || inboxKey(notice.route.ref) !== notice.key || notice.route.ref.generation !== notice.generation)
         throw new Error('STALE_MEMBERSHIP');
-      await openInboxItem(notice.route, { ...notice, noticeId: notice.id });
+      await routeInboxItem(notice.route, current, { ...notice, noticeId: notice.id });
       return;
     }
     if (!inbox.api) throw new Error('SOURCE_UNAVAILABLE');
     const { item } = await inbox.api.request<{ item: InboxItem }>(inbox.uid, { action: 'get', key: notice.key, generation: notice.generation });
-    if (notificationOwner.current !== inbox.uid) throw new Error('INVALID_SESSION');
-    await openInboxItem(item, { ...notice, noticeId: notice.id });
-  }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, openInboxItem, openPage, sessionNavigationBlocked, setSidebarMode]);
-  const openInboxNotification = useCallback(async (notice: InboxNotification) => {
-    if (sessionNavigationBlocked()) throw new Error('NAVIGATION_BLOCKED');
+    await routeInboxItem(item, current, { ...notice, noticeId: notice.id });
+  }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, routeInboxItem, openPage, setSidebarMode]);
+  const openInboxItem = useCallback((item: InboxRoute) => navigateInbox(current => routeInboxItem(item, current)), [navigateInbox, routeInboxItem]);
+  const openNoticeItem = useCallback((notice: InboxNotice) => navigateInbox(current => routeNoticeItem(notice, current)), [navigateInbox, routeNoticeItem]);
+  const openInboxNotification = useCallback((notice: InboxNotification) => navigateInbox(async current => {
     if (notice.recipient !== undefined && notice.recipient !== inbox.uid) throw new Error('INVALID_SESSION');
     if (notice.id) {
       if (!inbox.notifications) throw new Error('SOURCE_UNAVAILABLE');
-      await openNoticeItem(await inbox.notifications.open(notice.id));
+      await routeNoticeItem(await inbox.notifications.open(notice.id), current);
     } else if (notice.ref) {
       setInboxSourceTarget(undefined);
       setNotifiedSession({ ...notice.ref, uid: inbox.uid });
       setProjectBrowser(true); setPage('chat'); setSidebarMode('home');
       await localAppBridge.current.openSession(notice.ref.projectPath, notice.ref.sessionId, undefined, notice.ref.mode);
     }
-  }, [inbox.notifications, inbox.uid, openNoticeItem, sessionNavigationBlocked, setSidebarMode]);
+  }), [inbox.notifications, inbox.uid, routeNoticeItem, navigateInbox, setSidebarMode]);
   const pair = page === 'friends' && friends.snapshot?.page === 'chat' ? friends.snapshot.chat?.workspace : undefined;
   const pairSnapshot = useSyncExternalStore(pair?.subscribe ?? noPairSubscription, pair?.getSnapshot ?? noPairSnapshot);
   const activeTeam = page === 'teams' && !botServices ? teams.snapshot : pairSnapshot;
@@ -565,7 +587,10 @@ export function App() {
     };
   }, [inbox.api, inbox.uid, presenceSession, presenceKey, presenceGeneration, conversationCovered]);
   /** Likewise Friends. */
-  const showFriends = useCallback(() => { if (page !== 'friends') openPage('friends'); }, [openPage, page]);
+  const showFriends = useCallback(() => {
+    if (page !== 'friends') openPage('friends');
+    else cancelLocalAppNavigation();
+  }, [openPage, page, cancelLocalAppNavigation]);
   // A link to the requests or to a friend's chat is carried out as soon as there is a workspace to carry it out in.
   const { workspace: friendsWorkspace } = friends;
   useEffect(() => {
@@ -576,27 +601,34 @@ export function App() {
   // A shared team conversation or Bot opens once Teams (or, for a friendship, Friends) has what it needs; one the viewer cannot
   // open says so instead of showing another team. A Bot never gets a chat by itself: without one the team's Bots are shown.
   useEffect(() => {
-    if (!teamLink) return;
+    if (!teamLink) { openedTeamLink.current = undefined; return; }
+    if (teamLink.navigation !== localAppNavigation.current || teamLink.isCurrent?.() === false) { setTeamLink(undefined); return; }
+    const request = teamLink.request;
     const unavailable = () => { setTeamLink(undefined); setLocalAppNavigationError(tr('desktop_link_destination_unavailable')); };
-    if (teamLink.kind === 'pair') {
-      const uid = pairLinkFriend(teamLink.teamId, friends.snapshot);
+    if (request.kind === 'pair') {
+      const uid = pairLinkFriend(request.teamId, friends.snapshot);
       if (uid === undefined || !friendsWorkspace) return;
       if (uid === null) { unavailable(); return; }
       friendsWorkspace.openChat(uid); setTeamLink(undefined);
       return;
     }
     if (!teams.workspace || !teams.snapshot) return;
-    const next = teamLinkStep(teamLink, teams.snapshot);
+    const opened = openedTeamLink.current?.link === teamLink && openedTeamLink.current.workspace === teams.workspace;
+    const next = teamLinkStep(request, teams.snapshot, opened);
     if (next.step === 'wait') return;
     if (next.step === 'unavailable') { unavailable(); return; }
     // Opening or selecting the team is a step on the way: the effect runs again with the team's conversations.
-    if (next.step === 'open') { teams.workspace.openConversation(next.teamId, next.conversationId); return; }
+    if (next.step === 'open') {
+      openedTeamLink.current = { link: teamLink, workspace: teams.workspace };
+      teams.workspace.openConversation(next.teamId, next.conversationId);
+      return;
+    }
     if (next.step === 'team') { teams.workspace.selectTeam(next.teamId); return; }
     if (next.step === 'select') {
       dismissTeamSettings();
       teams.workspace.selectConversation(next.conversationId);
-      setSharedPost(teamLink.kind === 'conversation' && teamLink.postId
-        ? { teamId: teamLink.teamId, conversationId: next.conversationId, postId: teamLink.postId } : undefined);
+      setSharedPost(request.kind === 'conversation' && request.postId
+        ? { teamId: request.teamId, conversationId: next.conversationId, postId: request.postId } : undefined);
     }
     else { closeBotServices(); if (teamId) showTeamPanel({ scope: 'team', teamId, section: 'bots' }); }
     setTeamLink(undefined);
@@ -836,15 +868,33 @@ export function App() {
         const friend = friendLink(delivery.target);
         // The join dialog (and the friend dialog likewise) opens in the sidebar, which cannot be used while it is hidden.
         if (route === 'team/join-channel') {
-          setChannelInvite({ teamId: params.team!, conversationId: params.conversation!, code: params.code! });
+          const invite = { teamId: params.team!, conversationId: params.conversation!, code: params.code! };
+          activeChannelInvite.current = invite;
+          setChannelInvite(invite);
+          setChannelInviteVisible(true);
+          setChannelTeamCode(undefined);
           setBotServices(false); setSidebarMode('home'); setPage('teams'); setSidebarCollapsed(false);
-        } else if (route === 'team/join' || route === 'team/inbox') { setTeamInvite(params.code); setPage('teams'); setSidebarCollapsed(false); }
-        else if (friend) { setFriendTarget(friend); setPage('friends'); setSidebarCollapsed(false); }
+        } else if (route === 'team/join' || route === 'team/inbox') {
+          setBotServices(false); setPage('teams'); setSidebarCollapsed(false);
+          if (route === 'team/join' && params.code) {
+            if (activeChannelInvite.current && !teams.snapshot?.teams.some(team => team.id === activeChannelInvite.current?.teamId)) {
+              setChannelTeamCode(params.code); setChannelInviteVisible(true);
+            } else {
+              activeTeamInvite.current = params.code;
+              setTeamInvite(params.code); setSidebarMode('teams');
+            }
+          }
+        }
+        else if (friend) {
+          setFriendTarget(friend);
+          if (friend.kind !== 'chat') setSidebarMode('friends');
+          setPage('friends'); setSidebarCollapsed(false);
+        }
         else if (teamLinkRequest(delivery.target)) {
           // Like a friend link, it waits for its workspace: on a cold start the account may still be loading, and a
           // signed-out viewer is asked to sign in on the page it opens.
           const request = teamLinkRequest(delivery.target)!;
-          setInboxSourceTarget(undefined); setTeamLink(request); setBotServices(false); setSidebarMode('home'); setPage(request.kind === 'pair' ? 'friends' : 'teams');
+          setInboxSourceTarget(undefined); setTeamLink({ request, navigation: localAppNavigation.current }); setBotServices(false); setSidebarMode('home'); setPage(request.kind === 'pair' ? 'friends' : 'teams');
         }
         else if (settingsTarget) { linkSurfacePending.current = true; openSettings(settingsTarget); }
         else if (kind === 'settings') {
@@ -1012,8 +1062,9 @@ export function App() {
               : mode === 'friends'
               ? <FriendsPanel friends={friends} locale={locale} initialCode={friendTarget?.kind === 'add' ? friendTarget.code : undefined}
                   onCodeHandled={handledFriendCode} onShowFriends={showFriends} />
-              : <TeamsSidebar teams={teams} locale={locale} query={search} initialInvite={teamInvite} onInviteHandled={handledTeamInvite}
+              : <TeamsSidebar teams={teams} locale={locale} query={search} initialInvite={teamInvite} onInviteHandled={handledTeamInvite} isCurrentInvite={isCurrentTeamInvite}
                   onShowTeams={showTeams} onOpenSettings={openTeamSettings} onOpenServices={openBotServices} onConversationSelected={onTeamConversationSelected} onOpenDetails={(id, opener) => {
+                    cancelLocalAppNavigation();
                     closeBotServices();
                     if (teamId) showTeamPanel({ scope: 'conversation', teamId, conversationId: id }, opener);
                     teams.workspace?.selectConversation(id);
@@ -1063,7 +1114,15 @@ export function App() {
             <NotificationCenter controller={inbox.notifications} locale={locale} onOpen={openNoticeItem}
               emptyIcon={<DesktopIcon name="bell" size={26} />} />
           ) : null}
-          {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}><TeamsMain teams={teams} friends={friends} locale={locale} drawer={teamsDrawer} panel={teamsPanel} services={botServices} inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)} channelInvite={channelInvite} onChannelInviteHandled={() => setChannelInvite(undefined)} onCloseServices={closeBotServices} onVisibleService={setVisibleService} /></Suspense>}
+          {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}>
+            <TeamsMain teams={teams} friends={friends} locale={locale} drawer={teamsDrawer} panel={teamsPanel} services={botServices}
+              inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)}
+              channelInvite={channelInvite} channelInviteVisible={channelInviteVisible} channelTeamCode={channelTeamCode}
+              isCurrentChannelInvite={invite => activeChannelInvite.current === invite}
+              onChannelInviteDismissed={dismissChannelInvite} onChannelInviteHandled={completeChannelInvite}
+              onResumeChannelInvite={() => setChannelInviteVisible(true)} onChannelTeamCodeUsed={() => setChannelTeamCode(undefined)}
+              onCloseServices={closeBotServices} onVisibleService={setVisibleService} />
+          </Suspense>}
           <DesktopInboxToast notice={inboxNotice} onPresented={presentInboxNotice}
             api={inbox.api} uid={inbox.uid} locale={locale} onDismiss={dismissInboxNotice} onOpen={notice => {
               dismissInboxNotice(notice);

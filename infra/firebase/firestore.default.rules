@@ -55,34 +55,44 @@ service cloud.firestore {
         && change.seq == m.changeSeq && change.messageId == mid && change.operation == operation
         && change.actorUid == request.auth.uid && change.generation == get(memberPath(tid, request.auth.uid)).data.generation && change.at == request.time;
     }
+    function isReplyTarget(tid, cid, m) {
+      return !('replyTo' in m) || (validId(m.replyTo) && exists(msgPath(tid, cid, m.replyTo)));
+    }
     function isNewMessage(tid, cid, mid) {
       let m = request.resource.data;
       return m.keys().hasOnly(['seq', 'author', 'kind', 'text', 'replyTo', 'createdAt', 'changeSeq', 'changeId'])
         && get(convPath(tid, cid)).data.kind != 'bot_dm'
         // Posts and restricted channels use the server transaction, including all reply checks.
-        && legacyChannelSend(tid, cid, m)
+        && isReplyTarget(tid, cid, m) && legacyChannelSend(tid, cid, m)
         && m.keys().hasAll(['seq', 'author', 'kind', 'text', 'createdAt', 'changeSeq', 'changeId'])
         && validId(mid) && !mid.matches('^bot_.*$') && m.seq is int && m.seq == get(convPath(tid, cid)).data.lastSeq + 1
         && getAfter(convPath(tid, cid)).data.lastSeq == m.seq
         && getAfter(convPath(tid, cid)).data.lastMessage.id == mid
         && m.createdAt == request.time && m.kind in ['text', 'status', 'question', 'task_ref', 'app_ref']
         && validText(m.text)
-        && (!('replyTo' in m) || m.replyTo is string)
         && isAuthor(tid, cid, m.author) && hasChange(tid, cid, mid, m, 'create');
     }
     function isEdit(tid, cid, mid) {
       let m = request.resource.data;
       return resource.data.get('recalled', false) == false
         // Messages with inline ranges are edited by the endpoint that also updates the ranges.
-        && !('mentionEntities' in resource.data)
+        && !('mentionEntities' in resource.data) && !('formats' in resource.data)
         && m.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt', 'changeSeq', 'changeId'])
         && validText(m.text) && m.editedAt == request.time && hasChange(tid, cid, mid, m, 'edit');
     }
+    function hasReplyRound(tid, cid, mid) {
+      let roundId = hashing.sha256((cid + ':' + mid).toUtf8()).toHexString().lower();
+      let legacy = /databases/$(database)/documents/teams/$(tid)/replyRounds/$(mid);
+      return exists(/databases/$(database)/documents/teams/$(tid)/replyRounds/$(roundId))
+        || (exists(legacy) && get(legacy).data.conversationId == cid);
+    }
     function isRecall(tid, cid, mid) {
       let m = request.resource.data;
+      // Rich messages and plain messages that started a Bot round need the
+      // server transaction to retire their associated state.
       return resource.data.get('recalled', false) == false
-        && !('postId' in resource.data)
-        && !('attachments' in resource.data)
+        && resource.data.keys().hasOnly(['seq', 'author', 'kind', 'text', 'replyTo', 'createdAt', 'editedAt', 'recalled', 'changeSeq', 'changeId'])
+        && !hasReplyRound(tid, cid, mid)
         && m.diff(resource.data).affectedKeys().hasOnly(['recalled', 'text', 'editedAt', 'changeSeq', 'changeId'])
         && m.recalled == true && m.text == '' && m.editedAt == request.time
         && hasChange(tid, cid, mid, m, 'recall');
@@ -129,16 +139,24 @@ service cloud.firestore {
           || (change.operation in ['edit', 'recall'] && after.lastSeq == before.lastSeq
             && isKeptLast(before, after, change)));
     }
+    function isChannelAdmission(tid, cid, change) {
+      let conversation = get(convPath(tid, cid)).data;
+      return conversation.kind == 'channel'
+        ? change.channelGeneration is int && change.channelGeneration > 0
+          && change.channelGeneration == conversation.get('channelMemberGenerations', {}).get('user:' + request.auth.uid, 1)
+        : !('channelGeneration' in change);
+    }
     function isNewChange(tid, cid, id) {
       let e = request.resource.data;
       let m = getAfter(msgPath(tid, cid, e.messageId)).data;
-      return e.keys().hasOnly(['seq', 'messageId', 'operation', 'actorUid', 'generation', 'at', 'textDigest'])
+      return e.keys().hasOnly(['seq', 'messageId', 'operation', 'actorUid', 'generation', 'channelGeneration', 'at', 'textDigest'])
         && e.keys().hasAll(['seq', 'messageId', 'operation', 'actorUid', 'generation', 'at', 'textDigest'])
         && validId(id) && !id.matches('^bot_.*$') && validId(e.messageId) && !e.messageId.matches('^bot_.*$') && e.seq is int
         && e.seq == get(convPath(tid, cid)).data.lastChangeSeq + 1
         && getAfter(convPath(tid, cid)).data.lastChangeSeq == e.seq
         && getAfter(convPath(tid, cid)).data.lastChange.id == id
         && e.actorUid == request.auth.uid && e.generation == get(memberPath(tid, request.auth.uid)).data.generation && e.at == request.time
+        && isChannelAdmission(tid, cid, e)
         && e.textDigest == hashing.sha256(m.text.toUtf8()).toHexString().lower()
         && m.changeSeq == e.seq && m.changeId == id
         && ((e.operation == 'create' && !exists(msgPath(tid, cid, e.messageId)))
@@ -207,7 +225,7 @@ service cloud.firestore {
             allow get: if isSelf(viewer) && inConversation(tid, cid);
           }
           allow create: if maySpeak(tid, cid) && isNewMessage(tid, cid, mid);
-          allow update: if maySpeak(tid, cid) && request.auth.uid == resource.data.author.uid
+          allow update: if maySpeak(tid, cid) && resource.data.author.kind == 'user' && request.auth.uid == resource.data.author.uid
             && resource.data.kind != 'visualization'
             && (isEdit(tid, cid, mid) || isRecall(tid, cid, mid));
         }

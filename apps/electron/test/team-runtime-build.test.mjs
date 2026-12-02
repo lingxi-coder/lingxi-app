@@ -1,20 +1,24 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
+const runtimeInputs = ['Cargo.toml', 'Cargo.lock', 'apps/bridge-server/Cargo.toml', 'apps/bridge-server/src/bin/team_host.rs',
+  'apps/bridge-server/src/bin/team_worker.rs', 'apps/electron/scripts/team-runtime.mjs', 'apps/electron/scripts/package-support.mjs'];
+
 test('product builds share one locked graph and reject stale Team binary provenance', async context => {
   const product = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'team-runtime-build-')));
   context.after(() => rmSync(fixture, { recursive: true, force: true }));
-  for (const file of ['Cargo.toml', 'Cargo.lock', 'apps/bridge-server/Cargo.toml', 'apps/bridge-server/src/bin/team_host.rs', 'apps/bridge-server/src/bin/team_worker.rs', 'apps/electron/scripts/team-runtime.mjs']) {
+  for (const file of runtimeInputs) {
     mkdirSync(dirname(join(fixture, file)), { recursive: true });
     copyFileSync(join(product, file), join(fixture, file));
   }
+  symlinkSync(join(product, 'apps/electron/node_modules'), join(fixture, 'apps/electron/node_modules'), 'junction');
   const revision = /harness-runtime\s*=\s*\{[^\n]*rev\s*=\s*"([a-f0-9]{40})"/u.exec(readFileSync(join(fixture, 'Cargo.toml'), 'utf8'))[1];
   const variables = ['CARGO_TARGET_DIR', 'LINGXI_BRIDGE_SERVER_BIN', 'LINGXI_TEAM_RUNTIME_VALIDATION', 'LINGXI_TEAM_RUNTIME_REUSE', 'PYTHON'];
   const previous = Object.fromEntries(variables.map(name => [name, process.env[name]]));
@@ -61,10 +65,11 @@ test('explicit Team runtime reuse validates exact artifacts and never falls back
   const product = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'team-runtime-reuse-')));
   context.after(() => rmSync(fixture, { recursive: true, force: true }));
-  for (const file of ['Cargo.toml', 'Cargo.lock', 'apps/bridge-server/Cargo.toml', 'apps/bridge-server/src/bin/team_host.rs', 'apps/bridge-server/src/bin/team_worker.rs', 'apps/electron/scripts/team-runtime.mjs']) {
+  for (const file of runtimeInputs) {
     mkdirSync(dirname(join(fixture, file)), { recursive: true });
     copyFileSync(join(product, file), join(fixture, file));
   }
+  symlinkSync(join(product, 'apps/electron/node_modules'), join(fixture, 'apps/electron/node_modules'), 'junction');
   const revision = /harness-runtime\s*=\s*\{[^\n]*rev\s*=\s*"([a-f0-9]{40})"/u.exec(readFileSync(join(fixture, 'Cargo.toml'), 'utf8'))[1];
   const variables = ['CARGO_TARGET_DIR', 'LINGXI_TEAM_RUNTIME_VALIDATION', 'LINGXI_TEAM_RUNTIME_REUSE'];
   const previous = Object.fromEntries(variables.map(name => [name, process.env[name]]));

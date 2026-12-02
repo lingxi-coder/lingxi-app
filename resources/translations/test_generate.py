@@ -205,6 +205,7 @@ def test_teams_scan_reads_key_calls_and_family_literals_of_the_teams_sources(tmp
         "packages/teams/View.tsx": "const a = t('teams_title'); const b = tk(\"friends_title\");\nconst c = ['tw_back_team'];\n",
         "packages/teams/View.test.ts": "t('teams_only_in_a_test')\n",
         "packages/teams/i18n.generated.ts": "t('teams_in_the_bundle_itself')\n",
+        "packages/teams/i18n/ko.generated.ts": "t('teams_in_a_generated_pack')\n",
         "apps/web/src/Host.tsx": "import { useTeamsText } from '../../../packages/teams/i18n';\nconst x = t('services_menu');\n",
         "apps/web/src/Other.tsx": "const y = t('teams_not_a_teams_host');\n",
         "apps/web/src/Plain.tsx": "const z = t('Save', 'Speichern'); const w = t('not-a-key');\n",
@@ -218,11 +219,16 @@ def test_teams_scan_reads_key_calls_and_family_literals_of_the_teams_sources(tmp
 def test_teams_bundle_holds_each_referenced_key_in_five_locales_with_escaped_text():
     text = {"en": "It's\nhere", "zh-Hans": "在这里", "zh-Hant": "在這裡", "ja": "ここ", "ko": "여기"}
     locales = _teams_locales(b_key={locale: "B" for locale in TEAMS_TEXT_LOCALES}, a_key=text)
-    bundle = render_teams_text(locales, {"b_key": ["x.tsx:1"], "a_key": ["x.tsx:2"]})
-    assert "export type TeamsLocale = 'en' | 'zh-Hans' | 'zh-Hant' | 'ja' | 'ko';" in bundle
-    assert bundle.index("'a_key'") < bundle.index("'b_key'"), "keys are sorted, so a regenerated file diffs by key"
-    assert "a_key: { en: 'It\\'s\\nhere', 'zh-Hans': '在这里', 'zh-Hant': '在這裡', ja: 'ここ', ko: '여기' }," in bundle
-    assert render_teams_text(locales, {}).count("TeamsKey = never;") == 1
+    files = render_teams_text(locales, {"b_key": ["x.tsx:1"], "a_key": ["x.tsx:2"]})
+    types = files[Path("i18n.generated.ts")]
+    assert "export type TeamsLocale = 'en' | 'zh-Hans' | 'zh-Hant' | 'ja' | 'ko';" in types
+    assert types.index("'a_key'") < types.index("'b_key'"), "key types have deterministic ordering"
+    assert "const text" not in types
+    assert set(files) == {Path("i18n.generated.ts"), *(Path(f"i18n/{locale}.generated.ts") for locale in TEAMS_TEXT_LOCALES)}
+    assert "a_key: 'It\\'s\\nhere'," in files[Path("i18n/en.generated.ts")]
+    assert "a_key: '在這裡'," in files[Path("i18n/zh-Hant.generated.ts")]
+    assert "在这里" not in files[Path("i18n/zh-Hant.generated.ts")]
+    assert "TeamsKey = never;" in render_teams_text(locales, {})[Path("i18n.generated.ts")]
 
 def test_teams_bundle_rejects_a_reference_without_a_complete_plain_text():
     import pytest
@@ -247,11 +253,14 @@ def test_teams_bundle_freshness_is_checked(tmp_path):
     write_android(locales, android_out)
     assert write_teams_text(locales, bundle, root) == 1
     assert stale_problems(locales, ios_out, android_out, bundle, root) == []
-    bundle.write_text(bundle.read_text(encoding="utf-8").replace("ja: 'ja'", "ja: 'ジャ'"), encoding="utf-8")
-    assert any("i18n.generated.ts" in p and "out of date" in p for p in stale_problems(locales, ios_out, android_out, bundle, root))
+    japanese = bundle.parent / "i18n" / "ja.generated.ts"
+    japanese.write_text(japanese.read_text(encoding="utf-8").replace("teams_title: 'ja'", "teams_title: 'ジャ'"), encoding="utf-8")
+    assert any("ja.generated.ts" in p and "out of date" in p for p in stale_problems(locales, ios_out, android_out, bundle, root))
     (root / "packages" / "teams" / "View.tsx").write_text("t('teams_title'); t('teams_title');\n", encoding="utf-8")
     write_teams_text(locales, bundle, root)
     assert stale_problems(locales, ios_out, android_out, bundle, root) == [], "a second reference to a key does not change the bundle"
+    japanese.unlink()
+    assert any("ja.generated.ts" in p and "missing" in p for p in stale_problems(locales, ios_out, android_out, bundle, root))
     bundle.unlink()
     assert any("i18n.generated.ts" in p and "missing" in p for p in stale_problems(locales, ios_out, android_out, bundle, root))
 
@@ -264,6 +273,9 @@ def test_teams_out_names_where_the_bundle_goes_and_custom_directories_leave_the_
     elsewhere = tmp_path / "bundle" / "i18n.generated.ts"
     rc = subprocess.run([sys.executable, "generate.py", "--ios-out", str(tmp_path / "ios"), "--android-out", str(tmp_path / "android"), "--teams-out", str(elsewhere)], cwd=here).returncode
     assert rc == 0 and elsewhere.read_bytes() == before, "the committed bundle is what a clean run writes"
+    for locale in TEAMS_TEXT_LOCALES:
+        relative = Path("i18n") / f"{locale}.generated.ts"
+        assert (elsewhere.parent / relative).read_bytes() == (committed.parent / relative).read_bytes()
     result = subprocess.run([sys.executable, "generate.py", "--check", "--teams-out", str(elsewhere)], cwd=here, capture_output=True, text=True)
     assert result.returncode == 1 and "--check cannot be combined" in result.stderr
 

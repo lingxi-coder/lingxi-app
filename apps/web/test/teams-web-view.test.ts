@@ -43,6 +43,9 @@ scenario('layout: the team menu and channel header open the unified panel', asyn
   assert.equal(drawer().length, 1);
   assert.equal(drawer()[0].props['aria-label'], 'Team settings');
   assert.equal(page.oneByClass('tw-settings-underlay').props.inert, '');
+  assert.ok(page.find(node => node.type === 'h3' && textOf(node) === 'Members').length);
+  assert.ok(!selectedSection().includes('General'));
+  await page.click(page.button('Manage team'));
   assert.ok(selectedSection().includes('General'));
   await page.click(page.button('Bots'));
   assert.ok(selectedSection().includes('Bots'));
@@ -53,7 +56,7 @@ scenario('layout: the team menu and channel header open the unified panel', asyn
   assert.equal(toggle().props['aria-expanded'], false);
   await page.click(toggle());
   assert.equal(drawer()[0].props['aria-label'], 'Channel details and settings');
-  assert.ok(selectedSection().includes('Members'));
+  assert.ok(page.find(node => node.type === 'h3' && textOf(node) === 'Members').length);
   assert.match(textOf(drawer()[0]), /Bob/);
   await page.click(page.button('Team'));
   assert.equal(drawer()[0].props['aria-label'], 'Team settings');
@@ -95,6 +98,7 @@ scenario('layout: an owner invites friends from the Invites tab; the Friends wor
   const page = await mount(workspace, layout(workspace, { friends: friends.api })); context.after(() => page.unmount());
   await page.click(page.oneByClass('tw-switcher'));
   await page.click(page.find(node => node.props.role === 'menuitem' && textOf(node) === 'Team members & settings')[0]);
+  await page.click(page.button('Manage team'));
   await page.click(page.button('Invites'));
   assert.deepEqual(friends.open, { cards: 0, blocks: 0, offers: 0 }, 'the Teams page runs no Friends listener');
   await page.click(page.button('Invite friends'));
@@ -121,6 +125,7 @@ scenario('layout: without a Friends API the Invites tab has no Invite friends bu
   const page = await mount(workspace, layout(workspace)); context.after(() => page.unmount());
   await page.click(page.oneByClass('tw-switcher'));
   await page.click(page.find(node => node.props.role === 'menuitem' && textOf(node) === 'Team members & settings')[0]);
+  await page.click(page.button('Manage team'));
   await page.click(page.button('Invites'));
   assert.equal(page.find(node => node.type === 'button' && textOf(node) === 'Invite friends').length, 0); assert.match(page.text(), /Create invite link/);
 });

@@ -35,36 +35,49 @@ test('Teams Web SDK resumes member updates after removal and a fresh membership 
     return original(input, init);
   });
   const api = webTeamsApi(user, db);
-  let changed = 0, invalidated = 0;
-  const stop = api.onChanged(event => { changed++; if (event.invalidated) invalidated++; });
+  let indexVerified = false, invalidated = 0;
+  const revisions: string[] = [];
+  let stopRoster: (() => void) | undefined;
+  const stop = api.onChanged(event => { if (!event.invalidated) indexVerified = true; });
+  const watchRoster = (generation: number) => api.watchTeamRoster!({ teamId, generation }, snapshot => {
+    if ('invalidated' in snapshot) invalidated++;
+    else revisions.push(snapshot.revision);
+  });
   const until = async (condition: () => boolean) => {
     const deadline = Date.now() + 10000;
     while (!condition()) { if (Date.now() > deadline) throw new Error('Member listener did not resume'); await new Promise(resolve => setTimeout(resolve, 20)); }
   };
   try {
     await store.execute(owner, { action: 'create', teamId, name: 'Live member fixture' });
-    const { code } = await store.execute(owner, { action: 'invite', teamId, requestId: 'live-invite01', role: 'member', maxUses: 3, ttlSeconds: 3600 });
+    const { code } = await store.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'live-invite01', role: 'member', maxUses: 3, ttlSeconds: 3600 });
     await api.execute({ action: 'join', code, requestId: 'live-join01' });
     assert.equal((await api.list()).teams.length, 1);
-    assert.equal((await api.detail(teamId)).team.generation, 1);
-    await until(() => changed - invalidated >= 2); // Both initial server snapshots.
+    const joined = await api.detail(teamId);
+    assert.equal(joined.team.generation, 1);
+    stopRoster = watchRoster(joined.team.generation);
+    await until(() => indexVerified && revisions.at(-1) === joined.rosterRevision);
     const previous = invalidated;
     await store.execute(owner, { action: 'remove', teamId, uid: memberUid, generation: 1 });
     await until(() => invalidated > previous);
+    stopRoster();
     await assert.rejects(api.detail(teamId), { code: 'MEMBERSHIP_REQUIRED' });
     await assert.rejects(api.execute({ action: 'join', code, requestId: 'live-join01' }), { code: 'STALE_MEMBERSHIP' });
-    const beforeRejoin = changed - invalidated;
     assert.equal((await api.execute({ action: 'join', code, requestId: 'live-join02' })).generation, 2);
-    assert.equal((await api.detail(teamId)).team.generation, 2);
+    const rejoined = await api.detail(teamId);
+    assert.equal(rejoined.team.generation, 2);
+    assert.notEqual(rejoined.rosterRevision, joined.rosterRevision);
+    stopRoster = watchRoster(rejoined.team.generation);
     // Let the new listener deliver its initial server snapshot, then change a
     // different member. The caller's own index is unchanged by that join.
-    await until(() => changed - invalidated >= beforeRejoin + 2);
-    const beforeNewMember = changed;
+    await until(() => revisions.at(-1) === rejoined.rosterRevision);
+    const beforeNewMember = revisions.length;
     await store.execute({ uid: 'web-members-third', name: 'Third member' }, { action: 'join', code, requestId: 'live-join03' });
-    await until(() => changed > beforeNewMember);
-    assert.equal((await api.detail(teamId)).members.length, 3);
+    await until(() => revisions.length > beforeNewMember && revisions.at(-1) !== rejoined.rosterRevision);
+    const current = await api.detail(teamId);
+    assert.equal(current.members.length, 3);
+    assert.equal(current.rosterRevision, revisions.at(-1));
   } finally {
-    stop(); api.close();
+    stopRoster?.(); stop(); api.close();
     await store.execute(owner, { action: 'delete', teamId }).catch(() => undefined);
     await terminate(db); await deleteApp(app); await dbAdmin.terminate(); await deleteAdminApp(admin);
   }

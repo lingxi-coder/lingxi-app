@@ -127,7 +127,7 @@ function base64(bytes: Uint8Array): string {
   return btoa(text);
 }
 /** Answers that will not change by asking again. Anything else (no connection, a busy service) is tried again. */
-const FINAL = /^(UPLOAD_|ATTACHMENT_|CONVERSATION_REQUIRED$|MEMBERSHIP_REQUIRED$|STALE_MEMBERSHIP$|INVALID_|SIGN_IN_REQUIRED$|REQUEST_TOO_LARGE$|COMMAND_ID_CONFLICT$)/u;
+const FINAL = /^(UPLOAD_|ATTACHMENT_|CONVERSATION_REQUIRED$|MEMBERSHIP_REQUIRED$|STALE_(?:CHANNEL_)?MEMBERSHIP$|INVALID_|SIGN_IN_REQUIRED$|REQUEST_TOO_LARGE$|COMMAND_ID_CONFLICT$)/u;
 export const isFinalUploadError = (error: unknown): boolean => error instanceof Error && FINAL.test(error.message);
 async function insist<T>(signal: AbortSignal | undefined, wait: (ms: number) => Promise<void>, step: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
@@ -137,7 +137,7 @@ async function insist<T>(signal: AbortSignal | undefined, wait: (ms: number) => 
   }
 }
 type Api = Pick<MessageApi, 'messages'>;
-export interface UploadOptions { signal?: AbortSignal; onCreated?(): void; onProgress?(sent: number): void; /** Test seam: the pause before a step is tried again. */ wait?(ms: number): Promise<void> }
+export interface UploadOptions { channelGeneration?: number; signal?: AbortSignal; onCreated?(): void; onProgress?(sent: number): void; /** Test seam: the pause before a step is tried again. */ wait?(ms: number): Promise<void> }
 
 /**
  * Upload one file for one conversation and have it checked. Each step has its own stable command id, so a step repeated after a lost
@@ -152,7 +152,8 @@ export async function uploadAttachment(api: Api, scope: ExecutionScope, conversa
   const sha256 = await sha256Hex(file.bytes);
   // A cancellation waits for the creation acknowledgement before releasing the draft on the server.
   const created = await insist(signal, wait, () => api.messages<UploadView>(executionCommand(scope, 'createUpload',
-    { conversationId, uploadId, name: file.name, mime: file.mime, byteLength: file.bytes.length, sha256 }, `${uploadId}_c`)));
+    { conversationId, uploadId, name: file.name, mime: file.mime, byteLength: file.bytes.length, sha256,
+      ...(options.channelGeneration === undefined ? {} : { channelGeneration: options.channelGeneration }) }, `${uploadId}_c`)));
   onCreated?.();
   signal?.throwIfAborted();
   if (created.state === 'verified') { onProgress?.(file.bytes.length); return; }

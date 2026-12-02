@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -10,7 +11,6 @@ import { emptyDesktopState } from '../src/renderer/bridge/desktopState';
 import { modeForSettledChat, pageForMode, reconcileSidebarMode, restoredSidebarMode, SidebarModeSync, type AppPage } from '../src/renderer/bridge/sidebarMode';
 import { unreadBadgeText } from '../src/renderer/bridge/teamsUnread';
 import type { UseBridge } from '../src/renderer/bridge/bridgeTypes.js';
-import { BetaSidebar } from '../src/renderer/components/BetaDesktop';
 import { FriendsSignIn } from '../src/renderer/components/FriendsSignIn';
 import { navigationCatalog } from '../src/renderer/i18n/navigationCatalog';
 import { tr } from '../src/renderer/i18n/locale';
@@ -19,6 +19,10 @@ import { tokens } from '../src/renderer/theme/tokens';
 import { pinEnglish } from './bot-ui-helpers';
 
 (globalThis as { React?: typeof React }).React = React;
+const cssHook = registerHooks({ load(url, context, nextLoad) {
+  return url.endsWith('.css') ? { format: 'module', source: 'export {};', shortCircuit: true } : nextLoad(url, context);
+} });
+const { BetaSidebar } = await import('../src/renderer/components/BetaDesktop').finally(() => cssHook.deregister());
 pinEnglish();
 
 const vectors = JSON.parse(readFileSync(new URL('../../../packages/teams/fixtures/friends-vectors.json', import.meta.url), 'utf8'));

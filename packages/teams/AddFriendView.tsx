@@ -178,7 +178,7 @@ export function AddFriendView({ workspace, snapshot, locale, renderAvatar }: Fri
               resultToFocus.current = result.uid;
               setFound({ proof: { kind: 'handle', handle, expectedUid: result.uid }, result });
             }}>
-            <Avatar identity={{ kind: 'user', id: result.uid, name: result.displayName }} size={34} render={renderAvatar} />
+            <Avatar identity={{ kind: 'user', id: result.uid, name: result.displayName }} size={32} render={renderAvatar} />
             <span className="tw-person-text"><b>{result.displayName}</b><small>@{handle}</small></span>
             <Icon name="chevronRight" size={16} />
           </button></li>;

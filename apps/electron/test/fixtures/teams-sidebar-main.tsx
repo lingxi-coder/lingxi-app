@@ -4,8 +4,10 @@ import { fixtureConversationSpaces } from './conversation-spaces-mock';
 import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
+import { CHANNEL_DUTIES, DEFAULT_POSTING } from '../../../../packages/teams/channel-settings';
 import { FakeTeams, botCard, conversation, message, team } from '../../../web/test/support/fakeTeams';
 import { card, FakeFriends } from '../../../web/test/support/fakeFriends';
+import type { InboxItem } from '../../../../packages/inbox/contracts';
 import '../../src/renderer/global.css';
 
 // A real renderer with a signed-in account, a Teams fixture, three personal Bots
@@ -17,6 +19,7 @@ import '../../src/renderer/global.css';
 //   ?many=1                Beta has 249 unread messages, so that the rail counts past 99
 // `window.deliverLink(route, params)` hands the window a link, as the main process does when one is opened.
 const params = new URLSearchParams(location.search);
+const collaborationRouting = params.get('collaborationRouting') === '1';
 const projectPath = '/fixture/Project';
 const MINUTE = 60_000;
 const now = Date.now();
@@ -46,6 +49,7 @@ fake.conversations.set('team-aaaa', [
   conversation('bot-chat', { kind: 'bot_dm', title: 'Fixture Bot', participants: ['user:alice', sharedBotIdentity], lastSeq: 2, lastReadSeq: 2,
     lastMessage: { id: 'b-2', seq: 2, at: ago(90), preview: 'Done: the summary is ready', author: { kind: 'shared_bot', sharedBotId: ownerBot.sharedBotId, displayName: ownerBot.name } } }),
 ]);
+if (collaborationRouting) fake.conversations.get('team-aaaa')!.push(conversation('older-team-chat', { title: 'Earlier planning' }));
 if (params.get('groupDm') === '1') {
   fake.conversations.get('team-aaaa')?.push(conversation('dm-group', {
     kind: 'group', title: 'Design review', participants: ['user:alice', 'user:bob', 'user:owner', 'user:carol'],
@@ -59,7 +63,7 @@ if (params.get('channelAdmin') === '1') {
     { uid: 'bob', displayName: 'Bob', role: 'owner', generation: 1 },
   ] });
   const channel = fake.conversations.get(summary.id)?.find(item => item.id === 'chan-general');
-  if (channel) channel.channelAdmins = { 'user:alice': summary.generation };
+  if (channel) channel.channelGrants = { 'user:alice': { generation: summary.generation, duties: ['managePosting'], delegate: false } };
 }
 const many = params.get('many') === '1';
 fake.conversations.set('team-bbbb', [conversation('chan-b', { title: 'announcements', lastSeq: many ? 250 : 4, lastReadSeq: 1, lastMessage: lastMessage('m-b', many ? 250 : 4, 700, 'Welcome to Beta', 'bob') })]);
@@ -76,6 +80,7 @@ fake.threads.set('chan-general', [
 const calls: unknown[][] = [];
 const friends = new FakeFriends();
 friends.cards = [card('bob'), card('dana')];
+if (collaborationRouting) { friends.cards.push(card('casey', { state: 'incoming' })); friends.lookup({ uid: 'morgan' }); }
 (window as any).fixtureCalls = calls;
 (window as any).fixtureWatchedTeams = () => [...new Set(fake.watches.filter(watch => watch.open).map(watch => watch.scope.teamId))];
 (window as any).cacheOnlyTeams = () => {
@@ -93,14 +98,21 @@ fake.messages = async <T,>(command: any): Promise<T> => {
     calls.push(['messages', command]);
     const request = command.request;
     const channel = fake.conversations.get(command.teamId)?.find(item => item.id === request.conversationId);
+    if (request.op === 'directory' || request.op === 'list') return { channels: [] } as T;
+    if (request.op === 'myApplications' || request.op === 'applications') return { applications: [] } as T;
     if (channel && request.op === 'get') {
-      return { members: ['alice', 'bob'], admins: Object.keys(channel.channelAdmins ?? {}).map(id => id.slice(5)), code: null } as T;
+      return { channel: { id: channel.id, title: channel.title, description: channel.description ?? '', visibility: channel.visibility ?? 'invite',
+        admission: channel.admission ?? 'direct', posting: channel.posting ?? DEFAULT_POSTING }, members: ['alice', 'bob'],
+        grants: Object.fromEntries(Object.entries(channel.channelGrants ?? {}).map(([key, grant]) => [key.slice(5), grant])),
+        duties: params.get('channelAdmin') === '1' ? channel.channelGrants?.['user:alice']?.duties ?? [] : CHANNEL_DUTIES,
+        delegate: channel.channelGrants?.['user:alice']?.delegate ?? false, invites: [], assign: params.get('channelAdmin') !== '1' } as T;
     }
-    if (channel && request.op === 'admin') {
-      const admins = { ...channel.channelAdmins };
-      if (request.enabled) admins[`user:${request.uid}`] = 1;
-      else delete admins[`user:${request.uid}`];
-      channel.channelAdmins = admins;
+    if (channel && request.op === 'duties') {
+      const grants = { ...channel.channelGrants };
+      if (request.duties.length || request.delegate)
+        grants[`user:${request.uid}`] = { generation: request.memberGeneration, duties: request.duties, delegate: request.delegate };
+      else delete grants[`user:${request.uid}`];
+      channel.channelGrants = grants;
       return { ok: true } as T;
     }
   }
@@ -135,6 +147,8 @@ fake.execute = async command => {
   return baseExecute(command);
 };
 
+let pauseNextTeamList = false;
+if (collaborationRouting) (window as any).pauseNextTeamList = () => { pauseNextTeamList = true; };
 const desktopTeams = {
   localBots: async () => [],
   selectSharedFiles: async () => [],
@@ -145,7 +159,13 @@ const desktopTeams = {
     openAtLogin: { available: false, enabled: false, needsApproval: false },
     keepAwake: false, onBattery: false, decisionConfigured: false, isolationAvailable: true,
   }),
-  list: async () => fake.api.list(),
+  list: async () => {
+    if (pauseNextTeamList) {
+      pauseNextTeamList = false;
+      await new Promise<void>(resolve => { (window as any).resumeTeamList = resolve; });
+    }
+    return fake.api.list();
+  },
   detail: async (_uid: string, teamId: string) => fake.api.detail(teamId),
   execute: async (_uid: string, command: any) => fake.api.execute(command),
   messages: async (_uid: string, command: any) => fake.api.messages(command),
@@ -156,7 +176,11 @@ const desktopTeams = {
   data: async () => ({ datasets: [], sources: [] }),
   onChanged: (callback: any) => fake.api.onChanged(callback),
   onMessagesChanged: (callback: any) => fake.api.onMessagesChanged(callback),
-  watchMessages: (_uid: string, scope: any, conversationId: string, next: any) => fake.api.watchMessages(scope, conversationId, next),
+  watchMessages: (_uid: string, scope: any, conversationId: string, next: any) => fake.api.watchMessages(scope, conversationId, snapshot => {
+    if (collaborationRouting && snapshot.kind === 'directory' && conversationId !== 'older-team-chat') {
+      next({ ...snapshot, conversations: snapshot.conversations.filter(row => row.id !== 'older-team-chat') });
+    } else next(snapshot);
+  }),
 };
 
 // ---- Bots ----
@@ -202,6 +226,14 @@ const accountState = {
 };
 const pendingLinks: Array<{ id: string; target: { route: string; params: Record<string, string> } }> = [];
 const linkListeners = new Set<() => void>();
+const inboxRow: InboxItem = {
+  schemaVersion: 1, key: 'team:team-aaaa:chan-general', ref: { kind: 'team', sourceId: 'team-aaaa', conversationId: 'chan-general', generation: 1 },
+  category: 'team', conversationKind: 'channel', title: 'Inbox general', preview: 'A message', lastActivityAt: now,
+  sourceCursor: 1, sourceRevision: 1, readThrough: 1, unreadCount: 0, mentionCount: 0, pendingActionCount: 0, state: 'idle',
+  manualUnread: false, manualUnreadRevision: 0, stateRevision: 1, offline: false, pinOrder: null, notificationMode: 'all', archived: false,
+};
+const staleInboxRow: InboxItem = { ...inboxRow, key: 'team:team-retired:chan-general',
+  ref: { ...inboxRow.ref, sourceId: 'team-retired' }, title: 'Retired Team', lastActivityAt: now - 1000 };
 let links = 0;
 (window as any).deliverLink = (route: string, linkParams: Record<string, string>) => {
   pendingLinks.push({ id: `link-${++links}`, target: { route, params: linkParams } });
@@ -236,6 +268,17 @@ let links = 0;
   },
   account: { request: async () => structuredClone(accountState), onChanged: () => () => {} },
   teams: desktopTeams,
+  ...(params.get('inbox') === '1' ? { inbox: {
+    request: async (_uid: string, command: { action: string; category?: string }) => ({
+      items: collaborationRouting && command.action === 'list' && command.category !== 'assistant' ? [inboxRow, staleInboxRow] : [], count: 0, next: null,
+    }),
+    watch: () => () => {}, watchNotifications: () => () => {}, setVisible: async () => {}, onNotification: () => () => {},
+    localNotificationPage: async () => ({ items: [], next: null }), pendingNotificationActivations: async () => [],
+    watchNotificationPresentations: () => () => {}, pendingNotificationPresentation: async () => null,
+    acknowledgeNotificationActivation: async () => {}, acknowledgeNotificationPresentation: async () => true,
+    summarySync: async () => false, setSummarySync: async () => false, localRef: async () => null,
+    conversationSummarySync: async () => false, setConversationSummarySync: async () => false,
+  } } : {}),
   ...(params.get('friends') === '1' ? { friends: {
     profile: friends.api.profile,
     execute: (_uid: string, command: Parameters<typeof friends.api.execute>[0]) => {

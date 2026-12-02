@@ -21,7 +21,7 @@ enum TeamsApiOrigin {
     }
 }
 
-private struct TeamsList: Decodable { let teams: [TeamSummary] }
+private struct TeamsList: Decodable, Sendable { let teams: [TeamSummary] }
 private struct TeamCommandResult: Decodable { let teamId: String?; let code: String? }
 
 /// Unsent composer state of one account and conversation.
@@ -66,6 +66,31 @@ final class TeamsWorkspace {
     /// Delay between a change notification and the refetch it causes.
     static let refreshDelay: Duration = .milliseconds(80)
 
+    struct ListenerRetry {
+        private var seconds = 1
+
+        nonisolated static func allows(_ error: Error) -> Bool {
+            let failure = error as NSError
+            return failure.domain == FirestoreErrorDomain
+                && (failure.code == FirestoreErrorCode.unavailable.rawValue || failure.code == FirestoreErrorCode.deadlineExceeded.rawValue)
+        }
+
+        mutating func reset() { seconds = 1 }
+
+        /// Cached snapshots from a retry do not restore the watch.
+        mutating func invalidation(fromCache: Bool) -> Bool? {
+            if fromCache { return seconds == 1 ? true : nil }
+            reset()
+            return false
+        }
+
+        mutating func failed() -> (delay: Duration, invalidates: Bool) {
+            let delay = seconds
+            seconds = min(30, seconds * 2)
+            return (.seconds(delay), delay == 1)
+        }
+    }
+
     // MARK: Observable state
 
     /// The signed-in account, `nil` when signed out.
@@ -101,6 +126,7 @@ final class TeamsWorkspace {
     /// The platform notice (`teams_disclosure`) is shown once per run, under the first conversation that loads.
     private(set) var platformNoticeShown = false
     private var refreshing = 0
+    private var listError = ""
     private var directories: [String: [TeamMember]] = [:]
 
     // MARK: Bookkeeping
@@ -117,12 +143,20 @@ final class TeamsWorkspace {
     @ObservationIgnored private var authEpoch = 0
     /// Bumped per refetch and per invalidation; only the newest response is applied.
     @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var detailRevision = 0
     /// Bot documents being read for the viewer.
     @ObservationIgnored private var openingArtifacts: Set<String> = []
     @ObservationIgnored private var authListener: AuthStateDidChangeListenerHandle?
-    @ObservationIgnored private var indexListener: ListenerRegistration?
-    @ObservationIgnored private var memberListener: (teamID: String, registration: ListenerRegistration)?
+    @ObservationIgnored private var indexListener: (id: UUID, registration: ListenerRegistration)?
+    @ObservationIgnored private var indexRetryTask: Task<Void, Never>?
+    @ObservationIgnored private var indexRetry = ListenerRetry()
+    @ObservationIgnored private var memberListener: (teamID: String, generation: Int, id: UUID, verified: Bool, registration: ListenerRegistration)?
+    private(set) var confirmedInviteRevision: String?
+    @ObservationIgnored private var rosterRetryTask: (teamID: String, generation: Int, task: Task<Void, Never>)?
+    @ObservationIgnored private var rosterRetry = ListenerRetry()
+    @ObservationIgnored private var suspendedRoster: (teamID: String, generation: Int)?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var detailTask: Task<Void, Never>?
     @ObservationIgnored private var conversationByTeam: [String: String] = [:]
     private var drafts: [String: TeamComposerDraft] = [:]
     /// The files of unsent messages and what was last refused when files were chosen, by the same key as `drafts`. Observed:
@@ -150,6 +184,7 @@ final class TeamsWorkspace {
 
     private var auth: Auth { authOverride ?? Auth.auth() }
     private var db: Firestore { dbOverride ?? Firestore.firestore() }
+    private var usesAccountSenders: Bool { authOverride == nil && dbOverride == nil }
     private var messagingRoot: URL { URL(string: apiRoot + "/messages")! }
 
     // MARK: Reading
@@ -200,16 +235,17 @@ final class TeamsWorkspace {
     }
 
     private func reset() {
-        revision += 1; authority += 1
+        revision += 1; detailRevision += 1; authority += 1
         refreshTask?.cancel(); refreshTask = nil
-        indexListener?.remove(); indexListener = nil
-        memberListener?.registration.remove(); memberListener = nil
+        indexListener?.registration.remove(); indexListener = nil
+        indexRetryTask?.cancel(); indexRetryTask = nil; indexRetry.reset()
+        stopRoster()
         closeMessaging()
         directories = [:]; conversationByTeam = [:]; drafts = [:]
         draftFiles = [:]; fileRefusals = [:]
         TeamFileStore.purge()
         teams = []; selectedTeamID = ""; detail = nil; listed = false; invitationLink = ""
-        busy = false; messageBusy = false; error = ""; loadError = ""; actionError = ""; collapsed = []
+        busy = false; messageBusy = false; error = ""; loadError = ""; listError = ""; actionError = ""; collapsed = []
         initialTeamID = ""
     }
 
@@ -226,15 +262,45 @@ final class TeamsWorkspace {
             pin(pair)
             return
         }
-        if indexListener == nil {
-            let life = lifecycle
-            indexListener = db.collection("users").document(uid).collection("teams")
-                .addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
-                    let invalidated = snapshot?.metadata.isFromCache != false || error != nil
-                    Task { @MainActor in self?.changed(lifecycle: life, invalidated: invalidated) }
-                }
-        }
+        if usesAccountSenders { TeamAccountSenders.shared.start(uid: uid, apiRoot: messagingRoot, auth: auth, db: db) }
+        watchIndex(uid)
         scheduleRefresh()
+    }
+
+    private func watchIndex(_ uid: String) {
+        guard started, self.uid == uid, auth.currentUser?.uid == uid,
+              indexListener == nil, indexRetryTask == nil else { return }
+        let life = lifecycle, id = UUID()
+        let registration = db.collection("users").document(uid).collection("teams")
+            .addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
+                let fromCache = snapshot?.metadata.isFromCache != false
+                let failed = error != nil, retryable = error.map { ListenerRetry.allows($0) } == true
+                Task { @MainActor in
+                    guard let self, self.started, self.lifecycle == life, self.auth.currentUser?.uid == uid,
+                          self.indexListener?.id == id else { return }
+                    if failed {
+                        let registration = self.indexListener?.registration
+                        self.indexListener = nil
+                        registration?.remove()
+                        if !retryable {
+                            self.indexRetry.reset()
+                            self.changed(lifecycle: life, invalidated: true)
+                            return
+                        }
+                        let failure = self.indexRetry.failed()
+                        self.indexRetryTask = Task { [weak self] in
+                            do { try await Task.sleep(for: failure.delay) } catch { return }
+                            guard let self, !Task.isCancelled, self.lifecycle == life else { return }
+                            self.indexRetryTask = nil
+                            self.watchIndex(uid)
+                        }
+                        if failure.invalidates { self.changed(lifecycle: life, invalidated: true) }
+                    } else if let invalidated = self.indexRetry.invalidation(fromCache: fromCache) {
+                        self.changed(lifecycle: life, invalidated: invalidated)
+                    }
+                }
+            }
+        indexListener = (id, registration)
     }
 
     /// A listener noticed a change in membership: hide what depended on it (when the snapshot is not
@@ -242,7 +308,7 @@ final class TeamsWorkspace {
     private func changed(lifecycle life: Int, invalidated: Bool) {
         guard started, life == lifecycle else { return }
         if invalidated {
-            revision += 1; authority += 1
+            revision += 1; detailRevision += 1; authority += 1
             teams = []; detail = nil; invitationLink = ""; listed = false
         }
         scheduleRefresh()
@@ -252,6 +318,7 @@ final class TeamsWorkspace {
 
     func scheduleRefresh() {
         guard pair == nil else { return }
+        detailTask?.cancel(); detailTask = nil
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             do { try await Task.sleep(for: Self.refreshDelay) } catch { return }
@@ -263,35 +330,85 @@ final class TeamsWorkspace {
     func refresh() async {
         guard started, uid != nil, pair == nil else { return }
         revision += 1
-        let request = revision, life = lifecycle, teamID = selectedTeamID
+        detailTask?.cancel(); detailTask = nil
+        detailRevision += 1
+        let request = revision, detailRequest = detailRevision, life = lifecycle, teamID = selectedTeamID
         refreshing += 1
         defer { refreshing -= 1 }
-        let listFetch = Task { await self.attempt { () async throws -> TeamsList in try await self.call() } }
-        let detailFetch = Task {
-            await self.attempt { () async throws -> TeamDetail? in
-                if teamID.isEmpty { return nil }
-                return try await self.call("/" + Self.pathComponent(teamID)) as TeamDetail
-            }
-        }
-        let listResult = await listFetch.value, detailResult = await detailFetch.value
+        async let listFetch = attempt { () async throws -> TeamsList in try await self.call() }
+        async let detailFetch = fetchDetail(teamID)
+        let (listResult, detailResult) = await (listFetch, detailFetch)
         guard request == revision, life == lifecycle, started, !Task.isCancelled else { return }
         switch listResult {
         case let .failure(failure):
             self.listed = true
-            error = Self.code(failure); loadError = error
+            listError = Self.code(failure); error = listError; loadError = listError
             // Only a verdict hides what is shown; a connectivity failure keeps the last list and the open conversations.
-            if Self.isVerdict(error) { detail = nil; teams = []; invitationLink = "" }
+            if Self.isVerdict(error) {
+                detailRevision += 1; stopRoster(); directories = [:]
+                detail = nil; teams = []; invitationLink = ""
+            }
         case let .success(list):
             teams = list.teams; self.listed = true
-            switch detailResult {
-            case let .failure(failure):
-                error = Self.code(failure); loadError = error
-            case let .success(value):
-                detail = value; error = ""; loadError = ""
-                if let value { directories[value.team.id] = value.members }
-            }
+            if !listError.isEmpty, loadError == listError { error = ""; loadError = "" }
+            listError = ""
             // A selection follows the list: a team that is gone (left, removed, deleted) is dropped, one that merely failed to load is kept.
-            if syncSelection() { scheduleRefresh() }
+            if syncSelection() { await refreshSelectedDetail() }
+            else { applyDetail(detailResult, teamID: teamID, request: detailRequest) }
+        }
+    }
+
+    private func fetchDetail(_ teamID: String) async -> Result<TeamDetail?, Error> {
+        guard !teamID.isEmpty else { return .success(nil) }
+        return await attempt { try await self.call("/" + Self.pathComponent(teamID)) as TeamDetail }
+    }
+
+    private func scheduleDetailRefresh() {
+        detailTask?.cancel()
+        detailTask = Task { [weak self] in
+            do { try await Task.sleep(for: Self.refreshDelay) } catch { return }
+            await self?.refreshSelectedDetail()
+        }
+    }
+
+    private func refreshSelectedDetail() async {
+        guard started, pair == nil, !selectedTeamID.isEmpty else { return }
+        detailRevision += 1
+        let request = detailRevision, life = lifecycle, teamID = selectedTeamID
+        refreshing += 1
+        defer { refreshing -= 1 }
+        let result = await fetchDetail(teamID)
+        guard started, life == lifecycle, !Task.isCancelled else { return }
+        applyDetail(result, teamID: teamID, request: request, verifyIndex: true)
+    }
+
+    private func applyDetail(_ result: Result<TeamDetail?, Error>, teamID: String, request: Int, verifyIndex: Bool = false) {
+        guard request == detailRevision, selectedTeamID == teamID else { return }
+        switch result {
+        case let .failure(failure):
+            let code = Self.code(failure)
+            error = listError.isEmpty ? code : listError; loadError = error
+            if Self.isVerdict(code) {
+                detail = nil; invitationLink = ""
+                directories.removeValue(forKey: teamID)
+            }
+            if verifyIndex, ["MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "SIGN_IN_REQUIRED", "INVALID_SESSION"].contains(code) {
+                changed(lifecycle: lifecycle, invalidated: true)
+            }
+        case let .success(value):
+            if let value, value.team.id != teamID || value.team.generation != messagingTeam?.generation {
+                detail = nil; invitationLink = ""; directories.removeValue(forKey: teamID)
+                error = "STALE_MEMBERSHIP"; loadError = error
+                if verifyIndex { changed(lifecycle: lifecycle, invalidated: true) }
+                return
+            }
+            detail = value; error = listError; loadError = listError
+            if let value {
+                teams = teams.map { $0.id == teamID ? value.team : $0 }
+                messagingTeam = value.team
+                directories[teamID] = value.members
+                watchSelectedRoster(value.team)
+            }
         }
     }
 
@@ -312,10 +429,25 @@ final class TeamsWorkspace {
     func selectTeam(_ id: String) {
         guard started, id != selectedTeamID, let summary = teams.first(where: { $0.id == id }) else { return }
         remember(selection: id)
-        detail = nil; invitationLink = ""; error = ""
+        error = ""
         openMessaging(summary)
-        watchSelectedMembers()
-        scheduleRefresh()
+        scheduleDetailRefresh()
+    }
+
+    func confirmChannelAccess(team: TeamSummary, conversationId: String, channelGeneration: Int? = nil,
+                              isCurrent: () -> Bool) async -> Bool {
+        while !Task.isCancelled, isCurrent(), self.team?.id == team.id, self.team?.generation == team.generation {
+            if messaging?.revoked == true { return false }
+            if let model = messaging, model.directoryFromServer, !model.revoked, let uid,
+               let conversation = model.cache?.conversations.first(where: { $0.id == conversationId }),
+               conversation.participants.contains("user:" + uid) {
+                let current = conversation.channelGeneration(for: uid)
+                if channelGeneration == nil || current == channelGeneration { return true }
+                if let channelGeneration, current > channelGeneration { return false }
+            }
+            do { try await Task.sleep(for: .milliseconds(125)) } catch { return false }
+        }
+        return false
     }
 
     /// Run a team command: one at a time; ignored after an invalidation; refetches afterwards. `true` when applied.
@@ -324,18 +456,26 @@ final class TeamsWorkspace {
         guard started, !busy, uid != nil else { return false }
         let life = lifecycle, authorized = authority
         let action = input["action"] as? String ?? ""
+        let mutationGeneration = messagingTeam?.id == input["teamId"] as? String ? messagingTeam?.generation : nil
         busy = true; error = ""
         defer { if life == lifecycle { busy = false } }
         do {
-            let result: TeamCommandResult = try await call(body: input)
+            let path = action == "updateProfile" ? "/\(Self.pathComponent(input["teamId"] as? String ?? ""))/profile" : ""
+            let result: TeamCommandResult = try await call(path, body: input)
             guard life == lifecycle, started else { return false }
-            if action == "leave" || action == "delete" { dropSelection(); closeMessaging() }
+            if (action == "leave" || action == "delete"), let team = messagingTeam,
+               input["teamId"] as? String == team.id, mutationGeneration == team.generation,
+               authorized == authority {
+                dropSelection()
+                closeMessaging()
+            }
             guard authorized == authority else { await refresh(); return false }
+            if action == "revokeInvite", let inviteId = input["inviteId"] as? String,
+               let revokedCode = detail?.invites.first(where: { $0.id == inviteId })?.code,
+               invitationLink == TeamInvitation.link(revokedCode) { invitationLink = "" }
             if let code = result.code { invitationLink = TeamInvitation.link(code) }
             if let teamID = result.teamId, action == "create" || action == "join" {
                 remember(selection: teamID)
-                detail = nil
-                watchSelectedMembers()
             }
             await refresh()
             return true
@@ -350,11 +490,17 @@ final class TeamsWorkspace {
     func markPlatformNoticeShown() { platformNoticeShown = true }
 
     private func dropSelection() {
+        detailRevision += 1
+        stopRoster()
         selectedTeamID = ""; detail = nil; invitationLink = ""; collapsed = []
-        memberListener?.registration.remove(); memberListener = nil
     }
 
     private func remember(selection id: String) {
+        if selectedTeamID != id {
+            detailRevision += 1
+            stopRoster()
+            detail = nil; invitationLink = ""
+        }
         selectedTeamID = id
         guard let uid else { return }
         preferences.setSelectedTeam(id, uid: uid)
@@ -375,6 +521,10 @@ final class TeamsWorkspace {
         initialTeamID = ""
         if let summary = teams.first(where: { $0.id == selectedTeamID }) {
             if messagingTeam?.id != summary.id || messagingTeam?.generation != summary.generation {
+                if detail?.team.generation != summary.generation {
+                    detail = nil; directories.removeValue(forKey: summary.id)
+                    stopRoster()
+                }
                 openMessaging(summary)
             } else {
                 messagingTeam = summary
@@ -382,29 +532,78 @@ final class TeamsWorkspace {
         } else {
             closeMessaging()
         }
-        watchSelectedMembers()
         return chose
     }
 
-    /// The members listener of the selected team: a membership change refetches the detail.
-    private func watchSelectedMembers() {
-        let teamID = selectedTeamID
-        if memberListener?.teamID == teamID { return }
+    private func stopRoster() {
         memberListener?.registration.remove(); memberListener = nil
-        guard started, !teamID.isEmpty else { return }
-        let life = lifecycle
-        let registration = db.collection("teams").document(teamID).collection("members")
+        confirmedInviteRevision = nil
+        rosterRetryTask?.task.cancel(); rosterRetryTask = nil; rosterRetry.reset(); suspendedRoster = nil
+        detailTask?.cancel(); detailTask = nil
+    }
+
+    private func watchSelectedRoster(_ team: TeamSummary) {
+        if memberListener?.teamID == team.id, memberListener?.generation == team.generation { return }
+        if rosterRetryTask?.teamID == team.id, rosterRetryTask?.generation == team.generation { return }
+        if suspendedRoster?.teamID == team.id, suspendedRoster?.generation == team.generation { return }
+        stopRoster()
+        watchRoster(team)
+    }
+
+    private func watchRoster(_ team: TeamSummary) {
+        guard let uid, currentRoster(team, uid: uid) else { return }
+        let life = lifecycle, leaseID = UUID()
+        let registration = db.collection("teams").document(team.id).collection("signals").document("membership")
             .addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
-                let invalidated = snapshot?.metadata.isFromCache != false || error != nil
+                let fromCache = snapshot?.metadata.isFromCache != false
+                let failed = error != nil, retryable = error.map { ListenerRetry.allows($0) } == true
+                let stamp = (snapshot?.get("updatedAt") as? Timestamp).map { "\($0.seconds):\($0.nanoseconds)" } ?? ""
+                let inviteStamp = (snapshot?.get("inviteRevision") as? Timestamp).map { "\($0.seconds):\($0.nanoseconds)" } ?? ""
                 Task { @MainActor in
-                    guard let self, self.started, self.lifecycle == life else { return }
-                    if error != nil, self.memberListener?.teamID == teamID {
-                        self.memberListener?.registration.remove(); self.memberListener = nil
+                    guard let self, self.lifecycle == life, self.currentRoster(team, uid: uid),
+                          self.memberListener?.id == leaseID else { return }
+                    if failed {
+                        self.confirmedInviteRevision = nil
+                        let registration = self.memberListener?.registration
+                        self.memberListener = nil
+                        registration?.remove()
+                        if !retryable {
+                            self.suspendedRoster = (team.id, team.generation)
+                            self.changed(lifecycle: life, invalidated: true)
+                            return
+                        }
+                        let failure = self.rosterRetry.failed()
+                        let retry = Task { [weak self] in
+                            do { try await Task.sleep(for: failure.delay) } catch { return }
+                            guard let self, !Task.isCancelled, self.lifecycle == life else { return }
+                            self.rosterRetryTask = nil
+                            self.watchRoster(team)
+                        }
+                        self.rosterRetryTask = (team.id, team.generation, retry)
+                        if failure.invalidates { self.changed(lifecycle: life, invalidated: true) }
+                        return
                     }
-                    self.changed(lifecycle: life, invalidated: invalidated)
+                    let wasVerified = self.memberListener?.verified == true
+                    self.memberListener?.verified = !fromCache
+                    if fromCache {
+                        self.confirmedInviteRevision = nil
+                        if wasVerified { self.changed(lifecycle: life, invalidated: true) }
+                    } else {
+                        self.confirmedInviteRevision = inviteStamp
+                        self.rosterRetry.reset()
+                        if self.detail?.rosterRevision != stamp {
+                            self.detailRevision += 1
+                            self.scheduleDetailRefresh()
+                        }
+                    }
                 }
             }
-        memberListener = (teamID, registration)
+        memberListener = (team.id, team.generation, leaseID, false, registration)
+    }
+
+    private func currentRoster(_ team: TeamSummary, uid: String) -> Bool {
+        started && self.uid == uid && auth.currentUser?.uid == uid && selectedTeamID == team.id
+            && messagingTeam?.id == team.id && messagingTeam?.generation == team.generation
     }
 
     // MARK: Messaging of the selected team
@@ -412,13 +611,24 @@ final class TeamsWorkspace {
     private func openMessaging(_ team: TeamSummary) {
         guard let uid else { return }
         closeMessaging()
+        let scope = TeamCommandScope(teamId: team.id, generation: team.generation)
         let model = TeamMessagingModel(apiRoot: messagingRoot, auth: auth, db: db)
+        model.start(uid: uid, scope: scope, managedOutbox: usesAccountSenders)
+        if usesAccountSenders {
+            let senders = TeamAccountSenders.shared
+            senders.start(uid: uid, apiRoot: messagingRoot, auth: auth, db: db)
+            senders.attach(model, scope: scope, apiRoot: messagingRoot, auth: auth, db: db)
+        }
         model.onRevoked = { [weak self, weak model] in
             guard let self, let model, self.messaging === model else { return }
             self.scheduleRefresh()
         }
         messaging = model; messagingTeam = team; actionError = ""
-        model.start(uid: uid, team: team)
+        model.onThreadDenied = { [weak self, weak model] id in
+            guard let self, let model, self.messaging === model, model.selected == id else { return }
+            TeamFileStore.purge()
+        }
+        model.resumeViewing()
     }
 
     private func closeMessaging() {
@@ -430,6 +640,10 @@ final class TeamsWorkspace {
         if let model = messaging, let team = messagingTeam {
             if !model.selected.isEmpty { conversationByTeam[team.id] = model.selected }
             model.onRevoked = nil
+            model.onThreadDenied = nil
+            if usesAccountSenders {
+                TeamAccountSenders.shared.detach(model, scope: .init(teamId: team.id, generation: team.generation))
+            }
             model.stop()
         }
         messaging = nil; messagingTeam = nil
@@ -450,6 +664,12 @@ final class TeamsWorkspace {
     /// The banner's Reconnect: ask again, restart what stopped, and let the SDK reconnect.
     func reconnect() {
         guard started else { return }
+        if pair == nil, let uid {
+            indexRetryTask?.cancel(); indexRetryTask = nil; indexRetry.reset()
+            watchIndex(uid)
+            rosterRetryTask?.task.cancel(); rosterRetryTask = nil; rosterRetry.reset(); suspendedRoster = nil
+            if let team = messagingTeam, memberListener == nil { watchRoster(team) }
+        }
         scheduleRefresh()
         // A revoked model never reopens; the list says whether the team is still ours.
         if let model = messaging, model.revoked, let team = messagingTeam { openMessaging(team) } else { messaging?.reconnect() }
@@ -458,6 +678,7 @@ final class TeamsWorkspace {
     /// The app came back to the foreground: retry what is pending and refetch after a failure.
     func foregrounded() {
         guard started else { return }
+        if pair == nil && usesAccountSenders { TeamAccountSenders.shared.refresh() }
         messaging?.refresh()
         if !error.isEmpty || !loadError.isEmpty { scheduleRefresh() }
     }
@@ -502,6 +723,9 @@ final class TeamsWorkspace {
     /// conversation, team or account never sees it.
     func addFiles(_ chosen: [TeamChosenFile], to conversationID: String) {
         guard started, let model = messaging, model.selected == conversationID else { return }
+        let admission: Int?
+        do { admission = try model.writingChannelGeneration(conversationID) }
+        catch { actionError = Self.code(error); return }
         let key = draftKey(conversationID)
         var prepared = TeamAttachments.Preparation(draft: (draftFiles[key] ?? []).map(\.byteLength))
         for file in chosen { prepared.append(file) }
@@ -514,7 +738,7 @@ final class TeamsWorkspace {
             }
             guard let mime = TeamAttachments.type(name: item.name, declared: item.type) else { continue }
             let file = TeamDraftFile(uploadId: UUID().uuidString, name: name, mime: mime, byteLength: item.data.count,
-                                     voicePreview: mime == "audio/wav" ? item.data : nil)
+                                     voicePreview: mime == "audio/wav" ? item.data : nil, channelGeneration: admission)
             draftFiles[key, default: []].append(file)
             uploadSources[file.uploadId] = item.data
             startUpload(file, data: item.data, in: key, conversationID: conversationID, model: model)
@@ -535,7 +759,10 @@ final class TeamsWorkspace {
         uploads[id] = Task { [weak self] in
             defer { self?.uploads[id] = nil }
             do {
-                try await model.upload(conversationId: conversationID, uploadId: id, name: file.name, mime: file.mime, data: data) { sent in
+                try await TeamCommandFiles.shared.storeAttachmentSource(data, uid: model.uid, id: id)
+                try Task.checkCancellation()
+                try await model.upload(conversationId: conversationID, uploadId: id, name: file.name, mime: file.mime,
+                                       data: data, channelGeneration: file.channelGeneration) { sent in
                     self?.updateFile(id, in: key) { $0.sent = sent }
                 }
                 guard !Task.isCancelled else { return }
@@ -568,7 +795,14 @@ final class TeamsWorkspace {
         uploadSources.removeValue(forKey: uploadId)
         let running = uploads.removeValue(forKey: uploadId)
         running?.cancel()
-        if let model = messaging { Task { _ = await running?.value; await model.cancelUpload(uploadId) } }
+        if let model = messaging {
+            let owner = model.uid
+            Task {
+                _ = await running?.value
+                await TeamCommandFiles.shared.removeAttachmentSources(uid: owner, ids: [uploadId])
+                await model.cancelUpload(uploadId)
+            }
+        }
     }
 
     /// The files a message was sent with leave the draft; they are the message's now.
@@ -576,6 +810,36 @@ final class TeamsWorkspace {
         let key = draftKey(conversationID)
         draftFiles[key]?.removeAll { uploadIds.contains($0.uploadId) }
         if draftFiles[key]?.isEmpty == true { draftFiles.removeValue(forKey: key) }
+    }
+
+    func recoverFiles(for intent: TeamMessageIntent, ifCurrent: () -> Bool) async throws {
+        let id = intent.conversationId
+        guard let uid, let model = messaging, model.selected == id else { throw CancellationError() }
+        let admission = try model.writingChannelGeneration(id)
+        let key = draftKey(id)
+        let sources = intent.recoveryFiles ?? []
+        guard sources.count == (intent.attachments ?? []).count else { throw TeamMessageFailure(code: "ATTACHMENT_REQUIRED") }
+        var recovered: [(TeamDraftFile, Data)] = []
+        do {
+            for source in sources {
+                let data = try await TeamCommandFiles.shared.attachmentSource(uid: uid, id: source.uploadId)
+                let file = TeamDraftFile(uploadId: UUID().uuidString, name: source.name, mime: source.mime,
+                                         byteLength: data.count, voicePreview: source.mime == "audio/wav" ? data : nil,
+                                         channelGeneration: admission)
+                recovered.append((file, data))
+                try await TeamCommandFiles.shared.storeAttachmentSource(data, uid: uid, id: file.uploadId)
+            }
+            guard self.uid == uid, messaging === model, model.selected == id, key == draftKey(id),
+                  try model.writingChannelGeneration(id) == admission, ifCurrent() else { throw CancellationError() }
+        } catch {
+            await TeamCommandFiles.shared.removeAttachmentSources(uid: uid, ids: recovered.map { $0.0.uploadId })
+            throw error
+        }
+        for (file, data) in recovered {
+            draftFiles[key, default: []].append(file)
+            uploadSources[file.uploadId] = data
+            startUpload(file, data: data, in: key, conversationID: id, model: model)
+        }
     }
 
     // MARK: Messaging actions
@@ -678,6 +942,16 @@ final class TeamsWorkspace {
 
     private func attempt<T>(_ operation: @MainActor () async throws -> T) async -> Result<T, Error> {
         do { return .success(try await operation()) } catch { return .failure(error) }
+    }
+
+    func olderInvites(for team: TeamSummary, after cursor: String) async throws -> TeamInvitePage {
+        try await call(body: ["action": "listInvites", "teamId": team.id, "afterInviteId": cursor])
+    }
+
+    func channel(team: TeamSummary, op: String, fields: [String: Any] = [:]) async throws -> ChannelSettingsResult {
+        let request = fields.merging(["op": op]) { _, value in value }
+        return try await call("/messages", body: ["action": "channelSettings", "teamId": team.id,
+                                                 "generation": team.generation, "request": request])
     }
 
     private func call<T: Decodable>(_ path: String = "", body: [String: Any]? = nil) async throws -> T {

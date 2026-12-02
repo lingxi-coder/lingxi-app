@@ -149,7 +149,7 @@ test('migrate lastMessage: a repaired pointer keeps its message in step through 
   const teams = new TeamsStore(db, () => now), messages = new TeamMessagesStore(db, () => now), owner = { uid: 'owner', name: 'Owner' };
   const scope = { teamId: 'live-team', generation: 1, conversationId: 'live-chat' };
   await teams.execute(owner, { action: 'create', teamId: 'live-team', name: 'Live team' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId: 'live-team', requestId: 'invite001', role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId: 'live-team', requestId: 'invite001', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   await teams.execute({ uid: 'alice', name: 'Alice' }, { action: 'join', code, requestId: 'join-alice' });
   await messages.execute(owner, { action: 'create', ...scope, kind: 'dm', title: 'Owner and Alice', participantUids: ['owner', 'alice'] });
   await messages.execute(owner, { action: 'mutate', ...scope, messageId: 'message01', changeId: 'change001', operation: 'create', text: 'First   message\nsecond line' });

@@ -1,6 +1,15 @@
 {
   "valid": [
     {
+      "url": "https://lingxios.net/open/team/join-channel?team=team-aaaa&conversation=room-bbbb&code=aB0_aB0_aB0_aB0_aB0_aB0_aB0_aB0-",
+      "route": "team/join-channel",
+      "params": {
+        "team": "team-aaaa",
+        "conversation": "room-bbbb",
+        "code": "aB0_aB0_aB0_aB0_aB0_aB0_aB0_aB0-"
+      }
+    },
+    {
       "url": "lingxi://remote/Hk3xQ9vR2mT7wL1pZ8cN4a/11111111-2222-4333-8444-555555555555",
       "route": "remote/Hk3xQ9vR2mT7wL1pZ8cN4a/11111111-2222-4333-8444-555555555555"
     },
@@ -213,6 +222,9 @@
     }
   ],
   "invalid": [
+    "lingxi://team/join-channel?team=team-aaaa&conversation=room-bbbb&code=short",
+    "lingxi://team/join-channel?team=team-aaaa&code=aB0_aB0_aB0_aB0_aB0_aB0_aB0_aB0-",
+    "lingxi://team/join-channel?team=team-aaaa&conversation=room-bbbb&code=aB0_aB0_aB0_aB0_aB0_aB0_aB0_aB0-&workspace=unexpected",
     "lingxi://session/abc",
     "https://lingxios.net/open/session/abc?workspace=global",
     "lingxi://session/abc?mode=Chat",

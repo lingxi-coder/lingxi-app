@@ -26,7 +26,7 @@ beforeEach(async () => {
   teams = new TeamsStore(db);
   eligibility = new TeamMarketEligibilityStore(db);
   await teams.execute(owner, { action: 'create', teamId, name: 'Market eligibility fixture' });
-  const invite = await teams.execute(owner, { action: 'invite', teamId, requestId: randomUUID(), role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const invite = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: randomUUID(), role: 'member', maxUses: 10, ttlSeconds: 3600 });
   inviteCode = invite.code;
   await teams.execute(member, { action: 'join', code: inviteCode, requestId: randomUUID() });
 });
@@ -56,11 +56,12 @@ test('market eligibility emulator: authoritative membership permits current memb
 
 test('market eligibility emulator: publish permission follows actual owner/admin role changes, not membership alone', options, async () => {
   const original = await lookup(); denied(await lookup(member, 'publish'));
-  await teams.execute(owner, { action: 'role', teamId, uid: member.uid, generation: 1, role: 'admin' });
+  await teams.execute(owner, { action: 'role', teamId, uid: member.uid, generation: 1, role: 'admin',
+    duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 0 });
   const promoted = await lookup(member, 'publish');
   assert.equal(promoted.eligible, true); assert.equal(promoted.memberGeneration, 1);
   assert.ok(promoted.policyRevision > original.policyRevision, 'role commit invalidates the old policy revision');
-  await teams.execute(owner, { action: 'role', teamId, uid: member.uid, generation: 1, role: 'member' });
+  await teams.execute(owner, { action: 'role', teamId, uid: member.uid, generation: 1, role: 'member', duties: [], expectedDutyRevision: 1 });
   const demoted = await lookup(member, 'publish'); denied(demoted);
   assert.ok(demoted.policyRevision > promoted.policyRevision); assert.equal((await lookup()).eligible, true);
 });
@@ -124,7 +125,8 @@ test('market eligibility emulator: authenticated handler forwards read/publish i
     return value;
   };
   assert.equal((await request('read')).eligible, true); denied(await request('publish'));
-  await teams.execute(owner, { action: 'role', teamId, uid: member.uid, generation: 1, role: 'admin' });
+  await teams.execute(owner, { action: 'role', teamId, uid: member.uid, generation: 1, role: 'admin',
+    duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 0 });
   assert.equal((await request('publish')).eligible, true);
   await teams.execute(owner, { action: 'remove', teamId, uid: member.uid, generation: 1 });
   denied(await request('read')); denied(await request('publish'));

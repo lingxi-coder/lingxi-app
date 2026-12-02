@@ -6,14 +6,14 @@ import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
 import { doc, getDoc, setDoc, getDocs, collection } from 'firebase/firestore';
-import { createTeamsHandler, TeamsStore } from '../src/teams.mjs';
+import { cleanTeamMembershipPage, createTeamsHandler, reconcileTeamMembershipCleanups, TeamsStore } from '../src/teams.mjs';
 
 const projectId = 'demo-lingxi-teams-t0', options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
 let app, db, environment, store, now;
 const owner = { uid: 'owner', name: 'Owner' }, alice = { uid: 'alice', name: 'Alice' };
 const teamId = 'members-team';
 const create = () => store.execute(owner, { action: 'create', teamId, name: 'Fixture team' });
-const invite = (overrides = {}, actor = owner) => store.execute(actor, { action: 'invite', teamId,
+const invite = (overrides = {}, actor = owner) => store.execute(actor, { action: 'invite', name: 'Fixture invitation', teamId,
   requestId: 'request01', role: 'member', maxUses: 10, ttlSeconds: 3600, ...overrides });
 const join = (code, user = alice, requestId = randomUUID()) => store.execute(user, { action: 'join', code, requestId });
 const client = uid => environment.authenticatedContext(uid).firestore();
@@ -33,7 +33,7 @@ after(async () => { await environment?.cleanup(); await db?.terminate(); if (app
 
 test('T1: team creation is idempotent, indexed and cannot overwrite another owner', options, async () => {
   await create(); await create();
-  assert.deepEqual((await store.list(owner.uid)).teams, [{ id: teamId, name: 'Fixture team', memberCount: 1, role: 'owner', generation: 1 }]);
+  assert.deepEqual((await store.list(owner.uid)).teams, [{ id: teamId, name: 'Fixture team', memberCount: 1, role: 'owner', generation: 1, duties: ['editProfile','manageMembers','manageInvites','assignChannelDuties'] }]);
   await assert.rejects(store.execute(alice, { action: 'create', teamId, name: 'Fixture team' }), { code: 'TEAM_ID_CONFLICT' });
   assert.equal((await store.detail(owner.uid, teamId)).members.length, 1);
 });
@@ -56,8 +56,29 @@ test('T1: expired and revoked invitations cannot create membership', options, as
 });
 test('T1: removal denies the very next SDK read, rejoin increments the durable epoch', options, async () => {
   await create(); const { code } = await invite(); await join(code, alice, 'join-req-01');
+  const channel = db.doc(`teams/${teamId}/conversations/member-removal`);
+  const pending = db.doc(`teams/${teamId}/channelApplications/waiting-on-invite`);
+  const signal = doc(client(alice.uid), `teams/${teamId}/signals/membership`);
+  const initialStamp = (await assertSucceeds(getDoc(signal))).get('updatedAt');
+  const revision = `${initialStamp.seconds}:${initialStamp.nanoseconds}`;
+  assert.equal((await store.detail(owner.uid, teamId)).rosterRevision, revision);
+  await channel.set({ kind: 'channel', memberUids: [owner.uid, alice.uid], participants: ['user:owner', 'user:alice'],
+    channelGrants: { 'user:alice': { generation: 1, duties: ['managePosting'], delegate: false } },
+    posting: { mode: 'posts', senders: 'selected', selected: ['user:owner', 'user:alice'], replies: 'none' } });
+  await pending.set({ uid: alice.uid, generation: 1, status: 'pending' });
   await assertSucceeds(getDoc(doc(client(alice.uid), `teams/${teamId}`)));
+  await assertSucceeds(getDoc(doc(client(alice.uid), channel.path)));
   await store.execute(owner, { action: 'remove', teamId, uid: alice.uid, generation: 1 });
+  assert.notEqual((await store.detail(owner.uid, teamId)).rosterRevision, revision);
+  await assertFails(getDoc(signal));
+  await assertFails(getDoc(doc(client(alice.uid), channel.path)));
+  await assert.rejects(join(code), { code: 'TEAM_MEMBERSHIP_CLEANUP_PENDING' });
+  assert.deepEqual(await cleanTeamMembershipPage(db, teamId, alice.uid, 1, 0), { pending: false });
+  assert.equal((await pending.get()).exists, false);
+  assert.deepEqual((await channel.get()).data(), {
+    kind: 'channel', memberUids: [owner.uid], participants: ['user:owner'], channelGrants: {},
+    posting: { mode: 'posts', senders: 'selected', selected: ['user:owner'], replies: 'none' },
+  });
   await assertFails(getDoc(doc(client(alice.uid), `teams/${teamId}`)));
   await assertFails(getDocs(collection(client(alice.uid), `teams/${teamId}/members`)));
   await assert.rejects(store.detail(alice.uid, teamId), { code: 'MEMBERSHIP_REQUIRED' });
@@ -67,19 +88,75 @@ test('T1: removal denies the very next SDK read, rejoin increments the durable e
   await assert.rejects(join(code, alice, 'join-req-01'), { code: 'STALE_MEMBERSHIP' });
   assert.equal((await db.doc(`teams/${teamId}/membershipEpochs/alice`).get()).data().generation, 2);
   await assertSucceeds(getDoc(doc(client(alice.uid), `teams/${teamId}`)));
+  await assertFails(getDoc(doc(client(alice.uid), channel.path)));
   await assert.rejects(store.execute(owner, { action: 'remove', teamId, uid: alice.uid, generation: 1 }), { code: 'STALE_MEMBERSHIP' });
-  await assert.rejects(store.execute(owner, { action: 'role', teamId, uid: alice.uid, generation: 1, role: 'admin' }), { code: 'STALE_MEMBERSHIP' });
+  await assert.rejects(store.execute(owner, { action: 'role', teamId, uid: alice.uid, generation: 1, role: 'admin',
+    duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 0 }), { code: 'STALE_MEMBERSHIP' });
 });
 test('T1: role hierarchy prevents escalation and protects the owner', options, async () => {
   await create(); const { code } = await invite(); await join(code);
   await assert.rejects(invite({ requestId: 'request02' }, alice), { code: 'ROLE_REQUIRED' });
-  await store.execute(owner, { action: 'role', teamId, uid: alice.uid, generation: 1, role: 'admin' });
+  await store.execute(owner, { action: 'role', teamId, uid: alice.uid, generation: 1, role: 'admin',
+    duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 0 });
   assert.equal((await store.list(alice.uid)).teams[0].role, 'admin');
+  const ownerInvite = await invite({ role: 'admin', requestId: 'owner-invite' });
+  assert.equal((await store.detail(owner.uid, teamId)).invites.some(link => link.code === ownerInvite.code), true);
+  assert.deepEqual((await store.detail(alice.uid, teamId)).invites.map(link => link.code), [code]);
   await assert.rejects(invite({ role: 'admin' }, alice), { code: 'ROLE_REQUIRED' });
-  await assert.rejects(store.execute(alice, { action: 'role', teamId, uid: alice.uid, generation: 1, role: 'admin' }), { code: 'ROLE_REQUIRED' });
+  await assert.rejects(store.execute(alice, { action: 'role', teamId, uid: alice.uid, generation: 1, role: 'admin',
+    duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 1 }), { code: 'ROLE_REQUIRED' });
   await assert.rejects(store.execute(alice, { action: 'remove', teamId, uid: owner.uid, generation: 1 }), { code: 'ROLE_REQUIRED' });
   await assert.rejects(store.execute(owner, { action: 'leave', teamId, generation: 1 }), { code: 'OWNER_CANNOT_LEAVE' });
   await assert.rejects(store.execute(alice, { action: 'delete', teamId }), { code: 'OWNER_REQUIRED' });
+});
+test('team invite history pages tied timestamps and validates role and team scope for cursors', options, async () => {
+  await create();
+  const { code } = await invite();
+  await join(code);
+  const role = (duties, expectedDutyRevision) => store.execute(owner,
+    { action: 'role', teamId, uid: alice.uid, generation: 1, role: 'admin', duties, expectedDutyRevision });
+  await role(['manageInvites'], 0);
+
+  const ids = Array.from({ length: 53 }, (_, row) => (53 - row).toString(16).padStart(64, '0'));
+  const adminId = 'a'.repeat(64), foreignId = 'f'.repeat(64);
+  const records = db.doc(`teams/${teamId}`).collection('invites');
+  const link = { name: 'Seeded invite', code: 'a'.repeat(32), createdAt: new Date(now + 1),
+    expiresAt: new Date(now + 3_600_000), maxUses: 10, uses: 0, revoked: false };
+  const fixture = db.batch();
+  for (const id of ids) fixture.set(records.doc(id), { ...link, role: 'member' });
+  fixture.set(records.doc(adminId), { ...link, role: 'admin' });
+  fixture.set(db.doc(`teams/another-team/invites/${foreignId}`), { ...link, role: 'member' });
+  await fixture.commit();
+
+  const first = await store.detail(alice.uid, teamId);
+  assert.deepEqual(first.invites.map(invite => invite.id), ids.slice(0, 50));
+  assert.equal(first.nextInviteId, ids[49]);
+  const fullAccess = await store.detail(owner.uid, teamId);
+  assert.equal(fullAccess.invites[0].id, adminId);
+  assert.equal(fullAccess.nextInviteId, ids[48]);
+
+  const handler = createTeamsHandler({ store, verifyToken: async uid => ({ uid }) });
+  const next = afterInviteId => handler(new Request('https://fixture.invalid/v1/teams', {
+    method: 'POST', headers: { Authorization: `Bearer ${alice.uid}` },
+    body: JSON.stringify({ action: 'listInvites', teamId, afterInviteId }),
+  }));
+  for (const invalid of [adminId, foreignId]) {
+    const blocked = await next(invalid);
+    assert.equal(blocked.status, 404);
+    assert.deepEqual(await blocked.json(), { error: { code: 'INVITE_UNAVAILABLE' } });
+  }
+  await store.execute(alice, { action: 'revokeInvite', teamId, inviteId: first.nextInviteId });
+  const response = await next(first.nextInviteId);
+  assert.equal(response.status, 200);
+  const last = await response.json();
+  assert.equal(Object.hasOwn(last, 'nextInviteId'), false);
+  assert.deepEqual(last.invites.slice(0, -1).map(invite => invite.id), ids.slice(50));
+  assert.equal(last.invites.at(-1).code, code);
+
+  await role([], 1);
+  const denied = await next(first.nextInviteId);
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { error: { code: 'ROLE_REQUIRED' } });
 });
 test('M3-3: the owner hands the team to a current member and stays as an admin; only an owner can, and asking again changes nothing', options, async () => {
   const bob = { uid: 'bob', name: 'Bob' }, roles = async () => Object.fromEntries((await store.detail(owner.uid, teamId)).members.map(member => [member.uid, member.role]));
@@ -99,7 +176,8 @@ test('M3-3: the owner hands the team to a current member and stays as an admin; 
   // The new owner has the owner's rights and duties, and the earlier one an admin's.
   await assert.rejects(store.execute(owner, { action: 'delete', teamId }), { code: 'OWNER_REQUIRED' });
   await assert.rejects(store.execute(alice, { action: 'leave', teamId, generation: 1 }), { code: 'OWNER_CANNOT_LEAVE' });
-  await store.execute(alice, { action: 'role', teamId, uid: bob.uid, generation: 1, role: 'admin' });
+  await store.execute(alice, { action: 'role', teamId, uid: bob.uid, generation: 1, role: 'admin',
+    duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 0 });
   await store.execute(owner, { action: 'leave', teamId, generation: 1 });
   assert.deepEqual(await store.execute(alice, { action: 'handOver', teamId, uid: bob.uid, generation: 1 }), { ok: true });
   assert.deepEqual(Object.fromEntries((await store.detail(bob.uid, teamId)).members.map(member => [member.uid, member.role])), { alice: 'admin', bob: 'owner' });
@@ -109,6 +187,52 @@ test('T1: leave preserves the epoch, and stale leave cannot remove a rejoin', op
   await store.execute(alice, { action: 'leave', teamId, generation: 1 });
   assert.equal((await join(code)).generation, 2);
   await assert.rejects(store.execute(alice, { action: 'leave', teamId, generation: 1 }), { code: 'STALE_MEMBERSHIP' });
+});
+
+test('team membership cleanup advances in bounded pages and ignores re-delivered work', options, async () => {
+  await create();
+  const { code } = await invite();
+  await join(code);
+  const root = db.doc(`teams/${teamId}`), job = root.collection('membershipCleanups').doc(alice.uid);
+  const batch = db.batch();
+  const room = { kind: 'channel', memberUids: [owner.uid, alice.uid],
+    participants: ['user:owner', 'user:alice'], channelMemberGenerations: { 'user:owner': 1, 'user:alice': 3 } };
+  for (let index = 0; index < 35; index++) {
+    batch.set(root.collection('conversations').doc(`room-${String(index).padStart(3, '0')}`), room);
+    batch.set(root.collection('channelApplications').doc(`app-${index}`), { uid: alice.uid, generation: 1, status: 'pending' });
+  }
+  await batch.commit();
+  await store.execute(alice, { action: 'leave', teamId, generation: 1 });
+  assert.equal((await job.get()).get('page'), 0);
+  const residual = root.collection('conversations').where('memberUids', 'array-contains', alice.uid);
+  assert.equal((await residual.get()).size, 35);
+  assert.deepEqual(await cleanTeamMembershipPage(db, teamId, alice.uid, 1, 0), { pending: true });
+  assert.equal((await residual.get()).size, 3);
+  assert.equal(await cleanTeamMembershipPage(db, teamId, alice.uid, 1, 0), undefined);
+  await assert.rejects(join(code), { code: 'TEAM_MEMBERSHIP_CLEANUP_PENDING' });
+  // The continuation event never arrives. The scheduled worker sees the persisted page independently.
+  assert.deepEqual(await reconcileTeamMembershipCleanups(db, 1), { attempted: 1, failed: 0 });
+  assert.deepEqual(await reconcileTeamMembershipCleanups(db, 1), { attempted: 0, failed: 0 });
+  assert.equal((await residual.get()).size, 0);
+  assert.equal((await root.collection('channelApplications').get()).size, 0);
+  assert.equal((await root.collection('conversations').doc('room-000').collection('channelEpochs').doc(alice.uid).get()).get('generation'), 4);
+  assert.equal((await join(code)).generation, 2);
+  assert.equal(await cleanTeamMembershipPage(db, teamId, alice.uid, 1, 1), undefined);
+});
+
+test('team invite updates publish an invitation revision and two-step join is tied to the expected team', options, async () => {
+  await create();
+  const initial = await store.detail(owner.uid, teamId);
+  const { code } = await invite();
+  const first = await store.detail(owner.uid, teamId);
+  assert.notEqual(first.inviteRevision, initial.inviteRevision);
+  await assert.rejects(store.execute(alice, { action: 'join', code, requestId: 'continue-team', expectedTeamId: 'unrelated-team' }),
+    { code: 'INVITE_UNAVAILABLE' });
+  await store.execute(alice, { action: 'join', code, requestId: 'continue-team', expectedTeamId: teamId });
+  const second = await store.detail(owner.uid, teamId);
+  assert.notEqual(second.inviteRevision, first.inviteRevision);
+  await store.execute(owner, { action: 'revokeInvite', teamId, inviteId: first.invites[0].id });
+  assert.notEqual((await store.detail(owner.uid, teamId)).inviteRevision, second.inviteRevision);
 });
 test('T1: team deletion atomically removes all indexes and blocks old invites and nested reads', options, async () => {
   await create(); const { code } = await invite(); await join(code);
@@ -168,7 +292,8 @@ test('team profiles are private, versioned, and shared with every current member
   const { code } = await invite();
   await join(code, alice);
   await join(code, admin);
-  await store.execute(owner, { action: 'role', teamId, uid: admin.uid, generation: 1, role: 'admin' });
+  await store.execute(owner, { action: 'role', teamId, uid: admin.uid, generation: 1, role: 'admin',
+    duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 0 });
   assert.deepEqual((await store.detail(alice.uid, teamId)).profile, { avatar: null, description: '', version: 0 });
   const handle = createTeamsHandler({ store, verifyToken: async uid => ({ uid }) });
   const path = `/v1/teams/${teamId}/profile`;
@@ -212,7 +337,8 @@ test('team removal requires every published Bot to be paused or handed over, inc
   await join(code, alice);
   await join(code, admin);
   await join(code, bob);
-  await store.execute(owner, { action: 'role', teamId, uid: admin.uid, generation: 1, role: 'admin' });
+  await store.execute(owner, { action: 'role', teamId, uid: admin.uid, generation: 1, role: 'admin',
+    duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 0 });
   const target = { teamId, uid: alice.uid, generation: 1 };
   const stop = (botId, revision, actor = admin) => store.execute(actor, { action: 'pauseRemovalBot', ...target, actorGeneration: 1, botId, revision });
   const blockers = () => store.execute(admin, { action: 'removalBlockers', ...target });
@@ -233,6 +359,7 @@ test('team removal requires every published Bot to be paused or handed over, inc
     { id: privateBot.id, name: 'Private Bot', revision: 1 }, { id: otherBot.id, name: 'Second Bot', revision: 1 },
   ]);
   await assert.rejects(remove(), { code: 'TEAM_MEMBER_HAS_BOTS' });
+  await assert.rejects(store.execute(alice, { action: 'leave', teamId, generation: 1 }), { code: 'TEAM_MEMBER_HAS_BOTS' });
   await assert.rejects(stop(privateBot.id, 1, bob), { code: 'ROLE_REQUIRED' });
   await assert.rejects(store.execute(admin, { action: 'pauseRemovalBot', ...target, uid: owner.uid,
     actorGeneration: 1, botId: privateBot.id, revision: 1 }), { code: 'ROLE_REQUIRED' });
@@ -253,4 +380,29 @@ test('team removal requires every published Bot to be paused or handed over, inc
   assert.deepEqual(await remove(), { ok: true });
   assert.equal((await otherBot.get()).data().identity.state, 'published');
   assert.equal((await store.detail(admin.uid, teamId)).members.some(member => member.uid === alice.uid), false);
+});
+
+test('team settings profile duty grants and revokes independently through HTTP', options, async () => {
+  await create();
+  await join((await invite()).code);
+  const handler = createTeamsHandler({ store, verifyToken: async token => token === owner.uid ? owner : alice });
+  const post = (actor, input, path = '') => handler(new Request(`https://example.test/v1/teams${path}`, {
+    method: 'POST', headers: { Authorization: `Bearer ${actor.uid}` }, body: JSON.stringify(input),
+  }));
+  const role = (duties, expectedDutyRevision) => post(owner,
+    { action: 'role', teamId, uid: alice.uid, generation: 1, role: 'admin', duties, expectedDutyRevision });
+  const edit = (version, description) => post(alice, {
+    action: 'updateProfile', generation: 1, teamId, version, changes: { description },
+  }, `/${teamId}/profile`);
+  assert.equal((await role(['editProfile'], 0)).status, 200);
+  assert.equal((await edit(0, 'New introduction')).status, 200);
+  assert.equal((await store.detail(owner.uid, teamId)).profile.description, 'New introduction');
+  assert.equal((await post(alice, { action: 'invite', teamId, name: 'Independent duty', role: 'member',
+    requestId: 'limited-admin', ttlSeconds: 3600, maxUses: 1 })).status, 403);
+  assert.equal((await role([], 1)).status, 200);
+  const stale = await role(['editProfile', 'manageInvites'], 1);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).error.code, 'DUTIES_CHANGED');
+  assert.equal((await edit(1, 'Stale view')).status, 403);
+  assert.equal((await store.detail(owner.uid, teamId)).profile.description, 'New introduction');
 });

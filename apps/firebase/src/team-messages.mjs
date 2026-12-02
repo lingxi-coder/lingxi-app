@@ -15,6 +15,7 @@ import { recallAttachments } from './team-attachments.mjs';
 import { mentionEntitiesSchema, mentionFields, mentionMemberRefs, preserveMentionEntities, validMentionEntities } from './team-mentions.mjs';
 import { serviceMessageActions, serviceScope } from './hosted-bot-service.mjs';
 import { recalled } from './reply-rounds.mjs';
+import { requireChannelGeneration } from './team-duties.mjs';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
 const uid = z.string().min(1).max(128).regex(/^[^/\u0000-\u001f\u007f]+$/u);
@@ -32,7 +33,8 @@ export const messageCommand = z.discriminatedUnion('action', [
   z.object({ action: z.literal('postHistory'), ...thread, postId: id, before: cursor.optional() }).strict(),
   z.object({ action: z.literal('postInteraction'), ...thread, postId: id, liked: z.boolean().optional() }).strict(),
   z.object({ action: z.literal('mutate'), ...thread, messageId: id, changeId: id,
-    operation: z.enum(['create', 'edit', 'recall']), channelMode: z.enum(['chat', 'posts']).optional(), text: z.string(), replyTo: id.optional(), mentionEntities: mentionEntitiesSchema.optional(), formats: messageFormatsSchema.optional() }).strict()
+    operation: z.enum(['create', 'edit', 'recall']), channelMode: z.enum(['chat', 'posts']).optional(),
+    channelGeneration: scope.generation.optional(), text: z.string(), replyTo: id.optional(), mentionEntities: mentionEntitiesSchema.optional(), formats: messageFormatsSchema.optional() }).strict()
     .refine(value => value.operation === 'recall' ? value.text === '' : text.safeParse(value.text).success)
     .refine(value => validMentionEntities(value.text, value.mentionEntities) && validMessageFormats(value.text, value.formats))
     .refine(value => value.operation === 'create' || value.replyTo === undefined),
@@ -188,7 +190,7 @@ export class TeamMessagesStore {
       }
       if (!c.participants.includes(`user:${user.uid}`)) fail(403, 'CONVERSATION_REQUIRED');
       if (c.kind === 'bot_dm' && input.operation === 'create') fail(400, 'SUBMIT_REQUIRED');
-      if (share) await confirmShareDelivery(tx, teamRef, c, input, user.uid, share);
+      const activateShare = share ? await confirmShareDelivery(tx, teamRef, c, input, user.uid, share) : undefined;
       const msgRef = ref.collection('messages').doc(input.messageId), changeRef = ref.collection('changes').doc(input.changeId);
       const [existing, receipt] = await tx.getAll(msgRef, changeRef);
       const m = existing.data(), old = receipt.data();
@@ -201,10 +203,13 @@ export class TeamMessagesStore {
       if (old) {
         if (old.messageId !== input.messageId || old.operation !== input.operation || old.actorUid !== user.uid
           || old.generation !== input.generation || old.textDigest !== textDigest || old.mentionDigest !== mentionDigest || old.formatDigest !== formatDigest
+          || (old.channelGeneration !== undefined && old.channelGeneration !== input.channelGeneration)
           || (input.operation === 'create' && (m?.author.kind !== 'user' || m.author.uid !== user.uid || m.kind !== (visualization ? 'visualization' : 'text')
             || (m.replyTo ?? null) !== (input.replyTo ?? null)))) fail(409, 'MESSAGE_ID_CONFLICT');
+        if (input.operation === 'create' && !m.recalled) activateShare?.();
         return { messageId: input.messageId, changeId: input.changeId, changeSeq: old.seq };
       }
+      const channelGeneration = requireChannelGeneration(c, user.uid, input.channelGeneration, fail);
       if (input.operation === 'create' && existing.exists) fail(409, 'MESSAGE_ID_CONFLICT');
       if (input.operation !== 'create' && (!m || m.author.kind !== 'user' || m.author.uid !== user.uid)) fail(403, 'MESSAGE_AUTHOR_REQUIRED');
       if (m?.recalled) fail(409, 'MESSAGE_RECALLED');
@@ -226,10 +231,11 @@ export class TeamMessagesStore {
         replied = replyRefs.length ? reads[0].data() : undefined;
       }
       const channelContent = input.operation === 'create'
-        ? channelMessageFields(c, `user:${user.uid}`, replied, input.replyTo, input.channelMode, fail) : {};
+        ? await channelMessageFields(tx, ref, c, `user:${user.uid}`,
+          { replied, replyTo: input.replyTo, expectedMode: input.channelMode, failWith: fail }) : {};
       const releaseFiles = input.operation === 'recall' ? await recallAttachments(tx, teamRef, m, clock) : () => {};
       // A recalled message takes its round and its waiting tasks with it.
-      const recall = input.operation === 'recall' ? await recalled(tx, teamRef, input.messageId, m) : { write() {} };
+      const recall = input.operation === 'recall' ? await recalled(tx, teamRef, ref.id, input.messageId, m) : { write() {} };
       // A new message also goes to the Chat's Bots that answer unasked; each one's host decides whether it does.
       const unasked = input.operation === 'create' ? await new SharedBotsStore(this.db, this.clock).optionalTasks(tx, teamRef, c,
         input, { uid: user.uid, generation: input.generation }, [], clock, replied) : { write() {} };
@@ -237,7 +243,8 @@ export class TeamMessagesStore {
       if (!Number.isSafeInteger(changeSeq) || !Number.isSafeInteger(seq)) fail(409, 'CURSOR_LIMIT');
       const now = new Date(clock);
       const change = { seq: changeSeq, messageId: input.messageId, operation: input.operation,
-        actorUid: user.uid, generation: input.generation, textDigest, ...(mentionDigest ? { mentionDigest } : {}), ...(formatDigest ? { formatDigest } : {}), at: now };
+        actorUid: user.uid, generation: input.generation, ...(channelGeneration ? { channelGeneration } : {}),
+        textDigest, ...(mentionDigest ? { mentionDigest } : {}), ...(formatDigest ? { formatDigest } : {}), at: now };
       const update = { lastChangeSeq: changeSeq, lastChange: { id: input.changeId, seq: changeSeq } };
       if (input.operation === 'create') {
         const author = { kind: 'user', uid: user.uid };
@@ -249,6 +256,7 @@ export class TeamMessagesStore {
           ...(share ? { resourceRef: share.reference, resourceGrant: share.grant } : {}),
           ...(visualization ? { visualization } : {}),
           ...(input.replyTo ? { replyTo: input.replyTo } : {}), createdAt: now, changeSeq, changeId: input.changeId });
+        activateShare?.();
         activateVisualization?.();
         countPostReply(tx, ref, channelContent.postId);
         unasked.write(seq);
@@ -274,6 +282,6 @@ export class TeamMessagesStore {
       }
       tx.update(ref, update); tx.create(changeRef, change); releaseFiles(); recall.write(clock);
       return { messageId: input.messageId, changeId: input.changeId, changeSeq };
-    }, input.action === 'readStates' ? { readOnly: true } : undefined);
+    }, ['list', 'readStates', 'postHistory', 'history', 'sync'].includes(input.action) ? { readOnly: true } : undefined);
   }
 }

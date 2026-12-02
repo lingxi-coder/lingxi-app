@@ -106,6 +106,15 @@ class TabShellState(selected: AppTab = AppTab.Chats, settingsOrigin: AppTab? = n
     var teamsJoinCode: String? by mutableStateOf(null)
         private set
 
+    internal var channelInvite: com.lingxi.code.teams.ChannelInviteIntent? by mutableStateOf(null)
+        private set
+
+    internal fun requestChannelInvite(invite: com.lingxi.code.teams.ChannelInviteIntent) {
+        channelInvite = invite
+        selected = AppTab.Teams
+    }
+    internal fun consumeChannelInvite() { channelInvite = null }
+
     /** Select Bots and open the computer (or the session on it) a link or a notification names. */
     fun requestBots(hostId: String, sessionId: String?) {
         botsRequest = BotsRequest(nextId(), hostId, sessionId)
@@ -122,13 +131,13 @@ class TabShellState(selected: AppTab = AppTab.Chats, settingsOrigin: AppTab? = n
         selected = AppTab.Teams
     }
 
-    internal data class InboxTeamRequest(val id: Long, val teamId: String, val conversationId: String, val generation: Long)
+    internal data class InboxTeamRequest(val id: Long, val teamId: String, val conversationId: String, val generation: Long, val messageId: String?)
 
     internal var inboxTeamRequest: InboxTeamRequest? by mutableStateOf(null)
         private set
 
-    internal fun openInboxTeam(teamId: String, conversationId: String, generation: Long) {
-        inboxTeamRequest = InboxTeamRequest(nextId(), teamId, conversationId, generation)
+    internal fun openInboxTeam(teamId: String, conversationId: String, generation: Long, messageId: String? = null) {
+        inboxTeamRequest = InboxTeamRequest(nextId(), teamId, conversationId, generation, messageId)
         selected = AppTab.Teams
     }
 

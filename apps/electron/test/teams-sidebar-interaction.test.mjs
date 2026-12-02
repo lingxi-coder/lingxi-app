@@ -27,6 +27,14 @@ test('Team settings opens from the home gear and menu, keeps the chat draft and 
   assert.equal((await runFixture({ LINGXI_TEST_TEAM_SETTINGS: '1' })).teamSettings, true);
 });
 
+test('Team invitation from Unified Inbox Home opens the latest confirmation without joining', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_TEAM_INVITE_INBOX: '1' })).unifiedInboxTeamInvite, true);
+});
+
+test('Desktop opens Friend links from Inbox Home, fences a delayed row, and links to older rooms in the current Team', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_COLLABORATION_ROUTING: '1' })).collaborationRouting, true);
+});
+
 async function runFixture(fixtureEnv = {}) {
   const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const fixtureRoot = join(root, 'test/fixtures');

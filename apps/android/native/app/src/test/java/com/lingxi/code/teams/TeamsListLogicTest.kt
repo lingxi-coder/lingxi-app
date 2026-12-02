@@ -57,6 +57,20 @@ class TeamsListLogicTest {
         }
     }
 
+    @Test fun indexedLabelsKeepDirectoryFallbacksAndExistingDuplicateOrder() {
+        val member = TeamMember("peer", "", "member", 1)
+        val helper = bots.first { it.sharedBotId == "sharedbot_helper" }
+        val dm = TeamMessageConversation("dm", "dm", "", listOf("user:$uid", "user:peer"), 0, 0, 0)
+        val bot = TeamMessageConversation("bot", "bot_dm", "", listOf("user:peer", "shared_bot:sharedbot_helper"), 0, 0, 0, listOf("sharedbot_helper"))
+        val first = TeamMessageConversation("channel", "channel", "First", emptyList(), 0, 0, 0)
+        val second = first.copy(title = "Second")
+        val strings = TeamsVectors.strings(true)
+
+        val labels = TeamsListLogic.conversationLabels(listOf(dm, bot, first, second), listOf(member, member.copy(displayName = "Wrong name")),
+            uid, listOf(helper, helper.copy(name = "Wrong Bot")), strings)
+        assertEquals(mapOf("dm" to strings.member, "bot" to "Helper · ${strings.member}", "channel" to "Second"), labels)
+    }
+
     @Test fun defaultConversationTitleIsAlwaysEnglishAndCutAtTheLimit() {
         root.getJSONArray("defaultConversationTitle").objects().forEach { row ->
             assertEquals(row.getString("expect"), TeamsListLogic.defaultConversationTitle(TeamsVectors.strings(row.getJSONArray("uids")), members, uid, row.getInt("limit")))

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { digest, millis } from './inbox-model.mjs';
 import { invitationId, markNotificationSeen, notifications, runNotificationTransaction } from './notifications.mjs';
 
-export const manager = member => ['owner', 'admin'].includes(member?.role);
+import { hasTeamDuty } from './team-duties.mjs';
 export const pairKey = (a, b) => createHash('sha256').update((a < b ? [a, b] : [b, a]).join('|')).digest('hex');
 
 export async function offerHasAuthority(tx, db, uid, offerId, offer) {
@@ -13,7 +13,7 @@ export async function offerHasAuthority(tx, db, uid, offerId, offer) {
     team, team.collection('members').doc(from), team.collection('members').doc(uid),
     db.doc(`friendships/${pairKey(uid, from)}`), db.doc(`users/${from}/blocks/${uid}`), db.doc(`users/${uid}/blocks/${from}`));
   return teamDoc.data()?.state === 'active' && !['pair', 'service'].includes(teamDoc.data().kind) &&
-    manager(sender.data()) && (offer.fromGeneration === undefined || sender.data().generation === offer.fromGeneration) &&
+    hasTeamDuty(sender.data(), 'manageInvites') && (offer.fromGeneration === undefined || sender.data().generation === offer.fromGeneration) &&
     !recipient.exists && friendship.data()?.state === 'friends' &&
     (offer.friendshipTeamId === undefined || friendship.data().teamId === offer.friendshipTeamId) &&
     !fromBlock.exists && !toBlock.exists;

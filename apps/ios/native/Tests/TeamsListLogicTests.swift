@@ -135,6 +135,22 @@ final class TeamsListLogicTests: XCTestCase {
         }
     }
 
+    func testIndexedLabelsKeepDirectoryFallbacksAndFirstMatchingRows() throws {
+        let member = TeamMember(uid: "peer", displayName: "", role: "member", generation: 1)
+        let renamed = TeamMember(uid: "peer", displayName: "Wrong name", role: "member", generation: 1)
+        let botRow = try XCTUnwrap(try MobileVectors.rows("bots").first { $0["sharedBotId"] as? String == "sharedbot_helper" })
+        var otherBot = botRow
+        otherBot["name"] = "Wrong Bot"
+        let cards = try [botRow, otherBot].map { try JSONDecoder().decode(TeamBotCard.self, from: JSONSerialization.data(withJSONObject: $0)) }
+        let dm = try conversation(["id": "dm", "kind": "dm", "participants": ["user:\(uid)", "user:peer"]])
+        let bot = try conversation(["id": "bot", "kind": "bot_dm", "participants": ["user:peer", "shared_bot:sharedbot_helper"]])
+        let first = try conversation(["id": "channel", "kind": "channel", "title": "First"])
+        let second = try conversation(["id": "channel", "kind": "channel", "title": "Second"])
+
+        let labels = TeamsListLogic.conversationLabels([dm, bot, first, second], members: [member, renamed], uid: uid, bots: cards, strings: .zh)
+        XCTAssertEqual(labels, ["dm": TeamsListStrings.zh.member, "bot": "Helper · " + TeamsListStrings.zh.member, "channel": "First"])
+    }
+
     func testDefaultConversationTitle() throws {
         let members = try members()
         let rows = try MobileVectors.rows("defaultConversationTitle")

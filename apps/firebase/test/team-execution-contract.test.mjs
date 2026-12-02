@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { admissionId, sharedBotRecord, deploymentRecord, sharedBotPermits, buildChatInputBatch } from '../src/team-execution-contract.mjs';
+import { admissionId, replyRoundId, sharedBotRecord, deploymentRecord, sharedBotPermits, buildChatInputBatch } from '../src/team-execution-contract.mjs';
 const bot = { schemaVersion: 1, sharedBotId: 'sharedbot_01', teamId: 'team_0001', maintainer: { uid: 'owner', generation: 1 }, revision: 1, state: 'published', usePolicy: { mode: 'listed', members: [{ uid: 'member', generation: 2 }] }, activeDeploymentId: 'deployment_01' };
 const message = seq => ({ messageId: `message_${seq.toString().padStart(4, '0')}`, seq, changeSeq: seq, changeId: `change_${seq.toString().padStart(4, '0')}`, author: { kind: 'user', uid: seq % 2 ? 'alice' : 'bob', displayName: 'Member' }, createdAt: 1000 + seq, text: `${seq}:${'x'.repeat(1024)}` });
 const batch = (from, to, bootstrap = false) => ({ schemaVersion: 1, batchId: 'batch_0001', teamId: 'team_0001', sharedBotId: bot.sharedBotId, conversationId: 'chat_0001', sessionEpoch: 1, expectedSessionRevision: 0, fromSeqExclusive: from, toSeqInclusive: to, lastChangeSeq: to, bootstrap, currentMessageId: message(to).messageId, messages: Array.from({ length: to - from }, (_, index) => message(from + index + 1)), changes: [] });
@@ -30,9 +30,14 @@ test('deployment accepts only execution 2, boolean durable-wait and write-operat
   assert.throws(() => deploymentRecord.parse({ ...deployment, capabilities: { ...deployment.capabilities, delegation: 'yes' } }));
 });
 test('admission identity is stable per message and target with unambiguous framing', () => {
-  assert.equal(admissionId('message_0001', 'sharedbot_01'), admissionId('message_0001', 'sharedbot_01'));
-  assert.notEqual(admissionId('message_0001', 'sharedbot_01'), admissionId('message_0001', 'sharedbot_02'));
-  assert.throws(() => admissionId('old:key', 'sharedbot_01'));
+  assert.equal(admissionId('message_0001', 'sharedbot_01', 'chat_0001'), admissionId('message_0001', 'sharedbot_01', 'chat_0001'));
+  assert.notEqual(admissionId('message_0001', 'sharedbot_01', 'chat_0001'), admissionId('message_0001', 'sharedbot_02', 'chat_0001'));
+  assert.notEqual(admissionId('message_0001', 'sharedbot_01', 'chat_0001'), admissionId('message_0001', 'sharedbot_01', 'chat_0002'));
+  assert.throws(() => admissionId('old:key', 'sharedbot_01', 'chat_0001'));
+});
+test('reply round identity is stable and scoped to its conversation', () => {
+  assert.equal(replyRoundId('chat_0001', 'message_0001'), replyRoundId('chat_0001', 'message_0001'));
+  assert.notEqual(replyRoundId('chat_0001', 'message_0001'), replyRoundId('chat_0002', 'message_0001'));
 });
 test('first batch preserves latest 200 source identities, times and order', () => {
   const input = batch(50, 250, true), result = buildChatInputBatch(input);

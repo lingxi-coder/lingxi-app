@@ -108,7 +108,7 @@ test('IndexedDB upgrade deletes only the retired command store and preserves unr
   assert.equal(await indexedDbCommandStorage().load('account-team-generation'), undefined);
   assert.deepEqual(opened, [['lingxi-team-messages', 3]]); assert.deepEqual(deleted, ['projections']); assert.deepEqual([...stores], ['protected-sentinel', 'commands-v2']);
 });
-test('mention and format commands keep the shared v2 journals readable by older tabs', async context => {
+test('structured and channel commands keep the shared v2 journals readable by older tabs', async context => {
   const { indexedDbCommandStorage } = await import('../../../packages/teams/command-storage');
   const { emptyProjection, pendingCommands } = await import('../../../packages/teams/messages');
   const records = new Map<string, unknown>();
@@ -158,6 +158,17 @@ test('mention and format commands keep the shared v2 journals readable by older 
   await storage.update(key, old => ({ ...old!, outbox: old!.outbox.filter(row => !['mention_1', 'format_1'].includes(pendingPayload(row).changeId)) }));
   assert.deepEqual((await storage.load(key))?.outbox, [second, fromOldTab]);
   assert.deepEqual([...records.keys()], [key]);
+
+  const channel = { command: { ...plain('channel_1').command, channelGeneration: 9 } };
+  await storage.update(key, old => ({ ...old!, outbox: [second, channel, fromOldTab] }));
+  const beforeDelivery = records.get(key) as typeof legacy;
+  assert.deepEqual(beforeDelivery.outbox, [second, fromOldTab], 'an older tab never sees a channel-generation command');
+  assert.deepEqual((await storage.load(key))?.outbox, [second, channel, fromOldTab]);
+  const receipt = { changeId: 'channel_1', conversationId: 'chat_0001', acceptedAt: Date.now() };
+  await storage.update(key, old => ({ ...old!, outbox: [second, fromOldTab], accepted: [receipt] }));
+  records.set(key, { ...beforeDelivery, outbox: [fromOldTab] });
+  assert.deepEqual((await storage.load(key))?.accepted, [receipt], 'an older tab rewriting the plain journal cannot drop a delivery receipt');
+  assert.deepEqual((await storage.load(key))?.outbox, [fromOldTab]);
 });
 
 test('durable wait member commands are strict and host-only commands are not member commands', () => {

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { isResourceRef } from './dataset-resource.mjs';
 import { LingxiDataError } from './data-error.mjs';
+import { requireChannelGeneration } from './team-duties.mjs';
 import { cancelVisualizationCleanup, rowRef } from './team-visualization-storage.mjs';
 
 export const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
@@ -193,6 +194,11 @@ export async function confirmVisualizationBindings(tx, channel, audience, owner,
   for (const item of items) await checkBinding(tx, channel, audience, owner, message, version, title, item);
 }
 
+export function checkVisualizationChannel(thread, row) {
+  requireChannelGeneration(thread, row.channelAuthorUid, row.channelGeneration, fail);
+  if (row.channelMode !== (thread.posting?.mode ?? 'chat')) fail(409, 'CHANNEL_MODE_CHANGED');
+}
+
 /** Used by the normal Teams message transaction before either the message or the delivery is visible. */
 export async function confirmVisualizationDelivery(tx, team, thread, input, uid, value, now, task) {
   const spec = descriptor.parse(value);
@@ -205,6 +211,7 @@ export async function confirmVisualizationDelivery(tx, team, thread, input, uid,
       || key(row.bindings) !== key(spec.bindings)) {
     fail(409, 'DATA_SHARE_CHANGED');
   }
+  checkVisualizationChannel(thread, row);
   checkVisualizationSize(thread, row.bytes);
   if (!sameAudience(row.audience, await channelAudience(tx, team, thread))) fail(409, 'DATA_SHARE_CHANGED');
   await confirmVisualizationBindings(tx, conversationRef(team.firestore, input), row.audience, uid, input.messageId,

@@ -30,6 +30,8 @@ import {
   inboxMembershipStart,
   capped,
   applyRead,
+  isBotInboxResult,
+  isChannelPublication,
   isHumanInboxMessage,
   messageEvent,
   command,
@@ -200,7 +202,7 @@ export async function prepareInboxRow(tx, account, doc, before, next, now) {
       }, { merge: true });
     tx.set(signal, {
       revision, changes,
-      historyFloor: dropped?.revision ?? previous?.historyFloor ?? priorRevision,
+      historyFloor: Math.max(previous?.historyFloor ?? priorRevision, dropped?.revision ?? 0),
       ...(doc.id.startsWith('assistant:') ? { assistantRevision: FieldValue.increment(1) } : {}),
       ...(teamChanged ? {
         teamUnreadRevision: FieldValue.increment(1), teamSourceId: (teamAfter ?? teamBefore).ref.sourceId
@@ -339,21 +341,28 @@ function writeFriendCount(tx, card, row) {
   tx.update(card.ref, { unreadCount: row.unreadCount, unreadConversationId: PAIR_CONVERSATION_ID,
     ...(manualChanged ? { manualUnread: row.manualUnread === true } : {}) });
 }
-async function sourcePage(tx, thread, after, head) {
-  if (after > head) deny(503, 'SOURCE_WATERMARK_REGRESSED');
-  if (after === head) return { entries: [], byId: new Map(), head, after };
+const sourcePageSize = 40;
+const sourceWindowSize = 2 * sourcePageSize;
+
+async function readSourceEntries(tx, thread, after, through, limit) {
   const changes = await tx.get(
-    thread.collection('changes').where('seq', '>', after).where('seq', '<=', head).orderBy('seq').limit(40)
+    thread.collection('changes').where('seq', '>', after).where('seq', '<=', through).orderBy('seq').limit(limit)
   );
-  const entries = changes.docs.map(d => ({ ...d.data(), id: d.id }));
-  if (entries.some((v, i) => v.seq !== after + i + 1) || (!entries.length && after < head)) deny(503, 'CHANGE_GAP');
+  return changes.docs.map(d => ({ ...d.data(), id: d.id }));
+}
+
+function hasSourceGap(entries, after) {
+  return entries.some((entry, index) => entry.seq !== after + index + 1);
+}
+
+async function hydrateSourceEntries(tx, thread, entries) {
   const ids = [...new Set(entries.map(e => e.messageId))];
   const messages = ids.length ? await tx.getAll(...ids.map(id => thread.collection('messages').doc(id))) : [];
   const byId = new Map(messages.map(d => [d.id, d.data()]));
   const replies = [
     ...new Set(
-      messages
-        .map(d => d.data()?.replyTo)
+      [...byId.values()]
+        .map(message => message?.replyTo)
         .filter(v => typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/u.test(v) && !byId.has(v))
     )
   ];
@@ -363,8 +372,63 @@ async function sourcePage(tx, thread, after, head) {
   const mentions = new Map();
   for (const [id, message] of byId)
     if (isHumanInboxMessage(message)) mentions.set(id, new Set(messageMentionRecipients(message)));
-  return { entries, byId, mentions, head, after, sourceReads: entries.length + messages.length + replies.length };
+  return { byId, mentions, sourceReads: entries.length + messages.length + replies.length };
 }
+
+function emptySourcePage(revision) {
+  return { entries: [], byId: new Map(), head: revision, after: revision };
+}
+
+async function sourcePage(tx, thread, after, head) {
+  if (after > head) deny(503, 'SOURCE_WATERMARK_REGRESSED');
+  if (after === head) return emptySourcePage(after);
+  const entries = await readSourceEntries(tx, thread, after, head, sourcePageSize);
+  if (!entries.length || hasSourceGap(entries, after)) deny(503, 'CHANGE_GAP');
+  return { entries, ...await hydrateSourceEntries(tx, thread, entries), head, after };
+}
+
+function mergeSourceWindows(revisions, head) {
+  const windows = [];
+  for (const after of revisions) {
+    const through = Math.min(after + sourcePageSize, head);
+    const window = windows.at(-1);
+    if (window && after <= window.through && through - window.after <= sourceWindowSize) {
+      window.through = through;
+      window.revisions.push(after);
+    } else {
+      windows.push({ after, through, revisions: [after] });
+    }
+  }
+  return windows;
+}
+
+async function readSourceWindow(tx, thread, window, head) {
+  const { after, through, revisions } = window;
+  let reads = 0;
+  if (revisions.length > 1) {
+    const width = through - after;
+    const entries = await readSourceEntries(tx, thread, after, through, width);
+    if (entries.length === width && !hasSourceGap(entries, after)) {
+      const { byId, mentions, sourceReads } = await hydrateSourceEntries(tx, thread, entries);
+      const pages = revisions.map(revision => {
+        const offset = revision - after;
+        return { entries: entries.slice(offset, offset + sourcePageSize), byId, mentions, head, after: revision };
+      });
+      return { pages, sourceReads };
+    }
+    // The individual query can see later changes past the shared window when a sequence is missing.
+    // Preserve its gap detection and partial tail behavior for sparse sources.
+    reads = entries.length;
+  }
+  const pages = [];
+  for (const revision of revisions) {
+    const page = await sourcePage(tx, thread, revision, head);
+    reads += page.sourceReads;
+    pages.push(page);
+  }
+  return { pages, sourceReads: reads };
+}
+
 async function advanceSharedIndex(db, thread, stats) {
   let writes = 0, reads = 0, retries = -1;
   const checkpoint = thread.collection('inboxMetadata').doc('countIndex');
@@ -374,7 +438,8 @@ async function advanceSharedIndex(db, thread, stats) {
     reads = 1;
     const [chat, saved] = await tx.getAll(thread, checkpoint);
     if (!chat.exists) return { head: 0, visualizationsAfter: 0 };
-    const head = chat.data().lastChangeSeq,
+    const conversation = chat.data();
+    const head = conversation.lastChangeSeq,
       after = saved.data()?.revision ?? 0;
     // Older count indexes omitted visualization messages. A lagging reader must start counting them
     // at the same boundary as the shared index, including after a partial read or a recall.
@@ -393,9 +458,7 @@ async function advanceSharedIndex(db, thread, stats) {
         continue;
       }
       const human = isHumanInboxMessage(m);
-      const result =
-        m.author?.kind === 'shared_bot' && typeof m.deliveryId === 'string' && typeof m.taskId === 'string';
-      if (!human && !result) continue;
+      if (!human && !isBotInboxResult(m) && !isChannelPublication(m, conversation)) continue;
       writes++;
       tx.set(doc, {
         seq: m.seq,
@@ -664,7 +727,9 @@ export class InboxStore {
         if (!message || message.recalled || at < membershipStart || message.seq <= (admission?.baseline ?? 0))
           return null;
         let event;
-        if (isHumanInboxMessage(message) && message.author.uid !== uid) event = { eventId: doc.id, at };
+        if (isChannelPublication(message, acl.chat) || (isHumanInboxMessage(message) && message.author.uid !== uid)) {
+          event = { eventId: doc.id, at };
+        }
         else if (message.author?.kind === 'shared_bot' && message.taskId)
           event = await this.observedBotEvent(reader, acl, doc, uid, admission);
         if (!event) return null;
@@ -716,7 +781,7 @@ export class InboxStore {
       return null;
     if (v.taskId || v.messageId) {
       const targets = await authorizedTargets(tx, this.db, uid, acl,
-        pruning && v.taskId && v.result === 'pending' ? { ...v, result: undefined } : v);
+        pruning && v.taskId && v.result === 'pending' ? { ...v, result: undefined } : v, this.clock());
       if (v.taskId ? !targets.taskId : !targets.messageId) return null;
       return targets;
     }
@@ -895,15 +960,16 @@ export class InboxStore {
       account = owner(this.db, uid),
       doc = account.collection('inbox').doc(p.key),
       now = this.clock();
+    const readReceipt = p.action === 'peerReceipt';
     return this.db.runTransaction(async tx => {
       const acl = await access(tx, this.db, uid, ref);
       match(acl, p.generation);
-      const before = (await tx.get(doc)).data();
+      const before = readReceipt && ref.kind !== 'assistant' ? undefined : (await tx.get(doc)).data();
       const current = before?.ref.generation === acl.generation ? before : null;
       if (!current && (p.action === 'get' || ref.kind === 'assistant')) deny(404, 'INBOX_ITEM_MISSING');
+      if (readReceipt) return this.receipt(tx, uid, acl);
       let row = current ? { ...current } : await initialChatInboxRow(tx, doc, { ...ref, generation: acl.generation }, acl.chat);
       if (p.action === 'get') return { item: publicRow(row) };
-      if (p.action === 'peerReceipt') return this.receipt(tx, uid, acl);
       let card, readUpdate;
       if (p.action === 'preferences') {
         if (p.expectedPreferencesRevision !== (row.preferencesRevision ?? 0))
@@ -988,7 +1054,7 @@ export class InboxStore {
       writeFriendCount(tx, card, row);
       write();
       return { item: publicRow(row) };
-    });
+    }, p.action === 'get' || readReceipt ? { readOnly: true } : undefined);
   }
   async receipt(tx, uid, acl) {
     if (
@@ -1377,15 +1443,10 @@ export class InboxStore {
           sourceCursor: Math.max(row.sourceCursor, saved.sourceCursor),
           readThrough: Math.max(row.readThrough, saved.readThrough)
         });
-      const page =
-        prepared?.head === indexed && prepared.after === row.sourceRevision
-          ? prepared
-          : await sourcePage(
-              tx,
-              acl.thread,
-              row.sourceRevision,
-              Math.max(row.sourceRevision, Math.min(indexed, chat.lastChangeSeq))
-            );
+      const head = Math.max(row.sourceRevision, Math.min(indexed, chat.lastChangeSeq));
+      const page = prepared?.head === head && prepared.after === row.sourceRevision
+        ? prepared
+        : await sourcePage(tx, acl.thread, row.sourceRevision, head);
       if (page !== prepared) cost.logicalCanonicalReads += page.sourceReads ?? 0;
       const { entries, byId } = page;
       const seen = read.data(), membershipStart = inboxMembershipStart(ref.kind, acl.member);
@@ -1416,11 +1477,7 @@ export class InboxStore {
         if (e.operation !== 'create') continue;
         row.sourceCursor = Math.max(row.sourceCursor, m.seq);
         if (millis(m.createdAt) < millis(membershipStart)) continue;
-        const semanticResult =
-          m.author?.kind === 'shared_bot' &&
-          !m.recalled &&
-          typeof m.deliveryId === 'string' &&
-          typeof m.taskId === 'string';
+        const semanticResult = isBotInboxResult(m);
         if (!semanticResult && m.kind === 'visualization' && e.seq <= visualizationsAfter) continue;
         const event = semanticResult
           ? { cursor: m.seq, kind: 'completion', mention: false }
@@ -1540,8 +1597,8 @@ export class InboxStore {
     const uids = [...new Set([...(conv?.memberUids ?? []), ...previous])];
     stats.recipientCount = uids.length;
     if (!uids.length) return false;
-    // Source pages are common to every recipient with the same watermark. Read
-    // them once. Each recipient transaction rechecks both ACL and source head.
+    // Recipients can overlap on the same source changes even at different watermarks.
+    // Each recipient transaction still rechecks both ACL and source head.
     const snapshots = await this.db.getAll(
       ...uids.map(uid => owner(this.db, uid).collection('inbox').doc(makeKey(ref))),
       { fieldMask: ['sourceRevision'] }
@@ -1550,15 +1607,17 @@ export class InboxStore {
       pages = new Map();
     if (conv) {
       const { head, visualizationsAfter } = await advanceSharedIndex(this.db, thread, stats);
-      await pooled([...new Set(after)], async revision => {
-        const page = await this.db.runTransaction(
-          tx => sourcePage(tx, thread, revision, Math.max(head, revision)),
-          {
-            readOnly: true
-          }
+      const pending = [];
+      for (const revision of [...new Set(after)].sort((a, b) => a - b)) {
+        if (revision < head) pending.push(revision);
+        else pages.set(revision, { ...emptySourcePage(revision), visualizationsAfter });
+      }
+      await pooled(mergeSourceWindows(pending, head), async window => {
+        const shared = await this.db.runTransaction(
+          tx => readSourceWindow(tx, thread, window, head), { readOnly: true }
         );
-        stats.logicalCanonicalReads += page.sourceReads ?? 0;
-        pages.set(revision, { ...page, visualizationsAfter });
+        stats.logicalCanonicalReads += shared.sourceReads;
+        for (const page of shared.pages) pages.set(page.after, { ...page, visualizationsAfter });
       });
     }
     const priority = new Set(), seenChanges = new Set();

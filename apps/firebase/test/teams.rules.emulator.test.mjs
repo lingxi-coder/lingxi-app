@@ -57,7 +57,7 @@ const defined = value => Object.fromEntries(Object.entries(value).filter(([, fie
 // `last` overrides lastMessage fields on create (undefined drops a field). `pointer` overrides the dotted lastMessage
 // updates of an edit/recall: by default the newest message gets the refreshed preview / the recall blanking; null writes none.
 function mutation(writer, db, current, { operation = 'create', mid = 'message01', changeId = 'change001', text = 'Synthetic message', author = { kind: 'user', uid: 'alice' }, changeSeq = current.lastChangeSeq + 1, seq = current.lastSeq + 1, cid = 'ordinary', generation = 1, textDigest = createHash('sha256').update(operation === 'recall' ? '' : text).digest('hex'),
-  last = {}, pointer } = {}, parts = ['conversation', 'message', 'change']) {
+  last = {}, pointer, replyTo } = {}, parts = ['conversation', 'message', 'change']) {
   const parent = `conversations/${cid}`;
   const newest = current.lastMessage?.id === mid;
   const kept = pointer !== undefined ? pointer ?? {} : !newest ? {} : operation === 'recall'
@@ -66,10 +66,10 @@ function mutation(writer, db, current, { operation = 'create', mid = 'message01'
     ...(operation === 'create' ? { lastSeq: seq, lastMessage: defined({ id: mid, seq, at: serverTimestamp(), author, preview: messagePreview(text), ...last }) } : kept) });
   if (parts.includes('message')) {
     const target = ref(db, `${parent}/messages/${mid}`);
-    if (operation === 'create') writer.set(target, { seq, author, kind: 'text', text, createdAt: serverTimestamp(), changeSeq, changeId });
+    if (operation === 'create') writer.set(target, { seq, author, kind: 'text', text, ...(replyTo ? { replyTo } : {}), createdAt: serverTimestamp(), changeSeq, changeId });
     else writer.update(target, { text: operation === 'recall' ? '' : text, editedAt: serverTimestamp(), changeSeq, changeId, ...(operation === 'recall' ? { recalled: true } : {}) });
   }
-  if (parts.includes('change')) writer.set(ref(db, `${parent}/changes/${changeId}`), { seq: changeSeq, messageId: mid, operation, actorUid: author.kind === 'shared_bot' ? 'owner' : author.uid, generation, at: serverTimestamp(), textDigest });
+  if (parts.includes('change')) writer.set(ref(db, `${parent}/changes/${changeId}`), { seq: changeSeq, messageId: mid, operation, actorUid: author.kind === 'shared_bot' ? 'owner' : author.uid, generation, ...(current.kind === 'channel' ? { channelGeneration: current.channelMemberGenerations?.[`user:${author.uid}`] ?? 1 } : {}), at: serverTimestamp(), textDigest });
 }
 async function send(db, args = {}, parts) {
   const current = (await getDoc(ref(db, `conversations/${args.cid ?? 'ordinary'}`))).data();
@@ -453,6 +453,15 @@ test('teams: the trusted HTTP route and the rules-checked SDK write the same las
   assert.equal(recalled.preview, ''); assert.equal(recalled.recalled, true); assert.deepEqual(Object.keys(recalled).sort(), [...shape, 'recalled'].sort());
   await http('create', 'message04', 'change007', 'Fourth via HTTP'); // the next message replaces the recalled pointer
   assert.deepEqual(await keys(), shape);
+});
+
+test('legacy SDK writes ordinary DM replies to existing local messages', options, async () => {
+  await create();
+  const alice = user('alice');
+  await assertSucceeds(send(alice));
+  await assertSucceeds(send(alice, { mid: 'message02', changeId: 'change002', replyTo: 'message01', text: 'Following up' }));
+  const reply = await getDoc(ref(alice, 'conversations/ordinary/messages/message02'));
+  assert.equal(reply.data().replyTo, 'message01');
 });
 
 test('legacy channel writes are confined to unrestricted chat', options, async () => {

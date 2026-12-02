@@ -46,7 +46,7 @@ struct TeamsListView: View {
         let bots = model?.bots ?? []
         let memberBots = TeamBotMemberRules.directory(bots)
         let all = model?.listedConversations ?? []
-        let labels = Dictionary(all.map { ($0.id, TeamsListLogic.conversationLabel($0, members: members, uid: uid, bots: bots, strings: strings)) }, uniquingKeysWith: { first, _ in first })
+        let labels = TeamsListLogic.conversationLabels(all, members: members, uid: uid, bots: bots, strings: strings)
         let context = Context(model: model, strings: strings, members: members, bots: bots, labels: labels, online: model.map { !$0.offline } ?? false)
         let visible = all.filter { TeamsListLogic.conversationMatches(label: labels[$0.id] ?? "", query: query) }
         let groups = TeamsListLogic.groupConversations(visible, uid: uid)

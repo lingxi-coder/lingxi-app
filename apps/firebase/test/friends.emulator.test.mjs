@@ -150,6 +150,17 @@ test('username search ranks the exact match and only discovers opted-in, unblock
   await assert.rejects(act(alice, { action: 'searchHandles', query: '.*' }), z.ZodError);
 });
 
+test('exact and prefix username search can accept a current incoming friend request', options, async () => {
+  for (const [sender, handle, query] of [[bob, 'bobby', 'bobby'], [carol, 'caroline', 'caro']]) {
+    await act(sender, { action: 'profile', handle, findByHandlePart: true });
+    await request(sender, alice);
+    const { results: [found] } = await act(alice, { action: 'searchHandles', query });
+    const { version } = await data(`users/${alice.uid}/friends/${sender.uid}`);
+    assert.deepEqual([found.uid, found.relation, found.version], [sender.uid, 'incoming', version]);
+    assert.equal((await act(alice, { action: 'accept', otherUid: found.uid, expectedVersion: found.version })).state, 'friends');
+  }
+});
+
 test('username search ranks prefixes before a full earlier-UID substring page and refills after blocking', options, async () => {
   const interior = Array.from({ length: 25 }, (_, i) => ({ uid: `earlier_${i}`, handle: `zali_${i}` }));
   await Promise.all(interior.map(({ uid, handle }) => act({ uid }, { action: 'profile', handle, findByHandlePart: true })));
@@ -277,7 +288,7 @@ test('lookup: handle, friend code and team member each return a minimal card wit
   assert.equal((await act(bob, { action: 'lookup', handle: 'alice_w' })).relation, 'friends');
   // The team path needs two current members; no profile, handle or flag is required.
   await teams.execute(alice, { action: 'create', teamId: 'lookup-team', name: 'Lookup' });
-  const { code } = await teams.execute(alice, { action: 'invite', teamId: 'lookup-team', requestId: 'invite01', role: 'member', maxUses: 5, ttlSeconds: 3600 });
+  const { code } = await teams.execute(alice, { action: 'invite', name: 'Fixture invitation', teamId: 'lookup-team', requestId: 'invite01', role: 'member', maxUses: 5, ttlSeconds: 3600 });
   await teams.execute(carol, { action: 'join', code, requestId: 'join-carol' });
   assert.deepEqual(await act(alice, { action: 'lookup', teamId: 'lookup-team', uid: 'carol' }), { uid: 'carol', displayName: 'Carol', relation: 'none' });
   await act(carol, { action: 'profile', findByHandle: false, findByEmail: false, displayName: 'Carol C' });
@@ -406,7 +417,7 @@ test('request: the proof names the target — a handle, an email or a shared tea
   await rejects(asks('email', { email: 'unverified@example.com' }), 404, 'NOT_FOUND'); // an address anyone could have registered
   // A team proof needs the named team to be active with both as current members; hidden flags do not matter there.
   await teams.execute(bob, { action: 'create', teamId: 'ask-team01', name: 'Ask' });
-  const { code } = await teams.execute(bob, { action: 'invite', teamId: 'ask-team01', requestId: 'invite01', role: 'member', maxUses: 5, ttlSeconds: 3600 });
+  const { code } = await teams.execute(bob, { action: 'invite', name: 'Fixture invitation', teamId: 'ask-team01', requestId: 'invite01', role: 'member', maxUses: 5, ttlSeconds: 3600 });
   await teams.execute(alice, { action: 'join', code, requestId: 'join-alice' });
   await teams.execute(dave, { action: 'join', code, requestId: 'join-dave' });
   await rejects(asks('team', { teamId: 'ask-team01', uid: 'carol' }), 404, 'NOT_FOUND'); // not a member
@@ -454,7 +465,7 @@ test('request: knowing someone\'s uid is not enough — the wrong handle or emai
   await act(alice, { action: 'profile', handle: 'alice_w' }); await act(carol, { action: 'profile', handle: 'carol_c' });
   // Bob learned Alice's uid through a team, then left it; the uid alone gets him nowhere.
   await teams.execute(alice, { action: 'create', teamId: 'former-team', name: 'Former' });
-  const { code } = await teams.execute(alice, { action: 'invite', teamId: 'former-team', requestId: 'invite01', role: 'member', maxUses: 5, ttlSeconds: 3600 });
+  const { code } = await teams.execute(alice, { action: 'invite', name: 'Fixture invitation', teamId: 'former-team', requestId: 'invite01', role: 'member', maxUses: 5, ttlSeconds: 3600 });
   await teams.execute(bob, { action: 'join', code, requestId: 'join-bob' });
   assert.equal((await teams.detail('bob', 'former-team')).members.some(member => member.uid === 'alice'), true);
   await teams.execute(bob, { action: 'leave', teamId: 'former-team', generation: 1 });
@@ -597,7 +608,7 @@ test('accept: creates the pair team, its single dm, both cards and the friendshi
     ['dm', ['user:alice', 'user:bob'], ['alice', 'bob'], 'alice', 0, null]);
   // The record is byte-for-byte what the trusted conversation constructor writes in an ordinary team.
   await teams.execute(alice, { action: 'create', teamId: 'plain-team', name: 'Plain' });
-  const { code } = await teams.execute(alice, { action: 'invite', teamId: 'plain-team', requestId: 'invite01', role: 'member', maxUses: 1, ttlSeconds: 3600 });
+  const { code } = await teams.execute(alice, { action: 'invite', name: 'Fixture invitation', teamId: 'plain-team', requestId: 'invite01', role: 'member', maxUses: 1, ttlSeconds: 3600 });
   await teams.execute(bob, { action: 'join', code, requestId: 'join-bob' });
   const plain = await createTeamConversation(db, { teamId: 'plain-team', conversationId: 'plain-chat', callerUid: 'alice', callerGeneration: 1, kind: 'dm', title: 'Friends', participants: ['user:alice', 'user:bob'] });
   assert.deepEqual(conversation, plain);
@@ -977,8 +988,11 @@ test('the original invite action settles only its notification and keeps the rec
 });
 // Joins `member` to `teamId` through an invite link from `owner`.
 async function admit(owner, member, teamId, role = 'member') {
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: rid(), role, maxUses: 5, ttlSeconds: 3600 });
-  return teams.execute(member, { action: 'join', code, requestId: rid() });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: rid(), role, maxUses: 5, ttlSeconds: 3600 });
+  const joined = await teams.execute(member, { action: 'join', code, requestId: rid() });
+  if (role === 'admin') await teams.execute(owner, { action: 'role', teamId, uid: member.uid, generation: joined.generation,
+    role, duties: ['manageInvites'], expectedDutyRevision: 0 });
+  return joined;
 }
 
 test('an invite-code admission settles the exact pending directed offer and retains accepted history on trigger retry', options, async () => {
@@ -988,7 +1002,7 @@ test('an invite-code admission settles the exact pending directed offer and reta
     await offerOf(alice, teamId, bob);
   }
   const original = (await offerNotifications()).find(notice => notice.offerId === 'team-alpha');
-  const { code } = await teams.execute(alice, { action: 'invite', teamId: original.offerId, requestId: rid(),
+  const { code } = await teams.execute(alice, { action: 'invite', name: 'Fixture invitation', teamId: original.offerId, requestId: rid(),
     role: 'member', maxUses: 1, ttlSeconds: 3600 });
   const join = { action: 'join', code, requestId: rid() };
   assert.equal((await teams.execute(bob, join)).alreadyMember, false);
@@ -1016,7 +1030,7 @@ test('notification reads and push reject offers once sender authority changes, a
   const deliverable = () => db.runTransaction(tx => inspectNotice(tx, db, bob.uid, original, now), { readOnly: true });
   assert.equal((await items()).items.length, 1);
   assert.equal(await deliverable(), true);
-  await teams.execute(alice, { action: 'role', teamId, uid: carol.uid, generation: 1, role: 'member' });
+  await teams.execute(alice, { action: 'role', teamId, uid: carol.uid, generation: 1, role: 'member', duties: [], expectedDutyRevision: 1 });
   assert.deepEqual(await items(), { items: [] });
   assert.equal(await deliverable(), false);
   const sweep = { teamId, senderUid: carol.uid, eventId: 'demote' };
@@ -1120,7 +1134,8 @@ test('offerTeam: only an owner or admin of an ordinary active team may offer, to
   // A plain member cannot, and neither can a stranger to the team; an admin can.
   await rejects(offerOf(bob, 'team-alpha', carol), 403, 'ROLE_REQUIRED');
   await rejects(offerOf(carol, 'team-alpha', bob), 403, 'MEMBERSHIP_REQUIRED');
-  await teams.execute(alice, { action: 'role', teamId: 'team-alpha', uid: 'bob', generation: 1, role: 'admin' });
+  await teams.execute(alice, { action: 'role', teamId: 'team-alpha', uid: 'bob', generation: 1, role: 'admin',
+    duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 0 });
   assert.equal((await offerOf(bob, 'team-alpha', carol)).offerId, 'team-alpha');
   assert.deepEqual(await offersOf('carol'), ['team-alpha']);
   assert.equal((await data('users/carol/teamOffers/team-alpha')).fromName, 'Bob');
@@ -1204,7 +1219,7 @@ test('acceptOffer: the friend joins through the same core as an invite link — 
   assert.deepEqual(await act(bob, command), { teamId: 'team-alpha', generation: 1, alreadyMember: true });
   assert.equal((await data('teams/team-alpha')).memberCount, 2);
   await rejects(act(bob, { ...command, offerId: 'team-other1' }), 409, 'REQUEST_ID_CONFLICT');
-  const { code } = await teams.execute(alice, { action: 'invite', teamId: 'team-alpha', requestId: 'invite-01', role: 'member', maxUses: 2, ttlSeconds: 3600 });
+  const { code } = await teams.execute(alice, { action: 'invite', name: 'Fixture invitation', teamId: 'team-alpha', requestId: 'invite-01', role: 'member', maxUses: 2, ttlSeconds: 3600 });
   await rejects(teams.execute(bob, { action: 'join', code, requestId }), 409, 'REQUEST_ID_CONFLICT');
   // After leaving, the old receipt no longer answers for the membership; a new offer joins with the next generation.
   await teams.execute(bob, { action: 'leave', teamId: 'team-alpha', generation: 1 });
@@ -1237,12 +1252,40 @@ test('acceptOffer: a refusal the friend can fix keeps the offer — a full team,
   await rejects(accepts(bob, 'team-beta'), 404, 'OFFER_UNAVAILABLE');
 });
 
+test('acceptOffer uses the current expiry on a retried transaction attempt', options, async () => {
+  await befriend(bob, alice);
+  const teamId = 'retry-expiry-team';
+  await makeTeam(alice, teamId);
+  await offerOf(alice, teamId, bob);
+  now += OFFER_TTL_MS - 1;
+  let attempts = 0;
+  const store = new FriendsStore({
+    doc: path => db.doc(path),
+    collection: path => db.collection(path),
+    runTransaction: (work, settings) => db.runTransaction(async tx => {
+      const attempt = ++attempts;
+      const result = await work(tx);
+      if (attempt === 1) {
+        assert.equal(result.value.alreadyMember, false);
+        now++;
+        throw Object.assign(new Error('Retry fixture'), { code: 10 });
+      }
+      return result;
+    }, settings),
+  }, () => now);
+  await rejects(store.execute(bob, { action: 'acceptOffer', offerId: teamId, requestId: rid() }), 404, 'OFFER_UNAVAILABLE');
+  assert.equal(attempts, 2);
+  assert.equal(await data(`teams/${teamId}/members/${bob.uid}`), undefined);
+  assert.equal(await data(`users/${bob.uid}/teamOffers/${teamId}`), undefined);
+});
+
 test('acceptOffer: an offer that cannot be honoured any more is deleted and answers OFFER_UNAVAILABLE — expired, team deleted, sender demoted, removed or gone — or is simply gone when declined', options, async () => {
   await befriend(bob, alice); await linked(carol, bob);
   const cases = [
     ['expired', async () => { now += OFFER_TTL_MS; }],
     ['team deleted', async id => { await teams.execute(alice, { action: 'delete', teamId: id }); }],
-    ['sender demoted', async id => { await teams.execute(alice, { action: 'role', teamId: id, uid: 'carol', generation: 1, role: 'member' }); }],
+    ['sender demoted', async id => { await teams.execute(alice, { action: 'role', teamId: id, uid: 'carol', generation: 1,
+      role: 'member', duties: [], expectedDutyRevision: 1 }); }],
     ['sender removed', async id => { await teams.execute(alice, { action: 'remove', teamId: id, uid: 'carol', generation: 1 }); }],
     ['sender left', async id => { await teams.execute(carol, { action: 'leave', teamId: id, generation: 1 }); }],
   ];
@@ -1369,9 +1412,10 @@ test('pair teams: every Teams action rejects them with PAIR_TEAM, they are never
   await befriend(bob, alice);
   const teamId = pairTeamId('alice', 'bob', 1);
   const attempts = [
-    { action: 'invite', teamId, requestId: 'invite01', role: 'member', maxUses: 1, ttlSeconds: 3600 },
+    { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite01', role: 'member', maxUses: 1, ttlSeconds: 3600 },
     { action: 'revokeInvite', teamId, inviteId: 'a'.repeat(64) }, { action: 'leave', teamId, generation: 1 },
-    { action: 'remove', teamId, uid: 'bob', generation: 1 }, { action: 'role', teamId, uid: 'bob', generation: 1, role: 'admin' },
+    { action: 'remove', teamId, uid: 'bob', generation: 1 }, { action: 'role', teamId, uid: 'bob', generation: 1, role: 'admin',
+      duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 0 },
     { action: 'delete', teamId }, { action: 'create', teamId, name: 'Friends' }, { action: 'create', teamId: 'f_unclaimed_pair_id', name: 'Anything' },
   ];
   for (const actor of [alice, bob]) for (const attempt of attempts) await rejects(teams.execute(actor, attempt), 400, 'PAIR_TEAM');

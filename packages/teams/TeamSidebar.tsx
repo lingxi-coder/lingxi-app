@@ -8,7 +8,7 @@ import { formatListTime } from './stream.js';
 import { CreateTeamDialog, JoinTeamDialog } from './team-dialogs';
 import { Avatar, ConversationLead, Icon, platformNotice, PopupMenu, rovingKeys, TeamMark, UnreadBadge, type MenuItem, type RenderAvatar } from './ui';
 import { conversationLabel, conversationPreviewParts, formatPreview, groupConversations, unreadCount, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
-import { intlTag, useTeamsText } from './i18n.js';
+import { intlTag, teamsLocale, useTeamsText } from './i18n.js';
 
 export { connectionStatus, type ConnectionStatus } from './ChatTopbar';
 
@@ -31,7 +31,8 @@ export interface TeamSidebarProps {
   onOpenServices?(): void;
   /** An invitation opened from a link. The join dialog opens with it filled in, but never joins by itself. */
   initialInvite?: string;
-  onInviteHandled?(): void;
+  isCurrentInvite?(code: string): boolean;
+  onInviteHandled?(code: string): void;
   onInviteResolved?(): void;
   /** The app's language, as a code or a BCP 47 tag (`en`, `zh-Hans`, `zh-TW`, `ja`, `ko`): it picks the language of the text and the locale of times. */
   locale: string;
@@ -51,7 +52,7 @@ type DialogState = { kind: 'createTeam' } | { kind: 'joinTeam'; code: string } |
  * Channels, Direct messages and Bot chats. It owns only transient UI state (menus, dialogs, the
  * focused row); everything else comes from the workspace.
  */
-export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onTeamSelected, onOpenDetails, onOpenServices, initialInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
+export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onTeamSelected, onOpenDetails, onOpenServices, initialInvite, isCurrentInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
   const t = useTeamsText(locale);
   const tag = intlTag(locale);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -60,9 +61,15 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
   const [focusId, setFocusId] = useState('');
   const [limits, setLimits] = useState({ channels: ROW_LIMIT, direct: ROW_LIMIT, botDirect: ROW_LIMIT });
   const switcherRef = useRef<HTMLButtonElement>(null);
+  const currentDialog = useRef(dialog);
+  currentDialog.current = dialog;
   const handled = useRef(onInviteHandled);
   handled.current = onInviteHandled;
-  useEffect(() => { if (initialInvite) { setDialog({ kind: 'joinTeam', code: initialInvite }); handled.current?.(); } }, [initialInvite]);
+  useEffect(() => {
+    if (!initialInvite) return;
+    setDialog(current => current?.kind === 'joinTeam' && current.code === initialInvite ? current : { kind: 'joinTeam', code: initialInvite });
+    handled.current?.(initialInvite);
+  }, [initialInvite]);
   // A change of account or membership drops transient UI that belonged to the old view.
   useEffect(() => { setMenuFor(''); setSwitcherOpen(false); }, [snapshot.authority, snapshot.selectedTeamId]);
 
@@ -86,6 +93,10 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
   }, [outbox, snapshot.pending]);
   const members = useMemo(() => new Map(snapshot.directory.map(member => [member.uid, member.displayName])), [snapshot.directory]);
   const bots = useMemo(() => new Map(snapshot.bots.map(bot => [bot.sharedBotId, bot.name])), [snapshot.bots]);
+  const labels = useMemo(() => {
+    const options = { memberNames: members, botNames: bots, locale: tag };
+    return new Map(snapshot.conversations.map(row => [row.id, conversationLabel(row, snapshot.directory, uid, options)]));
+  }, [snapshot.conversations, snapshot.directory, uid, members, bots, tag]);
   function authorName(author: import('./messages').MessageAuthor): string {
     if (author.kind === 'task') return author.displayName;
     if (author.kind === 'shared_bot') return bots.get(author.sharedBotId) || author.displayName || t('teams_bot_tag');
@@ -113,10 +124,11 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
     return { ...conversationPreviewParts(conversation, uid, locale, message => authorName(message.author)), at: last?.at };
   }
   const needle = (query ?? '').trim().toLocaleLowerCase(), searching = needle !== '';
+  const sameLabelLocale = teamsLocale(locale) === teamsLocale(tag);
   const matches = (conversation: TeamConversation): boolean => {
-    const label = conversationLabel(conversation, snapshot.directory, uid, { bots: snapshot.bots, locale });
-    const preview = formatPreview(summary(conversation), locale);
-    return label.toLocaleLowerCase().includes(needle) || preview.toLocaleLowerCase().includes(needle);
+    const label = sameLabelLocale ? labels.get(conversation.id) ?? ''
+      : conversationLabel(conversation, snapshot.directory, uid, { memberNames: members, botNames: bots, locale });
+    return label.toLocaleLowerCase().includes(needle) || formatPreview(summary(conversation), locale).toLocaleLowerCase().includes(needle);
   };
   const narrowed = (rows: TeamConversation[]) => searching ? rows.filter(matches) : rows;
   const sections = [
@@ -193,7 +205,7 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
               <button type="button" className="tw-icon-btn" aria-label={section.add} title={section.add} onClick={() => setDialog(section.dialog)}><Icon name="plus" /></button>
             </div>
             {section.visible.length ? <ul className="tw-rows">
-              {section.visible.map(conversation => <ConversationRow key={conversation.id} conversation={conversation} snapshot={snapshot} renderAvatar={renderAvatar} {...summary(conversation)}
+              {section.visible.map(conversation => <ConversationRow key={conversation.id} conversation={conversation} label={labels.get(conversation.id) ?? ''} snapshot={snapshot} renderAvatar={renderAvatar} {...summary(conversation)}
                 selected={conversation.id === selectedId} tabStop={conversation.id === tabStop} locale={tag} now={nowMs}
                 menuOpen={menuFor === conversation.id} onMenu={setMenuFor} onFocusRow={setFocusId}
                 onSelect={select} onMarkRead={id => void workspace.markRead(id)} onOpenDetails={onOpenDetails}
@@ -206,15 +218,20 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
 
     {onOpenServices ? <button type="button" className="tw-link tw-sidebar-services" onClick={onOpenServices}>{t('services_title')}</button> : null}
     {dialog?.kind === 'createTeam' ? <CreateTeamDialog workspace={workspace} snapshot={snapshot} locale={locale} onClose={() => setDialog(null)} /> : null}
-    {dialog?.kind === 'joinTeam' ? <JoinTeamDialog workspace={workspace} snapshot={snapshot} locale={locale} initialCode={dialog.code} onClose={() => { setDialog(null); onInviteResolved?.(); }} /> : null}
+    {dialog?.kind === 'joinTeam' ? <JoinTeamDialog key={dialog.code} workspace={workspace} snapshot={snapshot} locale={locale} initialCode={dialog.code}
+      isCurrent={() => currentDialog.current === dialog && (!dialog.code || isCurrentInvite?.(dialog.code) !== false)} onClose={() => {
+      if (currentDialog.current !== dialog || dialog.code && isCurrentInvite?.(dialog.code) === false) return;
+      currentDialog.current = null;
+      setDialog(null); onInviteResolved?.();
+    }} /> : null}
     {dialog?.kind === 'channel' ? <NewConversationDialog workspace={workspace} snapshot={snapshot} locale={locale} mode="channel" renderAvatar={renderAvatar} onClose={() => setDialog(null)} /> : null}
     {dialog?.kind === 'direct' ? <NewConversationDialog workspace={workspace} snapshot={snapshot} locale={locale} mode="direct" renderAvatar={renderAvatar} onClose={() => setDialog(null)} /> : null}
     {dialog?.kind === 'botDm' ? <NewBotDmDialog workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderAvatar} onClose={() => setDialog(null)} /> : null}
   </nav>;
 }
 
-function ConversationRow({ conversation, snapshot, renderAvatar, selected, tabStop, locale, now, byline, preview, at, menuOpen, onMenu, onFocusRow, onSelect, onMarkRead, onOpenDetails, onPrefetch, onCancelPrefetch }: {
-  conversation: TeamConversation; snapshot: TeamsSnapshot; renderAvatar?: RenderAvatar; selected: boolean; tabStop: boolean; locale: string; now: number;
+function ConversationRow({ conversation, label, snapshot, renderAvatar, selected, tabStop, locale, now, byline, preview, at, menuOpen, onMenu, onFocusRow, onSelect, onMarkRead, onOpenDetails, onPrefetch, onCancelPrefetch }: {
+  conversation: TeamConversation; label: string; snapshot: TeamsSnapshot; renderAvatar?: RenderAvatar; selected: boolean; tabStop: boolean; locale: string; now: number;
   byline?: string; preview: string; at?: string | null; menuOpen: boolean;
   onMenu(id: string): void; onFocusRow(id: string): void; onSelect(id: string): void; onMarkRead(id: string): void; onOpenDetails?(id: string, opener?: HTMLElement): void;
   onPrefetch(id: string): void; onCancelPrefetch(id: string): void;
@@ -222,7 +239,6 @@ function ConversationRow({ conversation, snapshot, renderAvatar, selected, tabSt
   const t = useTeamsText(locale);
   const mainRef = useRef<HTMLButtonElement>(null), moreRef = useRef<HTMLButtonElement>(null), origin = useRef<'main' | 'more'>('more');
   const unread = unreadCount(conversation);
-  const label = conversationLabel(conversation, snapshot.directory, snapshot.uid, { bots: snapshot.bots, locale });
   const markedUnread = unread > 0 || conversation.manualUnread === true;
   const time = formatListTime(at, now, locale);
   const items: MenuItem[] = [

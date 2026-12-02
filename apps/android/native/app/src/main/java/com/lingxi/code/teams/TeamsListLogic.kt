@@ -58,19 +58,33 @@ internal object TeamsListLogic {
         return TeamConversationGroups(channels, direct, botDirect)
     }
 
-    fun conversationLabel(conversation: TeamMessageConversation, members: List<TeamMember>, uid: String, bots: List<TeamBotCard>, strings: TeamsListStrings): String {
+    fun conversationLabel(conversation: TeamMessageConversation, members: List<TeamMember>, uid: String, bots: List<TeamBotCard>, strings: TeamsListStrings): String =
+        conversationLabel(conversation, uid, strings, { memberName(it, members, uid, strings) }, { cardFor(it, bots)?.name })
+
+    fun conversationLabels(conversations: List<TeamMessageConversation>, members: List<TeamMember>, uid: String,
+                           bots: List<TeamBotCard>, strings: TeamsListStrings): Map<String, String> {
+        if (conversations.isEmpty()) return emptyMap()
+        val memberNames = buildMap(members.size) { for (member in members) putIfAbsent(member.uid, member.displayName) }
+        val botNames = buildMap(bots.size) { for (bot in bots) putIfAbsent(bot.sharedBotId, bot.name) }
+        val nameOf = { id: String -> displayName(memberNames[id], id, uid, strings) }
+        val botNameOf = { id: String? -> id?.let(botNames::get) }
+        return conversations.associate { it.id to conversationLabel(it, uid, strings, nameOf, botNameOf) }
+    }
+
+    private fun conversationLabel(conversation: TeamMessageConversation, uid: String, strings: TeamsListStrings,
+                                  nameOf: (String) -> String, botNameOf: (String?) -> String?): String {
         val title = conversation.title.trim()
-        val people = userIds(conversation)
         if (conversation.kind == "channel") return title.ifEmpty { strings.channel }
+        val people = userIds(conversation)
         if (conversation.kind == "bot_dm") {
-            val bot = cardFor(conversation.sharedBotId, bots)?.name?.takeIf { it.isNotEmpty() } ?: title.ifEmpty { strings.bot }
+            val bot = botNameOf(conversation.sharedBotId)?.takeIf { it.isNotEmpty() } ?: title.ifEmpty { strings.bot }
             val others = people.filter { it != uid }
-            return if (uid in people || others.isEmpty()) bot else bot + " · " + others.joinToString(strings.listSeparator) { memberName(it, members, uid, strings) }
+            return if (uid in people || others.isEmpty()) bot else bot + " · " + others.joinToString(strings.listSeparator, transform = nameOf)
         }
-        val names = people.map { memberName(it, members, uid, strings) }
+        val names = people.map(nameOf)
         if (title.isNotEmpty() && !isGeneratedTitle(title, names)) return title
-        val others = people.filter { it != uid }.map { memberName(it, members, uid, strings) }
-        return others.joinToString(strings.listSeparator).ifEmpty { title.ifEmpty { if (conversation.kind == "dm") strings.directMessage else strings.group } }
+        val others = people.indices.filter { people[it] != uid }.joinToString(strings.listSeparator) { names[it] }
+        return others.ifEmpty { title.ifEmpty { if (conversation.kind == "dm") strings.directMessage else strings.group } }
     }
 
     /** Other people (participant order), then Bots, then the viewer. A Bot is identified by its `botId` once its card is known. */
@@ -141,7 +155,10 @@ internal object TeamsListLogic {
     private fun userIds(conversation: TeamMessageConversation) = conversation.participants.filter { it.startsWith("user:") }.map { it.substring(5) }
     private fun cardFor(key: String?, bots: List<TeamBotCard>) = if (key == null) null else bots.firstOrNull { it.sharedBotId == key }
     private fun memberName(id: String, members: List<TeamMember>, uid: String, strings: TeamsListStrings): String =
-        members.firstOrNull { it.uid == id }?.displayName?.takeIf { it.isNotEmpty() } ?: if (id == uid) strings.you else strings.member
+        displayName(members.firstOrNull { it.uid == id }?.displayName, id, uid, strings)
+
+    private fun displayName(name: String?, id: String, uid: String, strings: TeamsListStrings): String =
+        name?.takeIf { it.isNotEmpty() } ?: if (id == uid) strings.you else strings.member
 
     /** A title made of the participants' own names (any order) is a generated default, not a name a person chose. */
     private fun isGeneratedTitle(title: String, names: List<String>): Boolean {

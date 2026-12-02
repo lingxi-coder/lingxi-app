@@ -1,11 +1,11 @@
 import { PanelTabs } from './SettingsLayout';
-import { ChannelPanelContent } from './ChannelManagement';
+import { ChannelDirectory, ChannelPanelContent } from './ChannelManagement';
 import { TeamSettingsPage } from './TeamSettingsPage';
 import { ChatTopbarHeader, TopbarConnection } from './ChatTopbar';
 import type { TeamsPanel } from './TeamSettingsSurface';
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTeamsText } from './i18n.js';
-import type { TeamMember } from './index.js';
+import { TEAM_DUTIES, hasTeamDuty, type TeamMember } from './index.js';
 import { Avatar, ConversationLead, Icon, TeamMark, type RenderAvatar } from './ui';
 import { conversationLabel, panelParticipants, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
 
@@ -51,14 +51,43 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
   const layoutButton = useRef<HTMLButtonElement>(null);
   const restoreLayoutFocus = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const teamPane = useRef<HTMLDivElement>(null);
+  const manageButton = useRef<HTMLButtonElement>(null);
+  const profileButton = useRef<HTMLButtonElement>(null);
+  const moveTeamFocus = useRef<boolean>();
   const drag = useRef<{ x: number; width: number }>();
   const [ownWidth, setOwnWidth] = useState(() => clampDrawerWidth(defaultWidth ?? DRAWER_DEFAULT));
   const { conversation, directory, bots, uid } = snapshot;
   const hasConversation = !!conversation;
+  const channel = conversation?.kind === 'channel';
+  const showLegacyRoster = !embedded || !!conversation && !channel;
+  const memberById = useMemo(() => showLegacyRoster ? new Map(directory.map(member => [member.uid, member])) : undefined,
+    [directory, showLegacyRoster]);
   const scope = controller?.scope ?? 'conversation';
   const mode = controller?.mode ?? 'docked';
   const covering = mode === 'overlay' || mode === 'expanded';
   const team = snapshot.team;
+  const [manageTeam, setManageTeam] = useState(false);
+  const canManageTeam = TEAM_DUTIES.some(duty => hasTeamDuty(snapshot.detail?.team ?? team, duty));
+  const teamOpen = controller?.target?.scope === 'team' ? controller.revision : undefined;
+  const requestedTeamSection = controller?.target?.scope === 'team' ? controller.target.section : undefined;
+  const setTeamMode = (managing: boolean) => {
+    moveTeamFocus.current = managing;
+    setManageTeam(managing);
+  };
+  useEffect(() => { setManageTeam(false); }, [team?.id]);
+  useEffect(() => {
+    if (teamOpen !== undefined) setManageTeam(requestedTeamSection !== undefined);
+  }, [teamOpen, requestedTeamSection]);
+  useEffect(() => {
+    const managing = moveTeamFocus.current;
+    if (managing === undefined) return;
+    moveTeamFocus.current = undefined;
+    if (scope !== 'team') return;
+    const target = managing ? teamPane.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]') ?? profileButton.current
+      : manageButton.current;
+    (target ?? heading.current)?.focus({ preventScroll: true });
+  }, [manageTeam, scope]);
   useEffect(() => {
     if (!restoreLayoutFocus.current) return;
     restoreLayoutFocus.current = false;
@@ -100,12 +129,13 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
   };
 
   const label = conversation ? conversationLabel(conversation, directory, uid, { bots, locale }) : team?.name ?? '';
-  const channel = conversation?.kind === 'channel';
-  const people = conversation ? panelParticipants(conversation, snapshot, locale) : [];
-  const memberCount = people.filter(person => person.kind === 'user').length;
+  const people = showLegacyRoster && conversation ? panelParticipants(conversation, snapshot, locale) : [];
+  const memberCount = channel && !showLegacyRoster ? (conversation.participants.length
+    ? conversation.participants.filter(id => id.startsWith('user:')).length : directory.length)
+    : people.filter(person => person.kind === 'user').length;
   const count = t(memberCount === 1 ? 'teams_members_count_one_fmt' : 'teams_members_count_other_fmt', memberCount);
   const detailsLabel = t(scope === 'team' ? 'tw_team_settings' : channel ? embedded ? 'tw_channel_details_settings' : 'tw_channel_details' : 'teams_conversation_details');
-  const teamSection = controller?.target?.scope === 'team' ? controller.target.section : undefined;
+  const teamSection = requestedTeamSection;
   const title = scope === 'team' ? team?.name ?? label : label;
   const header = <header className={covering ? 'tw-conv-head tw-drawer-head' : 'tw-drawer-head'}>
     {scope === 'team' && team ? <TeamMark id={team.id} name={team.name} avatar={snapshot.detail?.profile?.avatar} />
@@ -138,16 +168,37 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
       <button type="button" role="tab" className="tw-tab" id={`${id}-members`} aria-selected="true" aria-controls={`${id}-people`}>{t('teams_members')}</button>
     </div> : null}
     <div className="tw-drawer-body" {...(channel && !embedded ? { role: 'tabpanel', id: `${id}-people`, 'aria-labelledby': `${id}-members`, tabIndex: 0 } : {})}>
-      {workspace && team ? <div hidden={scope !== 'team'} {...(conversation ? { role: 'tabpanel', id: id + '-body-team', 'aria-labelledby': id + '-team' } : {})}>
-        <TeamSettingsPage key={`${snapshot.uid}:${team.id}:${team.generation}`} embedded visible={controller?.open && scope === 'team'} workspace={workspace} snapshot={snapshot} locale={locale} initialSection={teamSection} sectionRequest={controller?.target?.scope === 'team' ? controller.revision : undefined} vertical={vertical}
-          renderAvatar={renderAvatar} status={status} onClose={onClose} onOpenChat={() => controller?.finishNavigation(workspace.getSnapshot().selectedConversationId)} onAddFriend={onAddFriend} onInviteFriends={onInviteFriends} />
+      {workspace && team ? <div ref={teamPane} hidden={scope !== 'team'} {...(conversation ? { role: 'tabpanel', id: id + '-body-team', 'aria-labelledby': id + '-team' } : {})}>
+        {manageTeam && (canManageTeam || teamSection === 'bots') ? <>
+          <button ref={profileButton} type="button" className="tw-link tw-settings-back" onClick={() => setTeamMode(false)}>{t('tw_back_profile')}</button>
+          <TeamSettingsPage key={`${snapshot.uid}:${team.id}:${team.generation}`} embedded visible={controller?.open && scope === 'team'} workspace={workspace} snapshot={snapshot} locale={locale} initialSection={teamSection} sectionRequest={controller?.target?.scope === 'team' ? controller.revision : undefined} vertical={vertical}
+            renderAvatar={renderAvatar} status={status} botsOnly={!canManageTeam} onClose={() => setTeamMode(false)} onOpenChat={() => controller?.finishNavigation(workspace.getSnapshot().selectedConversationId)} onAddFriend={onAddFriend} onInviteFriends={onInviteFriends} />
+        </> : <div className="tw-profile-content">
+          {status}
+          {snapshot.detail?.profile?.description ? <p className="tw-profile-description">{snapshot.detail.profile.description}</p> : null}
+          {canManageTeam ? <button ref={manageButton} type="button" className="tw-primary" onClick={() => setTeamMode(true)}>{t('teams_settings_manage_team')}</button> : null}
+          {controller?.open && scope === 'team' ? <ChannelDirectory key={JSON.stringify([snapshot.uid, team.id, team.generation])}
+            workspace={workspace} snapshot={snapshot} locale={locale} navigationRevision={controller.revision} onOpen={(id, channelGeneration) => {
+            workspace.openConversation(team.id, id, { joined: true, channelGeneration }); controller.finishNavigation(id);
+          }} /> : null}
+          {scope === 'team' ? <>
+            <h3>{t('teams_members')}</h3>
+            <ul className="tw-channel-roster">{snapshot.directory.map(member => <li key={member.uid}>
+              <Avatar identity={{ kind: 'user', id: member.uid, name: member.displayName }} size={32} render={renderAvatar} />
+              <div className="tw-person-text"><b>{member.displayName}</b><small>{t(member.role === 'owner' ? 'teams_owner' : member.role === 'admin' ? 'teams_admin' : 'teams_member')}</small></div>
+              {member.uid !== uid && onAddFriend ? <button type="button" onClick={() => onAddFriend(member)}>{t('friends_add')}</button> : null}
+            </li>)}</ul>
+          </> : null}
+          {!canManageTeam ? <TeamSettingsPage embedded visible={false} workspace={workspace} snapshot={snapshot} locale={locale}
+            profileActionsOnly onClose={onClose} onOpenChat={() => {}} /> : null}
+        </div>}
       </div> : null}
       {workspace && conversation && channel ? <div hidden={scope !== 'conversation'} role="tabpanel" id={id + '-body-conversation'} aria-labelledby={id + '-conversation'}>
         <ChannelPanelContent key={conversation.id} vertical={vertical} onAddFriend={onAddFriend} visible={controller?.open && scope === 'conversation'} workspace={workspace} snapshot={snapshot} conversation={conversation} locale={locale} renderAvatar={renderAvatar} />
       </div> : null}
-      {(!embedded || !channel && conversation) ? <div hidden={embedded && scope !== 'conversation'} {...(embedded ? { role: 'tabpanel', id: id + '-body-conversation', 'aria-labelledby': id + '-conversation' } : {})}><ul className="tw-people" aria-label={t('teams_members')}>
+      {showLegacyRoster ? <div hidden={embedded && scope !== 'conversation'} {...(embedded ? { role: 'tabpanel', id: id + '-body-conversation', 'aria-labelledby': id + '-conversation' } : {})}><ul className="tw-people" aria-label={t('teams_members')}>
         {people.map(person => {
-          const member = person.kind === 'user' && !person.self ? directory.find(candidate => candidate.uid === person.id) : undefined;
+          const member = person.kind === 'user' && !person.self ? memberById?.get(person.id) : undefined;
           const identity = <>
             <Avatar identity={person} size={40} render={renderAvatar} />
             <div className="tw-person-text"><b>{person.name}</b>{person.self && person.name !== t('teams_you') ? <small>{t('teams_you')}</small>

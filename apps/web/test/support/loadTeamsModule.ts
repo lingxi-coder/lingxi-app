@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isMetaProperty, isPropertyAccessExpression, JsxEmit, ModuleKind, ScriptTarget, transpileModule, visitEachChild, visitNode, type SourceFile, type TransformerFactory, type Visitor } from 'typescript';
+import { testingLocales } from './teamsTestLocales';
 
 const packageRoot = fileURLToPath(new URL('../../../../packages/teams/', import.meta.url));
 const webRequire = createRequire(import.meta.url);
@@ -52,4 +53,10 @@ function load(path: string): Record<string, unknown> {
   new Function('require', 'module', 'exports', compiled.outputText)(require, module, module.exports);
   loaded.set(path, module.exports);
   return module.exports;
+}
+
+// Component tests mount isolated modules without running the host application's locale bootstrap.
+const { registerTeamsCatalog } = loadTeamsModule<typeof import('../../../../packages/teams/i18n')>('i18n');
+for (const locale of Object.keys(testingLocales) as Array<keyof typeof testingLocales>) {
+  registerTeamsCatalog(locale, testingLocales[locale]);
 }

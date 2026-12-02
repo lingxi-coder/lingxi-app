@@ -9,6 +9,7 @@ struct TeamSummary: Decodable, Identifiable, Equatable, Sendable {
     let memberCount: Int
     let role: String
     let generation: Int
+    var duties: [String]? = nil
 }
 
 struct TeamMember: Decodable, Identifiable, Equatable, Sendable {
@@ -16,6 +17,8 @@ struct TeamMember: Decodable, Identifiable, Equatable, Sendable {
     let displayName: String
     let role: String
     let generation: Int
+    var duties: [String]? = nil
+    var dutyRevision: Int? = nil
     var id: String { uid }
 }
 
@@ -26,12 +29,34 @@ struct TeamInvite: Decodable, Identifiable, Equatable, Sendable {
     let uses: Int
     let maxUses: Int
     let revoked: Bool
+    var name: String? = nil
+    var code: String? = nil
 }
 
 struct TeamDetail: Decodable, Equatable, Sendable {
     let team: TeamSummary
     let members: [TeamMember]
     let invites: [TeamInvite]
+    var profile: TeamProfile? = nil
+    var nextInviteId: String? = nil
+    var rosterRevision: String? = nil
+    var inviteRevision: String? = nil
+}
+
+struct TeamInvitePage: Decodable, Sendable {
+    let invites: [TeamInvite]
+    let nextInviteId: String?
+}
+
+struct TeamProfile: Decodable, Equatable, Sendable {
+    var version: Int = 0
+    var description: String = ""
+    var avatar: String? = nil
+}
+
+extension TeamSummary {
+    func hasDuty(_ duty: String) -> Bool { role == "owner" || (role == "admin" && duties?.contains(duty) == true) }
+    var canManage: Bool { role == "owner" || (role == "admin" && duties?.isEmpty == false) }
 }
 
 /// The one team of a friend chat (docs/FRIENDS-CLIENTS.md D9): the summary synthesized from a friend's card and the two

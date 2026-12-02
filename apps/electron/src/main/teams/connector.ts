@@ -244,8 +244,9 @@ type HostPaths = Awaited<ReturnType<TeamPrivateStore['owner']>>;
 interface HostEnvironment { paths: HostPaths; bins: { host: string; worker: string } }
 const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/u.test(value);
 const scopeKey = (b: SharedBotBinding) => JSON.stringify([b.teamId, b.sharedBotId]);
+const directoryKey = (b: SharedBotBinding) => JSON.stringify([b.teamId, b.generation]);
 const serialKey = (b: SharedBotBinding, conversationId: string) => JSON.stringify([b.teamId, b.sharedBotId, conversationId]);
-const activation = (b: SharedBotBinding, c: TeamAccountContext) => JSON.stringify([c.epoch,b.deploymentId,b.accountEpoch]);
+const activation = (b: SharedBotBinding, c: TeamAccountContext) => JSON.stringify([c.epoch, b.generation, b.deploymentId, b.accountEpoch]);
 const newId = () => randomBytes(16).toString('base64url');
 export const grantPermit = (scopeKind: 'team' | 'service', scopeId: string, deploymentId: string, taskId: string, targetEpoch: number, nonce: string): string => {
   if (!Number.isSafeInteger(targetEpoch) || targetEpoch < 1 || !/^[a-f0-9]{64}$/u.test(nonce)) throw new Error('INVALID_GRANT_INTENT');
@@ -299,6 +300,7 @@ const WAIT_MS = 24 * 60 * 60 * 1000, QUEUE_MS = 5 * 60 * 1000;
 const DELEGATION_WAIT_MS = 10 * 60 * 1000, DETACH_RETRY_MS = 30_000;
 /** An unasked task waits this long before it is judged, so that a burst of messages is judged once, on the latest. */
 const SETTLE_MS = 2500;
+const HEARTBEAT_INTERVAL_MS = 20_000;
 /** The Bots one message may ask, and so the names a run is told of the others at most. */
 const CO_MENTIONED = 8;
 /** What `prepareTask` says of the other Bots the same message asked, as the run keeps it: other maintainers' text, so only strings, each on one line and at most forty characters. */
@@ -339,7 +341,8 @@ export class TeamConnector implements LocalTeamHost {
   private closed = false; private pending = false; private refresh?: Promise<void>; private timer?: ReturnType<typeof setTimeout>;
   private readonly active = new Map<string, { taskId: string; instanceId: string; controller: AbortController; promise: Promise<void> }>();
   private readonly selections = new Map<string, Selected>(); private readonly publishing = new Set<string>();
-  private readonly activated = new Map<string, string>(); private readonly heartbeats = new Map<string, number>();
+  private readonly activated = new Map<string, string>();
+  private readonly heartbeats = new Map<string, { at: number; reason: SharedHostBot['reason'] }>();
   private readonly deferred = new Map<string, number>(); private readonly deferredCodes = new Map<string, string>(); private readonly detached = new Map<string, number>();
   /** The triage verdict of an unasked task not yet started: a start the Bot×Chat lock refuses is tried again every few seconds, and is judged once. */
   private readonly verdicts = new Map<string, TriageVerdict>();
@@ -666,9 +669,14 @@ export class TeamConnector implements LocalTeamHost {
     if (await this.adoptPublication(c, binding)) this.activated.set(scopeKey(binding), activation(binding, c));
     return { sharedBotId: result.sharedBotId, revision: result.revision };
   }
-  private async adoptPublication(c: TeamAccountContext, candidate: SharedBotBinding): Promise<boolean> {
-    const directory=await this.command<{bots:SharedBotCard[]}>(c,candidate,'listSharedBots',{}); this.assert(c);
-    if (!directory.bots.some(card=>card.sharedBotId===candidate.sharedBotId&&card.revision===candidate.revision&&card.maintainer.uid===c.uid&&card.maintainer.generation===candidate.generation)) return false;
+  private async readBotDirectory(c: TeamAccountContext, binding: SharedBotBinding): Promise<ReadonlyMap<string, SharedBotCard>> {
+    const { bots } = await this.command<{ bots: SharedBotCard[] }>(c, binding, 'listSharedBots', {});
+    return new Map(bots.map(card => [card.sharedBotId, card]));
+  }
+  private async adoptPublication(c: TeamAccountContext, candidate: SharedBotBinding, directory?: ReadonlyMap<string, SharedBotCard>): Promise<boolean> {
+    const card = (directory ?? await this.readBotDirectory(c, candidate)).get(candidate.sharedBotId);
+    this.assert(c);
+    if (!card || card.revision !== candidate.revision || card.maintainer.uid !== c.uid || card.maintainer.generation !== candidate.generation) return false;
     const current=(await this.options.privateStore.bindings(c.uid)).find(b=>b.teamId===candidate.teamId&&b.sharedBotId===candidate.sharedBotId); this.assert(c);
     if (current && (current.revision>candidate.revision || current.revision===candidate.revision && current.accountEpoch>=candidate.accountEpoch)) return false;
     await this.options.privateStore.saveBinding(c.uid,candidate); this.assert(c); this.stopBinding(candidate.teamId,candidate.sharedBotId); this.activated.delete(scopeKey(candidate)); return true;
@@ -695,7 +703,16 @@ export class TeamConnector implements LocalTeamHost {
       assert(); if (result.status !== 'completed' || result.document || !result.text?.trim()) throw new Error('TEAM_MODEL_UNAVAILABLE'); await authorize();
     } finally { await this.options.privateStore.releasePrivateDataInput(c.uid, principal, reference); }
   }
-  stopBinding(teamId: string, sharedBotId: string) { for (const [key, a] of this.active) { const scope = JSON.parse(key) as string[]; if (scope[0] === teamId && scope[1] === sharedBotId) this.abort(a,'BINDING_STOPPED'); } this.heartbeats.delete(JSON.stringify([teamId,sharedBotId])); }
+  private abortBinding(teamId: string, sharedBotId: string) {
+    for (const [key, active] of this.active) {
+      const scope = JSON.parse(key) as string[];
+      if (scope[0] === teamId && scope[1] === sharedBotId) this.abort(active, 'BINDING_STOPPED');
+    }
+  }
+  stopBinding(teamId: string, sharedBotId: string) {
+    this.abortBinding(teamId, sharedBotId);
+    this.heartbeats.delete(JSON.stringify([teamId, sharedBotId]));
+  }
   /** A local Bot was edited or deleted: only the shared-Bot runs bound to it stop, and discovery checks its bindings again at once. A new Bot changes nothing, and runs use the private snapshot. */
   botChanged(botId: string) {
     for (const [key, a] of this.active) if (a.instanceId === botId) { const scope = JSON.parse(key) as string[]; this.stopBinding(scope[0]!,scope[1]!); }
@@ -746,17 +763,33 @@ export class TeamConnector implements LocalTeamHost {
   private async discover() {
     const c = this.options.service.hostContext(); if (!c) return; const revision = this.revision;
     const assert = () => { this.assert(c); if (revision !== this.revision) throw new Error('INVALID_SESSION'); };
+    const directories = new Map<string, ReadonlyMap<string, SharedBotCard>>();
+    const directoryFor = async (binding: SharedBotBinding) => {
+      assert();
+      // A fresh read is shared only within this pass and team membership. A failed read stays retryable.
+      const share = !isServiceId(binding.teamId) && !this.ended.has(binding.teamId);
+      const key = directoryKey(binding);
+      const cached = share ? directories.get(key) : undefined;
+      if (cached) return cached;
+      const directory = await this.readBotDirectory(c, binding);
+      assert();
+      if (share) directories.set(key, directory);
+      return directory;
+    };
     let bindings = await this.options.privateStore.bindings(c.uid); assert();
     for (const publication of await this.options.privateStore.publications(c.uid)) {
       assert(); const candidate=publication.binding;
       const current=bindings.find(b=>b.teamId===candidate.teamId&&b.sharedBotId===candidate.sharedBotId);
       if (this.publishing.has(JSON.stringify([c.uid,candidate.teamId,candidate.sharedBotId])) || current && current.revision>=candidate.revision) continue;
       try {
-        const directory=await this.command<{bots:SharedBotCard[]}>(c,candidate,'listSharedBots',{}); assert();
-        if (!directory.bots.some(card=>card.sharedBotId===candidate.sharedBotId&&card.revision===candidate.revision&&card.maintainer.uid===c.uid)) continue;
+        const card = (await directoryFor(candidate)).get(candidate.sharedBotId); assert();
+        if (!card || card.revision !== candidate.revision || card.maintainer.uid !== c.uid) continue;
+        // The replay may change the directory even when its response is lost. Confirm the publication against a fresh result.
+        directories.delete(directoryKey(candidate));
         const receipt=await this.command<{sharedBotId:string;revision:number;grantIds:string[]}>(c,candidate,publication.action ?? 'publishSharedBot',publication.payload,candidate.publicationId); assert();
         if(receipt.sharedBotId!==candidate.sharedBotId||receipt.revision!==candidate.revision||JSON.stringify(receipt.grantIds)!==JSON.stringify(candidate.grantIds))throw new Error('INVALID_PUBLICATION');
-        await this.adoptPublication(c,candidate); assert();
+        const directory = await directoryFor(candidate); assert();
+        await this.adoptPublication(c, candidate, directory); assert();
         bindings=await this.options.privateStore.bindings(c.uid); assert();
       } catch { assert(); }
     }
@@ -771,15 +804,21 @@ export class TeamConnector implements LocalTeamHost {
     const inactive = new Set<string>();
     for (let index = 0; index < bindings.length; index += 1) {
       let b = bindings[index]!;
+      const bindingKey = scopeKey(b);
       // A friendship's team is never in `list()`: its binding stands on the stored generation (always 1), and the server checks the membership with every command (D24).
       // Nor is a hosted service: its publisher is its owner at generation 1 for as long as it exists, and the server refuses a withdrawn one.
-      if (!b.teamId.startsWith(PAIR_PREFIX) && !isServiceId(b.teamId) && !teams.some(t => t.id === b.teamId && t.generation === b.generation)) { this.served.set(scopeKey(b),{ state: 'stopped' }); continue; }
+      if (!b.teamId.startsWith(PAIR_PREFIX) && !isServiceId(b.teamId) && !teams.some(t => t.id === b.teamId && t.generation === b.generation)) {
+        this.served.set(bindingKey, { state: 'stopped' });
+        this.heartbeats.delete(bindingKey);
+        continue;
+      }
       try {
-        const { bots } = await this.command<{ bots: SharedBotCard[] }>(c,b,'listSharedBots',{}); assert();
-        const card = bots.find(v => v.sharedBotId === b.sharedBotId); if (!card || card.state !== 'published' || card.revision !== b.revision || card.maintainer.uid !== c.uid) { inactive.add(scopeKey(b)); this.served.set(scopeKey(b),{ state: 'stopped' }); this.stopBinding(b.teamId,b.sharedBotId); continue; }
-        if (this.activated.get(scopeKey(b)) !== activation(b,c)) {
+        const card = (await directoryFor(b)).get(b.sharedBotId); assert();
+        if (!card || card.state !== 'published' || card.revision !== b.revision || card.maintainer.uid !== c.uid) { inactive.add(bindingKey); this.served.set(bindingKey,{ state: 'stopped' }); this.stopBinding(b.teamId,b.sharedBotId); continue; }
+        if (this.activated.get(bindingKey) !== activation(b,c)) {
           const next = b.accountEpoch + 1; await this.command(c,b,'activateDeployment',{ deploymentId:b.deploymentId,hostId:this.options.privateStore.hostId,expectedAccountEpoch:b.accountEpoch,newAccountEpoch:next },digest(JSON.stringify([b.deploymentId,next,'activate']))); assert();
-          b = { ...b, accountEpoch: next }; await this.options.privateStore.saveBinding(c.uid,b); assert(); bindings[index] = b; this.activated.set(scopeKey(b),activation(b,c));
+          b = { ...b, accountEpoch: next }; await this.options.privateStore.saveBinding(c.uid,b); assert(); bindings[index] = b; this.activated.set(bindingKey,activation(b,c));
+          this.heartbeats.delete(bindingKey);
         }
         const snapshot = await this.options.privateStore.snapshot(c.uid,b.snapshot); assert();
         // What stands between the Bot and an answer, in the order its maintainer can repair it: the local Bot, this app's runtime, the model account.
@@ -788,15 +827,18 @@ export class TeamConnector implements LocalTeamHost {
         if (!reason) try { this.options.binaries(); } catch { reason = 'runtime'; }
         if (!reason) try { const accounts = await this.options.modelAccounts(snapshot.credential_id,snapshot.model_provider,snapshot.provider_account_profiles); assert(); if (!accounts) reason = 'model'; } catch { reason = 'model'; }
         const ready = !reason;
+        assert();
         if (this.resting) throw new Error('TEAM_HOST_RESTING');
-        if ((this.heartbeats.get(scopeKey(b)) ?? 0) + 20000 < this.now() || !ready || this.served.get(scopeKey(b))?.state === 'not_ready') {
+        const lastHeartbeat = this.heartbeats.get(bindingKey);
+        if (!lastHeartbeat || lastHeartbeat.at + HEARTBEAT_INTERVAL_MS <= this.now() || lastHeartbeat.reason !== reason) {
           const heartbeat = { ...this.hostFields(b), ready, ...(reason ? { healthReason: reason } : {}) };
           const computer = teamComputer(b.teamId);
           await this.command(c, b, 'heartbeatDeployment', computer ? { ...heartbeat, computer } : heartbeat);
-          assert(); this.heartbeats.set(scopeKey(b), this.now());
+          assert(); this.heartbeats.set(bindingKey, { at: this.now(), reason });
         }
-        this.served.set(scopeKey(b), reason ? { state: 'not_ready', reason } : { state: 'ready' });
-        if (!ready) { this.stopBinding(b.teamId,b.sharedBotId); continue; }
+        this.served.set(bindingKey, reason ? { state: 'not_ready', reason } : { state: 'ready' });
+        // Heartbeats wake discovery through the team signal. An unchanged fault keeps its normal cadence.
+        if (!ready) { this.abortBinding(b.teamId, b.sharedBotId); continue; }
         let after: string | undefined; const pages = new Set<string>();
         do {
           const response = await this.command<{ tasks: HostTask[]; nextCursor?: string | null }>(c,b,'listHostTasks',{...this.hostFields(b),...(after?{after}:{})}); assert();
@@ -815,8 +857,9 @@ export class TeamConnector implements LocalTeamHost {
           pages.add(response.nextCursor); after=response.nextCursor;
         } while (after);
       } catch (error) {
+        assert();
         // A refusal is final for this Bot; anything else is the network or the service, and the next pass asks again.
-        if (!this.resting) this.served.set(scopeKey(b),{ state: definitive(error) ? 'stopped' : 'unreachable' });
+        if (!this.resting) this.served.set(bindingKey,{ state: definitive(error) ? 'stopped' : 'unreachable' });
         if (definitive(error)) this.stopBinding(b.teamId,b.sharedBotId);
       }
     }

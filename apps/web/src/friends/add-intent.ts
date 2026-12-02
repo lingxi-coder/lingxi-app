@@ -3,6 +3,14 @@ import { friendCodeOf } from '../../../../packages/teams/friends';
 const key = 'lingxi.friends.addIntent.1';
 const lifetime = 7 * 24 * 60 * 60 * 1000;
 type StoragePort = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+/** The browser's Friends page can carry a navigation target alongside its invite. */
+export function friendAddCodeFromPage(pathname: string, search: string): string | undefined {
+  if (pathname !== '/friends/add') return undefined;
+  const [code, duplicate] = new URLSearchParams(search).getAll('code');
+  return code && duplicate === undefined && friendCodeOf(code) === code ? code : undefined;
+}
+
 /**
  * A friend link opened while signed out survives registration, closed tabs and refresh (D8). Opening it never redeems:
  * the signed-in page looks the code up and asks first, and the backend checks that it still works.

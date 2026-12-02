@@ -135,6 +135,12 @@ internal fun teamsErrorRes(code: String): Int = when {
     code == "INVALID_DATA" || code == "INVALID_MESSAGE_SNAPSHOT" -> R.string.teams_error_invalid_data
     code in setOf("MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED") -> R.string.teams_stale_error
     code == "TEAM_MEMBER_HAS_BOTS" -> R.string.teams_remove_member_bots
+    code == "TEAM_LEAVE_HAS_BOTS" -> R.string.teams_leave_team_bots
+    code == "DUTIES_CHANGED" -> R.string.teams_settings_duties_changed
+    code == "STALE_CHANNEL_MEMBERSHIP" -> R.string.teams_settings_channel_membership_changed
+    code == "TEAM_MEMBERSHIP_CLEANUP_PENDING" -> R.string.teams_settings_membership_cleanup_pending
+    code in setOf("CHANNEL_MODE_CHANGED", "CHANNEL_POST_REQUIRED") -> R.string.teams_settings_channel_mode_changed
+    code == "CHANNEL_POSTING_DENIED" -> R.string.teams_settings_channel_posting_denied
     code.contains("STORAGE") -> R.string.teams_messages_storage_error
     code == "MENTION_TARGET_REQUIRED" -> R.string.teams_error_mention_target
     code in setOf("BOT_USE_REQUIRED", "INVALID_BOT_TARGET", "BOT_PARTICIPANT_REQUIRED", "BOT_SELECTION_STALE", "CONVERSATION_POLICY_REQUIRED", "ARTIFACT_READ_REQUIRED", "GRANT_READ_REQUIRED", "INPUT_GRANT_REQUIRED") -> R.string.teams_error_bot_access_changed

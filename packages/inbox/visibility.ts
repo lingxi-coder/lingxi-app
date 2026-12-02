@@ -262,34 +262,68 @@ export function observeTranscript(
   const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(recheck);
   const observedChildren = new Set<Element>();
   resize?.observe(root);
-  function scan() {
-    for (const node of tracked)
-      if (!root.contains(node) || !node.matches(selector)) {
-        observer.unobserve(node);
-        tracked.delete(node);
-        intersecting.delete(node);
-        awaitingSample.delete(node);
-      }
-    for (const node of root.querySelectorAll<HTMLElement>(selector))
+
+  function syncMessage(node: HTMLElement) {
+    if (node !== root && root.contains(node) && node.matches(selector)) {
       if (!tracked.has(node)) {
         tracked.add(node);
         observer.observe(node);
       }
-    if (resize) {
-      for (const child of observedChildren) if (child.parentElement !== root) {
-        resize.unobserve(child);
-        observedChildren.delete(child);
-      }
-      for (const child of root.children) if (!observedChildren.has(child)) {
+    } else if (tracked.delete(node)) {
+      observer.unobserve(node);
+      intersecting.delete(node);
+      awaitingSample.delete(node);
+    }
+  }
+
+  function syncChild(child: Element) {
+    if (!resize) return;
+    if (child.parentElement === root) {
+      if (!observedChildren.has(child)) {
         observedChildren.add(child);
         resize.observe(child);
       }
-    }
+    } else if (observedChildren.delete(child)) resize.unobserve(child);
+  }
+
+  function refreshGeometry() {
     if (intersecting.size) recheck();
     else updateDwell();
   }
+
+  function scan() {
+    for (const node of tracked) syncMessage(node);
+    for (const node of root.querySelectorAll<HTMLElement>(selector)) syncMessage(node);
+    for (const child of observedChildren) syncChild(child);
+    for (const child of root.children) syncChild(child);
+    refreshGeometry();
+  }
+
+  // These selectors depend on one element alone. A custom selector can depend on ancestors or siblings.
+  const localSelector = selector === '[data-message-seq]' || selector === '[data-inbox-uuids]';
   scan();
-  const mutation = new MutationObserver(scan);
+  const mutation = new MutationObserver(records => {
+    if (!localSelector) { scan(); return; }
+    const affected = new Set<HTMLElement>();
+    function collect(nodes: NodeList) {
+      for (const node of nodes) {
+        if (node.nodeType !== 1) continue;
+        const element = node as HTMLElement;
+        syncChild(element);
+        affected.add(element);
+        for (const match of element.querySelectorAll<HTMLElement>(selector)) affected.add(match);
+      }
+    }
+    for (const record of records) {
+      if (record.type === 'attributes') affected.add(record.target as HTMLElement);
+      else {
+        collect(record.removedNodes);
+        collect(record.addedNodes);
+      }
+    }
+    for (const node of affected) syncMessage(node);
+    refreshGeometry();
+  });
   mutation.observe(root, {
     childList: true,
     subtree: true,

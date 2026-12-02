@@ -1,8 +1,9 @@
+import { hasTeamDuty } from './team-duties.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { FieldValue, Filter } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { FRIEND_COPY, sendFriendPush } from './push.mjs';
-import { TEAM_MEMBER_LIMIT, TeamsError, admitMember, createPairTeam, displayName, endTeam, manager } from './teams.mjs';
+import { TEAM_MEMBER_LIMIT, TeamsError, admitMember, createPairTeam, displayName, endTeam } from './teams.mjs';
 import { runNotificationTransaction, notificationChanged, invitationId, invitationNotice, markNotificationSeen, notifications, prepareNotifications } from './notifications.mjs';
 import { offerHasAuthority, pairKey, prepareOfferResolution } from './invitation-offers.mjs';
 
@@ -302,7 +303,7 @@ export class FriendsStore {
       if (!candidates.length) return;
       const refs = candidates.map(candidate => this.cardRefs(user.uid, candidate.uid));
       const docs = await this.db.getAll(...refs.flat(), {
-        fieldMask: ['displayName', 'handle', 'handleLower', 'findByHandle', 'findByHandlePart', 'state'],
+        fieldMask: ['displayName', 'handle', 'handleLower', 'findByHandle', 'findByHandlePart', 'state', 'version'],
       });
       let offset = 0;
       for (const [i, candidate] of candidates.entries()) {
@@ -558,7 +559,7 @@ export class FriendsStore {
       const c = await this.load(tx, user, peer);
       if (teamDoc.data()?.state !== 'active' || !self.exists) fail(403, 'MEMBERSHIP_REQUIRED');
       if (teamDoc.data().kind === 'pair') fail(400, 'PAIR_TEAM');
-      if (!manager(self.data())) fail(403, 'ROLE_REQUIRED');
+      if (!hasTeamDuty(self.data(), 'manageInvites')) fail(403, 'ROLE_REQUIRED');
       if (c.friendship?.state !== 'friends' || c.blocked) fail(403, 'FRIEND_REQUIRED');
       if (member.exists) fail(409, 'ALREADY_MEMBER');
       if (teamDoc.data().memberCount >= TEAM_MEMBER_LIMIT) fail(409, 'MEMBER_LIMIT');
@@ -598,7 +599,7 @@ export class FriendsStore {
    * that cannot be honoured any more (expired, the team deleted, the sender no longer a manager or friend) is deleted and
    * answers OFFER_UNAVAILABLE; a refusal the friend can fix (MEMBER_LIMIT, TEAM_LIMIT) keeps the offer. */
   async acceptOffer(user, input) {
-    const me = user.uid, now = new Date(this.clock());
+    const me = user.uid;
     const outcome = await runNotificationTransaction(this.db, async tx => {
       const offerRef = this.db.doc(`users/${me}/teamOffers/${input.offerId}`), receiptRef = this.db.doc(`users/${me}/teamJoinRequests/${input.requestId}`);
       const [offer, receipt] = await tx.getAll(offerRef, receiptRef);
@@ -612,8 +613,10 @@ export class FriendsStore {
       if (!offer.exists) fail(404, 'OFFER_UNAVAILABLE');
       const o = offer.data(), team = this.db.doc(`teams/${o.teamId}`);
       if (!versionMatches(input.expectedVersion, o.version)) fail(404, 'OFFER_UNAVAILABLE');
-      const honoured = millis(o.expiresAt) > now.getTime() && await offerHasAuthority(tx, this.db, me, input.offerId, o);
-      if (!honoured) {
+      const expiresAt = millis(o.expiresAt);
+      const authorised = expiresAt > this.clock() && await offerHasAuthority(tx, this.db, me, input.offerId, o);
+      const now = new Date(this.clock());
+      if (!authorised || expiresAt <= now.getTime()) {
         const resolve = await prepareOfferResolution(tx, offer, now.getTime(), 'unavailable');
         resolve();
         return { gone: true };

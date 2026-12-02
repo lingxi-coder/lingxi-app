@@ -15,8 +15,9 @@ import {
   type InboxSignalSnapshot,
   type InboxSignalVersions,
 } from './contracts.js';
-import { inboxSignalChanges, mergeInboxWindow } from './inbox-sync.js';
-import { browserInboxStorage, enqueue, type InboxRecord, type InboxStorage } from './storage.js';
+import { inboxSignalChanges, matchesInboxWindow, mergeInboxWindow } from './inbox-sync.js';
+import { browserInboxStorage, type InboxStorage, type PreferenceIntent } from './storage.js';
+import { onTeamDraft, readTeamDraft, teamDraftKey } from '../teams/drafts.js';
 
 export interface InboxSnapshot {
   items: InboxItem[];
@@ -32,6 +33,7 @@ export interface InboxSnapshot {
   error: string;
   pending: number;
   batchBusy?: boolean;
+  draftRevision?: number;
 }
 export type InboxWatch = (dirty: (signals?: InboxSignalSnapshot) => void, badge: (n: number) => void, error: (e: Error) => void,
   messageBadge?: (n: number | undefined) => void, connection?: (online: boolean) => void) => () => void;
@@ -91,6 +93,7 @@ export class InboxController {
   private expiry?: ReturnType<typeof setTimeout>;
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private stop?: () => void;
+  private stopDrafts?: () => void;
   private verifiedUntil = 0;
   private browserOffline = false;
   private watchOffline = false;
@@ -100,6 +103,7 @@ export class InboxController {
   private signalVersions?: InboxSignalVersions;
   private latestSignals?: InboxSignalSnapshot;
   private changedKeys = new Set<string>();
+  private readonly optimisticPreferenceBases = new WeakMap<InboxItem, number>();
   private headDirty = false;
   private syncing = false;
   private syncRetryAt = 0;
@@ -107,11 +111,6 @@ export class InboxController {
   constructor(private options: Options) {
     this.storage = options.storage ?? browserInboxStorage;
     if (options.initialView) this.state = { ...this.state, ...options.initialView };
-  }
-  private readStorage<T>(select: (record: Readonly<InboxRecord>) => T) {
-    return this.storage.read
-      ? this.storage.read(this.options.uid, select)
-      : this.storage.update(this.options.uid, select, () => false);
   }
   getSnapshot = () => this.state;
   get scope() {
@@ -236,7 +235,7 @@ export class InboxController {
         return;
       }
       if (page.partialOffline) throw new Error('INBOX_OFFLINE');
-      const queue = this.state.pending ? await this.readStorage(record => record.queue.map(q => q.command))
+      const queue = this.state.pending ? await this.storage.outbox.preferenceIntents(this.options.uid)
         .catch(() => []) : [];
       if (this.closed || version !== this.revision || this.headDirty) {
         if (!this.closed && !this.headDirty) for (const key of keys) this.changedKeys.add(key);
@@ -298,13 +297,21 @@ export class InboxController {
     }).catch(() => {});
   }
 
-  private applyQueuedPreferences(rows: Map<string, InboxItem>, queue: InboxMutation[]) {
-    for (const command of queue) {
-      if (command.action !== 'preferences') continue;
+  private applyQueuedPreferences(rows: Map<string, InboxItem>, queue: readonly PreferenceIntent[]) {
+    const unapplied = new Set(queue.map(intent => intent.id));
+    for (const { id, command, preferenceDependsOn } of queue) {
+      if (preferenceDependsOn && unapplied.has(preferenceDependsOn)) continue;
       const row = rows.get(command.key), expected = command.expectedPreferencesRevision;
-      if (row && row.ref.generation === command.generation && (row.preferencesRevision ?? 0) === expected)
-        rows.set(row.key, applyPreferences(row, command.patch, expected));
+      if (row && row.ref.generation === command.generation && (row.preferencesRevision ?? 0) === expected) {
+        rows.set(row.key, this.projectPreferences(row, command.patch, expected));
+        unapplied.delete(id);
+      }
     }
+  }
+  private projectPreferences(row: InboxItem, patch: Partial<InboxPreferences>, expected: number) {
+    const adjusted = applyPreferences(row, patch, expected);
+    this.optimisticPreferenceBases.set(adjusted, this.optimisticPreferenceBases.get(row) ?? row.preferencesRevision ?? 0);
+    return adjusted;
   }
   private replayOutbox = () => { void this.drain(); };
   startOutbox() {
@@ -318,33 +325,48 @@ export class InboxController {
     globalThis.removeEventListener?.('online', this.replayOutbox);
     this.outboxOnly = false;
     this.started = true;
+    this.stopDrafts = onTeamDraft(key => {
+      if (!key || this.state.items.some(row => row.ref.kind === 'team'
+          && key === teamDraftKey(this.options.uid, row.ref.sourceId, row.ref.generation, row.ref.conversationId)))
+        this.set({ draftRevision: (this.state.draftRevision ?? 0) + 1 });
+    });
     this.browserOffline = globalThis.navigator?.onLine === false;
     globalThis.addEventListener?.('online', this.onOnline);
     globalThis.addEventListener?.('offline', this.onOffline);
     // Render the last authorized first page before the network request. Source access expires when offline.
     try {
-      const defaultView = this.state.filter === 'all' && !this.state.archived && !this.state.searchPrefix;
-      const saved = await this.readStorage(record => ({
-        cache: defaultView ? (this.scope ? record.scopedCache?.[this.scope] : record.cache) : undefined,
-        batch: record.batch,
-        pending: record.queue.length,
-      }));
+      const { filter, category, archived, searchPrefix } = this.state;
+      const initialRevision = this.revision;
+      const defaultView = filter === 'all' && !category && !archived && !searchPrefix;
+      const [saved, pending] = await Promise.all([
+        this.storage.read(this.options.uid, record => ({
+          cache: defaultView ? (this.scope ? record.scopedCache?.[this.scope] : record.cache) : undefined,
+          batch: record.batch,
+        })),
+        this.storage.outbox.count(this.options.uid),
+      ]);
       if (this.closed) return;
       if (saved.batch) {
         this.set({ batchBusy: true });
         void this.followBatch(saved.batch);
       }
-      if (saved.cache && saved.cache.verifiedAt + LEASE_MS > Date.now()) {
-        this.next = saved.cache.page.next;
-        this.set({
-          items: saved.cache.page.items.filter(item => matchesInboxCategory(item.category, this.scope)),
-          hasMore: !!this.next,
-          offline: true,
-          pending: saved.pending,
-          busy: false,
-        });
-        this.expire(saved.cache.verifiedAt);
-      }
+      if (saved.cache && initialRevision === this.revision && saved.cache.verifiedAt + LEASE_MS > Date.now()) {
+        const preferences = pending ? await this.storage.outbox.preferenceIntents(this.options.uid).catch(() => []) : [];
+        if (this.closed) return;
+        if (initialRevision === this.revision && saved.cache.verifiedAt + LEASE_MS > Date.now()) {
+          const items = new Map(saved.cache.page.items.map(item => [item.key, item]));
+          this.applyQueuedPreferences(items, preferences);
+          this.next = saved.cache.page.next;
+          this.set({
+            items: [...items.values()].filter(item => matchesInboxWindow(item, { filter, archived, category: this.scope })).sort(orderItems),
+            hasMore: !!this.next,
+            offline: true,
+            pending,
+            busy: false,
+          });
+          this.expire(saved.cache.verifiedAt);
+        }
+      } else if (pending) this.set({ pending });
     } catch (error) {
       this.set({ error: message(error) });
     }
@@ -397,11 +419,7 @@ export class InboxController {
     if (item.ref.kind !== 'team') return '';
     const { sourceId, generation, conversationId } = item.ref;
     try {
-      return (
-        globalThis.localStorage
-          ?.getItem('lingxi.teamDraft.' + [this.options.uid, sourceId, generation, conversationId].join(':'))
-          ?.slice(0, 160) ?? ''
-      );
+      return readTeamDraft(teamDraftKey(this.options.uid, sourceId, generation, conversationId)).text.slice(0, 160);
     } catch {
       return '';
     }
@@ -455,13 +473,15 @@ export class InboxController {
         cursor = page.next ?? null;
         if (!cursor) break;
       }
-      const queue = await this.readStorage(record => record.queue.map(q => q.command)).catch(() => []);
+      const queue = await this.storage.outbox.preferenceIntents(this.options.uid).catch(() => []);
       if (this.closed || version !== this.revision) return;
       this.applyQueuedPreferences(rows, queue);
+      const items = [...rows.values()].filter(item => matchesInboxWindow(item, { filter, archived, ...this.queryCategory(category) }));
+      if (!searchPrefix) items.sort(orderItems);
       this.next = cursor;
       if (append) this.pages++;
       this.set({
-        items: searchPrefix ? [...rows.values()] : [...rows.values()].sort(orderItems),
+        items,
         hasMore: !!cursor,
         busy: false,
         offline: !!first?.partialOffline || this.browserOffline || this.watchOffline,
@@ -512,40 +532,20 @@ export class InboxController {
     });
   preferences = async (row: InboxItem, patch: Partial<InboxPreferences>) => {
     if (this.closed) throw new Error('INVALID_SESSION');
-    const { pending, expected } = await this.storage.update(this.options.uid, (record) => {
-      const predecessor = [...record.queue]
-        .reverse()
-        .find(
-          (q) =>
-            q.command.action === 'preferences' &&
-            q.command.key === row.key &&
-            q.command.generation === row.ref.generation,
-        )?.command;
-      const expected = Math.max(
-        row.preferencesRevision ?? 0,
-        predecessor?.action === 'preferences' ? (predecessor.expectedPreferencesRevision ?? 0) + 1 : 0,
-      );
-      enqueue(
-        record,
-        {
-          action: 'preferences',
-          key: row.key,
-          generation: row.ref.generation,
-          expectedPreferencesRevision: expected,
-          patch,
-        },
-        crypto.randomUUID(),
-      );
-      return { pending: record.queue.length, expected };
-    });
+    const { pending, expected } = await this.storage.outbox.admitPreference(this.options.uid, {
+      id: crypto.randomUUID(),
+      command: { action: 'preferences', key: row.key, generation: row.ref.generation,
+        expectedPreferencesRevision: row.preferencesRevision ?? 0, patch },
+    }, this.optimisticPreferenceBases.get(row));
     this.set({
       pending,
       items: this.state.items
         .map((item) =>
           item.key === row.key && item.ref.generation === row.ref.generation
-            ? applyPreferences(item, patch, expected)
+            ? this.projectPreferences(item, patch, expected)
             : item,
         )
+        .filter(item => matchesInboxWindow(item, { ...this.state, ...this.queryCategory(this.state.category) }))
         .sort(orderItems),
     });
     await this.drain();
@@ -673,10 +673,7 @@ export class InboxController {
     ]);
   private async admit(commands: InboxMutation[]) {
     if (this.closed) throw new Error('INVALID_SESSION');
-    const pending = await this.storage.update(this.options.uid, (record) => {
-      for (const command of commands) enqueue(record, command, crypto.randomUUID());
-      return record.queue.length;
-    });
+    const pending = await this.storage.outbox.admit(this.options.uid, commands.map(command => ({ id: crypto.randomUUID(), command })));
     this.set({ pending });
     await this.drain();
   }
@@ -686,36 +683,34 @@ export class InboxController {
       return this.running;
     }
     this.running = (async () => {
-      do {
-        this.rerun = false;
-        await this.deliver();
-      } while (this.rerun && !this.closed);
-    })()
-      .catch((error) => this.set({ error: message(error) }))
-      .finally(() => {
+      try {
+        do {
+          this.rerun = false;
+          try { await this.deliver(); }
+          catch (error) { this.set({ error: message(error) }); }
+        } while (this.rerun && !this.closed);
+      } finally {
         this.running = undefined;
-      });
+      }
+    })();
     return this.running;
   }
   private async deliver() {
     clearTimeout(this.retry);
+    const { uid } = this.options;
+    const { outbox } = this.storage;
     let changed = false,
       rejected = '';
     const touched = new Set<string>();
     while (!this.closed) {
-      let claimed = false;
-      const head = await this.storage.update(this.options.uid, (record) => {
-        const first = record.queue[0];
-        if (!first) return;
-        if (!first.lease || first.lease.until <= Date.now() || first.lease.owner === this.owner) {
-          first.lease = { owner: this.owner, until: Date.now() + 30000 };
-          claimed = true;
-        }
-        return first;
-      }, () => claimed);
-      if (!head || this.closed) break;
-      if (head.lease?.owner !== this.owner) {
-        this.retry = setTimeout(() => void this.drain(), Math.max(1, (head.lease?.until ?? 0) - Date.now()));
+      const { intent: head, pending, busyUntil } = await outbox.claim(uid, this.owner);
+      if (this.closed) {
+        if (head) await outbox.finish(uid, head, { action: 'release' });
+        break;
+      }
+      if (pending !== this.state.pending) this.set({ pending });
+      if (!head) {
+        if (busyUntil !== undefined) this.retry = setTimeout(() => void this.drain(), Math.max(1, busyUntil - Date.now()));
         break;
       }
       if ('key' in head.command) touched.add(head.command.key);
@@ -743,23 +738,12 @@ export class InboxController {
       } catch (error) {
         const reason = message(error);
         if (this.closed || ['INVALID_SESSION', 'SIGN_IN_REQUIRED', 'unauthenticated'].includes(reason)) {
-          await this.storage.update(this.options.uid, (record) => {
-            if (record.queue[0]?.lease?.owner === this.owner) delete record.queue[0].lease;
-          });
+          await outbox.finish(uid, head, { action: 'release' });
           this.set({ items: [], hasMore: false, badge: 0, messageBadge: 0, error: reason });
           break;
         }
         if (reason === 'PREFERENCE_REVISION_CONFLICT' && head.command.action === 'preferences') {
-          const denied = head.command;
-          const pending = await this.storage.update(this.options.uid, (record) => {
-            record.queue = record.queue.filter(
-              (q) =>
-                q.command.action !== 'preferences' ||
-                q.command.key !== denied.key ||
-                q.command.generation !== denied.generation,
-            );
-            return record.queue.length;
-          });
+          const pending = await outbox.finish(uid, head, { action: 'discardPreferences' });
           this.set({ pending });
           changed = true;
           rejected = reason;
@@ -776,28 +760,20 @@ export class InboxController {
         }
         // A revoked membership terminates only its rejected intent. Other frozen batch entries are idempotently retried separately.
         if (head.command.action === 'markAllRead' && head.command.entries.length > 1) {
-          const entries = head.command.entries;
-          await this.storage.update(this.options.uid, (record) => {
-            if (record.queue[0]?.id === head.id)
-              record.queue.splice(
-                0,
-                1,
-                ...entries.map((entry) => ({
-                  id: crypto.randomUUID(),
-                  command: { action: 'markRead' as const, ...entry },
-                })),
-              );
+          const pending = await outbox.finish(uid, head, {
+            action: 'replace',
+            intents: head.command.entries.map(entry => ({
+              id: crypto.randomUUID(),
+              command: { action: 'markRead', ...entry },
+            })),
           });
+          this.set({ pending });
           continue;
         }
         changed = true;
         rejected = reason;
       }
-      const pending = await this.storage.update(this.options.uid, (record) => {
-        if (record.queue[0]?.id === head.id) record.queue.shift();
-        return record.queue.length;
-      });
-      this.set({ pending });
+      this.set({ pending: await outbox.finish(uid, head, { action: 'acknowledge' }) });
     }
     if (changed && !this.closed && !this.outboxOnly) {
       if (this.signalVersions && touched.size <= 200) {
@@ -815,6 +791,7 @@ export class InboxController {
     clearTimeout(this.batchTimer);
     clearTimeout(this.refreshTimer);
     this.stop?.();
+    this.stopDrafts?.();
     globalThis.removeEventListener?.('online', this.onOnline);
     globalThis.removeEventListener?.('offline', this.onOffline);
     globalThis.removeEventListener?.('online', this.replayOutbox);

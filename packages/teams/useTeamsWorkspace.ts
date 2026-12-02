@@ -20,7 +20,7 @@ const noSnapshot = (): TeamsSnapshot | undefined => undefined;
  * `options` are read when the workspace is opened. Desktop and Web both host the views through this.
  */
 export function useTeamsWorkspace(api: TeamsApi | undefined, uid: string | undefined, options: TeamsWorkspaceOptions = {}): UseTeams {
-  const [workspace, setWorkspace] = useState<TeamsWorkspace>();
+  const [openedWorkspace, setWorkspace] = useState<TeamsWorkspace>();
   const opening = useRef(options);
   opening.current = options;
   useEffect(() => {
@@ -29,6 +29,7 @@ export function useTeamsWorkspace(api: TeamsApi | undefined, uid: string | undef
     setWorkspace(opened);
     return () => { opened.close(); setWorkspace(current => current === opened ? undefined : current); };
   }, [api, uid]);
+  const workspace = openedWorkspace?.uid === uid && openedWorkspace?.api === api ? openedWorkspace : undefined;
   const snapshot = useSyncExternalStore<TeamsSnapshot | undefined>(workspace ? workspace.subscribe : noSubscription, workspace ? workspace.getSnapshot : noSnapshot);
   return { workspace, snapshot, signedIn: !!api && !!uid };
 }

@@ -58,7 +58,7 @@ async function reset() {
   now = Date.UTC(2026, 10, 5); outside = new Outside();
   teams = new TeamsStore(db, () => now); store = new SharedBotsStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Fault matrix' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const actor of [member, other]) await teams.execute(actor, { action: 'join', code, requestId: `join_${actor.uid}` });
   await execute('publishSharedBot', publication());
   // The rounds of one boundary are more requests than a member's default allowance.

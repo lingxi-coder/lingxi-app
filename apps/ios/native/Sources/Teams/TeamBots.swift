@@ -394,6 +394,7 @@ enum TeamExecutionContract {
             guard let values = payload[key] as? [String], values.count >= minimum, values.count <= maximum,
                   Set(values).count == values.count, values.allSatisfy({ identifier($0) }) else { try fail() }
         }
+        if let admission = payload["channelGeneration"], integer(admission, minimum: 1) == nil { try fail() }
         switch action {
         case "listSharedBots": try shape([])
         case "getTask": try shape(["taskId"]); try id("taskId")
@@ -422,12 +423,12 @@ enum TeamExecutionContract {
                   let resolution = payload["resolution"] as? String, ["succeeded", "failed"].contains(resolution) else { try fail() }
         case "cancelTask": try shape(["taskId"]); try id("taskId")
         case "answerWait":
-            try shape(["conversationId", "waitId", "messageId", "changeId", "text"], ["formats"])
+            try shape(["conversationId", "waitId", "messageId", "changeId", "text"], ["formats", "channelGeneration"])
             for key in ["conversationId", "waitId", "messageId", "changeId"] { try id(key) }
             guard let text = payload["text"] as? String, !text.isEmpty, text.utf8.count <= 8192,
                   validFormats(payload["formats"], text: text) else { try fail() }
         case "decideWait":
-            try shape(["conversationId", "waitId", "messageId", "changeId", "decision"])
+            try shape(["conversationId", "waitId", "messageId", "changeId", "decision"], ["channelGeneration"])
             for key in ["conversationId", "waitId", "messageId", "changeId"] { try id(key) }
             guard let decision = payload["decision"] as? String, ["approve", "deny"].contains(decision) else { try fail() }
         case "listTasks":
@@ -465,7 +466,8 @@ enum TeamExecutionContract {
             guard integer(payload["expectedRevision"], minimum: 0) != nil, TeamBotScopeRules.validNarrowing(payload["scope"]) else { try fail() }
         case "submit":
             // A message that asks Bots, carries files, or both.
-            try shape(["conversationId", "messageId", "changeId", "text", "targets"], ["replyTo", "attachments", "formats", "mentionEntities"])
+            try shape(["conversationId", "messageId", "changeId", "text", "targets"], ["replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration"])
+            if let mode = payload["channelMode"] { guard let mode = mode as? String, ["chat", "posts"].contains(mode) else { try fail() } }
             for key in ["conversationId", "messageId", "changeId"] { try id(key) }
             let files = payload["attachments"] != nil
             try ids("targets", minimum: files ? 0 : 1)
@@ -474,7 +476,7 @@ enum TeamExecutionContract {
             guard let text = payload["text"] as? String, files || !text.isEmpty, text.utf8.count <= 8192,
                   validFormats(payload["formats"], text: text), validMentions(payload["mentionEntities"], text: text) else { try fail() }
         case "createUpload":
-            try shape(["conversationId", "uploadId", "name", "mime", "byteLength", "sha256"]); try id("conversationId"); try id("uploadId")
+            try shape(["conversationId", "uploadId", "name", "mime", "byteLength", "sha256"], ["channelGeneration"]); try id("conversationId"); try id("uploadId")
             guard let name = payload["name"] as? String, name == TeamAttachments.name(name),
                   let mime = payload["mime"] as? String, TeamAttachments.types.contains(mime),
                   let length = integer(payload["byteLength"], minimum: 1), length <= Double(TeamAttachments.fileBytes),

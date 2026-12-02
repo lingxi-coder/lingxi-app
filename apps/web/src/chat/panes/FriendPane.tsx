@@ -19,6 +19,7 @@ export function FriendPane({ friends: { workspace, snapshot }, uid, pairTeamId, 
   if (!workspace || !snapshot || snapshot.loading) return <PaneNotice busy text={t('teams_loading')} />;
   if (!friend) return <PaneNotice title={zh ? '无法打开这个对话' : 'This chat is not available'}
     text={zh ? '你们已不是好友，或者链接已过期。' : 'You are no longer friends, or the link has expired.'} action={{ href: '/friends/add', label: zh ? '添加好友' : 'Add a friend' }} />;
+  if (snapshot.chat && snapshot.chat.uid !== friend) return <PaneNotice busy text={t('teams_loading')} />;
   return <div className="chat-pane-conversation">
     <FriendsMain notificationTarget={friend === snapshot.chat?.uid ? notificationTarget : undefined} workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} renderMarkdown={renderMarkdown} covered={covered} />
   </div>;

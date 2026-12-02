@@ -2,7 +2,8 @@ import { validateHistoryPage } from './historyPage.js';
 import { EventEmitter } from 'node:events';
 import type { FirebaseOptions } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
-import { TeamsApiError, teamCommandPath, teamsTransport, type TeamCommand, type TeamDetail, type TeamResult, type TeamSummary } from '../../../../../packages/teams';
+import { TeamsApiError, teamCommandPath, teamsTransport, type TeamCommand, type TeamDetail, type TeamResult, type TeamRosterSnapshot, type TeamSummary } from '../../../../../packages/teams';
+import { watchFirestoreTeamRoster } from '../../../../../packages/teams/firestore.js';
 import type { MessageSignal, MessageSnapshot, MessageCommand, MessageScope, TeamMessage } from '../../../../../packages/teams/messages';
 import type { AcceptSharedBotInput, LocalPublishableBot, OfferSharedBotInput, PublishLocalBotInput, PublishedKnowledge, SharedHostStatus, SelectedSharedFile, TriageLogPage, TriageLogRequest, TriageTarget } from '../../../../../packages/teams/execution';
 import type { ChatReadRequest, ChatReadResult } from '../../../../../packages/teams/chat-source';
@@ -14,6 +15,8 @@ import type { DatasetTaskProgram } from './datasetTasks.js';
 import { parseVisualizationArtifact } from '../../../../../packages/teams/visualization.js';
 import { uploadVisualizationParts, type VisualizationUpload } from '../../../../../packages/teams/visualization-transfer.js';
 import type { OpenBotVisualization } from './privateStore.js';
+
+const indexRetryMinMs = 1_000, indexRetryMaxMs = 30_000;
 
 export interface Account {
   snapshot(): { user: { uid: string } | null };
@@ -45,6 +48,9 @@ export class TeamsService {
   private authenticationEpoch: number;
   private session?: TeamsFirestoreSession;
   private opening?: Promise<TeamsFirestoreSession>;
+  private indexWatch?: { stop?: () => void };
+  private indexRetry?: ReturnType<typeof setTimeout>;
+  private indexDelay = indexRetryMinMs;
   private dataSession?: import('./messageWindow.js').TeamsMessageSession;
   /** Sessions of hosted Bot services this account's host follows; a new account starts with none. */
   private serviceChat?: { epoch: number; reader: ReturnType<typeof createServiceChatReader> };
@@ -52,6 +58,7 @@ export class TeamsService {
   private dataOpening?: Promise<import('./messageWindow.js').TeamsMessageSession>;
   private sdk?: typeof import('./firestore.js');
   private readonly messageLeases = new Map<string, { uid: string; teamId: string; generation: number; conversationId: string; prefetch: boolean; postId?: string }>();
+  private readonly rosterLeases = new Map<string, { stop(): void }>();
   private stops = new Map<string, () => void>();
   private failed = new Map<string, number>();
   private readonly stopAccount: () => void;
@@ -75,11 +82,16 @@ export class TeamsService {
   onMessagesChanged(callback: (signal?: MessageSignal) => void): () => void { this.events.on('messages', callback); return () => { this.events.off('messages', callback); }; }
   private reset(clearAuthentication = true): void {
     this.epoch++;
+    clearTimeout(this.indexRetry);
+    this.indexRetry = undefined;
+    this.indexDelay = indexRetryMinMs;
+    this.indexWatch?.stop?.(); this.indexWatch = undefined;
     for (const [leaseId, lease] of this.messageLeases) this.events.emit('snapshot', { leaseId, snapshot: {
       uid: lease.uid, teamId: lease.teamId, generation: lease.generation, kind: 'error', fromCache: true, error: 'INVALID_SESSION',
     } });
     this.host?.revoke();
     for (const stop of this.stops.values()) stop();
+    this.releaseRosterWatches('');
     this.stops.clear();
     this.failed.clear(); this.messageLeases.clear();
     const previousData = this.dataSession;
@@ -88,6 +100,45 @@ export class TeamsService {
     const previous = this.session; this.session = undefined; this.opening = undefined;
     void previous?.close().catch(() => undefined);
   }
+
+  private watchTeamIndex(session: TeamsFirestoreSession, uid: string): void {
+    if (this.indexWatch || this.indexRetry !== undefined) return;
+    const epoch = this.epoch, authEpoch = this.authenticationEpoch;
+    const accountCurrent = () => this.epoch === epoch && this.session === session && this.uid === uid
+      && this.account.snapshot().user?.uid === uid && (this.account.sessionEpoch?.() ?? 0) === authEpoch;
+    if (!accountCurrent()) return;
+    const { collection, onSnapshot } = this.sdk!;
+    const watch: { stop?: () => void } = {};
+    this.indexWatch = watch;
+    const current = () => this.indexWatch === watch && accountCurrent();
+    const failed = () => {
+      if (!current()) return;
+      this.indexWatch = undefined;
+      watch.stop?.();
+      const delay = this.indexDelay;
+      this.indexDelay = Math.min(delay * 2, indexRetryMaxMs);
+      const retry = setTimeout(() => {
+        if (this.indexRetry !== retry) return;
+        this.indexRetry = undefined;
+        if (accountCurrent()) this.watchTeamIndex(session, uid);
+      }, delay);
+      this.indexRetry = retry;
+      retry.unref?.();
+      if (delay === indexRetryMinMs) this.events.emit('change', { invalidated: true });
+    };
+    try {
+      const stop = onSnapshot(collection(session.db, 'users', uid, 'teams'), { includeMetadataChanges: true }, snapshot => {
+        if (!current()) return;
+        const cached = snapshot.metadata.fromCache;
+        if (cached && this.indexDelay > indexRetryMinMs) return;
+        if (!cached) this.indexDelay = indexRetryMinMs;
+        this.events.emit('change', { invalidated: cached });
+      }, failed);
+      if (this.indexWatch === watch) watch.stop = stop;
+      else stop();
+    } catch { failed(); }
+  }
+
   private async connect(expectedUid: string): Promise<TeamsFirestoreSession> {
     this.syncAccount();
     const startedEpoch = this.epoch, restoring = !this.uid;
@@ -99,8 +150,11 @@ export class TeamsService {
     if (!this.uid) throw new Error('SIGN_IN_REQUIRED');
     const sdk = this.sdk ??= await import('./firestore.js');
     if (this.uid !== expectedUid || startedEpoch !== this.epoch && !restoring) throw new Error('INVALID_SESSION');
-    const { collection, onSnapshot, openTeamsFirestoreSession } = sdk;
-    if (this.session) return this.session;
+    const { openTeamsFirestoreSession } = sdk;
+    if (this.session) {
+      this.watchTeamIndex(this.session, expectedUid);
+      return this.session;
+    }
     if (this.opening) return this.opening;
     const uid = this.uid, epoch = this.epoch;
     const opening = (async () => {
@@ -109,13 +163,7 @@ export class TeamsService {
       const session = this.session ?? await openTeamsFirestoreSession({ config: this.config, uid, customToken: credential.customToken, emulator: this.emulator });
       if (epoch !== this.epoch) { await session.close(); throw new Error('INVALID_SESSION'); }
       this.session = session;
-      if (!this.stops.has('index')) this.stops.set('index', onSnapshot(collection(session.db, 'users', uid, 'teams'), { includeMetadataChanges: true }, snapshot => {
-        if (epoch === this.epoch) this.events.emit('change', { invalidated: snapshot.metadata.fromCache });
-      }, () => {
-        if (epoch !== this.epoch) return;
-        this.stops.get('index')?.(); this.stops.delete('index'); this.failed.set('index', 0);
-        this.events.emit('change', { invalidated: true });
-      }));
+      this.watchTeamIndex(session, uid);
       return session;
     })();
     this.opening = opening;
@@ -195,20 +243,35 @@ export class TeamsService {
   async list(expectedUid: string): Promise<{ teams: TeamSummary[] }> { await this.connect(expectedUid); return this.checked(expectedUid); }
   async detail(teamId: string, expectedUid: string): Promise<TeamDetail> {
     if (!/^[A-Za-z0-9_-]{8,64}$/u.test(teamId)) throw new Error('INVALID_INPUT');
-    const session = await this.connect(expectedUid), epoch = this.epoch;
-    const current = await this.checked<TeamDetail>(expectedUid, `/${teamId}`);
-    const { collection, onSnapshot } = this.sdk!;
-    if (!this.stops.has(teamId) && this.failed.get(teamId) !== current.team.generation) {
-      this.stops.set(teamId, onSnapshot(collection(session.db, 'teams', teamId, 'members'), { includeMetadataChanges: true }, snapshot => {
-        if (epoch === this.epoch) this.events.emit('change', { invalidated: snapshot.metadata.fromCache });
-      }, () => {
-        if (epoch !== this.epoch) return;
-        this.stops.get(teamId)?.(); this.stops.delete(teamId);
-        this.failed.set(teamId, current.team.generation);
-        this.events.emit('change', { invalidated: true });
-      }));
+    return this.checked<TeamDetail>(expectedUid, `/${teamId}`);
+  }
+  async watchTeamRoster(leaseId: string, uid: string, scope: MessageScope): Promise<void> {
+    if (typeof scope.teamId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/u.test(scope.teamId)
+      || !Number.isSafeInteger(scope.generation) || scope.generation < 1) throw new Error('INVALID_INPUT');
+    this.syncAccount();
+    if (uid !== this.uid) throw new Error('INVALID_SESSION');
+    this.rosterLeases.get(leaseId)?.stop();
+    const lease = { stop: () => {} };
+    this.rosterLeases.set(leaseId, lease);
+    try {
+      const session = await this.connect(uid);
+      if (this.rosterLeases.get(leaseId) !== lease) return;
+      lease.stop = watchFirestoreTeamRoster(this.sdk!, session.db, scope.teamId, snapshot => {
+        if (this.rosterLeases.get(leaseId) === lease) this.events.emit('roster', { leaseId, snapshot });
+      });
+    } catch (error) {
+      if (this.rosterLeases.get(leaseId) === lease) this.rosterLeases.delete(leaseId);
+      throw error;
     }
-    return current;
+  }
+  releaseRosterWatches(prefix: string): void {
+    for (const [key, lease] of this.rosterLeases) if (key.startsWith(prefix)) {
+      this.rosterLeases.delete(key);
+      lease.stop();
+    }
+  }
+  onRosterSnapshot(callback: (event: { leaseId: string; snapshot: TeamRosterSnapshot }) => void): () => void {
+    this.events.on('roster', callback); return () => { this.events.off('roster', callback); };
   }
   /** The account's Firestore session with the SDK that opened it: Friends' owner-only listeners run in it, and nothing else here is exposed. */
   async firestore(expectedUid: string): Promise<{ db: Firestore; sdk: typeof import('./firestore.js') }> {

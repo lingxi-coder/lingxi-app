@@ -112,7 +112,7 @@ internal fun TeamsListScreen(
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var newMenu by remember { mutableStateOf(false) }
-    val labels = remember(conversations, members, bots, uid, strings) { conversations.associate { it.id to TeamsListLogic.conversationLabel(it, members, uid, bots, strings) } }
+    val labels = remember(conversations, members, bots, uid, strings) { TeamsListLogic.conversationLabels(conversations, members, uid, bots, strings) }
     val visible = remember(conversations, labels, query) { conversations.filter { TeamsListLogic.conversationMatches(labels[it.id].orEmpty(), query) } }
     val groups = remember(visible, uid) { TeamsListLogic.groupConversations(visible, uid) }
     val unreadOf = { c: TeamMessageConversation -> projectedUnread?.get(c.id)

@@ -38,3 +38,27 @@ test('workspace routes can start loading with the eager notification context and
   assert.ok(!initial.bare.some(({ specifier }) => specifier === 'firebase/firestore'));
   assert.ok(!files.some((file) => file.endsWith('/packages/inbox/notifications.ts')));
 });
+
+test('shared conversation links and Inbox show sign-in before loading the workspace', () => {
+  const chat = path.join(webRoot, 'src/pages/ChatPage.tsx');
+  const initial = collectImportGraph({ entries: [chat], webRoot, followDynamicImports: false });
+  assert.ok(initial.files.has(path.join(webRoot, 'src/teams/SignInCard.tsx')));
+  assert.ok(initial.files.has(path.join(webRoot, 'src/chat/OpenInAppBanner.tsx')));
+  assert.ok(!initial.bare.some(({ specifier }) => specifier === 'firebase/firestore'));
+
+  const complete = collectImportGraph({ entries: [chat], webRoot });
+  for (const deferred of ['src/pages/SignedInChatPage.tsx', 'src/chat/ChatWorkspace.tsx', 'src/chat/agent/AgentPane.tsx', '../../packages/teams/DatasetPage.tsx']) {
+    const file = path.resolve(webRoot, deferred);
+    assert.ok(!initial.files.has(file), `${deferred} is deferred until sign-in`);
+    assert.ok(complete.files.has(file), `${deferred} stays available after sign-in`);
+  }
+});
+
+test('conversation avatars reuse the artwork without pulling in the remote transcript or desktop catalogs', () => {
+  const entries = ['src/teams/TeamsWorkspaceView.tsx', 'src/friends/FriendsWorkspaceView.tsx']
+    .map(file => path.join(webRoot, file));
+  const graph = collectImportGraph({ entries, webRoot, followDynamicImports: false });
+  assert.ok(graph.files.has(path.resolve(webRoot, '../electron/src/renderer/components/agentAvatarArt.ts')));
+  assert.ok(!graph.files.has(path.join(webRoot, 'src/remote/reuse.ts')));
+  assert.ok(!graph.files.has(path.resolve(webRoot, '../electron/src/renderer/i18n/locale.ts')));
+});

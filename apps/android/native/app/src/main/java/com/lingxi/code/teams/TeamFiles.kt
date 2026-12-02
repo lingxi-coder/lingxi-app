@@ -54,7 +54,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -196,6 +195,36 @@ internal object TeamPictures {
     fun jpeg(file: File, side: Int): ByteArray? {
         val bitmap = small(ImageDecoder.createSource(file), side) ?: return null
         return try { ByteArrayOutputStream().also { if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it)) return null }.toByteArray() } finally { bitmap.recycle() }
+    }
+}
+
+internal data class TeamThumbnailKey(val attachmentId: String, val sha256: String)
+
+/** Reuses decoded previews within one conversation. Composed rows keep their own reference. */
+internal class TeamThumbnailCache<T : Any>(private val byteLimit: Int = 16 * 1024 * 1024) {
+    private data class Entry<T>(val picture: T, val bytes: Int)
+
+    private val entries = LinkedHashMap<TeamThumbnailKey, Entry<T>>()
+    private var usedBytes = 0
+
+    fun peek(key: TeamThumbnailKey): T? = entries[key]?.picture
+
+    fun reuse(key: TeamThumbnailKey): T? {
+        val known = entries.remove(key) ?: return null
+        entries[key] = known
+        return known.picture
+    }
+
+    fun store(key: TeamThumbnailKey, picture: T, bytes: Int) {
+        if (bytes <= 0 || bytes > byteLimit) return
+        usedBytes -= entries.remove(key)?.bytes ?: 0
+        val oldest = entries.values.iterator()
+        while (usedBytes > byteLimit - bytes) {
+            usedBytes -= oldest.next().bytes
+            oldest.remove()
+        }
+        entries[key] = Entry(picture, bytes)
+        usedBytes += bytes
     }
 }
 
@@ -406,17 +435,18 @@ internal fun TeamDraftFiles(files: List<TeamDraftFile>, refusals: List<TeamFileR
  * bytes are asked of the service each time a file is opened, so someone who can no longer read the conversation cannot open them
  * here. The sender can take a file back; everyone then sees that it was taken back.
  *
- * [pictures] holds the small copies of the pictures shown, in memory, for as long as the conversation is open.
+ * [pictures] reuses a bounded set of previews while the conversation is open.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TeamMessageFiles(message: TeamMessage, own: Boolean, workspace: TeamsWorkspace, pictures: SnapshotStateMap<String, ImageBitmap>) {
+internal fun TeamMessageFiles(message: TeamMessage, own: Boolean, workspace: TeamsWorkspace, pictures: TeamThumbnailCache<ImageBitmap>) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var opening by remember(message.id) { mutableStateOf<String?>(null) }
     var failures by remember(message.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var takingBack by remember(message.id) { mutableStateOf<TeamMessageAttachment?>(null) }
     val model = workspace.messagingModel
+    val conversation = model.state.value.selected
     val takeBack = stringResource(R.string.teams_file_take_back)
 
     fun open(file: TeamMessageAttachment) {
@@ -498,7 +528,7 @@ internal fun TeamMessageFiles(message: TeamMessage, own: Boolean, workspace: Tea
                 takingBack = null
                 failures = failures - file.attachmentId
                 scope.launch {
-                    try { model.revokeAttachment(file.attachmentId) }
+                    try { model.revokeAttachment(file.attachmentId, conversation) }
                     catch (error: CancellationException) { throw error }
                     catch (error: Exception) { failures = failures + (file.attachmentId to ((error as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE")) }
                 }
@@ -509,24 +539,27 @@ internal fun TeamMessageFiles(message: TeamMessage, own: Boolean, workspace: Tea
 
 /** A picture of a message in the stream, small. It is read through the service when the message comes into view. */
 @Composable
-private fun InlinePicture(file: TeamMessageAttachment, model: TeamMessagingModel, pictures: SnapshotStateMap<String, ImageBitmap>) {
-    val known = pictures[file.attachmentId]
-    var failed by remember(file.attachmentId) { mutableStateOf(false) }
-    LaunchedEffect(file.attachmentId) {
-        if (pictures.containsKey(file.attachmentId)) return@LaunchedEffect
+private fun InlinePicture(file: TeamMessageAttachment, model: TeamMessagingModel, pictures: TeamThumbnailCache<ImageBitmap>) {
+    val key = TeamThumbnailKey(file.attachmentId, file.sha256)
+    var picture by remember(pictures, key) { mutableStateOf(pictures.peek(key)) }
+    var failed by remember(pictures, key) { mutableStateOf(false) }
+    LaunchedEffect(model, pictures, key) {
+        pictures.reuse(key)?.let { picture = it }
+        if (picture != null) return@LaunchedEffect
         try {
             val bytes = model.download(file)
             val small = withContext(Dispatchers.Default) { TeamPictures.small(bytes, 720) }
             if (small == null) failed = true
             else {
-                // Forty pictures at most: the oldest goes first.
-                while (pictures.size >= 40) pictures.remove(pictures.keys.first())
-                pictures[file.attachmentId] = small.asImageBitmap()
+                val decoded = small.asImageBitmap()
+                pictures.store(key, decoded, small.allocationByteCount)
+                picture = decoded
             }
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) { failed = true }
     }
-    if (known != null) Image(known, null, Modifier.widthIn(max = 240.dp).heightIn(max = 240.dp).clip(MaterialTheme.shapes.medium))
+    val visible = picture
+    if (visible != null) Image(visible, null, Modifier.widthIn(max = 240.dp).heightIn(max = 240.dp).clip(MaterialTheme.shapes.medium))
     else Box(Modifier.size(160.dp, 110.dp).clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         if (failed) Icon(Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.outline) else CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
     }

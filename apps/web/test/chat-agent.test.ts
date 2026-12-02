@@ -172,7 +172,7 @@ test('agent pane preserves a Dataset proposal across reload and applies it only 
     const { id } = request;
     if (request.action === 'start' || request.action === 'get') {
       return { id, state: 'approval', answer: '', approval: 'synthetic-approval',
-        calls: [{ id: 'synthetic-call', name: 'dataset_put', arguments: { qty: 9 } }] };
+        calls: [{ id: 'synthetic-call', name: 'DataWrite', arguments: { action: 'patch', dataset: 'stock', record: 'a', expectedRevision: 1, schemaVersion: 1, partition: 'p', changes: { qty: 9 } } }] };
     }
     if (request.action === 'approve') {
       assert.equal(request.approval, 'synthetic-approval');
@@ -197,7 +197,7 @@ test('agent pane preserves a Dataset proposal across reload and applies it only 
   await flush();
   act(() => button(reloaded.root, 'Resume').props.onClick());
   await flush();
-  assert.match(textOf(reloaded.root.toJSON()), /Write record/u);
+  assert.match(textOf(reloaded.root.toJSON()), /Change record/u);
   assert.match(textOf(reloaded.root.toJSON()), /"qty": 9/u);
   assert.deepEqual(requests.map(request => request.action), ['start', 'get']);
 

@@ -20,9 +20,10 @@ export type DatasetTurnRequest =
   | { action: 'get' | 'advance' | 'cancel'; id: string }
   | { action: 'approve' | 'deny'; id: string; approval: string };
 
+/** A proposed write waiting for the user's approval. Reads (DataCatalog, DataQuery) run without one. */
 export interface DatasetToolProposal {
   id: string;
-  name: 'dataset_create' | 'dataset_put' | 'dataset_latest';
+  name: 'dataset_create' | 'DataWrite';
   arguments: Record<string, unknown>;
 }
 

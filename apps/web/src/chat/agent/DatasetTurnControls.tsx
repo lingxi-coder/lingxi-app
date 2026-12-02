@@ -9,12 +9,15 @@ interface DatasetTurnControlsProps {
   onRequest(request: DatasetTurnRequest): void;
 }
 
-function proposalTitle(name: DatasetToolProposal['name'], zh: boolean): string {
-  switch (name) {
-    case 'dataset_create': return zh ? '创建数据集' : 'Create Dataset';
-    case 'dataset_put': return zh ? '写入记录' : 'Write record';
-    case 'dataset_latest': return zh ? '读取记录并发送给模型' : 'Read record and send to the model';
-  }
+function proposalTitle({ name, arguments: args }: DatasetToolProposal, zh: boolean): string {
+  if (name === 'dataset_create') return zh ? '创建数据集' : 'Create Dataset';
+  return args.action === 'patch' ? (zh ? '修改记录' : 'Change record') : (zh ? '写入记录' : 'Write record');
+}
+
+/** What the write changes: the dataset, the record and the fields, not the whole call. */
+function proposalBody({ name, arguments: args }: DatasetToolProposal): unknown {
+  if (name === 'dataset_create') return args;
+  return { dataset: args.dataset, record: args.record, ...(args.action === 'patch' ? { changes: args.changes } : { value: args.value }) };
 }
 
 export function DatasetTurnControls({ zh, id, busy, progress, onRequest }: DatasetTurnControlsProps) {
@@ -22,14 +25,14 @@ export function DatasetTurnControls({ zh, id, busy, progress, onRequest }: Datas
   const turn = progress?.turn;
   const approval = turn?.state === 'approval' ? turn : undefined;
   return <div className="agent-dataset-controls">
-    <p role="status">{approval ? t('Review the proposed Dataset actions.', '请检查待批准的数据操作。')
+    <p role="status">{approval ? t('Review the proposed data changes.', '请检查待批准的数据修改。')
       : busy ? '' : t('Dataset turn can be resumed.', '可以继续上次的数据操作。')}</p>
     {progress?.error ? <p role="alert">{errorText(progress.error, zh)}</p> : null}
     {approval ? <>
       <ul className="agent-dataset-actions">
         {approval.calls.map(call => <li key={call.id}>
-          <strong>{proposalTitle(call.name, zh)}</strong>
-          <pre>{JSON.stringify(call.arguments, null, 2)}</pre>
+          <strong>{proposalTitle(call, zh)}</strong>
+          <pre>{JSON.stringify(proposalBody(call), null, 2)}</pre>
         </li>)}
       </ul>
       <div className="agent-dataset-buttons">

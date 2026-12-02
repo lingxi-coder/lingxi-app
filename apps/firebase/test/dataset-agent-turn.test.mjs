@@ -9,11 +9,11 @@ const chat = { providerId: 'test-provider', model: 'test-model', messages: [{ ro
 const createCall = { id: 'same-provider-id', name: 'dataset_create', arguments: {
   title: 'Stock', fields: [{ id: 'qty', label: 'Quantity', type: 'integer' }],
 } };
-const putCall = dataset => ({ id: 'same-provider-id', name: 'dataset_put', arguments: { dataset, record: 'a',
+const putCall = dataset => ({ id: 'same-provider-id', name: 'DataWrite', arguments: { action: 'put', dataset, record: 'a',
   expectedRevision: 0, schemaVersion: 1, partition: 'west', value: { qty: 9 } } });
-const latestCall = dataset => ({ id: 'same-provider-id', name: 'dataset_latest', arguments: { dataset, record: 'a' } });
-const toolRound = call => ({ type: 'toolRound', assistant: { role: 'assistant' }, calls: [call] });
-function driver({ failFirstPut = false, rejectRead = false, attachmentAllowed = true, repeatLatest = false, beforeRead } = {}) {
+const queryCall = dataset => ({ id: 'same-provider-id', name: 'DataQuery', arguments: { dataset, query: { where: { field: '_record', op: 'eq', value: 'a' } } } });
+const toolRound = (...calls) => ({ type: 'toolRound', assistant: { role: 'assistant' }, calls });
+function driver({ failFirstPut = false, rejectRead = false, attachmentAllowed = true, mixed = false, beforeRead } = {}) {
   const states = new Map(), effects = new Map(), attempts = [];
   const turns = { async update(uid, id, change) {
     const key = JSON.stringify([uid, id]);
@@ -30,16 +30,13 @@ function driver({ failFirstPut = false, rejectRead = false, attachmentAllowed = 
     async function* events() {
       const get = index => rounds[index]?.results['same-provider-id'];
       if (!rounds.length) yield toolRound(createCall);
-      else if (rounds.length === 1) yield toolRound(putCall(get(0).reference.dataset));
-      else if (rounds.length === 2) {
-        const latest = latestCall(get(0).reference.dataset);
-        yield { ...toolRound(latest), calls: repeatLatest ? [latest, { ...latest, id: 'duplicate-revision' }] : [latest] };
+      else if (rounds.length === 1) {
+        const dataset = get(0).reference.dataset;
+        yield mixed ? toolRound({ ...queryCall(dataset), id: 'early-read' }, putCall(dataset)) : toolRound(putCall(dataset));
       }
+      else if (rounds.length === 2) yield toolRound(queryCall(get(0).reference.dataset));
       else {
-        assert.deepEqual(get(2), rejectRead ? { error: 'DATA_ACTION_REJECTED' } : {
-          reference: get(1).reference, value: { qty: 9 },
-        });
-        if (repeatLatest) assert.deepEqual(rounds[2].results['duplicate-revision'], get(2));
+        assert.deepEqual(get(2), rejectRead ? { error: 'DATA_ACCESS_REQUIRED' } : { rows: [{ _record: 'a', qty: 9 }], truncated: false });
         yield { type: 'delta', text: rejectRead ? 'Access removed' : 'Recorded 9' };
         yield { type: 'done' };
       }
@@ -49,17 +46,16 @@ function driver({ failFirstPut = false, rejectRead = false, attachmentAllowed = 
   async function data(uid, token, body, signal) {
     assert.equal(token, 'test-token');
     attempts.push(body);
-    const { action, record } = body.command;
-    if (action === 'describe') return { reference: { kind: 'dataset', dataset: body.dataset }, canManage: attachmentAllowed };
-    if (action === 'read') {
+    const { action } = body.command;
+    if (action === 'describe') return { reference: { kind: 'dataset', dataset: body.dataset }, mode: 'stored', canManage: attachmentAllowed };
+    if (action === 'query') {
       await beforeRead?.(signal);
       if (rejectRead) throw new VaultError(403, 'DATA_ACCESS_REQUIRED');
-      return { reference: body.command.reference, value: { qty: 9 } };
+      return { rows: [{ _record: 'a', qty: 9 }], truncated: false };
     }
-    if (action === 'latest') return { reference: { kind: 'record', dataset: body.dataset, record, schemaVersion: 1, revision: 1 } };
     if (!effects.has(body.operation)) {
       const output = action === 'create' ? { reference: { kind: 'dataset', dataset: body.dataset }, schemaVersion: 1 } :
-        { reference: { kind: 'record', dataset: body.dataset, record, schemaVersion: 1, revision: 1 } };
+        { reference: { kind: 'record', dataset: body.dataset, record: body.command.record, schemaVersion: 1, revision: 1 } };
       effects.set(body.operation, output);
     }
     if (failFirstPut && action === 'put' && !failed) {
@@ -91,7 +87,7 @@ test('an attached personal Dataset is rechecked before the provider sees its ide
   assert.deepEqual(unauthorized.prompts, []);
 });
 
-test('approval, replay after lost write response, and authenticated readback have one durable write', async () => {
+test('writes wait for approval and survive a lost response once; the query runs without one', async () => {
   const { send, effects, attempts, states, versions } = driver({ failFirstPut: true });
   const first = await send('start', { chat });
   assert.equal(first.state, 'approval');
@@ -103,16 +99,18 @@ test('approval, replay after lost write response, and authenticated readback hav
   assert.equal((await send('approve', { approval: first.approval })).state, 'ready');
   const second = await send('advance');
   assert.notEqual(second.approval, first.approval);
+  assert.deepEqual(second.calls.map(call => call.name), ['DataWrite']);
   assert.equal((await send('approve', { approval: second.approval })).state, 'executing');
   assert.equal((await send('advance')).state, 'ready');
   const puts = attempts.filter(attempt => attempt.command.action === 'put');
   assert.equal(puts.length, 2);
   assert.deepEqual(puts[0], puts[1]);
+  assert.deepEqual(puts[0].agent, { kind: 'chat', id: first.id });
   assert.equal(effects.size, 2, 'one create and one write');
-  const third = await send('advance');
-  assert.equal((await send('approve', { approval: third.approval })).state, 'ready');
+  assert.equal((await send('advance')).state, 'ready', 'the query round needs no approval');
   const stored = [...states.values()][0];
-  assert.deepEqual(Object.keys(stored.rounds[2].results['same-provider-id']), ['reference']);
+  assert.deepEqual(stored.rounds[2].results['same-provider-id'], { rows: [{ _record: 'a', qty: 9 }], truncated: false });
+  assert.deepEqual(attempts.filter(attempt => attempt.command.action === 'query').map(attempt => attempt.agent), [{ kind: 'chat', id: first.id }]);
   assert.deepEqual(await send('advance'), { id: first.id, state: 'done', answer: 'Recorded 9' });
   assert.deepEqual(versions, [undefined, 7, 7, 7]);
 });
@@ -128,31 +126,35 @@ for (const decision of ['cancel', 'deny']) {
   });
 }
 
-test('previous read receipts do not disclose revoked data to the provider on resume', async () => {
+test('a refused query reaches the model as its error code', async () => {
   const { send } = driver({ rejectRead: true });
   let turn = await send('start', { chat });
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 2; i++) {
     assert.equal(turn.state, 'approval');
     assert.equal((await send('approve', { approval: turn.approval })).state, 'ready');
     turn = await send('advance');
   }
+  assert.equal(turn.state, 'ready');
+  turn = await send('advance');
   assert.equal(turn.state, 'done');
   assert.equal(turn.answer, 'Access removed');
 });
 
-test('a model continuation authorizes each distinct immutable revision once', async () => {
-  const { send, attempts } = driver({ repeatLatest: true });
+test('a round with a read and a write shows only the write for approval and runs the read once', async () => {
+  const { send, attempts } = driver({ mixed: true });
   let turn = await send('start', { chat });
-  for (let round = 0; round < 3; round++) {
-    await send('approve', { approval: turn.approval });
-    turn = await send('advance');
-  }
-  assert.equal(turn.state, 'done');
-  assert.equal(attempts.filter(({ command }) => command.action === 'latest').length, 2);
-  assert.equal(attempts.filter(({ command }) => command.action === 'read').length, 1);
+  await send('approve', { approval: turn.approval });
+  turn = await send('advance');
+  assert.equal(turn.state, 'approval');
+  assert.deepEqual(turn.calls.map(call => call.name), ['DataWrite']);
+  assert.equal(attempts.filter(({ command }) => command.action === 'query').length, 1);
+  assert.equal((await send('approve', { approval: turn.approval })).state, 'ready');
+  assert.equal(attempts.filter(({ command }) => command.action === 'query').length, 1);
+  assert.equal((await send('advance')).state, 'ready');
+  assert.equal((await send('advance')).state, 'done');
 });
 
-test('cancelling before model dispatch aborts in-flight Dataset reads and releases the lease', async () => {
+test('cancelling during a query aborts it and releases the lease', async () => {
   let enter;
   const entered = new Promise(resolve => { enter = resolve; });
   let first = true;
@@ -164,19 +166,18 @@ test('cancelling before model dispatch aborts in-flight Dataset reads and releas
     await new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
   } });
   let turn = await send('start', { chat });
-  for (let round = 0; round < 2; round++) {
-    await send('approve', { approval: turn.approval });
-    turn = await send('advance');
-  }
   await send('approve', { approval: turn.approval });
+  turn = await send('advance');
+  assert.equal((await send('approve', { approval: turn.approval })).state, 'ready');
   const controller = new AbortController();
   const blocked = send('advance', {}, 'test-user', controller.signal);
   await entered;
   controller.abort();
-  await blocked;
+  assert.equal((await blocked).state, 'generating');
   assert.equal(versions.length, 3);
-  assert.equal((await send('advance')).state, 'done');
+  assert.equal((await send('advance')).state, 'ready', 'the interrupted round runs again');
   assert.equal(versions.length, 4);
+  assert.equal((await send('advance')).state, 'done');
 });
 
 test('the agent route is opt-in and operates with the verified user token', async () => {

@@ -9,7 +9,7 @@ import com.lingxi.code.settings.SettingsRoutes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
-/** Stable keys for saved navigation state and routes. Teams is a subpage of Messages. */
+/** Stable keys for saved navigation state and routes. */
 enum class AppTab(val key: String) {
     Chats("chats"),
     Projects("projects"),
@@ -20,11 +20,10 @@ enum class AppTab(val key: String) {
     Friends("friends"),
     Settings("settings");
 
-    val drawerSection get() = if (this == Teams) Chats else this
     val usesLocalHost get() = this == Chats || this == Projects || this == Cron
 
     companion object {
-        val destinations = listOf(Chats, Projects, Friends, Bots, Cron, Notifications, Settings)
+        val destinations = listOf(Chats, Projects, Teams, Friends, Bots, Cron, Notifications, Settings)
         fun fromKey(key: String?): AppTab? = entries.firstOrNull { it.key == key }
     }
 }

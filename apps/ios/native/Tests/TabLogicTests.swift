@@ -35,9 +35,8 @@ final class TabLogicTests: XCTestCase {
     }
 
     func testDrawerOrderAndLegacySelection() {
-        XCTAssertEqual(AppTab.destinations, [.chats, .projects, .friends, .bots, .cron, .notifications, .settings])
-        XCTAssertEqual(AppTab(rawValue: "teams")?.drawerSection, .chats)
-        XCTAssertEqual(AppTab(rawValue: "bots")?.drawerSection, .bots)
+        XCTAssertEqual(AppTab.destinations, [.chats, .projects, .teams, .friends, .bots, .cron, .notifications, .settings])
+        XCTAssertEqual(AppTab(rawValue: "teams"), .teams)
     }
 
     func testLinkTargetsMapToTabs() {

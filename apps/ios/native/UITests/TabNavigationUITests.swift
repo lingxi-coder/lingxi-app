@@ -2,7 +2,7 @@ import UIKit
 import XCTest
 
 enum ShellTab: String, CaseIterable {
-    case chats, projects, friends, bots, cron, notifications, settings
+    case chats, projects, teams, friends, bots, cron, notifications, settings
     var identifier: String { "tab." + rawValue }
 }
 
@@ -79,17 +79,26 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 10), app.debugDescription)
     }
 
-    func testSevenSectionsOpenTheirPages() {
+    func testEightSectionsOpenTheirPages() {
         app.openMainNavigation()
         let rows = ShellTab.allCases.map { app.buttons[$0.identifier].firstMatch }
         XCTAssertTrue(rows.allSatisfy(\.exists))
         XCTAssertEqual(rows.map { $0.frame.minY }, rows.map { $0.frame.minY }.sorted())
-        XCTAssertFalse(app.buttons["tab.teams"].exists)
+        XCTAssertFalse(app.buttons["navigation.teams.home"].exists)
         XCTAssertFalse(app.tabBars.firstMatch.exists)
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "Main navigation"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+        let teams = app.buttons["tab.teams"]
+        let home = app.buttons["navigation.teams.home"]
+        teams.tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        teams.tap()
+        XCTAssertFalse(home.exists)
+        teams.tap()
+        home.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["teams.signedout"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         let titles: [(ShellTab, String)] = [
             (.projects, "项目"), (.friends, "好友"), (.bots, "远程控制器"), (.cron, "定时任务"), (.notifications, "通知")
         ]

@@ -38,7 +38,7 @@ internal object TabLogic {
     const val BADGE_CAP = 99
 
     fun drawerAvailable(tab: AppTab, depth: Int, messagesRoot: Boolean, covered: Boolean): Boolean =
-        !covered && depth == 0 && tab != AppTab.Teams && (tab != AppTab.Chats || messagesRoot)
+        !covered && depth == 0 && (tab != AppTab.Chats || messagesRoot)
 
     /** The tab a link route opens, by its first path segment. */
     fun tabForLink(route: String): LinkTarget = when (route.substringBefore('/')) {

@@ -379,7 +379,7 @@ class MainActivity : ComponentActivity() {
                         if (entry.result == "pending") tabState.requestFriends(com.lingxi.code.friends.FriendLink.Offer(entry.offerId))
                         else if (entry.result == "accepted") {
                             com.lingxi.code.teams.TeamsWorkspace.get(applicationContext).selectTeam(entry.offerId)
-                            tabState.select(AppTab.Teams)
+                            tabState.selectTeamRoute()
                         }
                         return@LaunchedEffect
                     }
@@ -710,7 +710,7 @@ class MainActivity : ComponentActivity() {
                                 InboxScreen(inbox, openInboxRow,
                                     onOpenWorkspace = { inboxOpen = false; workspaceRequest++ },
                                     onNewChat = { inboxOpen = false; newChatRequest++ },
-                                    onTeams = { tabState.requestTeams(null) },
+                                    onTeams = { tabState.openTeamsHome(fromMessages = true) },
                                 )
                             }
                         },

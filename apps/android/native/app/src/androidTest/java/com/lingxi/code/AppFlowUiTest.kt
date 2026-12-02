@@ -118,7 +118,10 @@ class AppFlowUiTest {
         }
     }
 
-    @Test fun mainDrawerOpensAllSevenProductionPages() {
+    @Test fun mainDrawerOpensAllEightProductionPages() {
+        chooseSection("teams")
+        rule.onNodeWithTag("navigation.teams.home").assertIsDisplayed().performClick()
+        awaitPage("teams.root")
         val pages = listOf("projects" to UiTags.PROJECTS_PAGE, "friends" to "friends.root", "bots" to "bots.root",
             "cron" to "cron.page", "notifications" to "notifications.root", "settings" to SettingsTags.TOP_BAR,
             "chats" to "inbox.root")

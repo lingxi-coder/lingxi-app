@@ -1,24 +1,34 @@
 package com.lingxi.code.tabs
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import com.lingxi.code.AdaptiveConversationDrawer
@@ -34,6 +44,11 @@ import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.inbox.LocalInboxSurfaceCovered
 import com.lingxi.code.settings.SettingsRoutes
 import com.lingxi.code.teams.LocalOpenVoiceSettings
+import com.lingxi.code.teams.TeamSummary
+import com.lingxi.code.teams.TeamsState
+import com.lingxi.code.teams.TeamsWorkspace
+import com.lingxi.code.teams.UnreadBadge
+import com.lingxi.code.theme.TeamTile
 import com.lingxi.code.teams.TeamsBadge
 import com.lingxi.code.teams.TeamsTab
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +78,7 @@ internal fun MainTabShell(
     teams: @Composable (Modifier) -> Unit = { TeamsTab(state.teamsJoinCode, state::onTeamsJoinCodeHandled, it) },
     friends: @Composable (Modifier) -> Unit = { FriendsTab(state.friendsRequest, state::onFriendsRequestHandled, it) },
     botsBadge: StateFlow<Int> = BotsBadge.count,
+    drawerTeams: @Composable (active: Boolean, openHome: () -> Unit) -> Unit = { active, openHome -> DrawerTeams(active, openHome) },
     teamsBadge: StateFlow<ConversationUnread> = TeamsBadge.unread,
     friendsBadge: StateFlow<Int> = FriendsBadge.count,
     chatsBadge: StateFlow<Int> = emptyChatBadge,
@@ -82,6 +98,7 @@ internal fun MainTabShell(
     val keyboard = LocalSoftwareKeyboardController.current
     val open: () -> Unit = { keyboard?.hide(); scope.launch { drawer.open() } }
     val close: () -> Unit = { scope.launch { drawer.close() } }
+    var teamsExpanded by rememberSaveable { mutableStateOf(false) }
     var revealing by remember { mutableStateOf(false) }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -109,20 +126,28 @@ internal fun MainTabShell(
                             .testTag("navigation.drawer").semantics { contentDescription = navLabel }) {
                             AppTab.destinations.forEach { item ->
                                 val badge = tabBadge(item, botsCount, teamsUnread, friendsCount, chatsCount, notificationCount)
+                                val isTeams = item == AppTab.Teams
+                                val expansion = if (isTeams) stringResource(if (teamsExpanded) R.string.teams_section_expanded else R.string.teams_section_collapsed) else null
                                 NavigationDrawerItem(
-                                    selected = item == selected.drawerSection,
+                                    selected = item == selected,
                                     label = { Text(stringResource(item.labelRes())) },
                                     icon = { TabIcon(item, badge) },
+                                    badge = if (isTeams) ({ LXIcon(if (teamsExpanded) LXIconName.Chevron else LXIconName.ChevronR, size = 18.dp) }) else null,
                                     onClick = {
-                                        if (!persistent) close()
+                                        if (!isTeams && !persistent) close()
                                         when (item) {
+                                            AppTab.Teams -> teamsExpanded = !teamsExpanded
                                             AppTab.Chats -> onMessages()
                                             AppTab.Settings -> state.openSettings()
                                             else -> state.onTabClick(item)
                                         }
                                     },
-                                    modifier = Modifier.testTag(UiTags.tab(item.key)).tabBadgeState(item, badge),
+                                    modifier = Modifier.testTag(UiTags.tab(item.key)).tabBadgeState(item, badge, expansion),
                                 )
+                                if (isTeams && teamsExpanded) drawerTeams(selected == AppTab.Teams) {
+                                    state.openTeamsHome()
+                                    if (!persistent) close()
+                                }
                             }
                         }
                     }
@@ -211,6 +236,57 @@ internal fun ChatsHost(active: Boolean, content: @Composable () -> Unit) {
     }
 }
 
+@Composable
+private fun DrawerTeams(active: Boolean, openHome: () -> Unit) {
+    val context = LocalContext.current
+    val workspace = remember(context) { TeamsWorkspace.get(context.applicationContext) }
+    val directory by workspace.teams.collectAsStateWithLifecycle()
+    val unread by workspace.unreadByTeam.collectAsStateWithLifecycle()
+    val owner = directory.uid
+    DrawerTeamRows(directory, unread, active, openHome) { team ->
+        val current = workspace.teams.value
+        if (owner != null && owner == current.uid && current.teams.any { it.id == team.id && it.generation == team.generation }) {
+            workspace.selectTeam(team.id)
+            openHome()
+        }
+    }
+}
+
+@Composable
+internal fun DrawerTeamRows(directory: TeamsState, unread: Map<String, ConversationUnread>, active: Boolean,
+    openHome: () -> Unit, openTeam: (TeamSummary) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(start = 26.dp)) {
+        if (directory.uid != null) {
+            directory.teams.forEach { team ->
+                key(team.id) {
+                    val selected = active && team.id == directory.selectedId
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
+                        .selectable(selected, role = Role.Button, onClick = { openTeam(team) })
+                        .testTag("navigation.team." + team.id).heightIn(min = 48.dp).padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TeamTile(team.id, team.name, 24.dp)
+                        Text(team.name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        unread[team.id]?.let { UnreadBadge(it.count, manual = it.manual) }
+                    }
+                }
+            }
+            if (directory.teams.isEmpty()) {
+                val status = when {
+                    directory.loadError != null -> R.string.teams_load_failed
+                    !directory.loaded || directory.loading -> R.string.teams_loading
+                    else -> R.string.teams_empty_title
+                }
+                Text(stringResource(status), Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        TextButton(onClick = openHome, modifier = Modifier.testTag("navigation.teams.home").heightIn(min = 48.dp)) {
+            Text(stringResource(R.string.drawer_teams_home))
+        }
+    }
+}
+
 private val emptyChatBadge: StateFlow<Int> = kotlinx.coroutines.flow.MutableStateFlow(0)
 
 private fun tabBadge(tab: AppTab, botsCount: Int, teamsUnread: ConversationUnread, friendsCount: Int, chatsCount: Int, notificationCount: Int): ConversationUnread = when (tab) {
@@ -223,10 +299,10 @@ private fun tabBadge(tab: AppTab, botsCount: Int, teamsUnread: ConversationUnrea
 }
 
 @Composable
-private fun Modifier.tabBadgeState(tab: AppTab, badge: ConversationUnread): Modifier {
-    if (!badge.active) return this
+private fun Modifier.tabBadgeState(tab: AppTab, badge: ConversationUnread, expansion: String?): Modifier {
+    if (!badge.active && expansion == null) return this
     val count = badge.count
-    val description = when (tab) {
+    val unread = if (!badge.active) null else when (tab) {
         AppTab.Teams -> if (count == 0) stringResource(R.string.inbox_unread) else stringResource(R.string.tabs_badge_unread_fmt, count)
         AppTab.Friends -> stringResource(R.string.tabs_badge_unread_fmt, count)
         AppTab.Chats -> stringResource(if (count == 1) R.string.inbox_badge_one_fmt else R.string.inbox_badge_other_fmt, count)
@@ -234,6 +310,7 @@ private fun Modifier.tabBadgeState(tab: AppTab, badge: ConversationUnread): Modi
         AppTab.Bots -> stringResource(R.string.remote_bot_waiting_fmt, count)
         AppTab.Projects, AppTab.Cron, AppTab.Settings -> ""
     }
+    val description = listOfNotNull(expansion, unread).joinToString(", ")
     return semantics { stateDescription = description }
 }
 

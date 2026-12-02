@@ -94,6 +94,18 @@ struct TeamsTab: View {
             .sheet(item: $sheet) { sheetContent($0) }
             .alert(Text("teams_link_unavailable"), isPresented: $linkUnavailable) { Button("common_ok", role: .cancel) {} }
             .sheet(item: $inboxService) { ref in HostedServicesView(inboxDestination: ref) }
+            .onChange(of: tabs.teamsHomeRequested, initial: true) { _, requested in
+                guard requested else { return }
+                tabs.teamsHomeRequested = false
+                restoredOpen = true
+                sheet = nil
+                channelInvite = nil
+                inboxService = nil
+                linkUnavailable = false
+                linkOpenedTeam = nil
+                resetNavigation()
+                rememberOpen(nil)
+            }
             .onChange(of: tabs.teamInboxRequest, initial: true) { _, _ in consumeInbox() }
             .onChange(of: tabs.teamServiceInboxRequest, initial: true) { _, value in
                 guard let value else { return }
@@ -157,7 +169,7 @@ struct TeamsTab: View {
         } else {
             NavigationStack(path: $path) {
                 root
-                    .toolbar { messagesBackButton }
+                    .toolbar { teamsNavigationButton }
                     .navigationDestination(for: TeamsRoute.self) { destination($0) }
             }
         }
@@ -183,10 +195,14 @@ struct TeamsTab: View {
         }
     }
 
-    @ToolbarContentBuilder private var messagesBackButton: some ToolbarContent {
+    @ToolbarContentBuilder private var teamsNavigationButton: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button("session_details_messages", systemImage: "chevron.backward") { navigation.userSelectedTab(.chats) }
-                .accessibilityIdentifier("teams.back.messages")
+            if tabs.teamsFromMessages {
+                Button("session_details_messages", systemImage: "chevron.backward") { navigation.userSelectedTab(.chats) }
+                    .accessibilityIdentifier("teams.back.messages")
+            } else {
+                MainDrawerButton()
+            }
         }
     }
 
@@ -196,7 +212,7 @@ struct TeamsTab: View {
                 TeamsListView(
                     uid: uid, team: team, selectedConversation: paneConversation, scrollToTop: scrollToTop,
                     onOpen: { open($0) }, onSwitchTeam: { sheet = .switcher }, onDetails: { showDetails() }, onNew: { sheet = $0 })
-                    .toolbar { messagesBackButton }
+                    .toolbar { teamsNavigationButton }
             }
             .frame(width: 360)
             Divider()

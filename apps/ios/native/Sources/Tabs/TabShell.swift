@@ -8,6 +8,7 @@ extension EnvironmentValues {
 struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
     @Environment(AppState.self) private var app
     @Environment(InboxStore.self) private var inbox
+    @Environment(TeamsWorkspace.self) private var teams
     @Environment(BotsBadge.self) private var botsBadge
     @Environment(FriendsWorkspace.self) private var friends
     let navigation: AppNavigationModel
@@ -18,6 +19,7 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
     @SceneStorage("shell.selectedTab") private var storedTab = AppTab.chats.rawValue
     @State private var visited: Set<AppTab> = [.chats]
     @State private var restored = false
+    @SceneStorage("shell.drawer.teamsExpanded") private var teamsExpanded = false
 
     var body: some View {
         @Bindable var navigation = navigation
@@ -86,13 +88,23 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
         ScrollView {
             VStack(spacing: 4) {
                 ForEach(AppTab.destinations, id: \.self) { tab in
-                    let selected = navigation.selectedTab.drawerSection == tab
-                    Button { navigation.userSelectedTab(tab) } label: {
+                    let selected = navigation.selectedTab == tab
+                    Button {
+                        if tab == .teams { teamsExpanded.toggle() }
+                        else { navigation.userSelectedTab(tab) }
+                    } label: {
                         HStack(spacing: 14) {
                             Image(systemName: tab.symbol).frame(width: 24)
                             Text(tab.menuTitle)
                             Spacer(minLength: 0)
-                            if let count = badge(tab), let text = TabLogic.tabBadgeText(count) {
+                            if tab == .teams {
+                                if teams.uid != nil {
+                                    let unread = teams.totalUnread
+                                    TeamsUnreadBadge(count: unread.count, manual: unread.manual)
+                                }
+                                Image(systemName: teamsExpanded ? "chevron.down" : "chevron.forward")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
+                            } else if let count = badge(tab), let text = TabLogic.tabBadgeText(count) {
                                 Text(text).font(.caption.weight(.semibold))
                                     .accessibilityLabel(tab == .bots ? Text("remote_bot_waiting \(count)") : Text("tabs_badge_unread \(count)"))
                             }
@@ -103,7 +115,9 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityValue(teamsExpanded ? Text("teams_section_expanded") : Text("teams_section_collapsed"), isEnabled: tab == .teams)
                     .accessibilityIdentifier("tab." + tab.rawValue)
+                    if tab == .teams && teamsExpanded { teamList }
                 }
             }.padding(12)
         }
@@ -112,6 +126,46 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("tabs_navigation_a11y")
         .accessibilityIdentifier("navigation.drawer")
+    }
+
+    private var teamList: some View {
+        let owner = teams.uid
+        let unreadByTeam = teams.unreadByTeam
+        return VStack(alignment: .leading, spacing: 0) {
+            if let owner {
+                ForEach(teams.teams) { team in
+                    let selected = navigation.selectedTab == .teams && teams.selectedTeamID == team.id
+                    Button {
+                        guard teams.uid == owner, teams.teams.contains(where: { $0.id == team.id && $0.generation == team.generation }) else { return }
+                        teams.selectTeam(team.id)
+                        navigation.openTeamsHome()
+                    } label: {
+                        HStack(spacing: 10) {
+                            TeamAvatar(teamID: team.id, name: team.name, size: 24)
+                            Text(team.name).lineLimit(2)
+                            Spacer(minLength: 0)
+                            if let mark = unreadByTeam[team.id] { TeamsUnreadBadge(count: mark.count, manual: mark.manual) }
+                        }
+                        .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 44)
+                        .background(selected ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("navigation.team." + team.id)
+                }
+                if teams.teams.isEmpty {
+                    let status: LocalizedStringKey = !teams.loadError.isEmpty ? "teams_load_failed" : (teams.listed ? "teams_empty_title" : "teams_loading")
+                    Text(status).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 8)
+                }
+            }
+            Button { navigation.openTeamsHome() } label: {
+                Text("drawer_teams_home").font(.subheadline)
+                    .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("navigation.teams.home")
+        }
+        .padding(.leading, 26)
     }
 
     private func badge(_ tab: AppTab) -> Int? {

@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -90,6 +91,11 @@ class TabShellUiTest {
     private val botsBadge = MutableStateFlow(0)
     private val teamsBadge = MutableStateFlow(ConversationUnread(0))
     private val friendsBadge = MutableStateFlow(0)
+    private val firstTeam = com.lingxi.code.teams.TeamSummary("alpha", "Alpha", 3, "member", 1)
+    private val secondTeam = com.lingxi.code.teams.TeamSummary("beta", "Beta", 2, "member", 2)
+    private var directory by mutableStateOf(com.lingxi.code.teams.TeamsState(
+        uid = "test-user", teams = listOf(firstTeam, secondTeam), selectedId = firstTeam.id, loaded = true,
+    ))
     private var widthDp by mutableStateOf(PHONE_WIDTH)
     private var overlayOpen by mutableStateOf(false)
 
@@ -126,6 +132,12 @@ class TabShellUiTest {
                             settings = { StandInTab(AppTab.Settings, it, log) },
                             bots = { StandInTab(AppTab.Bots, it, log) },
                             teams = { StandInTab(AppTab.Teams, it, log) },
+                            drawerTeams = { active, openHome ->
+                                DrawerTeamRows(directory, emptyMap(), active, openHome) { team ->
+                                    directory = directory.copy(selectedId = team.id)
+                                    openHome()
+                                }
+                            },
                             friends = { StandInTab(AppTab.Friends, it, log) },
                             botsBadge = botsBadge,
                             teamsBadge = teamsBadge,
@@ -144,12 +156,13 @@ class TabShellUiTest {
     }
 
     private fun tap(tab: AppTab) {
-        if (widthDp < WideBreakpoint && state.selected == AppTab.Teams && tab != AppTab.Teams) pressBack()
+        if (widthDp < WideBreakpoint) rule.onNodeWithTag("navigation.open").performClick()
         if (tab == AppTab.Teams) {
-            if (state.selected != AppTab.Chats) tap(AppTab.Chats)
-            rule.onNodeWithTag("inbox.teams").performClick()
+            if (rule.onAllNodesWithTag("navigation.teams.home").fetchSemanticsNodes().isEmpty()) {
+                rule.onNodeWithTag(UiTags.tab("teams")).performClick()
+            }
+            rule.onNodeWithTag("navigation.teams.home").performClick()
         } else {
-            if (widthDp < WideBreakpoint) rule.onNodeWithTag("navigation.open").performClick()
             rule.onNodeWithTag(UiTags.tab(tab.key)).performClick()
         }
         rule.waitForIdle()
@@ -171,14 +184,14 @@ class TabShellUiTest {
 
     private fun assertSelected(tab: AppTab) {
         assertEquals(tab, rule.runOnIdle { state.selected })
-        if (widthDp >= WideBreakpoint) rule.onNodeWithTag(UiTags.tab(tab.drawerSection.key)).assertIsSelected()
+        if (widthDp >= WideBreakpoint) rule.onNodeWithTag(UiTags.tab(tab.key)).assertIsSelected()
     }
 
-    @Test fun compactDrawerOffersSevenSectionsAndBackDismissesIt() {
+    @Test fun compactDrawerOffersEightSectionsAndBackDismissesIt() {
         launch()
         rule.onNodeWithTag("navigation.open").performClick()
         AppTab.destinations.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
-        rule.onNodeWithTag(UiTags.tab("teams")).assertDoesNotExist()
+        rule.onNodeWithTag("navigation.team.alpha").assertDoesNotExist()
         pressBack()
         assertSelected(AppTab.Chats)
         for (destination in AppTab.destinations) {
@@ -186,6 +199,24 @@ class TabShellUiTest {
             assertSelected(destination)
             assertBarShown()
         }
+    }
+
+    @Test fun drawerTeamListExpandsSwitchesTeamsAndFollowsMembershipChanges() {
+        launch(WIDE_WIDTH)
+        val header = rule.onNodeWithTag(UiTags.tab("teams"))
+        header.performClick()
+        rule.onNodeWithTag("navigation.team.alpha").assertIsDisplayed()
+        rule.onNodeWithTag("navigation.team.beta").performClick()
+        assertSelected(AppTab.Teams)
+        rule.onNodeWithTag("navigation.team.beta").assertIsSelected()
+        header.performClick()
+        rule.onNodeWithTag("navigation.team.beta").assertDoesNotExist()
+        header.performClick()
+        rule.runOnIdle { directory = directory.copy(teams = listOf(firstTeam)) }
+        rule.onNodeWithTag("navigation.team.beta").assertDoesNotExist()
+        rule.runOnIdle { directory = directory.copy(uid = null) }
+        rule.onNodeWithTag("navigation.team.alpha").assertDoesNotExist()
+        rule.onNodeWithTag("navigation.teams.home").assertIsDisplayed()
     }
 
     @Test fun fullScreenOverlaysHideGlobalNavigation() {
@@ -255,7 +286,7 @@ class TabShellUiTest {
         // A link elsewhere (the bar is hidden on a pushed screen) and back through the bar.
         rule.runOnUiThread { state.select(AppTab.Teams) }
         rule.waitForIdle()
-        assertNoBar()
+        assertBarShown()
         tap(AppTab.Bots)
 
         rule.onNodeWithTag("bots.depth").assertTextEquals("depth=2")

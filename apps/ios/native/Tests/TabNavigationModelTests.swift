@@ -22,6 +22,23 @@ final class TabNavigationModelTests: XCTestCase {
         }
     }
 
+    func testDrawerTeamsReplacesPendingLinksAndKeepsTheMessagesShortcutDistinct() {
+        let navigation = AppNavigationModel()
+        navigation.tabs.teamsJoinCode = "INVITE"
+        navigation.showSidebar()
+        navigation.openTeamsHome()
+        XCTAssertEqual(navigation.selectedTab, .teams)
+        XCTAssertFalse(navigation.drawerOpenOrOpening)
+        XCTAssertNil(navigation.tabs.teamsJoinCode)
+        XCTAssertTrue(navigation.tabs.teamsHomeRequested)
+        XCTAssertFalse(navigation.tabs.teamsFromMessages)
+        navigation.openTeamsHome(fromMessages: true)
+        XCTAssertTrue(navigation.tabs.teamsFromMessages)
+        navigation.tabs.selectTeamRoute()
+        XCTAssertFalse(navigation.tabs.teamsFromMessages)
+        XCTAssertFalse(navigation.tabs.teamsHomeRequested)
+    }
+
     func testTheModelStartsOnTheChatsTabWithNothingPushed() {
         let navigation = AppNavigationModel()
 

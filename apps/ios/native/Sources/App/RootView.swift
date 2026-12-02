@@ -886,7 +886,7 @@ struct RootView: View {
             guard let offer, let teamID = offer.offerId else { return }
             if offer.result == "accepted" {
                 teamsWorkspace.selectTeam(teamID)
-                navigation.tabs.select(.teams)
+                navigation.tabs.selectTeamRoute()
             } else {
                 navigation.tabs.friendsRequest = .offer(teamID: teamID)
                 navigation.tabs.select(.friends)
@@ -942,7 +942,7 @@ struct RootView: View {
         return NavigationStack(path: $navigation.path) {
             UnifiedInboxView(open: openInboxRow, openWorkspace: { navigation.path.append(.workspace) },
                 newConversation: { requestScopeNavigation(to: .global, mode: activeMode, startNew: true) },
-                openTeams: { navigation.tabs.select(.teams) })
+                openTeams: { navigation.openTeamsHome(fromMessages: true) })
                 .mainDrawerToolbar()
                 .navigationDestination(for: AppRoute.self) { destination($0) }
         }
@@ -1097,11 +1097,11 @@ struct RootView: View {
                 navigation.tabs.select(.friends)
             } else {
                 navigation.tabs.teamInboxRequest = TeamInboxRoute(ref: row.ref, verifiedMessageID: verifiedMessageID)
-                navigation.tabs.select(.teams)
+                navigation.tabs.selectTeamRoute(fromMessages: true)
             }
         case .service:
             navigation.tabs.teamServiceInboxRequest = row.ref
-            navigation.tabs.select(.teams)
+            navigation.tabs.selectTeamRoute()
         }
     }
 
@@ -4044,15 +4044,15 @@ struct RootView: View {
             } else if target.route == "team/join-channel", let team = target.params["team"],
                       let conversation = target.params["conversation"], let code = target.params["code"] {
                 navigation.tabs.channelInvite = ChannelInviteIntent(team: team, conversation: conversation, code: code)
-                navigation.selectedTab = .teams
+                navigation.tabs.selectTeamRoute()
             } else if let request = TeamShareLinks.Request(target) {
                 navigation.tabs.teamLinkRequest = request
-                navigation.selectedTab = .teams
+                navigation.tabs.selectTeamRoute()
             } else if target.route == "team/chat" || target.route == "team/bot" {
                 return missingLinkedResource("destination")
             } else {
                 navigation.tabs.teamsJoinCode = target.params["code"]
-                navigation.selectedTab = .teams
+                navigation.tabs.selectTeamRoute()
             }
         case "friend":
             // `friend/add?code=` only opens a confirmation (docs/FRIENDS-CLIENTS.md D8); the Friends tab takes the request

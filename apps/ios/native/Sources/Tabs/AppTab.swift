@@ -6,11 +6,10 @@ struct TeamInboxRoute: Equatable {
     let verifiedMessageID: String?
 }
 
-/// Stable restoration and route keys. Teams is presented from Messages.
+/// Stable restoration and route keys.
 enum AppTab: String, CaseIterable, Hashable, Sendable {
     case chats, projects, friends, bots, cron, notifications, settings, teams
-    static let destinations: [AppTab] = [.chats, .projects, .friends, .bots, .cron, .notifications, .settings]
-    var drawerSection: AppTab { self == .teams ? .chats : self }
+    static let destinations: [AppTab] = [.chats, .projects, .teams, .friends, .bots, .cron, .notifications, .settings]
 }
 
 extension EnvironmentValues {
@@ -44,8 +43,9 @@ final class TabCoordinator {
     var depth: [AppTab: Int] = [:]
     /// Set by deep links and push routes; `BotsTab` consumes it and sets it back to nil.
     var botsRequest: BotsRequest?
-    /// The invite code of a `team/join` link; `TeamsTab` consumes it and sets it back to nil. It only
-    /// fills the join form: a link never joins by itself.
+    var teamsFromMessages = false
+    var teamsHomeRequested = false
+    /// A join link prefills the form. Joining still requires confirmation.
     var teamsJoinCode: String?
     var channelInvite: ChannelInviteIntent?
     var teamInboxRequest: TeamInboxRoute?
@@ -66,6 +66,12 @@ final class TabCoordinator {
     func select(_ tab: AppTab) {
         guard selected != tab else { return }
         selected = tab
+    }
+
+    func selectTeamRoute(fromMessages: Bool = false) {
+        teamsHomeRequested = false
+        teamsFromMessages = fromMessages
+        select(.teams)
     }
 
     func reportDepth(_ tab: AppTab, _ depth: Int) {

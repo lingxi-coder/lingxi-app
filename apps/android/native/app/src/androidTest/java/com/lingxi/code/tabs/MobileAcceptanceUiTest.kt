@@ -58,7 +58,7 @@ class MobileAcceptanceUiTest {
 
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private data class Case(val locale: String, val fontScale: Float, val width: Int, val dark: Boolean)
-    private val labels = listOf(R.string.session_details_messages, R.string.drawer_entry_projects, R.string.friends_title,
+    private val labels = listOf(R.string.session_details_messages, R.string.drawer_entry_projects, R.string.teams_title, R.string.friends_title,
         R.string.drawer_remote_controllers, R.string.drawer_cron, R.string.drawer_notification, R.string.settings_title_main)
 
     @Test fun fiveLocalesKeepAllDrawerLabelsReadableAtDefaultAndLargestText() {
@@ -150,6 +150,7 @@ class MobileAcceptanceUiTest {
         if (rule.onAllNodesWithTag("navigation.open").fetchSemanticsNodes().isNotEmpty()) open.performClick()
         rule.onNodeWithTag(UiTags.tab("bots")).assertIsSelected()
         rule.onNodeWithTag(UiTags.tab("bots")).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, rule.activity.getString(R.string.remote_bot_waiting_fmt, 125)))
-        rule.onNodeWithTag(UiTags.tab("teams")).assertDoesNotExist()
+        rule.onNodeWithTag(UiTags.tab("teams")).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,
+            rule.activity.getString(R.string.teams_section_collapsed) + ", " + rule.activity.getString(R.string.tabs_badge_unread_fmt, 3)))
     }
 }

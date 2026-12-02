@@ -64,9 +64,8 @@ class TabLogicTest {
     }
 
     @Test fun tabKeysAreTheSavedStateAndTagNames() {
-        assertEquals(listOf("chats", "projects", "friends", "bots", "cron", "notifications", "settings"), AppTab.destinations.map { it.key })
-        assertEquals(AppTab.Chats, AppTab.fromKey("teams")?.drawerSection)
-        assertEquals(AppTab.Bots, AppTab.fromKey("bots")?.drawerSection)
+        assertEquals(listOf("chats", "projects", "teams", "friends", "bots", "cron", "notifications", "settings"), AppTab.destinations.map { it.key })
+        assertEquals(AppTab.Teams, AppTab.fromKey("teams"))
         AppTab.entries.forEach { assertEquals(it, AppTab.fromKey(it.key)) }
         assertNull(AppTab.fromKey("home"))
         assertNull(AppTab.fromKey(null))

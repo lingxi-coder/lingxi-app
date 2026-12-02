@@ -147,6 +147,15 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
     }
     val inboxRequest = shell?.inboxTeamRequest
     var fromInbox by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(shell?.teamsHomeRequested) {
+        if (shell?.teamsHomeRequested == true) {
+            fromInbox = false
+            sheet = ""
+            reviewing = null
+            setStack(emptyList())
+            shell.onTeamsHomeShown()
+        }
+    }
     LaunchedEffect(inboxRequest, uid, teams.loaded, teams.selectedId, teams.teams, messaging.cache?.teamId, messaging.cache?.generation) {
         val request = inboxRequest ?: return@LaunchedEffect
         if (uid == null || !teams.loaded) return@LaunchedEffect
@@ -214,7 +223,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.systemBars).imePadding().testTag(TeamsTags.ROOT)) {
         if (stack.isEmpty()) {
             val back = com.lingxi.code.tabs.LocalBackToMessages.current ?: { host.select(AppTab.Chats) }
-            com.lingxi.code.components.PageTopBar(stringResource(R.string.teams_title), onBack = back)
+            com.lingxi.code.components.PageTopBar(stringResource(R.string.teams_title), onBack = if (shell?.teamsFromMessages == true) back else null)
         }
         Box(Modifier.fillMaxSize()) {
         val team = teams.teams.firstOrNull { it.id == teams.selectedId }

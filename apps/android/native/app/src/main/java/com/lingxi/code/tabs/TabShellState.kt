@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
  * `rememberSaveable` inside the shell's `SaveableStateHolder`.
  */
 @Stable
-class TabShellState(selected: AppTab = AppTab.Chats, settingsOrigin: AppTab? = null) : TabHost {
+class TabShellState(selected: AppTab = AppTab.Chats, settingsOrigin: AppTab? = null, fromMessages: Boolean = false) : TabHost {
     private val selectionSequence = java.util.concurrent.atomic.AtomicLong()
     val selectionRevision: Long get() = selectionSequence.get()
     private var selectedState: AppTab by mutableStateOf(selected)
@@ -103,15 +103,38 @@ class TabShellState(selected: AppTab = AppTab.Chats, settingsOrigin: AppTab? = n
     var botsRequest: BotsRequest? by mutableStateOf(null)
         private set
 
+    var teamsFromMessages by mutableStateOf(fromMessages)
+        private set
+    var teamsHomeRequested by mutableStateOf(false)
+        private set
+
+    fun openTeamsHome(fromMessages: Boolean = false) {
+        teamsFromMessages = fromMessages
+        channelInvite = null
+        teamsJoinCode = null
+        inboxTeamRequest = null
+        teamLinkRequest = null
+        teamsHomeRequested = true
+        onTabClick(AppTab.Teams)
+    }
+
+    fun onTeamsHomeShown() { teamsHomeRequested = false }
+
     var teamsJoinCode: String? by mutableStateOf(null)
         private set
 
     internal var channelInvite: com.lingxi.code.teams.ChannelInviteIntent? by mutableStateOf(null)
         private set
 
+    internal fun selectTeamRoute(fromMessages: Boolean = false) {
+        teamsFromMessages = fromMessages
+        teamsHomeRequested = false
+        selected = AppTab.Teams
+    }
+
     internal fun requestChannelInvite(invite: com.lingxi.code.teams.ChannelInviteIntent) {
         channelInvite = invite
-        selected = AppTab.Teams
+        selectTeamRoute()
     }
     internal fun consumeChannelInvite() { channelInvite = null }
 
@@ -128,7 +151,7 @@ class TabShellState(selected: AppTab = AppTab.Chats, settingsOrigin: AppTab? = n
     /** Select Teams; a [joinCode] prefills the join form (it never joins by itself). */
     fun requestTeams(joinCode: String?) {
         teamsJoinCode = joinCode
-        selected = AppTab.Teams
+        selectTeamRoute()
     }
 
     internal data class InboxTeamRequest(val id: Long, val teamId: String, val conversationId: String, val generation: Long, val messageId: String?)
@@ -138,7 +161,7 @@ class TabShellState(selected: AppTab = AppTab.Chats, settingsOrigin: AppTab? = n
 
     internal fun openInboxTeam(teamId: String, conversationId: String, generation: Long, messageId: String? = null) {
         inboxTeamRequest = InboxTeamRequest(nextId(), teamId, conversationId, generation, messageId)
-        selected = AppTab.Teams
+        selectTeamRoute(fromMessages = true)
     }
 
     internal fun onInboxTeamHandled(id: Long) {
@@ -153,7 +176,7 @@ class TabShellState(selected: AppTab = AppTab.Chats, settingsOrigin: AppTab? = n
 
     internal fun openTeamLink(request: com.lingxi.code.teams.TeamShareLinks.Request) {
         teamLinkRequest = TeamLinkRequest(nextId(), request)
-        selected = AppTab.Teams
+        selectTeamRoute()
     }
 
     internal fun onTeamLinkHandled(id: Long) {
@@ -209,8 +232,13 @@ class TabShellState(selected: AppTab = AppTab.Chats, settingsOrigin: AppTab? = n
 
     companion object {
         val Saver: Saver<TabShellState, Any> = listSaver(
-            save = { listOf(it.selected.key, it.settingsNav.origin?.key.orEmpty()) },
-            restore = { TabShellState(AppTab.fromKey(it[0]) ?: AppTab.Chats, AppTab.fromKey(it[1])) },
+            save = { state ->
+                val saved = listOf(state.selected.key, state.settingsNav.origin?.key.orEmpty())
+                if (state.teamsFromMessages && (state.selected == AppTab.Teams || state.settingsNav.origin == AppTab.Teams)) {
+                    saved + AppTab.Chats.key
+                } else saved
+            },
+            restore = { TabShellState(AppTab.fromKey(it[0]) ?: AppTab.Chats, AppTab.fromKey(it[1]), it.getOrNull(2) == AppTab.Chats.key) },
         )
     }
 }

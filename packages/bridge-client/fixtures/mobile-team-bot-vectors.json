@@ -2067,6 +2067,13 @@
         "depth": 0,
         "messagesRoot": true,
         "covered": false,
+        "expect": true
+      },
+      {
+        "tab": "teams",
+        "depth": 1,
+        "messagesRoot": true,
+        "covered": false,
         "expect": false
       },
       {

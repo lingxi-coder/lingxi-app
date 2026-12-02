@@ -3785,6 +3785,7 @@
     <string name="teams_settings_open_channel">開啟頻道</string>
     <string name="teams_settings_request_channel">申請加入</string>
     <string name="teams_settings_leave_channel">退出頻道</string>
+    <string name="drawer_teams_home">團隊主頁</string>
     <string name="drawer_remote_controllers">遠端控制器</string>
     <string name="drawer_cron">排程任務</string>
     <string name="drawer_notification">通知</string>

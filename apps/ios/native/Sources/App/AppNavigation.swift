@@ -251,6 +251,17 @@ final class AppNavigationModel {
 
     // MARK: Tab taps
 
+    func openTeamsHome(fromMessages: Bool = false) {
+        tabs.teamsFromMessages = fromMessages
+        tabs.channelInvite = nil
+        tabs.teamsJoinCode = nil
+        tabs.teamInboxRequest = nil
+        tabs.teamLinkRequest = nil
+        tabs.teamServiceInboxRequest = nil
+        tabs.teamsHomeRequested = true
+        userSelectedTab(.teams)
+    }
+
     /// The user tapped `tab` in the bar. A new tab is selected and the Settings origin is forgotten
     /// (`userSelectedTab`); the already-selected one unwinds its stack, or scrolls to top at its root.
     func userSelectedTab(_ tab: AppTab) {

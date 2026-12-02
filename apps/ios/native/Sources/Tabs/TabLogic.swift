@@ -32,7 +32,7 @@ enum TabLogic {
     static func isWide(width: Double) -> Bool { width >= wideBreakpoint }
 
     static func drawerAvailable(tab: AppTab, depth: Int, messagesRoot: Bool, covered: Bool) -> Bool {
-        !covered && depth == 0 && tab != .teams && (tab != .chats || messagesRoot)
+        !covered && depth == 0 && (tab != .chats || messagesRoot)
     }
 
     /// §2.6: the tab a link route opens, from its first segment.

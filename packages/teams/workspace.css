@@ -442,7 +442,8 @@
 .tw-md > :first-child { margin-top: 0; }
 .tw-md > :last-child { margin-bottom: 0; }
 .tw-msg[data-recalled='true'] .tw-msg-body { color: var(--tw-muted); }
-.tw-quote { margin: 2px 0 4px; padding: 3px 8px; border-inline-start: 2px solid var(--tw-accent-text); border-radius: 4px; background: var(--tw-hover); font-size: 12px; color: var(--tw-muted); max-height: 64px; overflow: hidden; overflow-wrap: anywhere; }
+.tw-quote { margin: 2px 0 4px; padding: 3px 8px; border-radius: 4px; background: var(--tw-hover); font-size: 12px; color: var(--tw-muted); max-height: 64px; overflow: hidden; overflow-wrap: anywhere; }
+.tw-form > .tw-quote { border-inline-start: 2px solid var(--tw-accent-text); }
 .tw-quote b { color: var(--tw-fg); font-weight: 600; }
 .tw-msg-actions { position: absolute; inset-block-start: 1px; inset-inline-end: 2px; display: flex; gap: 2px; padding: 2px; background: var(--tw-surface); border: 1px solid var(--tw-line); border-radius: 10px; box-shadow: var(--tw-shadow); opacity: 0; pointer-events: none; transition: opacity 0.12s; z-index: 2; }
 .tw-msg:hover .tw-msg-actions, .tw-msg:focus-within .tw-msg-actions { opacity: 1; pointer-events: auto; }

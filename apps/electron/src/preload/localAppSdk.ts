@@ -481,7 +481,10 @@ const localAppBootstrap = String.raw`(() => {
     value: Object.freeze({
       info: () => bridge.info(),
       agent,
-      data: Object.freeze({request: (binding, command, operation) => bridge.data(binding, command, operation)}),
+      data: Object.freeze({
+        request: (binding, command, operation) => bridge.data(binding, command, operation),
+        query: (binding, query) => bridge.data(binding, {action: 'query', query}),
+      }),
       clipboard: Object.freeze({read: () => bridge.clipboard.read(), write: text => bridge.clipboard.write(text)}),
       notify: body => bridge.notify(body),
       process: Object.freeze({exec: command => bridge.process.exec(command)}),

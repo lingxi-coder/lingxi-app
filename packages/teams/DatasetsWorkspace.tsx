@@ -569,7 +569,7 @@ function DatasetDetail({ api, call, uid, teams, locale, dataset, title, nodes, o
       {described && live && tab === 'report' && <PublishReportTab api={api} uid={uid} teams={teams} locale={locale} dataset={dataset} described={described} node={node} />}
       {described && !live && tab === 'records' && <RecordsTab call={call} locale={locale} dataset={dataset} described={described} onStale={() => void describe()} />}
       {described && !live && tab === 'structure' && <StructureTab call={call} uid={uid} locale={locale} dataset={dataset} described={described} onChanged={() => void describe()} />}
-      {described && tab === 'activity' && <DatasetActivity api={api} dataset={dataset} locale={locale} />}
+      {described && tab === 'activity' && <DatasetActivity api={api} dataset={dataset} locale={locale} owner={described.canManage} />}
       {described && tab === 'share' && <ShareTab api={api} uid={uid} teams={teams} locale={locale} dataset={dataset} described={described} />}
       {described && !live && tab === 'pages' && <PagesTab api={api} uid={uid} teams={teams} locale={locale} dataset={dataset} />}
     </div>

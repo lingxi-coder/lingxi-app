@@ -64,6 +64,9 @@ export function localAppDataRequest(binding: LocalAppDataBinding, access: DataAc
       return descriptor(binding, { action: 'list',
         ...(raw.after === undefined ? {} : { after: cursor(raw.after, 320) }),
         ...(raw.limit === undefined ? {} : { limit: version(raw.limit, 1) }) });
+    case 'query':
+      // Core checks the structured query against the dataset's schema and the binding's grant, as for `list`.
+      return descriptor(binding, { action: 'query', query: object(raw.query) });
     case 'put': {
       if (access !== 'edit') throw new Error('This data binding is read-only');
       if (typeof raw.partition !== 'string' || !raw.partition || Buffer.byteLength(raw.partition) > 160 || /[\u0000-\u001f\u007f]/u.test(raw.partition)) throw new Error('Invalid record partition');

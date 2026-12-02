@@ -9,7 +9,7 @@ Create a Dataset, share it into a conversation with fixed, latest or editable ac
 1. On Desktop open Datasets in the Apps rail, or choose Datasets in the Chat top bar. Your datasets are listed under LingXi Cloud. Choose New dataset and enter a Name.
 2. Create from Fields: add up to 64 fields, each with a name, a Type and Required. Or create from a CSV file: the first line holds the field names, the types are guessed from the rows and can be changed before you choose Create dataset, which then imports up to 5,000 rows at a time. If the import stops, retry to finish it.
 3. Use the schema from the latest reply: when the latest assistant reply in Chat contains one JSON Schema block, opening Datasets from the Chat top bar offers this choice in New dataset and fills in the fields. Properties that are not simple text, number, yes-or-no or date fields are kept as Custom fields.
-4. Open the Records tab to Add record or to edit a row; saving sends only the fields you changed. In Web Chat turn on Dataset beside the composer, or attach one of My datasets; the assistant’s create, write and read requests wait for your approval.
+4. Open the Records tab to Add record or to edit a row; saving sends only the fields you changed. In Web Chat turn on Dataset beside the composer, or attach one of My datasets; the assistant looks up and reads your data at once, and each dataset it creates or record it writes waits for your approval.
 
 <a id="dataset-workspace"></a>
 
@@ -49,6 +49,16 @@ LingXi Cloud runs PostgreSQL, MySQL, MongoDB, Redis and Object storage for you. 
 On a table page choose New live dataset, pick Columns to show, Key columns and an optional partition column, then Create live dataset. Rows stay in the database. A dataset of a provider on a Mac is read through the owner’s Mac, which must be awake with LingXi open, and members on Web and phones see Open on LingXi Desktop. A dataset of a LingXi Cloud provider is read by LingXi Cloud itself, so the owner and the members read it on Web, Desktop and phones even when the owner’s Mac is off; a table of a LingXi Cloud provider shows its columns, and its records appear once it is a live dataset. A live dataset is shared for reading only, and a share ends the next time it is read after it is revoked.
 
 To publish a report, the owner opens the live dataset’s Report tab, chooses Group by, the partition column, the metric and the conversation, then Publish report. For a provider on a Mac, do it on the Mac that holds the data source: that Mac computes and signs the aggregate, and raw rows and connection details never leave it. For a LingXi Cloud provider, do it on Web or Desktop: LingXi Cloud computes the aggregate itself, and neither rows nor the credential are in the report.
+
+<a id="agent-data"></a>
+
+## Let the Agent query and update your data
+
+- In a Desktop session, and in its scheduled tasks, the Agent sees your data sources, their tables and columns, and your datasets, and runs structured queries on them: filters, sorting, grouping with totals, and pages of up to 50 rows. It reads with your access and needs no approval, also in Plan mode.
+- The Agent can save a record of a LingXi Cloud dataset, replacing it or changing some fields. Each write asks for your approval, unless you allowed writes to that dataset in the permission prompt.
+- In Web Chat with Dataset turned on, the assistant has the same tools for data in LingXi Cloud; data sources and live datasets on a Mac are not available there.
+- A Team Bot only reads the reports shared into its conversation and, when the share allows it, opens a review case for one group of a report. Local App Agents do not get these tools.
+- Every query and write an Agent makes appears in the dataset’s Activity as Agent activity, visible to you for 90 days.
 
 <a id="bindings"></a>
 

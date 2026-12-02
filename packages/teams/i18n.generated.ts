@@ -884,6 +884,14 @@ export type TeamsKey =
   | 'tw_dsw_activity_more'
   | 'tw_dsw_activity_retention'
   | 'tw_dsw_activity_show'
+  | 'tw_dsw_agent_app'
+  | 'tw_dsw_agent_chat'
+  | 'tw_dsw_agent_empty'
+  | 'tw_dsw_agent_read_fmt'
+  | 'tw_dsw_agent_session'
+  | 'tw_dsw_agent_task'
+  | 'tw_dsw_agent_title'
+  | 'tw_dsw_agent_wrote_fmt'
   | 'tw_dsw_cell_boolean'
   | 'tw_dsw_cell_datetime'
   | 'tw_dsw_cell_integer'
@@ -2162,6 +2170,14 @@ export const TEAMS_CATALOG: Readonly<Record<TeamsKey, Readonly<Record<TeamsLocal
   tw_dsw_activity_more: { en: 'Load more', 'zh-Hans': '加载更多', 'zh-Hant': '載入更多', ja: 'さらに読み込む', ko: '더 불러오기' },
   tw_dsw_activity_retention: { en: 'Older changes are about to expire. Events are kept for 30 days.', 'zh-Hans': '较早的变更即将过期，动态只保留 30 天。', 'zh-Hant': '較早的變更即將過期，動態只保留 30 天。', ja: '古い変更はまもなく失効します。履歴は 30 日間保持されます。', ko: '오래된 변경 내용이 곧 만료됩니다. 활동은 30일간 보관됩니다.' },
   tw_dsw_activity_show: { en: 'Show activity', 'zh-Hans': '查看动态', 'zh-Hant': '檢視動態', ja: 'アクティビティを表示', ko: '활동 보기' },
+  tw_dsw_agent_app: { en: 'Local App', 'zh-Hans': '本地应用', 'zh-Hant': '本機應用程式', ja: 'ローカルアプリ', ko: '로컬 앱' },
+  tw_dsw_agent_chat: { en: 'Web Chat', 'zh-Hans': '网页聊天', 'zh-Hant': '網頁聊天', ja: 'Web チャット', ko: '웹 채팅' },
+  tw_dsw_agent_empty: { en: 'No Agent queries or writes in the last 90 days.', 'zh-Hans': '最近 90 天没有 Agent 查询或写入。', 'zh-Hant': '最近 90 天沒有 Agent 查詢或寫入。', ja: '過去 90 日間にエージェントによるクエリや書き込みはありません。', ko: '최근 90일간 에이전트의 조회나 쓰기가 없습니다.' },
+  tw_dsw_agent_read_fmt: { en: '%1$s read %2$d rows', 'zh-Hans': '%1$s 读取了 %2$d 行', 'zh-Hant': '%1$s 讀取了 %2$d 列', ja: '%1$s が %2$d 行を読み取りました', ko: '%1$s이(가) %2$d행을 읽음' },
+  tw_dsw_agent_session: { en: 'Desktop session', 'zh-Hans': '桌面端会话', 'zh-Hant': '桌面版工作階段', ja: 'デスクトップのセッション', ko: '데스크톱 세션' },
+  tw_dsw_agent_task: { en: 'Scheduled task', 'zh-Hans': '定时任务', 'zh-Hant': '排程工作', ja: 'スケジュールされたタスク', ko: '예약된 작업' },
+  tw_dsw_agent_title: { en: 'Agent activity', 'zh-Hans': 'Agent 动态', 'zh-Hant': 'Agent 動態', ja: 'エージェントのアクティビティ', ko: '에이전트 활동' },
+  tw_dsw_agent_wrote_fmt: { en: '%1$s wrote a record', 'zh-Hans': '%1$s 写入了一条记录', 'zh-Hant': '%1$s 寫入了一筆記錄', ja: '%1$s がレコードを書き込みました', ko: '%1$s이(가) 레코드를 씀' },
   tw_dsw_cell_boolean: { en: 'Enter true or false', 'zh-Hans': '请输入 true 或 false', 'zh-Hant': '請輸入 true 或 false', ja: 'true か false を入力してください', ko: 'true 또는 false를 입력하세요' },
   tw_dsw_cell_datetime: { en: 'Enter a date and time such as 2026-01-31T09:00:00Z', 'zh-Hans': '请输入日期时间，如 2026-01-31T09:00:00Z', 'zh-Hant': '請輸入日期時間，如 2026-01-31T09:00:00Z', ja: '2026-01-31T09:00:00Z のような日時を入力してください', ko: '2026-01-31T09:00:00Z 형식의 날짜와 시간을 입력하세요' },
   tw_dsw_cell_integer: { en: 'Enter a whole number', 'zh-Hans': '请输入整数', 'zh-Hant': '請輸入整數', ja: '整数を入力してください', ko: '정수를 입력하세요' },

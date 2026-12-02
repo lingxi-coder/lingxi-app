@@ -4,7 +4,7 @@ import com.lingxi.code.R
 import org.json.JSONArray
 import org.json.JSONObject
 
-// What a phone knows of a live dataset and of the account's data providers (Data API protocol 4): the plane a provider runs on, the table a
+// What a phone knows of a live dataset and of the account's data providers (Data API protocol 5): the plane a provider runs on, the table a
 // cloud live dataset reads, the `queryLive` request for one page of it, and the reply. Pure logic; the screens are in
 // TeamLiveRecords.kt and TeamProviders.kt.
 

@@ -78,9 +78,9 @@ test('the cloud commands go through the dataset transport: provider commands car
     registerProvider: { provider: 'c1', version: 1 }, queryLive: { rows: [{ id: 1 }], truncated: false }, captureReport: { reference: { release: 'r1' } },
   });
   assert.deepEqual((await api.list()).map(row => row.provider), ['c1'], 'a provider on a Mac is not a cloud provider');
-  assert.deepEqual(sent[0], { protocol: 4, dataset: '', command: { action: 'listProviders' } });
+  assert.deepEqual(sent[0], { protocol: 5, dataset: '', command: { action: 'listProviders' } });
   await api.add({ provider: 'c1', operation: 'op1', name: 'Warehouse', kind: 'postgres', connection: { host: 'db.example.com', port: 5432, database: 'app', user: 'reader' }, secret: 'pw' });
-  assert.deepEqual(sent[1], { protocol: 4, dataset: '', operation: 'op1', command: { action: 'registerProvider', provider: 'c1', plane: 'cloud', kind: 'postgres', name: 'Warehouse',
+  assert.deepEqual(sent[1], { protocol: 5, dataset: '', operation: 'op1', command: { action: 'registerProvider', provider: 'c1', plane: 'cloud', kind: 'postgres', name: 'Warehouse',
     connection: { host: 'db.example.com', port: 5432, database: 'app', user: 'reader' }, secret: 'pw' } });
   await api.update({ provider: 'c1', operation: 'op2', expectedVersion: 1, secret: 'new' });
   assert.deepEqual(sent[2]!.command, { action: 'updateProvider', provider: 'c1', expectedVersion: 1, secret: 'new' }, 'a credential alone keeps the connection');
@@ -98,21 +98,21 @@ test('the cloud commands go through the dataset transport: provider commands car
     { action: 'describeTable', provider: 'c1', namespace: 'public', table: 'orders' }]);
   assert.ok(sent.slice(5).every(body => body.dataset === '' && body.operation === undefined));
   assert.deepEqual(await api.queryLive({ dataset: 'live1', via: 'grant1', query: { select: ['id'], limit: 25 } }), { rows: [{ id: 1 }], truncated: false });
-  assert.deepEqual(sent[9], { protocol: 4, dataset: 'live1', via: 'grant1', command: { action: 'queryLive', query: { select: ['id'], limit: 25 } } });
+  assert.deepEqual(sent[9], { protocol: 5, dataset: 'live1', via: 'grant1', command: { action: 'queryLive', query: { select: ['id'], limit: 25 } } });
   await api.queryLive({ dataset: 'live1', query: {} });
   assert.equal(sent[10]!.via, undefined);
   assert.deepEqual(await api.captureReport({ dataset: 'live1', operation: 'op9', plan: { provider: 'c1' } }), { reference: { release: 'r1' } });
-  assert.deepEqual(sent[11], { protocol: 4, dataset: 'live1', operation: 'op9', command: { action: 'captureReport', plan: { provider: 'c1' } } });
+  assert.deepEqual(sent[11], { protocol: 5, dataset: 'live1', operation: 'op9', command: { action: 'captureReport', plan: { provider: 'c1' } } });
 });
 
 test('a live dataset over a cloud table takes the schema the service builds and the table backing', async () => {
   const { api, sent } = transport();
   await api.describeTable({ provider: 'c1', namespace: 'public', table: 'orders', key: ['id'], columns: ['total', 'status', 'id'] });
-  assert.deepEqual(sent[0], { protocol: 4, dataset: '', command: { action: 'describeTable', provider: 'c1', namespace: 'public', table: 'orders',
+  assert.deepEqual(sent[0], { protocol: 5, dataset: '', command: { action: 'describeTable', provider: 'c1', namespace: 'public', table: 'orders',
     key: ['id'], columns: ['total', 'status', 'id'] } });
   const schema = { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'integer' } } };
   await api.createLive({ dataset: 'ds_1', operation: 'op1', schema, backing: { provider: 'c1', namespace: 'public', table: 'orders', key: ['id'], partition: 'status' } });
-  assert.deepEqual(sent[1], { protocol: 4, dataset: 'ds_1', operation: 'op1', command: { action: 'create', schema, mode: 'live',
+  assert.deepEqual(sent[1], { protocol: 5, dataset: 'ds_1', operation: 'op1', command: { action: 'create', schema, mode: 'live',
     backing: { kind: 'table', provider: 'c1', namespace: 'public', table: 'orders', key: ['id'], partition: 'status' } } });
   await api.createLive({ dataset: 'ds_2', operation: 'op2', schema, backing: { provider: 'c1', namespace: 'public', table: 'orders', key: ['id'] } });
   assert.equal((sent[2]!.command.backing as Record<string, unknown>).partition, undefined, 'no partition, none sent');

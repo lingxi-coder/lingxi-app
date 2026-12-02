@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 /**
- * What a phone reads of a cloud live dataset (Data API protocol 4): the table from `describe`, the `queryLive` request for sort, filter and
+ * What a phone reads of a cloud live dataset (Data API protocol 5): the table from `describe`, the `queryLive` request for sort, filter and
  * the keyset page, the reply, the provider list, and the message of each refusal. The iOS twin is `TeamLiveDataTests`.
  */
 class TeamLiveDataTest {

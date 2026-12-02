@@ -356,10 +356,10 @@ test('real browser: HTTPS Agent Chat recovery and revocation use source Host and
       { input: form, operation });
     assert.equal(saved.reference.revision, expected + 1);
     assert.deepEqual(dataOperations.at(-1), {
-      protocol: 4, dataset: binding.reference.dataset, ...(binding.via ? { via: binding.via } : {}), operation, command: form,
+      protocol: 5, dataset: binding.reference.dataset, ...(binding.via ? { via: binding.via } : {}), operation, command: form,
     });
     if (product) {
-      const visible = await product.request({ protocol: 4, dataset: binding.reference.dataset, ...(binding.via ? { via: binding.via } : {}),
+      const visible = await product.request({ protocol: 5, dataset: binding.reference.dataset, ...(binding.via ? { via: binding.via } : {}),
         command: { action: 'read', reference: saved.reference } });
       assert.equal(visible.value.title, 'Packed in browser');
       assert.equal(visible.actor.id, browserOwner.accountUid);

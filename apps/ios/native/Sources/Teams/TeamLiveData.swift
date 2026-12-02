@@ -1,6 +1,6 @@
 import Foundation
 
-// What a phone knows of a live dataset and of the account's data providers (Data API protocol 4): the plane a provider runs on, the
+// What a phone knows of a live dataset and of the account's data providers (Data API protocol 5): the plane a provider runs on, the
 // table a cloud live dataset reads, the `queryLive` request for one page of it, and the reply. Pure logic; the views are
 // `TeamLiveRecordsView` and `TeamProvidersView`.
 

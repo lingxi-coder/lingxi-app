@@ -24,8 +24,8 @@ function fixture(reply) {
 }
 const command = (action, fields = {}, operation) => ({ protocol: DATA_PROTOCOL_VERSION, dataset: '', ...(operation ? { operation } : {}), command: { action, ...fields } });
 
-test('the product speaks Dataset protocol 4', () => {
-  assert.equal(DATA_PROTOCOL_VERSION, 4);
+test('the product speaks Dataset protocol 5', () => {
+  assert.equal(DATA_PROTOCOL_VERSION, 5);
   assert.match(DATA_CONTRACT_SHA256, /^[a-f0-9]{64}$/u);
 });
 

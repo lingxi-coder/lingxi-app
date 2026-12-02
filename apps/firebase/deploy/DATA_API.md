@@ -4,7 +4,7 @@ The Data API is the `lingxi-data` Core binary, running alone on Cloud Run as `li
 
 ## What `teamsApi` forwards
 
-`POST /v1/teams/datasets` (`src/dataset-product.mjs`) forwards every command except `share`, `page` and `render` to Core's `POST /v2/datasets` at protocol 4, with the caller's own bearer token. Core authenticates and authorizes; the gateway adds no permission and drops no field. `src/dataset-resource.mjs` (generated) pins the protocol and the contract hash, and each replica is checked against `GET /v2/contract` before it is used.
+`POST /v1/teams/datasets` (`src/dataset-product.mjs`) forwards every command except `share`, `page` and `render` to Core's `POST /v2/datasets` at protocol 5, with the caller's own bearer token. Core authenticates and authorizes; the gateway adds no permission and drops no field. `src/dataset-resource.mjs` (generated) pins the protocol and the contract hash, and each replica is checked against `GET /v2/contract` before it is used.
 
 | Commands | Request shape | Timeout to Core |
 |---|---|---|

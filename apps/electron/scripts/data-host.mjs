@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,6 +65,9 @@ export function buildDataHost() {
   execFileSync('git', ['-C', checkout, 'archive', `--output=${archive}`, revision, ...SOURCES], { stdio: 'inherit' });
   execFileSync('tar', ['-xf', archive, '-C', source], { stdio: 'inherit' });
   rmSync(archive);
+  // The source sits under the product's target directory, inside the product's Cargo workspace, where Cargo refuses a crate
+  // that is not a member. An empty table makes the archived Core crate the root of its own workspace.
+  appendFileSync(join(source, 'Cargo.toml'), '\n[workspace]\n');
   // Nothing on this machine may reach the binary: Rust remaps paths, the C dependencies need their own flags.
   const remaps = [[source, '.'], [process.env.CARGO_HOME || join(homedir(), '.cargo'), '/cargo-home'],
     [process.env.RUSTUP_HOME || join(homedir(), '.rustup'), '/rustup'], [target, '/cargo-target']];

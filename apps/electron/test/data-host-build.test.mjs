@@ -65,6 +65,8 @@ test('the data host is built from the pinned Core commit and a changed binary or
   // The dirty working tree never reached the build directory.
   const { readFileSync } = await import('node:fs');
   assert.equal(readFileSync(join(output, 'data-host-source/src/main.rs'), 'utf8'), 'fn main() {}\n');
+  // Core builds as its own workspace even though the target directory lies inside the product's.
+  assert.equal(readFileSync(join(output, 'data-host-source/Cargo.toml'), 'utf8'), '[package]\nname = "lingxi-data"\n\n[workspace]\n');
 
   // A modified binary, then modified sources, are rejected.
   writeFileSync(join(output, 'release/lingxi-data'), 'tampered');

@@ -2,7 +2,7 @@
 // Do not edit. Run scripts/checks/generate-client-protocol.py after updating the pin.
 // Nested DTOs and semantic validation remain in protocol.ts and validation.ts.
 
-// Custom Serde fingerprints (review changes): command=42b97d850372f8cd event=b5e0d772b9960a19 text=1acbc32f445c6249 answers=df0dfa8225164476 credential=e30228f13e5454fd command_source=2868b31e72b66b77 event_source=c43136d568fcc628
+// Custom Serde fingerprints (review changes): command=42b97d850372f8cd event=b5e0d772b9960a19 text=1acbc32f445c6249 answers=df0dfa8225164476 credential=e30228f13e5454fd command_source=7e4714c460ab52ae event_source=d95cf14732b3b6a4
 
 import type {
   AccountUsageRowDto,
@@ -193,6 +193,7 @@ export type ClientCommand =
   | { type: 'cancel_session_handoff'; request_id: string }
   | { type: 'retry_session_handoff'; request_id: string }
   | { type: 'side_chat_restore'; side_id: string; checkpoint_json: string; events_json: Array<string> }
+  | { type: 'data_response'; request_id: string; result_json: string }
 ;
 
 export type ClientEvent =
@@ -316,6 +317,8 @@ export type ClientEvent =
   | { type: 'session_handoff_failed'; request_id: string; message: string }
   | { type: 'side_chat_checkpoint'; side_id: string; checkpoint_json: string; events_json: Array<string> }
   | { type: 'page_block'; status: PageBlockStatusDto; reference?: PageRefDto }
+  | { type: 'data_request'; request_id: string; call_json: string; timeout_ms: number }
+  | { type: 'data_cancel'; request_id: string }
 ;
 
 type BasicField = readonly [string, 'string' | 'boolean' | 'number' | 'integer' | 'unsigned' | 'array' | 'map' | 'opaque', boolean, boolean, boolean];
@@ -825,6 +828,14 @@ const CLIENT_EVENT_FIELDS: Record<ClientEvent['type'], readonly BasicField[]> = 
     ['status', 'opaque', false, false, false],
     ['reference', 'opaque', true, false, true],
   ],
+  data_request: [
+    ['request_id', 'string', false, false, false],
+    ['call_json', 'string', false, false, false],
+    ['timeout_ms', 'unsigned', false, false, false],
+  ],
+  data_cancel: [
+    ['request_id', 'string', false, false, false],
+  ],
 };
 
 /** Check fields understood from Rust's top-level Serde declarations only.
@@ -949,6 +960,7 @@ export const ALL_CLIENT_COMMAND_TYPES: Record<ClientCommand['type'], true> = {
   cancel_session_handoff: true,
   retry_session_handoff: true,
   side_chat_restore: true,
+  data_response: true,
 };
 
 export const ALL_CLIENT_EVENT_TYPES: Record<ClientEvent['type'], true> = {
@@ -1072,4 +1084,6 @@ export const ALL_CLIENT_EVENT_TYPES: Record<ClientEvent['type'], true> = {
   session_handoff_failed: true,
   side_chat_checkpoint: true,
   page_block: true,
+  data_request: true,
+  data_cancel: true,
 };

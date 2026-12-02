@@ -9,6 +9,7 @@ export type DesktopDisposition = 'exposed' | 'host_private' | 'degraded' | 'not_
 export const CLIENT_COMMAND_DISPOSITIONS = {
   decision_configuration_changed: 'host_private',
   decision_response: 'host_private',
+  data_response: 'host_private',
   side_chat_restore: 'host_private',
   side_chat_create: 'exposed',
   side_chat_list: 'exposed',
@@ -117,6 +118,8 @@ export const REFRESH_LISTING_DISPOSITIONS = {
 export const CLIENT_EVENT_DISPOSITIONS = {
   decision_request: 'host_private',
   decision_cancel: 'host_private',
+  data_request: 'host_private',
+  data_cancel: 'host_private',
   side_chat_checkpoint: 'host_private',
   side_chat_permission: 'exposed',
   side_chat_submitted: 'exposed',
@@ -351,6 +354,8 @@ export type RemoteEventDisposition = 'forward' | 'coalesce' | 'state' | 'drop' |
 export const CLIENT_EVENT_REMOTE_DISPOSITIONS = {
   decision_request: 'withheld',
   decision_cancel: 'withheld',
+  data_request: 'withheld',
+  data_cancel: 'withheld',
   side_chat_checkpoint: 'withheld',
   side_chat_permission: 'withheld',
   side_chat_submitted: 'withheld',
@@ -490,6 +495,7 @@ export type RemoteCommandDisposition = 'remote' | 'host_only';
 export const CLIENT_COMMAND_REMOTE_DISPOSITIONS = {
   decision_configuration_changed: 'host_only',
   decision_response: 'host_only',
+  data_response: 'host_only',
   side_chat_restore: 'host_only',
   side_chat_create: 'host_only',
   side_chat_list: 'host_only',

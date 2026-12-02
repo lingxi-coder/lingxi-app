@@ -1,4 +1,4 @@
-# LingXi Data API: Dataset v4 on Cloud Run
+# LingXi Data API: Dataset protocol 5 on Cloud Run
 
 The Data API is the `lingxi-data` Core binary, running alone on Cloud Run as `lingxi-data dataset-service`. It listens on `$PORT` behind managed TLS, verifies each caller's Firebase ID token itself and reads and writes the default Firestore database with the attached workload identity. There is no Node adapter, no private TLS loopback and no actor file. `teamsApi` forwards to it; nothing else is in the image.
 
@@ -17,6 +17,9 @@ The Data API is the `lingxi-data` Core binary, running alone on Cloud Run as `li
 | `liveHost` | `dataset: ""`; the host long-polls up to 20 s | **25 s** (only this command) |
 | `liveAnswer`, `liveStatus`, `liveClose` | `dataset: ""` | 30 s |
 | `create` with `backing` and `mode` | as any dataset command | 30 s |
+| `query`, `put`, `patch`, `queryLive` with `agent` | the request's optional `agent: {kind, id}` (`session`, `app`, `task`, `bot`, `chat`) labels an Agent call; Core records it in `datasetV2/{dataset}/agentAudit` | 30 s |
+| `agentAudit` | `dataset`, `agent`, `{digest, rows}`; the owner's Desktop records a query its own host answered for a desktop-plane live dataset | 30 s |
+| `agentActivity` | `dataset`, `{after?, limit?}` (1 to 50); owner only, newest first | 30 s |
 
 Core's refusals keep their own code and status in the answer; every other refusal maps by status as before (`403` is `DATA_ACCESS_REQUIRED`, `429` is `DATA_QUOTA`, `503` is `DATA_UNAVAILABLE`). The kept codes are `PROVIDER_OFFLINE` 503, `LIVE_GRANT_CHANGED`, `PROVIDER_IN_USE`, `LIVE_DATASET`, `NOT_LIVE_DATASET`, `LIVE_PARTITION_UNAVAILABLE`, `PROVIDER_ADDRESS` 422, `PROVIDER_CREDENTIAL` 422, `PROVIDER_DISABLED` 409, `PROVIDER_BUSY` 429, `PROVIDER_PLANE` 400, `USE_OPEN_LIVE`, `USE_QUERY_LIVE`, `USE_PREPARE_CAPTURE`, `USE_CAPTURE_REPORT`, the lowercase query codes (`invalid_query`, `limit_exceeded`, `projection_exceeds_grant`, `unsupported_by_provider`, `partition_empty`, `scan_budget_exceeded`, all 422) and `provider_unavailable` 502. `teamsApi` allows a request 60 s, above both budgets.
 
@@ -99,6 +102,7 @@ Core reads the file once at start. It refuses a symbolic link, a file over 8 KiB
 
 - TTL on the collection-group field `datasetV2LiveSessions.expiresAt` (a session lasts 300 s). The existing TTL on `datasetV2Operations.expiresAt` also reclaims provider receipts.
 - TTL on the collection-group field `dataProviderAudit.expiresAt`: every register, credential replacement, connection change, check and remove of a cloud provider writes `dataProviders/{p}/dataProviderAudit/{id}` for 90 days. Create it before the new image serves, with `gcloud firestore fields ttls update expiresAt --collection-group=dataProviderAudit --enable-ttl --project "$project"`, and wait for it to be `ACTIVE`.
+- TTL on the collection-group field `agentAudit.expiresAt`: every Agent query or write writes `datasetV2/{dataset}/agentAudit/{id}` for 90 days. Create it before the protocol 5 image serves, with `gcloud firestore fields ttls update expiresAt --collection-group=agentAudit --enable-ttl --project "$project"`, and wait for it to be `ACTIVE`. No composite index: the activity page is ordered by document name.
 - New collections `dataProviderSecrets/{provider}` (the sealed credential: `owner`, `kid`, `dek`, `data`, `hint`, `updatedAt`) and `dataProviderAudit`; no composite index.
 - No new composite index: provider and session queries are equality filters ordered by document name, served by the automatic single-field indexes. The two v2 composite indexes (`heads`, `datasetRenderPending`) are in `infra/firebase/firestore.teams.indexes.json`. Create indexes one at a time with gcloud and wait for `READY`. Never run `firebase deploy --only firestore:indexes --force`.
 - The collections of the removed v1 sources and receipts (`lingxiManagedDataSources`, `lingxiDataSourceBindings`, `lingxiDataPersonalSessions`, `lingxiDataPreviewSessions`, `lingxiDataPreviewLeases`, `lingxiDataReceipts`, `lingxiReportSeries`, `lingxiDataBindings`) are empty in production and nothing reads them.
@@ -119,5 +123,14 @@ Every production step needs the owner's explicit approval.
 4. **product-data.** Deploy the Data API image (contract v4, keyring mounted), then check `GET /v2/contract` through the public path.
 5. **teamsApi.** Deploy it (protocol 4 and the new contract hash). Deploy the Firestore rules that name the two new denials only after confirming no other session's unpublished rule change would go out with them; `firebase deploy --only firestore:rules` publishes the whole file.
 6. **Hosting, and the signed Desktop package at the same time.** Protocol 4 changes every client: an older Desktop's providers stop working at once, and a Desktop that registers a provider must send `plane: "desktop"`.
+
+### Protocol 5 (Agent data tools)
+
+Protocol 5 adds `query`, the `agent` label, `agentAudit` and `agentActivity`; Core refuses protocol 4. It changes no stored document shape and adds only the `agentAudit` subcollections.
+
+1. Rehearse on staging (`lingxi-data` `tests/staging_agent.py`, then `staging_live.py` and `staging_v2.py`).
+2. Create the `agentAudit` TTL and wait for `ACTIVE`.
+3. Deploy `product-data` from `core-revision.txt` on a tag with no traffic, check `GET /v2/contract` (protocol 5 and `DATA_CONTRACT_SHA256`), then move traffic and deploy `teamsApi` straight after: a protocol 4 `teamsApi` cannot use a protocol 5 Data API (`DATA_CONTRACT_MISMATCH`).
+4. Deploy Hosting and release the signed Desktop package, Android and iOS. Every client sends protocol 5; an installed build that sends 4 is refused until it is updated.
 
 Roll back by moving `teamsApi` and the Data API back to their prior Cloud Run revisions and rolling Hosting back. The v4 release only adds collections, commands and the `plane` field; it changes no other `datasetV2*` or provider document shape. A cloud provider registered while v4 ran has no `hostKey`, which the older image cannot read: roll back only before anyone has registered one, or remove those providers first.

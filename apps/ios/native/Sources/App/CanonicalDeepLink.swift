@@ -50,7 +50,7 @@ struct CanonicalDeepLink: Codable, Equatable, Sendable, Identifiable {
         let parts = segments.compactMap { $0 }
         let simple: Set<String> = ["session", "project", "settings", "provider", "terminal", "apps", "market"]
         let friendRoute = parts.count == 2 && parts[0] == "friend" && ["add", "requests", "chat"].contains(parts[1])
-        let valid = (parts.count == 3 && parts[0] == "market" && parts[1] == "bot") || parts == ["new"] || parts == ["team", "join"] || parts == ["team", "inbox"] || parts == ["team", "chat"] || parts == ["team", "bot"] || friendRoute || (parts.count == 2 && simple.contains(parts[0]))
+        let valid = (parts.count == 3 && parts[0] == "market" && parts[1] == "bot") || parts == ["new"] || parts == ["team", "join"] || parts == ["team", "join-channel"] || parts == ["team", "inbox"] || parts == ["team", "chat"] || parts == ["team", "bot"] || friendRoute || (parts.count == 2 && simple.contains(parts[0]))
             || (parts.count == 3 && parts[0] == "extensions" && ["mcp", "skill", "plugin"].contains(parts[1]))
             || (parts.count == 3 && parts[0] == "cron" && ["job", "run"].contains(parts[1]))
             || (parts.count == 3 && parts[0] == "runtime" && ["agent", "task", "plan", "review", "activity"].contains(parts[1]))
@@ -86,6 +86,10 @@ struct CanonicalDeepLink: Codable, Equatable, Sendable, Identifiable {
         // A team invitation and a friend link each carry exactly one 32-character code, which no other route accepts.
         if parts == ["team", "join"] || parts == ["friend", "add"] {
             guard params.count == 1, let code = params["code"], code.range(of: "^[A-Za-z0-9_-]{32}$", options: .regularExpression) != nil else { return nil }
+        } else if parts == ["team", "join-channel"] {
+            guard Set(params.keys) == ["team", "conversation", "code"],
+                  params["code"]?.range(of: "^[A-Za-z0-9_-]{32}$", options: .regularExpression) != nil,
+                  ["team", "conversation"].allSatisfy({ params[$0]?.range(of: "^[A-Za-z0-9_-]{8,64}$", options: .regularExpression) != nil }) else { return nil }
         } else if params["code"] != nil { return nil }
         if parts == ["friend", "chat"] {
             guard params.count == 1, let uid = params["uid"], uid.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil else { return nil }
@@ -94,7 +98,7 @@ struct CanonicalDeepLink: Codable, Equatable, Sendable, Identifiable {
         let conversationKeys: Set<String>? = parts == ["team", "chat"] ? ["team", "conversation"] : parts == ["team", "bot"] ? ["team", "bot"] : nil
         if let conversationKeys {
             guard Set(params.keys) == conversationKeys, conversationKeys.allSatisfy({ params[$0]?.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil }) else { return nil }
-        } else if params["team"] != nil || params["conversation"] != nil || params["bot"] != nil { return nil }
+        } else if parts != ["team", "join-channel"], params["team"] != nil || params["conversation"] != nil || params["bot"] != nil { return nil }
         if let intentID = params["intentId"] { guard parts.count == 3, parts[0] == "market", parts[1] == "bot", intentID.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil else { return nil } }
         if let versionID = params["versionId"] { guard parts.count == 3, parts[0] == "market", parts[1] == "bot", versionID.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil else { return nil } }
         if parts.count == 3, parts[0] == "market", parts[1] == "bot" { guard parts[2].range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil, params.keys.allSatisfy({ $0 == "versionId" || $0 == "intentId" }) else { return nil } }

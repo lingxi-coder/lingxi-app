@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BotDirectory } from './BotDirectory';
-import { TeamChannelAdmins } from './ChannelManagement';
+import { TeamChannelAdmins, useInvitationPages } from './ChannelManagement';
 import { ChatTopbarHeader, TopbarConnection } from './ChatTopbar';
 import { teamsErrorText } from './errors';
-import { intlTag, useTeamsText } from './i18n';
-import type { TeamCommand, TeamMember, TeamRole } from './index';
+import { useTeamsText } from './i18n';
+import { hasTeamDuty, inviteLink, TEAM_DUTIES, type TeamCommand, type TeamDuty, type TeamInvite, type TeamMember, type TeamRole } from './index';
+import { DutyFields, InvitationList, InviteFields } from './ManagementFields';
 import { SettingsLayout, SettingsRole, type SettingsSection } from './SettingsLayout';
 import { TeamMemberRemoval } from './TeamMemberRemoval';
 import { TeamProfileSettings } from './TeamProfileSettings';
@@ -23,6 +24,7 @@ export interface TeamSettingsPageProps {
   locale: string;
   initialSection?: TeamSettingsSection;
   embedded?: boolean;
+  inDialog?: boolean;
   visible?: boolean;
   vertical?: boolean;
   sectionRequest?: number;
@@ -32,35 +34,43 @@ export interface TeamSettingsPageProps {
   onAddFriend?(member: TeamMember): void;
   onInviteFriends?(): void;
   status?: ReactNode;
+  profileActionsOnly?: boolean;
+  botsOnly?: boolean;
 }
 
 interface Confirmation { command: TeamCommand; title: string; body: string; confirm: string; danger: boolean }
 
-export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, embedded, visible = true, vertical, sectionRequest, renderAvatar, onClose, onOpenChat, onAddFriend, onInviteFriends, status }: TeamSettingsPageProps) {
-  const t = useTeamsText(locale), tag = intlTag(locale);
+export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, embedded, inDialog, visible = true, vertical, sectionRequest, renderAvatar, onClose, onOpenChat, onAddFriend, onInviteFriends, status, profileActionsOnly, botsOnly }: TeamSettingsPageProps) {
+  const t = useTeamsText(locale);
   const [section, setSection] = useState<TeamSettingsSection>(initialSection ?? 'general');
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [removing, setRemoving] = useState<Pick<TeamMember, 'uid' | 'generation'>>();
-  const [uses, setUses] = useState(1);
-  const [ttl, setTtl] = useState(86400);
   const [inviteRole, setInviteRole] = useState<'member' | 'admin'>('member');
-  const [notice, setNotice] = useState('');
+  const [editing, setEditing] = useState<{ member: TeamMember; duties: TeamDuty[] }>();
   const [error, setError] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
   const page = useRef<HTMLElement>(null);
   useEffect(() => { if (!embedded) heading.current?.focus({ preventScroll: true }); }, [embedded, section]);
   useEffect(() => { if (initialSection || sectionRequest !== undefined) setSection(initialSection ?? 'general'); }, [initialSection, sectionRequest]);
-  useEffect(() => { setConfirmation(undefined); setRemoving(undefined); setError(''); }, [snapshot.authority, snapshot.team?.role]);
+  useEffect(() => { setConfirmation(undefined); setRemoving(undefined); setEditing(undefined); setError(''); }, [snapshot.authority, snapshot.team?.role]);
 
   const { team, detail, uid } = snapshot;
-  const canManage = !!team && team.role !== 'member';
+  const allowed = (duty: TeamDuty) => hasTeamDuty(team, duty) && (!detail || hasTeamDuty(detail.team, duty));
+  const canManage = allowed('manageMembers');
+  const canInvite = allowed('manageInvites');
+  const canAssign = allowed('assignChannelDuties');
   const busy = snapshot.busy || snapshot.offline;
+  const invitations = useInvitationPages(canInvite && team ? JSON.stringify([uid, team.id, team.generation, team.role, detail?.inviteRevision]) : undefined, detail ?? undefined, async afterInviteId => {
+    if (!team) throw new Error('MEMBERSHIP_REQUIRED');
+    const result = await workspace.api.execute({ action: 'listInvites', teamId: team.id, afterInviteId });
+    return { invites: result.invites ?? [], nextInviteId: result.nextInviteId };
+  });
   const sections: SettingsSection<TeamSettingsSection>[] = [
-    { id: 'general', text: t('settings_group_general'), icon: 'sliders' },
-    { id: 'members', text: t('tw_team_members_roles'), icon: 'person' },
-    ...(canManage ? [
-      { id: 'invites' as const, text: t('teams_invites'), icon: 'link' as const },
-      { id: 'channelAdmins' as const, text: t('tw_channel_manage_admins'), icon: 'lock' as const },
+    ...(!botsOnly ? [
+    { id: 'general' as const, text: t('settings_group_general'), icon: 'sliders' as const },
+    { id: 'members' as const, text: t('tw_team_members_roles'), icon: 'person' as const },
+    ...(canInvite ? [{ id: 'invites' as const, text: t('teams_invites'), icon: 'link' as const }] : []),
+    ...(canAssign ? [{ id: 'channelAdmins' as const, text: t('teams_settings_duty_assign_channel'), icon: 'lock' as const }] : []),
     ] : []),
     { id: 'bots', text: t('remote_bots'), icon: 'bot' },
   ];
@@ -69,34 +79,35 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
   if (!team) return null;
   const selectSection = (next: TeamSettingsSection) => {
     setSection(next);
-    setNotice('');
     setError('');
     if (page.current) page.current.scrollTop = 0;
   };
   const selectedMember = removing && detail?.members.find(member => member.uid === removing.uid && member.generation === removing.generation
-    && canManageMember(team.role, uid, member));
+    && canManage && canManageMember(team.role, uid, member));
+  const editedMember = editing && detail?.members.find(member => member.uid === editing.member.uid && member.generation === editing.member.generation);
+  const dutyConflict = editing && (!editedMember || (editedMember.dutyRevision ?? 0) !== (editing.member.dutyRevision ?? 0));
   const role = (value: TeamRole) => ({ owner: t('teams_owner'), admin: t('teams_admin'), member: t('teams_member') })[value];
   const execute = async (command: TeamCommand) => {
-    setNotice('');
     setError('');
     const ok = await workspace.execute(command);
-    if (!ok) setError(workspace.getSnapshot().error || 'SERVICE_UNAVAILABLE');
+    if (ok && command.action === 'revokeInvite') invitations.markRevoked(command.inviteId);
+    else if (!ok) {
+      const code = workspace.getSnapshot().error || 'SERVICE_UNAVAILABLE';
+      setError(code === 'TEAM_MEMBER_HAS_BOTS' && command.action === 'leave' ? 'TEAM_LEAVE_HAS_BOTS' : code);
+      if (code === 'DUTIES_CHANGED') void workspace.refresh();
+    }
     return ok;
   };
   const ask = (command: TeamCommand, title: string, body: string, confirm: string, danger = true) => setConfirmation({ command, title, body, confirm, danger });
   const leaveOrDelete = () => team.role === 'owner'
     ? ask({ action: 'delete', teamId: team.id }, t('teams_confirm_delete_title_fmt', team.name), t('teams_confirm_delete_body'), t('teams_confirm_delete_button'))
     : ask({ action: 'leave', teamId: team.id, generation: team.generation }, t('teams_confirm_leave_title_fmt', team.name), t('teams_confirm_leave_body'), t('teams_confirm_leave_button'));
-  const copy = async (link: string) => {
-    try { await navigator.clipboard.writeText(link); setNotice(t('teams_link_copied')); }
-    catch { setNotice(t('tw_team_copy_hint')); }
-  };
   const loading = snapshot.loadError && !snapshot.detailLoading
     ? <div className="tw-form"><p role="alert" className="tw-error">{teamsErrorText(snapshot.loadError, locale)}</p>
       <button type="button" onClick={() => void workspace.refresh()}>{t('common_retry')}</button></div>
     : <p role="status">{t('teams_loading')}</p>;
   const count = t(team.memberCount === 1 ? 'teams_members_count_one_fmt' : 'teams_members_count_other_fmt', team.memberCount);
-  const label = t('tw_team_settings');
+  const label = t(profileActionsOnly ? 'teams_team_details' : 'tw_team_settings');
   const back = <button type="button" className="tw-icon-btn" aria-label={t('tw_team_settings_back')} title={t('tw_team_settings_back')} onClick={onClose}>
     <Icon name="chevronLeft" />
   </button>;
@@ -117,8 +128,9 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
       <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} />
     </header></ChatTopbarHeader> : null}
     {status}
-    <SettingsLayout tabs={embedded} vertical={vertical} label={label} sections={sections} active={active} heading={heading} onSelect={selectSection}
-      headingAction={active.id === 'members' && canManage ? <button type="button" className="tw-primary tw-team-invite-member"
+    {profileActionsOnly ? <button type="button" className="tw-link tw-danger-btn" disabled={busy} onClick={leaveOrDelete}>{t('teams_leave')}</button> :
+    <SettingsLayout tabs={embedded && !inDialog} inDialog={inDialog} vertical={vertical} label={label} sections={sections} active={active} heading={heading} onSelect={selectSection}
+      headingAction={active.id === 'members' && canInvite ? <button type="button" className="tw-primary tw-team-invite-member"
         aria-haspopup={onInviteFriends ? 'dialog' : undefined} disabled={!detail || busy}
         onClick={() => onInviteFriends ? onInviteFriends() : selectSection('invites')}>
         <Icon name="plus" />{t('tw_team_invite_member')}
@@ -137,7 +149,6 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
         </section>
       </div>
       {active.id === 'members' ? detail ? <div className="tw-settings-group">
-        <p className="tw-hint">{t('tw_team_roles_hint')}</p>
         <ul className="tw-people tw-settings-fields tw-team-roster" aria-label={t('teams_members')}>
           {detail.members.map(member => {
             const identity = <>
@@ -149,21 +160,17 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
               </div>
             </>;
             const friend = onAddFriend && member.uid !== uid;
-            const manage = canManageMember(team.role, uid, member);
+            const manage = canManage && canManageMember(team.role, uid, member);
             return <li key={member.uid}>
               {friend || manage ? <details className="tw-member-actions">
                 <summary className="tw-person-row" aria-label={`${member.displayName} · ${t('tw_more')}`}>
                   {identity}<span className="tw-person-more"><Icon name="more" /></span>
                 </summary>
                 <div className="tw-person-actions">
-                  {friend ? <button type="button" onClick={() => onAddFriend(member)}>{t('friends_add')}</button> : null}
+                  {friend ? <button type="button" aria-haspopup="dialog" onClick={() => onAddFriend(member)}>{t('friends_add')}</button> : null}
                   {manage && team.role === 'owner' ? <>
-                    <button type="button" disabled={busy} onClick={() => ask(
-                      { action: 'role', teamId: team.id, uid: member.uid, generation: member.generation, role: member.role === 'admin' ? 'member' : 'admin' },
-                      t(member.role === 'admin' ? 'teams_confirm_demote_title_fmt' : 'teams_confirm_promote_title_fmt', member.displayName),
-                      t(member.role === 'admin' ? 'teams_confirm_demote_body' : 'teams_confirm_promote_body'),
-                      t(member.role === 'admin' ? 'teams_demote' : 'teams_promote'), false)}>
-                      {t(member.role === 'admin' ? 'teams_demote' : 'teams_promote')}
+                    <button type="button" disabled={busy} onClick={() => { setError(''); setEditing({ member, duties: member.duties ?? [] }); }}>
+                      {t('teams_settings_edit_duties')}
                     </button>
                     <button type="button" disabled={busy} onClick={() => ask(
                       { action: 'handOver', teamId: team.id, uid: member.uid, generation: member.generation },
@@ -181,40 +188,26 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
       </div> : loading : null}
       {active.id === 'invites' ? detail ? <div className="tw-invites">
         {onInviteFriends ? <button type="button" disabled={busy} onClick={onInviteFriends}>{t('friends_invite_action')}</button> : null}
-        <form className="tw-form tw-settings-fields" onSubmit={event => {
-          event.preventDefault();
-          void execute({ action: 'invite', teamId: team.id, requestId: crypto.randomUUID(), role: team.role === 'owner' ? inviteRole : 'member', maxUses: uses, ttlSeconds: ttl });
+        <InviteFields locale={locale} busy={busy || invitations.busy} onCreate={options => {
+          const role = team.role === 'owner' ? inviteRole : 'member';
+          return workspace.submitInvite({ teamId: team.id, generation: team.generation }, { ...options, role },
+            requestId => execute({ action: 'invite', teamId: team.id, requestId, role, ...options }));
         }}>
-          <label>{t('tw_team_join_role')}
-            <select value={team.role === 'owner' ? inviteRole : 'member'} disabled={team.role !== 'owner'} onChange={event => setInviteRole(event.currentTarget.value as 'member' | 'admin')}>
-              <option value="member">{t('teams_member')}</option>{team.role === 'owner' ? <option value="admin">{t('teams_admin')}</option> : null}
-            </select>
-          </label>
-          <div className="tw-form-row">
-            <label>{t('teams_uses')}<input type="number" min={1} max={50} value={uses} onChange={event => setUses(Number(event.currentTarget.value))} required /></label>
-            <label>{t('teams_expiry')}<select value={ttl} onChange={event => setTtl(Number(event.currentTarget.value))}>
-              <option value={3600}>{t('teams_hour')}</option><option value={86400}>{t('teams_day')}</option><option value={604800}>{t('teams_week')}</option>
-            </select></label>
-          </div>
-          <div><button type="submit" className="tw-primary" disabled={busy}>{t('teams_invite_create')}</button></div>
-        </form>
-        {snapshot.inviteLink ? <div className="tw-share">
-          <label>{t('teams_invite_share')}<input readOnly value={snapshot.inviteLink} onFocus={event => event.currentTarget.select()} /></label>
-          <button type="button" onClick={() => void copy(snapshot.inviteLink)}><Icon name="copy" />{t('tw_copy')}</button>
-        </div> : null}
-        {notice ? <p role="status" className="tw-hint">{notice}</p> : null}
-        <ul className="tw-invite-list" aria-label={t('tw_team_invitations')}>
-          {detail.invites.map(invite => <li key={invite.id}>
-            <span>{role(invite.role)} · {invite.uses}/{invite.maxUses} · {new Date(invite.expiresAt).toLocaleString(tag)}</span>
-            {invite.revoked ? <small>{t('teams_revoked')}</small>
-              : <button type="button" disabled={busy || (team.role !== 'owner' && invite.role === 'admin')}
-                onClick={() => ask({ action: 'revokeInvite', teamId: team.id, inviteId: invite.id }, t('teams_confirm_revoke_title'),
-                  t('teams_confirm_revoke_body'), t('teams_revoke'))}>{t('teams_revoke')}</button>}
-          </li>)}
-          {!detail.invites.length ? <li className="tw-empty-line">{t('teams_invite_none')}</li> : null}
-        </ul>
+          {team.role === 'owner' ? <label>{t('tw_team_join_role')}<select name="role" value={inviteRole} disabled={busy || invitations.busy}
+            onChange={event => setInviteRole(event.target.value as 'member' | 'admin')}>
+            <option value="member">{t('teams_member')}</option><option value="admin">{t('teams_admin')}</option>
+          </select></label> : null}
+        </InviteFields>
+        <InvitationList locale={locale} busy={busy || invitations.busy} links={invitations.invites} url={link => inviteLink(link.code)}
+          subtitle={link => role((link as TeamInvite).role)}
+          canRevoke={link => team.role === 'owner' || (link as TeamInvite).role === 'member'}
+          onRevoke={link => ask({ action: 'revokeInvite', teamId: team.id, inviteId: link.id }, t('teams_confirm_revoke_title'),
+            t('teams_confirm_revoke_body'), t('teams_revoke'))} />
+        {invitations.error ? <p role="alert" className="tw-error">{teamsErrorText(invitations.error instanceof Error ? invitations.error.message : '', locale)}</p> : null}
+        {invitations.nextInviteId ? <button type="button" className="tw-link" aria-busy={invitations.busy} disabled={busy || invitations.busy}
+          onClick={() => void invitations.loadMore()}>{t(invitations.error ? 'common_retry' : 'tw_dsw_activity_more')}</button> : null}
       </div> : loading : null}
-      {active.id === 'channelAdmins' ? <TeamChannelAdmins workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderAvatar} /> : null}
+      {active.id === 'channelAdmins' ? <TeamChannelAdmins workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderAvatar} visible={visible} /> : null}
       {visible && active.id === 'bots' ? <div className="tw-embed">
         <BotDirectory key={snapshot.authority} api={workspace.api} uid={uid} team={team} members={snapshot.directory} bots={snapshot.bots} locale={locale}
           busy={snapshot.messageBusy} renderAvatar={renderAvatar} inTeamSettings actionError={snapshot.actionError}
@@ -224,7 +217,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
           onExample={async (bot, example) => { if (await workspace.openBotExample(bot, example)) onOpenChat(); }}
           onOpenChat={id => { workspace.selectConversation(id); onOpenChat(); }} />
       </div> : null}
-    </SettingsLayout>
+    </SettingsLayout>}
     {confirmation ? <Dialog role="alertdialog" title={confirmation.title} description={confirmation.body} onClose={() => setConfirmation(undefined)}>
       {error ? <p role="alert" className="tw-error">{teamsErrorText(error, locale)}</p> : null}
       <div className="tw-dialog-actions">
@@ -233,6 +226,20 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
           void execute(confirmation.command).then(ok => { if (ok) setConfirmation(undefined); });
         }}>{confirmation.confirm}</button>
       </div>
+    </Dialog> : null}
+    {editing && team.role === 'owner' ? <Dialog title={editing.member.displayName} onClose={() => setEditing(undefined)}>
+      {error || dutyConflict ? <p role="alert" className="tw-error">{teamsErrorText(error || 'DUTIES_CHANGED', locale)}</p> : null}
+      <form className="tw-form" onSubmit={event => {
+        event.preventDefault();
+        if (busy || dutyConflict) return;
+        void execute({ action: 'role', teamId: team.id, uid: editing.member.uid, generation: editing.member.generation,
+          role: editing.duties.length ? 'admin' : 'member', duties: editing.duties, expectedDutyRevision: editing.member.dutyRevision ?? 0 }).then(ok => { if (ok) setEditing(undefined); });
+      }}>
+        <DutyFields locale={locale} options={TEAM_DUTIES} legend={t('teams_settings_edit_duties')} value={editing.duties}
+          enabled={() => !dutyConflict && !busy} onChange={duties => setEditing({ ...editing, duties })} />
+        <footer><button type="button" onClick={() => setEditing(undefined)}>{t('common_cancel')}</button>
+          <button type="submit" className="tw-primary" disabled={busy || dutyConflict}>{t('common_save')}</button></footer>
+      </form>
     </Dialog> : null}
     {selectedMember ? <TeamMemberRemoval key={selectedMember.uid} workspace={workspace} snapshot={snapshot} team={team} member={selectedMember} locale={locale}
       onClose={() => setRemoving(undefined)} /> : null}

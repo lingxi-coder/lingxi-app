@@ -52,7 +52,7 @@ final class TeamShareLinksTests: XCTestCase {
         let helper = try card("helper")
         let theirs = conversation("dm2", "bot_dm", ["user:them", "shared_bot:helper"])
         XCTAssertEqual(step(bot, server: false, bots: [helper]), .wait, "a Bot list before the directory does not decide on an empty one")
-        XCTAssertEqual(step(bot, bots: [helper], conversations: [theirs]), .details)
+        XCTAssertEqual(step(bot, bots: [helper], conversations: [theirs]), .botDetails("helper"))
         XCTAssertEqual(step(bot, bots: [helper], conversations: [theirs, conversation("dm1", "bot_dm", ["user:me", "shared_bot:helper"])]), .open("dm1"))
     }
 }

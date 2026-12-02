@@ -14,7 +14,6 @@ import { loadTeamsModule } from './support/loadTeamsModule';
 import { fakeAuthHook } from './support/fakeAuthHook';
 import { editorNode, hostNode, reactTestRenderer, scenario, settle, textOf, withDom } from './support/workspacePage';
 
-const require = createRequire(import.meta.url);
 const { FriendsWorkspaceView } = loadTeamsModule<typeof import('../src/friends/FriendsWorkspaceView')>(new URL('../src/friends/FriendsWorkspaceView', import.meta.url).pathname);
 const { SignInCard } = loadTeamsModule<typeof import('../src/teams/SignInCard')>(new URL('../src/teams/SignInCard', import.meta.url).pathname);
 const i18n = loadTeamsModule<typeof import('../../../packages/teams/i18n')>('i18n');
@@ -25,6 +24,7 @@ const store = () => { const values = new Map<string, string>(); return { values,
 function pageFixture() {
   const friends = new FakeFriends(), teams = new FakeTeams(), listeners = new Set<(user: User | null) => void>();
   const source = new URL('../src/pages/FriendsPage.tsx', import.meta.url);
+  const require = createRequire(source);
   const compiled = transpileModule(readFileSync(source, 'utf8'), { fileName: source.pathname, compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2020, jsx: JsxEmit.ReactJSX, esModuleInterop: true } });
   const auth = { app: {} }, module = { exports: {} as { default: typeof FriendsPageType } };
   const mocks: Record<string, unknown> = {
@@ -33,6 +33,7 @@ function pageFixture() {
     '../friends/api': { webFriendsApi: () => ({ ...friends.api, close() {} }) }, '../teams/api': { webTeamsApi: () => ({ ...teams.api, close() {} }) },
     '../inbox/route':inboxRoute,
     '../friends/FriendsWorkspaceView': { FriendsWorkspaceView }, '../teams/SignInCard': { SignInCard },
+    '../teams/teams-web.css': {},
     '../../../../packages/teams/i18n': i18n, // The test renderer cannot portal into the page's topbar slot: the page provides no slot, so the views keep their headers inline.
     '../../../../packages/teams/ChatTopbar': { ...loadTeamsModule<Record<string, unknown>>('ChatTopbar'), ChatTopbarTarget: { Provider: ({ children }: { children: unknown }) => children } },
   };
@@ -49,7 +50,11 @@ function browserTabs(context: TestContext, persistent: Pick<Storage, 'getItem' |
   return (search: string, pathname = '/friends/add') => {
     const location = { pathname, search, hash: '' };
     Object.defineProperty(globalThis, 'location', { configurable: true, value: location });
-    Object.defineProperty(globalThis, 'history', { configurable: true, value: { replaceState() { location.search = ''; location.hash = ''; } } });
+    Object.defineProperty(globalThis, 'history', { configurable: true, value: { state: { route: pathname }, replaceState(state: unknown, _: string, href: string) {
+      assert.deepEqual(state, this.state);
+      const next = new URL(href, 'https://lingxios.net');
+      location.search = next.search; location.hash = next.hash;
+    } } });
     Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: persistent });
     return location;
   };
@@ -70,6 +75,16 @@ scenario('a friend link opened signed out is kept bounded, the address bar is cl
   const saved = JSON.parse(persistent.getItem(intentKey)!) as { code: string; expiresAt: number };
   assert.equal(saved.code, code); assert.ok(saved.expiresAt > Date.now() + 6.9 * 86400000 && saved.expiresAt <= Date.now() + 7 * 86400000);
   assert.deepEqual(fixture.friends.commands, []); assert.equal(fixture.friends.open.cards, 0, 'no listener without an account');
+});
+
+scenario('retaining a Friend invite removes only its code and keeps the address for reload', async context => {
+  const fixture = pageFixture(), tab = browserTabs(context, store());
+  const location = tab(`?chat=bob&offer=example&code=${code}`);
+  location.hash = '#focus';
+  const page = await open(fixture.Page);
+  context.after(() => page.act(async () => page.tree.unmount()));
+  assert.equal(location.search, '?chat=bob&offer=example');
+  assert.equal(location.hash, '#focus');
 });
 
 scenario('reopening Friends and signing in looks the kept link up and asks; only the confirmation redeems, and the intent ends with it', async context => {
@@ -132,9 +147,10 @@ scenario('/friends/add opens Add friend and /friends?chat= opens that friend\'s 
   const chat = pageFixture(), again = browserTabs(context, persistent);
   chat.friends.cards = [card('bob')];
   chat.teams.conversations.set(pairTeamId('bob'), [conversation('friend_chat', { kind: 'dm', participants: ['user:alice', 'user:bob'] })]);
-  again('?chat=bob', '/friends');
+  const location = again('?chat=bob', '/friends');
   const page = await open(chat.Page, { route: '/friends' }); context.after(() => page.act(async () => page.tree.unmount()));
   await page.act(async () => { chat.signIn(); await settle(); });
   await until(() => page.find(node => node.props.contentEditable === true).length === 1, 'the chat\'s composer');
   assert.ok(page.find(node => node.type === 'h2').some(node => textOf(node) === 'Bob'), 'with the friend in the header');
+  assert.equal(location.search, '?chat=bob', 'reload keeps the target');
 });

@@ -30,6 +30,13 @@ enum TeamsErrors {
             "teams_error_bot_access_changed"
         case "MENTION_TARGET_REQUIRED":
             "teams_error_mention_target"
+        case "CHANNEL_MODE_CHANGED": "teams_settings_channel_mode_changed"
+        case "CHANNEL_POST_REQUIRED", "CHANNEL_POSTING_DENIED", "CONVERSATION_REQUIRED":
+            "teams_settings_channel_posting_denied"
+        case "STALE_CHANNEL_MEMBERSHIP": "teams_settings_channel_membership_changed"
+        case "DUTIES_CHANGED": "teams_settings_duties_changed"
+        case "TEAM_MEMBERSHIP_CLEANUP_PENDING": "teams_settings_membership_cleanup_pending"
+        case "CHANNEL_ARCHIVE_REQUIRES_ORPHAN": "teams_settings_channel_archive_changed"
         case "BOT_MAINTAINER_CHANGED":
             "teams_composer_lock_bot_handed_over"
         case "REQUEST_QUOTA_EXCEEDED":
@@ -67,6 +74,6 @@ enum TeamsErrors {
 
     /// Codes after which the team's data is no longer shown and the viewer must refresh membership.
     static func isMembershipLoss(_ code: String) -> Bool {
-        ["MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED", "CONVERSATION_REQUIRED"].contains(code)
+        ["MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED"].contains(code)
     }
 }

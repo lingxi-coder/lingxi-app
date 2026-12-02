@@ -15,17 +15,18 @@ export interface FriendsPanelProps {
   onCodeHandled(code: string): void;
   /** Show the Friends page. Pressing anything in the sidebar brings it forward, since the page can be showing something else (Apps, say) while the mode is Friends. */
   onShowFriends(): void;
+  onAddFriend(): void;
 }
 
 /** The sidebar in Friends mode: the Friends root, or a way to sign in when there is no account to open it for. */
-export function FriendsPanel({ friends, locale, initialCode, onCodeHandled, onShowFriends }: FriendsPanelProps) {
+export function FriendsPanel({ friends, locale, initialCode, onCodeHandled, onShowFriends, onAddFriend }: FriendsPanelProps) {
   const { workspace, snapshot, signedIn } = friends;
   if (!signedIn) return <nav className="no-drag friends-sidebar desktop-sidebar-list" aria-label={tr('friends_title')} style={listStyle}><FriendsSignIn compact /></nav>;
   if (!workspace || !snapshot) return <div className="no-drag friends-sidebar" style={listStyle}><p role="status" style={noteStyle}>{tr('friends_loading')}</p></div>;
   return (
     // The capture sees the press before the control does, so the page is already the Friends page when the control opens a chat or a dialog.
     <div className="no-drag friends-sidebar" style={hostStyle} onClickCapture={onShowFriends}>
-      <FriendsSidebar workspace={workspace} snapshot={snapshot} locale={locale} compactSentRequests />
+      <FriendsSidebar workspace={workspace} snapshot={snapshot} locale={locale} compactSentRequests onAddFriend={onAddFriend} />
       {initialCode ? <FriendLinkDialog key={initialCode} workspace={workspace} locale={locale} code={initialCode} onClose={() => onCodeHandled(initialCode)} /> : null}
     </div>
   );

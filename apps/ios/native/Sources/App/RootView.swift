@@ -894,7 +894,7 @@ struct RootView: View {
             InboxNoticePreviewView(preview: preview, loadAssistant: { await localAssistantPreviewText(preview) }) {
                 inboxNoticeSheet = nil
                 inbox.dismissNotificationPreview()
-                openInboxRow(preview.row)
+                navigateToInboxRow(preview.row, verifiedMessageID: preview.target.messageId)
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -1062,7 +1062,7 @@ struct RootView: View {
         navigateToInboxRow(row)
     }
 
-    private func navigateToInboxRow(_ row: InboxRow) {
+    private func navigateToInboxRow(_ row: InboxRow, verifiedMessageID: String? = nil) {
         navigation.closeSidebar()
         switch row.ref.kind {
         case .assistant:
@@ -1091,7 +1091,7 @@ struct RootView: View {
                 navigation.tabs.friendsInboxRequest = FriendsInboxRoute(ref: row.ref, peer: peer)
                 navigation.tabs.select(.friends)
             } else {
-                navigation.tabs.teamInboxRequest = row.ref
+                navigation.tabs.teamInboxRequest = TeamInboxRoute(ref: row.ref, verifiedMessageID: verifiedMessageID)
                 navigation.tabs.select(.teams)
             }
         case .service:
@@ -4087,6 +4087,10 @@ struct RootView: View {
             if target.route == "team/chat" || target.route == "team/bot", let team = target.params["team"], team.hasPrefix("f_") {
                 navigation.tabs.friendsRequest = .pair(teamID: team)
                 navigation.selectedTab = .friends
+            } else if target.route == "team/join-channel", let team = target.params["team"],
+                      let conversation = target.params["conversation"], let code = target.params["code"] {
+                navigation.tabs.channelInvite = ChannelInviteIntent(team: team, conversation: conversation, code: code)
+                navigation.selectedTab = .teams
             } else if let request = TeamShareLinks.Request(target) {
                 navigation.tabs.teamLinkRequest = request
                 navigation.selectedTab = .teams

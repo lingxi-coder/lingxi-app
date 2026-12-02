@@ -1,6 +1,11 @@
 import Observation
 import SwiftUI
 
+struct TeamInboxRoute: Equatable {
+    let ref: InboxRef
+    let verifiedMessageID: String?
+}
+
 /// The five tabs of the app shell (spec D1; Friends: docs/FRIENDS-CLIENTS.md D1): Chats is the chat-first screen
 /// with its drawer, unchanged inside; Bots, Teams, Friends and Settings own one `NavigationStack` each.
 enum AppTab: String, CaseIterable, Hashable, Sendable {
@@ -44,7 +49,8 @@ final class TabCoordinator {
     /// The invite code of a `team/join` link; `TeamsTab` consumes it and sets it back to nil. It only
     /// fills the join form: a link never joins by itself.
     var teamsJoinCode: String?
-    var teamInboxRequest: InboxRef?
+    var channelInvite: ChannelInviteIntent?
+    var teamInboxRequest: TeamInboxRoute?
     /// A shared conversation or Bot link (`team/chat`, `team/bot`); `TeamsTab` carries it out once its team is open.
     var teamLinkRequest: TeamShareLinks.Request?
     var teamServiceInboxRequest: InboxRef?

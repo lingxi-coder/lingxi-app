@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { archivedChannelKind, channelDuties } from './team-duties.mjs';
 import { sharedBotPermits } from './team-execution-contract.mjs';
 
 const segment = z.string().min(1).max(128).regex(/^[^/\u0000-\u001f\u007f]+$/u);
@@ -33,12 +34,14 @@ export async function prepareSharedConversation(transaction, team, identity, inp
   const participants = [...participantUids.map(uid => `user:${uid}`), ...sharedBotIds.map(id => `shared_bot:${id}`)].sort();
   const requestDigest = createHash('sha256').update(JSON.stringify({ kind, title, participants, memberUids, createdBy: identity.uid })).digest('hex');
   if (existing.exists) {
-    if (existing.data().requestDigest !== requestDigest) throw new TeamConversationError(409, 'Conversation identity conflict');
-    return { ref, record: existing.data(), write() {} };
+    const record = existing.data();
+    if (record.kind === archivedChannelKind || record.requestDigest !== requestDigest)
+      throw new TeamConversationError(409, 'Conversation identity conflict');
+    return { ref, record, write() {} };
   }
   const record = { kind, title, participants, memberUids,
     ...(kind === 'bot_dm' ? { sharedBotId: sharedBotIds[0] } : {}),
-    createdBy: identity.uid, requestDigest, lastSeq: 0, lastMessage: null, lastChangeSeq: 0, lastChange: null };
+    createdBy: identity.uid, ...initialChannelSettings(kind, identity.uid, identity.generation, participantUids), requestDigest, lastSeq: 0, lastMessage: null, lastChangeSeq: 0, lastChange: null };
   return { ref, record, write() { transaction.create(ref, record); } };
 }
 
@@ -91,10 +94,19 @@ export async function createTeamConversation(db, input) {
       throw new TeamConversationError(409, 'Stale membership', 'STALE_MEMBERSHIP');
     }
     if (existing.exists) {
-      if (existing.data().requestDigest !== requestDigest) throw new TeamConversationError(409, 'Conversation identity conflict');
-      return existing.data();
+      const previous = existing.data();
+      if (previous.kind === archivedChannelKind || previous.requestDigest !== requestDigest)
+        throw new TeamConversationError(409, 'Conversation identity conflict');
+      return previous;
     }
+    Object.assign(record, initialChannelSettings(args.kind, args.callerUid, args.callerGeneration, memberUids));
     transaction.create(conversation, record);
     return record;
   });
+}
+
+function initialChannelSettings(kind, uid, generation, participantUids) {
+  return kind === 'channel' ? { visibility: 'invite', admission: 'direct',
+    channelMemberGenerations: Object.fromEntries(participantUids.map(member => [`user:${member}`, 1])),
+    channelGrants: { [`user:${uid}`]: { generation, duties: channelDuties, delegate: false, revision: 0 } } } : {};
 }

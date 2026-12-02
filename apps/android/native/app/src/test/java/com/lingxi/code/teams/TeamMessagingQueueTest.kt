@@ -37,6 +37,28 @@ import org.junit.Test
 import org.mockito.Mockito.*
 
 class TeamMessagingQueueTest {
+    @Test fun acceptedMessageStaysInItsConversationUntilFirestoreDeliversTheOwnRow() = runBlocking {
+        Harness(secondConversation = true).use { h ->
+            h.start()
+            h.send("Keep my sent message")
+            h.awaitDelivery()
+            eventually { h.model.state.value.visibleOutbox(CHAT).singleOrNull()?.acknowledged == true }
+            withContext(h.dispatcher) { h.model.select(OTHER_CHAT) }
+            assertEquals(OTHER_CHAT, h.model.state.value.selected)
+            assertTrue(h.model.state.value.visibleOutbox(OTHER_CHAT).isEmpty())
+            withContext(h.dispatcher) { h.model.select(CHAT) }
+            assertTrue(h.model.state.value.visibleOutbox(CHAT).single().acknowledged)
+            val message = h.sent.single()
+            h.publish(message, "other_user")
+            eventually { h.model.state.value.cache?.threads?.get(CHAT)?.messages?.singleOrNull()?.authorUid == "other_user" }
+            assertTrue(h.model.state.value.visibleOutbox(CHAT).single().acknowledged)
+            h.publish(message, MEMBER)
+            eventually { h.model.state.value.cache?.threads?.get(CHAT)?.messages?.singleOrNull()?.authorUid == MEMBER }
+            assertTrue(h.model.state.value.visibleOutbox(CHAT).isEmpty())
+            assertEquals(1, h.sent.size)
+        }
+    }
+
     @Test fun publicHumanSendUsesLiveConversationAndIsDurableBeforeOneHttpAck() = runBlocking {
         Harness().use { h ->
             h.start()
@@ -69,6 +91,92 @@ class TeamMessagingQueueTest {
             assertEquals(CHAT, sent.getJSONObject("payload").getString("conversationId"))
             assertEquals(GENERATION, sent.getLong("generation"))
             assertTrue(h.durableBeforeAck.get())
+        }
+    }
+
+    @Test fun channelScopedDenialDoesNotStopAnotherConversationFromSending() = runBlocking {
+        Harness(secondConversation = true).use { h ->
+            h.start()
+            h.fail["mutate:$CHAT"] = "CONVERSATION_REQUIRED"
+            withContext(h.dispatcher) { h.model.queue("create", "This conversation is gone") }
+            eventually {
+                h.storage.load(MEMBER, TEAM, GENERATION).outbox.singleOrNull()?.optString("error") == "CONVERSATION_REQUIRED"
+            }
+            assertFalse(h.model.state.value.revoked)
+            withContext(h.dispatcher) {
+                h.model.select(OTHER_CHAT)
+                h.model.queue("create", "This conversation is still available")
+            }
+            eventually {
+                h.sent.any { it.optString("conversationId") == OTHER_CHAT } &&
+                    h.storage.load(MEMBER, TEAM, GENERATION).outbox.size == 1
+            }
+            assertEquals("CONVERSATION_REQUIRED", h.storage.load(MEMBER, TEAM, GENERATION).outbox.single().getString("error"))
+        }
+    }
+
+    @Test fun newChannelIntentsPersistModeAndAdmissionForPlainMessagesBotRequestsAndEdits() = runBlocking {
+        Harness(bot = true).use { h ->
+            h.conversationKind = "channel"
+            h.start()
+            withContext(h.dispatcher) { h.model.queue("create", "Plain channel message") }
+            h.awaitDelivery()
+            assertEquals("chat", h.sent.single().getString("channelMode"))
+            assertEquals(7L, h.sent.single().getLong("channelGeneration"))
+            withContext(h.dispatcher) { h.model.queue("create", "Channel Bot request", targets = listOf(BOT)) }
+            eventually { h.sent.size == 2 }
+            val submit = h.sent.last()
+            TeamExecutionContract.validate(submit)
+            assertEquals("chat", submit.getJSONObject("payload").getString("channelMode"))
+            assertEquals(7L, submit.getJSONObject("payload").getLong("channelGeneration"))
+            assertTrue(h.durableBeforeAck.get())
+            withContext(h.dispatcher) { h.model.queue("edit", "Revise channel message", messageId = "message_0001") }
+            eventually { h.sent.size == 3 }
+            assertEquals(7L, h.sent.last().getLong("channelGeneration"))
+            assertFalse(h.sent.last().has("channelMode"))
+        }
+    }
+
+    @Test fun teamAndFriendDeliveriesRetryAfterTheirViewsDetach() = runBlocking {
+        for (teamId in listOf(TEAM, "f_pair_test")) {
+            Harness(teamId = teamId).use { h ->
+                h.start()
+                h.busy["mutate"] = 1
+                withContext(h.dispatcher) { h.model.queue("create", "Send when connectivity returns") }
+                eventually { h.refused.isNotEmpty() }
+                val retired = AtomicBoolean(false)
+                withContext(h.dispatcher) { h.model.detachView { retired.set(true) } }
+                eventually { retired.get() }
+                assertEquals(1, h.sent.size)
+                assertTrue(h.model.state.value.cache?.conversations.orEmpty().isEmpty())
+                assertTrue(h.storage.load(MEMBER, teamId, GENERATION).outbox.isEmpty())
+            }
+        }
+    }
+
+    @Test fun channelAttachmentRejectionRetainsItsDraftSourceAndBotRejectionIsTerminal() = runBlocking {
+        Harness(bot = true, secondConversation = true).use { h ->
+            h.conversationKind = "channel"
+            h.start()
+            val bytes = "Local draft document".toByteArray()
+            h.model.upload(CHAT, UPLOAD, "notes.txt", "text/plain", bytes, 7L) { }
+            assertEquals(7L, h.uploads.getValue(UPLOAD).getLong("channelGeneration"))
+            h.fail["submit"] = "BOT_MAINTAINER_CHANGED"
+            val file = TeamDraftFile(UPLOAD, "notes.txt", "text/plain", bytes.size, TeamDraftFile.State.Ready,
+                bytes.size, channelGeneration = 7L)
+            withContext(h.dispatcher) {
+                h.model.queue("create", "Draft text", targets = listOf(BOT), files = listOf(file), conversationId = CHAT)
+            }
+            eventually { h.storage.load(MEMBER, TEAM, GENERATION).outbox.singleOrNull()?.optString("error") == "BOT_MAINTAINER_CHANGED" }
+            val refused = h.storage.load(MEMBER, TEAM, GENERATION).outbox.single()
+            assertEquals("Draft text", recoverChannelDraft(refused)?.text)
+            assertArrayEquals(bytes, h.model.recoverChannelFiles(CHAT, refused).single().bytes)
+            withContext(h.dispatcher) {
+                h.model.select(OTHER_CHAT)
+                h.model.queue("create", "A different channel keeps moving")
+            }
+            eventually { h.sent.any { it.optString("conversationId") == OTHER_CHAT } }
+            assertEquals(1, h.refused.count { it.optString("action") == "submit" })
         }
     }
 
@@ -149,7 +257,7 @@ class TeamMessagingQueueTest {
     @Test fun aBotCommandRefusedBecauseTheChatEndedRevokesTheWholeMessaging() = runBlocking {
         for (code in listOf("MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "CONVERSATION_REQUIRED")) {
             for (command in listOf("pauseSharedBot", "createConversation", "submit", "listSharedBots")) {
-                Harness(bot = true).use { h ->
+                Harness(bot = true, teamId = "f_pair_test").use { h ->
                     h.start()
                     assertFalse("$command $code: not revoked before", h.model.state.value.revoked)
                     h.fail[command] = code
@@ -177,6 +285,22 @@ class TeamMessagingQueueTest {
                 delay(200)
                 assertFalse(code, h.model.state.value.revoked)
             }
+        }
+    }
+
+    @Test fun anOrdinaryTeamBotCreationDenialDoesNotStopExistingConversations() = runBlocking {
+        Harness(bot = true, secondConversation = true).use { h ->
+            h.start()
+            h.fail["createConversation"] = "CONVERSATION_REQUIRED"
+            withContext(h.dispatcher) { h.model.create("bot_dm", "Helper", emptyList(), "newconv_01", listOf(BOT)) { } }
+            eventually { h.model.state.value.cache?.creation?.optString("error") == "CONVERSATION_REQUIRED" }
+            assertFalse(h.model.state.value.revoked)
+            withContext(h.dispatcher) {
+                h.model.select(OTHER_CHAT)
+                h.model.queue("create", "The existing conversation still works")
+            }
+            eventually { h.sent.any { it.optJSONObject("payload")?.optString("conversationId") == OTHER_CHAT } }
+            assertEquals(1, h.refused.count { it.optString("action") == "createConversation" })
         }
     }
 
@@ -344,7 +468,8 @@ class TeamMessagingQueueTest {
         }
     }
 
-    private class Harness(private val bot: Boolean = false) : AutoCloseable {
+    private class Harness(private val bot: Boolean = false, private val secondConversation: Boolean = false,
+                          private val teamId: String = TEAM) : AutoCloseable {
         val directory = Files.createTempDirectory("team-public-queue-").toFile()
         val storage = TeamCommandStorage(directory)
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
@@ -382,7 +507,7 @@ class TeamMessagingQueueTest {
             doReturn("synthetic-test-token").`when`(token).token
             doReturn(Tasks.forResult(token)).`when`(user).getIdToken(false)
             doAnswer { authListener = it.getArgument(0); null }.`when`(auth).addAuthStateListener(anyAuthListener())
-            val root = db.collection("teams").document(TEAM)
+            val root = db.collection("teams").document(teamId)
             val registration = mock(ListenerRegistration::class.java)
             val memberDocument = root.collection("members").document(MEMBER)
             val conversations = root.collection("conversations").whereArrayContains("memberUids", MEMBER)
@@ -395,6 +520,11 @@ class TeamMessagingQueueTest {
             val emptyHistory = mock(QuerySnapshot::class.java, RETURNS_DEEP_STUBS)
             doReturn(emptyList<DocumentSnapshot>()).`when`(emptyHistory).documents
             doReturn(Tasks.forResult(emptyHistory)).`when`(messages).get()
+            if (secondConversation) {
+                val otherHistory = root.collection("conversations").document(OTHER_CHAT).collection("messages")
+                    .orderBy("seq", Query.Direction.DESCENDING).limit(50)
+                doReturn(Tasks.forResult(emptyHistory)).`when`(otherHistory).get()
+            }
             httpThreads.submit { while (!server.isClosed) try { server.accept().use { socket ->
                 socket.soTimeout = 5000
                 val stream = BufferedInputStream(socket.getInputStream())
@@ -409,7 +539,9 @@ class TeamMessagingQueueTest {
                 if (input.getString("action") == "listSharedBots" && listBotsDelayMs > 0) Thread.sleep(listBotsDelayMs)
                 val waits = busy[input.getString("action")] ?: 0
                 if (waits > 0) busy[input.getString("action")] = waits - 1
-                val refusal = if (waits > 0) "SERVICE_UNAVAILABLE" else fail[input.getString("action")]
+                val action = input.getString("action")
+                val refusal = if (waits > 0) "SERVICE_UNAVAILABLE" else
+                    fail["$action:${input.optString("conversationId")}"] ?: fail[action]
                 if (refusal != null) refused += input
                 val result = if (refusal != null) JSONObject().put("error", JSONObject().put("code", refusal)) else when (input.getString("action")) {
                     "listSharedBots" -> JSONObject().put("bots", JSONArray().also { if (bot) it.put(botProjection ?: botCard()) })
@@ -418,7 +550,7 @@ class TeamMessagingQueueTest {
                     "getTask" -> { asked += input; JSONObject("""{"taskId":"$TASK","conversationId":"$CHAT","sharedBotId":"$BOT","requester":{"uid":"$MEMBER","generation":$GENERATION},"state":"cancelled","createdAt":1,"deadline":2,"replyId":null,"artifactId":null}""") }
                     "mutate", "submit", "answerWait" -> {
                         val change = input.optJSONObject("payload")?.getString("changeId") ?: input.getString("changeId")
-                        durableBeforeAck.set(storage.load(MEMBER, TEAM, GENERATION).outbox.any {
+                        durableBeforeAck.set(storage.load(MEMBER, teamId, GENERATION).outbox.any {
                             (it.optJSONObject("payload")?.getString("changeId") ?: it.getString("changeId")) == change
                         })
                         sent += input
@@ -473,23 +605,33 @@ class TeamMessagingQueueTest {
 
         suspend fun start() {
             withContext(dispatcher) {
-                model.start(MEMBER, TeamSummary(TEAM, "Queue regression", 2, "member", GENERATION))
+                model.start(MEMBER, TeamSummary(teamId, "Queue regression", 2, "member", GENERATION))
                 val member = mock(DocumentSnapshot::class.java, RETURNS_DEEP_STUBS)
                 doReturn(GENERATION).`when`(member).getLong("generation")
                 memberListener.onEvent(member, null)
-                val row = mock(QueryDocumentSnapshot::class.java, RETURNS_DEEP_STUBS)
-                doReturn(CHAT).`when`(row).id
-                doReturn(mapOf("kind" to (conversationKind ?: if (bot) "bot_dm" else "dm"), "title" to "Queue regression",
-                    "participants" to if (bot) listOf("user:$MEMBER", "shared_bot:$BOT") else listOf("user:$MEMBER", "user:owner_test"),
-                    "lastSeq" to 0L, "lastChangeSeq" to 0L, "lastMessage" to null)).`when`(row).data
+                val ids = if (secondConversation) listOf(CHAT, OTHER_CHAT) else listOf(CHAT)
+                val rows = ids.map { id ->
+                    mock(QueryDocumentSnapshot::class.java, RETURNS_DEEP_STUBS).also { row ->
+                        doReturn(id).`when`(row).id
+                        doReturn(mapOf("kind" to (conversationKind ?: if (bot) "bot_dm" else "dm"), "title" to "Queue regression",
+                            "participants" to if (bot) listOf("user:$MEMBER", "shared_bot:$BOT") else listOf("user:$MEMBER", "user:owner_test"),
+                            "lastSeq" to 0L, "lastChangeSeq" to 0L, "lastMessage" to null,
+                            "channelMemberGenerations" to mapOf("user:$MEMBER" to 7L))).`when`(row).data
+                    }
+                }
+                val changes = rows.mapIndexed { index, row ->
+                    mock(DocumentChange::class.java).also { added ->
+                        doReturn(DocumentChange.Type.ADDED).`when`(added).type
+                        doReturn(-1).`when`(added).oldIndex
+                        doReturn(index).`when`(added).newIndex
+                        doReturn(row).`when`(added).document
+                    }
+                }
                 val snapshot = mock(QuerySnapshot::class.java, RETURNS_DEEP_STUBS)
-                val added = mock(DocumentChange::class.java)
-                doReturn(-1).`when`(added).oldIndex
-                doReturn(0).`when`(added).newIndex
-                doReturn(row).`when`(added).document
-                doReturn(listOf(added)).`when`(snapshot).documentChanges
+                doReturn(rows).`when`(snapshot).documents
+                doReturn(changes).`when`(snapshot).documentChanges
                 directoryListener.onEvent(snapshot, null)
-                assertEquals("Live directory error: ${model.state.value.error}", listOf(CHAT), model.state.value.cache?.conversations?.map { it.id })
+                assertEquals("Live directory error: ${model.state.value.error}", ids, model.state.value.cache?.conversations?.map { it.id })
                 model.select(CHAT)
             }
             eventually { model.state.value.botsLoaded && !model.state.value.loadingHistory }
@@ -501,7 +643,20 @@ class TeamMessagingQueueTest {
             withContext(dispatcher) { assertEquals("Public queue must use the live directory", "", model.state.value.error) }
         }
         suspend fun awaitDelivery() = eventually {
-            sent.isNotEmpty() && storage.load(MEMBER, TEAM, GENERATION).outbox.isEmpty()
+            sent.isNotEmpty() && storage.load(MEMBER, teamId, GENERATION).outbox.isEmpty()
+        }
+        suspend fun publish(command: JSONObject, authorUid: String) = withContext(dispatcher) {
+            val root = db.collection("teams").document(teamId)
+            val messages = root.collection("conversations").document(CHAT).collection("messages")
+                .orderBy("seq", Query.Direction.DESCENDING).limit(50)
+            val row = mock(DocumentSnapshot::class.java)
+            doReturn(command.getString("messageId")).`when`(row).id
+            doReturn(mapOf("seq" to 1L, "author" to mapOf("kind" to "user", "uid" to authorUid), "kind" to "text",
+                "text" to command.getString("text"), "changeSeq" to 1L, "changeId" to command.getString("changeId"))).`when`(row).data
+            val history = mock(QuerySnapshot::class.java, RETURNS_DEEP_STUBS)
+            doReturn(listOf(row)).`when`(history).documents
+            doReturn(Tasks.forResult(history)).`when`(messages).get()
+            model.select(CHAT)
         }
         override fun close() {
             runBlocking(dispatcher) { model.stop() }
@@ -514,6 +669,7 @@ class TeamMessagingQueueTest {
         private const val MEMBER = "member_test"
         private const val TEAM = "team_test01"
         private const val CHAT = "chat_test01"
+        private const val OTHER_CHAT = "chat_test02"
         private const val BOT = "sharedbot_01"
         private const val GENERATION = 7L
         private const val TASK = "task_test01"

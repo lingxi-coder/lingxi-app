@@ -17,13 +17,14 @@ export function approvalChangeText(change: ListApprovalChange, locale: string): 
 
 /** The Bot's request to change its list, under the message that carries it. While the task waits, only the member it works for gets the two buttons;
  * everyone else sees who is deciding. Afterwards the card says how it ended. Nothing is saved to the list before an approval. */
-export function ApprovalCard({ api, scope, conversationId, message, approval, state, decider, locale, onChanged }: {
+export function ApprovalCard({ api, scope, conversationId, message, approval, state, decider, locale, onChanged, channelScope }: {
   api: TeamsApi; scope: ExecutionScope; conversationId: string; message: TeamMessage; approval: ListApproval;
   /** `decide`: this viewer may decide now. `waiting`: someone else may. Otherwise how it ended, or `closed` when it ended without a decision. */
   state: 'decide' | 'waiting' | 'approved' | 'declined' | 'closed';
   /** Who decides, or decided. */
   decider: string; locale: string;
   onChanged?(): void;
+  channelScope?(): { channelGeneration?: number };
 }) {
   const t = useTeamsText(locale);
   const [sending, setSending] = useState<'approve' | 'deny'>(), [error, setError] = useState('');
@@ -31,10 +32,16 @@ export function ApprovalCard({ api, scope, conversationId, message, approval, st
   const commands = useRef(new Map<string, Extract<MemberExecutionCommand, { action: 'decideWait' }>>());
   const decide = async (decision: 'approve' | 'deny') => {
     if (sending || !message.waitId) return;
-    let command = commands.current.get(decision);
-    if (!command) { command = executionCommand(scope, 'decideWait', { conversationId, waitId: message.waitId, messageId: crypto.randomUUID(), changeId: crypto.randomUUID(), decision }); commands.current.set(decision, command); }
     setSending(decision); setError('');
-    try { await api.messages(command); }
+    try {
+      let command = commands.current.get(decision);
+      if (!command) {
+        command = executionCommand(scope, 'decideWait', { conversationId, ...channelScope?.(), waitId: message.waitId,
+          messageId: crypto.randomUUID(), changeId: crypto.randomUUID(), decision });
+        commands.current.set(decision, command);
+      }
+      await api.messages(command);
+    }
     catch (e) { setError(e instanceof Error ? e.message : 'SERVICE_UNAVAILABLE'); }
     finally { setSending(undefined); onChanged?.(); }
   };

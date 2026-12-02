@@ -35,7 +35,7 @@ fn valid_route(route: &str) -> bool {
             ]
             | ["import", "mcp" | "plugin" | "skill" | "provider"]
             | ["remote", _, _]
-            | ["team", "join" | "inbox" | "chat" | "bot"]
+            | ["team", "join" | "join-channel" | "inbox" | "chat" | "bot"]
             | ["friend", "add" | "requests" | "chat"]
     )
 }
@@ -142,6 +142,18 @@ pub fn parse(raw: &str) -> Result<Target, &'static str> {
         if params.len() != 1 || !valid_code {
             return Err("Invalid invitation code");
         }
+    } else if route == "team/join-channel" {
+        if !params
+            .get("code")
+            .is_some_and(|code| code.len() == 32 && url_safe(code))
+            || !["team", "conversation"].iter().all(|key| {
+                params
+                    .get(*key)
+                    .is_some_and(|id| (8..=64).contains(&id.len()) && url_safe(id))
+            })
+        {
+            return Err("Invalid channel invitation");
+        }
     } else if params.contains_key("code") {
         return Err("Invalid invitation code");
     }
@@ -158,6 +170,7 @@ pub fn parse(raw: &str) -> Result<Target, &'static str> {
     // A shared team chat names its team and conversation; a shared Bot names its team and the Bot.
     let expected: &[&str] = match route.as_str() {
         "team/chat" => &["conversation", "team"],
+        "team/join-channel" => &["code", "conversation", "team"],
         "team/bot" => &["bot", "team"],
         _ => &[],
     };

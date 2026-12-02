@@ -380,6 +380,8 @@ struct TeamApprovalCard: View {
     let state: TeamApprovalState
     /// The name of the member who decides or decided (not used when that is the viewer deciding now).
     let deciderName: String
+    let conversationId: String
+    let channelGeneration: Int?
     @State private var sending = false
     /// One identity per decision, kept across retries so a lost answer cannot post the reply twice.
     @State private var ids: [Bool: TeamDecisionIds] = [:]
@@ -410,7 +412,13 @@ struct TeamApprovalCard: View {
         guard !sending else { return }
         sending = true
         let identity = ids[approve] ?? TeamDecisionIds(); ids[approve] = identity
-        Task { await workspace.run { try await workspace.messaging?.decideWait(waitId, taskId: taskId, approve: approve, ids: identity) }; sending = false }
+        Task {
+            await workspace.run {
+                try await workspace.messaging?.decideWait(waitId, taskId: taskId, approve: approve, ids: identity,
+                                                          conversationId: conversationId, expectedChannelGeneration: channelGeneration)
+            }
+            sending = false
+        }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { DATA_PROTOCOL_VERSION, isResourceRef } from './dataset-resource.mjs';
 import { LingxiDataError } from './data-error.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
+import { activeChannelGeneration, requireChannelGeneration } from './team-duties.mjs';
 import { TeamMessagesStore } from './team-messages.mjs';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
@@ -76,13 +77,19 @@ async function liveShare(tx, db, dataset, via, target, uid) {
   const [t, c, g, m] = await tx.getAll(team, thread, db.doc(`datasetV2/${dataset}/grants/${via}`), team.collection('members').doc(uid));
   const share = requireShare(g.data(), target);
   const current = m.data();
-  const people = c.data()?.memberUids ?? [];
+  const chat = c.data();
+  const people = chat?.memberUids ?? [];
   if (t.data()?.state !== 'active' || !people.includes(uid) || !current || share.audience[uid] !== current.generation) {
     fail(403, 'DATA_ACCESS_REQUIRED');
   }
   const source = (await tx.get(thread.collection('messages').doc(share.message))).data();
   if (!source || source.recalled || (source.resourceGrant ?? source.datasetGrantId) !== via) fail(403, 'DATA_ACCESS_REQUIRED');
-  return { share, people, thread, generation: current.generation };
+  return { share, people, thread, chat, generation: current.generation };
+}
+
+function channelIntent(chat, uid) {
+  if (chat.kind !== 'channel') return {};
+  return { channelMode: chat.posting?.mode ?? 'chat', channelGeneration: activeChannelGeneration(chat, uid) };
 }
 
 export function createDatasetPages({ db, bucket, datasets }) {
@@ -103,7 +110,7 @@ export function createDatasetPages({ db, bucket, datasets }) {
     const message = (await tx.get(facts.thread.collection('messages').doc(row.message))).data();
     if (!message || message.recalled || message.resourceGrant !== row.grant ||
         message.resourceRef?.page !== row.page || message.resourceRef?.version !== row.version) fail(403, 'DATA_ACCESS_REQUIRED');
-    return { row, generation: facts.generation };
+    return { row, generation: facts.generation, channel: channelIntent(facts.chat, user.uid) };
   }
 
   async function describe(ref, user, token, includeCode = false) {
@@ -129,7 +136,7 @@ export function createDatasetPages({ db, bucket, datasets }) {
     const message = 'page_' + grant;
     const ref = storedPage(db, page, version), reference = { kind: 'pageVersion', page, version };
     const row = await db.runTransaction(async tx => {
-      const { share, people, generation: current } = await liveShare(tx, db, dataset, via, destination, user.uid);
+      const { share, people, chat, thread, generation: current } = await liveShare(tx, db, dataset, via, destination, user.uid);
       if (current !== generation || share.issuer !== user.uid || people.length !== Object.keys(share.audience).length ||
           !people.every(uid => Object.hasOwn(share.audience, uid)) || hash(JSON.stringify(canonical(share.audience)), 'base64url') !== request.audienceDigest) {
         fail(409, 'DATA_SHARE_CHANGED');
@@ -140,16 +147,29 @@ export function createDatasetPages({ db, bucket, datasets }) {
       const owner = db.doc(`datasetPages/${page}`);
       const existingOwner = (await tx.get(owner)).data();
       if (existingOwner && existingOwner.uid !== user.uid) fail(409, 'DATA_CONFLICT');
+      const bytes = Buffer.byteLength(encoded), channel = channelIntent(chat, user.uid);
       if (existing) {
-        if (existing.grant !== grant || existing.via !== via || existing.status === 'revoked') fail(409, 'DATA_CONFLICT');
-        return existing;
+        if (existing.uid !== user.uid || existing.via !== via || existing.dataset !== dataset ||
+            existing.destination.team !== destination.team || existing.destination.conversation !== destination.conversation ||
+            existing.status === 'revoked') fail(409, 'DATA_CONFLICT');
+        if (existing.grant === grant) return existing;
+        const stale = existing.channelMode !== channel.channelMode || existing.channelGeneration !== channel.channelGeneration;
+        if (chat.kind !== 'channel' || existing.status !== 'pending' || !stale || existing.bytes !== bytes) fail(409, 'DATA_CONFLICT');
+        // A fresh operation can replace an obsolete reservation, provided the original never committed.
+        const prior = await tx.getAll(thread.collection('messages').doc(existing.message),
+          thread.collection('changes').doc(existing.message));
+        if (prior.some(doc => doc.exists)) fail(409, 'DATA_CONFLICT');
+      }
+      requireChannelGeneration(chat, user.uid, channel.channelGeneration, fail);
+      const next = { bytes, ownerKey, uid: user.uid, status: 'pending', page, version, title: bundle.title, audience: share.audience,
+        dataset, via, destination, grant, message, dataReference: share.reference, actions: bundle.actions, ...channel };
+      if (existing) {
+        tx.set(ref, next);
+        return next;
       }
       const quota = db.doc(`datasetPageQuotas/${destination.team}`);
       const usage = (await tx.get(quota)).data()?.bytes ?? 0;
-      const bytes = Buffer.byteLength(encoded);
       if (!Number.isSafeInteger(usage) || usage < 0 || usage + bytes > teamPageBudget) fail(429, 'DATA_QUOTA');
-      const next = { bytes, ownerKey, uid: user.uid, status: 'pending', page, version, title: bundle.title, audience: share.audience,
-        dataset, via, destination, grant, message, dataReference: share.reference, actions: bundle.actions };
       if (!existingOwner) tx.create(owner, { uid: user.uid });
       tx.create(ref, next);
       tx.set(quota, { bytes: usage + bytes });
@@ -159,17 +179,13 @@ export function createDatasetPages({ db, bucket, datasets }) {
       metadata: { contentType: 'application/json', cacheControl: 'no-store' } }); }
     catch (error) { if (Number(error.code) !== 412) throw error; await load(row); }
     await new TeamMessagesStore(db).execute(user, { action: 'mutate', operation: 'create',
-      teamId: destination.team, conversationId: destination.conversation, generation, changeId: message, messageId: message, text: bundle.title },
+      teamId: destination.team, conversationId: destination.conversation, generation, changeId: message, messageId: message,
+      text: bundle.title, channelGeneration: row.channelGeneration, channelMode: row.channelMode },
     { reference, grant });
-    await db.runTransaction(async tx => {
-      const latest = (await tx.get(ref)).data();
-      if (latest?.grant !== grant || latest.status === 'revoked') fail(409, 'DATA_SHARE_CHANGED');
-      if (latest.status !== 'active') tx.update(ref, { status: 'active' });
-    });
     return { reference, messageId: message };
   }
 
-  async function invoke(ref, { row, generation: memberGeneration }, request, user, token, approved) {
+  async function invoke(ref, { row, generation: memberGeneration, channel }, request, user, token, approved) {
     const action = row.actions[request.alias];
     if (!Object.hasOwn(row.actions, request.alias) || !action) fail(403, 'DATA_ACCESS_REQUIRED');
     const data = row.dataReference, params = request.parameters;
@@ -202,7 +218,7 @@ export function createDatasetPages({ db, bucket, datasets }) {
         return new SharedBotsStore(db).execute(user, {
           schemaVersion: 1, teamId: row.destination.team, generation: memberGeneration, commandId: messageId, action: 'submit',
           payload: { conversationId: row.destination.conversation, messageId, changeId: messageId,
-            replyTo: row.message, text: action.prompt, targets: [action.bot] },
+            replyTo: row.message, text: action.prompt, targets: [action.bot], ...channel },
         }, undefined, tx => authority(tx, ref, user));
       }
     }

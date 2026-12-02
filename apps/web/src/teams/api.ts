@@ -1,15 +1,20 @@
+import { channelNotification } from '../../../../packages/teams/inbox-preferences';
 import { botMarketLink } from './market-link';
 import * as firestore from 'firebase/firestore';
 import { collection, onSnapshot, type Firestore } from 'firebase/firestore';
 import { teamCommandPath, teamsTransport, type TeamsApi, type TeamCommand, type TeamDetail, type TeamResult, type TeamSummary } from '../../../../packages/teams';
 import { InboxController } from '../../../../packages/inbox/controller';
+import { AccountTeamOutbox } from '../../../../packages/teams/account-outbox';
 import { withDirectoryReads } from '../../../../packages/teams/directory-reads.js';
 import { createInboxRequest } from '../../../../packages/inbox/client';
-import { prefetchFirestoreMessages, readFirestoreMessagePage, watchFirestoreMessages } from '../../../../packages/teams/firestore.js';
+import { prefetchFirestoreMessages, readFirestoreMessagePage, watchFirestoreMessages, watchFirestoreTeamRoster } from '../../../../packages/teams/firestore.js';
 import type { MessageSignal, MessageCommand } from '../../../../packages/teams/messages';
 import { getAuth, type User } from 'firebase/auth';
 
-export function webTeamsApi(user: User, db: Firestore, currentUid: () => string | undefined = () => getAuth(db.app).currentUser?.uid): TeamsApi & { close(): void } {
+const indexRetryMinMs = 1_000, indexRetryMaxMs = 30_000;
+
+export function webTeamsApi(user: User, db: Firestore, currentUid: () => string | undefined = () => getAuth(db.app).currentUser?.uid,
+  listenToIndex = onSnapshot): TeamsApi & { close(): void } {
   let closed = false;
   const request = teamsTransport('', async () => { if (currentUid() !== user.uid) throw new Error('INVALID_SESSION'); const token = await user.getIdToken(); if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION'); return token; });
   const inboxRequest=createInboxRequest('/v1/inbox',async()=>{
@@ -23,13 +28,36 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
   const messageCallbacks = new Set<(signal?: MessageSignal) => void>();
   const messageStops = new Map<string, () => void>();
   const stops = new Map<string, () => void>();
-  const failed = new Map<string, number>();
+  let indexWatch: { stop?: () => void } | undefined;
+  let indexRetry: ReturnType<typeof setTimeout> | undefined;
+  let indexDelay = indexRetryMinMs;
   const emit = (invalidated = false) => { if (!closed) for (const callback of callbacks) callback({ invalidated }); };
-  const watch = (key: string, path: string[], generation = 0) => {
-    if (stops.has(key)) return;
-    if (failed.get(key) === generation) return;
-    stops.set(key, onSnapshot(collection(db, path[0]!, ...path.slice(1)), { includeMetadataChanges: true },
-      snapshot => emit(snapshot.metadata.fromCache), () => { stops.get(key)?.(); stops.delete(key); failed.set(key, generation); emit(true); }));
+  const watchIndex = () => {
+    if (closed || currentUid() !== user.uid || indexWatch || indexRetry !== undefined) return;
+    const watch: { stop?: () => void } = {};
+    indexWatch = watch;
+    const current = () => !closed && currentUid() === user.uid && indexWatch === watch;
+    const failed = () => {
+      if (!current()) return;
+      indexWatch = undefined;
+      watch.stop?.();
+      const delay = indexDelay;
+      indexDelay = Math.min(delay * 2, indexRetryMaxMs);
+      indexRetry = setTimeout(() => { indexRetry = undefined; watchIndex(); }, delay);
+      // Report the loss once. Cache-only snapshots from a retry have not restored the watch.
+      if (delay === indexRetryMinMs) emit(true);
+    };
+    try {
+      const stop = listenToIndex(collection(db, 'users', user.uid, 'teams'), { includeMetadataChanges: true }, snapshot => {
+        if (!current()) return;
+        const cached = snapshot.metadata.fromCache;
+        if (cached && indexDelay > indexRetryMinMs) return;
+        if (!cached) indexDelay = indexRetryMinMs;
+        emit(cached);
+      }, failed);
+      if (indexWatch === watch) watch.stop = stop;
+      else stop();
+    } catch { failed(); }
   };
   const checked = async <T>(path = '', body?: unknown, signal?: AbortSignal): Promise<T> => {
     if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');
@@ -40,16 +68,25 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
   const watchDirectory = withDirectoryReads(user.uid, (scope, id, next, postId) =>
     watchFirestoreMessages(firestore, db, user.uid, scope, id, next, () => !closed && currentUid() === user.uid, postId),
     (scope, conversationIds) => checked('/messages', { ...scope, action: 'readStates', conversationIds }));
-  return {
+  const api: TeamsApi & { close(): void } = {
+    channelNotification: (scope, id, mode) => channelNotification(inboxRequest, scope, id, mode),
     async openBotMarket() {
       if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');
       window.open(botMarketLink(), '_blank', 'noopener,noreferrer');
     },
-    async list() { watch('index', ['users', user.uid, 'teams']); return checked<{ teams: TeamSummary[] }>(); },
+    async list() { watchIndex(); return checked<{ teams: TeamSummary[] }>(); },
     async detail(teamId: string) {
       if (!/^[A-Za-z0-9_-]{8,64}$/u.test(teamId)) throw new Error('INVALID_INPUT');
-      const current = await checked<TeamDetail>(`/${teamId}`);
-      watch(teamId, ['teams', teamId, 'members'], current.team.generation); return current;
+      return checked<TeamDetail>(`/${teamId}`);
+    },
+    watchTeamRoster(scope, next) {
+      if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');
+      const key = `roster:${crypto.randomUUID()}`;
+      const stop = watchFirestoreTeamRoster(firestore, db, scope.teamId, snapshot => {
+        if (stops.has(key) && !closed && currentUid() === user.uid) next(snapshot);
+      });
+      stops.set(key, stop);
+      return () => { if (stops.delete(key)) stop(); };
     },
     execute: (command: TeamCommand) => checked<TeamResult>(teamCommandPath(command), command),
     datasets: <T>(request: Record<string, unknown>) => request.action === 'page' ? checked<T>('/dataset-pages', request.request)
@@ -82,6 +119,14 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
     },
     onMessagesChanged(callback) { messageCallbacks.add(callback); return () => { messageCallbacks.delete(callback); if (!messageCallbacks.size) { for (const stop of messageStops.values()) stop(); messageStops.clear(); } }; },
     onChanged(callback) { callbacks.add(callback); return () => { callbacks.delete(callback); }; },
-    close() { closed = true; inbox.close(); for (const stop of stops.values()) stop(); stops.clear(); callbacks.clear(); for (const stop of messageStops.values()) stop(); messageStops.clear(); messageCallbacks.clear(); },
+    close() {
+      closed = true;
+      api.outbox?.close();
+      clearTimeout(indexRetry); indexRetry = undefined; indexWatch?.stop?.(); indexWatch = undefined;
+      inbox.close(); for (const stop of stops.values()) stop(); stops.clear(); callbacks.clear();
+      for (const stop of messageStops.values()) stop(); messageStops.clear(); messageCallbacks.clear();
+    },
   };
+  api.outbox = new AccountTeamOutbox(api, user.uid, undefined, typeof window === 'undefined' ? undefined : window);
+  return api;
 }

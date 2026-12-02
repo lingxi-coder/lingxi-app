@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { InboxItem, InboxPage, InboxNotice, NotificationPage } from '../../../packages/inbox/contracts.js';
 import { InboxController } from '../../../packages/inbox/controller.js';
-import { emptyRecord } from '../../../packages/inbox/storage.js';
+import { memoryInbox } from '../../web/test/support/inboxMemory';
 import { InboxService, type DesktopInboxSession, type InboxOptions } from '../src/main/inbox/service.js';
 import { bindInboxIpc } from '../src/main/inbox/bindIpc.js';
 import { DELIVERY_RETENTION_MS, NotificationDeliveryLedger } from '../src/main/inbox/deliveryLedger.js';
@@ -128,9 +128,8 @@ test('Desktop Messages receives the exact count while its list is blocked and cl
       return Response.json({ items: [], next: null });
     },
   });
-  const record = emptyRecord();
   const inbox = new InboxController({ uid: 'owner', scope: 'messages', request: command => service.request('owner', command),
-    storage: { update: async (_uid, fn) => fn(record) },
+    storage: memoryInbox().storage,
     watch: (dirty, badge, error, messageBadge) => service.onSignal(signal => {
       if (signal.uid !== 'owner') return;
       if (signal.type === 'messageBadge') messageBadge?.(signal.count);

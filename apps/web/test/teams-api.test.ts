@@ -2,8 +2,9 @@ import { botMarketLink } from '../src/teams/market-link';
 import productConfig from '../../../config/product-config.json';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { deleteApp, initializeApp } from 'firebase/app';
 import type { User } from 'firebase/auth';
-import type { Firestore } from 'firebase/firestore';
+import { getFirestore, type Firestore, type onSnapshot } from 'firebase/firestore';
 import { webTeamsApi } from '../src/teams/api';
 
 test('Teams closes an account before a delayed token can start a request', async context => {
@@ -26,4 +27,45 @@ test('Teams rejects a different current UID after an in-flight account-scoped re
   while (!release) await new Promise(resolve => setTimeout(resolve, 0));
   current = 'another-user'; release();
   await assert.rejects(request, /INVALID_SESSION/); api.close();
+});
+
+test('the Team index backs off after terminal errors and resumes on a server snapshot', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ teams: [] }));
+  const app = initializeApp({ projectId: 'demo-team-index' }, 'web-team-index-recovery');
+  const user = { uid: 'synthetic-user', getIdToken: async () => 'synthetic-token' } as unknown as User;
+  const watches: { snapshot(cached: boolean): void; fail(): void; stops: number }[] = [];
+  const listen = ((_query: unknown, _options: unknown, next: (snapshot: { metadata: { fromCache: boolean } }) => void, fail: () => void) => {
+    const watch = { snapshot: (fromCache: boolean) => next({ metadata: { fromCache } }), fail, stops: 0 };
+    watches.push(watch);
+    return () => { watch.stops++; };
+  }) as typeof onSnapshot;
+  const api = webTeamsApi(user, getFirestore(app), () => user.uid, listen);
+  context.after(async () => { api.close(); await deleteApp(app); });
+  const events: (boolean | undefined)[] = [];
+  api.onChanged(change => events.push(change.invalidated));
+
+  await api.list();
+  const first = watches[0]!;
+  first.fail(); first.fail();
+  assert.equal(first.stops, 1);
+  assert.deepEqual(events, [true]);
+  assert.deepEqual(await api.list(), { teams: [] });
+  context.mock.timers.tick(999);
+  assert.equal(watches.length, 1);
+  context.mock.timers.tick(1);
+  watches[1]!.snapshot(true); watches[1]!.fail(); first.snapshot(false);
+  assert.deepEqual(events, [true], 'cache and detached callbacks do not confirm recovery');
+  context.mock.timers.tick(1_999);
+  assert.equal(watches.length, 2);
+  context.mock.timers.tick(1);
+  watches[2]!.snapshot(false); watches[2]!.snapshot(false);
+  assert.deepEqual(events, [true, false, false], 'server snapshots and later index changes resume');
+  watches[2]!.fail();
+  context.mock.timers.tick(1_000);
+  assert.equal(watches.length, 4, 'a successful watch resets the retry delay');
+
+  watches[3]!.fail(); api.close();
+  context.mock.timers.tick(60_000);
+  assert.equal(watches.length, 4);
 });

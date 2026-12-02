@@ -53,6 +53,7 @@ import com.lingxi.code.friends.FriendState
 import com.lingxi.code.friends.InviteFriendsSheet
 import com.lingxi.code.friends.NoticeSnackbar
 import com.lingxi.code.friends.friendNamesText
+import com.lingxi.code.friends.friendsErrorRes
 import com.lingxi.code.settings.SettingsRoutes
 import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.tabs.LocalTabHost
@@ -60,6 +61,11 @@ import com.lingxi.code.tabs.LocalWideLayout
 import com.lingxi.code.tabs.OnTabReselected
 import com.lingxi.code.theme.rememberReduceMotion
 import java.util.UUID
+
+private data class PendingChannelOpen(
+    val uid: String, val teamId: String, val teamGeneration: Long, val conversationId: String,
+    val channelGeneration: Long?, val origin: String,
+)
 
 /**
  * The Teams tab (SPEC-mobile-team-bot-ui section 6): conversation list, conversation, team details and the new-conversation
@@ -104,7 +110,10 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
     val stack = stackText.split('\n').filter { it.isNotEmpty() }
     var sheet by rememberSaveable { mutableStateOf("") }
     var joinPrefill by rememberSaveable { mutableStateOf("") }
-    fun setStack(next: List<String>) { stackText = next.joinToString("\n") }
+    var pendingChannel by remember { mutableStateOf<PendingChannelOpen?>(null) }
+    var linkedBotId by remember { mutableStateOf<String?>(null) }
+    var notificationTarget by remember(teams.uid) { mutableStateOf<com.lingxi.code.tabs.TabShellState.InboxTeamRequest?>(null) }
+    fun setStack(next: List<String>) { pendingChannel = null; notificationTarget = null; stackText = next.joinToString("\n") }
     fun openConversation(id: String) = setStack(if (wide) stack.filterNot { it.startsWith("c:") } + "c:$id" else stack + "c:$id")
     fun openDetails() = setStack(if ("details" in stack) stack else stack + "details")
 
@@ -114,6 +123,28 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
     val entryIsCurrent = { botEntryLease.active && entryLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) }
     val uid = teams.uid
     val shell = host as? com.lingxi.code.tabs.TabShellState
+    val channelInvite = shell?.channelInvite
+    fun waitForChannel(team: TeamSummary, id: String, generation: Long?) {
+        if (uid == null || shell?.selected?.let { it != AppTab.Teams } == true) return
+        pendingChannel = PendingChannelOpen(uid, team.id, team.generation, id, generation, stackText)
+    }
+    LaunchedEffect(channelInvite, uid) {
+        if (uid != null && channelInvite != null) { pendingChannel = null; sheet = "channelInvite" }
+    }
+    LaunchedEffect(pendingChannel, uid, teams.selectedId, messaging.cache, messaging.directoryReady, messaging.directoryCached, sheet, shell?.selected) {
+        val pending = pendingChannel ?: return@LaunchedEffect
+        if (pending.uid != uid || pending.teamId != workspace.teamsModel.state.value.selectedId || pending.origin != stackText ||
+            shell?.selected?.let { it != AppTab.Teams } == true || sheet.isNotEmpty()) {
+            pendingChannel = null
+            return@LaunchedEffect
+        }
+        val cache = messaging.cache
+        if (cache?.teamId != pending.teamId || cache.generation != pending.teamGeneration ||
+            !messaging.directoryReady || messaging.directoryCached) return@LaunchedEffect
+        val conversation = cache.conversations.firstOrNull { it.id == pending.conversationId } ?: return@LaunchedEffect
+        if (pending.channelGeneration != null && conversation.channelGeneration("user:$uid") != pending.channelGeneration) return@LaunchedEffect
+        openConversation(conversation.id)
+    }
     val inboxRequest = shell?.inboxTeamRequest
     var fromInbox by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(inboxRequest, uid, teams.loaded, teams.selectedId, teams.teams, messaging.cache?.teamId, messaging.cache?.generation) {
@@ -127,6 +158,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
         } else if (messaging.cache?.teamId == request.teamId && messaging.cache?.generation == request.generation) {
             fromInbox = true
             setStack(listOf("c:${request.conversationId}"))
+            notificationTarget = request.takeIf { it.messageId != null }
             shell?.onInboxTeamHandled(request.id)
         }
     }
@@ -145,7 +177,13 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
             }
             // A link's screen is not the Chats row's: Back from it returns to the team, not to Chats.
             is TeamShareLinks.Step.Open -> { fromInbox = false; setStack(listOf("c:${next.conversationId}")); shell.onTeamLinkHandled(request.id) }
-            TeamShareLinks.Step.Bots -> { fromInbox = false; setStack(listOf("details")); shell.onTeamLinkHandled(request.id) }
+            TeamShareLinks.Step.Bots -> {
+                fromInbox = false
+                setStack(emptyList())
+                linkedBotId = (request.request as TeamShareLinks.Request.Bot).botId
+                sheet = "linkedBot"
+                shell.onTeamLinkHandled(request.id)
+            }
         }
     }
     fun dismissTop() {
@@ -154,7 +192,11 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
         if (next.isEmpty() && fromInbox) { fromInbox = false; host.select(AppTab.Chats) }
     }
     LaunchedEffect(joinCode, uid) {
-        if (joinCode != null && uid != null) { joinPrefill = joinCode; sheet = "join"; onJoinCodeHandled() }
+        if (joinCode != null && uid != null) {
+            joinPrefill = joinCode
+            if (channelInvite == null) { pendingChannel = null; sheet = "join" }
+            onJoinCodeHandled()
+        }
     }
     LaunchedEffect(uid) { if (uid == null) { stackText = ""; sheet = "" } }
     // A friendship made from a member row (a mutual request) opens the chat in the Friends tab.
@@ -235,10 +277,15 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
                     )
                 }
                 val conversation: @Composable (String, Modifier) -> Unit = { id, m ->
+                    val target = notificationTarget?.takeIf {
+                        it.teamId == team.id && it.generation == team.generation && it.conversationId == id
+                    }
                     TeamConversationScreen(
                         workspace = workspace, uid = uid, team = team, teams = teams, messaging = messaging, conversationId = id,
                         showBack = !wide || fromInbox, onBack = ::dismissTop, modifier = m,
-                        covered = sheet.isNotEmpty() || reviewing != null,
+                        covered = sheet.isNotEmpty() || pendingChannel != null || reviewing != null,
+                        notificationMessage = target?.messageId,
+                        onNotificationMessageHandled = { if (notificationTarget === target) notificationTarget = null },
                     )
                 }
                 val details: @Composable (Modifier) -> Unit = { m ->
@@ -249,6 +296,20 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
                         onMessageBot = { key -> messageBot(workspace, messaging, uid, key, isCurrent = entryIsCurrent) { openConversation(it) } },
                         onBotExample = { key, example -> messageBot(workspace, messaging, uid, key, example, entryIsCurrent) { openConversation(it) } }, modifier = m,
                         onOpenConversation = ::openConversation,
+                        onOpenDirectoryChannel = { id, generation -> waitForChannel(team, id, generation) },
+                        directoryOpenLease = {
+                            val originStack = stackText
+                            val account = workspace.teamsModel.state.value
+                            val inbox = shell?.inboxTeamRequest
+                            val link = shell?.teamLinkRequest
+                            ({
+                                val current = workspace.teamsModel.state.value
+                                stackText == originStack && sheet.isEmpty() && current.uid == account.uid &&
+                                    current.selectedId == team.id && current.teams.any { it.id == team.id && it.generation == team.generation } &&
+                                    shell?.inboxTeamRequest === inbox && shell?.teamLinkRequest === link &&
+                                    shell?.selected?.let { it == AppTab.Teams } != false
+                            })
+                        },
                     )
                 }
                 if (wide) {
@@ -270,6 +331,11 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
         val dismiss = { sheet = "" }
         when {
             uid == null -> Unit
+            pendingChannel != null && sheet.isEmpty() -> TeamsSheet(stringResource(R.string.teams_settings_open_channel), { pendingChannel = null }) {
+                Text(stringResource(R.string.teams_loading_messages))
+                CircularProgressIndicator()
+                TextButton(onClick = workspace::reconnect) { Text(stringResource(R.string.common_retry)) }
+            }
             sheet == "switcher" -> TeamSwitcherSheet(
                 teams = teams.teams, selectedId = teams.selectedId, unreadByTeam = unreadByTeam,
                 // Choosing a team drops a link still waiting (a Bot list that will not load), which would pull its team back.
@@ -290,6 +356,49 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
                 onSubmit = { code -> workspace.teamsModel.execute(mapOf("action" to "join", "code" to code, "requestId" to UUID.randomUUID().toString())) { sheet = ""; joinPrefill = ""; setStack(emptyList()) } },
                 onDismiss = dismiss,
             )
+            sheet == "channelInvite" && channelInvite != null && uid != null -> {
+                val team = teams.teams.firstOrNull { it.id == channelInvite.team }
+                val offer = friendsState.offers.firstOrNull { it.teamId == channelInvite.team }.takeIf { friendsState.uid == uid }
+                val offerOp = friendsState.offerOps[channelInvite.team]
+                val isCurrent = {
+                    val current = workspace.teamsModel.state.value
+                    sheet == "channelInvite" && shell?.channelInvite === channelInvite && current.uid == uid &&
+                        shell?.selected == AppTab.Teams &&
+                        current.teams.firstOrNull { it.id == channelInvite.team }?.generation == team?.generation
+                }
+                ChannelInviteSheet(channelInvite, workspace.teamsModel, team, isCurrent, open = { id, generation ->
+                    if (isCurrent() && team != null) {
+                        workspace.selectTeam(channelInvite.team)
+                        fromInbox = false
+                        setStack(emptyList())
+                        shell?.consumeChannelInvite(); sheet = ""; joinPrefill = ""
+                        waitForChannel(team, id, generation)
+                    }
+                }, close = {
+                    if (sheet == "channelInvite" && shell?.channelInvite === channelInvite) {
+                        shell?.consumeChannelInvite(); sheet = ""; joinPrefill = ""
+                    }
+                }, teamInvitePrefill = joinPrefill, teamOffer = offer, offerBusy = offerOp?.busy == true,
+                    offerError = offerOp?.error?.let { stringResource(friendsErrorRes(it)) },
+                    acceptOffer = {
+                        if (offer != null && isCurrent()) friends.acceptOffer(offer.teamId, offer.version) {
+                            if (workspace.teamsModel.state.value.uid == uid) workspace.teamsModel.refresh()
+                        }
+                    })
+            }
+            sheet == "linkedBot" && team != null -> {
+                val bot = messaging.bots.firstOrNull { it.sharedBotId == linkedBotId }
+                if (bot == null) LaunchedEffect(messaging.botsLoaded) { if (messaging.botsLoaded) sheet = "" }
+                else TeamsSheet(bot.name, dismiss) {
+                    TeamBotCardView(bot, messaging.bots, teams.detail?.members?.firstOrNull { it.uid == bot.maintainer.uid }?.displayName.orEmpty(),
+                        uid, team.generation, enabled = !messaging.offline && !messaging.submitting,
+                        onMessage = { messageBot(workspace, messaging, uid, bot.sharedBotId, isCurrent = entryIsCurrent) { sheet = ""; openConversation(it) } },
+                        onStopSharing = { workspace.messagingModel.pause(bot) },
+                        onExample = { example ->
+                            messageBot(workspace, messaging, uid, bot.sharedBotId, example, entryIsCurrent) { sheet = ""; openConversation(it) }
+                        })
+                }
+            }
             sheet == "addFriend" && memberLookup.proof != null -> FriendMemberSheet(
                 lookup = memberLookup, onConfirm = { note -> friends.member.confirm(note) },
                 onOpenChat = { friendUid -> sheet = ""; friends.member.clear(); host.requestFriends(FriendLink.Chat(friendUid)) },

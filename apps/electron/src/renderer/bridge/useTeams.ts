@@ -1,9 +1,9 @@
 import { DESKTOP_BRIDGE_GLOBAL } from '../../shared/desktopBridge';
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useTeamsWorkspace, type UseTeams } from '../../../../../packages/teams/useTeamsWorkspace';
 import type { TeamsWorkspaceOptions } from '../../../../../packages/teams/workspace';
 import { useAccountState } from './useAccountState';
-import { desktopTeamsApi, type HostBackground } from './desktopTeamsApi';
+import { desktopTeamsApi, holdDesktopTeamsOutbox, type HostBackground } from './desktopTeamsApi';
 export { desktopTeamsApi, registerDesktopInboxReads, type HostBackground } from './desktopTeamsApi';
 
 /** The Teams workspace of the signed-in LingXi account on this Desktop. */
@@ -16,5 +16,6 @@ export function useTeams(options: TeamsWorkspaceOptions = {}, setKeepAwake?: (en
   const background = useMemo<HostBackground | undefined>(() => setKeepAwake && loginItem
     ? { setKeepAwake, setOpenAtLogin: enabled => loginItem.set(enabled), openLoginItems: () => loginItem.openSettings() } : undefined, [setKeepAwake, loginItem]);
   const api = useMemo(() => desktop && uid ? desktopTeamsApi(desktop, uid, background) : undefined, [desktop, uid, background]);
+  useEffect(() => { if (desktop && uid && api) return holdDesktopTeamsOutbox(desktop, uid, api); }, [desktop, uid, api]);
   return useTeamsWorkspace(api, uid, options);
 }

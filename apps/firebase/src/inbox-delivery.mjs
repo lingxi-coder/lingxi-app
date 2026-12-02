@@ -63,13 +63,13 @@ function eligibleDevice(device, uid, revision, kind, now) {
     (device.notificationBindingRevision ?? device.revision) <= revision && revision <= device.revision &&
     millis(device.expiresAt) > now && !device.disabledNotificationKinds?.includes(kind);
 }
-export async function authorizedTargets(tx, db, uid, acl, event) {
+export async function authorizedTargets(tx, db, uid, acl, event, now) {
   const target = {};
   if (!acl.thread) return target;
   if (safeTarget(event.taskId)) {
     const task = (await tx.get(acl.root.collection('tasks').doc(event.taskId))).data();
     if (event.heldReply) {
-      if (!(await heldReplyAllowed(tx, acl, task, uid))) return target;
+      if (!(await heldReplyAllowed(tx, acl, task, uid, now))) return target;
     } else if (
       !(await taskAllowed(tx, db, acl, task, uid)) ||
       (event.result === 'pending' && (task.state !== 'waiting' || task.currentWaitId !== event.waitId))
@@ -126,7 +126,7 @@ export async function inspectNotice(tx, db, uid, event, now) {
   if (event.taskId) {
     const task = (await tx.get(acl.root.collection('tasks').doc(event.taskId))).data();
     if (event.heldReply)
-      return task?.state === 'awaiting_approval' && task.deadline > now && await heldReplyAllowed(tx, acl, task, uid);
+      return task?.state === 'awaiting_approval' && task.deadline > now && await heldReplyAllowed(tx, acl, task, uid, now);
     if (
       !(await taskAllowed(tx, db, acl, task, uid)) ||
       (event.kind === 'failure' && (!event.taskFailureVersion || event.taskFailureVersion !== taskFailureVersion(task))) ||

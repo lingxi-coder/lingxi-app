@@ -4,6 +4,7 @@ import { isMediaType, validTeamMedia } from './team-media-format.mjs';
 import { SharedBotError } from './shared-bots.mjs';
 import { contentPreview } from './team-message-preview.mjs';
 import { attachmentLimits } from './team-attachment-limits.mjs';
+import { requireChannelGeneration } from './team-duties.mjs';
 
 /**
  * Files in a Team message (detailed design 19). A member uploads a file for one Chat in parts, the service checks the whole
@@ -40,11 +41,13 @@ function typed(mime, head) {
 
 export async function createUpload(store, { tx, team, identity, command: { payload: p }, now, replayed }) {
   const { value: conversation } = await store.conversation(tx, team, p.conversationId, identity, true);
+  const channelGeneration = requireChannelGeneration(conversation, identity.uid, p.channelGeneration, deny);
   if (isMediaType(p.mime) && !['channel', 'dm', 'bot_dm'].includes(conversation.kind)) deny(400, 'ATTACHMENT_TYPE');
   const uploads = team.collection('uploads'), ref = uploads.doc(p.uploadId);
   const existing = (await tx.get(ref)).data();
   if (existing) {
     if (!sameMember(existing.uploader, identity) || JSON.stringify(facts(existing)) !== JSON.stringify(facts(p))) deny(409, 'UPLOAD_ID_CONFLICT');
+    if (uploadGeneration(existing, conversation.kind === 'channel') !== channelGeneration) deny(409, 'STALE_CHANNEL_MEMBERSHIP');
     const state = view(existing, now);
     if (state.state !== 'uploading') return state;
     const parts = await tx.get(ref.collection('parts').select('index'));
@@ -59,6 +62,7 @@ export async function createUpload(store, { tx, team, identity, command: { paylo
   }
   if (count >= openUploads || bytes + p.byteLength > openBytes) deny(429, 'UPLOAD_QUOTA_EXCEEDED');
   const upload = { schemaVersion: 1, uploadId: p.uploadId, ...facts(p), uploader: identity, parts: Math.ceil(p.byteLength / partBytes),
+    ...(channelGeneration ? { channelGeneration } : {}),
     state: 'uploading', openBy: identity.uid, createdAt: now, expiresAt: now + uploadMs };
   tx.create(ref, upload);
   return view(upload, now);
@@ -70,8 +74,18 @@ async function own(tx, team, identity, uploadId) {
   return { ref, upload };
 }
 
-export async function putUploadParts(_store, { tx, team, identity, command: { payload: p }, now }) {
-  const { ref, upload } = await own(tx, team, identity, p.uploadId);
+// A draft written before admission epochs can only be picked up in the first Channel admission.
+const uploadGeneration = (upload, inChannel) => upload.channelGeneration ?? (inChannel ? 1 : undefined);
+
+async function ownActiveUpload(store, tx, team, identity, uploadId) {
+  const { ref, upload } = await own(tx, team, identity, uploadId);
+  const { value } = await store.conversation(tx, team, upload.conversationId, identity, true);
+  requireChannelGeneration(value, identity.uid, uploadGeneration(upload, value.kind === 'channel'), deny);
+  return { ref, upload };
+}
+
+export async function putUploadParts(store, { tx, team, identity, command: { payload: p }, now }) {
+  const { ref, upload } = await ownActiveUpload(store, tx, team, identity, p.uploadId);
   if (upload.state !== 'uploading') deny(409, 'UPLOAD_SEALED');
   if (upload.expiresAt <= now) deny(410, 'UPLOAD_EXPIRED');
   if (p.index + p.data.length > upload.parts) deny(400, 'UPLOAD_PART_INVALID');
@@ -88,8 +102,8 @@ export async function putUploadParts(_store, { tx, team, identity, command: { pa
 }
 
 /** The whole file is read back and checked: its length, its digest, and that it is the kind of file it says. Asked again, the answer is the same. */
-export async function finalizeUpload(_store, { tx, team, identity, command: { payload: p }, now }) {
-  const { ref, upload } = await own(tx, team, identity, p.uploadId);
+export async function finalizeUpload(store, { tx, team, identity, command: { payload: p }, now }) {
+  const { ref, upload } = await ownActiveUpload(store, tx, team, identity, p.uploadId);
   if (upload.state !== 'uploading') return view(upload, now);
   if (upload.expiresAt <= now) deny(410, 'UPLOAD_EXPIRED');
   const digest = createHash('sha256'), text = upload.mime === 'text/plain' ? new TextDecoder('utf-8', { fatal: true }) : null;
@@ -132,11 +146,12 @@ export async function cancelUpload(_store, { tx, team, identity, command: { payl
  * The files a new message may carry: checked files of this sender, uploaded for this Chat, that no other message carries.
  * Reads only; `attach` writes once the message is written in the same transaction.
  */
-export async function attachable(tx, team, identity, conversationId, uploadIds, now) {
+export async function attachable(tx, team, identity, conversationId, uploadIds, now, channelGeneration) {
   if (!uploadIds?.length) return { attachments: [], attach() {} };
   const refs = uploadIds.map(id => team.collection('uploads').doc(id)), uploads = (await tx.getAll(...refs)).map(doc => doc.data());
   for (const upload of uploads) {
     if (!upload || !sameMember(upload.uploader, identity) || upload.conversationId !== conversationId || upload.state !== 'verified') deny(409, 'ATTACHMENT_REQUIRED');
+    if (uploadGeneration(upload, channelGeneration !== undefined) !== channelGeneration) deny(409, 'STALE_CHANNEL_MEMBERSHIP');
     if (upload.expiresAt <= now) deny(410, 'UPLOAD_EXPIRED');
   }
   if (uploads.reduce((sum, upload) => sum + upload.byteLength, 0) > attachmentLimits.messageBytes) deny(413, 'ATTACHMENT_LIMIT');
@@ -174,6 +189,7 @@ export async function revokeAttachment(store, { tx, team, identity, command: { p
   const [message, change] = (await tx.getAll(messageRef, changeRef)).map(doc => doc.data());
   if (change && (change.messageId !== upload.messageId || change.actorUid !== identity.uid || upload.state !== 'revoked')) deny(409, 'MESSAGE_ID_CONFLICT');
   if (upload.state === 'revoked') return { attachmentId: p.attachmentId, state: 'revoked' };
+  const channelGeneration = requireChannelGeneration(chat.value, identity.uid, p.channelGeneration, deny);
   retire(tx, ref, 'revoked', now, { revokedAt: now });
   if (message && !message.recalled) {
     const changeSeq = chat.value.lastChangeSeq + 1, at = new Date(now);
@@ -181,6 +197,7 @@ export async function revokeAttachment(store, { tx, team, identity, command: { p
     const attachments = (message.attachments ?? []).map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
     tx.update(messageRef, { attachments, changeSeq, changeId: p.changeId });
     tx.create(changeRef, { seq: changeSeq, messageId: upload.messageId, operation: 'edit', actorUid: identity.uid, generation: identity.generation,
+      ...(channelGeneration ? { channelGeneration } : {}),
       textDigest: createHash('sha256').update(message.text, 'utf8').digest('hex'), at });
     const update = { lastChangeSeq: changeSeq, lastChange: { id: p.changeId, seq: changeSeq } };
     if (chat.value.lastMessage?.id === upload.messageId) update['lastMessage.preview'] = contentPreview(message.text, attachments);

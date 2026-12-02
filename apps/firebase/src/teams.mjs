@@ -1,15 +1,17 @@
 import { LingxiDataError } from './data-error.mjs';
 import { retireTeamVisualizations } from './team-visualization-storage.mjs';
-import { FieldValue } from 'firebase-admin/firestore';
-import { createHash, randomBytes } from 'node:crypto';
+import { FieldPath, FieldValue } from 'firebase-admin/firestore';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { TeamConversationError, conversationRecord } from './team-conversations.mjs';
-import { ChannelError } from './channel-settings.mjs';
+import { ChannelError, retireChannelGeneration } from './channel-settings.mjs';
 import { TeamMessagesStore, TeamMessageError } from './team-messages.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
 import { SharedBotError, SharedBotsStore } from './shared-bots.mjs';
 import { HostedBotServiceError, HostedBotServices, SERVICE_PREFIX } from './hosted-bot-service.mjs';
-import { manager, offerHasAuthority, prepareOfferResolution } from './invitation-offers.mjs';
+import { offerHasAuthority, prepareOfferResolution } from './invitation-offers.mjs';
+import { availableInvite, inviteCode, inviteId, inviteOptions, inviteView, newInviteCode, readInvitePage } from './team-invite-link.mjs';
+import { activeChannelGeneration, dutyList, hasTeamDuty, teamDuties } from './team-duties.mjs';
 import { runNotificationTransaction } from './notifications.mjs';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
@@ -20,16 +22,18 @@ const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('create'), ...teamId, name: z.string().trim().min(1).max(80) }).strict(),
   z.object({ action: z.literal('delete'), ...teamId }).strict(),
   z.object({ action: z.literal('invite'), ...teamId, requestId: id,
-    role: z.enum(['admin', 'member']), maxUses: z.number().int().min(1).max(50),
-    ttlSeconds: z.number().int().min(3600).max(604800) }).strict(),
-  z.object({ action: z.literal('revokeInvite'), ...teamId, inviteId: z.string().regex(/^[a-f0-9]{64}$/u) }).strict(),
-  z.object({ action: z.literal('join'), code: z.string().regex(/^[A-Za-z0-9_-]{32}$/u), requestId: id }).strict(),
+    role: z.enum(['admin', 'member']), ...inviteOptions }).strict(),
+  z.object({ action: z.literal('listInvites'), ...teamId, afterInviteId: inviteId }).strict(),
+  z.object({ action: z.literal('revokeInvite'), ...teamId, inviteId }).strict(),
+  z.object({ action: z.literal('join'), code: inviteCode, requestId: id, expectedTeamId: id.optional() }).strict(),
   z.object({ action: z.literal('leave'), ...teamId, generation }).strict(),
   z.object({ action: z.literal('remove'), ...teamId, uid, generation }).strict(),
   z.object({ action: z.literal('removalBlockers'), ...teamId, uid, generation }).strict(),
   z.object({ action: z.literal('pauseRemovalBot'), ...teamId, uid, generation, actorGeneration: generation,
     botId: id, revision: generation }).strict(),
-  z.object({ action: z.literal('role'), ...teamId, uid, generation, role: z.enum(['admin', 'member']) }).strict(),
+  z.object({ action: z.literal('role'), ...teamId, uid, generation, role: z.enum(['admin', 'member']), duties: dutyList(teamDuties),
+    expectedDutyRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) })
+    .strict().refine(input => input.role === 'admin' || input.duties.length === 0),
   z.object({ action: z.literal('handOver'), ...teamId, uid, generation }).strict(),
 
 ]);
@@ -59,12 +63,10 @@ function teamProfile(value) {
   return { version: value?.version ?? 0, description: value?.description ?? '', avatar: value?.avatar ?? null };
 }
 async function publishedBotsBy(tx, team, memberId, membershipGeneration) {
-  const bots = await tx.get(team.collection('sharedBots').where('identity.maintainer.uid', '==', memberId));
-  return bots.docs.flatMap(doc => {
-    const { identity, name } = doc.data();
-    return identity.state === 'published' && identity.maintainer.generation === membershipGeneration
-      ? [{ id: doc.id, name, revision: identity.revision }] : [];
-  });
+  const query = team.collection('sharedBots').where('identity.maintainer.uid', '==', memberId)
+    .where('identity.maintainer.generation', '==', membershipGeneration).where('identity.state', '==', 'published');
+  const bots = await tx.get(query.select('name', 'identity.revision').limit(50));
+  return bots.docs.map(doc => ({ id: doc.id, name: doc.get('name'), revision: doc.get('identity.revision') }));
 }
 const hash = value => createHash('sha256').update(value).digest('hex');
 const millis = value => value?.toMillis?.() ?? Number.NaN;
@@ -76,8 +78,71 @@ export class TeamsError extends Error {
 const fail = (status, code) => { throw new TeamsError(status, code); };
 const active = team => team?.state === 'active';
 const pair = team => team?.kind === 'pair';
-/** Owners and admins manage a team: they invite, and a friend's team offer (docs/FRIENDS.md) needs one. */
-export { manager };
+const signalRevision = stamp => stamp ? `${stamp.seconds}:${stamp.nanoseconds}` : '';
+const membershipSignal = (tx, team, invitations = false) => tx.set(team.collection('signals').doc('membership'), {
+  updatedAt: FieldValue.serverTimestamp(), ...(invitations ? { inviteRevision: FieldValue.serverTimestamp() } : {}),
+}, { merge: true });
+const cleanupPageSize = 32;
+const cleanupReconciliationLimit = 16;
+const channelsFor = (team, userId) => team.collection('conversations').where('kind', '==', 'channel')
+  .where('memberUids', 'array-contains', userId);
+const applicationsFor = (team, userId, generation) => team.collection('channelApplications').where('uid', '==', userId)
+  .where('generation', '==', generation);
+
+/** Each committed page triggers the next page. Duplicates cannot process a newer job for the same UID. */
+export async function cleanTeamMembershipPage(db, teamId, uid, generation, page) {
+  const team = db.doc(`teams/${teamId}`);
+  const epoch = team.collection('membershipEpochs').doc(uid), job = team.collection('membershipCleanups').doc(uid);
+  return db.runTransaction(async tx => {
+    const [activeMember, currentEpoch, currentJob] = await tx.getAll(team.collection('members').doc(uid), epoch, job);
+    if (activeMember.exists || currentEpoch.get('channelCleanupGeneration') !== generation
+        || currentJob.get('generation') !== generation || currentJob.get('page') !== page) return;
+    const [channels, applications] = await Promise.all([
+      tx.get(channelsFor(team, uid).select('participants', 'channelMemberGenerations', 'posting.selected').limit(cleanupPageSize)),
+      tx.get(applicationsFor(team, uid, generation).select().limit(cleanupPageSize)),
+    ]);
+    const principal = `user:${uid}`;
+    for (const channel of channels.docs) {
+      const changes = [
+        'participants', FieldValue.arrayRemove(principal),
+        'memberUids', FieldValue.arrayRemove(uid),
+        new FieldPath('channelGrants', principal), FieldValue.delete(),
+        new FieldPath('channelMemberGenerations', principal), FieldValue.delete(),
+      ];
+      if (channel.get('posting.selected')?.includes(principal))
+        changes.push('posting.selected', FieldValue.arrayRemove(principal));
+      tx.update(channel.ref, ...changes);
+      retireChannelGeneration(tx, channel.ref, uid, activeChannelGeneration(channel.data(), uid));
+    }
+    for (const application of applications.docs) tx.delete(application.ref);
+    const more = channels.size === cleanupPageSize || applications.size === cleanupPageSize;
+    if (more) tx.update(job, { page: page + 1 });
+    else {
+      tx.update(epoch, { channelCleanupGeneration: FieldValue.delete() });
+      tx.delete(job);
+    }
+    return { pending: more };
+  });
+}
+
+/** Recover missed job-write events while giving every outstanding cleanup a turn. */
+export async function reconcileTeamMembershipCleanups(db, limit = cleanupReconciliationLimit) {
+  const cursor = db.doc('teamMaintenance/membershipCleanup');
+  const docs = await db.runTransaction(async tx => {
+    const previous = await tx.get(cursor);
+    const after = previous.get('after');
+    let query = db.collectionGroup('membershipCleanups').orderBy(FieldPath.documentId()).select('generation', 'page');
+    if (after) query = query.startAfter(db.doc(after));
+    const page = await tx.get(query.limit(limit));
+    if (page.size === limit) tx.set(cursor, { after: page.docs.at(-1).ref.path });
+    else if (previous.exists) tx.delete(cursor);
+    return page.docs;
+  });
+  const jobs = docs.filter(doc => doc.ref.parent.parent?.parent.path === 'teams');
+  const results = await Promise.allSettled(jobs.map(doc =>
+    cleanTeamMembershipPage(db, doc.ref.parent.parent.id, doc.id, doc.get('generation'), doc.get('page'))));
+  return { attempted: jobs.length, failed: results.filter(result => result.status === 'rejected').length };
+}
 /** A friendship is a hidden two-person `kind: 'pair'` team (docs/FRIENDS.md). Its id space is reserved, so no client can occupy one. */
 export const PAIR_PREFIX = 'f_';
 export const PAIR_CONVERSATION_ID = 'friend_chat';
@@ -86,9 +151,16 @@ export function displayName(user) {
   return typeof user.name === 'string' && user.name.trim() ? user.name.trim().slice(0, 80) : 'Member';
 }
 const profile = user => ({ displayName: displayName(user) });
-function summary(snapshot, member) {
-  const team = snapshot.data();
-  return { id: snapshot.id, name: team.name, ...(pair(team) ? { kind: 'pair' } : {}), memberCount: team.memberCount, role: member.role, generation: member.generation };
+function summary(tid, team, member) {
+  return { id: tid, name: team.name, ...(pair(team) ? { kind: 'pair' } : {}), memberCount: team.memberCount, role: member.role, generation: member.generation, duties: member.role === 'owner' ? teamDuties : member.duties ?? [] };
+}
+
+function teamInvitePage(tx, team, membership, afterInviteId) {
+  return readInvitePage(tx, team.collection('invites'), {
+    afterInviteId,
+    role: membership.role === 'owner' ? undefined : 'member',
+    view: doc => ({ ...inviteView(doc), role: doc.get('role') }),
+  });
 }
 
 /** Writes a new pair team inside the caller's transaction: exactly two members (generation 1, role member) and the one
@@ -117,7 +189,8 @@ export function endTeam(tx, ref, members, now) {
  * membership epoch. Every way into a team ends here, so the member limit, the team limit, the new generation and the
  * writes (epoch, member, the user's team index, the member count, the membership signal, the user's offer of this team)
  * cannot differ between them. Returns the new generation. */
-export async function admitMember(tx, db, { team, epoch, user, role, now, offer, offerAccepted }) {
+export async function admitMember(tx, db, { team, epoch, user, role, now, offer, offerAccepted, joinedByLink = false }) {
+  if (epoch.get('channelCleanupGeneration') !== undefined) fail(409, 'TEAM_MEMBERSHIP_CLEANUP_PENDING');
   if (team.data().memberCount >= TEAM_MEMBER_LIMIT) fail(409, 'MEMBER_LIMIT');
   const memberships = await tx.get(db.collection(`users/${user.uid}/teams`).limit(USER_TEAM_LIMIT));
   if (memberships.size >= USER_TEAM_LIMIT) fail(409, 'TEAM_LIMIT');
@@ -125,10 +198,10 @@ export async function admitMember(tx, db, { team, epoch, user, role, now, offer,
   if (!Number.isSafeInteger(generation)) fail(409, 'GENERATION_LIMIT');
   const resolveOffer = await prepareOfferResolution(tx, offer, now.getTime(), offerAccepted ? 'accepted' : 'unavailable');
   tx.set(epoch.ref, { generation });
-  tx.create(team.ref.collection('members').doc(user.uid), { ...profile(user), role, generation, joinedAt: now, lastActiveAt: now });
+  tx.create(team.ref.collection('members').doc(user.uid), { ...profile(user), role, generation, duties: [], joinedAt: now, lastActiveAt: now });
   tx.create(db.doc(`users/${user.uid}/teams/${team.id}`), { role, generation, joinedAt: now });
   tx.update(team.ref, { memberCount: team.data().memberCount + 1, updatedAt: now });
-  tx.set(team.ref.collection('signals').doc('membership'), { updatedAt: FieldValue.serverTimestamp() });
+  membershipSignal(tx, team.ref, joinedByLink);
   resolveOffer();
   return generation;
 }
@@ -142,31 +215,43 @@ export class TeamsStore {
     return this.db.runTransaction(async tx => {
       const index = await tx.get(this.db.collection(`users/${user}/teams`).limit(USER_TEAM_LIMIT));
       if (index.empty) return { teams: [] };
-      const snapshots = await tx.getAll(...index.docs.flatMap(doc => [this.team(doc.id), this.team(doc.id).collection('members').doc(user)]));
+      const snapshots = await tx.getAll(...index.docs.flatMap(doc => {
+        const team = this.team(doc.id);
+        return [team, team.collection('members').doc(user)];
+      }), { fieldMask: ['state', 'kind', 'name', 'memberCount', 'role', 'generation', 'duties'] });
       const teams = [];
       for (let i = 0; i < snapshots.length; i += 2) {
-        if (active(snapshots[i].data()) && !pair(snapshots[i].data()) && snapshots[i + 1].exists) teams.push(summary(snapshots[i], snapshots[i + 1].data()));
+        const team = snapshots[i].data();
+        if (active(team) && !pair(team) && snapshots[i + 1].exists) teams.push(summary(snapshots[i].id, team, snapshots[i + 1].data()));
       }
       return { teams };
-    });
+    }, { readOnly: true });
   }
   async detail(user, tid) {
     id.parse(tid);
     return this.db.runTransaction(async tx => {
       const ref = this.team(tid);
       const [team, self] = await tx.getAll(ref, ref.collection('members').doc(user));
-      if (!active(team.data()) || !self.exists) fail(403, 'MEMBERSHIP_REQUIRED');
-      const [members, invitations, settings] = await Promise.all([
-        tx.get(ref.collection('members').limit(TEAM_MEMBER_LIMIT)),
-        manager(self.data()) ? tx.get(ref.collection('invites').orderBy('createdAt', 'desc').limit(50)) : null,
-        pair(team.data()) ? null : tx.get(teamProfileRef(ref)),
+      const teamData = team.data();
+      if (!active(teamData) || !self.exists) fail(403, 'MEMBERSHIP_REQUIRED');
+      const membership = self.data();
+      const own = membership.role === 'owner';
+      const fields = ['displayName', 'role', 'generation', ...(own ? ['duties', 'dutyRevision'] : [])];
+      const [members, invitations, settings, signal] = await Promise.all([
+        tx.get(ref.collection('members').limit(TEAM_MEMBER_LIMIT).select(...fields)),
+        hasTeamDuty(membership, 'manageInvites') ? teamInvitePage(tx, ref, membership) : { invites: [] },
+        pair(teamData) ? null : tx.get(teamProfileRef(ref)),
+        pair(teamData) ? null : tx.get(ref.collection('signals').doc('membership')),
       ]);
-      return { team: summary(team, self.data()), members: members.docs.map(doc => ({ uid: doc.id,
-        displayName: doc.data().displayName, role: doc.data().role, generation: doc.data().generation })),
-      invites: invitations?.docs.map(doc => { const v = doc.data(); return { id: doc.id, role: v.role,
-        expiresAt: v.expiresAt.toDate().toISOString(), uses: v.uses, maxUses: v.maxUses, revoked: v.revoked }; }) ?? [],
+      return { team: summary(tid, teamData, membership), members: members.docs.map(doc => {
+        const { displayName, role, generation, duties, dutyRevision } = doc.data();
+        return { uid: doc.id, displayName, role, generation, ...(own ? { duties: duties ?? [], dutyRevision: dutyRevision ?? 0 } : {}) };
+      }),
+      rosterRevision: signalRevision(signal?.get('updatedAt')),
+      inviteRevision: signalRevision(signal?.get('inviteRevision')),
+      ...invitations,
       ...(settings ? { profile: teamProfile(settings.data()) } : {}) };
-    });
+    }, { readOnly: true });
   }
   async updateProfile(user, raw) {
     const input = profileCommand.parse(raw);
@@ -179,7 +264,7 @@ export class TeamsStore {
       if (!active(previous) || !self.exists) fail(403, 'MEMBERSHIP_REQUIRED');
       if (pair(previous)) fail(400, 'PAIR_TEAM');
       if (self.data().generation !== input.generation) fail(409, 'STALE_MEMBERSHIP');
-      if (!manager(self.data())) fail(403, 'ROLE_REQUIRED');
+      if (!hasTeamDuty(self.data(), 'editProfile')) fail(403, 'ROLE_REQUIRED');
 
       const current = teamProfile(profileDoc.data());
       const name = changes.name ?? previous.name;
@@ -212,7 +297,7 @@ export class TeamsStore {
         }
         const memberships = await tx.get(this.db.collection(`users/${user.uid}/teams`).limit(USER_TEAM_LIMIT));
         if (memberships.size >= USER_TEAM_LIMIT) fail(409, 'TEAM_LIMIT');
-        tx.create(ref, { name: input.name, createdBy: user.uid, state: 'active', memberCount: 1, createdAt: now, updatedAt: now });
+        tx.create(ref, { name: input.name, kind: 'ordinary', createdBy: user.uid, state: 'active', memberCount: 1, createdAt: now, updatedAt: now });
         tx.create(ref.collection('membershipEpochs').doc(user.uid), { generation: 1 });
         tx.create(ref.collection('members').doc(user.uid), { ...profile(user), role: 'owner', joinedAt: now, lastActiveAt: now, generation: 1 });
         tx.create(this.index(user.uid, ref.id), { role: 'owner', generation: 1, joinedAt: now });
@@ -224,6 +309,7 @@ export class TeamsStore {
         const invitationId = hash(input.code), lookup = await tx.get(this.db.doc(`teamInvites/${invitationId}`));
         if (!lookup.exists) fail(404, 'INVITE_UNAVAILABLE');
         const tid = lookup.data().teamId, ref = this.team(tid), memberRef = ref.collection('members').doc(user.uid);
+        if (input.expectedTeamId !== undefined && input.expectedTeamId !== tid) fail(404, 'INVITE_UNAVAILABLE');
         const invitationRef = ref.collection('invites').doc(invitationId), epochRef = ref.collection('membershipEpochs').doc(user.uid);
         const receiptRef = this.db.doc(`users/${user.uid}/teamJoinRequests/${input.requestId}`);
         const [team, member, invitation, epoch, receipt] = await tx.getAll(ref, memberRef, invitationRef, epochRef, receiptRef);
@@ -241,45 +327,55 @@ export class TeamsStore {
           tx.create(receiptRef, { teamId: tid, inviteId: invitationId, generation: member.data().generation });
           return { teamId: tid, generation: member.data().generation, alreadyMember: true };
         }
-        if (!v || v.revoked || millis(v.expiresAt) <= this.clock() || v.uses >= v.maxUses) fail(409, 'INVITE_UNAVAILABLE');
+        if (!availableInvite(v, this.clock())) fail(409, 'INVITE_UNAVAILABLE');
         const offer = await tx.get(this.db.doc(`users/${user.uid}/teamOffers/${tid}`));
-        const offerAccepted = millis(offer.data()?.expiresAt) > now.getTime() &&
-          await offerHasAuthority(tx, this.db, user.uid, tid, offer.data());
-        const next = await admitMember(tx, this.db, { team, epoch, user, role: v.role, now, offer, offerAccepted });
+        const offerAccepted = millis(offer.data()?.expiresAt) > this.clock() &&
+          await offerHasAuthority(tx, this.db, user.uid, tid, offer.data()) && millis(offer.data()?.expiresAt) > this.clock();
+        const next = await admitMember(tx, this.db, { team, epoch, user, role: v.role, now, offer, offerAccepted, joinedByLink: true });
         tx.create(receiptRef, { teamId: tid, inviteId: invitationId, generation: next });
         tx.update(invitationRef, { uses: v.uses + 1 });
         return { teamId: tid, generation: next, alreadyMember: false };
       });
     }
     // Generate the secret once outside the retriable transaction. Never expose it through rules.
-    const code = input.action === 'invite' ? randomBytes(24).toString('base64url') : null;
+    const code = input.action === 'invite' ? newInviteCode() : null;
     return this.db.runTransaction(async tx => {
       const ref = this.team(input.teamId), selfRef = ref.collection('members').doc(user.uid);
       const [team, self] = await tx.getAll(ref, selfRef);
       if (!active(team.data()) || !self.exists) fail(403, 'MEMBERSHIP_REQUIRED');
       if (pair(team.data())) fail(400, 'PAIR_TEAM');
       const role = self.data().role;
+      if (input.action === 'listInvites') {
+        if (!hasTeamDuty(self.data(), 'manageInvites')) fail(403, 'ROLE_REQUIRED');
+        const page = await teamInvitePage(tx, ref, self.data(), input.afterInviteId);
+        if (!page) fail(404, 'INVITE_UNAVAILABLE');
+        return page;
+      }
       if (input.action === 'invite') {
-        if (!manager(self.data()) || (input.role === 'admin' && role !== 'owner')) fail(403, 'ROLE_REQUIRED');
+        if (!hasTeamDuty(self.data(), 'manageInvites') || (input.role === 'admin' && role !== 'owner')) fail(403, 'ROLE_REQUIRED');
         const operation = ref.collection('inviteRequests').doc(hash(`${user.uid}:${input.requestId}`));
         const old = await tx.get(operation);
-        const fingerprint = hash(JSON.stringify({ role: input.role, maxUses: input.maxUses, ttlSeconds: input.ttlSeconds }));
+        const fingerprint = hash(JSON.stringify({ name: input.name, role: input.role, maxUses: input.maxUses, ttlSeconds: input.ttlSeconds }));
         if (old.exists) {
           if (old.data().fingerprint !== fingerprint) fail(409, 'REQUEST_ID_CONFLICT');
           return { code: old.data().code, teamId: ref.id };
         }
         const invitationId = hash(code);
-        tx.create(ref.collection('invites').doc(invitationId), { role: input.role, createdBy: user.uid, createdAt: now,
+        tx.create(ref.collection('invites').doc(invitationId), { name: input.name, code, role: input.role, createdBy: user.uid, createdAt: now,
           expiresAt: new Date(now.getTime() + input.ttlSeconds * 1000), maxUses: input.maxUses, uses: 0, revoked: false });
         tx.create(this.db.doc(`teamInvites/${invitationId}`), { teamId: ref.id });
         tx.create(operation, { fingerprint, code, expiresAt: new Date(now.getTime() + input.ttlSeconds * 1000) });
+        membershipSignal(tx, ref, true);
         return { code, teamId: ref.id };
       }
       if (input.action === 'revokeInvite') {
         const invitation = ref.collection('invites').doc(input.inviteId), previous = await tx.get(invitation);
-        if (!manager(self.data()) || (previous.data()?.role === 'admin' && role !== 'owner')) fail(403, 'ROLE_REQUIRED');
+        if (!hasTeamDuty(self.data(), 'manageInvites') || (previous.data()?.role === 'admin' && role !== 'owner')) fail(403, 'ROLE_REQUIRED');
         if (!previous.exists) fail(404, 'INVITE_UNAVAILABLE');
-        tx.update(invitation, { revoked: true });
+        if (!previous.data().revoked) {
+          tx.update(invitation, { revoked: true });
+          membershipSignal(tx, ref, true);
+        }
         return { ok: true };
       }
       if (input.action === 'delete') {
@@ -299,20 +395,22 @@ export class TeamsStore {
         if (targetUid === user.uid) fail(403, 'ROLE_REQUIRED');
         if (!target.exists || target.data().generation !== input.generation) fail(409, 'STALE_MEMBERSHIP');
         // Asked again after a lost answer: that member already owns the team.
-        if (target.data().role === 'owner' && manager(self.data())) return { ok: true };
+        if (target.data().role === 'owner' && role === 'admin') return { ok: true };
         if (role !== 'owner') fail(403, 'OWNER_REQUIRED');
-        tx.update(targetRef, { role: 'owner' }); tx.update(this.index(targetUid, ref.id), { role: 'owner' });
-        tx.update(selfRef, { role: 'admin' }); tx.update(this.index(user.uid, ref.id), { role: 'admin' });
+        const owner = { role: 'owner', duties: [], dutyRevision: (target.get('dutyRevision') ?? 0) + 1 };
+        const admin = { role: 'admin', duties: [], dutyRevision: (self.get('dutyRevision') ?? 0) + 1 };
+        tx.update(targetRef, owner); tx.update(this.index(targetUid, ref.id), owner);
+        tx.update(selfRef, admin); tx.update(this.index(user.uid, ref.id), admin);
         tx.update(ref, { updatedAt: now });
-        tx.set(ref.collection('signals').doc('membership'), { updatedAt: FieldValue.serverTimestamp() });
+        membershipSignal(tx, ref);
         return { ok: true };
       }
-      if (input.action !== 'leave' && (!manager(self.data()) || targetUid === user.uid
+      if (input.action !== 'leave' && (!hasTeamDuty(self.data(), 'manageMembers') || targetUid === user.uid
         || (role !== 'owner' && target.data()?.role !== 'member'))) fail(403, 'ROLE_REQUIRED');
       if (!target.exists) fail(409, 'STALE_MEMBERSHIP');
       if (target.data().generation !== input.generation) fail(409, 'STALE_MEMBERSHIP');
       if (target.data().role === 'owner') fail(409, 'OWNER_CANNOT_LEAVE');
-      if (input.action === 'removalBlockers' || input.action === 'remove') {
+      if (input.action === 'removalBlockers' || input.action === 'remove' || input.action === 'leave') {
         const blockingBots = await publishedBotsBy(tx, ref, targetUid, input.generation);
         if (input.action === 'removalBlockers') return { blockingBots };
         if (blockingBots.length) fail(409, 'TEAM_MEMBER_HAS_BOTS');
@@ -329,16 +427,30 @@ export class TeamsStore {
       }
       if (input.action === 'role') {
         if (role !== 'owner') fail(403, 'OWNER_REQUIRED');
-        tx.update(targetRef, { role: input.role });
-        tx.update(this.index(targetUid, ref.id), { role: input.role });
+        const dutyRevision = target.get('dutyRevision') ?? 0;
+        if (input.expectedDutyRevision !== dutyRevision || dutyRevision >= Number.MAX_SAFE_INTEGER) fail(409, 'DUTIES_CHANGED');
+        const assignment = { role: input.role, duties: input.duties, dutyRevision: dutyRevision + 1 };
+        tx.update(targetRef, assignment);
+        // Also wake the affected client's membership subscription for duties-only changes.
+        tx.update(this.index(targetUid, ref.id), assignment);
       } else {
+        const [channels, applications] = await Promise.all([
+          tx.get(channelsFor(ref, targetUid).select().limit(1)),
+          tx.get(applicationsFor(ref, targetUid, input.generation).select().limit(1)),
+        ]);
+        if (!channels.empty || !applications.empty) {
+          // Membership is revoked immediately. A new generation may not inherit these legacy UID ACLs.
+          tx.set(ref.collection('membershipEpochs').doc(targetUid),
+            { generation: input.generation, channelCleanupGeneration: input.generation }, { merge: true });
+          tx.set(ref.collection('membershipCleanups').doc(targetUid), { generation: input.generation, page: 0 });
+        }
         tx.delete(targetRef);
         tx.delete(this.index(targetUid, ref.id));
         tx.update(ref, { memberCount: team.data().memberCount - 1, updatedAt: now });
       }
-      tx.set(ref.collection('signals').doc('membership'), { updatedAt: FieldValue.serverTimestamp() });
+      membershipSignal(tx, ref);
       return { ok: true };
-    });
+    }, input.action === 'listInvites' ? { readOnly: true } : undefined);
   }
 }
 
@@ -379,6 +491,8 @@ async function boundedBody(request, limit) {
 }
 
 export function createTeamsHandler({ store, friends, inbox, botData, datasets, datasetCommand, datasetRuns, datasetPages, datasetRender, visualizations, verifyToken, createCustomToken, origins = [] }) {
+  // The legacy text caps exclude a leading UTF-8 BOM, which the decoder skips.
+  const utf8BomBytes = 3;
   return async request => {
     const headers = new Headers({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' });
@@ -394,7 +508,7 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
       }
       const path = new URL(request.url).pathname;
       if (datasetRuns && path === '/v2/dataset-runs' && request.method === 'POST') {
-        const raw = await request.text();
+        const raw = await boundedBody(request, 131072 + utf8BomBytes);
         if (Buffer.byteLength(raw) > 131072) fail(413, 'REQUEST_TOO_LARGE');
         let body;
         try { body = JSON.parse(raw); } catch { fail(400, 'INVALID_JSON'); }
@@ -436,7 +550,7 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
       const user = await identity();
       if (inbox) {
         if (!['/','/v1/inbox','/inboxApi'].includes(path) || request.method !== 'POST') fail(404, 'NOT_FOUND');
-        const raw = await request.text();
+        const raw = await boundedBody(request, 32768 + utf8BomBytes);
         if (Buffer.byteLength(raw) > 32768) fail(413,'REQUEST_TOO_LARGE');
         let body;
         try { body = JSON.parse(raw); } catch { fail(400,'INVALID_JSON'); }
@@ -462,7 +576,7 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
       const messagesPath = path === '/v1/teams/messages';
       const limit = { '/v1/teams/dataset-pages': 3 * 1024 * 1024, '/v1/teams/messages': 1048576 }[path] ?? 16384;
       const raw = messagesPath ? await boundedBody(request, attachmentWriteRequestBytes)
-        : path === pagesPath ? await boundedBody(request, datasetBodyLimit(path)) : await request.text();
+        : await boundedBody(request, path === pagesPath ? limit : limit + utf8BomBytes);
       const size = Buffer.byteLength(raw);
       if (!messagesPath && size > limit) fail(413, 'REQUEST_TOO_LARGE');
       let body;
@@ -495,4 +609,16 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
       return reply({ error: { code: 'SERVICE_UNAVAILABLE' } }, 503);
     }
   };
+}
+
+export function teamsHttpRequest(url, method, headers, bytes) {
+  if (!bytes || method === 'GET' || method === 'HEAD') return new Request(url, { method, headers });
+  // Cloud Functions already holds the request bytes. Expose them without an additional Request body copy.
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    }
+  });
+  return new Request(url, { method, headers, body, duplex: 'half' });
 }

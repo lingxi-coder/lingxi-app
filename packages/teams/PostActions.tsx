@@ -20,13 +20,14 @@ interface Props {
   openForReply: boolean;
   needsThread: boolean;
   loadThread(): void;
+  onThreadOpen?(postId: string, open: boolean): void;
   onReply?(): void;
   children: ReactNode;
 }
 
 /** Counts belong to the post. The viewer's own like comes from a private membership-checked receipt. */
 export function PostActions({ api, scope: { teamId, generation }, conversationId, post, locale, online, participant,
-  knownReplies, threadComplete, unreadReplies, unreadAnchor, openForReply, needsThread, loadThread, onReply, children }: Props) {
+  knownReplies, threadComplete, unreadReplies, unreadAnchor, openForReply, needsThread, loadThread, onThreadOpen, onReply, children }: Props) {
   const t = useTeamsText(locale), threadId = useId();
   const replyButton = useRef<HTMLButtonElement>(null);
   const bar = useRef<HTMLDivElement>(null), version = useRef(0), saving = useRef(false);
@@ -77,6 +78,7 @@ export function PostActions({ api, scope: { teamId, generation }, conversationId
   }, [api, teamId, generation, conversationId, post.id, interact, online, post.recalled]);
   useEffect(() => { if (openForReply) setOpen(true); }, [openForReply]);
   useEffect(() => { if (open && online && needsThread) loadThread(); }, [open, online, needsThread, loadThread]);
+  useEffect(() => onThreadOpen?.(post.id, open), [post.id, open, onThreadOpen]);
 
   const incoming = live?.stats && (!post.postStats || live.stats.revision >= post.postStats.revision) ? live.stats : post.postStats;
   const stats = !viewer || (incoming && incoming.revision > viewer.stats.revision) ? incoming : viewer.stats;
@@ -104,7 +106,7 @@ export function PostActions({ api, scope: { teamId, generation }, conversationId
         <span className="tw-post-views" role="img" aria-label={`${viewsLabel} · ${stats?.views ?? '–'}`} title={viewsLabel}>
           <Icon name="views" size={18} /><span>{count(stats?.views)}</span>
         </span>
-        <ShareLinkButton post link={postShareLink(teamId, conversationId, post.id)} title={t('tw_channel_posts')} locale={locale} />
+        <ShareLinkButton post link={postShareLink(teamId, conversationId, post.id)} title={t('teams_settings_channel_posts')} locale={locale} />
       </>}
     </div>
     {failed && online && <div className="tw-post-status" role="status">{t('tw_post_activity_failed')}

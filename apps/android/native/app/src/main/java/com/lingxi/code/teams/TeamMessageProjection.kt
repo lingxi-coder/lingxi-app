@@ -72,7 +72,17 @@ internal data class TeamMessageConversation(val id: String, val kind: String, va
     /** Null until someone first sets it. */
     val autoReply: TeamConversationAutoReply? = null,
     /** What this Chat narrowed each of its Bots to use here, by shared Bot id, within what the Bot published. A Bot with no entry is not narrowed. */
-    val botScopes: Map<String, TeamBotScopeEntry>? = null) {
+    val botScopes: Map<String, TeamBotScopeEntry>? = null,
+    val channelDescription: String = "",
+    val channelGrants: Map<String, ChannelDutyGrant> = emptyMap(),
+    val channelPosting: ChannelPostingRule = ChannelPostingRule(),
+    val channelMemberGenerations: Map<String, Long> = emptyMap(),
+    val inviteRevision: Long = 0,
+    val applicationRevision: Long = 0,
+) {
+    fun channelGeneration(principal: String): Long =
+        channelMemberGenerations[principal] ?: if (principal in participants) 1L else 0L
+
     fun merging(old: TeamMessageConversation?): TeamMessageConversation {
         if (old == null) return this
         return copy(
@@ -106,7 +116,11 @@ internal data class TeamMessageConversation(val id: String, val kind: String, va
                     if (revision != null && targets != null) TeamConversationAutoReply(revision, targets, most, mode) else null
                 },
                 // The same: an entry that cannot be read is no narrowing, and never a reason to hide the conversation.
-                TeamBotScopeRules.decode(data["botScopes"]))
+                TeamBotScopeRules.decode(data["botScopes"]), data["description"] as? String ?: "",
+                ChannelDutyGrant.decode(data["channelGrants"]), ChannelPostingRule.decode(data["posting"]),
+                (data["channelMemberGenerations"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, value) ->
+                    if (key is String && value is Number) key to value.toLong() else null
+                }.toMap(), (data["inviteRevision"] as? Number)?.toLong() ?: 0L, (data["applicationRevision"] as? Number)?.toLong() ?: 0L)
         }
     }
 }
@@ -154,7 +168,8 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
     val resourceRef: DatasetResourceRef? = null, val resourceGrant: String? = null,
     val mentionEntities: List<TeamMentionEntity> = emptyList(),
     val formats: List<TeamMessageFormat> = emptyList(),
-    val visualization: TeamVisualizationReference? = null) {
+    val visualization: TeamVisualizationReference? = null,
+    val channelPost: Boolean = false, val postId: String? = null, val postReplyCount: Int? = null) {
     /** The files to show: none on a recalled message. */
     val files: List<TeamMessageAttachment> get() = if (recalled) emptyList() else attachments
     /** The request to show under this message, if it is one a Bot made. */
@@ -179,9 +194,32 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
             v.stringOrNull("resourceGrant"), TeamMentionEntity.parse(v.optJSONArray("mentionEntities"), v.getString("text")),
             TeamMessageFormat.parse(v.optJSONArray("formats"), v.getString("text")),
             if (v.optString("kind") == "visualization" && !v.optBoolean("recalled"))
-                TeamVisualizationReference.parse(v.optJSONObject("visualization"), v.getString("id")) else null)
+                TeamVisualizationReference.parse(v.optJSONObject("visualization"), v.getString("id")) else null,
+            v.optBoolean("channelPost"), v.stringOrNull("postId"),
+            v.optJSONObject("postStats")?.optInt("replies"))
     } }
 }
+internal fun mergeTeamHistory(first: List<TeamMessage>, second: List<TeamMessage>): List<TeamMessage> =
+    (first + second).groupingBy { it.id }.reduce { _, previous, next ->
+        if (next.changeSeq >= previous.changeSeq) next else previous
+    }.values.sortedBy { it.seq }
+
+internal fun TeamMessageConversation.canSendInChannel(uid: String, reply: Boolean): Boolean {
+    if (kind != "channel") return true
+    val principal = "user:$uid"
+    if (principal !in participants) return false
+    val poster = channelPosting.senders == "all" || principal in channelPosting.selected
+    return if (reply) channelPosting.replies == "all" || channelPosting.replies == "authors" && poster else poster
+}
+
+internal fun TeamMessageConversation.canReplyTo(uid: String, message: TeamMessage): Boolean {
+    if (message.recalled) return false
+    if (kind != "channel") return true
+    val post = message.channelPost || message.postId != null
+    return post == (channelPosting.mode == "posts") && canSendInChannel(uid, reply = post)
+}
+
+internal data class TeamPostPage(val root: TeamMessage, val replies: List<TeamMessage>, val next: Long?)
 internal data class TeamMessageThread(val messages: List<TeamMessage> = emptyList(), val hasEarlier: Boolean = false, val hasLater: Boolean = false)
 internal data class TeamMessageCache(val uid: String, val teamId: String, val generation: Long,
     val conversations: List<TeamMessageConversation> = emptyList(), val threads: Map<String, TeamMessageThread> = emptyMap(), val outbox: List<JSONObject> = emptyList(), val creation: JSONObject? = null, val commands: List<JSONObject> = emptyList()) {
@@ -239,6 +277,41 @@ internal class TeamCommandStorage(private val directory: File) {
         write(file, next)
         next
     }
+    private fun draftDirectory(uid: String, teamId: String, generation: Long) =
+        File(File(directory, "draft-files"), file(uid, teamId, generation).nameWithoutExtension)
+
+    private fun draftFile(uid: String, teamId: String, generation: Long, uploadId: String): File {
+        require(uploadId.matches(Regex("^[A-Za-z0-9_-]{8,64}$")))
+        return File(draftDirectory(uid, teamId, generation), uploadId)
+    }
+
+    fun saveDraftFile(uid: String, teamId: String, generation: Long, uploadId: String, bytes: ByteArray) = synchronized(lock) {
+        require(bytes.size in 1..TeamAttachments.FILE_BYTES)
+        val target = draftFile(uid, teamId, generation, uploadId)
+        if (target.exists()) return@synchronized
+        val parent = requireNotNull(target.parentFile)
+        check(parent.isDirectory || parent.mkdirs())
+        val scratch = File.createTempFile(uploadId, ".tmp", parent)
+        try {
+            FileOutputStream(scratch).use { stream -> stream.write(bytes); stream.fd.sync() }
+            Files.move(scratch.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } finally { scratch.delete() }
+    }
+
+    fun loadDraftFile(uid: String, teamId: String, generation: Long, uploadId: String, byteLength: Int): ByteArray = synchronized(lock) {
+        val file = draftFile(uid, teamId, generation, uploadId)
+        if (byteLength !in 1..TeamAttachments.FILE_BYTES || file.length() != byteLength.toLong()) throw TeamMessageFailure("UPLOAD_FAILED")
+        file.readBytes()
+    }
+
+    fun removeDraftFiles(uid: String, teamId: String, generation: Long, ids: List<String>) = synchronized(lock) {
+        ids.forEach { draftFile(uid, teamId, generation, it).delete() }
+    }
+
+    fun clearDraftFiles(uid: String, teamId: String, generation: Long) = synchronized(lock) {
+        draftDirectory(uid, teamId, generation).deleteRecursively()
+    }
+
     private fun write(file: File, next: TeamMessageCache) {
         val raw = if (file.exists()) JSONObject(file.readText()) else JSONObject()
         val encoded = next.json()

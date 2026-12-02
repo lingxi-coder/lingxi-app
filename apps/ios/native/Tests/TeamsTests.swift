@@ -1,7 +1,136 @@
+import FirebaseFirestore
 import XCTest
 @testable import LingxiCode
 
 final class TeamsTests: XCTestCase {
+
+    func testChannelAdmissionIsDurableAndPresentInBothMessageForms() throws {
+        let intent = TeamMessageIntent(teamId: "team_one", generation: 2, conversationId: "channel_one",
+            messageId: "message_one", changeId: "change_one", operation: "create", text: "draft", replyTo: nil,
+            channelMode: "posts", channelGeneration: 4, channelModeCaptured: true)
+        let roundTrip = try JSONDecoder().decode(TeamMessageIntent.self, from: JSONEncoder().encode(intent))
+        XCTAssertEqual(roundTrip.body["channelGeneration"] as? Int, 4)
+        XCTAssertEqual(roundTrip.body["channelMode"] as? String, "posts")
+
+        var answer = roundTrip
+        answer.waitId = "wait_one"
+        let payload = answer.body["payload"] as? [String: Any]
+        XCTAssertEqual(payload?["channelGeneration"] as? Int, 4)
+        XCTAssertEqual(answer.body["action"] as? String, "answerWait")
+        try TeamExecutionContract.validate(answer.body)
+
+        answer.channelGeneration = nil
+        XCTAssertNil((answer.body["payload"] as? [String: Any])?["channelGeneration"])
+        answer.error = "STALE_CHANNEL_MEMBERSHIP"
+        XCTAssertTrue(answer.recoverableChannelFailure)
+        XCTAssertEqual(answer.text, "draft")
+    }
+
+    func testPendingScopeDiscoveryAndAttachmentRecoveryAreAccountScoped() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = TeamCommandFiles(directory: directory)
+        let intent = TeamMessageIntent(teamId: "f_pair_one", generation: 2, conversationId: "friend_chat",
+            messageId: "message_one", changeId: "change_one", operation: "create", text: "draft", replyTo: nil)
+        _ = try await files.update(uid: "alice", teamId: intent.teamId, generation: intent.generation) {
+            $0.outbox.append(intent)
+        }
+        try await files.storeAttachmentSource(Data([1, 2, 3]), uid: "alice", id: intent.id)
+        let alice = try await files.pendingScopes(uid: "alice")
+        let bob = try await files.pendingScopes(uid: "bob")
+        let restored = try await files.attachmentSource(uid: "alice", id: intent.id)
+        XCTAssertEqual(alice, [.init(teamId: "f_pair_one", generation: 2)])
+        XCTAssertEqual(bob, [])
+        XCTAssertEqual(restored, Data([1, 2, 3]))
+        _ = try await files.update(uid: "alice", teamId: intent.teamId, generation: intent.generation) {
+            $0.recordSendFailure(intent.id, code: "BOT_MAINTAINER_CHANGED", terminal: true)
+        }
+        let noPendingScopes = try await files.pendingScopes(uid: "alice")
+        XCTAssertEqual(noPendingScopes, [])
+    }
+
+    @MainActor
+    func testSlowerHistoryCannotRestoreARecalledReply() throws {
+        func reply(changeSeq: Int, recalled: Bool) throws -> TeamMessage {
+            try TeamMessagingModel.decodeMessage(documentID: "reply_one", data: [
+                "seq": 11, "author": ["kind": "user", "uid": "alice"], "kind": "text",
+                "text": recalled ? "" : "old content", "changeSeq": changeSeq, "changeId": "change_\(changeSeq)",
+                "postId": "post_one", "recalled": recalled,
+            ])
+        }
+        let latest = try reply(changeSeq: 8, recalled: true)
+        let older = try reply(changeSeq: 7, recalled: false)
+        XCTAssertEqual(TeamMessage.mergeVersions([latest, older]), [latest])
+        XCTAssertEqual(TeamMessage.mergeVersions([older, latest]), [latest])
+    }
+
+    @MainActor
+    func testListenerRetryBacksOffUntilAConfirmedSnapshot() {
+        var retry = TeamsWorkspace.ListenerRetry()
+        XCTAssertEqual(retry.invalidation(fromCache: true), true)
+
+        for (index, delay) in [1, 2, 4, 8, 16, 30, 30].enumerated() {
+            let failure = retry.failed()
+            XCTAssertEqual(failure.delay, .seconds(delay))
+            XCTAssertEqual(failure.invalidates, index == 0)
+            XCTAssertNil(retry.invalidation(fromCache: true))
+        }
+
+        XCTAssertEqual(retry.invalidation(fromCache: false), false)
+        XCTAssertEqual(retry.invalidation(fromCache: true), true)
+        let recoveredFailure = retry.failed()
+        XCTAssertEqual(recoveredFailure.delay, .seconds(1))
+        XCTAssertTrue(recoveredFailure.invalidates)
+    }
+
+    @MainActor
+    func testRosterRetryResetsOnConfirmedSnapshotOrScopeChange() {
+        var roster = TeamsWorkspace.ListenerRetry()
+        XCTAssertTrue(roster.failed().invalidates)
+        XCTAssertFalse(roster.failed().invalidates)
+        roster.reset()
+        XCTAssertTrue(roster.failed().invalidates)
+        XCTAssertEqual(roster.failed().delay, .seconds(2))
+    }
+
+    func testStreamAndRosterRetriesDistinguishTemporaryFirestoreFailures() {
+        func failure(_ code: FirestoreErrorCode.Code, domain: String = FirestoreErrorDomain) -> Error {
+            NSError(domain: domain, code: code.rawValue)
+        }
+        XCTAssertTrue(TeamsWorkspace.ListenerRetry.allows(failure(.unavailable)))
+        XCTAssertTrue(TeamsWorkspace.ListenerRetry.allows(failure(.deadlineExceeded)))
+        XCTAssertFalse(TeamsWorkspace.ListenerRetry.allows(failure(.permissionDenied)))
+        XCTAssertFalse(TeamsWorkspace.ListenerRetry.allows(failure(.unauthenticated)))
+        XCTAssertFalse(TeamsWorkspace.ListenerRetry.allows(failure(.failedPrecondition)))
+        XCTAssertFalse(TeamsWorkspace.ListenerRetry.allows(failure(.unavailable, domain: "other")))
+    }
+
+    @MainActor
+    func testOutboxEchoSurvivesSwitchingChatsUntilTheOwnMessageArrives() throws {
+        var echoes = TeamMessageEchoes()
+        let intent = TeamMessageIntent(teamId: "team_one", generation: 1, conversationId: "chat_one",
+                                       messageId: "message_one", changeId: "change_one", operation: "create", text: "Hello", replyTo: nil)
+        func message(from uid: String) throws -> TeamMessage {
+            try TeamMessagingModel.decodeMessage(documentID: "message_one", data: [
+                "seq": 1, "author": ["kind": "user", "uid": uid], "kind": "text", "text": "Hello",
+                "changeSeq": 1, "changeId": "change_one",
+            ])
+        }
+        XCTAssertEqual(echoes.visible("chat_one", pending: [intent], messages: [], uid: "sender").map(\.acknowledged), [false])
+        echoes.accept(intent, messages: [], uid: "sender")
+        XCTAssertEqual(echoes.visible("chat_one", pending: [intent], messages: [], uid: "sender").map(\.acknowledged), [true])
+        XCTAssertTrue(echoes.visible("chat_two", pending: [], messages: [], uid: "sender").isEmpty)
+        XCTAssertEqual(echoes.visible("chat_one", pending: [], messages: [], uid: "sender").map(\.acknowledged), [true])
+        let other = try message(from: "someone_else")
+        echoes.confirm("chat_one", messages: [other], uid: "sender")
+        XCTAssertEqual(echoes.visible("chat_one", pending: [], messages: [other], uid: "sender").map(\.id), [intent.id])
+        let canonical = try message(from: "sender")
+        echoes.confirm("chat_one", messages: [canonical], uid: "sender")
+        XCTAssertTrue(echoes.visible("chat_one", pending: [], messages: [], uid: "sender").isEmpty)
+        echoes.accept(intent, messages: [canonical], uid: "sender")
+        XCTAssertTrue(echoes.visible("chat_one", pending: [], messages: [canonical], uid: "sender").isEmpty)
+    }
+
     @MainActor
     func testFirestoreMessageKeepsTheDatasetAttachment() throws {
         let message = try TeamMessagingModel.decodeMessage(documentID: "share_orders", data: [
@@ -59,12 +188,80 @@ final class TeamsTests: XCTestCase {
     }
 
     func testOnlyMembershipFailuresMeanTheTeamIsGone() {
-        for code in ["MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED", "CONVERSATION_REQUIRED"] {
+        for code in ["MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED"] {
             XCTAssertTrue(TeamsErrors.isMembershipLoss(code), code)
         }
-        for code in ["SERVICE_UNAVAILABLE", "BOT_USE_REQUIRED", "INVALID_DATA", "MESSAGE_LISTENER_FAILED", ""] {
+        for code in ["CONVERSATION_REQUIRED", "STALE_CHANNEL_MEMBERSHIP", "SERVICE_UNAVAILABLE", "BOT_USE_REQUIRED", "INVALID_DATA", "MESSAGE_LISTENER_FAILED", ""] {
             XCTAssertFalse(TeamsErrors.isMembershipLoss(code), code)
         }
+    }
+
+    func testDeniedChannelSendPreservesPendingSendInAnotherConversation() throws {
+        let denied = TeamMessageIntent(teamId: "team_one", generation: 1, conversationId: "channel_one",
+            messageId: "message_one", changeId: "change_one", operation: "create", text: "First", replyTo: nil, leaseUntil: 10)
+        let pending = TeamMessageIntent(teamId: "team_one", generation: 1, conversationId: "channel_two",
+            messageId: "message_two", changeId: "change_two", operation: "create", text: "Second", replyTo: nil)
+        var projection = TeamMessageProjection(version: 1, uid: "owner", teamId: "team_one", generation: 1, outbox: [denied, pending])
+        projection.recordSendFailure(denied.id, code: "CONVERSATION_REQUIRED", terminal: true)
+        let saved = try JSONDecoder().decode(TeamMessageProjection.self, from: JSONEncoder().encode(projection))
+        XCTAssertEqual(saved.outbox.first?.error, "CONVERSATION_REQUIRED")
+        XCTAssertNil(saved.outbox.first?.leaseUntil)
+        XCTAssertEqual(saved.outbox.last, pending)
+    }
+
+    func testOnlyFriendBotDMCreationTreatsConversationDenialAsPairLoss() {
+        func creation(_ team: String, _ kind: String) -> TeamMessageCreation {
+            TeamMessageCreation(teamId: team, generation: 1, conversationId: "chat_one", kind: kind,
+                title: "Chat", participantUids: ["owner"], sharedBotIds: ["bot_one"])
+        }
+        XCTAssertTrue(creation("f_friend", "bot_dm").invalidatesPair(after: "CONVERSATION_REQUIRED"))
+        XCTAssertFalse(creation("f_friend", "bot_dm").invalidatesPair(after: "SERVICE_UNAVAILABLE"))
+        XCTAssertFalse(creation("team_one", "bot_dm").invalidatesPair(after: "CONVERSATION_REQUIRED"))
+        XCTAssertFalse(creation("f_friend", "channel").invalidatesPair(after: "CONVERSATION_REQUIRED"))
+    }
+
+    @MainActor
+    func testQueuedChannelModeSurvivesPersistenceAndUsesBothCreateCommands() throws {
+        var intent = TeamMessageIntent(teamId: "team_one", generation: 1, conversationId: "channel_one",
+            messageId: "message_one", changeId: "change_one", operation: "create", text: "Offline text", replyTo: nil, channelMode: "chat")
+        let saved = try JSONDecoder().decode(TeamMessageIntent.self, from: JSONEncoder().encode(intent))
+        XCTAssertEqual(saved.channelMode, "chat")
+        XCTAssertEqual(saved.body["channelMode"] as? String, "chat")
+        intent.targets = ["shared_bot_example"]
+        let submission = try XCTUnwrap(intent.body["payload"] as? [String: Any])
+        XCTAssertEqual(submission["channelMode"] as? String, "chat")
+        try TeamExecutionContract.validate(intent.body)
+    }
+
+    @MainActor
+    func testChannelSnapshotRetainsPostingRuleAndIndependentAdmission() throws {
+        let stored: [String: Any] = [
+            "kind": "channel", "title": "Posts", "participants": ["user:owner"], "lastSeq": 0,
+            "lastChangeSeq": 0, "lastMessage": NSNull(), "memberUids": ["owner"],
+            "posting": ["mode": "posts", "senders": "selected", "selected": ["user:owner"], "replies": "none"],
+            "channelMemberGenerations": ["user:owner": 7], "inviteRevision": 3,
+        ]
+        let projected = stored.filter { TeamMessagingModel.conversationFields.contains($0.key) }
+        let channel = try TeamsPointerParser.parseConversation(id: "channel_one", data: projected, lastReadSeq: 0, millis: { _ in nil })
+        XCTAssertEqual(channel.channelPosting.mode, "posts")
+        XCTAssertEqual(channel.channelGeneration(for: "owner"), 7)
+        XCTAssertEqual(channel.inviteRevision, 3)
+        XCTAssertTrue(channel.channelPosting.allows(principal: "user:owner", replying: false))
+        XCTAssertFalse(channel.channelPosting.allows(principal: "user:owner", replying: true))
+    }
+
+    @MainActor
+    func testFirestoreDecodesChannelPostAndDiscussionMembership() throws {
+        let common: [String: Any] = ["seq": 1, "author": ["kind": "user", "uid": "owner"],
+            "kind": "text", "text": "Post text", "changeSeq": 1, "changeId": "change_one"]
+        let post = try TeamMessagingModel.decodeMessage(documentID: "post_one",
+            data: common.merging(["channelPost": true, "postStats": ["replies": 2, "likes": 1]]) { _, next in next })
+        let reply = try TeamMessagingModel.decodeMessage(documentID: "reply_one",
+            data: common.merging(["postId": "post_one", "replyTo": "post_one"]) { _, next in next })
+        XCTAssertEqual(post.discussionRoot, "post_one")
+        XCTAssertEqual(post.postStats?.replies, 2)
+        XCTAssertEqual(reply.discussionRoot, post.id)
+        XCTAssertNil(try TeamMessagingModel.decodeMessage(documentID: "chat_one", data: common).discussionRoot)
     }
 
     // MARK: Words

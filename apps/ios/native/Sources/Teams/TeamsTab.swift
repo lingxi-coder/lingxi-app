@@ -5,6 +5,7 @@ import UIKit
 enum TeamsRoute: Hashable {
     case conversation(String)
     case details
+    case botDetails(String)
 }
 
 /// The Teams tab (spec §6): the selected team's conversations, a conversation, and the team's details. It reads
@@ -33,14 +34,24 @@ struct TeamsTab: View {
     @State private var inboxService: InboxRef?
     /// What the join sheet starts with: the code of a `team/join` link, else nothing. A link never joins by itself.
     @State private var joinPrefill = ""
+    @State private var channelInvite: ChannelInvitePresentation?
+    @State private var channelInviteTeamCode = ""
+    @State private var navigationRevision = 0
     @State private var scrollToTop = 0
     /// Wide layout: the conversation in the middle pane, and whether the details pane is open.
     @State private var paneConversation = ""
+    @State private var noticeMessageID: String?
     @State private var paneDetails: PaneDetails?
 
     private enum PaneDetails: Equatable {
         case team
+        case bot(String)
         case conversation(String)
+    }
+    private struct ChannelInvitePresentation: Identifiable {
+        let id = UUID()
+        let uid: String
+        let invite: ChannelInviteIntent
     }
     /// The open conversation as `<uid>\n<teamID>\n<conversationID>`. It survives the process being killed (spec §2.3);
     /// it is only restored for the same account and team, and only while the conversation is still in the directory.
@@ -56,6 +67,30 @@ struct TeamsTab: View {
                 if let snapshot = try? TeamsSceneNavigationStore().read(sceneID: id) { storedOpen = snapshot }
                 restoreOpenConversation()
             }.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true))
+            .sheet(item: $channelInvite) { current in
+                let isCurrent = {
+                    channelInvite?.id == current.id && workspace.uid == current.uid && tabs.selected == .teams &&
+                        tabs.channelInvite == nil && tabs.teamInboxRequest == nil && tabs.teamLinkRequest == nil
+                }
+                NativeChannelInvitation(invite: current.invite, teamCode: channelInviteTeamCode, isCurrent: isCurrent, activate: { teamID in
+                    guard isCurrent() else { return }
+                    linkOpenedTeam = teamID
+                    workspace.selectTeam(teamID)
+                }) { teamID, conversationID in
+                    guard isCurrent() else { return }
+                    channelInvite = nil
+                    linkOpenedTeam = teamID
+                    workspace.selectTeam(teamID)
+                    open(conversationID)
+                } close: {
+                    if channelInvite?.id == current.id { channelInvite = nil }
+                }
+            }
+            .onChange(of: tabs.channelInvite, initial: true) { _, _ in consumeChannelInvite() }
+            .onChange(of: workspace.uid) { _, uid in
+                if channelInvite?.uid != uid { channelInvite = nil }
+                if uid != nil { consumeChannelInvite() }
+            }
             .sheet(item: $sheet) { sheetContent($0) }
             .alert(Text("teams_link_unavailable"), isPresented: $linkUnavailable) { Button("common_ok", role: .cancel) {} }
             .sheet(item: $inboxService) { ref in HostedServicesView(inboxDestination: ref) }
@@ -80,6 +115,7 @@ struct TeamsTab: View {
                 consumeInbox()
             }
             .onChange(of: path) { _, routes in
+                navigationRevision += 1
                 reportDepth()
                 guard !wide else { return }
                 let open = routes.compactMap { route -> String? in if case let .conversation(id) = route { id } else { nil } }.first
@@ -87,6 +123,9 @@ struct TeamsTab: View {
                 if open == nil { workspace.openConversation("") }
                 rememberOpen(open)
             }
+            .onChange(of: paneConversation) { _, _ in navigationRevision += 1 }
+            .onChange(of: paneDetails) { _, _ in navigationRevision += 1 }
+            .onChange(of: tabs.selected) { _, _ in navigationRevision += 1 }
             .onChange(of: wide, initial: true) { _, _ in
                 reportDepth()
                 restorePane()
@@ -159,7 +198,7 @@ struct TeamsTab: View {
                     TeamConversationView(
                         conversationID: paneConversation, onGone: { paneConversation = "" },
                         onShowDetails: { paneDetails = .conversation(paneConversation) },
-                        sourceCovered: sheet != nil || inboxService != nil)
+                        sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID)
                         .id(team.id + ":" + paneConversation)
                 }
             }
@@ -169,7 +208,9 @@ struct TeamsTab: View {
                 NavigationStack {
                     switch paneDetails {
                     case .team:
-                        TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { self.paneDetails = nil }, showsClose: true)
+                        TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { self.paneDetails = nil }, showsClose: true, navigationRevision: activeNavigationRevision)
+                    case let .bot(id):
+                        TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { self.paneDetails = nil }, showsClose: true, selectedBotID: id)
                     case let .conversation(id):
                         TeamConversationDetailsSheet(conversationID: id, onClose: { self.paneDetails = nil })
                     }
@@ -191,11 +232,16 @@ struct TeamsTab: View {
     private func destination(_ route: TeamsRoute) -> some View {
         switch route {
         case let .conversation(id):
-            TeamConversationView(conversationID: id, sourceCovered: sheet != nil || inboxService != nil).id(id)
+            TeamConversationView(conversationID: id, sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID).id(id)
         case .details:
-            TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { path = [] })
+            TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { path = [] }, navigationRevision: activeNavigationRevision)
+        case let .botDetails(id):
+            TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { path = [] }, selectedBotID: id)
         }
     }
+
+    private var sourceCovered: Bool { sheet != nil || inboxService != nil || channelInvite != nil }
+    private func activeNavigationRevision() -> Int { tabs.selected == .teams ? navigationRevision : -1 }
 
     // MARK: States without a list
 
@@ -302,14 +348,16 @@ struct TeamsTab: View {
     // MARK: Navigation
 
     private func consumeInbox() {
-        guard workspace.uid != nil, let ref = tabs.teamInboxRequest else { return }
+        guard workspace.uid != nil, let request = tabs.teamInboxRequest else { return }
+        let ref = request.ref
         guard let team = workspace.teams.first(where: { $0.id == ref.sourceId && $0.generation == ref.generation }) else { return }
+        channelInvite = nil
         if workspace.selectedTeamID != team.id {
             workspace.selectTeam(team.id)
             return
         }
         tabs.teamInboxRequest = nil
-        open(ref.conversationId)
+        open(ref.conversationId, verifiedMessageID: request.verifiedMessageID)
     }
 
     /// What a shared link waits on: the request, the team list, the selection, the open team's conversations and Bots.
@@ -328,22 +376,28 @@ struct TeamsTab: View {
                                    directoryFromServer: model?.directoryFromServer ?? false, botsLoaded: model?.botsLoaded ?? false,
                                    bots: model?.bots ?? [], conversations: model?.cache?.conversations ?? []) {
         case .wait: return
-        case .selectTeam: workspace.selectTeam(request.teamID)
+        case .selectTeam:
+            channelInvite = nil
+            workspace.selectTeam(request.teamID)
         case .unavailable:
+            channelInvite = nil
             tabs.teamLinkRequest = nil
             linkUnavailable = true
         case let .open(id):
             tabs.teamLinkRequest = nil
             linkOpenedTeam = workspace.selectedTeamID
             open(id)
-        case .details:
+        case let .botDetails(id):
+            channelInvite = nil
             tabs.teamLinkRequest = nil
             linkOpenedTeam = workspace.selectedTeamID
-            showDetails()
+            if wide { paneDetails = .bot(id) } else { path = [.botDetails(id)] }
         }
     }
 
-    private func open(_ id: String) {
+    private func open(_ id: String, verifiedMessageID: String? = nil) {
+        noticeMessageID = verifiedMessageID
+        channelInvite = nil
         if wide { paneConversation = id } else { path = [.conversation(id)] }
     }
 
@@ -357,6 +411,7 @@ struct TeamsTab: View {
 
     /// Another account or another team: what was open belonged to the old one.
     private func resetNavigation() {
+        noticeMessageID = nil
         path = []
         paneConversation = ""
         paneDetails = nil
@@ -389,10 +444,18 @@ struct TeamsTab: View {
         paneConversation = id
     }
 
+    private func consumeChannelInvite() {
+        guard let uid = workspace.uid, let invite = tabs.channelInvite else { return }
+        tabs.channelInvite = nil
+        channelInviteTeamCode = ""
+        channelInvite = ChannelInvitePresentation(uid: uid, invite: invite)
+    }
+
     /// A `team/join` link opens the join sheet with its code, once someone is signed in. It never joins by itself.
     private func consumeJoinCode() {
         guard workspace.uid != nil, let code = tabs.teamsJoinCode else { return }
         tabs.teamsJoinCode = nil
+        if channelInvite != nil { channelInviteTeamCode = code; return }
         joinPrefill = code
         sheet = .joinTeam
     }

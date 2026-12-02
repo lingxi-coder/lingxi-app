@@ -167,6 +167,20 @@ final class TeamTaskUsageTests: XCTestCase {
         XCTAssertEqual(TeamTaskActions.approvalState(waitId: "wait_2", task: done, viewer: asker, messages: [approved]), .closed)
     }
 
+    func testTranscriptIndexPreservesTheFirstValidDecisionAndAnUnloadedWait() throws {
+        let stray = try message("bot", bot, #","decision":"deny""#)
+        let approved = try message("reply", person, #","decision":"approve""#)
+        let duplicate = try message("reply", person, #","decision":"deny""#)
+        let messages = [stray, approved, duplicate]
+        let transcript = TeamTranscriptIndex(messages)
+        XCTAssertEqual(transcript.messagesByID["reply"], approved)
+        XCTAssertEqual(transcript.streamMessages, messages.map(StreamMessage.init))
+        XCTAssertEqual(TeamTaskActions.approvalState(waitId: "wait_1", task: nil, viewer: asker,
+                                                    messages: transcript.messagesByWait["wait_1"] ?? []), .approved(uid: "asker"))
+        XCTAssertEqual(TeamTaskActions.approvalState(waitId: "not-loaded", task: nil, viewer: asker,
+                                                    messages: transcript.messagesByWait["not-loaded"] ?? []), .closed)
+    }
+
     func testARequestIsShownOnlyWhenEveryChangeCanBeSaidInWords() throws {
         let changes = #"[{"op":"add","text":"Bread"},{"op":"update","itemId":"item_0001","done":true,"item":"Milk"},{"op":"remove","itemId":"item_0002","item":null}]"#
         let request = try XCTUnwrap(try message("request", bot, #","approval":{"title":"Groceries","changes":"# + changes + "}").approvalRequest)

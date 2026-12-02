@@ -35,3 +35,46 @@ test('Teams transport never redirects credentials and preserves server errors', 
   await assert.rejects(request('', { action: 'leave' }), { code: 'STALE_MEMBERSHIP', status: 409 });
   assert.equal(options?.redirect, 'error'); assert.equal(options?.cache, 'no-store');
 });
+
+test('Teams cancellation during credential lookup releases the request before the provider settles', async () => {
+  const controller = new AbortController(), cancellation = new Error('Preview closed');
+  let credentials = 0, fetched = 0;
+  let finish!: (value: string) => void;
+  const request = teamsTransport('https://fixture.invalid', () => {
+    credentials++;
+    return new Promise(resolve => { finish = resolve; });
+  }, async () => { fetched++; return Response.json({}); });
+  const pending = request('/messages', { action: 'readAttachmentParts' }, controller.signal);
+  assert.equal(credentials, 1);
+  controller.abort(cancellation);
+  await assert.rejects(pending, error => error === cancellation);
+  finish('late-token');
+  await assert.rejects(request('', undefined, controller.signal), error => error === cancellation);
+  assert.equal(credentials, 1, 'a previously aborted request skips credential lookup');
+  assert.equal(fetched, 0);
+});
+
+test('Teams starts the route deadline before credentials and keeps it for the HTTP request', async context => {
+  const budgets: number[] = [], deadlines: AbortController[] = [];
+  context.mock.method(AbortSignal, 'timeout', (milliseconds: number) => {
+    budgets.push(milliseconds);
+    const deadline = new AbortController();
+    deadlines.push(deadline);
+    return deadline.signal;
+  });
+  const deadlineError = new DOMException('Deadline elapsed', 'TimeoutError');
+  const stalled = teamsTransport('https://fixture.invalid', () => new Promise(() => {}), async () => {
+    throw new Error('Credential timeout must occur before fetch');
+  });
+  const waiting = stalled();
+  assert.deepEqual(budgets, [20_000]);
+  deadlines[0]!.abort(deadlineError);
+  await assert.rejects(waiting, error => error === deadlineError);
+
+  const ready = teamsTransport('https://fixture.invalid', async () => 'attachment-token', async (_url, options) => {
+    assert.equal(options?.signal, deadlines[1]!.signal);
+    return Response.json({ complete: true });
+  });
+  assert.deepEqual(await ready('/messages', { action: 'readAttachmentParts' }), { complete: true });
+  assert.deepEqual(budgets, [20_000, 90_000]);
+});

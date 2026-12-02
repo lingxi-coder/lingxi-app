@@ -429,7 +429,10 @@ struct TeamMessageFilesView: View {
             }
         }
         .quickLookPreview($preview)
-        .onDisappear { openingTask?.cancel() }
+        .onDisappear { closePreview() }
+        .onChange(of: context.model.mayDisplayConversation(context.conversation.id)) { _, allowed in
+            if !allowed { closePreview() }
+        }
         .inboxReadCovered(preview != nil || takingBack != nil)
         .onChange(of: preview) { old, new in if new == nil, let old { TeamFileStore.remove(old) } }
         .confirmationDialog(Text("teams_file_take_back_confirm \(takingBack?.name ?? "")"), isPresented: Binding(get: { takingBack != nil }, set: { if !$0 { takingBack = nil } }),
@@ -441,6 +444,13 @@ struct TeamMessageFilesView: View {
         } message: { _ in
             Text("teams_file_take_back_detail")
         }
+    }
+
+    private func closePreview() {
+        openingTask?.cancel()
+        if let preview { TeamFileStore.remove(preview) }
+        preview = nil
+        takingBack = nil
     }
 
     private func takenBack(_ file: TeamMessageAttachment) -> some View {
@@ -540,11 +550,18 @@ private struct TeamInlinePicture: View {
         .accessibilityHidden(true)
         .task(id: file.attachmentId) {
             if let known = model.pictures.object(forKey: file.attachmentId as NSString) { image = known; return }
-            guard let data = try? await model.download(file),
-                  let small = await Task.detached(priority: .utility, operation: { TeamPictures.small(data, side: 720) }).value else {
+            guard let data = try? await model.download(file) else {
                 failed = !Task.isCancelled; return
             }
+            let thumbnail = await withTaskGroup(of: CGImage?.self) { group in
+                _ = group.addTaskUnlessCancelled(priority: .utility) {
+                    guard !Task.isCancelled else { return nil }
+                    return TeamPictures.small(data, side: 720)
+                }
+                return await group.next() ?? nil
+            }
             guard !Task.isCancelled else { return }
+            guard let small = thumbnail else { failed = true; return }
             model.pictures.setObject(small, forKey: file.attachmentId as NSString)
             image = small
         }

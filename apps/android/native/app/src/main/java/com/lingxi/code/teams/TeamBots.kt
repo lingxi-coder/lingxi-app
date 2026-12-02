@@ -160,10 +160,17 @@ internal object TeamTaskActions {
         return if (reply.decision == true) TeamApprovalState.Approved(reply.authorUid) else TeamApprovalState.Declined(reply.authorUid)
     }
     /** The wait a reply to [message] would answer: [message] is a Bot's question whose task still waits for the viewer. */
-    fun answerableWait(message: TeamMessage?, tasks: List<TeamTask>, viewer: TeamMemberRef?, pendingWaitIds: Set<String>): String? {
+    fun answerableWait(message: TeamMessage?, tasks: List<TeamTask>, viewer: TeamMemberRef?, pendingWaitIds: Set<String>): String? =
+        answerableMessageWait(message, viewer, pendingWaitIds) { id -> tasks.firstOrNull { it.taskId == id } }
+
+    fun answerableWait(message: TeamMessage?, tasks: Map<String, TeamTask>, viewer: TeamMemberRef?, pendingWaitIds: Set<String>): String? =
+        answerableMessageWait(message, viewer, pendingWaitIds, tasks::get)
+
+    private inline fun answerableMessageWait(message: TeamMessage?, viewer: TeamMemberRef?, pendingWaitIds: Set<String>, task: (String) -> TeamTask?): String? {
         val waitId = message?.waitId ?: return null
-        if (message.authorKind == "user" || message.taskId == null) return null
-        return answerableWait(tasks.firstOrNull { it.taskId == message.taskId }, viewer, pendingWaitIds).takeIf { it == waitId }
+        val taskId = message.taskId ?: return null
+        if (message.authorKind == "user") return null
+        return answerableWait(task(taskId), viewer, pendingWaitIds).takeIf { it == waitId }
     }
     /** The waits whose answers are saved on this device and not yet confirmed. */
     fun pendingWaitIds(outbox: List<JSONObject>): Set<String> =
@@ -263,6 +270,7 @@ internal object TeamExecutionContract {
             !id(v.opt("commandId")) || !id(v.opt("teamId"))) fail()
         val p = v.optJSONObject("payload") ?: fail()
         fun shape(required: Set<String>, optional: Set<String> = emptySet()) { if (!p.keysSet().containsAll(required) || !((required + optional).containsAll(p.keysSet()))) fail() }
+        if (p.has("channelGeneration") && !integer(p.opt("channelGeneration"), 1)) fail()
         fun requireId(key: String) { if (!id(p.opt(key))) fail() }
         fun ids(key: String, minimum: Int = 1, maximum: Int = 8) {
             val a = p.optJSONArray(key) ?: fail(); val values = (0 until a.length()).map { a.get(it) }
@@ -342,13 +350,13 @@ internal object TeamExecutionContract {
             }
             "cancelTask" -> { shape(setOf("taskId")); requireId("taskId") }
             "answerWait" -> {
-                shape(setOf("conversationId", "waitId", "messageId", "changeId", "text"), setOf("formats"))
+                shape(setOf("conversationId", "waitId", "messageId", "changeId", "text"), setOf("formats", "channelGeneration"))
                 listOf("conversationId", "waitId", "messageId", "changeId").forEach(::requireId)
                 val text = p.opt("text") as? String ?: fail(); if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > 8192) fail()
                 formats(text)
             }
             "decideWait" -> {
-                shape(setOf("conversationId", "waitId", "messageId", "changeId", "decision"))
+                shape(setOf("conversationId", "waitId", "messageId", "changeId", "decision"), setOf("channelGeneration"))
                 listOf("conversationId", "waitId", "messageId", "changeId").forEach(::requireId)
                 if ((p.opt("decision") as? String) !in setOf("approve", "deny")) fail()
             }
@@ -383,8 +391,9 @@ internal object TeamExecutionContract {
             }
             "submit" -> {
                 // A message that asks Bots, carries files, or both.
-                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities"))
+                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration"))
                 listOf("conversationId", "messageId", "changeId").forEach(::requireId)
+                if (p.has("channelMode") && p.optString("channelMode") !in setOf("chat", "posts")) fail()
                 val files = p.has("attachments")
                 ids("targets", if (files) 0 else 1)
                 if (files) ids("attachments", maximum = TeamAttachments.MESSAGE_FILES)
@@ -394,7 +403,7 @@ internal object TeamExecutionContract {
                 mentions(text)
             }
             "createUpload" -> {
-                shape(setOf("conversationId", "uploadId", "name", "mime", "byteLength", "sha256")); requireId("conversationId"); requireId("uploadId")
+                shape(setOf("conversationId", "uploadId", "name", "mime", "byteLength", "sha256"), setOf("channelGeneration")); requireId("conversationId"); requireId("uploadId")
                 val name = p.opt("name") as? String ?: fail(); val digest = p.opt("sha256") as? String ?: fail()
                 if (name != TeamAttachments.name(name) || p.opt("mime") !in TeamAttachments.TYPES || !integer(p.opt("byteLength"), 1) ||
                     (p.opt("byteLength") as Number).toLong() > TeamAttachments.FILE_BYTES || !Regex("^[a-f0-9]{64}$").matches(digest)) fail()
@@ -412,7 +421,7 @@ internal object TeamExecutionContract {
             }
             "finalizeUpload", "cancelUpload" -> { shape(setOf("uploadId")); requireId("uploadId") }
             "readAttachmentParts" -> { shape(setOf("attachmentId", "index")); requireId("attachmentId"); if (partIndex(p.opt("index")) == null) fail() }
-            "revokeAttachment" -> { shape(setOf("attachmentId", "changeId")); requireId("attachmentId"); requireId("changeId") }
+            "revokeAttachment" -> { shape(setOf("attachmentId", "changeId"), setOf("channelGeneration")); requireId("attachmentId"); requireId("changeId") }
             "createConversation" -> {
                 shape(setOf("conversationId", "kind", "title", "participantUids", "sharedBotIds")); requireId("conversationId"); ids("sharedBotIds")
                 if (p.opt("kind") !in setOf("bot_dm", "group", "channel")) fail()

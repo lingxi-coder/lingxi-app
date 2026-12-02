@@ -68,21 +68,36 @@ async function load(tx, team, identity, taskId, now) {
   if (task.state !== 'awaiting_approval' || !draft) deny(409, closed(task));
   // The time is up even if the job that ends the task has not run yet.
   if (draft.expiresAt <= now) deny(409, 'REPLY_EXPIRED');
+  if (!ownerOf(bot, task.maintainer)) deny(403, 'MAINTAINER_REQUIRED');
   return { task, bot, draft };
 }
 
+async function heldOutputGate(store, tx, team, task, bot, result) {
+  if (!store.requesterAuthorized(bot, task)) return null;
+  try { return await store.outputGate(tx, team, task, bot, result); }
+  catch (error) { if (!(error instanceof SharedBotError && error.code === 'TASK_REVOKED')) throw error; return null; }
+}
+
+export async function visibleHeldReply(store, tx, team, task, bot, draft, uid, now) {
+  if (task?.state !== 'awaiting_approval' || !draft || task.heldAt !== draft.heldAt || draft.expiresAt <= now || task.deadline <= now
+    || task.cancelRequestedAt || draft.conversationId !== task.conversationId || draft.messageId !== task.messageId
+    || !ownerOf(bot, task.maintainer) || task.maintainer.uid !== uid) return null;
+  const gate = await heldOutputGate(store, tx, team, task, bot, draft.result);
+  return gate?.allowed && gate.c.memberUids.includes(uid) ? gate.c : null;
+}
+
 /** The replies of one of their Bots that wait for the maintainer, newest first, optionally in one Chat: the draft itself, which no one else is shown. */
-export async function listHeldReplies(_store, { tx, team, identity, command: { payload: p }, now }) {
+export async function listHeldReplies(store, { tx, team, identity, command: { payload: p }, now }) {
   const bot = (await tx.get(team.collection('sharedBots').doc(p.sharedBotId))).data();
   if (!bot || !ownerOf(bot, identity)) deny(403, 'MAINTAINER_REQUIRED');
   // One field each, so that no composite index is needed: a Chat holds a handful of drafts, which are told apart by Bot here.
   const query = team.collection('heldReplies').where(p.conversationId ? 'conversationId' : 'sharedBotId', '==', p.conversationId ?? p.sharedBotId);
   const drafts = (await tx.get(query.limit(listLimit))).docs.map(doc => doc.data()).filter(draft => draft.sharedBotId === p.sharedBotId && draft.expiresAt > now);
-  const chats = drafts.length ? await tx.getAll(...drafts.map(draft => team.collection('conversations').doc(draft.conversationId))) : [];
-  // A Chat the maintainer does not read is not theirs to be shown a draft of.
+  const tasks = drafts.length ? await tx.getAll(...drafts.map(draft => team.collection('tasks').doc(draft.taskId))) : [];
+  const chats = await Promise.all(drafts.map((draft, i) => visibleHeldReply(store, tx, team, tasks[i].data(), bot, draft, identity.uid, now)));
   const replies = drafts.flatMap((draft, i) => {
-    const chat = chats[i].data();
-    return chat?.memberUids?.includes(identity.uid) ? [{ taskId: draft.taskId, conversationId: draft.conversationId, messageId: draft.messageId, requester: draft.requester,
+    const chat = chats[i];
+    return chat ? [{ taskId: draft.taskId, conversationId: draft.conversationId, messageId: draft.messageId, requester: draft.requester,
       unasked: draft.unasked, heldAt: draft.heldAt, expiresAt: draft.expiresAt, text: draft.result.text, ...(draft.result.document ? { document: draft.result.document } : {}),
       ...(chat.title ? { conversationTitle: chat.title } : {}) }] : [];
   });
@@ -98,12 +113,8 @@ export async function approveReply(store, { tx, team, identity, command: { paylo
   const { task, bot, draft } = await load(tx, team, identity, p.taskId, now);
   const edited = p.text !== undefined && p.text !== draft.result.text;
   const result = { ...draft.result, taskId: task.taskId, ...(edited ? { text: p.text } : {}) };
-  let gate = null;
-  if (store.requesterAuthorized(bot, task)) {
-    try { gate = await store.outputGate(tx, team, task, bot, result); }
-    catch (error) { if (!(error instanceof SharedBotError && error.code === 'TASK_REVOKED')) throw error; }
-  }
-  if (!gate) {
+  const gate = await heldOutputGate(store, tx, team, task, bot, result);
+  if (!gate?.c.memberUids.includes(identity.uid)) {
     // The run that waits for this reply (Bot v3 B8) is told the Bot did not finish; it is not left to wait for a reply that will never come.
     const waiting = await handBackOf(tx, team, task);
     endHeld(tx, team, task, now, 'revoked');

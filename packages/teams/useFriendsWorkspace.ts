@@ -21,7 +21,7 @@ const noSnapshot = (): FriendsSnapshot | undefined => undefined;
  * `teams` is the same account's Teams API, which carries the chat's messages.
  */
 export function useFriendsWorkspace(api: FriendsApi | undefined, teams: TeamsApi | undefined, uid: string | undefined, options: FriendsWorkspaceOptions = {}): UseFriends {
-  const [workspace, setWorkspace] = useState<FriendsWorkspace>();
+  const [openedWorkspace, setWorkspace] = useState<FriendsWorkspace>();
   const opening = useRef(options);
   opening.current = options;
   useEffect(() => {
@@ -30,6 +30,7 @@ export function useFriendsWorkspace(api: FriendsApi | undefined, teams: TeamsApi
     setWorkspace(opened);
     return () => { opened.close(); setWorkspace(current => current === opened ? undefined : current); };
   }, [api, teams, uid]);
+  const workspace = openedWorkspace?.uid === uid && openedWorkspace?.api === api && openedWorkspace?.teams === teams ? openedWorkspace : undefined;
   const snapshot = useSyncExternalStore<FriendsSnapshot | undefined>(workspace ? workspace.subscribe : noSubscription, workspace ? workspace.getSnapshot : noSnapshot);
   return { workspace, snapshot, signedIn: !!api && !!teams && !!uid };
 }

@@ -357,7 +357,9 @@ one-line excerpt), so a list never loads message history:
   `string.size()` counts UTF-16 units. Rules cannot recompute the excerpt from the
   text, so a direct SDK write is held to shape and length only. The shipped
   clients mutate through the HTTP route, which runs the same transaction as the
-  Admin SDK.
+  Admin SDK. A legacy SDK recall is available for plain messages without a Bot
+  reply round. The HTTP transaction handles recalls that must also withdraw
+  files or shares, update reply counts, or cancel queued Bot work.
 
 Ordinary clients listen directly to the full selected message query. The SDK
 maintains its own persistent cache and resume state; there is no application

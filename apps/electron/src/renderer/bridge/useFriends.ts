@@ -1,9 +1,9 @@
 import { DESKTOP_BRIDGE_GLOBAL } from '../../shared/desktopBridge';
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { FriendApiError, type DesktopFriendsApi, type FriendsApi, type FriendsCommand, type FriendsResult } from '../../../../../packages/teams/friends';
 import { useFriendsWorkspace, type UseFriends } from '../../../../../packages/teams/useFriendsWorkspace';
 import { useAccountState } from './useAccountState';
-import { desktopTeamsApi } from './useTeams';
+import { desktopTeamsApi, holdDesktopTeamsOutbox } from './desktopTeamsApi';
 
 /** The renderer's `FriendsApi` over the preload bridge, for one account. */
 export function desktopFriendsApi(desktop: DesktopFriendsApi, uid: string): FriendsApi {
@@ -36,5 +36,8 @@ export function useFriends(): UseFriends {
   const uid = state?.user?.uid;
   const api = useMemo(() => bridge?.friends && uid ? desktopFriendsApi(bridge.friends, uid) : undefined, [bridge, uid]);
   const teams = useMemo(() => bridge?.teams && uid ? desktopTeamsApi(bridge.teams, uid) : undefined, [bridge, uid]);
+  useEffect(() => {
+    if (bridge?.teams && uid && teams) return holdDesktopTeamsOutbox(bridge.teams, uid, teams);
+  }, [bridge, uid, teams]);
   return useFriendsWorkspace(api, teams, uid);
 }

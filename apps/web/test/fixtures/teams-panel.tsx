@@ -1,6 +1,8 @@
 import { useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
+import { loadTeamsCatalog } from '../../src/teams/locale';
 import { ChatTopbarTarget } from '../../../../packages/teams/ChatTopbar';
+import { CHANNEL_DUTIES, DEFAULT_POSTING } from '../../../../packages/teams/channel-settings';
 import { TeamsWorkspace } from '../../../../packages/teams/workspace';
 import { TeamPane } from '../../src/chat/panes/TeamPane';
 import { TeamsWorkspaceLayout } from '../../src/teams/TeamsWorkspaceView';
@@ -13,12 +15,31 @@ import '../../src/chat/chat.css';
 const teamId = 'team-aaaa' + (new URLSearchParams(window.location.search).get('fixture') ?? '');
 const channel = 'general';
 const fake = new FakeTeams();
+const memberViewer = new URLSearchParams(window.location.search).get('viewer') === 'member';
+const fallback = fake.messages;
+fake.messages = async <T,>(command: import('../../../../packages/teams/messages').MessageCommand) => {
+  if (command.action !== 'channelSettings') return fallback<T>(command);
+  const { request } = command;
+  if (request.op === 'directory') return { channels: [{ id: 'directory-room', title: 'Design directory',
+    description: 'Review drafts', visibility: 'directory', admission: 'approval' }] } as T;
+  if (request.op === 'myApplications') return { applications: [] } as T;
+  if (request.op === 'applications') return { applications: [] } as T;
+  if (request.op === 'get') {
+    const row = fake.conversations.get(command.teamId)?.find(item => item.id === request.conversationId);
+    if (!row) throw new Error('CHANNEL_UNAVAILABLE');
+    return { channel: { id: row.id, title: row.title, description: row.description ?? '', visibility: row.visibility ?? 'invite',
+      admission: row.admission ?? 'direct', posting: row.posting ?? DEFAULT_POSTING },
+    invites: [], members: ['alice', 'bob'], grants: {}, assign: !memberViewer, duties: memberViewer ? [] : CHANNEL_DUTIES, delegate: false } as T;
+  }
+  return { ok: true } as T;
+};
+
 const friendFixture = new FakeFriends();
 friendFixture.lookup({ uid: 'bob' });
 const friends = friendFixture.api;
-fake.teams = [team(teamId, { role: 'owner', name: 'Fieldwork Studio — a long team name for narrow panels' })];
+fake.teams = [team(teamId, { role: memberViewer ? 'member' : 'owner', name: 'Fieldwork Studio — a long team name for narrow panels' })];
 fake.details.set(teamId, { team: fake.teams[0], members: members('alice', 'bob', 'carol'), invites: [] });
-fake.bots = [botCard({ examples: ['Draft a progress update'] })];
+fake.bots = [botCard({ ...(memberViewer ? { maintainer: { uid: 'bob', generation: 1 } } : {}), examples: ['Draft a progress update'] })];
 fake.conversations.set(teamId, [
   conversation(channel, { title: 'General project discussion and planning', participants: ['user:alice', 'user:bob', 'shared_bot:assistant-fixture'], lastSeq: 1, lastReadSeq: 1 }),
   conversation('design', { title: 'Design reviews' }),
@@ -69,4 +90,4 @@ function App() {
     </main>
   </div>;
 }
-createRoot(document.getElementById('root')!).render(<App />);
+void loadTeamsCatalog('en').then(() => createRoot(document.getElementById('root')!).render(<App />));

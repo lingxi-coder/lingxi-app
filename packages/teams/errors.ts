@@ -12,8 +12,11 @@ const membership: Record<string, TeamsKey> = {
   TEAM_LIMIT: tk('tw_error_team_limit'),
   MEMBER_LIMIT: tk('friends_error_member_limit'),
   TEAM_PROFILE_CHANGED: tk('tw_team_profile_changed'),
-  TEAM_AVATAR_INVALID: tk('tw_team_avatar_invalid'),
+  TEAM_AVATAR_INVALID: tk('teams_settings_team_avatar_invalid'),
   TEAM_MEMBER_HAS_BOTS: tk('tw_team_remove_bots_first'),
+  TEAM_LEAVE_HAS_BOTS: tk('teams_leave_team_bots'),
+  DUTIES_CHANGED: tk('teams_settings_duties_changed'),
+  TEAM_MEMBERSHIP_CLEANUP_PENDING: tk('teams_settings_membership_cleanup_pending'),
   BOT_REVISION_CONFLICT: tk('tw_team_remove_bot_changed'),
 };
 
@@ -32,6 +35,8 @@ export function messageErrorText(code: string, locale: string): string {
     return t('teams_messages_storage_error');
   }
   switch (code) {
+    case 'STALE_CHANNEL_MEMBERSHIP':
+      return t('teams_settings_channel_membership_changed');
     case 'CHANNEL_POSTING_DENIED':
       return t('tw_channel_posting_changed');
     case 'CHANNEL_POST_REQUIRED':
@@ -41,6 +46,7 @@ export function messageErrorText(code: string, locale: string): string {
       return t('teams_error_mention_target');
     case 'BOT_USE_REQUIRED':
     case 'BOT_PARTICIPANT_REQUIRED':
+    case 'BOT_MAINTAINER_CHANGED':
     case 'INVALID_BOT_TARGET':
       return t('teams_error_bot_access_changed');
     case 'AUTO_REPLY_REVISION_CONFLICT':

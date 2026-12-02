@@ -1,6 +1,7 @@
 import type { InboxWatch } from './controller.js';
-import type { Firestore } from 'firebase/firestore';
+import type { Firestore, QuerySnapshot } from 'firebase/firestore';
 import type { InboxRowChange, InboxSignalSnapshot, NotificationBadgeChange, NotificationBadgeSnapshot } from './contracts.js';
+import { listenWithRetry } from '../teams/firestore-listener.mjs';
 
 /** Each account has sixteen dirty stamps and sixteen badge shards. Rows are served through the authorized list endpoint. */
 export function watchInbox(
@@ -15,13 +16,20 @@ export function watchInbox(
 ): () => void {
   const source = (name: string) => sdk.query(sdk.collection(db, 'users', uid, name), sdk.limit(16));
   const fail = (value: { code: string }) => error(new Error(value.code));
-  const stopSignals = sdk.onSnapshot(
-    source('inboxSignals'),
-    { includeMetadataChanges: !!connection },
-    (snap) => {
-      const online = !snap.metadata.fromCache;
-      connection?.(online);
-      if (!online || snap.metadata.hasPendingWrites) return;
+  const signalsQuery = source('inboxSignals');
+  const badgesQuery = source('inboxBadges');
+  let signalsOnline = false, badgeFailed = false;
+  let reportedOnline: boolean | undefined;
+  const reportConnection = () => {
+    const online = signalsOnline && !badgeFailed;
+    if (online !== reportedOnline) { reportedOnline = online; connection?.(online); }
+  };
+  const stopSignals = listenWithRetry<QuerySnapshot>(
+    (next, failed) => sdk.onSnapshot(signalsQuery, { includeMetadataChanges: true }, next, failed),
+    (snap, recovered) => {
+      signalsOnline = !snap.metadata.fromCache && !snap.metadata.hasPendingWrites;
+      reportConnection();
+      if (!signalsOnline) return;
       const signals: InboxSignalSnapshot = {};
       for (const doc of snap.docs) {
         const { revision, historyFloor, changes, assistantRevision } = doc.data();
@@ -33,14 +41,14 @@ export function watchInbox(
             ...(Number.isSafeInteger(assistantRevision) && assistantRevision >= 0 ? { assistantRevision } : {}),
           };
       }
+      if (recovered) dirty();
       dirty(signals);
     },
-    fail,
+    failure => { signalsOnline = false; reportConnection(); fail(failure); },
   );
-  const stopBadges = sdk.onSnapshot(
-    source('inboxBadges'),
-    { includeMetadataChanges: !!messageBadge },
-    (snap) => {
+  const stopBadges = listenWithRetry<QuerySnapshot>(
+    (next, failed) => sdk.onSnapshot(badgesQuery, { includeMetadataChanges: true }, next, failed),
+    (snap, recovered) => {
       badge(snap.docs.reduce((sum, doc) => sum + Math.max(0, Number(doc.data().count) || 0), 0));
       if (messageBadge && !snap.metadata.fromCache) {
         const ready = snap.docs.some(doc => doc.id === '0' && doc.data().messageUnreadReady === true);
@@ -48,8 +56,9 @@ export function watchInbox(
           ? snap.docs.reduce((sum, doc) => sum + (Number(doc.data().messageUnreadCount) || 0), 0)
           : undefined);
       }
+      if (recovered) { badgeFailed = false; reportConnection(); dirty(); }
     },
-    fail,
+    failure => { badgeFailed = true; reportConnection(); fail(failure); },
   );
   return () => {
     stopSignals();
@@ -69,7 +78,10 @@ export function shareInboxWatch(watch: InboxWatch): InboxWatch {
     views.add(view);
     if (!stop) {
       stop = watch(
-        value => { signals = value; for (const listener of views) listener[0](value); },
+        value => {
+          if (value) { signals = value; if (connection) failure = undefined; }
+          for (const listener of views) listener[0](value);
+        },
         value => { badge = value; for (const listener of views) listener[1](value); },
         error => { failure = error; for (const listener of views) listener[2](error); },
         value => {

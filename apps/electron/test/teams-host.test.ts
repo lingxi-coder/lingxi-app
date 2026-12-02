@@ -286,8 +286,11 @@ test('restart reconciles an acknowledged publication candidate without a second 
  const f=fixture(t);let probes=0;(f.connector as any).options.validateModel=async()=>{probes++;};const original=f.mock.service.hostMessages.bind(f.mock.service);let fail=true;
  f.mock.service.hostMessages=async(c,command)=>{const result=await original(c,command);if(command.action==='publishSharedBot'&&fail){fail=false;f.connector.close();throw Error('SERVICE_UNAVAILABLE');}return result;};
  await assert.rejects(f.connector.publishLocalBot('owner',f.input),/SERVICE_UNAVAILABLE/);assert.deepEqual(await f.privateStore.bindings('owner'),[]);
+ const recoveryStart=f.mock.commands.length;
  const restarted=new TeamConnector({...((f.connector as any).options)});t.after(()=>restarted.close());await restarted.idle();
  const binding=(await f.privateStore.bindings('owner'))[0]!;assert.equal(binding.publicationId,f.input.publicationId);assert.equal(binding.revision,1);assert.ok(binding.accountEpoch>1);assert.equal(probes,1);
+ assert.deepEqual(f.mock.commands.slice(recoveryStart).map(command=>command.action).filter(action=>action==='listSharedBots'||action==='publishSharedBot'),
+  ['listSharedBots','publishSharedBot','listSharedBots'],'recovery confirms the replay and reuses the fresh directory for discovery');
 });
 test('lost delivery ACK survives host restart and account activation without a new model call',async t=>{
  let modelCalls=0;const f=fixture(t,async o=>{if(o.bootstrap.type==='inspect_scope')return {status:'inspected',cursor};if(o.bootstrap.type==='inspect_result')return {status:'not_found',cursor};modelCalls++;return {status:'completed',cursor,text:'Exact durable reply',finishedAt:Date.now(),usage:{status:'partial',inputTokens:17,outputTokens:5}};});
@@ -389,9 +392,9 @@ test('a fromCache snapshot reaches listeners but never revokes the host; an acco
  let uid='owner',epoch=0,notify=()=>{},revokes=0,snapshotCallback:((s:{metadata:{fromCache:boolean}})=>void)|undefined;
  const service=new TeamsService({snapshot:()=>({user:{uid}}),sessionEpoch:()=>epoch,getIdToken:async()=>'',onChanged:cb=>{notify=cb;return()=>{};}},{});t.after(()=>service.close());
  (service as any).session={db:{},close:async()=>{}};(service as any).sdk={collection:()=>({}),onSnapshot:(_c:unknown,_o:unknown,next:typeof snapshotCallback)=>{snapshotCallback=next;return()=>{};}};
- (service as any).request=async()=>({team:{generation:1}});
+ (service as any).request=async()=>({teams:[]});
  service.attachHost({localBots:async()=>[],selectSharedFiles:async()=>[],publishLocalBot:async()=>({sharedBotId,revision:1}),revoke:()=>{revokes++;},stopBinding:()=>{},close:()=>{}});
- const events:any[]=[];service.onChanged(e=>events.push(e));await service.detail(teamId,'owner');assert.ok(snapshotCallback);
+ const events:any[]=[];service.onChanged(e=>events.push(e));await service.list('owner');assert.ok(snapshotCallback);
  snapshotCallback!({metadata:{fromCache:true}});assert.deepEqual(events,[{invalidated:true}]);assert.equal(revokes,0);
  uid='other';epoch++;notify();assert.equal(revokes,1);
 });
@@ -596,6 +599,43 @@ test('a transient 401 on discovery leaves a running task alone, a definitive ref
  f.mock.service.hostMessages=async(c,command)=>{if(command.action==='listSharedBots'&&failure)throw failure;return original(c,command);};
  await wakeAndIdle(f);assert.equal(runs[0]!.signal.aborted,false);
  failure=new TeamsApiError('MEMBERSHIP_REQUIRED',403);await wakeAndIdle(f);assert.equal(runs[0]!.signal.aborted,true);
+});
+test('discovery shares a team directory per pass and keeps per-Bot task polls and status', async t => {
+ const f = fixture(t);
+ await f.connector.publishLocalBot('owner', f.input);
+ for (const number of [2, 3]) {
+  await f.connector.publishLocalBot('owner', { ...f.input, sharedBotId: `sharedbot00${number}`, publicationId: `publication00${number}` });
+ }
+ await f.connector.idle();
+ const bindings = await f.privateStore.bindings('owner');
+ const original = f.mock.service.hostMessages.bind(f.mock.service);
+ let paused = false, failOnce = false, directoryReads = 0;
+ f.mock.service.hostMessages = async (context, command) => {
+  if (command.action !== 'listSharedBots') return original(context, command);
+  directoryReads++;
+  if (failOnce) { failOnce = false; throw new TeamsApiError('SERVICE_UNAVAILABLE', 503); }
+  const result = await original<{bots: Array<{sharedBotId: string; state: string}>}>(context, command);
+  return { bots: result.bots.map(card => paused && card.sharedBotId === sharedBotId ? { ...card, state: 'paused' } : card) } as any;
+ };
+ const pass = async () => {
+  const start = f.mock.commands.length;
+  directoryReads = 0;
+  await wakeAndIdle(f);
+  return f.mock.commands.slice(start).filter(command => command.action === 'listHostTasks').map(command => command.payload.deploymentId).sort();
+ };
+ assert.deepEqual(await pass(), bindings.map(binding => binding.deploymentId).sort());
+ assert.equal(directoryReads, 1);
+
+ paused = true;
+ assert.deepEqual(await pass(), bindings.filter(binding => binding.sharedBotId !== sharedBotId).map(binding => binding.deploymentId).sort());
+ assert.equal(directoryReads, 1);
+ assert.equal((await f.connector.status('owner')).bots.find(bot => bot.sharedBotId === sharedBotId)?.state, 'stopped');
+
+ paused = false;
+ failOnce = true;
+ assert.equal((await pass()).length, 2);
+ assert.equal(directoryReads, 2);
+ assert.deepEqual((await f.connector.status('owner')).bots.map(bot => bot.state).sort(), ['ready','ready','unreachable']);
 });
 // D24: a friendship's team (`f_` + 40 hex) is never in `list()`, and the server decides whether the friendship still stands.
 const pairTeam=`f_${'ab12'.repeat(10)}`;
@@ -1344,6 +1384,50 @@ test('unready heartbeats report only the repair category and a ready heartbeat c
  runtime=false;await check();assert.deepEqual([last().ready,last().healthReason],[false,'runtime']);assert.doesNotMatch(JSON.stringify(last()),/PRIVATE_RUNTIME_PATH|credential|synthetic/);
  runtime=true;await check();assert.equal(last().ready,true);assert.equal('healthReason' in last(),false);
  f.store.trash(f.bot.bot_id);await check();assert.deepEqual([last().ready,last().healthReason],[false,'bot']);
+});
+test('echoed team signals keep unchanged unready heartbeats on the twenty-second cadence', async t => {
+ let now = 1_800_000_000_000, model = true, runtime = true;
+ const f = fixture(t, undefined, {
+  now: () => now,
+  modelAccounts: async () => model ? accounts() : undefined,
+  binaries: () => {
+   if (!runtime) throw new Error('TEAM_RUNTIME_UNAVAILABLE');
+   return { host: '/mock/host', worker: '/mock/worker' };
+  },
+ });
+ await f.connector.publishLocalBot('owner', f.input);
+ await f.connector.idle();
+ const original = f.mock.service.hostMessages.bind(f.mock.service);
+ const start = f.mock.commands.length;
+ let echoes = 0;
+ f.mock.service.hostMessages = async (context, command) => {
+  const result = await original(context, command);
+  // Firestore's write from a heartbeat wakes the same connector. Bound the test if that becomes a loop again.
+  if (command.action === 'heartbeatDeployment' && echoes < 6) { echoes++; f.mock.wake(); }
+  return result as any;
+ };
+ const sent = () => f.mock.commands.slice(start).filter(command => command.action === 'heartbeatDeployment')
+  .map(command => [command.payload.ready, command.payload.healthReason]);
+
+ model = false;
+ await wakeAndIdle(f);
+ assert.deepEqual(sent(), [[false, 'model']]);
+ assert.equal(echoes, 1);
+ now += 19_999;
+ await wakeAndIdle(f);
+ assert.equal(sent().length, 1);
+
+ now++;
+ await wakeAndIdle(f);
+ assert.deepEqual(sent(), [[false, 'model'], [false, 'model']]);
+ runtime = false;
+ await wakeAndIdle(f);
+ assert.deepEqual(sent().at(-1), [false, 'runtime']);
+ runtime = true;
+ model = true;
+ await wakeAndIdle(f);
+ assert.deepEqual(sent(), [[false, 'model'], [false, 'model'], [false, 'runtime'], [true, undefined]]);
+ assert.equal(echoes, 4);
 });
 test('a Team Bot sends computer metadata in its heartbeat', async t => {
  const f = fixture(t);

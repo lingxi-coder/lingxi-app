@@ -26,22 +26,23 @@ interface InboxWindow {
   category?: InboxQueryCategory;
 }
 
+export const matchesInboxWindow = (item: InboxItem, view: InboxWindow) =>
+  matchesInboxCategory(item.category, view.category) &&
+  (view.archived ? item.archived : !item.archived || view.filter !== 'all') &&
+  (view.filter !== 'unread' || isUnread(item)) &&
+  (view.filter !== 'attention' || needsAttention(item));
+
 export function mergeInboxWindow(
   current: InboxItem[], incoming: readonly InboxItem[], keys: ReadonlySet<string>,
   next: InboxCursor | null | undefined, limit: number, view: InboxWindow,
 ) {
-  const matches = (item: InboxItem) =>
-    matchesInboxCategory(item.category, view.category) &&
-    (view.archived ? item.archived : !item.archived || view.filter !== 'all') &&
-    (view.filter !== 'unread' || isUnread(item)) &&
-    (view.filter !== 'attention' || needsAttention(item));
   const withinWindow = (item: InboxItem) => !next || (
     (item.pinOrder ?? Number.MAX_SAFE_INTEGER) - (next.pinOrder ?? Number.MAX_SAFE_INTEGER) ||
     next.lastActivityAt - item.lastActivityAt ||
     (item.key < next.key ? -1 : Number(item.key > next.key))
   ) <= 0;
   const retained = current.filter(item => !keys.has(item.key));
-  const changed = incoming.filter(item => keys.has(item.key) && matches(item) && withinWindow(item)).sort(orderItems);
+  const changed = incoming.filter(item => keys.has(item.key) && matchesInboxWindow(item, view) && withinWindow(item)).sort(orderItems);
   if (retained.length === current.length && !changed.length) return { items: current, next };
   // Only the changed rows need sorting. Merge them into the already ordered window.
   const items: InboxItem[] = [];

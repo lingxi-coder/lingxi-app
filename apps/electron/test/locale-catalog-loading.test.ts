@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { build } from 'esbuild';
+import { hasTeamsCatalog, teamsText } from '../../../packages/teams/i18n';
 import { extensionCatalogs, extensionLocaleCatalog, extensionLocales, generateExtensionLocales } from '../scripts/generate-extension-locales';
 import { currentLocale, formatLocalizedText, invalidateLanguagePreference, LANGUAGE_STORAGE_KEY, loadLocaleCatalog, readLanguagePreference, translate, translationRevision } from '../src/renderer/i18n/locale';
 import { setLanguagePreference } from '../src/renderer/i18n/useI18n';
@@ -29,6 +30,7 @@ test('preference publication waits for copy and rapid selections publish only th
     assert.deepEqual(writes, ['ko']);
     assert.equal(currentLocale(), 'ko');
     assert.equal(translate('desktop_chat_drafts', currentLocale()), extensionLocaleCatalog('ko').desktop_chat_drafts);
+    assert.equal(teamsText(currentLocale())('friends_title'), '친구');
     await setLanguagePreference('en');
     assert.equal(currentLocale(), 'en');
   } finally {
@@ -40,12 +42,15 @@ test('preference publication waits for copy and rapid selections publish only th
 
 test('locale requests atomically cache base and extension copy; translations stay synchronous after loading', async () => {
   assert.equal(translate('desktop_chat_drafts', 'zh-Hans'), 'Drafts', 'a cold locale uses the eager English extension fallback');
+  assert.equal(hasTeamsCatalog('zh-Hans'), false);
+  assert.equal(teamsText('zh-Hans')('teams_title'), 'Teams');
   const before = translationRevision();
   const first = loadLocaleCatalog('zh-Hans');
   assert.equal(loadLocaleCatalog('zh-Hans'), first, 'concurrent consumers share one request');
   await first;
   assert.equal(translationRevision(), before + 1, 'base and extension publish one revision together');
   assert.equal(translate('desktop_chat_drafts', 'zh-Hans'), '草稿');
+  assert.equal(teamsText('zh-Hans')('teams_title'), '团队');
   await loadLocaleCatalog('zh-Hans');
   assert.equal(translationRevision(), before + 1, 'a warm catalog needs no import or repaint');
   await Promise.all(extensionLocales.map(loadLocaleCatalog));
@@ -82,6 +87,8 @@ test('generated extension catalogs stay current and unused languages stay outsid
   const inputs = [...eager].flatMap(name => Object.keys(outputs[name]?.inputs ?? {}));
   assert.ok(inputs.some(name => name.endsWith('/generated/en.json')));
   assert.ok(!inputs.some(name => /\/i18n\/\w+Catalog\.ts$/.test(name)), 'editable multilingual catalogs are build inputs only');
+  assert.ok(Object.values(outputs).every(output => Object.keys(output.inputs).every(name => !/packages\/teams\/i18n\/.*\.generated\.ts$/.test(name))),
+    'Teams shares the existing desktop language packs');
   for (const locale of extensionLocales.filter(locale => locale !== 'en')) {
     assert.ok(!inputs.some(name => name.endsWith(`/generated/${locale}.json`)), `${locale} extensions must load on demand`);
     assert.ok(Object.values(outputs).some(output => Object.keys(output.inputs).some(name => name.endsWith(`/generated/${locale}.json`))), `${locale} still has a lazy chunk`);

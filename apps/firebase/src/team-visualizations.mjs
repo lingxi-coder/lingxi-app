@@ -4,9 +4,10 @@ import { TeamMessagesStore } from './team-messages.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
 import { sharedBotCommand } from './shared-bot-commands.mjs';
 import { LingxiDataError } from './data-error.mjs';
+import { activeChannelGeneration } from './team-duties.mjs';
 import { reservationMs, rowRef, scheduleVisualizationCleanup, sweepVisualizations, trackVisualization, visualizationPart, visualizationQuota } from './team-visualization-storage.mjs';
 import {
-  canonical, channelAudience, checkVisualizationSize, completeUpload, confirmVisualizationBindings, dataRef, fail, hash, id, key,
+  canonical, channelAudience, checkVisualizationChannel, checkVisualizationSize, completeUpload, confirmVisualizationBindings, dataRef, fail, hash, id, key,
   maxPackageMiB, maxPackageParts, messageId, mode, packageBytes, packagePartBytes, partSize, projection, sameAudience, scope, threadAccess,
   versionId, visualizationChannelEnabled, visualizationLimit, visualizationPackage,
 } from './team-visualization-contract.mjs';
@@ -130,7 +131,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     return results;
   }
 
-  async function reserve(input, user, audience, prepared, page, version, intentDigest, taskId) {
+  async function reserve(input, user, audience, prepared, page, version, intentDigest, task) {
     const ref = rowRef(db, page, version);
     return db.runTransaction(async tx => {
       const { team, thread, ref: channel } = await threadAccess(tx, db, input, user.uid);
@@ -143,12 +144,15 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       if (committed(existing)) return existing;
       const size = packageBytes(input.package);
       checkVisualizationSize(thread, size);
-      if (!taskId && !thread.participants.includes(`user:${user.uid}`)) fail(403, 'DATA_ACCESS_REQUIRED');
+      const channelAuthorUid = task ? task.requester.uid : user.uid;
+      const channelGeneration = activeChannelGeneration(thread, channelAuthorUid);
+      if (!channelGeneration) fail(403, 'DATA_ACCESS_REQUIRED');
       if (!sameAudience(audience, await channelAudience(tx, team, thread))) fail(409, 'DATA_SHARE_CHANGED');
       if (existing && (existing.status !== 'pending' || !(existing.expiresAt > clock()))) {
         fail(409, 'DATA_SHARE_CHANGED');
       }
       if (existing) {
+        checkVisualizationChannel(thread, existing);
         const expiresAt = clock() + reservationMs;
         tx.update(ref, { expiresAt });
         scheduleVisualizationCleanup(tx, db, team, artifact(page, version), expiresAt);
@@ -159,7 +163,8 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       const expiresAt = clock() + reservationMs;
       if (!Number.isSafeInteger(consumed) || consumed < 0 || consumed + size > budget) fail(429, 'DATA_QUOTA');
       const value = { uid: user.uid, destination: target(input), message: page, version, status: 'pending', audience, bytes: size, expiresAt,
-        title: input.package.title, package: input.package, uploaded: [], bindings: prepared, ...(taskId ? { taskId } : {}), intentDigest };
+        title: input.package.title, package: input.package, uploaded: [], bindings: prepared, ...(task ? { taskId: task.taskId } : {}), intentDigest,
+        channelAuthorUid, channelGeneration, channelMode: thread.posting?.mode ?? 'chat' };
       tx.create(ref, value);
       trackVisualization(tx, team, artifact(page, version));
       tx.create(operation, { intentDigest });
@@ -179,6 +184,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       }
       if (row.status === 'active' && row.uploaded?.includes(input.index)) return row;
       if (row.status !== 'pending' || !(row.expiresAt > clock())) fail(409, 'DATA_SHARE_CHANGED');
+      checkVisualizationChannel(thread, row);
       checkVisualizationSize(thread, row.bytes);
       if (!row.package.parts[input.index]) fail(400, 'INVALID_DATA_REQUEST');
       if (row.expiresAt - clock() < reservationMs / 2) {
@@ -271,13 +277,14 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
         });
         return { audience: await channelAudience(tx, team, thread), prepared };
       });
-      const row = await reserve({ ...location, ...contents }, user, audience, prepared, page, version, intent, task.taskId);
+      const row = await reserve({ ...location, ...contents }, user, audience, prepared, page, version, intent, task);
       if (committed(row)) return finish();
       if (input.stage === 'prepare') return uploadPlan(location, page, version, row);
       if (!completeUpload(row)) fail(409, 'VISUALIZATION_UPLOAD_INCOMPLETE');
       return await finish(descriptor(row, page, version));
     } catch (error) {
-      if (!(error instanceof LingxiDataError) || !['DATA_ACCESS_REQUIRED', 'DATA_SHARE_CHANGED', 'DATA_QUOTA', 'VISUALIZATION_TOO_LARGE'].includes(error.code)) throw error;
+      if (!(error instanceof LingxiDataError) || !['DATA_ACCESS_REQUIRED', 'DATA_SHARE_CHANGED', 'DATA_QUOTA',
+        'VISUALIZATION_TOO_LARGE', 'CHANNEL_MODE_CHANGED', 'STALE_CHANNEL_MEMBERSHIP'].includes(error.code)) throw error;
       return finish();
     }
   }
@@ -309,6 +316,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
           if (receipt(row)) return null;
           if (!canPublish(input)) fail(404, 'VISUALIZATION_UNAVAILABLE');
           if (!thread.participants.includes(`user:${user.uid}`)) fail(403, 'DATA_ACCESS_REQUIRED');
+          if (row?.status === 'pending') checkVisualizationChannel(thread, row);
           checkVisualizationSize(thread, packageBytes(input.package));
           return channelAudience(tx, team, thread);
         });
@@ -323,7 +331,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
         const delivered = descriptor(row, page, version);
         await new TeamMessagesStore(db, clock).execute(user, { action: 'mutate', operation: 'create', teamId: input.teamId,
           generation: input.generation, conversationId: input.conversationId, changeId: page, messageId: page,
-          text: delivered.title }, undefined, delivered);
+          text: delivered.title, channelGeneration: row.channelGeneration, channelMode: row.channelMode }, undefined, delivered);
       } catch (error) {
         // Recover a committed delivery even if another attempt changed the audience
         // or recalled the message while this attempt was still sending.

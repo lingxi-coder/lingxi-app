@@ -24,7 +24,8 @@ import { MessageFiles } from './MessageFiles';
 import { PostActions } from './PostActions';
 import type { MessageAttachment } from './attachments.js';
 import { executionCommand, visibleTaskMessageIds } from './execution.js';
-import { createsMessage, pendingPayload, type TeamConversation, type TeamMessage, type VisiblePendingMessage } from './messages.js';
+import { channelWriteScope, createsMessage, pendingPayload, reconcileMessage, rememberTranscriptChanges, type TeamConversation, type TeamMessage,
+  type TranscriptChanges, type VisiblePendingMessage } from './messages.js';
 import { ArtifactButton, BotRun } from './BotRunCards';
 import { VisualizationComposer } from './VisualizationComposer.js';
 import { VisualizationMessage } from './VisualizationMessage.js';
@@ -57,8 +58,9 @@ export interface TeamConversationViewProps {
   onExitPost?(): void;
   workspace: TeamsWorkspace;
   snapshot: TeamsSnapshot;
-  /** Whether the details drawer is open. With `onToggleDetails` the header shows a button for it. */
+  /** Whether the settings window or details drawer is open. */
   detailsOpen?: boolean;
+  settingsInDialog?: boolean;
   onToggleDetails?(opener: HTMLButtonElement): void;
   panelId?: string;
   onOpenTeamSettings?(opener: HTMLButtonElement): void;
@@ -125,7 +127,8 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
         {team && openSettings ? <TeamMark id={team.id} name={team.name} avatar={snapshot.detail?.team.id === team.id ? snapshot.detail.profile?.avatar : undefined} /> : null}
         <div className="tw-conv-title"><h2>{team?.name ?? t('teams_title')}</h2></div>
         {openSettings ? <button type="button" className="tw-icon-btn" id={props.panelId ? props.panelId + '-opener' : undefined} data-team-settings-home="" data-team-settings-opener=""
-          aria-label={t('tw_team_settings')} title={t('tw_team_settings')} onClick={event => openSettings(event.currentTarget)}><Icon name="gear" /></button> : null}
+          aria-label={t('tw_team_settings')} title={t('tw_team_settings')} aria-haspopup={props.settingsInDialog ? 'dialog' : undefined}
+          onClick={event => openSettings(event.currentTarget)}><Icon name="gear" /></button> : null}
       </div>
       <TopbarConnection snapshot={snapshot} workspace={props.workspace} locale={locale} />
     </header></ChatTopbarHeader> : null;
@@ -158,7 +161,28 @@ export function CreationBanner({ workspace, snapshot, locale }: { workspace: Tea
 
 type Pane = TeamConversationViewProps & { conversation: TeamConversation; model: NonNullable<TeamsSnapshot['messaging']>; team: NonNullable<TeamsSnapshot['team']> };
 
-function ConversationPane({ workspace, snapshot, conversation, model, team, detailsOpen, onToggleDetails, panelId, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
+type PostPage = { root: TeamMessage; replies: TeamMessage[]; next: number | null };
+
+function updatePost(page: PostPage, changes: TranscriptChanges): PostPage | undefined {
+  const root = reconcileMessage(page.root, changes);
+  if (!root) return;
+  let changed = root !== page.root;
+  const replies = new Map(page.replies.map(reply => [reply.id, reply]));
+  const first = page.replies[0]?.seq ?? 0;
+  for (const [id, message] of changes) {
+    const prior = replies.get(id);
+    if (!message) {
+      if (replies.delete(id)) changed = true;
+    } else if (message.postId === root.id && message !== prior
+        && (prior ? prior.changeSeq <= message.changeSeq : message.seq >= first)) {
+      replies.set(id, message);
+      changed = true;
+    }
+  }
+  return changed ? { ...page, root, replies: [...replies.values()].sort((a, b) => a.seq - b.seq) } : page;
+}
+
+function ConversationPane({ workspace, snapshot, conversation, model, team, detailsOpen, settingsInDialog, onToggleDetails, panelId, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
   const notifications = useContext(NotificationsContext);
   const t = useTeamsText(locale);
   const titleId = useId();
@@ -175,16 +199,23 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
   }, [now, channel]);
   const minute = now === undefined ? (channel ? currentMinute : Math.floor(Date.now() / 60000)) : Math.floor(Number(now) / 60000);
-  const [threadPages, setThreadPages] = useState<Record<string, { root: TeamMessage; replies: TeamMessage[]; next: number | null }>>({});
+  const [threadPages, setThreadPages] = useState<Record<string, PostPage>>({});
   const [threadLoading, setThreadLoading] = useState(new Set<string>());
-  const threadRequests = useRef(new Set<string>());
+  const threadRequests = useRef(new Map<string, TranscriptChanges>());
+  const openThreads = useRef(new Set<string>());
+  const reloadingThreads = useRef(new Set<string>());
+  const recordThreadOpen = useCallback((id: string, open: boolean) => {
+    if (open) openThreads.current.add(id);
+    else { openThreads.current.delete(id); reloadingThreads.current.delete(id); }
+  }, []);
+  const postEpoch = useRef(0);
   const [threadErrors, setThreadErrors] = useState(new Set<string>());
   const [startId, setStartId] = useState<string>();
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const requestingEarlier = useRef(false);
   const [editing, setEditing] = useState<TeamMessage>(), [reply, setReply] = useState<TeamMessage>(), [recall, setRecall] = useState<TeamMessage>();
   const [datasetPickerOpen, setDatasetPickerOpen] = useState(false);
-  const [takeBack, setTakeBack] = useState<MessageAttachment>();
+  const [takeBack, setTakeBack] = useState<{ file: MessageAttachment; conversation: TeamConversation; changeId: string; commandId: string }>();
   const [autoReplyOpen, setAutoReplyOpen] = useState(false), [botScopeOpen, setBotScopeOpen] = useState(false);
   /** The auto-reply log of this Chat, and the Bots the service said this person does not maintain after all. */
   const [triageOpen, setTriageOpen] = useState(false), [triageDenied, setTriageDenied] = useState<string[]>([]);
@@ -227,7 +258,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       indexed.set(page.root.id, page.root);
       for (const reply of page.replies) indexed.set(reply.id, reply);
     }
-    for (const message of messages) indexed.set(message.id, message);
+    for (const message of messages) {
+      if ((indexed.get(message.id)?.changeSeq ?? -1) <= message.changeSeq) indexed.set(message.id, message);
+    }
     return indexed;
   }, [messages, threadPages]);
   const { outgoing, operations } = useMemo(() => {
@@ -258,20 +291,64 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     { lastReadSeq: conversation.lastReadSeq, uid, locale: tag, now: minute * 60_000 }), [visible, outgoing, conversation.lastReadSeq, uid, tag, minute]);
   const loadPost = useCallback(async (postId: string, older = false) => {
     if (threadRequests.current.has(postId) || (!older && threadPages[postId])) return;
-    threadRequests.current.add(postId);
-    setThreadLoading(new Set(threadRequests.current));
+    const epoch = postEpoch.current, changes: TranscriptChanges = new Map();
+    threadRequests.current.set(postId, changes);
+    setThreadLoading(new Set(threadRequests.current.keys()));
     setThreadErrors(previous => new Set([...previous].filter(id => id !== postId)));
     const before = older ? threadPages[postId]?.next ?? undefined : undefined;
     try {
-      const page = await workspace.api.messages<{ root: TeamMessage; replies: TeamMessage[]; next: number | null }>({
+      const page = await workspace.api.messages<PostPage>({
         action: 'postHistory', teamId: team.id, generation: team.generation, conversationId: conversation.id, postId, ...(before !== undefined ? { before } : {}),
       });
-      setThreadPages(previous => ({ ...previous, [postId]: {
-        ...page, replies: [...page.replies, ...(before !== undefined ? previous[postId]?.replies ?? [] : [])],
-      } }));
-    } catch { setThreadErrors(previous => new Set(previous).add(postId)); }
-    finally { threadRequests.current.delete(postId); setThreadLoading(new Set(threadRequests.current)); }
+      if (postEpoch.current !== epoch) return;
+      setThreadPages(previous => {
+        const prior = before !== undefined ? previous[postId] : undefined;
+        const root = prior && prior.root.changeSeq > page.root.changeSeq ? prior.root : page.root;
+        const updated = updatePost({ ...page, root, replies: [...page.replies, ...(prior?.replies ?? [])] }, changes);
+        if (!updated) return previous;
+        return { ...previous, [postId]: updated };
+      });
+    } catch {
+      if (postEpoch.current === epoch) setThreadErrors(previous => new Set(previous).add(postId));
+    } finally {
+      threadRequests.current.delete(postId);
+      setThreadLoading(new Set(threadRequests.current.keys()));
+    }
   }, [threadPages, workspace.api, team.id, team.generation, conversation.id]);
+  useEffect(() => model.onTranscriptChanged(change => {
+    if (change.conversationId !== conversation.id) return;
+    if (change.rebase) {
+      postEpoch.current++;
+      reloadingThreads.current = new Set(openThreads.current);
+      setThreadPages({});
+      setThreadErrors(new Set());
+      return;
+    }
+    for (const changes of threadRequests.current.values()) rememberTranscriptChanges(changes, change);
+    const changes: TranscriptChanges = new Map();
+    rememberTranscriptChanges(changes, change);
+    if (changes.size) setThreadPages(previous => {
+      let changed = false;
+      const updated: Record<string, PostPage> = {};
+      for (const [id, page] of Object.entries(previous)) {
+        const next = updatePost(page, changes);
+        if (next !== page) changed = true;
+        if (next) updated[id] = next;
+      }
+      return changed ? updated : previous;
+    });
+  }), [model, conversation.id]);
+  useEffect(() => {
+    if (snapshot.offline) return;
+    let remaining = 4 - threadRequests.current.size;
+    for (const id of reloadingThreads.current) {
+      if (remaining <= 0) break;
+      if (threadRequests.current.has(id)) continue;
+      reloadingThreads.current.delete(id);
+      remaining--;
+      void loadPost(id);
+    }
+  }, [snapshot.offline, loadPost, threadLoading]);
   useEffect(() => {
     if (sharedPostId && !snapshot.offline && !threadErrors.has(sharedPostId)) void loadPost(sharedPostId);
   }, [sharedPostId, snapshot.offline, threadErrors, loadPost]);
@@ -292,7 +369,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     for (const [id, page] of Object.entries(threadPages)) {
       const loaded = replies.get(id) ?? [];
       const byId = new Map(page.replies.map(message => [message.id, { type: 'message' as const, key: message.id, message, grouped: false }]));
-      for (const row of loaded) byId.set(row.message.id, row);
+      for (const row of loaded) {
+        if ((byId.get(row.message.id)?.message.changeSeq ?? -1) <= row.message.changeSeq) byId.set(row.message.id, row);
+      }
       replies.set(id, [...byId.values()].sort((a, b) => (a.message.seq || Infinity) - (b.message.seq || Infinity)));
     }
     if (!replies.size) return { postReplies: replies, unreadReply, timeline: rows };
@@ -341,6 +420,13 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const runs = useTeamTasks(workspace.api, { teamId: team.id, generation: team.generation }, conversation.id, !friend);
   const membersById = useMemo(() => new Map(snapshot.directory.map(member => [member.uid, member])), [snapshot.directory]);
   const botsById = useMemo(() => new Map(snapshot.bots.map(bot => [bot.sharedBotId, bot])), [snapshot.bots]);
+  const visualizationParticipantName = useCallback((id: string) => membersById.get(id)?.displayName ?? id, [membersById]);
+  const visualizationTargets = useMemo(() => {
+    const conversations = snapshot.conversations;
+    const viewer = `user:${uid}`;
+    let targets: TeamConversation[] | undefined;
+    return () => targets ??= conversations.filter(item => item.kind === 'channel' && item.participants.includes(viewer));
+  }, [snapshot.conversations, uid]);
   const { tasksByReply, waitingById, withoutReply } = useMemo(() => {
     const tasksByReply = new Map<string, TeamTaskView[]>();
     const waitingById = new Map<string, TeamTaskView>();
@@ -444,13 +530,13 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   let afterTask = unanswered.head.length > 0;
   const pendingLabel = (intent: VisiblePendingMessage) => {
     if (intent.error) return messageErrorText(intent.error, locale) || t('tw_sidebar_not_sent');
-    if (intent.acknowledged) return t('tw_message_sent');
+    if (intent.acknowledged) return t('teams_message_sent');
     return intent.attempted || !snapshot.offline ? t('teams_message_confirming') : t('teams_message_pending');
   };
   const pendingActions = (intent: VisiblePendingMessage) => {
     const { changeId, text } = pendingPayload(intent);
     return <>
-      {intent.error === 'MENTION_TARGET_REQUIRED' && text
+      {(intent.error === 'MENTION_TARGET_REQUIRED' || intent.error === 'STALE_CHANNEL_MEMBERSHIP') && text
         ? <button type="button" onClick={() => void workspace.attempt(() => navigator.clipboard.writeText(text))}>{t('chat_message_copy')}</button> : null}
       {intent.error === 'HOST_UNAVAILABLE' ? <button type="button" onClick={() => void workspace.attempt(() => model.retryHostUnavailable(changeId))}>{t('common_retry')}</button> : null}
       {!intent.attempted || intent.error ? <button type="button" disabled={(intent.leaseUntil ?? 0) > Date.now()} onClick={() => void workspace.attempt(() => model.discard(changeId))}>{t('teams_message_discard')}</button> : null}
@@ -587,7 +673,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const confirmTakeBack = async () => {
     const target = takeBack;
     if (!target) return;
-    if (await workspace.run(() => workspace.api.messages(executionCommand(scope, 'revokeAttachment', { attachmentId: target.attachmentId, changeId: crypto.randomUUID() })))) setTakeBack(undefined);
+    if (await workspace.run(() => workspace.api.messages(executionCommand(scope, 'revokeAttachment', {
+      ...channelWriteScope(target.conversation, snapshot.uid), attachmentId: target.file.attachmentId, changeId: target.changeId,
+    }, target.commandId)))) setTakeBack(undefined);
   };
   const subtitle = conversationSubtitle(conversation, snapshot, locale);
   const hasChannelSettings = channel && !friend;
@@ -602,6 +690,8 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const canAddData = !channel && participant && !lock && !snapshot.offline && !!workspace.api.datasets;
   const canAddVisualization = participant && !lock && !snapshot.offline && !!workspace.api.datasets;
   const openIdentity = friend?.onOpenProfile ?? (!friend ? onToggleDetails : undefined);
+  const settingsLabel = settingsInDialog ? t(channel ? 'tw_channel_settings' : 'tw_conversation_settings')
+    : t(channel ? 'tw_channel_details_settings' : 'teams_conversation_details');
   const jumpLabel = unseen > 0 ? t('teams_new_messages_pill_fmt', unseen) : t('tw_conv_latest');
   const renderComposer = (onAddVisualization?: () => void) => {
     if (sharedPostId && !reply && !editing && !answerTask) {
@@ -638,8 +728,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         </div>
         {openIdentity ? <button type="button" className="tw-conv-identity-button" title={label}
           aria-describedby={titleId}
-          aria-label={t(friend ? 'friends_menu_view_profile' : channel ? 'tw_channel_details_settings' : 'teams_conversation_details')}
-          aria-expanded={friend ? undefined : !!detailsOpen} aria-controls={friend || !detailsOpen ? undefined : panelId} aria-haspopup={friend ? 'dialog' : undefined}
+          aria-label={friend ? t('friends_menu_view_profile') : settingsLabel}
+          aria-expanded={friend || settingsInDialog ? undefined : !!detailsOpen} aria-controls={friend || !detailsOpen ? undefined : panelId}
+          aria-haspopup={friend || settingsInDialog ? 'dialog' : undefined}
           onClick={event => openIdentity(event.currentTarget)} /> : null}
       </div>
       <div className="tw-head-actions">
@@ -654,8 +745,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         {auto.bots.length ? <button type="button" className="tw-icon-btn" aria-pressed={auto.on.length > 0} aria-label={t('teams_auto_reply_title')} title={t('teams_auto_reply_title')} onClick={() => setAutoReplyOpen(true)}><Icon name="bot" /></button> : null}
         {limitable.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_bot_scope_title')} title={t('teams_bot_scope_title')} onClick={() => setBotScopeOpen(true)}><Icon name="sliders" /></button> : null}
         {logBots.length ? <button type="button" className="tw-icon-btn" aria-label={t('teams_triage_title')} title={t('teams_triage_title')} onClick={() => setTriageOpen(true)}><Icon name="clock" /></button> : null}
-        {onToggleDetails && !friend ? <button type="button" id={panelId ? panelId + '-opener' : undefined} className="tw-icon-btn" aria-expanded={!!detailsOpen} aria-controls={detailsOpen ? panelId : undefined}
-          aria-label={t(channel ? 'tw_channel_details_settings' : 'teams_conversation_details')} title={t(channel ? 'tw_channel_details_settings' : 'teams_conversation_details')} onClick={event => onToggleDetails(event.currentTarget)}><Icon name="panel" /></button> : null}
+        {onToggleDetails && !friend ? <button type="button" id={panelId ? panelId + '-opener' : undefined} className="tw-icon-btn"
+          aria-expanded={settingsInDialog ? undefined : !!detailsOpen} aria-controls={detailsOpen ? panelId : undefined} aria-haspopup={settingsInDialog ? 'dialog' : undefined}
+          aria-label={settingsLabel} title={settingsLabel} onClick={event => onToggleDetails(event.currentTarget)}><Icon name={settingsInDialog ? 'gear' : 'panel'} /></button> : null}
       </div>
     </header></ChatTopbarHeader>
     {readError?<p role="status">{locale.startsWith('zh')?'已读状态暂时无法同步':'Read status could not sync'}</p>:null}
@@ -722,9 +814,10 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
                 threadComplete={page?.next === null}
                 unreadReplies={thread?.some(({ message: reply }) => reply.seq > conversation.lastReadSeq && !reply.recalled && !isMine(reply)) ?? false}
                 unreadAnchor={unreadReply?.postId === message.id}
-                openForReply={sharedPostId === message.id || reply?.id === message.id || reply?.postId === message.id}
+                openForReply={sharedPostId === message.id || reply?.id === message.id || reply?.postId === message.id || openThreads.current.has(message.id)}
                 needsThread={!page && !threadLoading.has(message.id) && !threadErrors.has(message.id)}
-                loadThread={() => void loadPost(message.id)} onReply={canReply ? () => answering ? startAnswer(answering) : answer(message) : undefined}>
+                loadThread={() => void loadPost(message.id)} onThreadOpen={recordThreadOpen}
+                onReply={canReply ? () => answering ? startAnswer(answering) : answer(message) : undefined}>
                   {page?.next || threadErrors.has(message.id) ? <button type="button" className="tw-link" disabled={threadLoading.has(message.id) || snapshot.offline}
                     onClick={() => void loadPost(message.id, Boolean(page?.next))}>{threadErrors.has(message.id) ? t('common_retry') : t('teams_messages_earlier')}</button> : null}
                   {threadLoading.has(message.id) ? <p role="status">{t('teams_loading_messages')}</p> : null}
@@ -747,8 +840,8 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
               {!message.recalled && message.visualization && <VisualizationMessage key={message.visualization.reference.version} api={workspace.api}
                 scope={{ ...scope, conversationId: conversation.id }} visualization={message.visualization}
                 online={!snapshot.offline} locale={locale}
-                forwardTargets={participant && !lock ? snapshot.conversations.filter(item => item.kind === 'channel' && item.participants.includes('user:' + snapshot.uid)) : undefined}
-                participantName={uid => snapshot.directory.find(member => member.uid === uid)?.displayName ?? uid} />}
+                forwardTargets={participant && !lock ? visualizationTargets() : undefined}
+                participantName={visualizationParticipantName} />}
               {(mine || (message.author.kind === 'task' && message.resourceRef?.kind === 'reportRelease')) &&
                 participant && !lock && !snapshot.offline && conversation.kind !== 'bot_dm' &&
                 message.resourceRef && message.resourceRef.kind !== 'pageVersion' && message.resourceRef.kind !== 'provider' &&
@@ -756,8 +849,11 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
                 <DatasetPagePublisher api={workspace.api} destination={{ team: team.id, conversation: conversation.id }}
                   generation={team.generation} dataset={message.resourceRef.dataset} via={message.resourceGrant} locale={locale} />}
               {message.attachments?.length && !message.recalled ? <MessageFiles api={workspace.api} scope={scope} files={message.attachments}
-                locale={locale} layout={message.channelPost ? 'gallery' : undefined} onRevoke={mine && participant ? file => setTakeBack(file) : undefined} /> : null}
-              {approval ? <div className="tw-embed"><ApprovalCard api={workspace.api} scope={scope} conversationId={conversation.id} message={message} approval={approval} locale={locale} onChanged={runs.refresh} {...approvalOf(message, waiting)} /></div> : null}
+                locale={locale} layout={message.channelPost ? 'gallery' : undefined} onRevoke={mine && participant ? file => setTakeBack({
+                  file, conversation, changeId: crypto.randomUUID(), commandId: crypto.randomUUID(),
+                }) : undefined} /> : null}
+              {approval ? <div className="tw-embed"><ApprovalCard api={workspace.api} scope={scope} conversationId={conversation.id} message={message} approval={approval} locale={locale} onChanged={runs.refresh}
+                channelScope={() => channelWriteScope(conversation, snapshot.uid)} {...approvalOf(message, waiting)} /></div> : null}
               {answering && !pendingWaits.has(message.waitId!)
                 ? <div className="tw-embed"><div className="teams-row-actions"><button type="button" aria-label={t('tw_run_reply')} onClick={() => startAnswer(answering)}>{t('teams_message_reply')}</button></div></div> : null}
               {message.artifactId && !tasks?.some(task => task.artifactId === message.artifactId) ? <ArtifactButton key={message.artifactId} api={workspace.api} scope={scope} artifactId={message.artifactId} locale={locale} renderMarkdown={renderMarkdown} people={snapshot} replyText={replyText} /> : null}
@@ -801,7 +897,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     {botScopeOpen ? <BotScopeDialog workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} onClose={() => setBotScopeOpen(false)} /> : null}
     {triageOpen && logBots.length ? <TriageLogDialog api={workspace.api} scope={scope} bots={logBots} conversation={{ id: conversation.id, title: label }} locale={locale} onClose={() => setTriageOpen(false)}
       onDenied={id => setTriageDenied(old => [...old, id])} /> : null}
-    {takeBack ? <Dialog role="alertdialog" title={t('teams_file_take_back_confirm_fmt', takeBack.name)} onClose={() => setTakeBack(undefined)}
+    {takeBack ? <Dialog role="alertdialog" title={t('teams_file_take_back_confirm_fmt', takeBack.file.name)} onClose={() => setTakeBack(undefined)}
       description={t('teams_file_take_back_detail')}>
       <div className="tw-form">
         <div className="tw-dialog-actions">
@@ -917,7 +1013,7 @@ function MessageItem({ message, grouped, author, mine, owner, quote, question, a
   const shownTime = postEntry ? formatPostTime(message.createdAt, now, locale) : clock;
   const edited = message.editedAt && !message.recalled;
   const delivery = mine && !message.recalled;
-  const label = pending?.label ?? t(read ? 'tw_message_read' : 'tw_message_sent');
+  const label = pending?.label ?? t(read ? 'tw_message_read' : 'teams_message_sent');
   const state = pending?.state ?? (read ? 'read' : 'sent');
   const meta = clock || edited || delivery ? <div className="tw-msg-meta">
     {edited ? <small className="tw-edited">({t('tw_edited_tag')})</small> : null}

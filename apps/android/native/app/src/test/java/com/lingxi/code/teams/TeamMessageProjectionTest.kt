@@ -34,6 +34,23 @@ class TeamMessageProjectionTest {
             assertTrue(file.readText().contains("plaintext")); assertTrue(JSONObject(file.readText()).has("conversations"))
         } finally { directory.deleteRecursively() }
     }
+    @Test fun explicitModeRetryChangesCommandIdentityAndPreservesItsAttachment() {
+        val original = JSONObject("""{"action":"submit","schemaVersion":1,"commandId":"old_command","attempted":true,"error":"CHANNEL_MODE_CHANGED","payload":{"channelMode":"chat","channelGeneration":7,"changeId":"old_command","messageId":"old_message","text":"Keep this draft","attachments":["upload_0001"]}}""")
+        assertTrue(canRetryChannelMode(original, "posts", 7))
+        assertFalse(canRetryChannelMode(original, "posts", 8))
+        val reply = JSONObject(original.toString()).also { outboxPayload(it).put("replyTo", "old_parent") }
+        assertFalse(canRetryChannelMode(reply, "posts", 7))
+        assertEquals("Keep this draft", recoverChannelDraft(reply)?.text)
+        assertNull(recoverChannelDraft(reply)?.replyToId)
+        val retry = retryChannelModeIntent(original, "posts", "fresh_command", "fresh_message")
+        assertFalse(retry.has("error"))
+        assertFalse(retry.has("attempted"))
+        assertEquals("fresh_command", retry.getString("commandId"))
+        assertEquals("fresh_message", outboxPayload(retry).getString("messageId"))
+        assertEquals(listOf("upload_0001"), outboxPayload(retry).getJSONArray("attachments").strings())
+        assertEquals("old_command", original.getString("commandId"))
+    }
+
     @Test fun aMessageKeepsItsServerTimeAsIsoTextAndMilliseconds() {
         val wire = JSONObject().put("id", "m1").put("seq", 3).put("author", JSONObject().put("kind", "user").put("uid", "u2")).put("kind", "text").put("text", "hi").put("changeSeq", 3).put("changeId", "c1")
             .put("createdAt", "2026-11-02T08:00:00Z")

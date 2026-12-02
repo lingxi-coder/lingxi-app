@@ -13,6 +13,14 @@ const { TeamConversationView } = loadTeamsModule<typeof import('../../../package
 const { BotRun, usageText, tokenSplit, runLook, RUN_STATES } = loadTeamsModule<typeof import('../../../packages/teams/BotRunCards')>('BotRunCards');
 const { teamsText } = loadTeamsModule<typeof import('../../../packages/teams/i18n')>('i18n');
 const { messageErrorText } = loadTeamsModule<typeof import('../../../packages/teams/errors')>('errors');
+function mockTaskTimers(context: Parameters<Parameters<typeof scenario>[1]>[0]) {
+  const realTimeout = globalThis.setTimeout;
+  context.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const mockTimeout = globalThis.setTimeout;
+  // The renderer's settle helper uses zero-delay turns to flush effects.
+  context.mock.method(globalThis, 'setTimeout', (...args: Parameters<typeof setTimeout>) =>
+    (args[1] === 0 ? realTimeout : mockTimeout)(...args));
+}
 async function open(context: Parameters<Parameters<typeof scenario>[1]>[0], overrides: Partial<TeamsApi> = {}) {
   withDom(context); const fake = new FakeTeams('alice'); fake.teams = [team('team-test', { role: 'owner' })]; fake.bots = [botCard({ maintainer: { uid: 'alice', generation: 1 } })]; Object.assign(fake.api, overrides);
   const workspace = new TeamsWorkspace(fake.api, 'alice', { storage: memoryStorage, environment: new EventTarget() }); context.after(() => workspace.close()); await until(() => workspace.getSnapshot().botsLoaded && !!workspace.getSnapshot().detail); return { fake, workspace };
@@ -286,7 +294,7 @@ scenario('Foreground task polling updates queued status within its one-second ob
     polls++;
     return { tasks: [{ taskId: 'task-test', conversationId: 'test-chat', sharedBotId: 'assistant-fixture', requester: { uid: 'alice', generation: 1 }, state, createdAt: 1, deadline }] } as T;
   };
-  context.mock.timers.enable({ apis: ['setInterval'] });
+  mockTaskTimers(context);
   const page = await mount(workspace, snapshot => createElement(Profiler, { id: 'team-messages', onRender: () => { commits++; } },
     createElement(TeamConversationView, { workspace, snapshot, locale: 'en' })));
   context.after(() => page.unmount());
@@ -301,7 +309,7 @@ scenario('Foreground task polling updates queued status within its one-second ob
 scenario('A task without a reply message is a Bot row inside the message log, with the same wrapper as a delivered one', async context => {
   const { fake, workspace } = await open(context); let state = 'queued';
   fake.messages = async <T>(command: MessageCommand) => command.action === 'listTasks' ? { tasks: [{ taskId: 'task-test', conversationId: 'test-chat', sharedBotId: 'assistant-fixture', requester: { uid: 'alice', generation: 1 }, state, createdAt: 1, deadline: Date.now() + 300000 }] } as T : { bots: fake.bots } as T;
-  context.mock.timers.enable({ apis: ['setInterval'] });
+  mockTaskTimers(context);
   fake.conversations.set('team-test', [conversation('test-chat')]); await workspace.refresh();
   workspace.selectConversation('test-chat'); await until(() => workspace.getSnapshot().selectedConversationId === 'test-chat', 'selection');
   const page = await mount(workspace, snapshot => createElement(TeamConversationView, { workspace, snapshot, locale: 'en' })); context.after(() => page.unmount());
@@ -630,10 +638,13 @@ scenario('Closing a document with unsaved changes asks first; an invalid edit ca
   await doc.page.type(doc.editor().title, 'Trip'); await doc.page.type(doc.editor().body, 'x'.repeat(256 * 1024 + 1));
   assert.equal(doc.page.button('Save').props.disabled, true); assert.match(doc.page.text(), /too long to save/);
   await doc.page.type(doc.editor().body, 'Shorter');
-  const dialog = doc.page.find(n => n.type === 'dialog')[0];
-  await doc.page.during(() => dialog.props.onCancel({ preventDefault() {} }));
+  const cancelDialog = () => doc.page.during(() => {
+    const dialog = doc.page.find(n => n.type === 'dialog')[0];
+    dialog.props.onCancel({ target: dialog, currentTarget: dialog, preventDefault() {}, stopPropagation() {} });
+  });
+  await cancelDialog();
   assert.match(doc.page.text(), /You have unsaved changes/); await doc.page.click(doc.page.button('Keep editing')); assert.equal(doc.editor().body.props.value, 'Shorter');
-  await doc.page.during(() => doc.page.find(n => n.type === 'dialog')[0].props.onCancel({ preventDefault() {} })); await doc.page.click(doc.page.button('Discard changes'));
+  await cancelDialog(); await doc.page.click(doc.page.button('Discard changes'));
   assert.equal(doc.page.find(n => n.type === 'dialog').length, 0); assert.equal(doc.revised().length, 0);
 });
 scenario('Document history names who wrote each revision; an earlier revision is read-only', async context => {

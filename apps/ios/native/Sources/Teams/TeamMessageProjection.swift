@@ -32,6 +32,16 @@ struct TeamMessageConversation: Equatable, Identifiable, Sendable {
     var lastReadSeq: Int
     /// The `sharedBotId` field of a Bot DM document.
     var sharedBotId: String? = nil
+    var channelDescription: String = ""
+    var channelGrants: [String: ChannelDutyGrant] = [:]
+    var channelPosting: ChannelPostingRule = .init()
+    var channelMemberGenerations: [String: Int] = [:]
+    var inviteRevision: Int = 0
+    var applicationRevision: Int = 0
+    func channelGeneration(for uid: String) -> Int {
+        let principal = "user:\(uid)"
+        return channelMemberGenerations[principal] ?? (participants.contains(principal) ? 1 : 0)
+    }
     /// The pointer to the newest message; `nil` = no message yet. Parsed strictly (`TeamsPointerParser`).
     var lastMessage: TeamLastMessage? = nil
     /// Who can read it, as written when it was made: its people and the maintainers its Bots had then. `nil` when the source does not say.
@@ -88,6 +98,13 @@ struct TeamWaitDecision: Decodable, Equatable, Sendable {
         approved = raw == "approve" ? true : raw == "deny" ? false : nil
     }
 }
+struct TeamPostStats: Decodable, Equatable, Sendable {
+    let replies: Int
+    let likes: Int
+    let views: Int?
+    let revision: Int?
+}
+
 struct TeamMessage: Decodable, Equatable, Identifiable, Sendable {
     struct Author: Decodable, Equatable, Sendable {
         let kind: String; let uid: String; let sharedBotId: String?; let displayName: String?
@@ -142,6 +159,20 @@ struct TeamMessage: Decodable, Equatable, Identifiable, Sendable {
     var resourceRef: DatasetResourceRef? = nil
     var resourceGrant: String? = nil
     var visualization: TeamVisualizationReference? = nil
+    var channelPost: Bool? = nil
+    var postId: String? = nil
+    var postStats: TeamPostStats? = nil
+    func newerVersion(_ candidate: TeamMessage) -> TeamMessage {
+        if candidate.changeSeq != changeSeq { return candidate.changeSeq > changeSeq ? candidate : self }
+        return (candidate.postStats?.revision ?? 0) >= (postStats?.revision ?? 0) ? candidate : self
+    }
+
+    static func mergeVersions(_ messages: [TeamMessage]) -> [TeamMessage] {
+        Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { $0.newerVersion($1) })
+            .values.sorted { $0.seq < $1.seq }
+    }
+
+    var discussionRoot: String? { postId ?? (channelPost == true ? id : nil) }
     /// The files to show: none on a recalled message.
     var files: [TeamMessageAttachment] { recalled == true ? [] : (attachments ?? []) }
     func notificationObservationID(viewer: String) -> String? {
@@ -168,7 +199,7 @@ struct TeamMessageIntent: Codable, Equatable, Identifiable, Sendable {
     let generation: Int
     let conversationId: String
     let messageId: String
-    let changeId: String
+    var changeId: String
     let operation: String
     let text: String
     let replyTo: String?
@@ -185,16 +216,27 @@ struct TeamMessageIntent: Codable, Equatable, Identifiable, Sendable {
     var error: String?
     var leaseUntil: Double?
     var attempted: Bool?
+    var channelMode: String? = nil
+    var channelGeneration: Int? = nil
+    var channelModeCaptured: Bool? = nil
+    var recoveryFiles: [TeamRecoveryFile]? = nil
+    var recoverableChannelFailure: Bool {
+        operation == "create" && (
+            ["CHANNEL_MODE_CHANGED", "STALE_CHANNEL_MEMBERSHIP", "CHANNEL_POST_REQUIRED"].contains(error ?? "") ||
+                error == "CONVERSATION_REQUIRED" && channelGeneration != nil)
+    }
     var id: String { changeId }
     var body: [String: Any] {
         let targets = targets ?? [], attachments = attachments ?? []
         var payload: [String: Any] = ["conversationId": conversationId, "messageId": messageId, "changeId": changeId, "text": text]
         if let formats { payload["formats"] = formats.map(\.json) }
+        if let channelGeneration { payload["channelGeneration"] = channelGeneration }
         if let waitId {
             payload["waitId"] = waitId
             return ["schemaVersion": 1, "commandId": changeId, "teamId": teamId, "generation": generation, "action": "answerWait", "payload": payload]
         }
         if let replyTo { payload["replyTo"] = replyTo }
+        if operation == "create", let channelMode { payload["channelMode"] = channelMode }
         if let mentionEntities { payload["mentionEntities"] = mentionEntities.map(\.json) }
         if operation == "create", !targets.isEmpty || !attachments.isEmpty {
             payload["targets"] = targets
@@ -217,6 +259,9 @@ struct TeamMessageCreation: Codable, Equatable, Sendable {
     var error: String?
     var leaseUntil: Double?
     var attempted: Bool?
+    func invalidatesPair(after code: String) -> Bool {
+        code == "CONVERSATION_REQUIRED" && teamId.hasPrefix("f_") && kind == "bot_dm"
+    }
     var body: [String: Any] {
         var payload: [String: Any] = ["conversationId": conversationId, "kind": kind, "title": title, "participantUids": participantUids]
         if let sharedBotIds, !sharedBotIds.isEmpty {
@@ -251,6 +296,11 @@ struct TeamMessageProjection: Codable, Equatable, Sendable {
     var creation: TeamMessageCreation?
     var commands: [TeamExecutionIntent]? = nil
 
+    mutating func recordSendFailure(_ id: String, code: String, terminal: Bool) {
+        guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
+        outbox[index].leaseUntil = nil
+        if terminal { outbox[index].error = code }
+    }
 }
 struct TeamMessageFailure: Error {
     let code: String
@@ -263,15 +313,61 @@ struct TeamMessageFailure: Error {
 }
 
 /// Only pending HTTP commands survive restart. Firestore owns the message cache.
+struct TeamCommandScope: Hashable, Sendable {
+    let teamId: String
+    let generation: Int
+}
+
 actor TeamCommandFiles {
     static let shared = TeamCommandFiles()
     private let directory: URL?
     init(directory: URL? = nil) { self.directory = directory }
-    func url(uid: String, teamId: String, generation: Int) throws -> URL {
+    private func storageDirectory() throws -> URL {
         let directory = try self.directory ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("TeamMessages", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         var folder = directory; try folder.setResourceValues(values)
+        return directory
+    }
+    private func attachmentURL(uid: String, id: String) throws -> URL {
+        let key = try JSONEncoder().encode([uid, id])
+        let hash = SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
+        return try storageDirectory().appendingPathComponent(hash + ".attachment")
+    }
+
+    func storeAttachmentSource(_ data: Data, uid: String, id: String) throws {
+        let url = try attachmentURL(uid: uid, id: id)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    func attachmentSource(uid: String, id: String) throws -> Data {
+        try Data(contentsOf: attachmentURL(uid: uid, id: id))
+    }
+
+    func removeAttachmentSources(uid: String, ids: [String]) {
+        for id in ids {
+            if let url = try? attachmentURL(uid: uid, id: id) { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    func pendingScopes(uid: String) throws -> [TeamCommandScope] {
+        let directory = try storageDirectory()
+        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+            .compactMap { file in
+                guard let data = try? Data(contentsOf: file),
+                      let value = try? JSONDecoder().decode(TeamMessageProjection.self, from: data),
+                      value.uid == uid, value.version == 1,
+                      value.outbox.contains(where: { $0.error == nil }) ||
+                          value.creation.map({ $0.error == nil }) == true ||
+                          value.commands?.contains(where: { $0.error == nil }) == true
+                else { return nil }
+                return TeamCommandScope(teamId: value.teamId, generation: value.generation)
+            }
+    }
+    func url(uid: String, teamId: String, generation: Int) throws -> URL {
+        let directory = try storageDirectory()
         let key = try JSONEncoder().encode([uid, teamId, String(generation)])
         let name = SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(name + ".json")
@@ -305,5 +401,38 @@ actor TeamCommandFiles {
         try JSONSerialization.data(withJSONObject: raw).write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         return value
+    }
+}
+
+struct ChannelDutyGrant: Decodable, Equatable, Sendable {
+    var generation: Int
+    var duties: [String]
+    var delegate: Bool
+    var revision: Int? = nil
+
+    static func decode(_ fields: Any?) -> [String: Self] {
+        (fields as? [String: [String: Any]])?.compactMapValues { value in
+            guard let generation = (value["generation"] as? NSNumber)?.intValue,
+                  let duties = value["duties"] as? [String], let delegate = value["delegate"] as? Bool else { return nil }
+            return Self(generation: generation, duties: duties, delegate: delegate, revision: (value["revision"] as? NSNumber)?.intValue)
+        } ?? [:]
+    }
+}
+
+struct ChannelPostingRule: Equatable, Sendable {
+    var mode: String
+    var senders: String
+    var selected: [String]
+    var replies: String
+    init(_ fields: [String: Any]? = nil) {
+        mode = fields?["mode"] as? String ?? "chat"
+        senders = fields?["senders"] as? String ?? "all"
+        selected = fields?["selected"] as? [String] ?? []
+        replies = fields?["replies"] as? String ?? "all"
+    }
+    var fields: [String: Any] { ["mode": mode, "senders": senders, "replies": replies, "selected": senders == "all" ? [] : selected] }
+    func allows(principal: String, replying: Bool) -> Bool {
+        let canStart = senders == "all" || selected.contains(principal)
+        return replying ? replies == "all" || (replies == "authors" && canStart) : canStart
     }
 }

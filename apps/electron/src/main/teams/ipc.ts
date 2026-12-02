@@ -30,21 +30,29 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
           if (!providers) throw new Error('DATA_UNAVAILABLE');
           value = await providers.execute(command.uid, command.request, window);
           break;
+        case 'watchTeamRoster':
+        case 'unwatchTeamRoster':
         case 'watchMessages':
         case 'unwatchMessages': {
           if (typeof command.leaseId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/u.test(command.leaseId)) throw new Error('INVALID_INPUT');
           const prefix = `${event.sender.id}:`;
           const lease = `${prefix}${command.leaseId}:`;
+          if (command.type === 'unwatchTeamRoster') { service.releaseRosterWatches(lease); break; }
           if (command.type === 'unwatchMessages') { service.releaseMessageWatches(lease); break; }
-          if (!command.scope || typeof command.scope !== 'object' || typeof command.conversationId !== 'string') throw new Error('INVALID_INPUT');
+          if (!command.scope || typeof command.scope !== 'object') throw new Error('INVALID_INPUT');
           if (!senders.has(event.sender.id)) {
             const sender = event.sender, senderId = sender.id;
-            const release = () => service.releaseMessageWatches(prefix);
+            const release = () => { service.releaseMessageWatches(prefix); service.releaseRosterWatches(prefix); };
             const navigate = (_event: unknown, _url: string, inPlace: boolean, main: boolean) => { if (main && !inPlace) release(); };
             const destroyed = () => { release(); senders.get(senderId)?.(); senders.delete(senderId); };
             sender.on('destroyed', destroyed); sender.on('did-start-navigation', navigate);
             senders.set(sender.id, () => { sender.off('destroyed', destroyed); sender.off('did-start-navigation', navigate); });
           }
+          if (command.type === 'watchTeamRoster') {
+            await service.watchTeamRoster(lease, command.uid, command.scope as Parameters<TeamsService['watchTeamRoster']>[2]);
+            break;
+          }
+          if (typeof command.conversationId !== 'string') throw new Error('INVALID_INPUT');
           await service.watchMessages(lease, command.uid, command.scope as Parameters<TeamsService['watchMessages']>[2], command.conversationId, command.prefetch === true, command.postId);
           break;
         }
@@ -184,6 +192,10 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
     const [senderId, leaseId] = event.leaseId.split(':');
     for (const target of windows()) if (!target.isDestroyed() && String(target.webContents.id) === senderId) target.webContents.send('lingxi:teams:snapshot', { leaseId, snapshot: event.snapshot });
   });
+  const stopRosters = service.onRosterSnapshot(event => {
+    const [senderId, leaseId] = event.leaseId.split(':');
+    for (const target of windows()) if (!target.isDestroyed() && String(target.webContents.id) === senderId) target.webContents.send('lingxi:teams:roster', { leaseId, snapshot: event.snapshot });
+  });
   const stopMessages = service.onMessagesChanged(signal => { for (const target of windows()) if (!target.isDestroyed()) target.webContents.send('lingxi:teams:messages', signal); });
-  return () => { for (const release of senders.values()) release(); senders.clear(); stopSnapshots(); stopMessages(); stop(); ipcMain.removeHandler(channel); service.close(); };
+  return () => { for (const release of senders.values()) release(); senders.clear(); stopRosters(); stopSnapshots(); stopMessages(); stop(); ipcMain.removeHandler(channel); service.close(); };
 }

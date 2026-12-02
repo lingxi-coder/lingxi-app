@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { SharedBotError } from './shared-bots.mjs';
+import { replyRoundId } from './team-execution-contract.mjs';
 import { bidTiers } from './shared-bot-commands.mjs';
 
 /**
  * Several Bots on several Desktops answering one Chat message nobody asked them about (Bot v3, B7). No Desktop can be the referee, so the service is:
- * the message that admits optional tasks for a group or channel also opens a round, `teams/{team}/replyRounds/{messageId}`, with those tasks as its
+ * the message that admits optional tasks for a group or channel also opens a round, `teams/{team}/replyRounds/{roundId}`, with those tasks as its
  * candidates. Each Desktop judges its own Bot (B5) and bids (`bidReply`); the round is settled by the service's clock alone, when every candidate has
  * bid or fifteen seconds have passed. The best bids win, as many as the Chat allows; every other candidate ends `declined` and, since nothing is charged
  * before a run starts, costs nothing.
@@ -40,15 +41,17 @@ const taskRef = (team, taskId) => team.collection('tasks').doc(taskId);
 /** The Bot's host is woken to look at its tasks again. */
 const wake = (tx, team, sharedBotId, now) => tx.set(team.collection('signals').doc(sharedBotId), { updatedAt: new Date(now) });
 /** A task that can still take a seat of its round: waiting, never started, not out of time. */
-const standing = (task, round, now) => task?.roundId === round.roundId && task.state === 'queued' && task.epoch === 0 && !task.round && task.deadline > now;
+const roundMessageId = round => round.messageId ?? round.roundId;
+const belongs = (task, round) => task?.roundId === round.roundId && task.conversationId === round.conversationId && task.messageId === roundMessageId(round);
+const standing = (task, round, now) => belongs(task, round) && task.state === 'queued' && task.epoch === 0 && !task.round && task.deadline > now;
 const tasksOf = async (tx, team, rounds) => {
   const refs = rounds.flatMap(round => round.candidates.map(({ taskId }) => taskRef(team, taskId)));
   return new Map((refs.length ? await tx.getAll(...refs) : []).map(doc => [doc.id, doc.data()]));
 };
 
 /** The round a message opens: one candidate for each Bot whose task it admitted. `maxReplies` is fixed here, so a later change of the Chat's setting does not move an open round. */
-export function openRound(tx, team, { roundId, conversationId, candidates, maxReplies, now }) {
-  tx.create(roundRef(team, roundId), { schemaVersion: 1, roundId, conversationId, state: 'open', createdAt: now, deadlineAt: now + roundWindowMs, expireAt: new Date(now + roundKeepMs), maxReplies,
+export function openRound(tx, team, { roundId, messageId, conversationId, candidates, maxReplies, now }) {
+  tx.create(roundRef(team, roundId), { schemaVersion: 1, roundId, messageId, conversationId, state: 'open', createdAt: now, deadlineAt: now + roundWindowMs, expireAt: new Date(now + roundKeepMs), maxReplies,
     candidates: candidates.map(({ taskId, sharedBotId, addressed }) => ({ taskId, sharedBotId, ...(addressed ? { addressed: true } : {}) })), bids: {} });
 }
 
@@ -99,7 +102,8 @@ export async function bidReply(store, { tx, team, identity, command: { payload: 
   if (task.deadline <= now) deny(409, 'TASK_EXPIRED');
   if (!store.requesterAuthorized(bot, task)) deny(403, 'TASK_REVOKED');
   const roundDoc = roundRef(team, task.roundId), found = (await tx.get(roundDoc)).data();
-  if (!found) deny(404, 'ROUND_REQUIRED');
+  if (!found || !belongs(task, found) || !found.candidates.some(candidate => candidate.taskId === task.taskId)) deny(404, 'ROUND_REQUIRED');
+  await store.validateTask(tx, team, task);
   if (found.state !== 'open') deny(409, 'ROUND_CLOSED');
   const tasks = await tasksOf(tx, team, [found]);
   let round = found;
@@ -130,7 +134,7 @@ function voidRound(tx, team, { round, tasks }, now) {
 function endWaiting(tx, team, round, tasks, now) {
   for (const { taskId, sharedBotId, addressed } of round.candidates) {
     const task = tasks.get(taskId);
-    if (task?.roundId !== round.roundId || task.state !== 'queued' || task.epoch !== 0) continue;
+    if (!belongs(task, round) || task.state !== 'queued' || task.epoch !== 0) continue;
     const tier = addressed ? 'addressed' : round.bids[taskId]?.tier ?? task.round?.tier;
     tx.update(taskRef(team, taskId), { state: 'declined', declineReason: 'superseded', finishedAt: now, round: { outcome: 'superseded', ...(tier ? { tier } : {}) } });
     wake(tx, team, sharedBotId, now);
@@ -142,17 +146,24 @@ export const voidRounds = (tx, team, rounds, now) => { for (const open of rounds
  * A message is recalled: its round ends, its optional tasks that have not started end, and so do the tasks that asked a Bot (`taskIds`) and still wait.
  * Reads only; `write` runs once the reads of the transaction are done.
  */
-export async function recalled(tx, team, messageId, message) {
+export async function recalled(tx, team, conversationId, messageId, message) {
   const asked = message.taskIds ?? [];
-  const [roundDoc, ...askedDocs] = await tx.getAll(roundRef(team, messageId), ...asked.map(id => taskRef(team, id)));
-  const round = roundDoc.data(), tasks = round ? await tasksOf(tx, team, [round]) : new Map();
+  const roundIds = [...new Set([replyRoundId(conversationId, messageId), messageId])];
+  const docs = await tx.getAll(...roundIds.map(id => roundRef(team, id)), ...asked.map(id => taskRef(team, id)));
+  const rounds = docs.slice(0, roundIds.length).flatMap((doc, i) => {
+    const round = doc.data();
+    return round?.roundId === roundIds[i] && round.conversationId === conversationId && roundMessageId(round) === messageId ? [round] : [];
+  });
+  const tasks = await tasksOf(tx, team, rounds);
   return { write(now) {
     // A settled round is voided too, so that its winners' timer finds nothing to promote for a message that is gone.
-    if (round && round.state !== 'voided') tx.update(roundRef(team, messageId), { state: 'voided', voidedAt: now });
-    if (round) endWaiting(tx, team, round, tasks, now);
-    for (const doc of askedDocs) {
+    for (const round of rounds) {
+      if (round.state !== 'voided') voidRound(tx, team, { round, tasks }, now);
+    }
+    for (const doc of docs.slice(roundIds.length)) {
       const task = doc.data();
-      if (task?.state !== 'queued' || task.epoch !== 0) continue;
+      if (task?.state !== 'queued' || task.epoch !== 0 || task.conversationId !== conversationId
+        || task.messageId !== messageId || task.messageSeq !== message.seq) continue;
       tx.update(doc.ref, { state: 'cancelled', finishedAt: now });
       wake(tx, team, task.sharedBotId, now);
     }
@@ -167,7 +178,7 @@ export async function settleReplyRound(db, clock, { teamId, roundId, phase }) {
   const team = db.doc(`teams/${teamId}`);
   return db.runTransaction(async tx => {
     const now = clock(), round = (await tx.get(roundRef(team, roundId))).data();
-    if (!round) return { settled: false };
+    if (!round || round.roundId !== roundId) return { settled: false };
     if (phase === 'bids') {
       if (round.state !== 'open') return { settled: false };
       if (round.deadlineAt > now) throw new Error('REPLY_ROUND_NOT_DUE');
@@ -186,10 +197,10 @@ export async function settleReplyRound(db, clock, { teamId, roundId, phase }) {
 async function promote(tx, team, round, now) {
   const tasks = await tasksOf(tx, team, [{ candidates: [...round.winners, ...round.standby].map(taskId => ({ taskId })) }]);
   // Only a winner still waiting to start lapsed: one cancelled, expired or ended for a newer message gives its seat to nobody.
-  const lapsed = round.winners.filter(taskId => { const task = tasks.get(taskId); return task?.state === 'queued' && task.epoch === 0 && !task.startedAt; });
+  const lapsed = round.winners.filter(taskId => { const task = tasks.get(taskId); return belongs(task, round) && task.state === 'queued' && task.epoch === 0 && !task.startedAt; });
   const spare = round.standby.filter(taskId => {
     const task = tasks.get(taskId);
-    return task?.roundId === round.roundId && task.state === 'declined' && task.declineReason === 'coordination' && task.deadline > now;
+    return belongs(task, round) && task.state === 'declined' && task.declineReason === 'coordination' && task.deadline > now;
   });
   const hosts = spare.length ? await tx.getAll(...spare.map(taskId => team.collection('deployments').doc(tasks.get(taskId).deploymentId))) : [];
   const chosen = lapsed.length ? spare.filter((_, i) => hosts[i].data()?.enabled && hosts[i].data().ready && hosts[i].data().onlineUntil > now).slice(0, lapsed.length) : [];

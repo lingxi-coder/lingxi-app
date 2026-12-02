@@ -29,7 +29,7 @@ const taskRef = id => db.doc(`teams/${teamId}/tasks/${id}`);
 const taskData = async id => (await taskRef(id).get()).data();
 const chatRef = id => db.doc(`teams/${teamId}/conversations/${id}`);
 const messageId = (chat, n) => `msg_${chat === trip ? 'a' : 'b'}_${String(n).padStart(4, '0')}`;
-const taskOf = (chat, n, sharedBotId = botId) => admissionId(messageId(chat, n), sharedBotId);
+const taskOf = (chat, n, sharedBotId = botId) => admissionId(messageId(chat, n), sharedBotId, chat);
 /** A member writes to the Chat; each Bot of it that allows auto-reply is offered the message as an optional task nobody was shown. */
 const say = (actor, chat, n, text = asking) => messages.execute(actor, { action: 'mutate', teamId, generation: 1, conversationId: chat, messageId: messageId(chat, n),
   changeId: `chg_${chat === trip ? 'a' : 'b'}_${String(n).padStart(4, '0')}`, operation: 'create', text });
@@ -59,7 +59,7 @@ beforeEach(async () => {
   for (const name of ['teams', 'users']) await db.recursiveDelete(db.collection(name));
   now = Date.UTC(2026, 10, 24); teams = new TeamsStore(db, () => now); store = new SharedBotsStore(db, () => now); messages = new TeamMessagesStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Triage test' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const actor of [member, other]) await teams.execute(actor, { action: 'join', code, requestId: `join_${actor.uid}` });
   // The owner's Bot and the member's Bot, both allowing auto-reply, share two group Chats that switch it on for both.
   await execute('publishSharedBot', publication(botId, host, owner));

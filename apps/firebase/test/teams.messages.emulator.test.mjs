@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-testing';
@@ -12,6 +13,8 @@ import { reservationMs } from '../src/team-visualization-storage.mjs';
 import { maxPackageBytes } from '../src/team-visualization-contract.mjs';
 import { markupPackage, putFixtureParts } from './visualization-fixture.mjs';
 import { InboxStore } from '../src/inbox-store.mjs';
+import { createDatasetPages } from '../src/dataset-pages.mjs';
+import { deliverDatasetTaskOutput } from '../src/dataset-task-delivery.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
 const projectId = 'demo-lingxi-teams-t0', teamId = 'messages-team', conversationId = 'messages-chat';
@@ -35,7 +38,7 @@ beforeEach(async () => {
   if (!environment) return;
   await environment.clearFirestore(); now = Date.now(); teams = new TeamsStore(db, () => now); messages = new TeamMessagesStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Synthetic message team' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite001', role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite001', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const user of [alice, hidden]) await teams.execute(user, { action: 'join', code, requestId: `join-${user.uid}` });
   await execute({ action: 'create', ...scope, kind: 'dm', title: 'Owner and Alice', participantUids: ['owner', 'alice'] });
 });
@@ -171,7 +174,7 @@ test('channel visualization publishes once with all grants, isolates viewer stat
   assert.notEqual((await call({ action: 'audience' })).audienceDigest, audienceDigest);
   assert.deepEqual(await publish(publication), delivered);
   assert.equal((await db.collection(path + '/messages').get()).size, 1);
-  await execute(command({ ...channel, messageId: message, changeId: 'recall-orders', operation: 'recall', text: '' }));
+  await execute(command({ ...channel, channelGeneration: 1, messageId: message, changeId: 'recall-orders', operation: 'recall', text: '' }));
   assert.equal((await inboxRow(alice)).unreadCount, 0);
   await assert.rejects(call({ ...locator, action: 'open' }, alice), { code: 'DATA_ACCESS_REQUIRED' });
   await assert.rejects(call({ ...locator, action: 'readPart', index: 0 }, alice), { code: 'DATA_ACCESS_REQUIRED' });
@@ -334,7 +337,7 @@ test('group mentions preserve a spaced name, route attention by ID and keep send
   const groupId = 'mentions-chat', key = `team:${teamId}:${groupId}`;
   const group = { ...scope, conversationId: groupId };
   const prefixed = { uid: 'user:alice', name: 'Other Alice' };
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'mention-invite', role: 'member', maxUses: 1, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'mention-invite', role: 'member', maxUses: 1, ttlSeconds: 3600 });
   await teams.execute(prefixed, { action: 'join', code, requestId: 'mention-join' });
   await execute({ action: 'create', ...group, kind: 'group', title: 'Mentions', participantUids: ['owner', 'alice', prefixed.uid] });
   const mention = { userId: 'alice', offset: 3, length: '@Mary Jane'.length };
@@ -418,7 +421,7 @@ test('T2: every operation is denied after removal and old generation cannot repl
   await execute({ action: 'read', ...scope, lastReadSeq: 1 }, alice);
   await teams.execute(owner, { action: 'remove', teamId, uid: alice.uid, generation: 1 });
   await assert.rejects(sync(), { code: 'MEMBERSHIP_REQUIRED' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite002', role: 'member', maxUses: 1, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite002', role: 'member', maxUses: 1, ttlSeconds: 3600 });
   await teams.execute(alice, { action: 'join', code, requestId: 'alice-join2' });
   for (const value of [oldSend, { action: 'read', ...scope, lastReadSeq: 1 }, { action: 'sync', ...scope, after: 1 }, { action: 'list', teamId, generation: 1 }]) await assert.rejects(execute(value, alice), { code: 'STALE_MEMBERSHIP' });
   await assert.rejects(execute({ action: 'create', ...scope, conversationId: 'old-create01', kind: 'dm', title: 'Stale', participantUids: ['owner', 'alice'] }, alice), { status: 409 });
@@ -510,7 +513,7 @@ test('lastMessage: edits of the newest message keep the sender and are truncated
   assert.equal((await pointer()).preview, 'x'.repeat(120)); // a rejected edit leaves the pointer alone
 });
 
-test('channel management delegates without giving a team owner message access and redeems one current invite', options, async () => {
+test('channel duties delegate only held business duties with no team-wide access', options, async () => {
   const room = { ...scope, conversationId: 'morning-room' };
   const call = (op, args = {}, actor = owner) => execute({ action: 'channelSettings', teamId, generation: 1,
     request: { op, conversationId: room.conversationId, ...args } }, actor);
@@ -519,37 +522,408 @@ test('channel management delegates without giving a team owner message access an
     if (!user) throw new Error('Invalid fixture token');
     return user;
   } });
-  const postChannelSettings = (actor, request) => handler(new Request('https://fixture.local/v1/teams/messages', {
+  const post = (actor, request) => handler(new Request('https://fixture.local/v1/teams/messages', {
     method: 'POST', headers: { Authorization: `Bearer ${actor.uid}` },
     body: JSON.stringify({ action: 'channelSettings', teamId, generation: 1, request }),
   }));
   await execute({ action: 'create', ...room, kind: 'channel', title: 'Morning', participantUids: [alice.uid, hidden.uid] }, alice);
   await assert.rejects(execute({ action: 'history', ...room }), { code: 'CONVERSATION_REQUIRED' });
-  const response = await postChannelSettings(owner, { op: 'list' });
+  const response = await post(owner, { op: 'list' });
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { channels: [{ id: room.conversationId, title: 'Morning' }] });
-  const denied = await postChannelSettings(alice, { op: 'list' });
-  assert.equal(denied.status, 403);
-  assert.deepEqual(await denied.json(), { error: { code: 'CHANNEL_ADMIN_REQUIRED' } });
-  await call('admin', { uid: alice.uid, enabled: true });
-  const roster = await postChannelSettings(owner, { op: 'get', conversationId: room.conversationId });
+  assert.deepEqual((await response.json()).channels.map(row => row.id), [room.conversationId]);
+  assert.equal((await post(alice, { op: 'list' })).status, 403);
+  const allow = (member, duties, delegate = false, actorChannelGeneration = 0, expectedDutyRevision = 0) => ({
+    uid: member.uid, memberGeneration: 1, channelGeneration: 1, actorChannelGeneration, expectedDutyRevision, duties, delegate,
+  });
+  await call('duties', allow(alice, ['editProfile', 'manageInvites'], true));
+  const roster = await post(owner, { op: 'get', conversationId: room.conversationId });
+  const record = await roster.json();
   assert.equal(roster.status, 200);
-  assert.deepEqual(await roster.json(), { members: [alice.uid, hidden.uid], admins: [alice.uid], code: null });
-  await assert.rejects(call('admin', { uid: hidden.uid, enabled: true }, alice), { code: 'CHANNEL_ADMIN_REQUIRED' });
+  assert.deepEqual(record.members, [alice.uid, hidden.uid]);
+  assert.equal(record.assign, true);
+  assert.deepEqual(record.duties, []);
+  assert.equal(Object.hasOwn(record.channel, 'posting'), false);
+  await assert.rejects(call('duties', allow(hidden, ['approveMembers'], false, 1), alice), { code: 'CHANNEL_ADMIN_REQUIRED' });
+  await assert.rejects(call('duties', allow(hidden, ['manageInvites'], true, 1), alice), { code: 'CHANNEL_ADMIN_REQUIRED' });
+  await call('duties', allow(hidden, ['manageInvites'], false, 1), alice);
   await call('profile', { title: 'Morning Meeting', description: 'Agenda and notes' }, alice);
-  await call('remove', { uid: hidden.uid }, alice);
-  await assert.rejects(execute({ action: 'history', ...room }, hidden), { code: 'CONVERSATION_REQUIRED' });
-  const [first, second] = await Promise.all([call('createInvite', {}, alice), call('createInvite', {}, alice)]);
-  assert.equal(first.code, second.code);
-  await assert.rejects(call('redeem', first, { uid: 'outsider' }), { code: 'CHANNEL_TEAM_REQUIRED' });
-  await Promise.all([call('redeem', first, hidden), call('redeem', first, hidden)]);
-  assert.deepEqual((await db.doc(`teams/${teamId}/conversations/${room.conversationId}`).get()).data().participants, ['user:alice', 'user:hidden']);
-  await call('revokeInvite', first, alice);
-  await assert.rejects(call('redeem', second, hidden), { code: 'CHANNEL_INVITE_INVALID' });
-  assert.deepEqual((await execute({ action: 'history', ...room }, hidden)).messages, []);
-  await call('admin', { uid: alice.uid, enabled: false });
-  await assert.rejects(call('posting', { posting: { mode: 'chat', senders: 'all', selected: [], replies: 'all' } }, alice), { code: 'CHANNEL_ADMIN_REQUIRED' });
+  await call('createInvite', { name: 'Weekly', ttlSeconds: 3600, maxUses: 2, requestId: 'first-link' }, hidden);
+  await assert.rejects(call('profile', { title: 'Hidden update', description: '' }, hidden), { code: 'CHANNEL_ADMIN_REQUIRED' });
+  await call('duties', allow(alice, ['editProfile', 'manageInvites'], false, 0, 1));
+  await assert.rejects(call('duties', allow(hidden, ['manageInvites', 'editProfile'], false, 1, 1), alice), { code: 'CHANNEL_ADMIN_REQUIRED' });
   await assert.rejects(execute({ action: 'history', ...room }), { code: 'CONVERSATION_REQUIRED' });
+});
+
+async function observeChannelRead(actor, request, generation = 1) {
+  const queries = [], documents = [], batches = [];
+  const observed = new TeamMessagesStore({
+    doc: path => db.doc(path),
+    runTransaction: (read, settings) => {
+      assert.equal(settings?.readOnly, true);
+      return db.runTransaction(tx => read({
+        get: async target => {
+          const snapshot = await tx.get(target);
+          if (snapshot.docs) queries.push(snapshot.docs.map(doc => doc.ref.path));
+          else documents.push(snapshot.ref.path);
+          return snapshot;
+        },
+        getAll: (...args) => {
+          batches.push(args.filter(arg => arg.path).map(arg => arg.path));
+          return tx.getAll(...args);
+        },
+      }), settings);
+    },
+  }, () => now);
+  const response = await observed.execute(actor, { action: 'channelSettings', teamId, generation, request });
+  return { response, queries, documents, batches };
+}
+
+test('channel invite history reads 50 links and checks cursor scope and current invite duty on the next page', options, async () => {
+  const room = { ...scope, conversationId: 'invite-history-room' };
+  const call = (actor, op, fields) => execute({ action: 'channelSettings', teamId, generation: 1,
+    request: { op, conversationId: room.conversationId, ...fields } }, actor);
+  await execute({ action: 'create', ...room, kind: 'channel', title: 'Invite history', participantUids: [owner.uid, alice.uid] });
+  const duties = (values, expectedDutyRevision) => call(owner, 'duties', { uid: alice.uid, memberGeneration: 1,
+    channelGeneration: 1, actorChannelGeneration: 1, expectedDutyRevision, duties: values, delegate: false });
+  await duties(['manageInvites'], 0);
+
+  const ids = Array.from({ length: 53 }, (_, row) => (53 - row).toString(16).padStart(64, '0'));
+  const foreignId = 'f'.repeat(64);
+  const channel = db.doc(`teams/${teamId}/conversations/${room.conversationId}`), invites = channel.collection('invites');
+  const link = { name: 'Seeded invite', code: 'a'.repeat(32), createdAt: new Date(now), expiresAt: new Date(now + 3_600_000),
+    maxUses: 10, uses: 0, revoked: false };
+  const fixture = db.batch();
+  for (const id of ids) fixture.set(invites.doc(id), link);
+  fixture.set(channel.parent.doc('other-invite-room').collection('invites').doc(foreignId), link);
+  await fixture.commit();
+
+  const { response: first, queries } = await observeChannelRead(alice, { op: 'get', conversationId: room.conversationId });
+  assert.deepEqual(queries.map(page => page.length), [51]);
+  assert.deepEqual(first.invites.map(invite => invite.id), ids.slice(0, 50));
+  assert.equal(first.nextInviteId, ids[49]);
+  await assert.rejects(call(alice, 'listInvites', { afterInviteId: foreignId }), { status: 404, code: 'CHANNEL_INVITE_INVALID' });
+
+  await call(alice, 'revokeInvite', { inviteId: first.nextInviteId });
+  const next = { op: 'listInvites', conversationId: room.conversationId, afterInviteId: first.nextInviteId };
+  const { response: last, documents, queries: lastQueries } = await observeChannelRead(alice, next);
+  assert.deepEqual(documents, [channel.path, invites.doc(first.nextInviteId).path]);
+  assert.deepEqual(lastQueries.map(page => page.length), [3]);
+  assert.deepEqual(last.invites.map(invite => invite.id), ids.slice(50));
+  assert.equal(Object.hasOwn(last, 'nextInviteId'), false);
+
+  await duties([], 1);
+  await assert.rejects(call(alice, 'listInvites', { afterInviteId: first.nextInviteId }), { status: 403, code: 'CHANNEL_ADMIN_REQUIRED' });
+});
+
+test('channel directory reads only discoverable channels and keeps the administrator list complete', options, async () => {
+  const path = `teams/${teamId}/conversations`;
+  for (const conversationId of ['directory-room', 'private-room']) {
+    await execute({ action: 'create', ...scope, conversationId, kind: 'channel', title: conversationId, participantUids: [owner.uid, alice.uid] });
+  }
+  await execute({ action: 'channelSettings', teamId, generation: 1,
+    request: { op: 'access', conversationId: 'directory-room', visibility: 'directory', admission: 'direct' } });
+  const directory = await observeChannelRead(alice, { op: 'directory' });
+  assert.deepEqual(directory.queries, [[`${path}/directory-room`]]);
+  assert.deepEqual(directory.response.channels, [{ id: 'directory-room', title: 'directory-room', description: '',
+    visibility: 'directory', admission: 'direct', joined: true, channelGeneration: 1, applicationRevision: 1 }]);
+  assert.deepEqual(directory.documents, []);
+  assert.deepEqual(directory.batches.map(batch => batch.length), [2]);
+
+  const list = await observeChannelRead(owner, { op: 'list' });
+  assert.deepEqual(list.queries, [[`${path}/directory-room`, `${path}/private-room`]]);
+  assert.deepEqual(list.response.channels.map(channel => channel.id), ['directory-room', 'private-room']);
+  assert.ok(list.response.channels.every(channel => !Object.hasOwn(channel, 'posting')));
+});
+
+test('channel directory joins and archives operate on stable pages and leave history access unchanged', options, async () => {
+  const refs = db.doc(`teams/${teamId}`).collection('conversations');
+  const batch = db.batch();
+  const ids = Array.from({ length: 52 }, (_, index) => `paging-room-${String(index).padStart(3, '0')}`);
+  for (const id of ids) batch.set(refs.doc(id), { kind: 'channel', visibility: 'directory', title: id,
+    participants: ['user:owner', 'user:alice'], memberUids: ['alice', 'owner'] });
+  await batch.commit();
+  const call = (actor, request) => execute({ action: 'channelSettings', teamId, generation: 1, request }, actor);
+  const first = await call(hidden, { op: 'directory' });
+  assert.deepEqual(first.channels.map(channel => channel.id), ids.slice(0, 50));
+  assert.equal(first.nextChannelId, ids[49]);
+  const second = await call(hidden, { op: 'directory', afterChannelId: first.nextChannelId });
+  assert.deepEqual(second.channels.map(channel => channel.id), ids.slice(50));
+  assert.equal(second.nextChannelId, undefined);
+
+  const room = { conversationId: 'orphan-room' };
+  await execute({ action: 'create', ...scope, ...room, kind: 'channel', title: 'Private room', participantUids: [alice.uid, hidden.uid] }, alice);
+  await execute(command({ ...room, channelGeneration: 1 }), alice);
+  await assert.rejects(call(owner, { op: 'archive', ...room }), { code: 'CHANNEL_ARCHIVE_REQUIRES_ORPHAN' });
+  await call(alice, { op: 'leave', ...room, channelGeneration: 1 });
+  await call(hidden, { op: 'leave', ...room, channelGeneration: 1 });
+  assert.equal((await call(owner, { op: 'get', ...room })).canArchive, true);
+  await assert.rejects(call(alice, { op: 'archive', ...room }), { code: 'CHANNEL_ADMIN_REQUIRED' });
+  await call(owner, { op: 'archive', ...room });
+  await assert.rejects(call(owner, { op: 'get', ...room }), { code: 'CHANNEL_UNAVAILABLE' });
+  await assert.rejects(execute({ action: 'history', ...scope, ...room }), { code: 'CONVERSATION_REQUIRED' });
+  assert.equal((await refs.doc(room.conversationId).collection('messages').get()).size, 1);
+});
+
+test('channel generations separate intentional rejoining from prior admissions and duty drafts', options, async () => {
+  const room = { conversationId: 'admission-generation' };
+  await execute({ action: 'create', ...scope, ...room, kind: 'channel', title: 'Review', participantUids: [owner.uid, alice.uid] });
+  const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
+    request: { op, ...room, ...fields } }, actor);
+  const { code } = await call(owner, 'createInvite', { requestId: 'channel-link', name: 'Review', maxUses: 2, ttlSeconds: 3600 });
+  assert.equal((await call(owner, 'get')).inviteRevision, 1);
+  const join = (requestId, channelGeneration) => call(hidden, 'join', { code, requestId, channelGeneration });
+  const first = await join('initial-join', 0);
+  assert.equal(first.channelGeneration, 1);
+  assert.deepEqual(await join('initial-join', 0), first);
+
+  const duties = (channelGeneration, expectedDutyRevision, duties) => call(owner, 'duties', {
+    uid: hidden.uid, memberGeneration: 1, actorChannelGeneration: 1, channelGeneration, expectedDutyRevision, duties, delegate: false,
+  });
+  await duties(1, 0, ['managePosting']);
+  await duties(1, 1, []);
+  await assert.rejects(duties(1, 1, ['managePosting', 'editProfile']), { code: 'DUTIES_CHANGED' });
+  assert.deepEqual((await call(owner, 'get')).grants[hidden.uid], { generation: 1, duties: [], delegate: false, revision: 2 });
+  await call(owner, 'remove', { uid: hidden.uid, channelGeneration: first.channelGeneration, actorChannelGeneration: 1 });
+  await assert.rejects(join('initial-join', 0), { code: 'STALE_CHANNEL_MEMBERSHIP' });
+  const preview = await call(hidden, 'preview', { code });
+  assert.equal(preview.channel.channelGeneration, 2);
+  const second = await join('subsequent-join', preview.channel.channelGeneration);
+  assert.equal(second.channelGeneration, 3);
+  await assert.rejects(call(hidden, 'leave', { channelGeneration: first.channelGeneration }), { code: 'STALE_CHANNEL_MEMBERSHIP' });
+  await assert.rejects(duties(1, 2, ['editProfile']), { code: 'STALE_CHANNEL_MEMBERSHIP' });
+  const current = await call(owner, 'get');
+  assert.equal(current.channelMemberGenerations['user:hidden'], second.channelGeneration);
+  assert.equal(current.invites[0].uses, 2);
+  assert.equal(current.inviteRevision, 3);
+  await call(owner, 'revokeInvite', { inviteId: current.invites[0].id });
+  assert.equal((await call(owner, 'get')).inviteRevision, 4);
+});
+
+test('own channel application pages bound dependency reads and stay within current membership', options, async () => {
+  const team = db.doc(`teams/${teamId}`), applications = team.collection('channelApplications');
+  const fixture = db.batch();
+  fixture.update(team.collection('members').doc(hidden.uid), { generation: 2 });
+  for (let index = 0; index <= 100; index++) {
+    const id = `pending-${index}`, conversationId = `application-room-${index}`;
+    const channel = team.collection('conversations').doc(conversationId);
+    if (index !== 100) fixture.set(channel, { kind: 'channel', visibility: 'directory', admission: 'approval' });
+    if (index === 0) fixture.set(channel.collection('invites').doc('pending-link'), {
+      expiresAt: new Date(now + 60_000), maxUses: 1, uses: 0, revoked: false,
+    });
+    fixture.set(applications.doc(id), { id, conversationId, title: id, uid: hidden.uid, generation: 2,
+      status: 'pending', inviteId: index === 0 ? 'pending-link' : null });
+  }
+  for (const [id, status, uid, generation] of [
+    ['joined-app', 'joined', hidden.uid, 2], ['rejected-app', 'rejected', hidden.uid, 2],
+    ['earlier-generation', 'pending', hidden.uid, 1], ['other-applicant', 'pending', alice.uid, 2],
+  ]) {
+    fixture.set(applications.doc(id), { id, conversationId: id, title: id, uid, generation, status, inviteId: 'unused-link' });
+  }
+  await fixture.commit();
+
+  const first = await observeChannelRead(hidden, { op: 'myApplications' }, 2);
+  assert.deepEqual(first.queries.map(page => page.length), [51]);
+  assert.deepEqual(first.documents, []);
+  assert.deepEqual(first.batches.map(batch => batch.length), [2, 50]);
+  assert.equal(first.response.applications.length, 50);
+  assert.equal(first.response.nextRefreshAt, now + 60_000);
+  await assert.rejects(observeChannelRead(alice, { op: 'myApplications', cursor: first.response.nextCursor }), { code: 'INVALID_INPUT' });
+  const second = await observeChannelRead(hidden, { op: 'myApplications', cursor: first.response.nextCursor }, 2);
+  const third = await observeChannelRead(hidden, { op: 'myApplications', cursor: second.response.nextCursor }, 2);
+  assert.deepEqual(second.queries.map(page => page.length), [51]);
+  assert.deepEqual(third.queries.map(page => page.length), [3]);
+  assert.equal(third.response.nextCursor, undefined);
+  const rows = [...first.response.applications, ...second.response.applications, ...third.response.applications];
+  const statuses = new Map(rows.map(row => [row.id, row.status]));
+  assert.equal(rows.length, 103);
+  assert.equal(statuses.size, 103);
+  assert.equal(statuses.get('pending-0'), 'pending');
+  assert.equal(statuses.get('pending-100'), 'invalid');
+  assert.equal(statuses.get('joined-app'), 'joined');
+  assert.equal(statuses.get('rejected-app'), 'rejected');
+  assert.equal(statuses.has('earlier-generation'), false);
+  assert.equal(statuses.has('other-applicant'), false);
+});
+
+for (const visibility of ['directory', 'invite']) for (const admission of ['direct', 'approval']) {
+  test(`channel admission ${visibility} + ${admission}`, options, async () => {
+    const room = { ...scope, conversationId: 'admission-room' };
+    const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
+      request: { op, ...(['directory', 'myApplications'].includes(op) ? {} : { conversationId: room.conversationId }), ...fields } }, actor);
+    await execute({ action: 'create', ...room, kind: 'channel', title: 'Review', participantUids: [owner.uid, alice.uid] });
+    await execute(command({ ...room, channelGeneration: 1, channelMode: 'chat' }), owner);
+    await call(owner, 'access', { visibility, admission });
+    assert.deepEqual((await call(hidden, 'directory')).channels.map(row => row.id), visibility === 'directory' ? [room.conversationId] : []);
+    await assert.rejects(execute({ action: 'history', ...room }, hidden), { code: 'CONVERSATION_REQUIRED' });
+    const client = environment.authenticatedContext(hidden.uid).firestore();
+    const messageRef = doc(client, `teams/${teamId}/conversations/${room.conversationId}/messages/message01`);
+    await assertFails(getDoc(messageRef));
+    const requestId = 'join-request';
+    if (visibility === 'invite') await assert.rejects(call(hidden, 'join', { requestId, channelGeneration: 0 }), { code: 'CHANNEL_UNAVAILABLE' });
+    const link = visibility === 'invite' ? await call(owner, 'createInvite', { name: 'Review', requestId: 'create-link', maxUses: 5, ttlSeconds: 3600 }) : null;
+    if (link) await assert.rejects(call({ uid: 'outsider' }, 'join', { requestId, code: link.code, channelGeneration: 0 }), { code: 'CHANNEL_TEAM_REQUIRED' });
+    const result = await call(hidden, 'join', { requestId, channelGeneration: 0, ...link });
+    assert.equal(result.status, admission === 'direct' ? 'joined' : 'pending');
+    if (admission === 'approval') {
+      await assertFails(getDoc(messageRef));
+      const [row] = (await call(owner, 'applications')).applications;
+      assert.equal(row.uid, hidden.uid);
+      const decision = { uid: hidden.uid, applicationId: row.id, approve: true, actorChannelGeneration: 1 };
+      await assert.rejects(call(owner, 'decide', { ...decision, actorChannelGeneration: 2 }), { code: 'STALE_CHANNEL_MEMBERSHIP' });
+      await call(owner, 'decide', decision);
+    }
+    assert.equal((await getDoc(messageRef)).exists(), true);
+    const links = (await call(owner, 'get')).invites;
+    if (link) assert.equal(links[0].uses, 1);
+  });
+}
+
+test('independent edits preserve the other fields changed by another channel manager', options, async () => {
+  const room = { ...scope, conversationId: 'partial-edits' };
+  const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
+    request: { op, conversationId: room.conversationId, ...fields } }, actor);
+  await execute({ action: 'create', ...room, kind: 'channel', title: 'Original title', participantUids: [owner.uid, alice.uid] });
+  await call(owner, 'duties', { uid: alice.uid, memberGeneration: 1, channelGeneration: 1, actorChannelGeneration: 1, expectedDutyRevision: 0,
+    duties: ['editProfile', 'manageAccess', 'managePosting'], delegate: false });
+
+  await Promise.all([call(owner, 'access', { admission: 'approval' }), call(alice, 'access', { visibility: 'directory' })]);
+  await Promise.all([call(owner, 'profile', { title: 'New title' }), call(alice, 'profile', { description: 'Independently edited' })]);
+  await Promise.all([call(owner, 'posting', { posting: { mode: 'posts' } }), call(alice, 'posting', { posting: { replies: 'none' } })]);
+
+  const { channel } = await call(owner, 'get');
+  assert.equal(channel.admission, 'approval');
+  assert.equal(channel.visibility, 'directory');
+  assert.equal(channel.title, 'New title');
+  assert.equal(channel.description, 'Independently edited');
+  assert.deepEqual(channel.posting, { mode: 'posts', senders: 'all', selected: [], replies: 'none' });
+});
+
+test('switching to direct admission retires prior approval state without consuming its link', options, async () => {
+  const room = { conversationId: 'admission-transition' };
+  await execute({ action: 'create', ...scope, ...room, kind: 'channel', title: 'Review', participantUids: [owner.uid, alice.uid] });
+  const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
+    request: { op, ...(op === 'myApplications' ? {} : room), ...fields } }, actor);
+  const configure = admission => call(owner, 'access', { admission, visibility: 'directory' });
+  await configure('approval');
+  const { code } = await call(owner, 'createInvite', { requestId: 'link-review', name: 'Review', maxUses: 3, ttlSeconds: 3600 });
+  const join = requestId => call(hidden, 'join', { code, channelGeneration: 0, requestId });
+  const before = (await call(owner, 'get')).applicationRevision;
+  assert.equal((await join('first-application')).status, 'pending');
+  const after = await call(owner, 'applications');
+  assert.equal(after.nextRefreshAt, now + 3600_000);
+  const pendingRevision = (await call(owner, 'get')).applicationRevision;
+  assert.ok(pendingRevision > before);
+  assert.equal((await call(hidden, 'preview', { code })).nextRefreshAt, after.nextRefreshAt);
+
+  await configure('direct');
+  assert.equal((await call(hidden, 'preview', { code })).status, 'invalid');
+  const applicationProjection = (await call(hidden, 'myApplications')).applications[0];
+  assert.equal(applicationProjection.status, 'invalid');
+  assert.equal(applicationProjection.directoryAdmission, 'direct');
+  assert.ok(applicationProjection.channelApplicationRevision > pendingRevision);
+  assert.equal((await join('first-application')).status, 'invalid');
+  const decision = { uid: hidden.uid, applicationId: after.applications[0].id, approve: true, actorChannelGeneration: 1 };
+  await assert.rejects(call(owner, 'decide', decision), { code: 'CHANNEL_APPLICATION_INVALID' });
+  assert.deepEqual((await call(owner, 'applications')).applications, []);
+  assert.equal((await call(owner, 'get')).invites[0].uses, 0);
+
+  await configure('approval');
+  assert.equal((await join('first-application')).status, 'invalid');
+  await configure('direct');
+  assert.equal((await join('confirmed-direct-entry')).status, 'joined');
+  assert.equal((await call(owner, 'get')).invites[0].uses, 1);
+  const receipts = db.doc(`teams/${teamId}/conversations/${room.conversationId}`).collection('joinRequests');
+  assert.equal((await receipts.get()).size, 2);
+});
+
+for (const invalidation of ['revoke', 'expire']) {
+  test(`${invalidation} invalidates pending application before any approval or usage`, options, async () => {
+    const room = { ...scope, conversationId: 'approval-room' };
+    const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
+      request: { op, ...(op === 'myApplications' ? {} : { conversationId: room.conversationId }), ...fields } }, actor);
+    await execute({ action: 'create', ...room, kind: 'channel', title: 'Budget', participantUids: [owner.uid, alice.uid] });
+    await call(owner, 'access', { visibility: 'invite', admission: 'approval' });
+    const [a, b] = await Promise.all([
+      call(owner, 'createInvite', { requestId: 'link-aaa', name: 'One', maxUses: 1, ttlSeconds: 3600 }),
+      call(owner, 'createInvite', { requestId: 'link-bbb', name: 'Two', maxUses: 1, ttlSeconds: 86400 }),
+    ]);
+    assert.notEqual(a.code, b.code);
+    const requestId = 'same-id-on-retry';
+    await call(hidden, 'join', { code: a.code, requestId, channelGeneration: 0 });
+    const [original] = (await call(owner, 'applications')).applications;
+    if (invalidation === 'revoke') {
+      const link = (await call(owner, 'get')).invites.find(row => row.code === a.code);
+      await call(owner, 'revokeInvite', { inviteId: link.id });
+    } else now += 3600000;
+    await assert.rejects(call(hidden, 'preview', { code: a.code }), {
+      code: invalidation === 'revoke' ? 'CHANNEL_INVITE_REVOKED' : 'CHANNEL_INVITE_EXPIRED',
+    });
+    assert.equal((await call(hidden, 'myApplications')).applications[0].status, 'invalid');
+    await assert.rejects(call(owner, 'decide', { uid: hidden.uid, applicationId: original.id, approve: true, actorChannelGeneration: 1 }), { code: 'CHANNEL_APPLICATION_INVALID' });
+    await assert.rejects(execute({ action: 'history', ...room }, hidden), { code: 'CONVERSATION_REQUIRED' });
+    assert.equal((await call(owner, 'applications')).applications.length, 0);
+    await call(hidden, 'join', { code: b.code, requestId, channelGeneration: 0 });
+    const [replacement] = (await call(owner, 'applications')).applications;
+    assert.notEqual(replacement.id, original.id);
+    await assert.rejects(call(owner, 'decide', { uid: hidden.uid, applicationId: original.id, approve: true, actorChannelGeneration: 1 }), { code: 'CHANNEL_APPLICATION_INVALID' });
+    const approve = () => call(owner, 'decide', { uid: hidden.uid, applicationId: replacement.id, approve: true, actorChannelGeneration: 1 });
+    await Promise.all([approve(), approve()]);
+    const links = (await call(owner, 'get')).invites;
+    assert.equal(links.find(row => row.code === a.code).uses, 0);
+    assert.equal(links.find(row => row.code === b.code).uses, 1);
+    assert.deepEqual((await execute({ action: 'history', ...room }, hidden)).messages, []);
+  });
+}
+
+test('two different approvals compete for the last spot on a named link', options, async () => {
+  const other = { uid: 'fourth-member' }, room = { ...scope, conversationId: 'last-spot-room' };
+  const { code: teamCode } = await teams.execute(owner, { action: 'invite', name: 'Team admission', teamId,
+    requestId: 'team-extra-member', role: 'member', maxUses: 1, ttlSeconds: 3600 });
+  await teams.execute(other, { action: 'join', code: teamCode, requestId: 'join-extra-member' });
+  await execute({ action: 'create', ...room, kind: 'channel', title: 'Review', participantUids: [owner.uid, alice.uid] });
+  const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
+    request: { op, conversationId: room.conversationId, ...fields } }, actor);
+  await call(owner, 'access', { visibility: 'invite', admission: 'approval' });
+  const { code } = await call(owner, 'createInvite', { requestId: 'last-room-spot', name: 'Last spot', maxUses: 1, ttlSeconds: 3600 });
+  await Promise.all([call(hidden, 'join', { code, requestId: 'hidden-request', channelGeneration: 0 }),
+    call(other, 'join', { code, requestId: 'other-request', channelGeneration: 0 })]);
+  const details = await observeChannelRead(owner, { op: 'get', conversationId: room.conversationId });
+  assert.deepEqual(details.batches.map(batch => batch.length), [2, 2]);
+  assert.deepEqual(details.response.channel.posting, { mode: 'chat', senders: 'all', selected: [], replies: 'all' });
+  const { response, queries, documents, batches } = await observeChannelRead(owner, { op: 'applications', conversationId: room.conversationId });
+  const requests = response.applications;
+  assert.deepEqual(queries.map(page => page.length), [2]);
+  assert.deepEqual(documents, [`teams/${teamId}/conversations/${room.conversationId}`]);
+  assert.deepEqual(batches.map(batch => batch.length), [2, 3]);
+  assert.equal(batches[1].filter(path => path.includes('/invites/')).length, 1);
+  assert.deepEqual(requests.map(row => row.inviteName), ['Last spot', 'Last spot']);
+  const outcomes = await Promise.allSettled(requests.map(row => call(owner, 'decide', { uid: row.uid, applicationId: row.id, approve: true, actorChannelGeneration: 1 })));
+  assert.equal(outcomes.filter(outcome => outcome.status === 'fulfilled').length, 1);
+  assert.equal(outcomes.find(outcome => outcome.status === 'rejected').reason.code, 'CHANNEL_APPLICATION_INVALID');
+  assert.equal((await call(owner, 'get')).invites[0].uses, 1);
+  await assert.rejects(call(hidden, 'preview', { code }), { code: 'CHANNEL_INVITE_EXHAUSTED' });
+});
+
+test('Channel sends and retries retain the admission recorded by the committed receipt', options, async () => {
+  const room = { ...scope, conversationId: 'channel-admission-send' };
+  const settings = (request, actor = owner) => execute({ action: 'channelSettings', teamId, generation: 1,
+    request: { ...request, conversationId: room.conversationId } }, actor);
+  await execute({ action: 'create', ...room, kind: 'channel', title: 'Channel', participantUids: [owner.uid, alice.uid] });
+  await settings({ op: 'access', visibility: 'directory', admission: 'direct' });
+  const first = command({ ...room, channelGeneration: 1, channelMode: 'chat' });
+  const committed = await execute(first, alice);
+  await settings({ op: 'leave', channelGeneration: 1 }, alice);
+  const ref = db.doc(`teams/${teamId}/conversations/${room.conversationId}`);
+  const directory = await execute({ action: 'channelSettings', teamId, generation: 1, request: { op: 'directory' } }, alice);
+  const left = directory.channels.find(row => row.id === room.conversationId).channelGeneration;
+  await settings({ op: 'join', requestId: 'channel-rejoin-send', channelGeneration: left }, alice);
+  const rejoined = (await ref.get()).data().channelMemberGenerations['user:alice'];
+  assert.ok(rejoined > 1);
+  assert.deepEqual(await execute(first, alice), committed);
+  const next = command({ ...room, channelGeneration: rejoined, channelMode: 'chat', messageId: 'message02', changeId: 'change002' });
+  assert.equal((await execute(next, alice)).changeSeq, committed.changeSeq + 1);
+  assert.equal((await ref.collection('changes').doc(first.changeId).get()).data().channelGeneration, 1);
+  assert.equal((await ref.collection('changes').doc(next.changeId).get()).data().channelGeneration, rejoined);
 });
 
 test('posts keep history and enforce separate sender and reply rules at commit', options, async () => {
@@ -558,7 +932,7 @@ test('posts keep history and enforce separate sender and reply rules at commit',
   const config = (mode, senders, replies) => execute({ action: 'channelSettings', teamId, generation: 1, request: {
     op: 'posting', conversationId: room.conversationId, posting: { mode, senders, selected: senders === 'selected' ? ['user:owner'] : [], replies }
   } });
-  const send = (id, actor, channelMode, replyTo, formats) => execute(command({ ...room, messageId: `message-${id}`, changeId: `change-${id}`, channelMode, replyTo, formats }), actor);
+  const send = (id, actor, channelMode, replyTo, formats) => execute(command({ ...room, messageId: `message-${id}`, changeId: `change-${id}`, channelGeneration: 1, channelMode, replyTo, formats }), actor);
   await send('old', alice, 'chat');
   await send('quote', owner, 'chat', 'message-old');
   await config('posts', 'selected', 'all');
@@ -603,10 +977,11 @@ test('bot dependency blocks removal until resolved and Bot identities use the sa
   assert.equal(mayPost(c, principal), true);
   assert.equal(mayPost(c, principal, true), false);
   assert.equal(mayPost(c, 'user:alice'), false);
-  assert.deepEqual(await call({ op: 'remove', uid: alice.uid }), { blockedBy: [{ id: botId, name: 'Minutes Bot' }] });
+  const remove = { op: 'remove', uid: alice.uid, channelGeneration: 1, actorChannelGeneration: 1 };
+  assert.deepEqual(await call(remove), { blockedBy: [{ id: botId, name: 'Minutes Bot' }] });
   assert.ok((await ref.get()).data().memberUids.includes(alice.uid));
   await call({ op: 'detachBot', botId }, alice);
-  await call({ op: 'remove', uid: alice.uid });
+  await call(remove);
   assert.ok(!(await ref.get()).data().memberUids.includes(alice.uid));
 });
 
@@ -615,7 +990,7 @@ test('post likes are reversible and views unique across retries, members and old
   await execute({ action: 'create', ...room, kind: 'channel', title: 'Updates', participantUids: [owner.uid, alice.uid] });
   await execute({ action: 'channelSettings', teamId, generation: room.generation, request: { op: 'posting',
     conversationId: room.conversationId, posting: { mode: 'posts', senders: 'selected', selected: ['user:owner'], replies: 'all' } } });
-  const post = fields => command({ ...room, channelMode: 'posts', ...fields });
+  const post = fields => command({ ...room, channelGeneration: 1, channelMode: 'posts', ...fields });
   await execute(post({ messageId: postId, changeId: 'publish-post' }));
   const interact = (actor, liked) => execute({ action: 'postInteraction', ...room, postId, ...(liked !== undefined ? { liked } : {}) }, actor);
   await Promise.all([interact(alice, true), interact(alice, true), interact(owner)]);
@@ -640,6 +1015,121 @@ test('post likes are reversible and views unique across retries, members and old
   assert.deepEqual((await interact(alice)).stats, { replies: 1, likes: 0, views: 1, revision: 1 });
   await execute(post({ messageId: postId, changeId: 'recall-post', operation: 'recall', text: '' }));
   await assert.rejects(interact(alice, true), { code: 'CHANNEL_POST_REQUIRED' });
+  const afterRecall = (await root.parent.parent.get()).data();
+  await assert.rejects(execute(post({ messageId: 'late-direct', changeId: 'late-direct-change', replyTo: postId }), alice),
+    { code: 'CHANNEL_POST_REQUIRED' });
+  await assert.rejects(execute(post({ messageId: 'late-nested', changeId: 'late-nested-change', replyTo: 'reply-two' }), alice),
+    { code: 'CHANNEL_POST_REQUIRED' });
+  assert.deepEqual((await root.parent.parent.get()).data(), afterRecall);
+  assert.equal((await root.get()).data().postStats.replies, 1);
+});
+
+test('scheduled Dataset delivery preserves its captured channel mode and publishes canonical post metadata', options, async () => {
+  const room = { ...scope, conversationId: 'scheduled-posts' };
+  await execute({ action: 'create', ...room, kind: 'channel', title: 'Scheduled reports', participantUids: [owner.uid, alice.uid] });
+  const destination = { team: teamId, conversation: room.conversationId };
+  const thread = db.doc(`teams/${teamId}/conversations/${room.conversationId}`);
+  const dataset = 'weekly-reports', reference = { kind: 'snapshot', dataset, snapshot: 'latest' };
+  const task = { permit: 'weekly-permit', taskKey: 'weekly-task', task: 'weekly-summary', logicalRun: 'monday' };
+  const text = 'Scheduled weekly report', planDigest = 'approved-plan';
+  const seedDelivery = async (id, channelMode, channelGeneration = 1) => {
+    const messageId = 'scheduled-' + id;
+    const batch = db.batch();
+    batch.set(db.doc(`datasetV2/${dataset}`), { owner: { kind: 'user', id: owner.uid }, deleted: false });
+    batch.set(db.doc(`datasetV2/${dataset}/grants/${id}`), {
+      status: 'pending', issuer: owner.uid, task, message: messageId, reference, destination,
+      audience: { [owner.uid]: 1, [alice.uid]: 1 },
+      textDigest: createHash('sha256').update(text).digest('base64url'),
+    });
+    batch.set(db.doc(`datasetV2Permits/${task.permit}`), {
+      uid: owner.uid, dataset, digest: planDigest, revoked: false, plan: { expires: Math.floor(now / 1000) + 60 },
+    });
+    batch.set(db.doc(`datasetV2Tasks/${task.taskKey}`), { permit: task.permit, deleted: false });
+    batch.set(db.doc(`datasetV2Deliveries/${id}`), {
+      state: 'pending', dataset, task, destination, reference, messageId, issuer: owner.uid, text, planDigest,
+      ...(channelMode ? { channelMode, channelGeneration } : {}),
+    });
+    await batch.commit();
+    return thread.collection('messages').doc(messageId);
+  };
+  const stale = await seedDelivery('chat-intent', 'chat');
+  await execute({ action: 'channelSettings', teamId, generation: 1, request: {
+    op: 'posting', conversationId: room.conversationId,
+    posting: { mode: 'posts', senders: 'selected', selected: ['user:owner'], replies: 'all' },
+  } });
+  assert.equal(await deliverDatasetTaskOutput(db, 'chat-intent', () => now), 'approvalChanged');
+  assert.equal(await deliverDatasetTaskOutput(db, 'chat-intent', () => now), 'approvalChanged');
+  assert.equal((await stale.get()).exists, false);
+  const legacy = await seedDelivery('missing-channel-intent');
+  const previousAdmission = await seedDelivery('stale-channel-admission', 'posts', 2);
+  assert.equal(await deliverDatasetTaskOutput(db, 'missing-channel-intent', () => now), 'approvalChanged');
+  assert.equal(await deliverDatasetTaskOutput(db, 'stale-channel-admission', () => now), 'approvalChanged');
+  assert.equal((await legacy.get()).exists, false);
+  assert.equal((await previousAdmission.get()).exists, false);
+
+  const post = await seedDelivery('posts-intent', 'posts');
+  assert.equal(await deliverDatasetTaskOutput(db, 'posts-intent', () => now), 'delivered');
+  assert.equal(await deliverDatasetTaskOutput(db, 'posts-intent', () => now), 'delivered');
+  const stored = (await post.get()).data();
+  assert.equal(stored.author.kind, 'task');
+  assert.equal(stored.channelPost, true);
+  assert.deepEqual(stored.postStats, { replies: 0, likes: 0, views: 0, revision: 0 });
+  assert.equal(stored.resourceGrant, 'posts-intent');
+  assert.equal((await thread.get()).data().lastSeq, 1);
+});
+
+test('staged Visualization and Dataset Page publications keep the Channel mode observed at reservation', options, async () => {
+  const room = { ...scope, conversationId: 'upload-intent' };
+  const destination = { team: teamId, conversation: room.conversationId };
+  await execute({ action: 'create', ...room, kind: 'channel', title: 'Publications', participantUids: [owner.uid, alice.uid] });
+  const thread = db.doc(`teams/${teamId}/conversations/${room.conversationId}`);
+  const posting = mode => execute({ action: 'channelSettings', teamId, generation: 1, request: {
+    op: 'posting', conversationId: room.conversationId, posting: { mode, senders: 'all', selected: [], replies: 'all' },
+  } });
+  const dataset = 'orders', via = 'share-orders', source = 'original-share';
+  const reference = { kind: 'dataset', dataset };
+  await db.doc(`datasetV2/${dataset}/grants/${via}`).set({
+    destination, audience: { alice: 1, owner: 1 }, issuer: owner.uid, message: source, mode: 'live', reference, status: 'active',
+  });
+  await thread.collection('messages').doc(source).set({ resourceRef: reference, resourceGrant: via });
+  let onPageUpload;
+  const bytesByKey = new Map();
+  const bucket = { file(key) { return {
+    async save(bytes) {
+      if (bytesByKey.has(key)) throw Object.assign(new Error('Already exists'), { code: 412 });
+      bytesByKey.set(key, Buffer.from(bytes));
+      if (key.startsWith('dataset-pages/')) await onPageUpload?.();
+    },
+    async download() { return [bytesByKey.get(key)]; },
+  }; } };
+  const visualizations = createTeamVisualizations({ db, bucket, channels: '*', clock: () => now });
+  const viz = request => visualizations.execute(owner, 'token', { ...room, ...request });
+  const { audienceDigest } = await viz({ action: 'audience' });
+  const sample = markupPackage('Quarterly chart', '<p>Chart</p>');
+  const visual = { action: 'publish', operation: 'publish-chart', audienceDigest, package: sample.package };
+  const upload = await viz({ ...visual, stage: 'prepare' });
+  await putFixtureParts(upload, sample.chunks, viz);
+  await posting('posts');
+  await assert.rejects(viz({ ...visual, stage: 'commit' }), { code: 'CHANNEL_MODE_CHANGED' });
+  assert.equal((await thread.collection('messages').doc(upload.message).get()).exists, false);
+
+  const pages = createDatasetPages({ db, bucket, datasets: async () => ({}) });
+  const { audienceDigest: pageDigest } = await pages.execute(owner, 'token', { action: 'prepare', dataset, via, destination });
+  const page = { action: 'publish', page: 'quarterly-page', operation: 'publish-page', audienceDigest: pageDigest,
+    generation: 1, dataset, via, destination, bundle: { title: 'Quarterly update', html: '<p>Report</p>', assets: {}, actions: {} } };
+  onPageUpload = () => posting('chat');
+  await assert.rejects(pages.execute(owner, 'token', page), { code: 'CHANNEL_MODE_CHANGED' });
+  onPageUpload = undefined;
+  await assert.rejects(pages.execute(owner, 'token', page), { code: 'CHANNEL_MODE_CHANGED' });
+  const quota = db.doc(`datasetPageQuotas/${teamId}`), allocated = (await quota.get()).get('bytes');
+  const confirmed = { ...page, operation: 'confirm-page' };
+  const result = await pages.execute(owner, 'token', confirmed);
+  assert.equal((await quota.get()).get('bytes'), allocated);
+  assert.equal((await thread.collection('messages').doc(result.messageId).get()).get('channelPost'), undefined);
+  assert.equal((await db.doc(`datasetPages/${page.page}/versions/${result.reference.version}`).get()).get('status'), 'active');
+  await posting('posts');
+  assert.deepEqual(await pages.execute(owner, 'token', confirmed), result);
+  assert.equal((await thread.get()).get('lastSeq'), 1);
 });
 
 test('a v1 dataRef is not a message field any more: it is refused on create, edit and recall, and nothing is written', options, async () => {

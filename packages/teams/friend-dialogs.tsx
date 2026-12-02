@@ -2,9 +2,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { LookupCard, nowFriends, requestSentTo } from './AddFriendView';
 import { friendsErrorText, offerErrorText } from './errors.js';
 import { friendCollator, invitePicker, type LookupResult, type Proof } from './friends.js';
-import type { FriendsWorkspace } from './friends-workspace.js';
+import type { FriendChat, FriendsWorkspace } from './friends-workspace.js';
 import type { TeamMember, TeamSummary } from './index.js';
-import { Avatar, Dialog, type RenderAvatar } from './ui';
+import { Avatar, Dialog, Icon, type RenderAvatar } from './ui';
 import { intlTag, useTeamsText } from './i18n.js';
 
 function useDialogActivity(workspace: FriendsWorkspace, key: string) {
@@ -84,7 +84,8 @@ export function MemberFriendDialog({ workspace, locale, teamId, member, renderAv
   const close = () => { activity.active = false; onClose(); };
   const found = useLookup(workspace, proof);
   const [done, setDone] = useState('');
-  return <Dialog title={t('friends_add')} onClose={close}>
+  return <Dialog className="tw-friend-dialog" title={t('friends_add')} closeLabel={t('common_close')} onClose={close}
+    icon={<span className="tw-dialog-icon"><Icon name="person" size={19} /></span>}>
     <div className="tw-form">
       {done ? <p role="status">{done}</p>
         : !found ? <p className="tw-hint" role="status">{t('teams_loading')}</p>
@@ -117,6 +118,28 @@ export function FriendProfileDialog({ workspace, uid, name, handle, since, photo
       </div>
       <div className="tw-dialog-actions"><button type="button" data-autofocus onClick={onClose}>{t('common_close')}</button></div>
     </div>
+  </Dialog>;
+}
+
+export function FriendConversationSettings({ workspace, chat, locale, renderAvatar, onClose, onProfile, onBots }: {
+  workspace: FriendsWorkspace; chat: FriendChat; locale: string; renderAvatar?: RenderAvatar;
+  onClose(): void; onProfile(): void; onBots(): void;
+}): ReactElement {
+  const t = useTeamsText(locale);
+  const [action, setAction] = useState<'remove' | 'block'>();
+  return <Dialog className="tw-friend-dialog" title={t('tw_conversation_settings')} subtitle={chat.name} closeLabel={t('common_close')}
+    icon={<Avatar identity={{ kind: 'user', id: chat.uid, name: chat.name }} size={40} render={renderAvatar} />} onClose={onClose}>
+    <div className="tw-friend-settings-actions">
+      <div>
+        <button type="button" aria-haspopup="dialog" onClick={onProfile}><Icon name="person" /><span>{t('friends_menu_view_profile')}</span><Icon name="chevronRight" size={14} /></button>
+        <button type="button" onClick={onBots}><Icon name="bot" /><span>{t('friends_bots_title')}</span><Icon name="chevronRight" size={14} /></button>
+      </div>
+      <div>
+        <button type="button" className="tw-danger" aria-haspopup="dialog" onClick={() => setAction('remove')}><Icon name="xCircle" /><span>{t('friends_menu_remove')}</span></button>
+        <button type="button" className="tw-danger" aria-haspopup="dialog" onClick={() => setAction('block')}><Icon name="ban" /><span>{t('friends_menu_block')}</span></button>
+      </div>
+    </div>
+    {action ? <FriendLeaveDialog workspace={workspace} locale={locale} uid={chat.uid} teamId={chat.teamId} name={chat.name} action={action} onClose={() => setAction(undefined)} /> : null}
   </Dialog>;
 }
 
@@ -185,7 +208,8 @@ export function InviteFriendsDialog({ workspace, team, members, locale, renderAv
     }
   };
   const close = () => onClose(sent.map(value => value.name));
-  return <Dialog title={t('friends_invite_title_fmt', team.name)} onClose={close}>
+  return <Dialog className="tw-friend-dialog" title={t('friends_invite_title_fmt', team.name)} closeLabel={t('common_close')} onClose={close}
+    icon={<span className="tw-dialog-icon"><Icon name="person" size={19} /></span>}>
     <div className="tw-form">
       <input type="search" data-autofocus className="tw-friends-filter" aria-label={t('friends_filter_placeholder')} placeholder={t('friends_filter_placeholder')}
         value={query} onChange={event => setQuery(event.target.value)} />

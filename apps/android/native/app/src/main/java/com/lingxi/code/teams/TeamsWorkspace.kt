@@ -64,15 +64,20 @@ internal class TeamsWorkspace(
     private val prefs: TeamsPrefs,
     apiRoot: String = TEAMS_API_ROOT,
     private val pair: PairTeam? = null,
+    private val delivery: TeamMessagingDelivery? = null,
 ) {
     val inbox = InboxController.get(context)
     val teamsModel = TeamsViewModel(scope, apiRoot, auth, db)
-    val messagingModel = TeamMessagingModel(scope, File(context.noBackupFilesDir, "team-messages"), apiRoot, auth, db, inbox)
+    private val idleMessaging = TeamMessagingModel(scope, File(context.noBackupFilesDir, "team-messages"), apiRoot, auth, db, inbox)
+    var messagingModel = idleMessaging
+        private set
+    private var messagingJob: Job? = null
+    private val mutableMessaging = MutableStateFlow(TeamMessagingState())
     /** Where a file being opened is written for the app that shows it; emptied before each open and when the account changes. */
     val openedFiles = File(context.cacheDir, TEAM_FILES_DIRECTORY)
 
     val teams: StateFlow<TeamsState> get() = teamsModel.state
-    val messaging: StateFlow<TeamMessagingState> get() = messagingModel.state
+    val messaging: StateFlow<TeamMessagingState> = mutableMessaging
 
     private val mutableCollapsed = MutableStateFlow<Set<String>>(emptySet())
     /** Collapsed list sections of the selected team ([SECTION_CHANNELS], [SECTION_DIRECT], [SECTION_BOTS]). */
@@ -108,12 +113,34 @@ internal class TeamsWorkspace(
         scope.launch(Dispatchers.IO) { openedFiles.deleteRecursively() }
         if (pair != null) {
             currentUid = pair.uid; startedTeam = pair.summary
-            messagingModel.start(pair.uid, pair.summary)
+            attachMessaging(pair.uid, pair.summary)
             return
         }
         teamsModel.start()
         scope.launch { teamsModel.state.collect { onTeams(it) } }
-        scope.launch { messagingModel.state.collect { onMessaging(it) } }
+    }
+
+    private fun attachMessaging(uid: String, team: TeamSummary) {
+        detachMessaging()
+        val model = delivery?.acquire(uid, team) ?: idleMessaging.also { it.start(uid, team) }
+        messagingModel = model
+        mutableMessaging.value = model.state.value
+        messagingJob = scope.launch {
+            model.state.collect {
+                if (messagingModel === model) {
+                    mutableMessaging.value = it
+                    if (pair == null) onMessaging(it)
+                }
+            }
+        }
+    }
+
+    private fun detachMessaging() {
+        messagingJob?.cancel(); messagingJob = null
+        val previous = messagingModel
+        messagingModel = idleMessaging
+        mutableMessaging.value = TeamMessagingState()
+        if (previous === idleMessaging) previous.reset() else delivery?.release(previous)
     }
 
     // --- reacting to the models ----------------------------------------------------------------------
@@ -124,11 +151,11 @@ internal class TeamsWorkspace(
         val selected = state.teams.firstOrNull { it.id == state.selectedId }
         val running = startedTeam
         if (selected == null) {
-            if (running != null) { botEntryEpoch++; endUploads(); messagingModel.reset(); startedTeam = null; mutableCollapsed.value = emptySet() }
+            if (running != null) { botEntryEpoch++; endUploads(); detachMessaging(); startedTeam = null; mutableCollapsed.value = emptySet() }
         } else if (running?.id != selected.id || running.generation != selected.generation) {
             endUploads()
             botEntryEpoch++
-            messagingModel.start(uid, selected)
+            attachMessaging(uid, selected)
             startedTeam = selected
         }
         if (state.selectedId.isNotEmpty() && state.selectedId != persistedSelection) {
@@ -161,7 +188,7 @@ internal class TeamsWorkspace(
         botEntryEpoch++
         currentUid = uid; startedTeam = null; persistedSelection = null; autoSelecting = false; wasRevoked = false
         endUploads()
-        messagingModel.reset()
+        detachMessaging()
         drafts.clear(); loadedDrafts.clear(); editedDrafts.clear(); mutableCollapsed.value = emptySet()
         mutableDraftFiles.value = emptyMap(); mutableFileRefusals.value = emptyMap()
         scope.launch(Dispatchers.IO) { openedFiles.deleteRecursively() }
@@ -170,7 +197,7 @@ internal class TeamsWorkspace(
     // --- what the screens call -----------------------------------------------------------------------
 
     /** Ends a friend chat's workspace: its listeners and its coroutines. The process workspace is never closed. */
-    fun close() { botEntryEpoch++; endUploads(); messagingModel.reset(); scope.cancel() }
+    fun close() { botEntryEpoch++; endUploads(); detachMessaging(); scope.cancel() }
 
     fun selectTeam(teamId: String) { if (teamsModel.state.value.selectedId != teamId) teamsModel.select(teamId) }
 
@@ -187,6 +214,7 @@ internal class TeamsWorkspace(
         val state = messagingModel.state.value
         val team = startedTeam
         if (team != null && (state.revoked || state.error == "INVALID_DATA")) { endUploads(); messagingModel.start(uid, team) } else messagingModel.reconnect()
+        delivery?.wake()
         inbox.retry()
     }
 
@@ -248,6 +276,22 @@ internal class TeamsWorkspace(
             setDraft(conversationId, draft.copy(text = example))
     }
 
+    /** Return a failed message to an empty composer. The failed journal item remains until the person discards it. */
+    suspend fun restoreFailedDraft(conversationId: String, intent: JSONObject): Boolean {
+        val model = messagingModel
+        val key = draftKey(conversationId)
+        val draft = recoverChannelDraft(intent) ?: return false
+        fun canRestore() = messagingModel === model && draftKey(conversationId) == key &&
+            model.state.value.selected == conversationId && this.draft(conversationId) == ComposerDraft() &&
+            mutableDraftFiles.value[key].orEmpty().isEmpty()
+        if (!canRestore()) return false
+        val files = model.recoverChannelFiles(conversationId, intent)
+        if (!canRestore()) return false
+        setDraft(conversationId, draft)
+        if (files.isNotEmpty()) addFiles(conversationId, files)
+        return true
+    }
+
     // --- files of an unsent message --------------------------------------------------------------------
 
     /**
@@ -258,6 +302,9 @@ internal class TeamsWorkspace(
     fun addFiles(conversationId: String, chosen: List<TeamChosenFile>) {
         if (!started || conversationId.isEmpty() || messagingModel.state.value.selected != conversationId) return
         val key = draftKey(conversationId)
+        val conversation = messagingModel.state.value.cache?.conversations?.firstOrNull { it.id == conversationId } ?: return
+        val admission = conversation.channelGeneration("user:$currentUid").takeIf { conversation.kind == "channel" }
+        if (admission != null && admission <= 0L) return
         val prepared = TeamAttachments.Preparation(mutableDraftFiles.value[key].orEmpty().map { it.byteLength })
         chosen.forEach(prepared::add)
         val refused = mutableListOf<TeamFileRefusal>()
@@ -269,7 +316,7 @@ internal class TeamsWorkspace(
             }
             val mime = TeamAttachments.type(item.name, item.type) ?: continue
             val file = TeamDraftFile(java.util.UUID.randomUUID().toString(), name, mime, item.bytes.size,
-                voicePreview = item.bytes.takeIf { mime == "audio/wav" })
+                voicePreview = item.bytes.takeIf { mime == "audio/wav" }, channelGeneration = admission)
             mutableDraftFiles.update { it + (key to it[key].orEmpty() + file) }
             uploadSources[file.uploadId] = item.bytes
             startUpload(key, conversationId, file, item.bytes)
@@ -288,10 +335,11 @@ internal class TeamsWorkspace(
 
     private fun startUpload(key: String, conversationId: String, file: TeamDraftFile, bytes: ByteArray) {
         val id = file.uploadId
+        val model = messagingModel
         lateinit var job: Job
         job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
-                messagingModel.upload(conversationId, id, file.name, file.mime, bytes) { sent -> updateFile(key, id) { it.copy(sent = sent) } }
+                model.upload(conversationId, id, file.name, file.mime, bytes, file.channelGeneration) { sent -> updateFile(key, id) { it.copy(sent = sent) } }
                 uploadSources.remove(id)
                 updateFile(key, id) { it.copy(state = TeamDraftFile.State.Ready, sent = it.byteLength) }
             } catch (error: kotlinx.coroutines.CancellationException) {
@@ -324,8 +372,9 @@ internal class TeamsWorkspace(
         dropFiles(key) { it.uploadId == uploadId }
         uploadSources.remove(uploadId)
         val running = uploads.remove(uploadId)
+        val model = messagingModel
         running?.cancel()
-        scope.launch { running?.join(); messagingModel.cancelUpload(uploadId) }
+        scope.launch { running?.join(); model.cancelUpload(uploadId) }
     }
 
     fun dismissRefusals(conversationId: String) { mutableFileRefusals.update { it - draftKey(conversationId) } }
@@ -350,6 +399,17 @@ internal class TeamsWorkspace(
         const val SECTION_BOTS = "bots"
 
         @Volatile private var instance: TeamsWorkspace? = null
+        @Volatile private var deliveryInstance: TeamMessagingDelivery? = null
+
+        fun wakeDelivery() { deliveryInstance?.wake() }
+
+        private fun teamDelivery(context: Context): TeamMessagingDelivery = deliveryInstance ?: synchronized(this) {
+            deliveryInstance ?: TeamMessagingDelivery(
+                CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+                File(context.noBackupFilesDir, "team-messages"), FirebaseAuth.getInstance(), FirebaseFirestore.getInstance(),
+                InboxController.get(context.applicationContext),
+            ).also { deliveryInstance = it }
+        }
 
         /**
          * The workspace of one friendship's chat (D9), pinned to its pair team so the Teams tab's workspace never sees that team. The
@@ -357,15 +417,64 @@ internal class TeamsWorkspace(
          */
         fun pinned(context: Context, pair: PairTeam): TeamsWorkspace = TeamsWorkspace(
             context.applicationContext, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-            FirebaseAuth.getInstance(), FirebaseFirestore.getInstance(), TeamsPrefs(context.applicationContext.teamsDataStore), pair = pair,
+            FirebaseAuth.getInstance(), FirebaseFirestore.getInstance(), TeamsPrefs(context.applicationContext.teamsDataStore), pair = pair, delivery = teamDelivery(context),
         )
 
         /** The process-wide workspace, started on first use. */
         fun get(context: Context): TeamsWorkspace = instance ?: synchronized(this) {
             instance ?: TeamsWorkspace(
                 context.applicationContext, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-                FirebaseAuth.getInstance(), FirebaseFirestore.getInstance(), TeamsPrefs(context.applicationContext.teamsDataStore),
+                FirebaseAuth.getInstance(), FirebaseFirestore.getInstance(), TeamsPrefs(context.applicationContext.teamsDataStore), delivery = teamDelivery(context),
             ).also { instance = it; it.start() }
         }
     }
+}
+
+
+/** An account owns one delivery lease holder per Team membership, including visited friend pairs. */
+internal class TeamMessagingDelivery(
+    private val scope: CoroutineScope,
+    private val storage: File,
+    private val auth: FirebaseAuth,
+    private val db: FirebaseFirestore,
+    private val inbox: InboxController,
+) {
+    private data class Key(val uid: String, val teamId: String, val generation: Long)
+    private data class Entry(val model: TeamMessagingModel, var views: Int)
+    private val entries = mutableMapOf<Key, Entry>()
+
+    init {
+        auth.addAuthStateListener { credentials ->
+            val active = credentials.currentUser?.uid
+            val expired = entries.filterKeys { it.uid != active }.values.toList()
+            entries.keys.removeAll { it.uid != active }
+            expired.forEach { it.model.endAccountDelivery() }
+        }
+    }
+
+    fun acquire(uid: String, team: TeamSummary): TeamMessagingModel {
+        val key = Key(uid, team.id, team.generation)
+        val existing = entries[key]
+        if (existing != null) {
+            if (existing.views++ == 0) existing.model.reattachView(uid, team)
+            return existing.model
+        }
+        val model = TeamMessagingModel(scope, storage, TEAMS_API_ROOT, auth, db, inbox)
+        entries[key] = Entry(model, 1)
+        model.start(uid, team)
+        return model
+    }
+
+    fun release(model: TeamMessagingModel) {
+        val (key, entry) = entries.entries.firstOrNull { it.value.model === model } ?: return
+        if (--entry.views != 0) return
+        model.detachView {
+            if (entries[key] === entry && entry.views == 0) {
+                entries.remove(key)
+                model.reset()
+            }
+        }
+    }
+
+    fun wake() = entries.values.toList().forEach { it.model.refresh() }
 }

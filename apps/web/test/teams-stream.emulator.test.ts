@@ -25,7 +25,7 @@ test('directory streams a newest channel outside the first 50 IDs and refreshes 
   const [host, port] = process.env.FIRESTORE_EMULATOR_HOST!.split(':'); assert.equal(host, '127.0.0.1');
   connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}`, { disableWarnings:true });
   connectFirestoreEmulator(db, host, Number(port));
-  const scope = { teamId, generation:1 }, id = 'zzz-active-channel';
+  const scope = { teamId, generation:1 }, id = 'zzz-active-channel', writerAdmission = 3;
   const store = new TeamMessagesStore(admin), inbox = new InboxStore(admin);
   const calls: string[][] = [], events: MessageSnapshot[] = [];
   let stop: (() => void) | undefined;
@@ -45,6 +45,7 @@ test('directory streams a newest channel outside the first 50 IDs and refreshes 
     for (const member of [uid, peer]) batch.set(root.collection('members').doc(member), {role:'member', generation:1, joinedAt:new Date(0)});
     for (const name of [...Array.from({ length:50 }, (_, n) => 'empty-chat-' + n), id]) {
       batch.set(root.collection('conversations').doc(name), { kind:'channel', title:name, participants:['user:' + uid, 'user:' + peer],
+        channelMemberGenerations: { ['user:' + uid]: 1, ['user:' + peer]: writerAdmission },
         memberUids:[uid, peer], lastMessage:null, lastChangeSeq:0, lastSeq:0 });
     }
     await batch.commit();
@@ -59,7 +60,7 @@ test('directory streams a newest channel outside the first 50 IDs and refreshes 
     await until(rows => rows.length === 50 && rows.every(row => row.personalMissing));
     assert.ok(!events.some(e => e.kind === 'messages'));
     await store.execute({ uid:peer }, { ...scope, action:'mutate', conversationId:id, operation:'create',
-      messageId:'directory-message', changeId:'directory-change', text:'New arrival' });
+      channelGeneration:writerAdmission, messageId:'directory-message', changeId:'directory-change', text:'New arrival' });
     const ref = { kind:'team', sourceId:teamId, conversationId:id };
     await inbox.fold(uid, ref);
     await until(rows => rows.length === 50 && rows.some(row => row.id === id && row.lastMessage?.preview === 'New arrival' && row.unreadCount === 1));
@@ -178,15 +179,40 @@ test('SDK stream: cached metadata, reconnect, old edits/recalls, read marks, gen
   let stop: (() => void) | undefined;
   const snapshots: MessageSnapshot[] = [];
   let view = emptyProjection(uid, { teamId, generation: 1 });
+  const changeSizes: number[] = [];
+  let hydrationRequests = 0;
+  let hydrationInFlight = 0, maxHydrationInFlight = 0;
+  const changes = firestore.collection(db, 'teams', teamId, 'conversations', conversationId, 'changes');
+  const expectedWatch = firestore.query(changes, firestore.where('seq', '>', 125), firestore.orderBy('seq', 'desc'), firestore.limit(50));
+  const sdk = {
+    ...firestore,
+    onSnapshot: ((ref: firestore.Query | firestore.DocumentReference, options: firestore.SnapshotListenOptions,
+      next: (snapshot: firestore.QuerySnapshot | firestore.DocumentSnapshot) => void, error: (failure: firestore.FirestoreError) => void) => {
+      if (ref.type === 'document') return firestore.onSnapshot(ref, options, next, error);
+      return firestore.onSnapshot(ref, options, page => {
+        if (firestore.queryEqual(ref, expectedWatch) && !page.metadata.fromCache) changeSizes.push(page.size);
+        next(page);
+      }, error);
+    }) as typeof firestore.onSnapshot,
+    getDocsFromServer: ((request: firestore.Query) => {
+      hydrationRequests++;
+      maxHydrationInFlight = Math.max(maxHydrationInFlight, ++hydrationInFlight);
+      return firestore.getDocsFromServer(request).finally(() => { hydrationInFlight--; });
+    }) as typeof firestore.getDocsFromServer,
+  };
   const until = async (predicate: () => boolean | Promise<boolean>) => { const end = Date.now() + 15000; while (!(await predicate())) { if (Date.now() >= end) throw new Error('SDK stream condition timed out'); await new Promise(resolve => setTimeout(resolve, 10)); } };
   const pointer = () => snapshots.filter((value): value is Extract<MessageSnapshot, { kind: 'directory' }> => value.kind === 'directory').at(-1)?.conversations[0]?.lastMessage;
+  const emptyUpdates = () => snapshots.filter(value => value.kind === 'messages' && !value.replace && !value.messages.length && !value.removed?.length);
   function latestMessages(): Extract<MessageSnapshot, { kind: 'messages' }> | undefined { const last = snapshots.filter((value): value is Extract<MessageSnapshot, { kind: 'messages' }> => value.kind === 'messages').at(-1); return last ? { ...last, messages: view.threads[conversationId]?.messages ?? [] } : undefined; }
   try {
     await root.set({ state: 'active' }); await root.collection('members').doc(uid).set({ generation: 1, role: 'member' });
     await conversation.set({ kind: 'dm', title: 'Stream fixture', participants: [`user:${uid}`], memberUids: [uid], lastSeq: 125, lastChangeSeq: 125,
       lastMessage: { id: 'message-125', seq: 125, at: new Date('2026-11-02T10:00:00Z'), author: { kind: 'user', uid }, preview: 'Body 125' } });
     const batch = admin.batch();
-    for (let i = 1; i <= 125; i++) batch.set(conversation.collection('messages').doc(`message-${i}`), { seq: i, author: { uid, kind: 'user' }, kind: 'text', text: `Body ${i}`, createdAt: new Date(), changeSeq: i, changeId: `change-${i}` });
+    for (let i = 1; i <= 125; i++) {
+      batch.set(conversation.collection('messages').doc(`message-${i}`), { seq: i, author: { uid, kind: 'user' }, kind: 'text', text: `Body ${i}`, createdAt: new Date(), changeSeq: i, changeId: `change-${i}` });
+      batch.set(conversation.collection('changes').doc(`change-${i}`), { seq: i, messageId: `message-${i}`, operation: 'create', at: new Date() });
+    }
     await batch.commit();
     await signInWithCustomToken(auth, await backend('firebase-admin/auth').getAuth(adminApp).createCustomToken(uid));
     const head = firestore.query(firestore.collection(db, 'teams', teamId, 'conversations', conversationId, 'messages'),
@@ -195,8 +221,9 @@ test('SDK stream: cached metadata, reconnect, old edits/recalls, read marks, gen
     const cancelPrefetch = prefetchFirestoreMessages(firestore, db, { teamId, generation: 1 }, conversationId);
     try { await until(async () => (await firestore.getDocsFromCache(head)).size === 50); }
     finally { cancelPrefetch(); }
-    stop = watchFirestoreMessages(firestore, db, uid, { teamId, generation: 1 }, conversationId, value => { if (value.kind === 'messages') view = applyMessageSnapshot(view, value); snapshots.push(value); }, () => auth.currentUser?.uid === uid);
-    await until(() => latestMessages()?.messages.length === 50 && latestMessages()?.fromCache === false);
+    stop = watchFirestoreMessages(sdk, db, uid, { teamId, generation: 1 }, conversationId, value => { if (value.kind === 'messages') view = applyMessageSnapshot(view, value); snapshots.push(value); }, () => auth.currentUser?.uid === uid);
+    await until(() => latestMessages()?.messages.length === 50 && latestMessages()?.fromCache === false && changeSizes.length > 0);
+    assert.deepEqual(changeSizes, [0], 'opening an up-to-date conversation reads no old change documents');
     for(const before of [76,26]) {
       const messages=await readFirestoreMessagePage(firestore,db,{teamId,generation:1},conversationId,before);
       assert.ok(messages.length<=50);
@@ -207,14 +234,36 @@ test('SDK stream: cached metadata, reconnect, old edits/recalls, read marks, gen
     await until(() => pointer()?.preview === 'Body 125');
     assert.deepEqual(pointer(), { id: 'message-125', seq: 125, at: '2026-11-02T10:00:00.000Z', preview: 'Body 125', author: { kind: 'user', uid } });
     await disableNetwork(db); await until(() => latestMessages()?.fromCache === true);
-    await conversation.collection('messages').doc('message-1').update({ text: 'Edited oldest', changeSeq: 126 });
-    await conversation.collection('messages').doc('message-2').update({ text: '', recalled: true, changeSeq: 127 });
-    await conversation.collection('changes').doc('change-126').set({seq:126,messageId:'message-1',operation:'edit',at:new Date()});
-    await conversation.collection('changes').doc('change-127').set({seq:127,messageId:'message-2',operation:'recall',at:new Date()});
-    await conversation.update({lastChangeSeq:127});
+    const missed = admin.batch();
+    missed.update(conversation.collection('messages').doc('message-1'), { text: 'Edited oldest', changeSeq: 126 });
+    missed.update(conversation.collection('messages').doc('message-2'), { text: '', recalled: true, changeSeq: 127 });
+    missed.set(conversation.collection('changes').doc('change-126'), {seq:126,messageId:'message-1',operation:'edit',at:new Date()});
+    missed.set(conversation.collection('changes').doc('change-127'), {seq:127,messageId:'message-2',operation:'recall',at:new Date()});
+    missed.update(conversation, {lastChangeSeq:127});
+    await missed.commit();
     assert.equal(latestMessages()!.messages[0]!.text, 'Body 1');
     await enableNetwork(db); await until(() => latestMessages()?.fromCache === false && latestMessages()?.messages[0]?.text === 'Edited oldest');
+    assert.equal(hydrationRequests, 1, 'two missed mutations hydrate in one authorized server query');
     assert.equal(latestMessages()!.messages[1]!.text, ''); assert.equal(latestMessages()!.messages[1]!.recalled, true);
+    const beforeEdit = emptyUpdates().length;
+    const edit = admin.batch();
+    edit.update(conversation.collection('messages').doc('message-3'), { text: 'Live edit', changeSeq: 128 });
+    edit.set(conversation.collection('changes').doc('change-128'), { seq: 128, messageId: 'message-3', operation: 'edit', at: new Date() });
+    await edit.commit();
+    await until(() => latestMessages()?.messages[2]?.text === 'Live edit');
+    assert.equal(emptyUpdates().length, beforeEdit, 'a steady online edit emits its delta without an extra empty snapshot');
+    const beforeBatch = hydrationRequests;
+    const bulkEdit = admin.batch();
+    for (let offset = 1; offset <= 50; offset++) {
+      const changeSeq = 128 + offset, messageId = `message-${offset + 9}`;
+      bulkEdit.update(conversation.collection('messages').doc(messageId), { text: `Batch edit ${offset}`, changeSeq });
+      bulkEdit.set(conversation.collection('changes').doc(`change-${changeSeq}`), { seq: changeSeq, messageId, operation: 'edit', at: new Date() });
+    }
+    await bulkEdit.commit();
+    await until(() => latestMessages()?.messages[58]?.text === 'Batch edit 50');
+    assert.equal(latestMessages()?.messages[9]?.text, 'Batch edit 1');
+    assert.equal(hydrationRequests - beforeBatch, 2, '50 edited messages use two authorized reads');
+    assert.equal(maxHydrationInFlight, 2, 'the two reads overlap before one delta is published');
     await conversation.update({ 'lastMessage.preview': '', 'lastMessage.recalled': true }); // a recall of the newest message reaches the list
     await until(() => pointer()?.recalled === true);
     assert.deepEqual(pointer(), { id: 'message-125', seq: 125, at: '2026-11-02T10:00:00.000Z', preview: '', recalled: true, author: { kind: 'user', uid } });
@@ -225,4 +274,76 @@ test('SDK stream: cached metadata, reconnect, old edits/recalls, read marks, gen
     const length = snapshots.length; stop(); await conversation.collection('messages').doc('message-1').update({ text: 'After teardown' });
     await new Promise(resolve => setTimeout(resolve, 100)); assert.equal(snapshots.length, length);
   } finally { stop?.(); await terminate(db); await deleteApp(app); await admin.terminate(); await backend('firebase-admin/app').deleteApp(adminApp); }
+});
+
+test('SDK stream: an offline-first channel reconciles an empty or partial cache before going online', { skip: !enabled, timeout: 45000 }, async () => {
+  const backend = createRequire(new URL('../../firebase/package.json', import.meta.url));
+  const projectId = 'demo-lingxi-teams-t0', uid = 'offline-head-reader';
+  const scope = { teamId: 'offline-head-team', generation: 1 };
+  const adminApp = backend('firebase-admin/app').initializeApp({ projectId }, 'offline-first-head');
+  const admin = backend('firebase-admin/firestore').getFirestore(adminApp);
+  const app = initializeApp({ projectId, apiKey: 'emulator-only', appId: 'offline-first-head' }, 'offline-first-head');
+  const auth = initializeAuth(app, { persistence: inMemoryPersistence }), db = getFirestore(app);
+  const [host, port] = process.env.FIRESTORE_EMULATOR_HOST!.split(':');
+  assert.equal(host, '127.0.0.1');
+  connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}`, { disableWarnings: true });
+  connectFirestoreEmulator(db, host, Number(port));
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const leases = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => leases.get(key) ?? null,
+    setItem: (key: string, value: string) => leases.set(key, value),
+    removeItem: (key: string) => leases.delete(key),
+  } });
+  const events: MessageSnapshot[] = [];
+  let stop: (() => void) | undefined;
+  const watch = (id: string) => watchFirestoreMessages(firestore, db, uid, scope, id,
+    snapshot => events.push(snapshot), () => auth.currentUser?.uid === uid);
+  async function waitFor<Value>(read: () => Value | undefined) {
+    const deadline = Date.now() + 12_000;
+    while (Date.now() < deadline) {
+      assert.equal(events.find(event => event.kind === 'error'), undefined);
+      const value = read();
+      if (value !== undefined) return value;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail('Timed out waiting for channel history');
+  }
+  try {
+    const team = admin.doc(`teams/${scope.teamId}`), batch = admin.batch();
+    batch.set(team, { state: 'active' });
+    batch.set(team.collection('members').doc(uid), { generation: scope.generation, role: 'member' });
+    const ids = ['empty-cache', 'partial-cache'];
+    for (const id of ids) {
+      const channel = team.collection('conversations').doc(id);
+      batch.set(channel, { kind: 'channel', title: id, participants: [`user:${uid}`],
+        memberUids: [uid], lastSeq: 2, lastChangeSeq: 2, lastMessage: null });
+      for (const seq of [1, 2]) batch.set(channel.collection('messages').doc(`message-${seq}`),
+        { seq, changeSeq: seq, author: { uid, kind: 'user' }, kind: 'text', text: `Message ${seq}`, createdAt: new Date() });
+    }
+    await batch.commit();
+    await signInWithCustomToken(auth, await backend('firebase-admin/auth').getAuth(adminApp).createCustomToken(uid));
+    stop = watch('');
+    await waitFor(() => events.find(event => event.kind === 'directory' && !event.fromCache && event.conversations.length === 2));
+    stop();
+    await firestore.getDocFromServer(firestore.doc(db, 'teams', scope.teamId, 'conversations', 'partial-cache', 'messages', 'message-1'));
+    for (const [cachedCount, id] of ids.entries()) {
+      events.length = 0;
+      await disableNetwork(db);
+      stop = watch(id);
+      const firstHead = (fromCache: boolean) => events.find((event): event is Extract<MessageSnapshot, { kind: 'messages' }> =>
+        event.kind === 'messages' && event.conversationId === id && event.fromCache === fromCache);
+      assert.equal((await waitFor(() => firstHead(true))).messages.length, cachedCount);
+      await enableNetwork(db);
+      const confirmed = await waitFor(() => firstHead(false));
+      assert.equal(confirmed.replace, true);
+      assert.deepEqual(confirmed.messages.map(message => message.id), ['message-1', 'message-2']);
+      stop();
+    }
+  } finally {
+    stop?.();
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+    await terminate(db); await deleteApp(app); await admin.terminate(); await backend('firebase-admin/app').deleteApp(adminApp);
+  }
 });

@@ -296,7 +296,7 @@ test('the stylesheet: tokens reach dialogs, an outline is one token that clears 
   assert.match(readFileSync(new URL('../../../packages/teams/conversation-row.css', import.meta.url), 'utf8'), /--row-face:\s*56px/, 'a conversation leads with the 56px face');
   const botCards = readFileSync(new URL('../../../packages/chat-ui/bot-card.css', import.meta.url), 'utf8');
   assert.match(botCards, /:is\(\.bots-page, \.tw-scope\) \.bot-card-surface\s*\{[^}]*border-radius:/, 'personal and shared Bots use one card surface');
-  assert.equal([...css.matchAll(/^\.tw-friends-card, \.tw-lookup \{[^}\n]*border-radius:\s*10px/gm)].length, 1, 'and the friends cards and the lookup share theirs');
+  assert.equal([...css.matchAll(/^\.tw-lookup\s*\{[^}]*border-radius:\s*10px\b/gm)].length, 1, 'the friend lookup has a 10px radius');
   assert.equal([...css.matchAll(/^\.tw-conn, \.tw-banner \{[^}\n]*border-radius:\s*8px/gm)].length, 1, 'and so do the bars of the sidebar and of the conversation');
 });
 
@@ -494,7 +494,7 @@ test('conversation view: header, stream with day and unread dividers, grouped ru
   workspace.selectConversation('chan-general'); await until(() => snapshot().messages.length === 7, 'the thread');
   const markup = html(view(workspace, snapshot(), { detailsOpen: false, onToggleDetails() {} }));
   const header = /<header class="tw-conv-head">[^]*?<\/header>/.exec(markup)?.[0] ?? '';
-  assert.match(header, /class="tw-chan"[^>]*>#</, 'a channel\'s header has the # tile'); assert.match(header, /<h2>general<\/h2>/, 'and its title is the name alone'); assert.match(header, /<p>2 members · 1 Bot<\/p>/, 'Bots are not counted as members');
+  assert.match(header, /class="tw-chan"[^>]*>#</, 'a channel\'s header has the # tile'); assert.match(header, /<h2\b[^>]*>general<\/h2>/, 'and its title is the name alone'); assert.match(header, /<p>2 members · 1 Bot<\/p>/, 'Bots are not counted as members');
   assert.equal(count(header.replace(/<[^>]*>/g, ''), /#/g), 1, 'one #, the tile\'s: the title does not repeat it');
   assert.doesNotMatch(header, /Platform readable|Add data/);
   assert.match(markup, /role="log" aria-label="Messages" tabindex="0"/);
@@ -563,11 +563,11 @@ test('conversation view: someone else\'s Bot dm is read-only; a Bot dm needs its
   workspace.selectConversation('others-bot-chat'); await until(() => snapshot().messages.length === 1, 'their thread');
   const observer = html(view(workspace, snapshot()));
   assert.match(observer, /only participants can send messages/); assert.doesNotMatch(observer, /role="textbox"/); assert.doesNotMatch(observer, /aria-label="Reply"/);
-  assert.match(observer, /Ready · Maintainer: Owner/); assert.match(observer, /<h2>Fixture Bot · Bob<\/h2>/, 'the Bot\'s maintainer sees whose chat it is');
+  assert.match(observer, /Ready · Maintainer: Owner/); assert.match(observer, /<h2\b[^>]*>Fixture Bot · Bob<\/h2>/, 'the Bot\'s maintainer sees whose chat it is');
   workspace.selectConversation('bot-chat'); await until(() => snapshot().selectedConversationId === 'bot-chat', 'bot chat');
   const own = html(view(workspace, snapshot()));
   assert.match(own, /<div[^>]*role="textbox"[^>]*aria-placeholder="Message Fixture Bot"/); assert.match(own, /Messages ask this Bot automatically/); assert.doesNotMatch(own, /Mention \(@\)/, 'a Bot dm asks its Bot by itself');
-  assert.match(own, /Ready · Maintainer: Owner/); assert.match(own, /<h2>Fixture Bot<\/h2>/); assert.doesNotMatch(own, /tw-chan/, 'a Bot dm has its Bot\'s picture, not the channel #');
+  assert.match(own, /Ready · Maintainer: Owner/); assert.match(own, /<h2\b[^>]*>Fixture Bot<\/h2>/); assert.doesNotMatch(own, /tw-chan/, 'a Bot dm has its Bot\'s picture, not the channel #');
   fake.bots = [botCard({ permitted: false })]; await workspace.refreshBots(); await until(() => snapshot().bots[0]?.permitted === false, 'revoked access');
   const revoked = html(view(workspace, snapshot()));
   assert.match(revoked, /This Bot is not available to you right now/); assert.doesNotMatch(revoked, /role="textbox"/);
@@ -575,7 +575,7 @@ test('conversation view: someone else\'s Bot dm is read-only; a Bot dm needs its
   assert.match(html(view(workspace, snapshot())), /Bot availability could not be verified/);
   workspace.selectConversation('dm-bob'); await until(() => snapshot().selectedConversationId === 'dm-bob', 'dm');
   const dm = html(view(workspace, snapshot()));
-  assert.match(dm, /<h2>Bob<\/h2>/); assert.match(dm, /placeholder="Message Bob"/); assert.doesNotMatch(dm, /Mention \(@\)/); assert.match(dm, /Enter to send, Shift\+Enter for a new line/); assert.match(dm, /No messages yet|Loading messages/);
+  assert.match(dm, /<h2\b[^>]*>Bob<\/h2>/); assert.match(dm, /placeholder="Message Bob"/); assert.doesNotMatch(dm, /Mention \(@\)/); assert.match(dm, /Enter to send, Shift\+Enter for a new line/); assert.match(dm, /No messages yet|Loading messages/);
 });
 
 test('conversation view: a conversation with no messages says so and invites a first one; one whose messages are on their way only says it is loading', async context => {
@@ -717,10 +717,10 @@ test('conversation subtitle names who is in a conversation or whether its Bot is
 
 test('team settings: General, members, invitations, channel administration and Bots for a team owner', async context => {
   const list = members('alice', 'bob', 'owner'); list[1]!.role = 'admin';
-  const { fake, workspace, snapshot } = await open(fake => {
+  const { workspace, snapshot } = await open(fake => {
     fake.details.set('team-aaaa', { team: team('team-aaaa', { name: 'Acme', role: 'owner' }), members: list, invites: [
-      { id: 'invite-1', role: 'member', expiresAt: '2026-11-09T00:00:00.000Z', uses: 1, maxUses: 5, revoked: false },
-      { id: 'invite-2', role: 'admin', expiresAt: '2026-11-09T00:00:00.000Z', uses: 0, maxUses: 1, revoked: true },
+      { id: 'invite-1', name: 'Fixture invitation', code: 'C'.repeat(32), role: 'member', expiresAt: '2090-11-09T00:00:00.000Z', uses: 1, maxUses: 5, revoked: false },
+      { id: 'invite-2', name: 'Fixture invitation', code: 'C'.repeat(32), role: 'admin', expiresAt: '2090-11-09T00:00:00.000Z', uses: 0, maxUses: 1, revoked: true },
     ] });
   });
   context.after(() => workspace.close());
@@ -728,7 +728,7 @@ test('team settings: General, members, invitations, channel administration and B
   const markup = html(teamSettings(workspace, snapshot()));
   assert.match(markup, /<section[^>]*aria-label="Team settings"/);
   assert.match(markup, /aria-current="page"[^>]*>.*?General<\/button>/);
-  assert.match(markup, /Channel administrators/);
+  assert.match(markup, /Assign channel duties/);
   assert.match(markup, /<h2 tabindex="-1">General<\/h2>/);
   assert.match(markup, /aria-label="Back from team settings"/);
   assert.match(markup, /<label>Team name<input[^>]*value="Acme"/);
@@ -737,21 +737,20 @@ test('team settings: General, members, invitations, channel administration and B
   assert.match(markup, /<footer[^]*>Save<\/button><\/footer>[^]*>Delete team<\/button>/);
   assert.doesNotMatch(markup, /Leave team/);
   const roster = html(teamSettings(workspace, snapshot(), { initialSection: 'members' }));
-  assert.equal(count(roster, />Remove</g), 2, 'the owner can remove the other two'); assert.match(roster, />Make member</); assert.match(roster, />Make admin</); assert.equal(count(roster, />Make owner</g), 2);
+  assert.equal(count(roster, />Remove</g), 2, 'the owner can remove the other two'); assert.equal(count(roster, />Edit duties</g), 2); assert.equal(count(roster, />Make owner</g), 2);
   assert.match(roster, /Members &amp; roles/);
   assert.match(roster, /Alice<\/b><small>You<\/small>.*class="tw-settings-role"[^>]*>Owner<\/span>/);
   assert.match(roster, /Bob<\/b>.*class="tw-settings-role"[^>]*>Admin<\/span>/); assert.match(markup, /readable by the platform/);
   assert.match(roster, /class="tw-primary tw-team-invite-member"[^>]*>.*Invite member<\/button>/);
-  const admin = { ...snapshot(), team: { ...snapshot().team!, role: 'admin' as const } };
+  const administrator = { ...snapshot().team!, role: 'admin' as const, duties: ['manageInvites' as const] };
+  const admin = { ...snapshot(), team: administrator, detail: { ...snapshot().detail!, team: administrator } };
   assert.match(html(teamSettings(workspace, admin, { initialSection: 'members', onInviteFriends() {} })), /aria-haspopup="dialog"[^>]*>.*Invite member<\/button>/);
   assert.match(html(teamSettings(workspace, { ...admin, offline: true }, { initialSection: 'members' })), /tw-team-invite-member" disabled=""[^>]*>.*Invite member<\/button>/);
   const invites = html(teamSettings(workspace, snapshot(), { initialSection: 'invites' }));
   assert.match(invites, /Create invite link/); assert.match(invites, /<option value="admin">Admin<\/option>/, 'an owner can invite admins');
   assert.match(invites, /Member · 1\/5/); assert.match(invites, />Revoke</); assert.match(invites, /Revoked/); assert.equal(count(invites, />Revoke</g), 1);
-  fake.execute = async () => ({ code: 'A'.repeat(32) });
-  await workspace.execute({ action: 'invite', teamId: 'team-aaaa', requestId: 'r', role: 'member', maxUses: 1, ttlSeconds: 3600 }); await until(() => !!snapshot().inviteLink, 'link');
   const shared = html(teamSettings(workspace, snapshot(), { initialSection: 'invites' }));
-  assert.match(shared, new RegExp(`value="https://lingxios.net/open/team/join\\?code=${'A'.repeat(32)}"`)); assert.match(shared, /Copy<\/button>/);
+  assert.match(shared, new RegExp(`value="https://lingxios.net/open/team/join\\?code=${'C'.repeat(32)}"`)); assert.match(shared, /Copy<\/button>/);
   const bots = html(teamSettings(workspace, snapshot(), { initialSection: 'bots' }));
   assert.match(bots, /aria-label="Fixture Bot" aria-haspopup="dialog"/);
   assert.doesNotMatch(bots, /Message Bot|Publish a Desktop Bot|Find Bots in the market|This Mac|Open LingXi Desktop/);

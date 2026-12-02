@@ -105,19 +105,36 @@ enum TeamsListLogic {
     /// just the participants' names) is named after the other participants. A Bot DM is the Bot's name,
     /// followed by the people for the Bot's owner reading someone else's DM.
     static func conversationLabel(_ conversation: TeamMessageConversation, members: [TeamMember], uid: String, bots: [TeamBotCard], strings: TeamsListStrings) -> String {
+        conversationLabel(conversation, uid: uid, strings: strings,
+                          nameOf: { memberName($0, members, uid, strings) }, botNameOf: { cardFor($0, bots)?.name })
+    }
+
+    static func conversationLabels(_ conversations: [TeamMessageConversation], members: [TeamMember], uid: String,
+                                   bots: [TeamBotCard], strings: TeamsListStrings) -> [String: String] {
+        guard !conversations.isEmpty else { return [:] }
+        let memberNames = Dictionary(members.map { ($0.uid, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+        let botNames = Dictionary(bots.map { ($0.sharedBotId, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let nameOf: (String) -> String = { displayName(memberNames[$0], id: $0, uid: uid, strings: strings) }
+        let botNameOf: (String?) -> String? = { $0.flatMap { botNames[$0] } }
+        return Dictionary(conversations.map { conversation in
+            (conversation.id, conversationLabel(conversation, uid: uid, strings: strings, nameOf: nameOf, botNameOf: botNameOf))
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private static func conversationLabel(_ conversation: TeamMessageConversation, uid: String, strings: TeamsListStrings,
+                                          nameOf: (String) -> String, botNameOf: (String?) -> String?) -> String {
         let title = trim(conversation.title)
-        let people = userIds(conversation)
         if conversation.kind == "channel" { return title.isEmpty ? strings.channel : title }
+        let people = userIds(conversation)
         if conversation.kind == "bot_dm" {
-            let card = cardFor(conversation.effectiveSharedBotId, bots)
-            let bot = [card?.name ?? "", title, strings.bot].first { !$0.isEmpty } ?? strings.bot
+            let bot = [botNameOf(conversation.effectiveSharedBotId) ?? "", title, strings.bot].first { !$0.isEmpty } ?? strings.bot
             let others = people.filter { $0 != uid }
             if people.contains(uid) || others.isEmpty { return bot }
-            return bot + " · " + others.map { memberName($0, members, uid, strings) }.joined(separator: strings.listSeparator)
+            return bot + " · " + others.map(nameOf).joined(separator: strings.listSeparator)
         }
-        let names = people.map { memberName($0, members, uid, strings) }
+        let names = people.map(nameOf)
         if !title.isEmpty, !isGeneratedTitle(title, names) { return title }
-        let others = people.filter { $0 != uid }.map { memberName($0, members, uid, strings) }.joined(separator: strings.listSeparator)
+        let others = zip(people, names).compactMap { id, name in id == uid ? nil : name }.joined(separator: strings.listSeparator)
         if !others.isEmpty { return others }
         if !title.isEmpty { return title }
         return conversation.kind == "dm" ? strings.directMessage : strings.group
@@ -226,7 +243,11 @@ enum TeamsListLogic {
 
     /// A person's display name, falling back to "You" / "Member" for people the directory does not list.
     private static func memberName(_ id: String, _ members: [TeamMember], _ uid: String, _ strings: TeamsListStrings) -> String {
-        if let name = members.first(where: { $0.uid == id })?.displayName, !name.isEmpty { return name }
+        displayName(members.first(where: { $0.uid == id })?.displayName, id: id, uid: uid, strings: strings)
+    }
+
+    private static func displayName(_ name: String?, id: String, uid: String, strings: TeamsListStrings) -> String {
+        if let name, !name.isEmpty { return name }
         return id == uid ? strings.you : strings.member
     }
 

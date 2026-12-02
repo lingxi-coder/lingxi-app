@@ -9,10 +9,6 @@ import { createLocalApiKey, deleteApiKey, renameApiKey, setApiKeyStatus } from '
 import { Locale, Region, formatCurrency, pickLocaleText } from '../utils/locale';
 import { pickRecommendedArtifact } from '../utils/release';
 
-function metric(value: number): string {
-  return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
-}
-
 export function ConsoleOverviewPage({ locale, region }: { locale: Locale; region: Region }) {
   const t = (en: string, zh: string) => pickLocaleText(locale, { en, zh });
   const recommended = pickRecommendedArtifact(releaseArtifacts, 'macos');
@@ -53,28 +49,6 @@ function MetricCard({ label, value, detail, progress }: { label: string; value: 
 
 function PanelHeading({ title, action, onAction }: { title: string; action?: string; onAction?: () => void }) {
   return <div className="panel-heading"><h3>{title}</h3>{action ? <button type="button" className="text-button" onClick={onAction}>{action} <IconArrowRight width={14} height={14} /></button> : null}</div>;
-}
-
-export function UsagePage({ locale, region }: { locale: Locale; region: Region }) {
-  const t = (en: string, zh: string) => pickLocaleText(locale, { en, zh });
-  const [dimension, setDimension] = useState<'model' | 'key' | 'source'>('model');
-  const [metricName, setMetricName] = useState<'spend' | 'requests'>('spend');
-  const breakdown = dimension === 'model' ? usageSummary.byModel : dimension === 'key' ? usageSummary.byKey : usageSummary.bySource;
-  const exportCsv = () => {
-    const csv = ['day,requests,spend_usd', ...usageSummary.trend.map((row) => `${row.day},${row.requests},${row.spendUsd}`)].join('\n');
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-    const anchor = document.createElement('a');
-    anchor.href = url; anchor.download = 'lingxi-usage.csv'; anchor.click(); URL.revokeObjectURL(url);
-  };
-  return (
-    <div className="dashboard-stack">
-      <section className="page-title-row"><div><span className="eyebrow">Usage analytics</span><h2>{t('Understand every first-party API request.', '看清每一次第一方 API 请求。')}</h2><p>{t('Updated 3 minutes ago. Times follow the selected timezone.', '3 分钟前更新，时间以所选时区为准。')}</p></div><button type="button" className="button secondary small" onClick={exportCsv}>{t('Export CSV', '导出 CSV')}</button></section>
-      <section className="filter-bar"><label>{t('Period', '时间范围')}<select><option>{t('Last 30 days', '最近 30 天')}</option><option>{t('Last 7 days', '最近 7 天')}</option></select></label><label>{t('Timezone', '时区')}<select><option>America/Los_Angeles</option><option>Asia/Shanghai</option><option>UTC</option></select></label><label>API Key<select><option>{t('All keys', '全部密钥')}</option><option>Desktop Beta</option></select></label><label>{t('Model', '模型')}<select><option>{t('All models', '全部模型')}</option><option>LingXi Code Fast</option></select></label></section>
-      <section className="metric-grid four"><MetricCard label={t('Cost', '费用')} value={formatCurrency(usageSummary.spendUsd, region)} detail={t('API wallet only', '仅 API 余额')} /><MetricCard label={t('Requests', '请求数')} value={metric(usageSummary.requests)} detail="+12.4%" /><MetricCard label={t('Input tokens', '输入 Token')} value={metric(usageSummary.tokensIn)} detail="128.4M" /><MetricCard label={t('Output tokens', '输出 Token')} value={metric(usageSummary.tokensOut)} detail="48.6M" /></section>
-      <section className="panel"><div className="panel-heading"><h3>{metricName === 'spend' ? t('API spend', 'API 消费') : t('API requests', 'API 请求')}</h3><div className="segmented-control"><button type="button" className={metricName === 'spend' ? 'active' : ''} onClick={() => setMetricName('spend')}>{t('Cost', '费用')}</button><button type="button" className={metricName === 'requests' ? 'active' : ''} onClick={() => setMetricName('requests')}>{t('Requests', '请求')}</button></div></div><LineChart data={metricName === 'spend' ? usageSummary.trend : usageSummary.trend.map((point) => ({ ...point, spendUsd: point.requests / 80 }))} /></section>
-      <section className="panel"><div className="panel-heading"><h3>{t('Breakdown', '细分')}</h3><div className="segmented-control">{(['model', 'key', 'source'] as const).map((item) => <button type="button" className={dimension === item ? 'active' : ''} onClick={() => setDimension(item)} key={item}>{item === 'model' ? t('Model', '模型') : item === 'key' ? 'API Key' : t('Source', '来源')}</button>)}</div></div><div className="breakdown-list">{breakdown.map((item) => <div key={item.label}><span>{item.label}</span><div className="progress"><i style={{ width: `${item.share}%` }} /></div><strong>{item.share.toFixed(1)}%</strong><small>{metric(item.value)} {t('requests', '次请求')}</small></div>)}</div></section>
-    </div>
-  );
 }
 
 export function ApiKeysPage({ locale }: { locale: Locale }) {

@@ -55,6 +55,12 @@ fn main() -> anyhow::Result<()> {
 }
 
 async fn async_main(started_at: Instant) -> anyhow::Result<()> {
+    if std::env::args().skip(1).eq(["--provider-limits"]) {
+        return provider_usage::codex::run().await.map_err(anyhow::Error::msg);
+    }
+    if std::env::args().skip(1).eq(["--provider-usage"]) {
+        return provider_usage::run().await.map_err(anyhow::Error::msg);
+    }
     if std::env::args().nth(1).as_deref() == Some("--session-catalog-worker-json") {
         if std::env::args_os().len() != 2 {
             return Err(anyhow::anyhow!("invalid session catalog worker arguments"));

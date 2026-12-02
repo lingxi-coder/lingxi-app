@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "packages/deep-links-rs",
+    "packages/provider-usage",
     "tools/ios-use",
     "tools/native-bindgen",
     "packages/config-requirements",

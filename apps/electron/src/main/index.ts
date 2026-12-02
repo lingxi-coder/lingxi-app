@@ -509,6 +509,9 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   }) : undefined;
   providerAccounts = accountBroker && codexTokens ? new DesktopProviderAccounts({
     accountHome: () => sessionCatalog.productPaths().then(paths => paths.brandHome),
+    customProfiles: () => sessionCatalog.providerSettings().then(value => value.effective.providers),
+    queryHistory: query => sessionCatalog.providerUsage(query),
+    queryLimits: grant => sessionCatalog.providerLimits(grant),
     configuredApiBinding: async (providerId, bindingId) => {
       if (providerId !== bindingId) return false;
       const providers = (await sessionCatalog.providerSettings()).effective.providers;

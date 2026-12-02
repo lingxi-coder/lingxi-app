@@ -94,7 +94,13 @@ export function parseProviderAccountRouting(input: unknown): ProviderAccountRout
   return { logicalCallId: row.logicalCallId, model: row.model, attempt: row.attempt as number, status: row.status as ProviderAccountRouting['status'],
     selectedAccountId: row.selectedAccountId as string | null, identityGeneration: row.identityGeneration as number | null, configRevision: row.configRevision as number | null };
 }
+export const CH_USAGE_REPORT = 'lingxi:usage:report';
+export const CH_USAGE_QUERY = 'lingxi:usage:query';
+export const CH_USAGE_SYNC = 'lingxi:usage:sync';
 export interface ProviderAccountsApi {
+  usage?(): Promise<import('../../../../packages/usage/model.js').UsageReport>;
+  queryUsage?(query: import('../../../../packages/usage/model.js').ReportQuery): Promise<import('../../../../packages/usage/model.js').ProviderHistory>;
+  syncUsage?(expectedUid: string): Promise<void>;
   routing?(): Promise<ProviderAccountRouting | undefined>;
   onRouting?(callback: (event: ProviderAccountRouting) => void): () => void;
   snapshot(): Promise<ProviderAccountSnapshot>;

@@ -36,7 +36,7 @@ export function ConsoleLayout({
   onThemeToggle,
 }: ConsoleLayoutProps) {
   return (
-    <div className="console-shell">
+    <div className={activeRoute === '/console/usage' ? 'console-shell console-usage' : 'console-shell'}>
       <aside className="console-sidebar">
         <RouteLink href="/" className="wordmark">
           <Brand compact />
@@ -45,7 +45,7 @@ export function ConsoleLayout({
           {consoleNav.map((item) => {
             const Icon = item.icon;
             return (
-              <RouteLink key={item.route} href={item.route} className={activeRoute === item.route ? 'active' : ''}>
+              <RouteLink key={item.route} href={item.route} aria-label={pickLocaleText(locale, item.label)} aria-current={activeRoute === item.route ? 'page' : undefined} className={activeRoute === item.route ? 'active' : ''}>
                 <Icon width={17} height={17} />
                 <span>{pickLocaleText(locale, item.label)}</span>
               </RouteLink>
@@ -62,18 +62,18 @@ export function ConsoleLayout({
         </div>
       </aside>
       <div className="console-main">
-        <div className="prototype-banner" role="status">
+        {activeRoute !== '/console/usage' && <div className="prototype-banner" role="status">
           <strong>{pickLocaleText(locale, { en: 'Interface prototype', zh: '界面原型' })}</strong>
           <span>{pickLocaleText(locale, {
             en: 'All account, plan, usage, key, balance, and invoice records shown below are local sample data. No backend action is performed.',
             zh: '下方账号、套餐、用量、密钥、余额与发票均为本地样例数据，不会执行任何后端操作。',
           })}</span>
-        </div>
+        </div>}
         <header className="console-header">
           <div>
             <span className="eyebrow">{pickLocaleText(locale, { en: 'Personal console', zh: '个人控制台' })}</span>
             <h1 className="console-title">
-              {pickLocaleText(locale, {
+              {activeRoute === '/console/usage' ? pickLocaleText(locale, { en: 'Usage', zh: '用量' }) : pickLocaleText(locale, {
                 en: 'Your personal AI agent, here to help.',
                 zh: '你的个人辅助 Agent，与你一起把事情做好。',
               })}
@@ -89,7 +89,7 @@ export function ConsoleLayout({
             <ThemeToggle theme={theme} onToggle={onThemeToggle} locale={locale} />
           </div>
         </header>
-        <main className="console-content">{children}</main>
+        <main className={activeRoute === '/console/usage' ? 'console-content console-usage-content' : 'console-content'}>{children}</main>
       </div>
     </div>
   );

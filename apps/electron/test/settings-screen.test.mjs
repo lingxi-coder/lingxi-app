@@ -83,6 +83,10 @@ async function runScenario(scenario, fixtureTheme = process.env.LINGXI_SETTINGS_
   }
 }
 
+test('usage filters daily provider history and presents the reported quota in both appearances', async () => {
+  for (const theme of ['light', 'dark']) assert.deepEqual(await runScenario('usage', theme), { limits: [68, 31], fits: true });
+});
+
 test('all settings pages fit macOS windows and name their switches', async () => {
   for (const theme of ['light', 'dark']) {
     const states = await runScenario('macos-audit', theme);

@@ -1,6 +1,7 @@
 import { providerById, type ProviderDefinition } from '../shared/providers.js';
-import { randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, open, readFile, rm, unlink } from 'node:fs/promises';
+import type { AccountLimits, ProviderHistory, ReportQuery, UsageProvider, UsageReport } from '../../../../packages/usage/model.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { link, lstat, mkdir, open, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot } from '../shared/providerAccounts.js';
 import { logicalProviderId, type ProviderAccountRouting } from '../shared/providerAccounts.js';
@@ -248,6 +249,9 @@ export class DesktopProviderAccounts {
     configuredApiBinding?: (providerId: string, bindingId: string) => boolean | Promise<boolean>;
     providerDefinition?: (bindingId: string) => ProviderDefinition | undefined;
     accountHome?: () => Promise<string>;
+    customProfiles?: () => Promise<unknown>;
+    queryHistory?: (query: ReportQuery) => Promise<ProviderHistory>;
+    queryLimits?: (grant: { accessToken: string; organizationId?: string; fedramp: boolean }) => Promise<Pick<AccountLimits, 'week' | 'month'>>;
     withAccountMutationLock?: <T>(reference: string, operation: () => Promise<T>) => Promise<T>;
     registry: (request: ProviderAccountCommand, credentialPresence?: string[]) => Promise<ProviderAccountSnapshot>;
     broker: ProviderCredentialBroker;
@@ -490,13 +494,153 @@ export class DesktopProviderAccounts {
   /** Load one saved API-key binding without probing or refreshing other accounts. */
   launchApiKeyAccount(accountId: string, providerId: string, executionBindingId: string): Promise<ProviderAccountLaunch> {
     if (this.closing) return Promise.reject(new Error('Provider accounts are shutting down.'));
-    return this.track(this.loadForRuntime({ accountId, providerId, executionBindingId }));
+    return this.track(this.loadForRuntime({ accountId, providerId, executionBindingId, authKind: 'api_key' }));
   }
-  private async loadForRuntime(selected?: Pick<ProviderAccountMetadata, 'accountId' | 'providerId' | 'executionBindingId'>): Promise<ProviderAccountLaunch> {
+  async usageAccounts(): Promise<Pick<UsageReport, 'accounts' | 'providers'>> {
+    const snapshot = await this.snapshot();
+    const oauth = snapshot.accounts.filter((account) => account.authKind === 'oauth');
+    const accounts: AccountLimits[] = await Promise.all(
+      oauth.map(async (account) => {
+        const base = {
+          id: account.accountId,
+          provider:
+            this.options.providerDefinition?.(account.providerId)?.label ??
+            providerById(account.providerId)?.label ??
+            account.providerId,
+          name: account.displayName,
+          week: null,
+          month: null,
+        };
+        if (!account.enabled) return { ...base, state: 'disabled' as const };
+        try {
+          if (this.closing || account.executionBindingId !== CODEX_PROVIDER_ID) throw new Error('Unavailable');
+          const launch = await this.track(this.loadForRuntime(account));
+          const credential = launch.providerAccountCredentials[account.accountId];
+          if (
+            credential?.kind.kind !== 'oauth' ||
+            credential.identity_generation !== account.identityGeneration
+          )
+            throw new Error('Account changed');
+          if (!this.options.queryLimits) throw new Error('Limits unavailable');
+          const { access_token, organization_id, fedramp } = credential.kind;
+          const limits = await this.options.queryLimits({
+            accessToken: access_token,
+            organizationId: organization_id ?? undefined,
+            fedramp: Boolean(fedramp),
+          });
+          return { ...base, ...limits, state: 'ready' as const };
+        } catch {
+          return { ...base, state: 'unavailable' as const };
+        }
+      }),
+    );
+    const groups = await this.reportGroups(snapshot);
+    const providers = await Promise.all(
+      groups.map(async ({ provider, binding }) => {
+        const id = provider.id;
+        if (binding && this.options.accountHome) {
+          try {
+            const file = join(await this.options.accountHome(), 'usage', id + '.json');
+            const cache = JSON.parse(await readFile(file, 'utf8'));
+            if (
+              cache.binding === binding &&
+              cache.history?.state === 'available' &&
+              Array.isArray(cache.history.days)
+            )
+              provider.history = cache.history;
+          } catch {
+            /* No saved official report for this binding yet. */
+          }
+        }
+        return provider;
+      }),
+    );
+    return { accounts, providers };
+  }
+
+  private async reportGroups(snapshot: ProviderAccountSnapshot) {
+    const keys = snapshot.accounts.filter((account) => account.authKind === 'api_key');
+    const profiles = keys.some((account) => !providerById(account.providerId))
+      ? await this.options.customProfiles?.().catch(() => undefined)
+      : undefined;
+    const groups = new Map<string, { provider: UsageProvider; members: string[]; enabled: boolean }>();
+    for (const account of keys) {
+      const { providerId, executionBindingId } = account;
+      const profile =
+        profiles && typeof profiles === 'object' && Object.hasOwn(profiles, executionBindingId)
+          ? Reflect.get(profiles, executionBindingId)
+          : undefined;
+      const vertex =
+        profile?.type === 'vertex-gemini' &&
+        /^https:\/\/(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com(?::443)?(?:\/|$)/i.test(profile.baseUrl);
+      const preset = providerById(providerId),
+        definition = this.options.providerDefinition?.(providerId) ?? preset;
+      const id = vertex ? 'vertex-gemini' : providerId;
+      const group = groups.get(id) ?? {
+        provider: { id, name: vertex ? 'Google Vertex AI' : (definition?.label ?? id), reporting: null },
+        members: [],
+        enabled: false,
+      };
+      group.enabled ||= account.enabled;
+      if (
+        account.enabled &&
+        (vertex ||
+          (preset && providerId === executionBindingId && definition?.defaultApiBase === preset.defaultApiBase))
+      ) {
+        group.provider.reporting =
+          vertex || id === 'gemini' ? 'monitoring' : id === 'openai' || id === 'anthropic' ? 'admin' : null;
+        group.members.push(account.accountId + '/' + account.identityGeneration);
+      }
+      groups.set(id, group);
+    }
+    return [...groups.values()].map(({ provider, members, enabled }) => ({
+      provider: enabled ? provider : { ...provider, disabled: true },
+      binding: provider.reporting
+        ? createHash('sha256')
+            .update(JSON.stringify([snapshot.storeScope, members.sort()]))
+            .digest('hex')
+        : null,
+    }));
+  }
+
+  async queryUsage(query: ReportQuery): Promise<ProviderHistory> {
+    if (
+      !query ||
+      typeof query.provider !== 'string' ||
+      typeof query.managementCredential !== 'string' ||
+      query.managementCredential.length > 8192 ||
+      !this.options.queryHistory
+    )
+      throw new Error('Invalid reporting query.');
+    const bindingForProvider = async () => {
+      const groups = await this.reportGroups(
+        await this.options.registry({ action: 'list', expectedRevision: 0 }),
+      );
+      return groups.find((group) => group.provider.id === query.provider)?.binding;
+    };
+    const binding = await bindingForProvider();
+    if (!binding) throw new Error('Provider reporting unavailable.');
+    const history = await this.options.queryHistory(query);
+    if (binding !== (await bindingForProvider())) throw new Error('Provider account changed.');
+    if (history.state === 'available' && this.options.accountHome) {
+      const directory = join(await this.options.accountHome(), 'usage');
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      const temporary = join(directory, randomUUID() + '.tmp');
+      try {
+        await writeFile(temporary, JSON.stringify({ binding, history }), { mode: 0o600, flag: 'wx' });
+        await rename(temporary, join(directory, query.provider + '.json'));
+      } finally {
+        await rm(temporary, { force: true }).catch(() => undefined);
+      }
+    }
+    return history;
+  }
+
+  private async loadForRuntime(selected?: Pick<ProviderAccountMetadata, 'accountId' | 'providerId' | 'executionBindingId' | 'authKind'>): Promise<ProviderAccountLaunch> {
     const providerAccounts = selected ? await this.options.registry({ action: 'list', expectedRevision: 0 }) : await this.snapshot();
     const providerAccountCredentials: Record<string, RuntimeProviderAccountCredential> = Object.create(null);
     const eligible = (account: ProviderAccountMetadata) => account.enabled && (!selected || account.accountId === selected.accountId
-      && account.providerId === selected.providerId && account.executionBindingId === selected.executionBindingId && account.authKind === 'api_key');
+      && account.providerId === selected.providerId && account.executionBindingId === selected.executionBindingId && account.authKind === selected.authKind);
     for (const account of providerAccounts.accounts.filter(eligible)) {
       if (providerAccounts.health.find(h => h.accountId === account.accountId)?.reason === 'credential_update_pending') {
         this.options.onCredentialDiagnostic?.({ accountId: account.accountId, identityGeneration: account.identityGeneration, stage: 'snapshot', outcome: 'skipped', healthReason: 'credential_update_pending' });
@@ -525,7 +669,7 @@ export class DesktopProviderAccounts {
           let stored = parseStoredCredential(raw);
           stage = 'identity';
           if (stored.identity_generation !== account.identityGeneration) throw new Error('Credential identity changed. Reconnect this account.');
-          if (selected && stored.kind.kind !== 'api_key') throw new Error('The selected account no longer has an API key.');
+          if (selected && stored.kind.kind !== selected.authKind) throw new Error('The selected account authentication changed.');
           if (stored.kind.kind === 'oauth') {
             stage = 'token_refresh';
             const session = await this.options.tokens.current(reference, lockHeld);

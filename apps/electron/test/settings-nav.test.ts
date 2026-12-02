@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { SETTINGS_NAV, searchNav } from '../src/renderer/components/settings/nav';
 import { PAGE_CONTENT } from '../src/renderer/components/settings/SettingsScreen';
 
-test('the nav declares all twenty-one pages across four groups', () => {
-  assert.equal(SETTINGS_NAV.length, 21);
+test('the nav declares all twenty-two pages across four groups', () => {
+  assert.equal(SETTINGS_NAV.length, 22);
   assert.deepEqual(
     [...new Set(SETTINGS_NAV.map((p) => p.group))],
     ['个人', '模型与服务', '编码', '高级'],
@@ -32,7 +32,7 @@ test('layered is a data property, not a group property — provider accounts and
 });
 
 test('client-owned pages do not need the engine', () => {
-  for (const id of ['account', 'appearance', 'projects', 'diagnostics', 'about', 'voice', 'notifications', 'remote-control', 'computer-use', 'custom-providers']) {
+  for (const id of ['account', 'usage', 'appearance', 'projects', 'diagnostics', 'about', 'voice', 'notifications', 'remote-control', 'computer-use', 'custom-providers']) {
     assert.equal(
       SETTINGS_NAV.find((p) => p.id === id)?.needsEngine, false,
       `${id} lives in the client and must stay usable with no engine`,

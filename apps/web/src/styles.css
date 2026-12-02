@@ -266,3 +266,7 @@ table { width: 100%; border-collapse: collapse; font-size: 11px; }th { padding: 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+.console-usage .console-title { display: block; }
+.console-usage-content { container: usage-pane / inline-size; }
+.console-usage-content .usage-dashboard { margin-inline: 0; }

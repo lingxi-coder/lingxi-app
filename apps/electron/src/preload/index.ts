@@ -699,6 +699,9 @@ const api: LingxiApi = {
   searchWorkspaceFiles: (query) => ipcRenderer.invoke(CH_WORKSPACE_FILES_SEARCH, query) as Promise<WorkspaceFileSearchResult>,
   previewWorkspaceFile: (sessionId, path) => ipcRenderer.invoke(CH_WORKSPACE_FILE_PREVIEW, sessionId, path) as Promise<WorkspaceFilePreview>,
   providerAccounts: {
+    usage: () => ipcRenderer.invoke('lingxi:usage:report'),
+    queryUsage: query => ipcRenderer.invoke('lingxi:usage:query', query),
+    syncUsage: expectedUid => ipcRenderer.invoke('lingxi:usage:sync', expectedUid),
     routing: () => ipcRenderer.invoke('lingxi:provider-accounts:routing:get'),
     onRouting: callback => subscribe('lingxi:provider-accounts:routing', callback),
     snapshot: () => ipcRenderer.invoke('lingxi:provider-accounts'),

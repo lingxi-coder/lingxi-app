@@ -20,6 +20,36 @@ async function waitFor(webContents, expression, timeout = 8000) {
   throw new Error(`timed out waiting for: ${expression}`);
 }
 
+async function runUsageScenario(window, webContents) {
+  const run = expression => webContents.executeJavaScript(expression);
+  window.setSize(1060, 860);
+  await run('window.__settingsScreenTest.selectPage("usage")');
+  await waitFor(webContents, 'document.querySelectorAll(".usage-dashboard tbody tr").length === 14');
+  const limits = await run('Array.from(document.querySelectorAll("meter"), m => m.value)');
+  const folder = process.env.LINGXI_SETTINGS_SCREENSHOT_DIR;
+  if (folder) {
+    window.showInactive(); await delay(200); mkdirSync(folder, { recursive: true });
+    const theme = new URL(url).searchParams.get('theme');
+    writeFileSync(join(folder, 'desktop-' + theme + '.png'), (await window.capturePage()).toPNG());
+  }
+  const select = value => run(`(() => { const s = document.querySelector(".usage-toolbar select"); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event("change", {bubbles:true})); })()`);
+  await select('anthropic');
+  await waitFor(webContents, 'document.querySelectorAll(".usage-dashboard tbody tr").length === 7');
+  await run('document.querySelectorAll(".usage-segments button")[1].click()');
+  await waitFor(webContents, 'document.querySelectorAll(".usage-dashboard tbody tr").length === 12');
+  window.setSize(760, 640);
+  await delay(80);
+  const fits = await run('document.querySelector(".settings-content-scroll").scrollWidth <= document.querySelector(".settings-content-scroll").clientWidth + 1');
+  await run('document.querySelector(".usage-provider-line button").click()');
+  await run(`(() => { const form = document.querySelector(".usage-credential"); form.elements.credential.value = 'usage-test'; form.elements.scope.value = 'key_fixture'; form.requestSubmit(); })()`);
+  await waitFor(webContents, 'document.querySelectorAll(".usage-dashboard tbody tr").length === 1 && document.querySelector(".usage-provider-line").textContent.includes("key_fixture")');
+  const received = await run('document.querySelector(".usage-dashboard tbody").textContent');
+  if (!received.includes('881')) throw new Error('Scoped provider report did not replace the previous report.');
+  await select('local');
+  await waitFor(webContents, '!!document.querySelector(".usage-provider") && !document.querySelector(".usage-dashboard tbody")');
+  return { limits, fits };
+}
+
 async function runProviderRegionScenario(window, webContents) {
   const run = (expression) => webContents.executeJavaScript(expression);
   await run('window.__settingsScreenTest.setProviderSettings({providers:{},routing:{},providerRegion:"international"})');
@@ -1550,6 +1580,7 @@ async function main() {
       : scenario === 'macos-editors' ? await runMacosEditors(window, webContents)
       : scenario === 'macos-controls' ? await runMacosControls(window, webContents)
       : scenario === 'macos-audit' ? await runMacosAudit(window, webContents)
+      : scenario === 'usage' ? await runUsageScenario(window, webContents)
       : scenario === 'provider-region' ? await runProviderRegionScenario(window, webContents)
       : scenario === 'customize' ? await runCustomizeScenario(window, webContents)
       : scenario === 'configuration-navigation' ? await runConfigurationNavigation(window, webContents)

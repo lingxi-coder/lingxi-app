@@ -579,6 +579,16 @@ export class ProjectSessionCatalog {
     return value as HostProviderSettings;
   }
 
+  async providerUsage(query: import('../../../../packages/usage/model.js').ReportQuery): Promise<import('../../../../packages/usage/model.js').ProviderHistory> {
+    const output = await this.runOutput(homedir(), ['--provider-usage'], JSON.stringify(query), 'default', 70_000);
+    return JSON.parse(boundedOutput(output));
+  }
+
+  async providerLimits(grant: { accessToken: string; organizationId?: string; fedramp: boolean }): Promise<Pick<import('../../../../packages/usage/model.js').AccountLimits, 'week' | 'month'>> {
+    const output = await this.runOutput(homedir(), ['--provider-limits'], JSON.stringify(grant), 'default', 20_000);
+    return JSON.parse(boundedOutput(output));
+  }
+
   /** Headless host account management uses the same canonical Rust registry. */
   async providerAccountCommand(request: ProviderAccountCommand, credential?: string, credentialPresence?: string[]): Promise<ProviderAccountSnapshot> {
     const { action, expectedRevision, accountId, displayName, providerId, accountIds, enabled, authKind, executionBindingId, allowSubscriptionToMetered } = request;

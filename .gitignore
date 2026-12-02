@@ -97,6 +97,7 @@ test-harness/conversation-*.txt
 /*.log
 # Rust workspace and distribution build outputs
 .lingxi/settings.local.json
+/apps/firebase/bin/provider-usage
 /packaging/npm/vendor/
 /packaging/npm/dist/
 /packaging/pypi/dist/

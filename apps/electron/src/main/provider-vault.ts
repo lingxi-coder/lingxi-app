@@ -20,6 +20,10 @@ export class ProviderVaultClient {
   constructor(private readonly account: VaultAccount, private readonly base = 'https://lingxios.net/v1/llm',
     private readonly fetcher: typeof fetch = fetch) {}
 
+  async syncUsage(expectedUid: string, report: Pick<import('../../../../packages/usage/model.js').UsageReport, 'accounts' | 'observedAt'>): Promise<void> {
+    await this.call(expectedUid, 'POST', '/usage/desktop', report);
+  }
+
   list(expectedUid: string): Promise<VaultProvider[]> {
     return this.call<{ providers: VaultProvider[] }>(expectedUid, 'GET', '/providers').then(value => value.providers);
   }

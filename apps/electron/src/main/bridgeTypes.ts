@@ -140,6 +140,8 @@ export interface BridgeManagerOptions {
   audioService?: DesktopAudioService;
   /** Main-process global Decision service; never supplied by a renderer. */
   decisionService?: import('./decisionToolBridge.js').DesktopDecisionService;
+  /** Main-process data plane of the signed-in owner, for the Agent data tools; never supplied by a renderer. */
+  dataHost?: import('./dataToolBridge.js').DesktopDataHost;
   /** Bare persisted AudioConfigurationV4 JSON snapshot for the shared media router. */
   getMediaAudioConfigurationJson?: () => string;
   /** Internal process-inspection seam used to recover detached Desktop runtimes after a main-process restart. */

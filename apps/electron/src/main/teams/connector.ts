@@ -1420,9 +1420,12 @@ export class TeamConnector implements LocalTeamHost {
     frame: <T>(send: () => Promise<T>) => Promise<T>, assert: () => void): Promise<TeamOperationOutcome> {
     const service = this.options.service;
     if (!service.hostDataOperation) throw new Error('TEAM_HOST_PROTOCOL');
-    // The last gate on this computer: the dataset, and the write or report review asked for, must still be in this Bot's own scope.
+    // The last gate on this computer: the dataset, and the report review asked for, must still be in this Bot's own scope. A Bot's only
+    // write is a review case on a shared report.
     const own = this.upperBound(b).datasets.find(entry => entry.dataset === operation.offer.dataset);
-    if (!own || operation.tool !== 'data_read' && !own.write || operation.arguments['action'] === 'openReportReview' && !own.reportReview) return { established: true, succeeded: false, result: { error: 'DATA_ACCESS_REQUIRED' } };
+    const allowed = operation.tool === 'data_read' ? operation.arguments['action'] === 'getReport'
+      : operation.arguments['action'] === 'openReportReview' && own?.write === true && own.reportReview === true;
+    if (!own || !allowed) return { established: true, succeeded: false, result: { error: 'DATA_ACCESS_REQUIRED' } };
     const stepId = operation.tool === 'data_read' ? undefined : digest(operation.logicalStepId);
     try {
       const result = await frame(() => service.hostDataOperation!(c, proof, operation.offer.version, operation.arguments, stepId));

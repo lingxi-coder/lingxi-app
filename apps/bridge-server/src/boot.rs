@@ -2387,6 +2387,8 @@ pub async fn assemble_with_account_credentials(
     let (decision_service, decision_responder) =
         crate::decision_bridge::new_decision_bridge(connection.audio_sink());
     cfg.decision_service = Some(decision_service);
+    let (data_host, data_responder) = crate::data_bridge::new_data_bridge(connection.audio_sink());
+    cfg.data_host = Some(data_host);
     let (audio_bridge, audio_responder) = new_audio_bridge(connection.audio_sink());
     let (media_device_callback, media_device_responder) =
         new_media_device_callback(connection.audio_sink());
@@ -2888,6 +2890,7 @@ pub async fn assemble_with_account_credentials(
         // this connection resolve a call the engine parked on this connection,
         // and a disconnect drain them.
         .bind_decision(decision_responder)
+        .bind_data(data_responder)
         .bind_audio(audio_responder)
         .bind_media_device(media_device_responder)
         .bind_media_connection(media_connection_responder)

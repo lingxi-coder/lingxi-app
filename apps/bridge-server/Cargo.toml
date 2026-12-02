@@ -38,6 +38,7 @@ remote-control-client = { path = "../../packages/remote-control-client", feature
 # Shared question contracts used by production brokers and test tools.
 tool-api = { workspace = true }
 tool-ui = { workspace = true }
+tool-data = { workspace = true }
 # Namespace/branding literals (config-dir name, env var names) route through this
 # crate so the Claude namespace lives in one place.
 branding.workspace = true

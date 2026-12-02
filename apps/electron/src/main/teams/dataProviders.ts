@@ -18,6 +18,7 @@ import {
 } from '../../../../../packages/teams/data-providers.js';
 import { DATA_PROTOCOL_VERSION } from '../../../../../packages/teams/dataset-resource.js';
 import type { TeamAccountContext } from './service.js';
+import { AgentDataError, runAgentCall, type AgentDataCall } from './agentData.js';
 
 /**
  * The Desktop side of LingXi Data providers: one `lingxi-data host` per signed-in account, the registry directory it reads, the
@@ -549,6 +550,19 @@ export class DataProviders {
     }
   }
 
+  /** One call of a Desktop session's data tools, with the signed-in owner's authority (see `agentData.ts`). */
+  async agent(call: AgentDataCall): Promise<unknown> {
+    const context = this.teams.hostContext();
+    if (!context) throw new AgentDataError('DATA_SIGNED_OUT');
+    return runAgentCall({
+      gateway: body => this.gateway(context, body),
+      holds: async provider => (await this.readLocal(context.uid)).has(provider),
+      discover: provider => this.discover(context, provider),
+      describeTable: (provider, namespace, table) => this.describeTable(context, { action: 'describeTable', provider, namespace, table }),
+      hostQuery: (dataset, query) => this.queryDataset(context, dataset, undefined, query),
+    }, call);
+  }
+
   /** Stops the host for good: on quit. */
   close(): void {
     this.closed = true;
@@ -813,7 +827,7 @@ export class DataProviders {
 
   // -------------------------------------------------------------------------------------------------------------------- the Data service
 
-  private async gateway<T>(context: TeamAccountContext, body: { dataset?: string; via?: string; operation?: string; command: Record<string, unknown> }): Promise<T> {
+  private async gateway<T>(context: TeamAccountContext, body: { dataset?: string; via?: string; operation?: string; agent?: AgentDataCall['agent']; command: Record<string, unknown> }): Promise<T> {
     this.teams.assertHostContext(context);
     const result = await this.teams.datasets<T>(context.uid, { protocol: DATA_PROTOCOL_VERSION, ...body });
     this.teams.assertHostContext(context);

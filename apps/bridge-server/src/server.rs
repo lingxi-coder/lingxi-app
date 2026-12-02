@@ -737,6 +737,8 @@ pub struct BridgeConnection {
     ask_user_question_broker: Option<Arc<AskUserQuestionBroker>>,
     /// Response half for foreground Decision calls and host configuration availability.
     decision_responder: Option<crate::decision_bridge::DecisionResponder>,
+    /// Response half for the Agent data tools' calls.
+    data_responder: Option<crate::data_bridge::DataResponder>,
     /// The response side of the connection's [`crate::audio_bridge::AudioBridge`]
     /// (the desktop service's response half). `None` when no audio
     /// bridge was wired at boot — `AudioResponse` is then silently dropped,
@@ -3104,6 +3106,7 @@ impl BridgeConnection {
             computer_access_broker: None,
             ask_user_question_broker: None,
             decision_responder: None,
+            data_responder: None,
             audio_responder: None,
             media_device_responder: None,
             media_connection_responder: None,
@@ -3612,6 +3615,13 @@ impl BridgeConnection {
     #[must_use]
     pub fn bind_decision(mut self, responder: crate::decision_bridge::DecisionResponder) -> Self {
         self.decision_responder = Some(responder);
+        self
+    }
+
+    /// Bind the Agent data tools' completions.
+    #[must_use]
+    pub fn bind_data(mut self, responder: crate::data_bridge::DataResponder) -> Self {
+        self.data_responder = Some(responder);
         self
     }
 
@@ -4401,6 +4411,14 @@ impl BridgeConnection {
                 result_json,
             } => {
                 if let Some(responder) = &self.decision_responder {
+                    responder.resolve(&request_id, &result_json);
+                }
+            }
+            ClientCommand::DataResponse {
+                request_id,
+                result_json,
+            } => {
+                if let Some(responder) = &self.data_responder {
                     responder.resolve(&request_id, &result_json);
                 }
             }
@@ -5617,6 +5635,7 @@ impl FramePump for BridgeConnection {
                 | ClientCommand::DenyComputerAccess { .. }
                 | ClientCommand::DecisionConfigurationChanged { .. }
                 | ClientCommand::DecisionResponse { .. }
+                | ClientCommand::DataResponse { .. }
                 | ClientCommand::AudioResponse { .. }
                 | ClientCommand::RealtimeAudioInput { .. }
                 | ClientCommand::StopRealtimeAudio
@@ -6317,6 +6336,9 @@ impl BridgeConnection {
         }
 
         if let Some(responder) = &self.decision_responder {
+            responder.drain();
+        }
+        if let Some(responder) = &self.data_responder {
             responder.drain();
         }
 

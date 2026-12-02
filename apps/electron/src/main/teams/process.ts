@@ -182,14 +182,13 @@ export async function runTeamHost(options: TeamHostProcessOptions): Promise<Team
               && /^\/t[0-9]{1,10}\/c[0-9]{1,10}$/u.test(step.slice(taskId.length)) ? step : undefined;
             let operation: TeamOperation;
             if (tool === 'data_read' || tool === 'data_write') {
-              const dataset = args.action === 'get' && object(args.reference) ? args.reference.dataset : args.dataset;
-              const offer = sharedData?.find(entry => entry.dataset === dataset);
+              // teamsApi's Bot data operations: data_read reads a shared report, data_write opens a review case on one.
+              const offer = sharedData?.find(entry => entry.dataset === args.dataset);
               if (!offer || approval !== undefined) throw new Error('TEAM_HOST_PROTOCOL');
-              if (tool === 'data_write' && stableStep && offer.write
-                && (args.action === 'put' || (args.action === 'openReportReview' && offer.reportReview))) {
-                operation = { tool, offer, arguments: args, logicalStepId: stableStep };
-              } else if (tool === 'data_read' && step === undefined && ['describe', 'get', 'list', 'getReport'].includes(args.action as string)) {
-                operation = { tool, offer, arguments: args };
+              if (tool === 'data_write' && stableStep && offer.write && offer.reportReview && args.action === 'openReportReview') {
+                exact(args, ['action', 'dataset', 'release', 'group']); operation = { tool, offer, arguments: args, logicalStepId: stableStep };
+              } else if (tool === 'data_read' && step === undefined && args.action === 'getReport') {
+                exact(args, ['action', 'dataset', 'release'], ['after', 'limit']); operation = { tool, offer, arguments: args };
               } else throw new Error('TEAM_HOST_PROTOCOL');
             } else if (tool === 'local_app_tools' || tool === 'local_app_call') {
               // Only the apps this run was offered. A request for another one is a violation of the protocol, not a refusal the model is shown.

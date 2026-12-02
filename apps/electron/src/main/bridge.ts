@@ -1,4 +1,5 @@
 import { DecisionToolBridge } from './decisionToolBridge.js';
+import { DataToolBridge } from './dataToolBridge.js';
 import { providerAccountRenewFailureCode } from './provider-accounts.js';
 import { SideChatRecovery } from './sideChatRecovery.js';
 import { replayCheckpointState, RuntimeEventReplay } from './runtimeEventReplay.js';
@@ -256,9 +257,12 @@ export class SessionRuntime {
   private changingWorkspace = false;
   private audioOperations = 0;
   private decisionToolBridge?: DecisionToolBridge;
+  private dataToolBridge?: DataToolBridge;
   private disposeDecisionBridge(): void {
     this.decisionToolBridge?.dispose();
     this.decisionToolBridge = undefined;
+    this.dataToolBridge?.dispose();
+    this.dataToolBridge = undefined;
   }
   private metadataOperations = 0;
   private metadataAdmissionBlocked = false;
@@ -2790,6 +2794,11 @@ export class SessionRuntime {
         if (generation !== this.generation || client !== this.client || this.disposed) throw new Error('Decision connection ended');
         client.sendCommand(command);
       }) : undefined;
+      this.dataToolBridge?.dispose();
+      this.dataToolBridge = this.opts.dataHost ? new DataToolBridge(this.opts.dataHost, command => {
+        if (generation !== this.generation || client !== this.client || this.disposed) throw new Error('Data connection ended');
+        client.sendCommand(command);
+      }) : undefined;
       this.nativeMediaClient = client;
     }
     // Restored usage is explicitly marked by the engine and may be separated
@@ -2799,6 +2808,10 @@ export class SessionRuntime {
       if (generation !== this.generation || client !== this.client || this.disposed) return;
       if (event.type === 'decision_request' || event.type === 'decision_cancel') {
         this.decisionToolBridge?.handle(event);
+        return;
+      }
+      if (event.type === 'data_request' || event.type === 'data_cancel') {
+        this.dataToolBridge?.handle(event);
         return;
       }
       const pending = this.currentResumeOwner();
@@ -3308,7 +3321,7 @@ export class SessionRuntime {
       }
     });
     client.on('close', (code, reason) => {
-      if (generation === this.generation && client === this.client) this.decisionToolBridge?.dispose();
+      if (generation === this.generation && client === this.client) { this.decisionToolBridge?.dispose(); this.dataToolBridge?.dispose(); }
       if (generation !== this.generation || client !== this.client || this.disposed) return;
       const wasConnected = this.state.status === 'connected' || connectedBeforeError;
       this.permissionScopeChecks.clear();

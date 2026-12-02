@@ -11,8 +11,7 @@ const [fixturePath] = process.argv.slice(2);
 if (!fixturePath) throw new Error('Data model fixture required');
 const { endpoint, ownerFile, folder, offer, proof, scope, desired } = JSON.parse(await readFile(fixturePath, 'utf8')) as {
   endpoint: string; ownerFile: string; folder: string; offer: TeamDatasetOffer; proof: TeamDataProof; scope: BotChatScope;
-  desired: { action: 'put'; record: string }
-    | { action: 'openReportReview'; release: string; partition: string; group: string };
+  desired: { action: 'openReportReview'; dataset: string; release: string; group: string };
 };
 const modelEndpoint = process.env.LINGXI_TEST_MODEL_ENDPOINT;
 const modelId = process.env.LINGXI_TEST_MODEL_ID;
@@ -45,7 +44,7 @@ const profile = { provider_id: 'fixture', profile_name: profileName, base_url: m
   credential: { source: 'host_managed', key: 'team-selected-model' },
   models: [{ display_model: modelId, request_model: modelId, billing_model: modelId,
     capability_support: { streaming: 'supported', tools: 'supported' } }], extra: {} };
-const tool = 'TeamDataWrite';
+const tool = 'DataWrite';
 const message = { messageId: 'model-message', seq: 1, changeSeq: 1, changeId: 'model-change',
   author: { kind: 'user', uid: 'fixture-requester', displayName: 'Requester' }, createdAt: Date.now(),
   text: `请用 ${tool} 执行一次操作。字段和值如下。\n` + JSON.stringify(desired) + '\n/no_think' };
@@ -90,17 +89,10 @@ const result = await runTeamHost({ executable: host, home: paths.home, tmp: path
 assert.equal(result.status, 'completed', JSON.stringify({ action: desired.action, status: result.status,
   effects: effects.length, dispatches: result.status !== 'task_checkpoint' && result.dispatchedRequests,
   deniedTools: result.status !== 'task_checkpoint' && result.deniedTools }));
-if (desired.action === 'openReportReview') {
-  assert.ok(effects.length >= 1);
-  for (const retry of effects.slice(1)) assert.deepEqual(retry, effects[0]);
-} else {
-  assert.equal(effects.length, 1);
-}
-if (desired.action === 'put') {
-  assert.deepEqual(effects[0], { dataset: offer.dataset, record: desired.record, schemaVersion: 1, revision: 1 });
-} else {
-  const key = createHash('sha256').update(JSON.stringify([desired.release, desired.partition, desired.group, 'review'])).digest('hex');
-  assert.deepEqual(effects[0], { review: key, state: 'open' });
-}
+// Retries of the review share one case.
+assert.ok(effects.length >= 1);
+for (const retry of effects.slice(1)) assert.deepEqual(retry, effects[0]);
+const key = createHash('sha256').update(JSON.stringify([desired.release, desired.group, 'review'])).digest('hex');
+assert.deepEqual(effects[0], { review: key, state: 'open' });
 console.log(JSON.stringify({ model: modelId, tool, action: desired.action, calls: effects.length,
   task: proof.taskId, stepId, result: effects[0] }));

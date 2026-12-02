@@ -29,6 +29,7 @@ import { installFriendsIpc } from './teams/friendsIpc.js';
 import { TeamConnector } from './teams/connector.js';
 import { TeamPrivateStore } from './teams/privateStore.js';
 import { DataProviders, dataBinary } from './teams/dataProviders.js';
+import { AgentDataError } from './teams/agentData.js';
 import { resolveTeamBinaries } from './teams/process.js';
 import { accountSessionStore } from './account-storage.js';
 import { accountSessionDiagnosticScope, brokerAccountSessionStore } from './account-broker-storage.js';
@@ -150,6 +151,8 @@ let terminals: TerminalManager | null = null;
 let nativeAudio: NativeAudioManager | null = null;
 let notifier: HostNotifier | null = null;
 let inboxService: InboxService | null = null;
+/** The signed-in owner's data plane for the Agent data tools, once Teams is up. */
+let agentData: DataProviders | undefined;
 let notificationAccountUid: string | null = null;
 let notificationAccountEpoch = 0;
 let shutdownState: 'running' | 'draining' | 'drained' = 'running';
@@ -659,6 +662,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     diagnostics,
     audioService: nativeAudio ?? undefined,
     decisionService: decisionHost,
+    dataHost: { agent: call => agentData ? agentData.agent(call) : Promise.reject(new AgentDataError('DATA_UNAVAILABLE')) },
     getMediaAudioConfigurationJson: () => JSON.stringify(
       settings.getPublic().voice ?? audioConfigurationDefaults(),
     ),
@@ -916,12 +920,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     userData, endpoint: teamsService.datasetsUrl,
     binary: dataBinary(process.env, process.platform, { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
   });
+  agentData = dataProviders;
   const stopTeamsIpc = installTeamsIpc(teamsService, () => [...mainWindows], dataProviders, datasetTasks, scheduled);
   stopTeams = () => {
     stopInboxInvalidation();
     stopInboxAccount();
     stopInboxIpc();
     inboxService = null;
+    agentData = undefined;
     dataProviders.close();
     stopFriendsIpc();
     stopTeamsIpc();

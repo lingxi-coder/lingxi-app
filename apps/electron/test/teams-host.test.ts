@@ -2408,13 +2408,13 @@ test('a run stops being able to use a Local App the moment its Bot, its publicat
  assert.equal(apps.calls.length,0,'no app was asked for what the run could no longer use');
 });
 
-test('dataset offers are cut to this Bot\'s own scope as it is now, and a data operation outside it is refused on this computer without a request',async t=>{
+test('dataset offers are cut to this Bot\'s own scope as it is now, and a data operation outside it, or one no Bot has, is refused on this computer without a request',async t=>{
  const outcomes:any[]=[],dataCalls:any[]=[];
  const offers=[{dataset:'d1',version:1,write:true,reportReview:true as const},{dataset:'d2',version:1,write:true},{dataset:'d3',version:1,write:false},{dataset:'d4',version:2,write:true,reportReview:true as const}];
  const f=scoped(t,async o=>{if(o.bootstrap.type==='inspect_task')return checkpoint();await o.authorize();
-  const read=(offer:typeof offers[number],dataset=offer.dataset)=>({tool:'data_read' as const,offer,arguments:{action:'describe',dataset}});
+  const read=(offer:typeof offers[number],dataset=offer.dataset)=>({tool:'data_read' as const,offer,arguments:{action:'getReport',dataset,release:null}});
   const write=(offer:typeof offers[number],action:string,logicalStepId:string)=>({tool:'data_write' as const,offer,logicalStepId,arguments:{action,dataset:offer.dataset}});
-  outcomes.push(await o.operate!(read(offers[0]!)),await o.operate!(read(offers[3]!)),await o.operate!(write(offers[1]!,'put',step)),
+  outcomes.push(await o.operate!(read(offers[0]!)),await o.operate!(read(offers[3]!)),await o.operate!(write(offers[1]!,'openReportReview',step)),
    await o.operate!(write(offers[0]!,'openReportReview','task00001/t0/c2')),await o.operate!(write(offers[0]!,'put','task00001/t0/c3')));
   f.narrowOwn({});outcomes.push(await o.operate!(read(offers[0]!)));return done();},
   {datasets:[ownData('d1',{write:true,reportReview:false}),ownData('d2'),ownData('d3',{write:true})]},undefined,{localApps:[]});
@@ -2424,8 +2424,9 @@ test('dataset offers are cut to this Bot\'s own scope as it is now, and a data o
  // d4 is not in the Bot's own scope; d1 is offered without the review it has no right to; d2 and d3 are read only.
  assert.deepEqual(f.launches[0]!.bootstrap.sharedData,[{dataset:'d1',version:1,write:true},{dataset:'d2',version:1,write:false},{dataset:'d3',version:1,write:false}]);
  const refused={established:true,succeeded:false,result:{error:'DATA_ACCESS_REQUIRED'}};
- assert.deepEqual(outcomes,[{established:true,succeeded:true,result:{ok:true}},refused,refused,refused,{established:true,succeeded:true,result:{ok:true}},refused]);
- assert.deepEqual(dataCalls.map(call=>[call.operation.action,call.operation.dataset,call.version,call.stepId]),[['describe','d1',1,undefined],['put','d1',1,digest('task00001/t0/c3')]]);
+ // A Bot writes no records: put is refused even where the scope allows writing.
+ assert.deepEqual(outcomes,[{established:true,succeeded:true,result:{ok:true}},refused,refused,refused,refused,refused]);
+ assert.deepEqual(dataCalls.map(call=>[call.operation.action,call.operation.dataset,call.version,call.stepId]),[['getReport','d1',1,undefined]]);
 });
 
 test('a Chat narrowing is sent through the account session like every other member command',async t=>{

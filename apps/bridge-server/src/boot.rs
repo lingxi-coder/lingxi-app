@@ -5138,7 +5138,7 @@ mod tests {
 
     // Debug builds retain larger execution futures than optimized Desktop
     // builds. Give both the polling thread and spawned workers a test budget.
-            use tokio_tungstenite::tungstenite::handshake::client::generate_key;
+    use tokio_tungstenite::tungstenite::handshake::client::generate_key;
     fn run_runtime_test<F, Fut>(test: F)
     where
         F: FnOnce() -> Fut + Send + 'static,

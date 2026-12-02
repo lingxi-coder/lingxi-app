@@ -10,7 +10,11 @@ impl AudioRequestSink for Sink {
         self.0.send(event).is_ok()
     }
 }
-fn fixture() -> (Arc<DataBridge>, DataResponder, mpsc::UnboundedReceiver<ClientEvent>) {
+fn fixture() -> (
+    Arc<DataBridge>,
+    DataResponder,
+    mpsc::UnboundedReceiver<ClientEvent>,
+) {
     let (tx, rx) = mpsc::unbounded_channel();
     let (host, responder) = new_data_bridge(Arc::new(Sink(tx)));
     (host, responder, rx)
@@ -52,7 +56,10 @@ async fn the_matching_response_resolves_the_call_and_late_ones_are_ignored() {
     );
     assert!(!responder.resolve("00000000-0000-4000-8000-000000000000", r#"{"result":1}"#));
     assert!(responder.resolve(&id, r#"{"result":{"dataset":"orders"}}"#));
-    assert_eq!(operation.await.unwrap().unwrap(), json!({"dataset":"orders"}));
+    assert_eq!(
+        operation.await.unwrap().unwrap(),
+        json!({"dataset":"orders"})
+    );
     assert!(!responder.resolve(&id, r#"{"result":2}"#));
 }
 
@@ -66,7 +73,10 @@ async fn refusals_keep_their_code_and_signed_out_is_unavailable() {
                 message: Some("revision".into()),
             },
         ),
-        (r#"{"error":{"code":"DATA_SIGNED_OUT"}}"#, DataError::Unavailable),
+        (
+            r#"{"error":{"code":"DATA_SIGNED_OUT"}}"#,
+            DataError::Unavailable,
+        ),
         (r#"{"error":{"code":"DATA_TIMEOUT"}}"#, DataError::Timeout),
         (
             r#"{"result":1,"error":{"code":"X"}}"#,
@@ -77,7 +87,8 @@ async fn refusals_keep_their_code_and_signed_out_is_unavailable() {
         ),
     ] {
         let (host, responder, mut events) = fixture();
-        let operation = tokio::spawn(async move { host.call(call(), CancellationToken::new()).await });
+        let operation =
+            tokio::spawn(async move { host.call(call(), CancellationToken::new()).await });
         let (id, _) = request(&mut events).await;
         assert!(responder.resolve(&id, reply));
         assert_eq!(operation.await.unwrap().unwrap_err(), expected, "{reply}");
@@ -101,5 +112,8 @@ async fn cancelling_sends_data_cancel_and_teardown_ends_calls() {
     let operation = tokio::spawn(async move { host.call(call(), CancellationToken::new()).await });
     let _ = request(&mut events).await;
     responder.drain();
-    assert_eq!(operation.await.unwrap().unwrap_err(), DataError::Unavailable);
+    assert_eq!(
+        operation.await.unwrap().unwrap_err(),
+        DataError::Unavailable
+    );
 }

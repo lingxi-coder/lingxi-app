@@ -40,7 +40,9 @@ pub fn new_data_bridge(sink: Arc<dyn AudioRequestSink>) -> (Arc<DataBridge>, Dat
     )
 }
 
-fn lock(pending: &Pending) -> std::sync::MutexGuard<'_, HashMap<String, oneshot::Sender<Result<Value, DataError>>>> {
+fn lock(
+    pending: &Pending,
+) -> std::sync::MutexGuard<'_, HashMap<String, oneshot::Sender<Result<Value, DataError>>>> {
     pending.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -117,7 +119,8 @@ impl Drop for PendingCall {
             let request_id = self.request_id.clone();
             // Also runs when the tool dispatcher drops this future on interrupt.
             self.runtime.spawn(async move {
-                sink.emit_request(ClientEvent::DataCancel { request_id }).await;
+                sink.emit_request(ClientEvent::DataCancel { request_id })
+                    .await;
             });
         }
     }
@@ -125,7 +128,11 @@ impl Drop for PendingCall {
 
 #[async_trait]
 impl DataHost for DataBridge {
-    async fn call(&self, call: DataCall, cancellation: CancellationToken) -> Result<Value, DataError> {
+    async fn call(
+        &self,
+        call: DataCall,
+        cancellation: CancellationToken,
+    ) -> Result<Value, DataError> {
         if cancellation.is_cancelled() {
             return Err(DataError::Cancelled);
         }

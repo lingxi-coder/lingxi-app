@@ -70,18 +70,18 @@ cargo check --locked -p tui -p tui-core
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app/tree/main/apps/cli/host/src/entrypoint.rs)
 
-- [lingxi-app/apps/cli/host/Cargo.toml](https://github.com/lingxi-coder/lingxi-app/blob/eafdca109278d24f8c63e409cfd6cc4ace06f459/apps/cli/host/Cargo.toml) — 已提交源码 (eafdca109278d24f8c63e409cfd6cc4ace06f459)
-- [lingxi-app/apps/cli/host/src/entrypoint.rs](https://github.com/lingxi-coder/lingxi-app/blob/d87ee457638cc8f3cdec6c63f058ecdfad917c7e/apps/cli/host/src/entrypoint.rs) — 已提交源码 (d87ee457638cc8f3cdec6c63f058ecdfad917c7e)
-- [lingxi-app/apps/cli/host/src/argv.rs](https://github.com/lingxi-coder/lingxi-app/blob/f6a7da5687cdaa2ecf4c671ac9a51cdbce62bb78/apps/cli/host/src/argv.rs) — 已提交源码 (f6a7da5687cdaa2ecf4c671ac9a51cdbce62bb78)
-- [lingxi-app/apps/cli/host/src/init.rs](https://github.com/lingxi-coder/lingxi-app/blob/6a6a4045c1085343ce96ace2bc052860b37ad88b/apps/cli/host/src/init.rs) — 已提交源码 (6a6a4045c1085343ce96ace2bc052860b37ad88b)
-- [lingxi-app/apps/cli/host/src/mode.rs](https://github.com/lingxi-coder/lingxi-app/blob/9ae9b1f9c8d176b68090086b09a890f9a51c87ba/apps/cli/host/src/mode.rs) — 已提交源码 (9ae9b1f9c8d176b68090086b09a890f9a51c87ba)
-- [lingxi-app/apps/cli/host/src/headless_host.rs](https://github.com/lingxi-coder/lingxi-app/blob/d87ee457638cc8f3cdec6c63f058ecdfad917c7e/apps/cli/host/src/headless_host.rs) — 已提交源码 (d87ee457638cc8f3cdec6c63f058ecdfad917c7e)
-- [lingxi-app/apps/cli/host/src/sigint.rs](https://github.com/lingxi-coder/lingxi-app/blob/dc2adef5ee1ba629e42ccbe79d319854723ff788/apps/cli/host/src/sigint.rs) — 已提交源码 (dc2adef5ee1ba629e42ccbe79d319854723ff788)
-- [lingxi-app/apps/cli/host/src/exit_codes.rs](https://github.com/lingxi-coder/lingxi-app/blob/dc2adef5ee1ba629e42ccbe79d319854723ff788/apps/cli/host/src/exit_codes.rs) — 已提交源码 (dc2adef5ee1ba629e42ccbe79d319854723ff788)
-- [lingxi-app/apps/cli/tui/src/lib.rs](https://github.com/lingxi-coder/lingxi-app/blob/ce4841d88958cbe25cee83603b8f8633bb35c27d/apps/cli/tui/src/lib.rs) — 已提交源码 (ce4841d88958cbe25cee83603b8f8633bb35c27d)
-- [harness-runtime/crates/runtime/src/headless/mod.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/runtime/src/headless/mod.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [lingxi-app/apps/cli/host/Cargo.toml](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/cli/host/Cargo.toml) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/cli/host/src/entrypoint.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/cli/host/src/entrypoint.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/cli/host/src/argv.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/cli/host/src/argv.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/cli/host/src/init.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/cli/host/src/init.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/cli/host/src/mode.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/cli/host/src/mode.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/cli/host/src/headless_host.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/cli/host/src/headless_host.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/cli/host/src/sigint.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/cli/host/src/sigint.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/cli/host/src/exit_codes.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/cli/host/src/exit_codes.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/cli/tui/src/lib.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/cli/tui/src/lib.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [harness-runtime/crates/runtime/src/headless/mod.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/runtime/src/headless/mod.rs) — 已提交源码 (170457f35e572074024824e9e9fdb7c0566391e7)
 
-- lingxi-app: HEAD 2e96cdad4dadff776f5bbd43af65ffc2d304282d; 所据文件指纹 sha256:d171aedc7cc5b8587442a8a80c6465db009fba7492aed2db944d581e2eb73c37
-- harness-runtime: HEAD 40707ec6dc1ba0776cc8034dad36966fb96b029d; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 40707ec6dc1ba0776cc8034dad36966fb96b029d
+- lingxi-app: HEAD 8d01e28f18ff59f8e511061606503032ef08cf45; 所据文件指纹 sha256:323278cf65c9b6f73f46b2fe8c01f1f6c844ed0b446afe948231ad54add91bef
+- harness-runtime: HEAD 170457f35e572074024824e9e9fdb7c0566391e7; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 170457f35e572074024824e9e9fdb7c0566391e7
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

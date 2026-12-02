@@ -47,13 +47,13 @@
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/packages/bridge-client/src/protocol.ts](https://github.com/lingxi-coder/lingxi-app/blob/7fecdf10d044c94cbebbcbb4511ebede0c3c97ed/packages/bridge-client/src/protocol.ts) — 已提交源码 (7fecdf10d044c94cbebbcbb4511ebede0c3c97ed)
-- [harness-runtime/crates/runtime/src/api.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/runtime/src/api.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [lingxi-app/packages/bridge-client/src/protocol.ts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/packages/bridge-client/src/protocol.ts) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [harness-runtime/crates/runtime/src/api.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/runtime/src/api.rs) — 已提交源码 (170457f35e572074024824e9e9fdb7c0566391e7)
 - [llm-client/src/lib.rs](https://github.com/lingxi-coder/llm-client/blob/63c8f7663b7cba7466538213f86c6df4a30442a9/src/lib.rs) — 已提交源码 (63c8f7663b7cba7466538213f86c6df4a30442a9)
 - [mobile-linux-runtime/crates/mobile-linux-api/src/lib.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/crates/mobile-linux-api/src/lib.rs) — 已提交源码 (5dd627e1049ba85e0563b7f351f79b00267c58c3)
 
-- lingxi-app: HEAD 2e96cdad4dadff776f5bbd43af65ffc2d304282d; 所据文件指纹 sha256:d171aedc7cc5b8587442a8a80c6465db009fba7492aed2db944d581e2eb73c37
-- harness-runtime: HEAD 40707ec6dc1ba0776cc8034dad36966fb96b029d; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 40707ec6dc1ba0776cc8034dad36966fb96b029d
+- lingxi-app: HEAD 8d01e28f18ff59f8e511061606503032ef08cf45; 所据文件指纹 sha256:323278cf65c9b6f73f46b2fe8c01f1f6c844ed0b446afe948231ad54add91bef
+- harness-runtime: HEAD 170457f35e572074024824e9e9fdb7c0566391e7; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 170457f35e572074024824e9e9fdb7c0566391e7
 - llm-client: HEAD 63c8f7663b7cba7466538213f86c6df4a30442a9; 所据文件指纹 sha256:2d8d308d351d3f94a029886f11db1bf931d3b28dd76d93e0f64e50665160e636; 产品固定版本 ad1d8375640129acb7f4e03207170e5159732af0
 - mobile-linux-runtime: HEAD 5dd627e1049ba85e0563b7f351f79b00267c58c3; 所据文件指纹 sha256:5dd456cd771483f341bb99d25aff43140c96f893f6de5541c381c2083f162064; 产品固定版本 224cc6b272e1e8ee4385a03efd34bd79b18fd8ce
 

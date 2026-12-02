@@ -53,17 +53,17 @@
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app)
 
-- [harness-runtime/crates/local-app/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/local-app/assets/skill/SKILL.md) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
-- [harness-runtime/crates/skill/src/builtin/lingxi-api/references/local-app.md](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/skill/src/builtin/lingxi-api/references/local-app.md) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
-- [lingxi-app/apps/electron/src/renderer/components/LocalApps.tsx](https://github.com/lingxi-coder/lingxi-app/blob/8966d3ab0633239460dfa18d3e707d681dc24fee/apps/electron/src/renderer/components/LocalApps.tsx) — 已提交源码 (8966d3ab0633239460dfa18d3e707d681dc24fee)
-- [lingxi-app/apps/electron/src/renderer/components/LocalAppPublish.tsx](https://github.com/lingxi-coder/lingxi-app/blob/a3e7d1af2991e7021dc8de0be5ec3e23794c7875/apps/electron/src/renderer/components/LocalAppPublish.tsx) — 已提交源码 (a3e7d1af2991e7021dc8de0be5ec3e23794c7875)
-- [lingxi-app/apps/electron/src/main/local-apps/remoteGateway.ts](https://github.com/lingxi-coder/lingxi-app/blob/1f3ba253398ece3048e3cea87673884cabb95655/apps/electron/src/main/local-apps/remoteGateway.ts) — 已提交源码 (1f3ba253398ece3048e3cea87673884cabb95655)
-- [lingxi-app/apps/ios/native/Sources/Apps/AppsPages.swift](https://github.com/lingxi-coder/lingxi-app/blob/125f50c44a4d820f02d0e3af6fd2738179b4b7b6/apps/ios/native/Sources/Apps/AppsPages.swift) — 已提交源码 (125f50c44a4d820f02d0e3af6fd2738179b4b7b6)
-- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt](https://github.com/lingxi-coder/lingxi-app/blob/f0cb158ca3d91b4cb456d0db1940c5c2ccaea776/apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt) — 已提交源码 (f0cb158ca3d91b4cb456d0db1940c5c2ccaea776)
-- [lingxi-app/packages/teams/attachments.ts](https://github.com/lingxi-coder/lingxi-app/blob/3a65215b780224688cedc4515242a24c4dfd98bd/packages/teams/attachments.ts) — 已提交源码 (3a65215b780224688cedc4515242a24c4dfd98bd)
-- [lingxi-app/docs/LOCAL_APP_REMOTE_ACCESS.md](https://github.com/lingxi-coder/lingxi-app/blob/07c2dc030fe6e5e77a435479a302d9522d3965cd/docs/LOCAL_APP_REMOTE_ACCESS.md) — 已提交源码 (07c2dc030fe6e5e77a435479a302d9522d3965cd)
+- [harness-runtime/crates/local-app/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/local-app/assets/skill/SKILL.md) — 已提交源码 (170457f35e572074024824e9e9fdb7c0566391e7)
+- [harness-runtime/crates/skill/src/builtin/lingxi-api/references/local-app.md](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/skill/src/builtin/lingxi-api/references/local-app.md) — 已提交源码 (170457f35e572074024824e9e9fdb7c0566391e7)
+- [lingxi-app/apps/electron/src/renderer/components/LocalApps.tsx](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/src/renderer/components/LocalApps.tsx) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/electron/src/renderer/components/LocalAppPublish.tsx](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/src/renderer/components/LocalAppPublish.tsx) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/electron/src/main/local-apps/remoteGateway.ts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/src/main/local-apps/remoteGateway.ts) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/ios/native/Sources/Apps/AppsPages.swift](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/ios/native/Sources/Apps/AppsPages.swift) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/packages/teams/attachments.ts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/packages/teams/attachments.ts) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/docs/LOCAL_APP_REMOTE_ACCESS.md](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/docs/LOCAL_APP_REMOTE_ACCESS.md) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
 
-- lingxi-app: HEAD 2e96cdad4dadff776f5bbd43af65ffc2d304282d; 所据文件指纹 sha256:d171aedc7cc5b8587442a8a80c6465db009fba7492aed2db944d581e2eb73c37
-- harness-runtime: HEAD 40707ec6dc1ba0776cc8034dad36966fb96b029d; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 40707ec6dc1ba0776cc8034dad36966fb96b029d
+- lingxi-app: HEAD 8d01e28f18ff59f8e511061606503032ef08cf45; 所据文件指纹 sha256:323278cf65c9b6f73f46b2fe8c01f1f6c844ed0b446afe948231ad54add91bef
+- harness-runtime: HEAD 170457f35e572074024824e9e9fdb7c0566391e7; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 170457f35e572074024824e9e9fdb7c0566391e7
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

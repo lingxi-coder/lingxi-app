@@ -176,20 +176,20 @@ cargo check --locked -p android-aar --features uniffi
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app/tree/main/apps)
 
-- [lingxi-app/apps/ios/ffi/src/host.rs](https://github.com/lingxi-coder/lingxi-app/blob/547a38ab353a08ba7656dd4d7db913c011ec433f/apps/ios/ffi/src/host.rs) — 已提交源码 (547a38ab353a08ba7656dd4d7db913c011ec433f)
-- [lingxi-app/apps/android/ffi/src/host.rs](https://github.com/lingxi-coder/lingxi-app/blob/c97982922a9dfedf797369c9fee721ff936c5b01/apps/android/ffi/src/host.rs) — 已提交源码 (c97982922a9dfedf797369c9fee721ff936c5b01)
-- [lingxi-app/apps/ios/ffi/src/callbacks.rs](https://github.com/lingxi-coder/lingxi-app/blob/dd0c7551379da4557f9f342ac347feb096daad36/apps/ios/ffi/src/callbacks.rs) — 已提交源码 (dd0c7551379da4557f9f342ac347feb096daad36)
-- [lingxi-app/apps/android/ffi/src/callbacks.rs](https://github.com/lingxi-coder/lingxi-app/blob/d0ecc1937054bb16747e73bccf328806856e1685/apps/android/ffi/src/callbacks.rs) — 已提交源码 (d0ecc1937054bb16747e73bccf328806856e1685)
-- [lingxi-app/apps/ios/ffi/src/configuration.rs](https://github.com/lingxi-coder/lingxi-app/blob/7a1e490bc4ef51b9131c2e49cd1ac93d43ef0292/apps/ios/ffi/src/configuration.rs) — 已提交源码 (7a1e490bc4ef51b9131c2e49cd1ac93d43ef0292)
-- [lingxi-app/apps/android/ffi/src/configuration.rs](https://github.com/lingxi-coder/lingxi-app/blob/c97982922a9dfedf797369c9fee721ff936c5b01/apps/android/ffi/src/configuration.rs) — 已提交源码 (c97982922a9dfedf797369c9fee721ff936c5b01)
-- [lingxi-app/apps/ios/native/scripts/build-xcframework.sh](https://github.com/lingxi-coder/lingxi-app/blob/a6ad22cf441750a94165fdfae45de1d2e7428e35/apps/ios/native/scripts/build-xcframework.sh) — 已提交源码 (a6ad22cf441750a94165fdfae45de1d2e7428e35)
-- [lingxi-app/apps/android/native/scripts/build-jni.sh](https://github.com/lingxi-coder/lingxi-app/blob/f8bec55f8d02e580cdeb2e7ec0ee855a87be4771/apps/android/native/scripts/build-jni.sh) — 已提交源码 (f8bec55f8d02e580cdeb2e7ec0ee855a87be4771)
-- [lingxi-app/apps/ios/native/Sources/Conversation/EngineConversationSource.swift](https://github.com/lingxi-coder/lingxi-app/blob/51a13552aab3f7ae04af37c80e014fd3c7091f2d/apps/ios/native/Sources/Conversation/EngineConversationSource.swift) — 已提交源码 (51a13552aab3f7ae04af37c80e014fd3c7091f2d)
-- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/conversation/EngineConversationSource.kt](https://github.com/lingxi-coder/lingxi-app/blob/51a13552aab3f7ae04af37c80e014fd3c7091f2d/apps/android/native/app/src/main/java/com/lingxi/code/conversation/EngineConversationSource.kt) — 已提交源码 (51a13552aab3f7ae04af37c80e014fd3c7091f2d)
-- [harness-runtime/crates/runtime/src/mobile/host.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/runtime/src/mobile/host.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
-- [harness-runtime/crates/client/src/protocol/audio.rs](https://github.com/lingxi-coder/harness-runtime/blob/40707ec6dc1ba0776cc8034dad36966fb96b029d/crates/client/src/protocol/audio.rs) — 已提交源码 (40707ec6dc1ba0776cc8034dad36966fb96b029d)
+- [lingxi-app/apps/ios/ffi/src/host.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/ios/ffi/src/host.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/android/ffi/src/host.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/android/ffi/src/host.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/ios/ffi/src/callbacks.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/ios/ffi/src/callbacks.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/android/ffi/src/callbacks.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/android/ffi/src/callbacks.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/ios/ffi/src/configuration.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/ios/ffi/src/configuration.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/android/ffi/src/configuration.rs](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/android/ffi/src/configuration.rs) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/ios/native/scripts/build-xcframework.sh](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/ios/native/scripts/build-xcframework.sh) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/android/native/scripts/build-jni.sh](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/android/native/scripts/build-jni.sh) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/ios/native/Sources/Conversation/EngineConversationSource.swift](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/ios/native/Sources/Conversation/EngineConversationSource.swift) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/conversation/EngineConversationSource.kt](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/android/native/app/src/main/java/com/lingxi/code/conversation/EngineConversationSource.kt) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [harness-runtime/crates/runtime/src/mobile/host.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/runtime/src/mobile/host.rs) — 已提交源码 (170457f35e572074024824e9e9fdb7c0566391e7)
+- [harness-runtime/crates/client/src/protocol/audio.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/client/src/protocol/audio.rs) — 已提交源码 (170457f35e572074024824e9e9fdb7c0566391e7)
 
-- lingxi-app: HEAD 2e96cdad4dadff776f5bbd43af65ffc2d304282d; 所据文件指纹 sha256:d171aedc7cc5b8587442a8a80c6465db009fba7492aed2db944d581e2eb73c37
-- harness-runtime: HEAD 40707ec6dc1ba0776cc8034dad36966fb96b029d; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 40707ec6dc1ba0776cc8034dad36966fb96b029d
+- lingxi-app: HEAD 8d01e28f18ff59f8e511061606503032ef08cf45; 所据文件指纹 sha256:323278cf65c9b6f73f46b2fe8c01f1f6c844ed0b446afe948231ad54add91bef
+- harness-runtime: HEAD 170457f35e572074024824e9e9fdb7c0566391e7; 所据文件指纹 sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; 产品固定版本 170457f35e572074024824e9e9fdb7c0566391e7
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

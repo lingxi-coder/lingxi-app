@@ -99,7 +99,7 @@ export function planFileContent(json: string): string | undefined {
   try {
     const input = JSON.parse(json);
     const path = typeof input?.file_path === 'string' ? input.file_path.replace(/\\/g, '/') : '';
-    if (/(?:^|\/)(?:\.lingxi|\.claude)\/plans\/[^\n]+\.md$/i.test(path)
+    if (/(?:^|\/)\.lingxi\/plans\/[^\n]+\.md$/i.test(path)
       && typeof input?.content === 'string' && input.content.trim()) return input.content;
   } catch { /* Malformed tool input does not produce a plan draft. */ }
   return undefined;

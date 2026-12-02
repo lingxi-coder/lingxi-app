@@ -373,7 +373,7 @@ fn project_earlier_plans(
 
 fn is_plan_file(path: &str) -> bool {
     let path = format!("/{}", path.replace('\\', "/"));
-    path.ends_with(".md") && (path.contains("/.lingxi/plans/") || path.contains("/.claude/plans/"))
+    path.ends_with(".md") && path.contains("/.lingxi/plans/")
 }
 
 /// Count actual escaped JSON bytes, stopping at the budget without collecting a large buffer.

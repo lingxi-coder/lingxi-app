@@ -25,6 +25,7 @@ import { FriendsPanel } from './components/FriendsPanel';
 import '../../../../packages/teams/styles';
 import { ChatTopbarTarget } from '../../../../packages/teams/ChatTopbar';
 import { useTeams } from './bridge/useTeams';
+import { useTeamsDrawer } from './bridge/useTeamsDrawer';
 import { useFriends } from './bridge/useFriends';
 import { useDesktopInbox, useAssistantInboxReading, useProjectAssistantReads } from './bridge/useDesktopInbox';
 import { useInboxNotificationDelivery } from './bridge/useInboxNotificationDelivery';
@@ -316,9 +317,16 @@ export function App() {
   useEffect(() => {
     if (addFriendWorkspace && (page !== 'friends' || addFriendWorkspace !== friends.workspace)) closeAddFriend();
   }, [page, addFriendWorkspace, friends.workspace, closeAddFriend]);
-  const teamsPanel = useTeamsPanel(teams.snapshot, { presentation: 'dialog' });
-  const { toggle: toggleTeamDetails, show: showTeamPanel, dismiss: dismissTeamSettings, followSelection } = teamsPanel;
-  useEffect(() => { if (page !== 'teams') dismissTeamSettings(); }, [page, dismissTeamSettings]);
+  const teamSettings = useTeamsPanel(teams.snapshot, { presentation: 'dialog' });
+  const { show: showTeamSettings, dismiss: dismissTeamSettings } = teamSettings;
+  const teamDetails = useTeamsPanel(teams.snapshot);
+  const { toggle: toggleTeamDetails, dismiss: dismissTeamDetails, followSelection: followTeamDetails } = teamDetails;
+  const teamsDrawer = useTeamsDrawer({
+    savedWidth: bridge.bootstrap?.settings.sidebar?.teamsDrawerWidth,
+    save: width => { void bridge.updateSidebarPreferences({ teamsDrawerWidth: width }).catch(() => undefined); },
+  });
+  const dismissTeamSurfaces = useCallback(() => { dismissTeamSettings(); dismissTeamDetails(); }, [dismissTeamSettings, dismissTeamDetails]);
+  useEffect(() => { if (page !== 'teams') dismissTeamSurfaces(); }, [page, dismissTeamSurfaces]);
   const teamId = teams.snapshot?.team?.id;
   const conversationId = teams.snapshot?.conversation?.id;
   const teamsTheme = useMemo(() => teamsThemeVariables(palette), [palette]);
@@ -377,14 +385,16 @@ export function App() {
   const [serviceInboxTarget, setServiceInboxTarget] = useState<{ serviceId: string; sessionId: string }>();
   const [visibleService, setVisibleService] = useState<{ serviceId: string; sessionId: string; generation: number }>();
   const [chatTopbar, setChatTopbar] = useState<HTMLDivElement | null>(null);
-  const openBotServices = useCallback(() => { dismissTeamSettings(); setBotServices(true); }, [dismissTeamSettings]);
+  const openBotServices = useCallback(() => { dismissTeamSurfaces(); setBotServices(true); }, [dismissTeamSurfaces]);
   const closeBotServices = useCallback(() => setBotServices(false), []);
   const onTeamConversationSelected = useCallback((id: string) => {
     cancelLocalAppNavigation();
     clearInboxPreview();
-    if (teamId) followSelection(teamId, id);
+    dismissTeamSettings();
+    if (id && teamId) followTeamDetails(teamId, id);
+    else dismissTeamDetails();
     closeBotServices();
-  }, [teamId, followSelection, closeBotServices, clearInboxPreview, cancelLocalAppNavigation]);
+  }, [teamId, followTeamDetails, dismissTeamSettings, dismissTeamDetails, closeBotServices, clearInboxPreview, cancelLocalAppNavigation]);
   const navigateInbox = useCallback(async (navigate: (current: () => boolean) => Promise<void>) => {
     if (sessionNavigationBlocked()) throw new Error('NAVIGATION_BLOCKED');
     if (notificationOwner.current !== inboxOwner) throw new Error('INVALID_SESSION');
@@ -434,7 +444,7 @@ export function App() {
     } else if (item.ref.kind === 'service') {
       if (!teams.workspace || teams.workspace.uid !== inbox.uid) throw new Error('WORKSPACE_NOT_READY');
       presentTarget();
-      dismissTeamSettings();
+      dismissTeamSurfaces();
       setServiceInboxTarget({ serviceId: item.ref.sourceId, sessionId: item.ref.conversationId });
       setBotServices(true); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
     } else {
@@ -446,11 +456,11 @@ export function App() {
       if (!directory.teams.some(team => team.id === item.ref.sourceId && team.generation === item.ref.generation))
         throw new Error(directory.loading || directory.loadError ? 'WORKSPACE_NOT_READY' : 'SOURCE_ACCESS_REQUIRED');
       presentTarget();
-      dismissTeamSettings();
+      dismissTeamSurfaces();
       setTeamLink({ request: { kind: 'conversation', teamId: item.ref.sourceId, conversationId: item.ref.conversationId }, navigation: localAppNavigation.current, isCurrent: current });
       setBotServices(false); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
     }
-  }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, locale, setSidebarMode, dismissTeamSettings]);
+  }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, locale, setSidebarMode, dismissTeamSurfaces]);
   const routeNoticeItem = useCallback(async (notice: InboxNotice, current: () => boolean) => {
     if (!current()) return;
     if (notice.offerId) {
@@ -627,19 +637,19 @@ export function App() {
     }
     if (next.step === 'team') { teams.workspace.selectTeam(next.teamId); return; }
     if (next.step === 'select') {
-      dismissTeamSettings();
+      dismissTeamSurfaces();
       teams.workspace.selectConversation(next.conversationId);
       setSharedPost(request.kind === 'conversation' && request.postId
         ? { teamId: request.teamId, conversationId: next.conversationId, postId: request.postId } : undefined);
     }
-    else { closeBotServices(); if (teamId) showTeamPanel({ scope: 'team', teamId, section: 'bots' }); }
+    else { closeBotServices(); if (teamId) showTeamSettings({ scope: 'team', teamId, section: 'bots' }); }
     setTeamLink(undefined);
-  }, [teamLink, teams.workspace, teams.snapshot, friendsWorkspace, friends.snapshot, closeBotServices, showTeamPanel, teamId, dismissTeamSettings, setLocalAppNavigationError]);
+  }, [teamLink, teams.workspace, teams.snapshot, friendsWorkspace, friends.snapshot, closeBotServices, showTeamSettings, teamId, dismissTeamSurfaces, setLocalAppNavigationError]);
   const openTeamSettings = useCallback((opener?: HTMLButtonElement) => {
     showTeams();
     closeBotServices();
-    if (teamId) showTeamPanel({ scope: 'team', teamId }, opener);
-  }, [showTeams, closeBotServices, showTeamPanel, teamId]);
+    if (teamId) showTeamSettings({ scope: 'team', teamId }, opener);
+  }, [showTeams, closeBotServices, showTeamSettings, teamId]);
   const showChat = useCallback(() => {
     cancelLocalAppNavigation();
     clearInboxPreview();
@@ -827,11 +837,11 @@ export function App() {
     } else if (action === 'toggle-sidebar' && !settingsRoute && page !== 'notifications') {
       setSidebarCollapsed((collapsed) => !collapsed);
     } else if (action === 'team-details' && !settingsRoute) {
-      if (page !== 'teams' || !teams.snapshot?.team || botServices) return;
-      if (teamsPanel.hasSession) teamsPanel.close();
-      else if (teamId) toggleTeamDetails(conversationId ? { scope: 'conversation', teamId, conversationId } : { scope: 'team', teamId });
+      if (page === 'teams' && teamId && conversationId && !botServices && !teamSettings.hasSession) {
+        toggleTeamDetails({ scope: 'conversation', teamId, conversationId });
+      }
     }
-  }), [openSettings, settingsRoute, sessionPicker, activityView, bridge.setRuntimeCenterOverviewOpen, cancelLocalAppNavigation, sessionNavigationBlocked, selectSidebarMode, page, teams.snapshot?.team, teams.snapshot?.conversation, botServices, toggleTeamDetails, teamId, conversationId, teamsPanel.hasSession, teamsPanel.close]);
+  }), [openSettings, settingsRoute, sessionPicker, activityView, bridge.setRuntimeCenterOverviewOpen, cancelLocalAppNavigation, sessionNavigationBlocked, selectSidebarMode, page, botServices, toggleTeamDetails, teamId, conversationId, teamSettings.hasSession]);
 
   const linkBusy = useRef(false);
   const linkSurfacePending = useRef(false);
@@ -1066,9 +1076,13 @@ export function App() {
                   onCodeHandled={handledFriendCode} onShowFriends={showFriends} onAddFriend={openAddFriend} />
               : <TeamsSidebar teams={teams} locale={locale} query={search} initialInvite={teamInvite} onInviteHandled={handledTeamInvite} isCurrentInvite={isCurrentTeamInvite}
                   onShowTeams={showTeams} onOpenSettings={openTeamSettings} onOpenServices={openBotServices} onConversationSelected={onTeamConversationSelected} onOpenDetails={(id, opener) => {
+                    showTeams();
                     cancelLocalAppNavigation();
                     closeBotServices();
-                    if (teamId) showTeamPanel({ scope: 'conversation', teamId, conversationId: id }, opener);
+                    if (teamId) {
+                      if (id !== conversationId) followTeamDetails(teamId, id);
+                      showTeamSettings({ scope: 'conversation', teamId, conversationId: id }, opener);
+                    }
                     teams.workspace?.selectConversation(id);
                   }} />}
             sidebarCollapsed={sidebarCollapsed}
@@ -1117,7 +1131,7 @@ export function App() {
               emptyIcon={<DesktopIcon name="bell" size={26} />} />
           ) : null}
           {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}>
-            <TeamsMain teams={teams} friends={friends} locale={locale} panel={teamsPanel} services={botServices}
+            <TeamsMain teams={teams} friends={friends} locale={locale} settings={teamSettings} details={teamDetails} drawer={teamsDrawer} services={botServices}
               inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)}
               channelInvite={channelInvite} channelInviteVisible={channelInviteVisible} channelTeamCode={channelTeamCode}
               isCurrentChannelInvite={invite => activeChannelInvite.current === invite}

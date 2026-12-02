@@ -56,17 +56,17 @@ test('the sidebar toggle has an accelerator that does not need the Command key o
   assert.equal(toggle.accelerator, 'Control+Alt+S');
 });
 
-test('the View menu opens or closes settings in Teams with its own shortcut', () => {
+test('the View menu shows or hides Teams conversation details with its own shortcut', () => {
   const actions: string[] = [];
   const view = viewItems(applicationMenuTemplate('darwin', action => actions.push(action), false));
-  const details = view.find(item => item.label === 'Settings in Teams')!;
+  const details = view.find(item => item.label === 'Show/Hide Details in Teams')!;
   assert.ok(details, 'the item is in the menu');
   assert.equal(details.accelerator, 'Control+Command+I');
   (details.click as () => void)();
   assert.deepEqual(actions, ['team-details']);
   assert.ok(view.findIndex(item => item.label === 'Show/Hide Sidebar') < view.indexOf(details), 'it follows the sidebar toggle');
   for (const platform of ['win32', 'linux'] as const) {
-    const other = viewItems(applicationMenuTemplate(platform, () => {}, false)).find(item => item.label === 'Settings in Teams')!;
+    const other = viewItems(applicationMenuTemplate(platform, () => {}, false)).find(item => item.label === 'Show/Hide Details in Teams')!;
     assert.equal(other.accelerator, 'Control+Alt+I', `${platform} does not need the Command key`);
   }
 });

@@ -1,11 +1,11 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { autoReplyBots } from './AutoReplyDialog';
 import { scopedBots } from './BotScopeDialog';
 import { ChannelPanelContent } from './ChannelManagement';
 import { ChannelSettings } from './ChannelSettings';
 import { ConversationPeople } from './ConversationPeople';
-import { PanelTabs, SettingsLayout, type SettingsSection } from './SettingsLayout';
-import { TeamProfilePanel } from './TeamProfilePanel';
+import { SettingsLayout, type SettingsSection } from './SettingsLayout';
+import { TeamSettingsPage } from './TeamSettingsPage';
 import type { TeamsPanel } from './TeamSettingsSurface';
 import { useTeamsText } from './i18n';
 import type { TeamMember } from './index';
@@ -21,45 +21,40 @@ interface SettingsProps {
   onAddFriend?(member: TeamMember): void;
 }
 
-export function TeamSettingsDialog({ controller, status, onInviteFriends, ...props }: SettingsProps & {
+export function TeamSettingsDialog({ controller, status, onNavigate, onInviteFriends, ...props }: SettingsProps & {
   controller: TeamsPanel;
   status?: ReactNode;
+  onNavigate(conversationId: string): void;
   onInviteFriends?(): void;
 }) {
-  const { snapshot, locale, renderAvatar } = props;
+  const { workspace, snapshot, locale, renderAvatar } = props;
   const t = useTeamsText(locale);
-  const id = useId();
   const { team, conversation } = snapshot;
-  if (!team) return null;
-  const { scope, target } = controller;
-  const activeConversation = scope === 'conversation' ? conversation : undefined;
-  const channel = conversation?.kind === 'channel';
-  const switchScope = !!conversation && !channel;
-  const compact = target?.scope === 'conversation' && conversation?.kind === 'dm';
-  const conversationTitle = t(channel ? 'tw_channel_settings' : 'tw_conversation_settings');
+  const { target } = controller;
+  if (!team || !target) return null;
+  const activeConversation = target.scope === 'conversation' ? conversation : undefined;
+  if (target.scope === 'conversation' && activeConversation?.id !== target.conversationId) return null;
+  const channel = activeConversation?.kind === 'channel';
+  const compact = activeConversation?.kind === 'dm';
+  const title = t(!activeConversation ? 'tw_team_settings' : channel ? 'tw_channel_settings' : 'tw_conversation_settings');
   const label = activeConversation ? conversationLabel(activeConversation, snapshot.directory, snapshot.uid, { bots: snapshot.bots, locale }) : team.name;
   const icon = activeConversation ? <ConversationLead conversation={activeConversation} label={label} snapshot={snapshot} locale={locale} size={40} render={renderAvatar} />
     : <TeamMark id={team.id} name={team.name} size={40} avatar={snapshot.detail?.profile?.avatar} />;
   return <Dialog id={controller.id} className={compact ? 'tw-settings-dialog tw-settings-dialog-compact' : 'tw-settings-dialog'}
-    title={activeConversation ? conversationTitle : t('tw_team_settings')}
-    subtitle={activeConversation && channel ? `#${label}` : label} icon={icon} closeLabel={t('common_close')} onClose={controller.close}>
-    {switchScope ? <div className="tw-scope tw-settings-dialog-toolbar">
-      <PanelTabs scope id={id} className="tw-settings-dialog-scope" label={t('tw_panel_scope')} active={scope}
-        items={[{ id: 'conversation', text: t('drawer_tab_chat') }, { id: 'team', text: t('tw_team') }]}
-        onSelect={controller.setScope} />
-    </div> : null}
-    {scope !== 'team' ? status : null}
+    title={title} subtitle={channel ? `#${label}` : label} icon={icon} closeLabel={t('common_close')} onClose={controller.close}>
     <div className="tw-scope tw-settings-dialog-body">
-      {switchScope || scope === 'team' ? <div className="tw-settings-dialog-pane" hidden={scope !== 'team'}
-        {...(switchScope ? { role: 'tabpanel', id: id + '-body-team', 'aria-labelledby': id + '-team' } : {})}>
-        <TeamProfilePanel key={JSON.stringify([snapshot.uid, team.id, team.generation])} {...props}
-          controller={controller} inDialog status={status} onInviteFriends={onInviteFriends} />
-      </div> : null}
-      {conversation && (switchScope || scope === 'conversation') ? <div className="tw-settings-dialog-pane" hidden={scope !== 'conversation'}
-        {...(switchScope ? { role: 'tabpanel', id: id + '-body-conversation', 'aria-labelledby': id + '-conversation' } : {})}>
-        {channel ? <ChannelPanelContent key={conversation.id} {...props} conversation={conversation} inDialog visible={scope === 'conversation'} />
-          : <DirectConversationSettings key={conversation.id} {...props} conversation={conversation} />}
-      </div> : null}
+      <div className="tw-settings-dialog-pane">
+        {target.scope === 'team' ? <TeamSettingsPage key={JSON.stringify([snapshot.uid, team.id, team.generation])} {...props} embedded inDialog
+          initialSection={target.section} sectionRequest={controller.revision} status={status} onInviteFriends={onInviteFriends}
+          onClose={controller.close} onOpenChat={() => onNavigate(workspace.getSnapshot().selectedConversationId)}
+          onOpenChannel={(id, channelGeneration) => {
+            workspace.openConversation(team.id, id, { joined: true, channelGeneration });
+            onNavigate(id);
+          }} />
+          : activeConversation && (channel
+            ? <ChannelPanelContent {...props} conversation={activeConversation} inDialog />
+            : <DirectConversationSettings key={activeConversation.id} {...props} conversation={activeConversation} />)}
+      </div>
     </div>
   </Dialog>;
 }

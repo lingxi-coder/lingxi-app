@@ -7,7 +7,7 @@ import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { CHANNEL_DUTIES, DEFAULT_POSTING } from '../../../../packages/teams/channel-settings';
 import { FakeTeams, botCard, conversation, message, team } from '../../../web/test/support/fakeTeams';
 import { card, FakeFriends, pairTeamId } from '../../../web/test/support/fakeFriends';
-import type { InboxItem } from '../../../../packages/inbox/contracts';
+import type { InboxCommand, InboxItem } from '../../../../packages/inbox/contracts';
 import '../../src/renderer/global.css';
 
 // A real renderer with a signed-in account, a Teams fixture, three personal Bots
@@ -51,7 +51,10 @@ fake.conversations.set('team-aaaa', [
 ]);
 if (collaborationRouting) fake.conversations.get('team-aaaa')!.push(conversation('older-team-chat', { title: 'Earlier planning' }));
 if (params.get('groupDm') === '1') {
-  fake.conversations.get('team-aaaa')?.push(conversation('dm-group', {
+  const channels = fake.conversations.get('team-aaaa')!;
+  const general = channels.find(channel => channel.id === 'chan-general')!;
+  general.channelMemberGenerations = { 'user:alice': 1, 'user:bob': 1 };
+  channels.push(conversation('dm-group', {
     kind: 'group', title: 'Design review', participants: ['user:alice', 'user:bob', 'user:owner', 'user:carol'],
   }));
 }
@@ -104,6 +107,9 @@ fake.messages = async <T,>(command: any): Promise<T> => {
     calls.push(['messages', command]);
     const request = command.request;
     const channel = fake.conversations.get(command.teamId)?.find(item => item.id === request.conversationId);
+    if (request.op === 'directory' && command.teamId === 'team-aaaa' && params.get('groupDm') === '1') {
+      return { channels: [{ id: 'chan-general', title: 'general', visibility: 'directory', admission: 'direct', channelGeneration: 1, joined: true }] } as T;
+    }
     if (request.op === 'directory' || request.op === 'list') return { channels: [] } as T;
     if (request.op === 'myApplications' || request.op === 'applications') return { applications: [] } as T;
     if (channel && request.op === 'preview') return { channel: {
@@ -235,7 +241,7 @@ const accountState = {
 };
 const pendingLinks: Array<{ id: string; target: { route: string; params: Record<string, string> } }> = [];
 const linkListeners = new Set<() => void>();
-const inboxRow: InboxItem = {
+let inboxRow: InboxItem = {
   schemaVersion: 1, key: 'team:team-aaaa:chan-general', ref: { kind: 'team', sourceId: 'team-aaaa', conversationId: 'chan-general', generation: 1 },
   category: 'team', conversationKind: 'channel', title: 'Inbox general', preview: 'A message', lastActivityAt: now,
   sourceCursor: 1, sourceRevision: 1, readThrough: 1, unreadCount: 0, mentionCount: 0, pendingActionCount: 0, state: 'idle',
@@ -278,9 +284,15 @@ let links = 0;
   account: { request: async () => structuredClone(accountState), onChanged: () => () => {} },
   teams: desktopTeams,
   ...(params.get('inbox') === '1' ? { inbox: {
-    request: async (_uid: string, command: { action: string; category?: string }) => ({
-      items: collaborationRouting && command.action === 'list' && command.category !== 'assistant' ? [inboxRow, staleInboxRow] : [], count: 0, next: null,
-    }),
+    request: async (_uid: string, command: InboxCommand) => {
+      if (command.action === 'get' && command.key === inboxRow.key) return { item: inboxRow };
+      if (command.action === 'preferences' && command.key === inboxRow.key) {
+        calls.push(['inbox', command]);
+        inboxRow = { ...inboxRow, ...command.patch, preferencesRevision: (inboxRow.preferencesRevision ?? 0) + 1 };
+        return { item: inboxRow };
+      }
+      return { items: collaborationRouting && command.action === 'list' && command.category !== 'assistant' ? [inboxRow, staleInboxRow] : [], count: 0, next: null };
+    },
     watch: () => () => {}, watchNotifications: () => () => {}, setVisible: async () => {}, onNotification: () => () => {},
     localNotificationPage: async () => ({ items: [], next: null }), pendingNotificationActivations: async () => [],
     watchNotificationPresentations: () => () => {}, pendingNotificationPresentation: async () => null,

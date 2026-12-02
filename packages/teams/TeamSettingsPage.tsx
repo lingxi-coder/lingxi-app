@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BotDirectory } from './BotDirectory';
-import { TeamChannelAdmins, useInvitationPages } from './ChannelManagement';
+import { ChannelDirectory, TeamChannelAdmins, useInvitationPages } from './ChannelManagement';
 import { ChatTopbarHeader, TopbarConnection } from './ChatTopbar';
 import { teamsErrorText } from './errors';
 import { useTeamsText } from './i18n';
@@ -12,7 +12,7 @@ import { TeamProfileSettings } from './TeamProfileSettings';
 import { Avatar, Dialog, Icon, platformNotice, TeamMark, type RenderAvatar } from './ui';
 import type { TeamsSnapshot, TeamsWorkspace } from './workspace';
 
-export type TeamSettingsSection = 'general' | 'members' | 'invites' | 'channelAdmins' | 'bots';
+export type TeamSettingsSection = 'general' | 'members' | 'invites' | 'channelAdmins' | 'channels' | 'bots';
 
 /** Owners manage everyone but themselves and other owners; admins manage plain members. */
 export const canManageMember = (viewerRole: TeamRole, viewerUid: string, member: Pick<TeamMember, 'uid' | 'role'>): boolean =>
@@ -31,6 +31,7 @@ export interface TeamSettingsPageProps {
   renderAvatar?: RenderAvatar;
   onClose(): void;
   onOpenChat(): void;
+  onOpenChannel?(id: string, channelGeneration?: number): void;
   onAddFriend?(member: TeamMember): void;
   onInviteFriends?(): void;
   status?: ReactNode;
@@ -40,7 +41,7 @@ export interface TeamSettingsPageProps {
 
 interface Confirmation { command: TeamCommand; title: string; body: string; confirm: string; danger: boolean }
 
-export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, embedded, inDialog, visible = true, vertical, sectionRequest, renderAvatar, onClose, onOpenChat, onAddFriend, onInviteFriends, status, profileActionsOnly, botsOnly }: TeamSettingsPageProps) {
+export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, embedded, inDialog, visible = true, vertical, sectionRequest, renderAvatar, onClose, onOpenChat, onOpenChannel, onAddFriend, onInviteFriends, status, profileActionsOnly, botsOnly }: TeamSettingsPageProps) {
   const t = useTeamsText(locale);
   const [section, setSection] = useState<TeamSettingsSection>(initialSection ?? 'general');
   const [confirmation, setConfirmation] = useState<Confirmation>();
@@ -69,6 +70,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
     ...(!botsOnly ? [
     { id: 'general' as const, text: t('settings_group_general'), icon: 'sliders' as const },
     { id: 'members' as const, text: t('tw_team_members_roles'), icon: 'person' as const },
+    ...(onOpenChannel ? [{ id: 'channels' as const, text: t('teams_settings_channel_directory'), icon: 'panel' as const }] : []),
     ...(canInvite ? [{ id: 'invites' as const, text: t('teams_invites'), icon: 'link' as const }] : []),
     ...(canAssign ? [{ id: 'channelAdmins' as const, text: t('teams_settings_duty_assign_channel'), icon: 'lock' as const }] : []),
     ] : []),
@@ -148,9 +150,10 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
           <button type="button" className="tw-link tw-danger-btn" disabled={busy} onClick={leaveOrDelete}>{team.role === 'owner' ? t('teams_delete') : t('teams_leave')}</button>
         </section>
       </div>
-      {active.id === 'members' ? detail ? <div className="tw-settings-group">
+      {active.id === 'members' ? detail || inDialog ? <div className="tw-settings-group">
+        {!detail ? loading : null}
         <ul className="tw-people tw-settings-fields tw-team-roster" aria-label={t('teams_members')}>
-          {detail.members.map(member => {
+          {(detail?.members ?? snapshot.directory).map(member => {
             const identity = <>
               <Avatar identity={{ kind: 'user', id: member.uid, name: member.displayName }} size={32} render={renderAvatar} />
               <div className="tw-person-text">
@@ -160,7 +163,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
               </div>
             </>;
             const friend = onAddFriend && member.uid !== uid;
-            const manage = canManage && canManageMember(team.role, uid, member);
+            const manage = !!detail && canManage && canManageMember(team.role, uid, member);
             return <li key={member.uid}>
               {friend || manage ? <details className="tw-member-actions">
                 <summary className="tw-person-row" aria-label={`${member.displayName} · ${t('tw_more')}`}>
@@ -186,6 +189,8 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
           })}
         </ul>
       </div> : loading : null}
+      {active.id === 'channels' && visible && onOpenChannel ? <ChannelDirectory workspace={workspace} snapshot={snapshot} locale={locale} showHeading={false}
+        navigationRevision={sectionRequest} onOpen={onOpenChannel} /> : null}
       {active.id === 'invites' ? detail ? <div className="tw-invites">
         {onInviteFriends ? <button type="button" disabled={busy} onClick={onInviteFriends}>{t('friends_invite_action')}</button> : null}
         <InviteFields locale={locale} busy={busy || invitations.busy} onCreate={options => {

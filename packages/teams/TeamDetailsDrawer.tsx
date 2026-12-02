@@ -31,6 +31,7 @@ export interface TeamDetailsDrawerProps {
   snapshot: TeamsSnapshot;
   workspace?: TeamsWorkspace;
   controller?: TeamsPanel;
+  conversationOnly?: boolean;
   onInviteFriends?(): void;
   status?: ReactNode;
   /** The width in CSS pixels, when the host keeps it; otherwise the drawer does. */
@@ -43,10 +44,10 @@ export interface TeamDetailsDrawerProps {
   onAddFriend?(member: TeamMember): void;
 }
 
-export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWidth, onWidthChange, onClose, renderAvatar, locale, onAddFriend, workspace, controller, onInviteFriends, status }: TeamDetailsDrawerProps) {
+export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWidth, onWidthChange, onClose, renderAvatar, locale, onAddFriend, workspace, controller, conversationOnly, onInviteFriends, status }: TeamDetailsDrawerProps) {
   const t = useTeamsText(locale);
   const id = useId();
-  const embedded = !!workspace && !!controller;
+  const embedded = !!workspace && !!controller && !conversationOnly;
   const [drawer, setDrawer] = useState<HTMLElement | null>(null);
   const [vertical, setVertical] = useState(false);
   const layoutButton = useRef<HTMLButtonElement>(null);
@@ -58,7 +59,7 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
   const hasConversation = !!conversation;
   const channel = conversation?.kind === 'channel';
   const showLegacyRoster = !embedded || !!conversation && !channel;
-  const scope = controller?.scope ?? 'conversation';
+  const scope = embedded ? controller.scope : 'conversation';
   const mode = controller?.mode ?? 'docked';
   const covering = mode === 'overlay' || mode === 'expanded';
   const team = snapshot.team;
@@ -71,8 +72,8 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
     if (controller && !controller.open || !hasConversation && !embedded) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     heading.current?.focus({ preventScroll: true });
-    return () => { if (!embedded && opener?.isConnected) opener.focus({ preventScroll: true }); };
-  }, [hasConversation, embedded, controller?.open]);
+    return () => { if (!controller && opener?.isConnected) opener.focus({ preventScroll: true }); };
+  }, [hasConversation, embedded, controller?.open, !!controller]);
   useEffect(() => {
     if (!drawer || typeof ResizeObserver === 'undefined') return;
     const measure = () => setVertical(drawer.clientWidth >= 42 * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16));
@@ -113,7 +114,7 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
   const header = <header className={covering ? 'tw-conv-head tw-drawer-head' : 'tw-drawer-head'}>
     {scope === 'team' && team ? <TeamMark id={team.id} name={team.name} avatar={snapshot.detail?.profile?.avatar} />
       : conversation ? <ConversationLead conversation={conversation} label={label} snapshot={snapshot} locale={locale} size={40} render={renderAvatar} /> : null}
-    <div className="tw-drawer-title"><h2 ref={heading} tabIndex={-1} title={embedded ? title : undefined}>{title}</h2>
+    <div className="tw-drawer-title"><h2 ref={heading} tabIndex={-1} title={title}>{title}</h2>
       <p>{scope === 'team' && team ? t(team.memberCount === 1 ? 'teams_members_count_one_fmt' : 'teams_members_count_other_fmt', team.memberCount)
         : channel ? `${t('teams_conversation_channel')} · ${count}` : count}</p></div>
     {covering && workspace ? <TopbarConnection snapshot={snapshot} workspace={workspace} locale={locale} /> : null}
@@ -137,19 +138,18 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
     {embedded && conversation ? <PanelTabs scope id={id} className="tw-tabs tw-drawer-scope" label={t('tw_panel_scope')}
       items={[{ id: 'conversation', text: t(channel ? 'teams_conversation_channel' : 'drawer_tab_chat') }, { id: 'team', text: t('tw_team') }]}
       active={scope} onSelect={next => controller?.setScope(next)} /> : null}
-    {channel && !embedded ? <div className="tw-tabs" role="tablist" aria-label={detailsLabel}>
-      <button type="button" role="tab" className="tw-tab" id={`${id}-members`} aria-selected="true" aria-controls={`${id}-people`}>{t('teams_members')}</button>
-    </div> : null}
-    <div className="tw-drawer-body" {...(channel && !embedded ? { role: 'tabpanel', id: `${id}-people`, 'aria-labelledby': `${id}-members`, tabIndex: 0 } : {})}>
-      {workspace && team && controller ? <div hidden={scope !== 'team'} {...(conversation ? { role: 'tabpanel', id: id + '-body-team', 'aria-labelledby': id + '-team' } : {})}>
+    <div className="tw-drawer-body">
+      {conversationOnly && conversation?.description ? <p className="tw-profile-description">{conversation.description}</p> : null}
+      {embedded && workspace && team && controller ? <div hidden={scope !== 'team'} {...(conversation ? { role: 'tabpanel', id: id + '-body-team', 'aria-labelledby': id + '-team' } : {})}>
         <TeamProfilePanel key={JSON.stringify([snapshot.uid, team.id, team.generation])} controller={controller} workspace={workspace}
           snapshot={snapshot} locale={locale} vertical={vertical} renderAvatar={renderAvatar}
           status={status} onAddFriend={onAddFriend} onInviteFriends={onInviteFriends} />
       </div> : null}
-      {workspace && conversation && channel ? <div hidden={scope !== 'conversation'} role="tabpanel" id={id + '-body-conversation'} aria-labelledby={id + '-conversation'}>
+      {embedded && workspace && conversation && channel ? <div hidden={scope !== 'conversation'} role="tabpanel" id={id + '-body-conversation'} aria-labelledby={id + '-conversation'}>
         <ChannelPanelContent key={conversation.id} vertical={vertical} onAddFriend={onAddFriend} visible={controller?.open && scope === 'conversation'} workspace={workspace} snapshot={snapshot} conversation={conversation} locale={locale} renderAvatar={renderAvatar} />
       </div> : null}
       {showLegacyRoster ? <div hidden={embedded && scope !== 'conversation'} {...(embedded ? { role: 'tabpanel', id: id + '-body-conversation', 'aria-labelledby': id + '-conversation' } : {})}>
+        {conversationOnly ? <h3 className="tw-drawer-members-heading">{t('teams_members')}</h3> : null}
         <ConversationPeople people={people} directory={directory} locale={locale} renderAvatar={renderAvatar} onAddFriend={onAddFriend} />
       </div> : null}
     </div>

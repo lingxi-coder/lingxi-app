@@ -334,7 +334,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   const canDetach = can('manageBots') || snapshot.bots.some(bot => bot.maintainer.uid === snapshot.uid &&
     bot.maintainer.generation === team.generation && principalIds.has(`shared_bot:${bot.sharedBotId}`));
   const [managing, setManaging] = useState(false);
-  const [section, setSection] = useState<Section>('members');
+  const [section, setSection] = useState<Section>(inDialog ? 'general' : 'members');
   const [profile, setProfile] = useState<Partial<ChannelProfile>>({});
   const [posting, setPosting] = useState<Partial<ChannelPosting>>({});
   const [access, setAccess] = useState<Partial<ChannelAccess>>({});
@@ -347,17 +347,19 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   const manageButton = useRef<HTMLButtonElement>(null), settingHeading = useRef<HTMLHeadingElement>(null);
   const moveFocus = useRef(false);
   const fieldsId = useId();
+  const editProfile = can('editProfile');
+  const hasBots = participant && people.some(person => person.kind === 'bot');
   const sections: { id: Section; text: string; icon: IconName }[] = [
-    ...(can('editProfile') ? [{ id: 'general', text: t('teams_settings_duty_profile'), icon: 'sliders' } as const] : []),
-    ...(can('manageMembers') ? [{ id: 'members', text: t('teams_members'), icon: 'person' } as const] : []),
+    ...(inDialog || editProfile ? [{ id: 'general', text: t(inDialog ? 'settings_group_general' : 'teams_settings_duty_profile'), icon: 'sliders' } as const] : []),
+    ...(inDialog || can('manageMembers') ? [{ id: 'members', text: t('teams_members'), icon: 'person' } as const] : []),
     ...(assign || delegating ? [{ id: 'admins', text: t('teams_settings_edit_duties'), icon: 'lock' } as const] : []),
     ...(can('manageAccess') || can('approveMembers') ? [{ id: 'access', text: t('teams_settings_duty_access'), icon: 'lock' } as const] : []),
     ...(can('manageInvites') ? [{ id: 'invites', text: t('teams_settings_channel_invite_links'), icon: 'link' } as const] : []),
     ...(can('managePosting') ? [{ id: 'posting', text: t('teams_settings_channel_posting'), icon: 'send' } as const] : []),
-    ...(canDetach ? [{ id: 'bots', text: t('remote_bots'), icon: 'bot' } as const] : []),
+    ...(canDetach || inDialog && hasBots ? [{ id: 'bots', text: t('remote_bots'), icon: 'bot' } as const] : []),
   ];
   const active = sections.find(item => item.id === section) ?? sections[0];
-  const inSettings = managing && !!active;
+  const inSettings = (inDialog || managing) && !!active;
   useLayoutEffect(() => {
     if (!moveFocus.current) return;
     moveFocus.current = false;
@@ -365,7 +367,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   }, [inSettings]);
   const id = conversation.id, mayApprove = can('approveMembers'), mayManageAccess = can('manageAccess');
   const readSettings = visible && inSettings && (
-    active.id === 'general' || active.id === 'posting' || active.id === 'invites' || active.id === 'admins' ||
+    active.id === 'general' && editProfile || active.id === 'posting' || active.id === 'invites' || active.id === 'admins' ||
     active.id === 'access' && mayManageAccess
   );
   const readApplications = visible && inSettings && active.id === 'access' && mayApprove;
@@ -423,7 +425,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
     const grant = conversation.channelGrants?.[principal];
     return principalIds.has(principal) && grant?.generation === member.generation && activeGrant(grant);
   }).map(member => member.uid));
-  const roster = (showActions: boolean) => <ul className="tw-settings-fields tw-channel-roster" aria-label={t('teams_members')}>{people.map(person => {
+  const roster = (showActions: boolean, onlyBots = false) => <ul className="tw-settings-fields tw-channel-roster" aria-label={t(onlyBots ? 'remote_bots' : 'teams_members')}>{(onlyBots ? people.filter(person => person.kind === 'bot') : people).map(person => {
     const member = membersById.get(person.id);
     const bot = botsById.get(person.id);
     return <li key={person.kind + ':' + person.id}>
@@ -445,27 +447,32 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
         </button> : null}
     </li>;
   })}</ul>;
+  const description = conversation.description ? <p className="tw-profile-description">{conversation.description}</p> : null;
+  const notifications = visible ? <ChannelNotifications workspace={workspace} teamId={team.id} generation={team.generation} conversationId={id} locale={locale} /> : null;
+  const leave = participant ? <button type="button" className="tw-danger-btn" disabled={busy} onClick={() => setConfirmation({ title: t('teams_settings_leave_channel'),
+    action: () => void run({ op: 'leave', conversationId: id, channelGeneration: actorChannelGeneration }, result => setBlocked(result.blockedBy ?? [])) })}>{t('teams_settings_leave_channel')}</button> : null;
+  const blockedNotice = blocked.length ? <div role="alert"><p>{t('teams_settings_channel_bot_dependency')}</p>
+    <ul>{blocked.map(bot => <li key={bot.id}>{bot.name}</li>)}</ul></div> : null;
   return <section ref={page} className="tw-panel-settings" aria-label={t('tw_channel_settings')}>
-    {inSettings ? <button type="button" className="tw-link tw-settings-back" onClick={() => {
-      moveFocus.current = true; setManaging(false); setError(''); setNotice('');
-    }}>{t('tw_back_profile')}</button> :
+    {inDialog ? null : inSettings ? <button type="button" className="tw-link tw-settings-back" onClick={() => {
+        moveFocus.current = true; setManaging(false); setError(''); setNotice('');
+      }}>{t('tw_back_profile')}</button> :
       <div className="tw-profile-content">
-        {conversation.description ? <p className="tw-profile-description">{conversation.description}</p> : null}
+        {description}
         {sections.length ? <button ref={manageButton} type="button" className="tw-primary" onClick={() => {
           moveFocus.current = true; setManaging(true);
         }}>{t('teams_settings_manage_channel')}</button> : null}
-        {visible ? <ChannelNotifications workspace={workspace} teamId={team.id} generation={team.generation} conversationId={id} locale={locale} /> : null}
+        {notifications}
         <h3>{t('teams_members')}</h3>{roster(false)}
-        {participant && !canDetach && people.some(person => person.kind === 'bot') ? <details className="tw-panel-disclosure">
+        {hasBots && !canDetach ? <details className="tw-panel-disclosure">
           <summary>{t('remote_bots')}</summary>
           <BotSettings workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} />
         </details> : null}
-        {participant ? <button type="button" className="tw-danger-btn" disabled={busy} onClick={() => setConfirmation({ title: t('teams_settings_leave_channel'),
-          action: () => void run({ op: 'leave', conversationId: id, channelGeneration: actorChannelGeneration }, result => setBlocked(result.blockedBy ?? [])) })}>{t('teams_settings_leave_channel')}</button> : null}
+        {leave}
         {error ? <p role="alert">{error}</p> : null}
       </div>}
-      {blocked.length ? <div role="alert"><p>{t('teams_settings_channel_bot_dependency')}</p><ul>{blocked.map(bot => <li key={bot.id}>{bot.name}</li>)}</ul></div> : null}
-    {inSettings ?     <SettingsLayout tabs={!inDialog} inDialog={inDialog} vertical={vertical} label={t('tw_channel_settings')} sections={sections} active={active} heading={settingHeading}
+    {!inDialog ? blockedNotice : null}
+    {inSettings ? <SettingsLayout tabs={!inDialog} inDialog={inDialog} vertical={vertical} label={t('tw_channel_settings')} sections={sections} active={active} heading={settingHeading}
       onSelect={next => {
         setSection(next);
         setError('');
@@ -479,7 +486,8 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
         }}>{t('common_retry')}</button> : null}
         {readSettings && !managementRead ? <p role="status">{t('teams_loading')}</p> : null}
         {notice ? <p role="status">{notice}</p> : null}
-        {active.id === 'general' ? <form className="tw-form" onSubmit={event => {
+        {inDialog ? blockedNotice : null}
+        {active.id === 'general' && editProfile ? <form className="tw-form" onSubmit={event => {
           event.preventDefault();
           if (profileChanges && values.title.trim()) void run({ op: 'profile', conversationId: id, ...profileChanges }, () => {
             setProfile({}); setNotice(t('teams_bot_scope_saved')); reloadManagement();
@@ -494,6 +502,11 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
             }} /></label>
           </fieldset>{save(!profileChanges || !values.title.trim())}
         </form> : null}
+        {inDialog && active.id === 'general' ? <div className="tw-settings-group">
+          {!editProfile ? description : null}
+          {notifications}
+          {leave}
+        </div> : null}
         {active.id === 'posting' ? <form className="tw-form" onSubmit={event => {
           event.preventDefault();
           if (canSavePosting) void run({ op: 'posting', conversationId: id, posting: postingChanges }, () => {
@@ -579,7 +592,8 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
         {active.id === 'admins' && liveManagement && (liveManagement.assign || liveManagement.delegate) ? <ChannelDutyEditor key={id} management={liveManagement} snapshot={snapshot}
           renderAvatar={renderAvatar} locale={locale} busy={busy || snapshot.offline}
           save={(member, grant) => run({ op: 'duties', conversationId: id, uid: member.uid, memberGeneration: member.generation, actorChannelGeneration, ...grant }, reloadManagement)} /> : null}
-        {active.id === 'bots' ? <>{roster(true)}<BotSettings workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} /></> : null}
+        {active.id === 'bots' ? <>{!inDialog || canDetach ? roster(true, inDialog) : null}
+          <BotSettings workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} /></> : null}
     </SettingsLayout> : null}
     {confirmation ? <Dialog title={confirmation.title} onClose={() => setConfirmation(undefined)}>
       <div className="tw-dialog-actions"><button type="button" onClick={() => setConfirmation(undefined)}>{t('common_cancel')}</button>
@@ -676,7 +690,9 @@ export function TeamChannelAdmins({ workspace, snapshot, locale, renderAvatar, v
   </div>;
 }
 
-export function ChannelDirectory({ workspace, snapshot, locale, navigationRevision, onOpen }: Context & { navigationRevision?: number; onOpen(id: string, channelGeneration?: number): void }) {
+export function ChannelDirectory({ workspace, snapshot, locale, navigationRevision, showHeading = true, onOpen }: Context & {
+  navigationRevision?: number; showHeading?: boolean; onOpen(id: string, channelGeneration?: number): void;
+}) {
   const t = useTeamsText(locale), team = snapshot.team!;
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
@@ -726,7 +742,7 @@ export function ChannelDirectory({ workspace, snapshot, locale, navigationRevisi
   const loadError = directory.error ?? applicationPages.error;
   const error = actionError || (loadError ? channelError(loadError, locale) : '');
   return <section className="tw-profile-directory">
-    <h3>{t('teams_settings_channel_directory')}</h3>
+    {showHeading ? <h3>{t('teams_settings_channel_directory')}</h3> : null}
     <button type="button" className="tw-link" disabled={busy} onClick={() => { setActionError(''); setRefresh(value => value + 1); }}>{t('teams_settings_refresh')}</button>
     {error ? <p role="alert" className="tw-error">{error}</p> : null}
     {!directory.page && !directory.error ? <p role="status">{t('teams_loading')}</p> : null}

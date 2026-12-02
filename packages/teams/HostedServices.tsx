@@ -2,7 +2,7 @@ import {SourceNoticePreview} from '../inbox/SourceNoticePreview';
 import type {InboxNoticeTarget} from '../inbox/contracts';
 import { observeTranscript, VisibleReadFrontier } from '../inbox/visibility.js';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { ComposerEditor, ComposerSurface, ComposerToolbar } from '../chat-ui/ComposerSurface';
+import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } from '../chat-ui/ComposerSurface';
 import { ChatConnectionStatus, ChatTopbarHeader, ChatTopbarTarget } from './ChatTopbar';
 import { visibleTaskMessageIds, type LocalPublishableBot, type SharedHostBot, type TeamTaskView } from './execution.js';
 import { NotificationsContext } from '../inbox/notification-context.js';
@@ -526,7 +526,7 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
             if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault(); void send();
           }} /></ComposerEditor>
-        <ComposerToolbar><button className="tw-primary tw-send" type="submit" aria-label={t('teams_message_send')} disabled={!canSend || !text.trim()}><Icon name="arrowUp" /></button></ComposerToolbar>
+        <ComposerToolbar><button className="tw-primary tw-send" type="submit" aria-label={t('teams_message_send')} disabled={!canSend || !text.trim()}><ComposerActionIcon action="send" /></button></ComposerToolbar>
       </ComposerSurface>
     </form>
     {reporting ? <ServiceReport api={api} locale={locale} serviceId={scope.serviceId} sessionId={sessionId} onClose={() => setReporting(false)} /> : null}

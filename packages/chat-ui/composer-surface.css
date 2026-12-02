@@ -46,6 +46,31 @@
   padding: 0 8px 8px;
 }
 
+.composer-action-icon {
+  display: block;
+  flex: none;
+  border-radius: 50%;
+  background: #000;
+  color: #fff;
+}
+
+button:enabled:hover > .composer-action-icon { background: #262626; }
+button:enabled:focus-visible > .composer-action-icon { background: #484848; }
+button:disabled > .composer-action-icon { opacity: .5; }
+
+@media (forced-colors: active) {
+  .composer-action-icon {
+    forced-color-adjust: none;
+    background: ButtonText;
+    color: ButtonFace;
+  }
+
+  button:enabled:is(:hover, :focus-visible) > .composer-action-icon {
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+
 .composer-image-attachments {
   display: flex;
   flex-wrap: wrap;

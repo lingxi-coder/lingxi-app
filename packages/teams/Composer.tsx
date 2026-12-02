@@ -1,6 +1,6 @@
 import { MAX_MEMBER_MENTIONS, memberMentionAt, mentionReplacementEnd, mentionSearchKey, replaceMentionRanges, shiftMentionEntities, type MentionEditRange, type MentionEntity } from './mentions.js';
 import type { TeamMember } from './index.js';
-import { ComposerEditor, ComposerSurface, ComposerToolbar } from '../chat-ui/ComposerSurface';
+import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } from '../chat-ui/ComposerSurface';
 import { useContext, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactElement } from 'react';
 import { ComposerActions, type FormatAction } from './ComposerActions';
 import { messageStyles, maxMessageFormats, type MessageFormat } from './message-format.js';
@@ -508,7 +508,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
           onFile={file => setRefused(workspace.addFiles(conversation.id, [file], true))} />}
         {bytes > MESSAGE_BYTES * 0.9 ? <span className="tw-count" data-over={bytes > MESSAGE_BYTES} role="status">{bytes.toLocaleString(intlTag(locale))} / {MESSAGE_BYTES.toLocaleString(intlTag(locale))}</span> : null}
         <button type="submit" className="tw-primary tw-send" data-post={newPost || undefined} disabled={snapshot.messageBusy || unavailable || !sendable} aria-label={editing ? t('teams_message_save') : newPost ? postLabel : t('teams_message_send')}>
-          {editing ? t('common_save') : newPost ? postLabel : <Icon name="arrowUp" />}
+          {editing ? t('common_save') : newPost ? postLabel : <ComposerActionIcon action="send" />}
         </button>
       </ComposerToolbar>
     </ComposerSurface>

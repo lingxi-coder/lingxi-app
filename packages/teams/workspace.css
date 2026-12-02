@@ -628,7 +628,13 @@
 .tw-count { font-size: 11px; color: var(--tw-muted); }
 .tw-count[data-over='true'] { color: var(--tw-danger); font-weight: 700; }
 .tw-scope .tw-compose-box .tw-send { min-width: 40px; min-height: 40px; border-radius: 999px; }
-.tw-scope .tw-compose-box .tw-send:has(svg) { padding: 0; }
+.tw-scope .tw-compose-box .tw-send:has(> .composer-action-icon) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  filter: none;
+  opacity: 1;
+}
 @media (prefers-reduced-motion: no-preference) {
   .tw-compose-box .composer-toolbar button:active:enabled { scale: .96; }
 }

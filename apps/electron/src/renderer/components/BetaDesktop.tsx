@@ -1,5 +1,5 @@
 import { SendFailureNotice } from '../../../../../packages/chat-ui/SendFailureNotice';
-import { ComposerEditor, ComposerSurface, ComposerToolbar } from '../../../../../packages/chat-ui/ComposerSurface';
+import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } from '../../../../../packages/chat-ui/ComposerSurface';
 import { CommandResultPanel } from './CommandResultPanel';
 import './CommandResultPanel.css';
 import { providerAccountSummary } from '../../shared/providerAccounts';
@@ -3772,8 +3772,8 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
       onClick={() => invoke(() => bridge.cancel())}
       aria-label={bridge.isCancelling ? (bridge.running ? tr('desktop_chat_stopping_turn') : tr('desktop_chat_stopping_agents')) : (bridge.running ? tr('desktop_chat_stop_turn') : tr('desktop_chat_stop_agents'))}
       title={bridge.isCancelling ? tr('chat_stopping') : tr('desktop_stop')}
-      style={{ ...composerSendStyle(t, true), background: t.danger, cursor: bridge.isCancelling ? 'wait' : 'pointer', opacity: bridge.isCancelling ? .7 : 1 }}
-    ><Icon name="stop" size={15} color="#fff" /></button>
+      style={bridge.isCancelling ? { cursor: 'wait' } : undefined}
+    ><ComposerActionIcon action="stop" /></button>
   );
   return (
     <div className="desktop-composer-dock" style={{ flexShrink: 0, padding: '12px var(--conversation-gutter) 20px', background: t.stageBg }}>
@@ -4366,8 +4366,7 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                 onClick={() => { void submit(); }}
                 aria-label={bridge.running ? tr('desktop_send_pending') : tr('desktop_send_prompt')}
                 title={bridge.running ? tr('desktop_send_as_pending') : tr('desktop_send_prompt')}
-                style={composerSendStyle(t, Boolean(ready && hasPrompt && !flowMode))}
-              ><Icon name="arrowU" size={18} color="currentColor" /></button>
+              ><ComposerActionIcon action="send" /></button>
             </span>
           </div>
         </ComposerToolbar>
@@ -4387,10 +4386,6 @@ function composerPrimaryActionStyle(t: ReturnType<typeof useT>, enabled: boolean
 
 function composerPillStyle(t: ReturnType<typeof useT>, active: boolean): CSSProperties {
   return { display: 'inline-flex', alignItems: 'center', gap: 6, minHeight: 40, padding: '0 9px', border: 0, borderRadius: 9, background: active ? t.surfaceHover : 'transparent', cursor: 'pointer', font: 'inherit', fontSize: 12.5, fontWeight: 500 };
-}
-
-function composerSendStyle(t: ReturnType<typeof useT>, enabled: boolean): CSSProperties {
-  return { ...composerPrimaryActionStyle(t, enabled), background: enabled ? `color-mix(in srgb, ${t.accent} 85%, #000)` : t.surfaceActive, color: enabled ? '#fff' : t.text4, opacity: enabled ? 1 : .82 };
 }
 
 /** How far a composer menu floats above the control it belongs to. */

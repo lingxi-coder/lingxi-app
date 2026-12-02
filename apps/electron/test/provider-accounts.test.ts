@@ -1,6 +1,6 @@
 import { buildCredentialEnvelope } from '../src/main/host-utils.ts';
 import { parseProviderAccountRouting } from '../src/shared/providerAccounts.ts';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -29,7 +29,7 @@ function broker() {
   } satisfies ProviderCredentialBroker & { values: Map<string, string>; writes: string[]; failWrites: boolean };
 }
 const fresh = { access_token: 'access-a', refresh_token: 'refresh-a', expires_at: NOW / 1000 + 3600, account_id: 'upstream-a', subject: 'user-a', fedramp: false };
-function fixture(lockRoot?: string, fetch?: typeof globalThis.fetch) {
+function fixture(lockRoot?: string, fetch?: typeof globalThis.fetch, usage: Pick<ConstructorParameters<typeof DesktopProviderAccounts>[0], 'queryLimits' | 'queryHistory' | 'accountHome'> = {}) {
   const storage = broker();
   const accountStorage = storage;
   let publishHook: (versions: readonly import('../src/main/provider-accounts').ProviderAccountCredentialVersion[]) => Promise<void> = async () => {};
@@ -51,9 +51,50 @@ function fixture(lockRoot?: string, fetch?: typeof globalThis.fetch) {
     else if (request.action === 'update' && request.displayName) data.accounts.find(a => a.accountId === request.accountId)!.displayName = request.displayName;
     return structuredClone(data);
   };
-  const service = new DesktopProviderAccounts({ withAccountMutationLock: lockRoot ? (id, operation) => withProviderAccountLock(lockRoot, id, operation) : undefined, registry, broker: accountStorage, tokens, login: signal => loginHook(signal), changed: snapshot => changedHook(snapshot), publishVersions: versions => publishHook(versions), probe: async () => {} });
+  const service = new DesktopProviderAccounts({ ...usage, withAccountMutationLock: lockRoot ? (id, operation) => withProviderAccountLock(lockRoot, id, operation) : undefined, registry, broker: accountStorage, tokens, login: signal => loginHook(signal), changed: snapshot => changedHook(snapshot), publishVersions: versions => publishHook(versions), probe: async () => {} });
   return { service, storage, tokens, registry, set publish(value: typeof publishHook) { publishHook = value; }, set login(value: typeof loginHook) { loginHook = value; }, set changed(value: typeof changedHook) { changedHook = value; }, set session(value: typeof fresh) { session = value; }, mutateRevision() { data.configRevision++; } };
 }
+
+test('usage reads only enabled OAuth limits and keeps inference and reporting credentials separate', async t => {
+  const limits = t.mock.fn(async (grant: {accessToken: string}) => {
+    assert.equal(grant.accessToken, 'access-a');
+    return { week: { usedPercent: 68, resetsAt: null }, month: null };
+  });
+  const { service } = fixture(undefined, undefined, { queryLimits: limits });
+  t.after(() => service.dispose());
+  await service.command({ action: 'add', expectedRevision: 0, providerId: 'openai', executionBindingId: 'openai', authKind: 'api_key', displayName: 'Metered' }, 'key-a');
+  const saved = await service.command({ action: 'add', expectedRevision: 1, providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth', displayName: 'My plan' });
+  const loaded = await service.usageAccounts();
+  assert.deepEqual(loaded.providers.map(p => p.id), ['openai']);
+  assert.equal(loaded.accounts.length, 1);
+  assert.equal(loaded.accounts[0].name, 'My plan');
+  assert.deepEqual(loaded.accounts[0].week, { usedPercent: 68, resetsAt: null });
+  assert.equal(loaded.accounts[0].month, null);
+  const id = saved.accounts.find(account => account.authKind === 'oauth')!.accountId;
+  await service.command({ action: 'enable', expectedRevision: saved.configRevision, accountId: id, enabled: false });
+  assert.equal((await service.usageAccounts()).accounts[0].state, 'disabled');
+  assert.equal(limits.mock.callCount(), 1);
+  assert.doesNotMatch(JSON.stringify(loaded), /access-a|key-a|refresh-a/);
+});
+
+test('an official history is cached for the same account binding without its management key', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'provider-usage-'));
+  const queryHistory = t.mock.fn(async (query: { managementCredential: string }) => {
+    assert.equal(query.managementCredential, 'report-credential');
+    return { state: 'available' as const, scope: 'organization' as const, observedAt: NOW, days: [] };
+  });
+  const { service } = fixture(undefined, undefined, { accountHome: async () => dir, queryHistory });
+  t.after(async () => { await service.dispose(); await rm(dir, { recursive: true, force: true }); });
+  const added = await service.command({ action: 'add', expectedRevision: 0, providerId: 'openai', executionBindingId: 'openai', authKind: 'api_key', displayName: 'API key' }, 'inference-only');
+  const query = { provider: 'openai', managementCredential: 'report-credential' };
+  const history = await service.queryUsage(query);
+  assert.deepEqual((await service.usageAccounts()).providers[0].history, history);
+  assert.doesNotMatch(await readFile(join(dir, 'usage', 'openai.json'), 'utf8'), /report-credential|inference-only/);
+  await service.command({ action: 'enable', expectedRevision: added.configRevision, accountId: added.accounts[0].accountId, enabled: false });
+  assert.equal((await service.usageAccounts()).providers[0].history, undefined);
+  await assert.rejects(service.queryUsage(query));
+  assert.equal(queryHistory.mock.callCount(), 1);
+});
 
 test('two API accounts have independent Broker slots; ordering and deletion preserve the other account', async () => {
   const { service, storage } = fixture();

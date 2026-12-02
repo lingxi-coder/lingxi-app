@@ -1,3 +1,5 @@
+import type { AccountLimitWindows, ProviderHistory, ReportQuery } from '../../../../packages/usage/model.js';
+import type { ProviderAccountMetadata } from '../shared/providerAccounts.js';
 import type { ProjectSettingsCommand } from '../shared/projectSettings.js';
 import type { ProviderAccountCredentialVersion } from './provider-accounts.js';
 import type { HostProviderSettings, ProviderAccountCommand, ProviderAccountSnapshot } from '../shared/providerAccounts.js';
@@ -160,6 +162,7 @@ class CatalogChildAdmission {
 const catalogChildren = new CatalogChildAdmission();
 // A timed-out writer can still own a settings file until its process closes.
 const settingsChildren = new CatalogChildAdmission(1);
+const reportingChildren = new CatalogChildAdmission(2);
 
 /** Signalling is an attempt; only the ChildProcess close event returns its lease. */
 class CatalogChildTermination {
@@ -577,6 +580,31 @@ export class ProjectSessionCatalog {
     const value = result as Partial<HostProviderSettings>;
     if (!value.raw || typeof value.raw !== 'object' || Array.isArray(value.raw) || !value.effective || typeof value.effective !== 'object' || Array.isArray(value.effective) || !Array.isArray(value.locked) || value.locked.some(key => !['providers', 'routing', 'providerRegion'].includes(key))) throw new Error('Invalid provider settings response.');
     return value as HostProviderSettings;
+  }
+
+  async providerUsage(query: ReportQuery): Promise<ProviderHistory> {
+    const output = await this.runOutput(homedir(), ['--provider-usage'], JSON.stringify(query), 'default', 70_000, reportingChildren);
+    return JSON.parse(boundedOutput(output));
+  }
+
+  async providerLimits(grant: { accessToken: string; organizationId?: string; fedramp: boolean }): Promise<AccountLimitWindows> {
+    const output = await this.runOutput(homedir(), ['--provider-limits'], JSON.stringify(grant), 'default', 20_000, reportingChildren);
+    return JSON.parse(boundedOutput(output));
+  }
+
+  private engineUsageArgs(command: string): string[] {
+    return this.options.isPackaged ? [command, '--packaged-credential-stdin-only'] : [command];
+  }
+
+  async engineUsageDirectory(): Promise<ProviderAccountSnapshot> {
+    const output = await this.runOutput(homedir(), this.engineUsageArgs('--engine-usage-directory'), undefined, 'default', 20_000, reportingChildren);
+    return JSON.parse(boundedOutput(output));
+  }
+
+  async engineAccountLimits(account: ProviderAccountMetadata): Promise<AccountLimitWindows> {
+    const input = { accountId: account.accountId, identityGeneration: account.identityGeneration, storeScope: account.credentialRef.storeScope };
+    const output = await this.runOutput(homedir(), this.engineUsageArgs('--engine-account-limits'), JSON.stringify(input), 'default', 45_000, reportingChildren);
+    return JSON.parse(boundedOutput(output));
   }
 
   /** Headless host account management uses the same canonical Rust registry. */

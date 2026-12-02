@@ -29,6 +29,7 @@ name = "bridge_server"
 path = "src/lib.rs"
 
 [dependencies]
+provider-usage = { path = "../../packages/provider-usage" }
 decision-api.workspace = true
 decision-runtime.workspace = true
 audio-provider = { path = "../audio-provider" }

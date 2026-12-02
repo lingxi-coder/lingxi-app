@@ -25,6 +25,7 @@ const settingsPageLoaders = {
   Decision: () => import('./pages/Decision'),
   About: () => import('./pages/About'),
   Account: () => import('./pages/Account'),
+  Usage: () => import('./pages/Usage'),
   Appearance: () => import('./pages/Appearance'),
   Notifications: () => import('./pages/Notifications'),
   CustomProviders: () => import('./pages/CustomProviders'),
@@ -53,6 +54,7 @@ const eagerSettingsPages: Partial<Record<keyof typeof settingsPageLoaders, Compo
   : {};
 const Decision = eagerSettingsPages.Decision ?? bindSettingsPage('Decision', settingsPageLoaders.Decision);
 const About = eagerSettingsPages.About ?? bindSettingsPage('About', settingsPageLoaders.About);
+const Usage = eagerSettingsPages.Usage ?? bindSettingsPage('Usage', settingsPageLoaders.Usage);
 const Account = eagerSettingsPages.Account ?? bindSettingsPage('Account', settingsPageLoaders.Account);
 const Appearance = eagerSettingsPages.Appearance ?? bindSettingsPage('Appearance', settingsPageLoaders.Appearance);
 const Notifications = eagerSettingsPages.Notifications ?? bindSettingsPage('Notifications', settingsPageLoaders.Notifications);
@@ -225,6 +227,7 @@ export const PAGE_CONTENT: Partial<Record<string, ComponentType<PageContentProps
   decision: Decision,
   general: General,
   account: Account,
+  usage: Usage,
   appearance: Appearance,
   notifications: Notifications,
   voice: Voice,

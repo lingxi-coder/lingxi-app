@@ -3,6 +3,7 @@
     {
       "source": "apps/firebase",
       "codebase": "backend",
+      "predeploy": ["sh \"$PROJECT_DIR/apps/firebase/scripts/build-provider-usage.sh\""],
       "runtime": "nodejs22",
       "ignore": [
         "node_modules",

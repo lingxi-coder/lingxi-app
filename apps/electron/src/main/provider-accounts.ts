@@ -1,4 +1,6 @@
 import { providerById, type ProviderDefinition } from '../shared/providers.js';
+import type { AccountLimitWindows, ProviderHistory, ReportQuery, UsageReport } from '../../../../packages/usage/model.js';
+import { DesktopProviderUsage } from './provider-usage.js';
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -248,6 +250,9 @@ export class DesktopProviderAccounts {
     configuredApiBinding?: (providerId: string, bindingId: string) => boolean | Promise<boolean>;
     providerDefinition?: (bindingId: string) => ProviderDefinition | undefined;
     accountHome?: () => Promise<string>;
+    customProfiles?: () => Promise<unknown>;
+    queryHistory?: (query: ReportQuery) => Promise<ProviderHistory>;
+    queryLimits?: (grant: { accessToken: string; organizationId?: string; fedramp: boolean }) => Promise<AccountLimitWindows>;
     withAccountMutationLock?: <T>(reference: string, operation: () => Promise<T>) => Promise<T>;
     registry: (request: ProviderAccountCommand, credentialPresence?: string[]) => Promise<ProviderAccountSnapshot>;
     broker: ProviderCredentialBroker;
@@ -257,7 +262,14 @@ export class DesktopProviderAccounts {
     publishVersions: (versions: readonly ProviderAccountCredentialVersion[]) => Promise<void>;
     probe: (account: ProviderAccountMetadata, credential: ProviderAccountCredential) => Promise<void>;
     onCredentialDiagnostic?: (event: { accountId: string; identityGeneration: number; stage: string; outcome: string; code?: string; healthReason?: string }) => void;
-  }) {}
+  }) {
+    this.usage = new DesktopProviderUsage({
+      directory: () => this.snapshot(), customProfiles: options.customProfiles, accountHome: options.accountHome,
+      definition: options.providerDefinition, history: options.queryHistory, limits: account => this.readLimits(account),
+    });
+  }
+  private readonly usage: DesktopProviderUsage;
+
   private track<T>(operation: Promise<T>): Promise<T> {
     this.pending.add(operation);
     void operation.then(() => this.pending.delete(operation), () => this.pending.delete(operation));
@@ -490,13 +502,28 @@ export class DesktopProviderAccounts {
   /** Load one saved API-key binding without probing or refreshing other accounts. */
   launchApiKeyAccount(accountId: string, providerId: string, executionBindingId: string): Promise<ProviderAccountLaunch> {
     if (this.closing) return Promise.reject(new Error('Provider accounts are shutting down.'));
-    return this.track(this.loadForRuntime({ accountId, providerId, executionBindingId }));
+    return this.track(this.loadForRuntime({ accountId, providerId, executionBindingId, authKind: 'api_key' }));
   }
-  private async loadForRuntime(selected?: Pick<ProviderAccountMetadata, 'accountId' | 'providerId' | 'executionBindingId'>): Promise<ProviderAccountLaunch> {
+  async usageAccounts(): Promise<Pick<UsageReport, 'accounts' | 'providers' | 'providersUnavailable'>> {
+    return this.usage.usageAccounts();
+  }
+
+  queryUsage(query: ReportQuery): Promise<ProviderHistory> { return this.usage.queryUsage(query); }
+
+  private async readLimits(account: ProviderAccountMetadata) {
+    if (this.closing || account.executionBindingId !== CODEX_PROVIDER_ID || !this.options.queryLimits) throw new Error('Limits unavailable.');
+    const launch = await this.track(this.loadForRuntime(account));
+    const credential = launch.providerAccountCredentials[account.accountId];
+    if (credential?.kind.kind !== 'oauth' || credential.identity_generation !== account.identityGeneration) throw new Error('Account changed.');
+    const { access_token, organization_id, fedramp } = credential.kind;
+    return this.options.queryLimits({ accessToken: access_token, organizationId: organization_id ?? undefined, fedramp: Boolean(fedramp) });
+  }
+
+  private async loadForRuntime(selected?: Pick<ProviderAccountMetadata, 'accountId' | 'providerId' | 'executionBindingId' | 'authKind'>): Promise<ProviderAccountLaunch> {
     const providerAccounts = selected ? await this.options.registry({ action: 'list', expectedRevision: 0 }) : await this.snapshot();
     const providerAccountCredentials: Record<string, RuntimeProviderAccountCredential> = Object.create(null);
     const eligible = (account: ProviderAccountMetadata) => account.enabled && (!selected || account.accountId === selected.accountId
-      && account.providerId === selected.providerId && account.executionBindingId === selected.executionBindingId && account.authKind === 'api_key');
+      && account.providerId === selected.providerId && account.executionBindingId === selected.executionBindingId && account.authKind === selected.authKind);
     for (const account of providerAccounts.accounts.filter(eligible)) {
       if (providerAccounts.health.find(h => h.accountId === account.accountId)?.reason === 'credential_update_pending') {
         this.options.onCredentialDiagnostic?.({ accountId: account.accountId, identityGeneration: account.identityGeneration, stage: 'snapshot', outcome: 'skipped', healthReason: 'credential_update_pending' });
@@ -525,7 +552,7 @@ export class DesktopProviderAccounts {
           let stored = parseStoredCredential(raw);
           stage = 'identity';
           if (stored.identity_generation !== account.identityGeneration) throw new Error('Credential identity changed. Reconnect this account.');
-          if (selected && stored.kind.kind !== 'api_key') throw new Error('The selected account no longer has an API key.');
+          if (selected && stored.kind.kind !== selected.authKind) throw new Error('The selected account authentication changed.');
           if (stored.kind.kind === 'oauth') {
             stage = 'token_refresh';
             const session = await this.options.tokens.current(reference, lockHeld);

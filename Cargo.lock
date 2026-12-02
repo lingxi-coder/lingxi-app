@@ -815,6 +815,7 @@ dependencies = [
  "platform-windows",
  "plugin",
  "provider-config",
+ "provider-usage",
  "remote-control-client",
  "secret",
  "serde",
@@ -1079,6 +1080,15 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "chrono"
+version = "0.4.45"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]
@@ -4122,6 +4132,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lingxi-provider-reports"
+version = "0.1.0"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=f990d302873f7aec4ef55f161a5ad7c844594301#f990d302873f7aec4ef55f161a5ad7c844594301"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "lingxi-reqwest"
 version = "0.12.29"
 source = "git+https://github.com/lingxi-coder/llm-client.git?rev=ad1d8375640129acb7f4e03207170e5159732af0#ad1d8375640129acb7f4e03207170e5159732af0"
@@ -6416,6 +6437,20 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "provider-usage"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "lingxi-llm-client",
+ "lingxi-provider-reports",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
 ]
 
 [[package]]

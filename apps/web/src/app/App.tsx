@@ -9,7 +9,6 @@ import {
   ApiKeysPage,
   BillingPage,
   ConsoleOverviewPage,
-  UsagePage,
 } from '../pages/ConsolePages';
 import { DownloadPage, HomePage, PricingPage } from '../pages/PublicPages';
 import { PublicLayout } from '../layouts/PublicLayout';
@@ -19,6 +18,8 @@ import { usePersistentState } from './usePersistentState';
 import { isRemoteRoute, parseChatRoute, parseServiceRoute, useRouter } from './router';
 import { useTheme } from './useTheme';
 
+const loadUsagePage = () => import('../pages/UsagePage');
+const UsagePage = lazy(loadUsagePage);
 const AdminModelsPage = lazy(() => import('../pages/AdminModelsPage'));
 const DocsPage = lazy(async () => {
   const [page] = await Promise.all([import('../pages/DocsPage'), import('../docs.css')]);
@@ -53,7 +54,7 @@ export function App() {
   const teams = route === '/teams' || route === '/teams/join';
   const friends = route === '/friends' || route === '/friends/add';
   const services = route === '/services' || route.startsWith('/services/');
-  const preparePage = chat ? workspacePages.chat : remote ? workspacePages.remote : (inbox || route === '/projects') ? workspacePages.inbox
+  const preparePage = route === '/console/usage' ? loadUsagePage : chat ? workspacePages.chat : remote ? workspacePages.remote : (inbox || route === '/projects') ? workspacePages.inbox
     : teams ? workspacePages.teams : friends ? workspacePages.friends : services ? workspacePages.services : undefined;
   const [catalog, setCatalog] = useState<{ locale: Locale; failed: boolean }>();
   const [languageSwitchFailed, setLanguageSwitchFailed] = useState(false);
@@ -106,6 +107,8 @@ export function App() {
       document.title = friendsBadge ? `(${friendsBadge}) ${title}` : title;
     } else if (isRemoteRoute(route) || route === '/login/remote') {
       document.title = locale === 'zh' ? '灵犀远控 — LingXi Remote' : 'LingXi Remote';
+    } else if (route === '/console/usage') {
+      document.title = locale === 'zh' ? '用量 — 灵犀 LingXi' : 'Usage — LingXi';
     } else if (!route.startsWith('/docs')) {
       document.title = route === '/privacy' ? (locale === 'zh' ? '隐私政策 — 灵犀 LingXi' : 'Privacy policy — LingXi')
         : route === '/data-deletion' ? (locale === 'zh' ? '数据与账号删除 — 灵犀 LingXi' : 'Data and account deletion — LingXi')
@@ -187,7 +190,7 @@ export function App() {
 
   if (route.startsWith('/console')) {
     const content = route === '/console/usage'
-      ? <UsagePage locale={locale} region={region} />
+      ? <Suspense fallback={<p>{locale === 'zh' ? '正在读取用量…' : 'Loading usage…'}</p>}><UsagePage locale={locale} /></Suspense>
       : route === '/console/api-keys'
         ? <ApiKeysPage locale={locale} />
         : route === '/console/billing'

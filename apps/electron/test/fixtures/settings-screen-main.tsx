@@ -161,9 +161,31 @@ function Fixture() {
     setProviderSettingsApplyPending(false);
   }, []);
 
-  const providerAccounts = useMemo(() => providerAccountsMock({ changed: setProviderAccountSnapshot, write: async providerId => {
+  const providerAccounts = useMemo(() => ({ ...providerAccountsMock({ changed: setProviderAccountSnapshot, write: async providerId => {
     if (failNextCredential.current) { failNextCredential.current = false; throw new Error('Simulated credential storage failure'); }
     setCredentialWrites(values => [...values, providerId]);
+  } }), queryUsage: async (query: import('../../../../packages/usage/model').ReportQuery) => {
+    if (query.provider !== 'anthropic' || query.managementCredential !== 'usage-test' || query.apiKeyId !== 'key_fixture') throw new Error('Unexpected report request');
+    return { state: 'available' as const, scope: 'api_key' as const, scopeId: query.apiKeyId, observedAt: Date.now(),
+      days: [{day: new Date().toISOString().slice(0,10), provider: query.provider, input: 881, output: 12, cacheRead: 51, cacheWrite: 7}] };
+  }, usage: async () => {
+    const now = Date.now(), day = 86_400_000;
+    const providers = ['openai', 'anthropic', 'local'].map((id, p) => ({
+      id, name: ['OpenAI', 'Anthropic', 'Local'][p]!, reporting: p < 2 ? 'admin' as const : null,
+      ...(p < 2 ? { history: { state: 'available' as const, scope: 'organization' as const, observedAt: now,
+        days: Array.from({ length: 12 }, (_, i) => {
+          const n = (1 + (i * 7 + p * 3) % 11) * 1000;
+          return { day: new Date(now - i * day).toISOString().slice(0, 10), provider: id,
+            input: n * 4, output: n / 2, cacheRead: n * 2, cacheWrite: p ? n / 4 : null };
+        }) } } : {}),
+    }));
+    return { observedAt: now, providers: [...providers, { id:'archive', name:'Archived report', reporting:null,
+      history:{state:'available' as const,scope:'project' as const,observedAt:now-12*day,coveredFrom:now-25*day,coveredUntil:now-12*day,
+        days:[{day:new Date(now-13*day).toISOString().slice(0,10),provider:'archive',input:null,output:731,cacheRead:null,cacheWrite:null}]}
+    }],
+      accounts: [{ id: 'pro', provider: 'OpenAI', name: 'ChatGPT Pro', state: 'ready' as const,
+        week: { usedPercent: 68, resetsAt: now + 2 * day }, month: { usedPercent: 31, resetsAt: now + 12 * day } }],
+    };
   } }), []);
   const bridge = {
     projectSettings,

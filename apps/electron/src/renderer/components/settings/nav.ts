@@ -1,4 +1,5 @@
-import { tr } from '../../i18n/locale';
+import { currentLocale, tr } from '../../i18n/locale';
+import { usageCopy } from '../../../../../../packages/usage/strings';
 export interface NavPage {
   id: string;
   label: string;
@@ -24,6 +25,7 @@ export interface NavPage {
 export const SETTINGS_NAV: NavPage[] = [
   { id: 'general', label: '通用', group: '个人', icon: 'cog', needsEngine: false, layered: false, searchKeys: ['general', '通用'], implemented: true },
   { id: 'account', label: '账户', group: '个人', icon: 'key', needsEngine: false, layered: false, searchKeys: ['account', 'auth', 'login', 'logout', 'credential', '凭据', 'secure storage'], implemented: true },
+  { id: 'usage', label: '用量', group: '个人', icon: 'activity', needsEngine: false, layered: false, searchKeys: ['usage', '用量', '配额', '额度', 'limit', 'quota', 'token', 'cache', '缓存', 'API key'], implemented: true },
   { id: 'appearance', label: '外观', group: '个人', icon: 'sun', needsEngine: false, layered: false, searchKeys: ['theme', '主题', '外观', 'appearance', 'dark', 'light', 'system'], implemented: true },
   { id: 'notifications', label: '通知', group: '个人', icon: 'bell', needsEngine: false, layered: false, searchKeys: ['notification', '通知', 'idle', 'permission', '权限', 'inputNeededNotifEnabled', 'taskCompleteNotifEnabled', 'messageIdleNotifThresholdMs'], implemented: true },
   { id: 'voice', label: '语音', group: '个人', icon: 'mic', needsEngine: false, layered: false, searchKeys: ['voice', '语音', 'tts', 'stt', 'rate'], implemented: true },
@@ -77,6 +79,7 @@ const NAV_LABEL_KEYS: Record<string, string> = {
   skills: 'settings_title_skills', mcp: 'settings_mcp_servers', plugins: 'desktop_plugins', diagnostics: 'desktop_diagnostics', about: 'settings_group_about',
 };
 export function navPageLabel(page: NavPage): string {
+  if (page.id === 'usage') return usageCopy(currentLocale()).title;
   return NAV_LABEL_KEYS[page.id] ? tr(NAV_LABEL_KEYS[page.id]!) : page.label;
 }
 export function navGroupLabel(group: NavPage['group']): string {

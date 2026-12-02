@@ -40,6 +40,7 @@ import { createDatasetAgentTurn, firestoreDatasetTurns } from './dataset-agent-t
 import { createDatasetGateway } from './dataset-product.mjs';
 import { createBotReportData } from './bot-report-data.mjs';
 import { createTeamMarketEligibilityHandler, TeamMarketEligibilityStore } from './team-market-eligibility.mjs';
+import { LlmUsageStore } from './llm-usage.mjs';
 import { createLlmHandler } from './llm-api.mjs';
 import { VaultStore, parseKeyring } from './llm-vault.mjs';
 import { serveStreaming } from './llm-http.mjs';
@@ -434,6 +435,7 @@ export const marketTeamEligibility = onRequest({ region: 'us-central1', minInsta
 const vaultKey = defineSecret('provider-vault-key');
 let vaultKeyring;
 const vault = new VaultStore(teamsDb, () => (vaultKeyring ??= parseKeyring(vaultKey.value())));
+const llmUsage = new LlmUsageStore(teamsDb);
 const llmChat = createChat({ vault, transport: upstreamTransport() });
 const datasetTurn = datasetGateway && process.env.LINGXI_DATASET_WEB_AGENT === '1' ? createDatasetAgentTurn({
   turns: firestoreDatasetTurns(teamsDb),
@@ -441,7 +443,7 @@ const datasetTurn = datasetGateway && process.env.LINGXI_DATASET_WEB_AGENT === '
   data: (uid, token, body, signal) => datasetGateway.datasets(teamsDb, { uid }, token, body, signal),
 }) : undefined;
 const llmHandler = createLlmHandler({
-  vault, chat: llmChat.chat, test: llmChat.test, datasetTurn,
+  vault, chat: llmChat.chat, test: llmChat.test, datasetTurn, usage: llmUsage,
   verifyToken: token => getAuth(app).verifyIdToken(token, true),
   origins: browserOrigins,
   observe: entry => info('llm.request', entry),

@@ -237,7 +237,21 @@ const visibleHumanKinds = new Set(['text', 'status', 'question', 'task_ref', 'ap
 export function isHumanInboxMessage(message) {
   return message?.author?.kind === 'user' && !message.recalled && visibleHumanKinds.has(message.kind);
 }
+
+export function isBotInboxResult(message) {
+  return message?.author?.kind === 'shared_bot' && !message.recalled &&
+    typeof message.deliveryId === 'string' && typeof message.taskId === 'string';
+}
+
+export function isChannelPublication(message, conversation) {
+  if (conversation.kind !== 'channel' || message?.kind !== 'text' || message.recalled) return false;
+  if (message.author?.kind === 'task') return typeof message.resourceGrant === 'string';
+  return message.author?.kind === 'shared_bot' && message.taskId === undefined &&
+    message.waitId === undefined && message.deliveryId === undefined;
+}
+
 export function messageEvent(m, uid, conversation, reply, mentionUids) {
+  if (isChannelPublication(m, conversation)) return { cursor: m.seq, kind: 'message', mention: false };
   if (!isHumanInboxMessage(m) || m.author.uid === uid) return null;
   const mention = mentionUids ? mentionUids.has(uid) : messageMentionRecipients(m).includes(uid);
   return {

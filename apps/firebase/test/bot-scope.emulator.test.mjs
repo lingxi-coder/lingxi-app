@@ -56,7 +56,7 @@ beforeEach(async () => {
   for (const name of ['teams', 'users', 'datasetV2']) await db.recursiveDelete(db.collection(name));
   now = Date.UTC(2026, 10, 24); teams = new TeamsStore(db, () => now); store = new SharedBotsStore(db, () => now); messages = new TeamMessagesStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Scope test' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const actor of [member, other]) await teams.execute(actor, { action: 'join', code, requestId: `join_${actor.uid}` });
   await execute('publishSharedBot', publication(botId, host, 1));
   await execute('heartbeatDeployment', { ...host, ready: true });

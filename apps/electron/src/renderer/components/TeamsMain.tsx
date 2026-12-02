@@ -1,31 +1,25 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import type { TeamMember } from '../../../../../packages/teams';
 import { InviteFriendsDialog, InviteNotice, MemberFriendDialog } from '../../../../../packages/teams/friend-dialogs';
 import { HostedServices, type HostedServicesProps } from '../../../../../packages/teams/HostedServices';
 import { serviceLink, type HostedServicesApi } from '../../../../../packages/teams/hosted-service';
-import { ChannelJoinDialog } from '../../../../../packages/teams/ChannelManagement';
 import type { ChannelInvite } from '../../../../../packages/teams/channel-settings';
 import type { ChannelPostTarget } from '../../../../../packages/teams/share';
+import { useTeamsText } from '../../../../../packages/teams/i18n';
 import { DesktopTeamVoice } from './DesktopTeamVoice';
 import { TeamConversationView } from '../../../../../packages/teams/TeamConversationView';
-import { TeamSettingsDialog } from '../../../../../packages/teams/TeamSettingsDialog';
 import { TeamSettingsSurface, type TeamsPanel } from '../../../../../packages/teams/TeamSettingsSurface';
 import type { UseFriends } from '../../../../../packages/teams/useFriendsWorkspace';
 import type { UseTeams } from '../../../../../packages/teams/useTeamsWorkspace';
-import type { RenderMarkdown } from '../../../../../packages/teams/ui';
+import { Dialog } from '../../../../../packages/teams/ui';
 import { tr } from '../i18n/locale';
-import { MarkdownContent } from './MarkdownContent';
 import { renderTeamAvatar } from './TeamAvatar';
+import { renderTeamMarkdown } from './TeamMarkdown';
 import { TeamsSignIn } from './TeamsSignIn';
 import type { InboxNoticeTarget } from '../../../../../packages/inbox/contracts';
 
-/**
- * A shared Bot's messages and documents are another person's output, so they go through the same renderer as the
- * assistant's chat messages (code blocks, tables, Mermaid, sanitized links) with the two things that renderer can
- * switch on for trusted content left off: raw HTML (`trustedHtml`) and Bot-proposal cards (`botProposals`). Links are
- * limited to http(s) (`externalLinksOnly`): no app-internal mention links that open local files, no relative paths.
- */
-export const renderTeamMarkdown: RenderMarkdown = text => <MarkdownContent text={text} trustedHtml={false} botProposals={false} externalLinksOnly />;
+const TeamSettingsDialog = lazy(() => import('../../../../../packages/teams/TeamSettingsDialog').then(module => ({ default: module.TeamSettingsDialog })));
+const ChannelJoinDialog = lazy(() => import('../../../../../packages/teams/ChannelManagement').then(module => ({ default: module.ChannelJoinDialog })));
 
 /**
  * The Teams page: the open conversation and its settings window. The sidebar
@@ -34,18 +28,22 @@ export const renderTeamMarkdown: RenderMarkdown = text => <MarkdownContent text=
  * A member of the team can be added as a friend (D15) and, by a manager, friends can be invited to it (D26) once the window has a
  * Friends workspace. `locale` orders the friends of the picker as the Friends list is ordered (D5).
  */
-export function TeamsMain({ teams, friends, locale, panel, services, inboxTarget, notificationTarget, sharedPost, onExitPost, channelInvite, onChannelInviteHandled, onCloseServices, onVisibleService }: { teams: UseTeams; friends: UseFriends; locale: string;
+export function TeamsMain({ teams, friends, locale, panel, services, inboxTarget, notificationTarget, sharedPost, onExitPost,
+  channelInvite, channelInviteVisible, channelTeamCode, isCurrentChannelInvite, onChannelInviteHandled, onChannelInviteDismissed,
+  onChannelTeamCodeUsed, onResumeChannelInvite, onCloseServices, onVisibleService }: { teams: UseTeams; friends: UseFriends; locale: string;
   panel: TeamsPanel;
   inboxTarget?: { serviceId: string; sessionId: string };
   onVisibleService?: HostedServicesProps['onVisibleSession'];
   notificationTarget?: InboxNoticeTarget;
   sharedPost?: ChannelPostTarget; onExitPost?(): void;
-  channelInvite?: ChannelInvite; onChannelInviteHandled?(): void;
+  channelInvite?: ChannelInvite; channelInviteVisible?: boolean; channelTeamCode?: string; isCurrentChannelInvite?(invite: ChannelInvite): boolean;
+  onChannelInviteHandled?(): void; onChannelInviteDismissed?(): void; onChannelTeamCodeUsed?(): void; onResumeChannelInvite?(): void;
   /** Bot services are shown in place of the Team. */ services: boolean; onCloseServices(): void }) {
   const { workspace, snapshot, signedIn } = teams;
-  const [adding, setAdding] = useState<{ teamId: string; member: TeamMember }>();
+  const t = useTeamsText(locale);
+  const [adding, setAdding] = useState<{ scope: string; member: TeamMember }>();
   const [inviting, setInviting] = useState<string>();
-  const [invited, setInvited] = useState<string[]>();
+  const [invited, setInvited] = useState<{ scope: string; names: string[] }>();
   // One object for as long as the account's workspace lives: the services page reads again whenever it changes.
   const servicesApi = useMemo<HostedServicesApi | undefined>(() => {
     const api = workspace?.api;
@@ -66,28 +64,49 @@ export function TeamsMain({ teams, friends, locale, panel, services, inboxTarget
       </div>
     </div>
   );
-  const addFriend = friends.workspace ? (member: TeamMember) => setAdding({ teamId: snapshot.selectedTeamId, member }) : undefined;
-  const status = invited ? <InviteNotice names={invited} locale={locale} onDone={() => setInvited(undefined)} /> : null;
+  const memberScope = JSON.stringify([snapshot.uid, snapshot.team?.id, snapshot.team?.generation]);
+  const addingCurrent = adding?.scope === memberScope && snapshot.directory.some(member =>
+    member.uid === adding.member.uid && member.generation === adding.member.generation) ? adding : undefined;
+  const currentInvite = inviting === memberScope;
+  const currentChannelInvite = channelInviteVisible === false ? undefined : channelInvite;
+  const dismissChannelInvite = onChannelInviteDismissed ?? onChannelInviteHandled;
+  const addFriend = friends.workspace ? (member: TeamMember) => setAdding({ scope: memberScope, member }) : undefined;
+  const status = invited?.scope === memberScope ? <InviteNotice names={invited.names} locale={locale} onDone={() => setInvited(undefined)} /> : null;
+  const loading = <p role="status">{t('teams_loading')}</p>;
+  const panelTitle = t(panel.scope === 'team' ? 'tw_team_settings'
+    : snapshot.conversation?.kind === 'channel' ? 'tw_channel_settings' : 'tw_conversation_settings');
   return (
     <div className="teams-page">
-      <TeamSettingsSurface controller={panel} panel={panel.open ? <TeamSettingsDialog controller={panel} workspace={workspace} snapshot={snapshot} locale={locale}
-        renderAvatar={renderTeamAvatar} status={status} onAddFriend={addFriend} onInviteFriends={friends.workspace ? () => setInviting(snapshot.selectedTeamId) : undefined} /> : undefined}>
+      <TeamSettingsSurface controller={panel} panel={panel.open ? <Suspense fallback={<div className="tw-scope">
+        <Dialog id={panel.id} title={panelTitle} closeLabel={t('common_close')} onClose={panel.close}>{loading}</Dialog>
+      </div>}>
+        <TeamSettingsDialog controller={panel} workspace={workspace} snapshot={snapshot} locale={locale}
+          renderAvatar={renderTeamAvatar} status={status} onAddFriend={addFriend} onInviteFriends={friends.workspace ? () => setInviting(memberScope) : undefined} />
+      </Suspense> : undefined}>
         <div className="teams-conversation">
           {!panel.open ? status : null}
+          {channelInvite && !currentChannelInvite && onResumeChannelInvite ? <button type="button" className="tw-link" onClick={onResumeChannelInvite}>{t('teams_settings_resume_channel_invite')}</button> : null}
           <DesktopTeamVoice><TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown}
             sharedPostId={sharedPost && sharedPost.teamId === snapshot.team?.id && sharedPost.conversationId === snapshot.conversation?.id ? sharedPost.postId : undefined} onExitPost={onExitPost}
-            panelId={panel.id} settingsInDialog covered={panel.open || !!adding || !!inviting || !!channelInvite}
+            panelId={panel.id} settingsInDialog covered={panel.open || !!addingCurrent || currentInvite || !!currentChannelInvite}
             onOpenTeamSettings={opener => panel.show({ scope: 'team', teamId: snapshot.selectedTeamId }, opener)}
             detailsOpen={panel.open} onToggleDetails={opener => {
               if (snapshot.conversation) panel.toggle({ scope: 'conversation', teamId: snapshot.selectedTeamId, conversationId: snapshot.conversation.id }, opener);
             }} /></DesktopTeamVoice>
         </div>
       </TeamSettingsSurface>
-      {channelInvite && onChannelInviteHandled ? <ChannelJoinDialog key={channelInvite.code} workspace={workspace} snapshot={snapshot} locale={locale} invite={channelInvite} onClose={onChannelInviteHandled} /> : null}
-      {adding && friends.workspace && adding.teamId === snapshot.selectedTeamId ? <MemberFriendDialog workspace={friends.workspace} locale={locale} teamId={adding.teamId} member={adding.member}
-        renderAvatar={renderTeamAvatar} onClose={() => setAdding(undefined)} /> : null}
-      {inviting && friends.workspace && snapshot.team?.id === inviting ? <InviteFriendsDialog workspace={friends.workspace} locale={locale} team={snapshot.team} members={snapshot.directory}
-        renderAvatar={renderTeamAvatar} refreshMembers={() => void workspace.refresh()} onClose={names => { setInviting(undefined); setInvited(names.length ? names : undefined); }} /> : null}
+      {currentChannelInvite && dismissChannelInvite ? <Suspense fallback={<div className="tw-scope">
+        <Dialog title={t('teams_settings_channel_join')} closeLabel={t('common_close')} onClose={dismissChannelInvite}>{loading}</Dialog>
+      </div>}>
+        <ChannelJoinDialog key={currentChannelInvite.code} workspace={workspace} snapshot={snapshot} locale={locale} invite={currentChannelInvite}
+          teamCode={channelTeamCode} friendsWorkspace={friends.workspace} onTeamCodeUsed={onChannelTeamCodeUsed}
+          isCurrent={isCurrentChannelInvite ? () => isCurrentChannelInvite(currentChannelInvite) : undefined}
+          onClose={dismissChannelInvite} onJoined={onChannelInviteHandled} />
+      </Suspense> : null}
+      {addingCurrent && friends.workspace && snapshot.team ? <MemberFriendDialog key={memberScope} workspace={friends.workspace} locale={locale} teamId={snapshot.team.id} member={addingCurrent.member}
+        renderAvatar={renderTeamAvatar} onClose={() => setAdding(current => current === addingCurrent ? undefined : current)} /> : null}
+      {currentInvite && friends.workspace && snapshot.team ? <InviteFriendsDialog key={memberScope} workspace={friends.workspace} locale={locale} team={snapshot.team} members={snapshot.directory}
+        renderAvatar={renderTeamAvatar} refreshMembers={() => void workspace.refresh()} onClose={names => { setInviting(undefined); setInvited(names.length ? { scope: memberScope, names } : undefined); }} /> : null}
     </div>
   );
 }

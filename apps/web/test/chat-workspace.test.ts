@@ -5,6 +5,8 @@ import { createElement } from 'react';
 import type { InboxItem } from '../../../packages/inbox/contracts';
 import { agentGroup, ChatSidebar } from '../src/chat/ChatSidebar';
 import { destinationOf, isOpen, sectionOf } from '../src/chat/routeFromInbox';
+import { loadTeamsCatalog } from '../src/teams/locale';
+import { loadTeamsModule } from './support/loadTeamsModule';
 
 const renderer = createRequire(import.meta.url)('react-test-renderer');
 const textOf = (node: any): string => typeof node === 'string' ? node : (node?.children ?? []).map(textOf).join('');
@@ -37,6 +39,33 @@ test('older rows without a conversation kind stay under Teams', () => {
   assert.equal(sectionOf(row('team', 'T1', 'C1')), 'teams');
 });
 
+test('a Team or Friend route never mounts the previous conversation while selecting its target', () => {
+  const { TeamPane } = loadTeamsModule<typeof import('../src/chat/panes/TeamPane')>(new URL('../src/chat/panes/TeamPane.tsx', import.meta.url).pathname);
+  const { FriendPane } = loadTeamsModule<typeof import('../src/chat/panes/FriendPane')>(new URL('../src/chat/panes/FriendPane.tsx', import.meta.url).pathname);
+  const requests: string[] = [];
+  const teams = {
+    workspace: { openConversation: (_team: string, id: string) => requests.push(id) },
+    snapshot: { uid: 'alice', teams: [{ id: 'design' }], selectedTeamId: 'design', selectedConversationId: 'room-a',
+      conversation: { id: 'room-a' }, conversations: [{ id: 'room-a' }, { id: 'room-b' }] },
+  } as unknown as Parameters<typeof TeamPane>[0]['teams'];
+  const friends = {
+    workspace: { openChat: (uid: string) => requests.push(uid) },
+    snapshot: { page: 'chat', chat: { uid: 'bob' } },
+  } as unknown as Parameters<typeof FriendPane>[0]['friends'];
+  let tree: ReturnType<typeof renderer.create>;
+  renderer.act(() => {
+    tree = renderer.create(createElement('div', null,
+      createElement(TeamPane, { teams, teamId: 'design', conversationId: 'room-b', locale: 'en', onFollow() {} }),
+      createElement(FriendPane, { friends, uid: 'dana', locale: 'en' }),
+    ));
+  });
+  try {
+    assert.deepEqual(requests, ['room-b', 'dana']);
+    assert.equal(tree!.root.findAll((node: any) => node.type === 'div' && node.props.role === 'status').length, 2);
+    assert.match(textOf(tree!.toJSON()), /Loading/);
+  } finally { renderer.act(() => tree!.unmount()); }
+});
+
 test('Agent chats are grouped by local day', () => {
   const now = new Date(2026, 10, 18, 15).getTime();
   assert.equal(agentGroup(new Date(2026, 10, 18, 1).getTime(), now), 'today');
@@ -45,7 +74,8 @@ test('Agent chats are grouped by local day', () => {
   assert.equal(agentGroup(new Date(2026, 9, 1).getTime(), now), 'earlier');
 });
 
-test('the sidebar lists each section, marks the open chat and unread, and opens rows', () => {
+test('the sidebar lists each section, marks the open chat and unread, and opens rows', async () => {
+  await loadTeamsCatalog('en');
   const opened: unknown[] = [];
   const at = new Date('2026-11-28T18:05:00Z');
   const rows = [

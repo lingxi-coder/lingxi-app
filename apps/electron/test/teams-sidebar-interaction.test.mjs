@@ -31,6 +31,14 @@ test('DM settings and Add Friend open over the chat and return focus to their tr
   assert.equal((await runFixture({ LINGXI_TEST_FRIEND_SETTINGS: '1' })).friendSettings, true);
 });
 
+test('Team and Channel invitations from Unified Inbox Home open the latest confirmation without joining', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_TEAM_INVITE_INBOX: '1' })).unifiedInboxTeamInvite, true);
+});
+
+test('Desktop opens Friend links from Inbox Home, fences a delayed row, and links to older rooms in the current Team', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_COLLABORATION_ROUTING: '1' })).collaborationRouting, true);
+});
+
 async function runFixture(fixtureEnv = {}) {
   const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const fixtureRoot = join(root, 'test/fixtures');

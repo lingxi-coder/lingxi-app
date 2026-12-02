@@ -28,3 +28,43 @@ test('Teams response from a prior account is discarded', async context => {
   await sending; uid = 'bob'; changed?.(); release(Response.json({ teamId: 'request01' }));
   await assert.rejects(operation, /INVALID_SESSION/u); service.close();
 });
+
+test('Desktop restores an index listener on the cached SDK session and cancels retries on account reset', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ teams: [] }));
+  let epoch = 0, changed = () => {};
+  const service = new TeamsService({ snapshot: () => ({ user: { uid: 'alice' } }), sessionEpoch: () => epoch,
+    getIdToken: async () => 'synthetic-token', onChanged(callback) { changed = callback; return () => {}; } }, {});
+  context.after(() => service.close());
+  const watches: { snapshot(cached: boolean): void; fail(): void; stops: number }[] = [];
+  Object.assign(service, {
+    session: { db: {}, close: async () => {} },
+    sdk: { collection: (_db: unknown, ...path: string[]) => path, onSnapshot(path: string[], _options: unknown,
+      next: (snapshot: { metadata: { fromCache: boolean } }) => void, fail: () => void) {
+      assert.deepEqual(path, ['users', 'alice', 'teams']);
+      const watch = { snapshot: (fromCache: boolean) => next({ metadata: { fromCache } }), fail, stops: 0 };
+      watches.push(watch);
+      return () => { watch.stops++; };
+    } },
+  });
+  const events: (boolean | undefined)[] = [];
+  service.onChanged(change => events.push(change.invalidated));
+  assert.deepEqual(await service.list('alice'), { teams: [] });
+  watches[0]!.fail();
+  assert.equal(watches[0]!.stops, 1);
+  await service.list('alice');
+  context.mock.timers.tick(999);
+  assert.equal(watches.length, 1);
+  context.mock.timers.tick(1);
+  watches[0]!.snapshot(false); watches[1]!.snapshot(true);
+  assert.deepEqual(events, [true]);
+  watches[1]!.snapshot(false); watches[1]!.snapshot(false);
+  assert.deepEqual(events, [true, false, false]);
+
+  watches[1]!.fail();
+  epoch++; changed();
+  watches[1]!.snapshot(false);
+  context.mock.timers.tick(60_000);
+  assert.equal(watches.length, 2);
+  assert.deepEqual(events, [true, false, false, true, true]);
+});

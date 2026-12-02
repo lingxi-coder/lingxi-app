@@ -44,16 +44,18 @@ test('a shared team conversation opens in its own team only; a Bot opens the vie
   if (chat.kind === 'pair' || bot.kind === 'pair') throw new Error('unexpected');
 
   const card = { sharedBotId: 'helper' } as any;
-  const base = { loading: false, uid: 'me', selectedTeamId: 'other', botsLoaded: false, messagingConnecting: true, teams: [{ id: 'design' }, { id: 'other' }], bots: [], conversations: [] };
+  const base = { loading: false, uid: 'me', selectedTeamId: 'other', botsLoaded: false, messagingConnecting: true, offline: false, teams: [{ id: 'design' }, { id: 'other' }], bots: [], conversations: [] };
   assert.deepEqual(teamLinkStep(chat, { ...base, loading: true }), { step: 'wait' });
   assert.deepEqual(teamLinkStep(chat, { ...base, teams: [{ id: 'other' }] }), { step: 'unavailable' }, 'never another team');
   assert.deepEqual(teamLinkStep(chat, base), { step: 'open', teamId: 'design', conversationId: 'c1' });
   assert.deepEqual(teamLinkStep(bot, base), { step: 'team', teamId: 'design' }, 'a Bot link selects the team, keeping its remembered conversation');
   const selected = { ...base, selectedTeamId: 'design' };
-  assert.deepEqual(teamLinkStep(chat, selected), { step: 'wait' }, 'waits for the team\'s conversations');
+  assert.deepEqual(teamLinkStep(chat, selected, true), { step: 'wait' }, 'waits for the exact conversation');
   const listed = { ...selected, messagingConnecting: false };
-  assert.deepEqual(teamLinkStep(chat, listed), { step: 'unavailable' }, 'a conversation the viewer cannot see is not the team home');
-  assert.deepEqual(teamLinkStep(chat, { ...listed, conversations: [{ id: 'c1' } as any] }), { step: 'select', conversationId: 'c1' });
+  assert.deepEqual(teamLinkStep(chat, listed), { step: 'open', teamId: 'design', conversationId: 'c1' }, 'starts an exact watch even in the current team');
+  assert.deepEqual(teamLinkStep(chat, { ...listed, offline: true }, true), { step: 'wait' }, 'a cached directory does not establish absence');
+  assert.deepEqual(teamLinkStep(chat, listed, true), { step: 'unavailable' }, 'server-confirmed absence is not the team home');
+  assert.deepEqual(teamLinkStep(chat, { ...listed, conversations: [{ id: 'c1' } as any] }, true), { step: 'select', conversationId: 'c1' });
   assert.deepEqual(teamLinkStep(bot, selected), { step: 'wait' }, 'waits for the Bots and the conversations');
   const ready = { ...selected, botsLoaded: true, messagingConnecting: false };
   assert.deepEqual(teamLinkStep(bot, ready), { step: 'unavailable' }, 'a Bot no longer shared');

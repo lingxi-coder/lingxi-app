@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { TeamMessaging, applyMessageSnapshot, emptyProjection, pendingCommands, projectionKey, type MessageApi, type MessageSnapshot, type PendingCommands, type CommandStorage, type TeamConversation, type TeamMessage } from '../../../packages/teams/messages.js';
+import { TeamMessaging, applyMessageSnapshot, emptyProjection, pendingCommands, pendingPayload, projectionKey, type MessageApi, type MessageSnapshot, type PendingCommands, type CommandStorage, type TeamConversation, type TeamMessage } from '../../../packages/teams/messages.js';
+import { AccountTeamOutbox } from '../../../packages/teams/account-outbox.js';
 const scope = { teamId: 'test-team', generation: 1 }, uid = 'owner';
 const conversation: TeamConversation = { id: 'test-chat', kind: 'dm', title: 'Fixture', participants: ['user:owner'], lastSeq: 1, lastChangeSeq: 1, lastReadSeq: 0 };
 const message: TeamMessage = { id: 'message01', seq: 1, author: { kind: 'user', uid }, kind: 'text', text: 'Synthetic', createdAt: null, changeSeq: 1, changeId: 'change001' };
@@ -9,11 +10,11 @@ function memoryStorage(): CommandStorage & { records: Map<string, PendingCommand
   return { records, async load(key) { return structuredClone(records.get(key)); }, async update(key, reduce) { const value = pendingCommands(reduce(structuredClone(records.get(key)))); records.set(key, structuredClone(value)); return value; } };
 }
 const until = async (condition: () => boolean) => { const end = Date.now() + 3000; while (!condition()) { if (Date.now() > end) throw new Error('Condition timed out'); await new Promise(resolve => setTimeout(resolve, 5)); } };
-function fixture(write: MessageApi['messages'] = async () => { throw new Error('Unexpected HTTP read'); }) {
+function fixture(write: MessageApi['messages'] = async () => { throw new Error('Unexpected HTTP read'); }, conversations = [conversation]) {
   const listeners = new Set<(snapshot: MessageSnapshot) => void>();
   const api: MessageApi = { messages: write, onMessagesChanged: () => () => {}, watchMessages(current, id, next) {
     listeners.add(next);
-    queueMicrotask(() => { if (!listeners.has(next)) return; next({ uid, ...current, fromCache: false, kind: 'directory', conversations: [conversation] }); if (id) next({ uid, ...current, fromCache: false, kind: 'messages', conversationId: id, messages: [message] }); });
+    queueMicrotask(() => { if (!listeners.has(next)) return; next({ uid, ...current, fromCache: false, kind: 'directory', conversations }); if (id) next({ uid, ...current, fromCache: false, kind: 'messages', conversationId: id, messages: [message] }); });
     return () => { listeners.delete(next); };
   } };
   return { api, listeners, emit(value: MessageSnapshot) { for (const next of listeners) next(value); } };
@@ -56,6 +57,76 @@ test('initial cache waits for server confirmation; errors and timeout still sett
   assert.equal(model.connecting, false); assert.equal(model.offline, true);
   model.reconnect(); model.close(); context.mock.timers.tick(10000);
   assert.equal(model.connecting, false, 'closing cancels the pending connection period');
+});
+
+test('a terminal live listener recovers an idle conversation with bounded backoff', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const watches: Array<{ id: string; next: (value: MessageSnapshot) => void; stopped: boolean }> = [];
+  const api: MessageApi = { messages: async () => { throw new Error('Unexpected command'); }, onMessagesChanged: () => () => {},
+    watchMessages(_scope, id, next) {
+      const watch = { id, next, stopped: false };
+      watches.push(watch);
+      return () => { watch.stopped = true; };
+    } };
+  const model = new TeamMessaging(api, memoryStorage(), uid, scope);
+  context.after(() => model.close());
+  const trusted = { uid, ...scope, fromCache: false };
+  const directory: MessageSnapshot = { ...trusted, kind: 'directory', conversations: [conversation] };
+  const transcript: MessageSnapshot = { ...trusted, kind: 'messages', conversationId: conversation.id, replace: true, messages: [message] };
+  const rebases: MessageSnapshot[] = [];
+  model.onTranscriptChanged(snapshot => { if (snapshot.rebase) rebases.push(snapshot); });
+  const failed: MessageSnapshot = { ...trusted, kind: 'error', error: 'MESSAGE_LISTENER_FAILED', retryable: true };
+  const tick = (ms: number) => context.mock.timers.tick(ms);
+  await model.start();
+  model.select(conversation.id);
+  const stopped = watches.at(-1)!;
+  stopped.next(directory);
+  stopped.next(transcript);
+  assert.equal(model.offline, false);
+  stopped.next(failed);
+  stopped.next(transcript);
+  assert.equal(model.offline, true, 'late data from the failed watch is ignored');
+  assert.equal(stopped.stopped, true);
+
+  let count = watches.length;
+  for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
+    tick(delay - 1);
+    assert.equal(watches.length, count);
+    tick(1);
+    assert.equal(watches.length, ++count);
+    assert.equal(watches.at(-1)?.id, conversation.id);
+    watches.at(-1)!.next({ ...directory, fromCache: true });
+    watches.at(-1)!.next(failed);
+  }
+  tick(30000);
+  const recovered = watches.at(-1)!;
+  recovered.next(directory);
+  assert.equal(model.offline, true, 'the active transcript also needs server confirmation');
+  recovered.next({ ...transcript, fromCache: true });
+  assert.equal(rebases.length, 0);
+  recovered.next({ ...transcript, messages: [{ ...message, changeSeq: 2, text: 'After reconnect' }] });
+  assert.equal(model.offline, false);
+  assert.equal(model.state.threads[conversation.id]!.messages[0]!.text, 'After reconnect');
+  recovered.next(transcript);
+  assert.equal(rebases.length, 1, 'recovery invalidates old post pages exactly once after an authoritative head');
+  recovered.next(failed);
+  tick(1000);
+  assert.notEqual(watches.at(-1), recovered, 'a verified recovery resets the backoff');
+
+  watches.at(-1)!.next({ ...failed, retryable: false });
+  count = watches.length;
+  tick(30000);
+  assert.equal(watches.length, count, 'invalid queries stay terminal');
+  model.reconnect();
+  watches.at(-1)!.next(failed);
+  model.select('another-conversation');
+  count = watches.length;
+  tick(30000);
+  assert.equal(watches.length, count, 'switching conversations cancels the previous retry');
+  watches.at(-1)!.next(failed);
+  model.close();
+  tick(30000);
+  assert.equal(watches.length, count, 'closing cancels the selected conversation retry');
 });
 
 test('SDK message snapshots update views without any HTTP reads or durable history writes', async context => {
@@ -215,6 +286,37 @@ test('HTTP outbox survives ACK loss and restart; SDK history never enters the co
   await until(() => calls.length === 2 && !second.state.outbox.length); assert.deepEqual(calls[1], calls[0]);
 });
 
+test('an accepted message retries local retirement without replaying transport', async context => {
+  const memory = memoryStorage();
+  let fault = false, sends = 0;
+  const storage: CommandStorage = {
+    load: memory.load,
+    async update(key, reduce) {
+      const previous = await memory.load(key);
+      const next = reduce(previous);
+      if (!fault && previous?.outbox.length && !next.outbox.length) {
+        fault = true;
+        throw new Error('STORAGE_FAILED');
+      }
+      return memory.update(key, () => next);
+    },
+  };
+  const source = fixture(async () => { sends++; return {} as never; });
+  const model = new TeamMessaging(source.api, storage, uid, scope);
+  context.after(() => model.close());
+  await model.start();
+  model.select(conversation.id);
+  await until(() => !model.offline);
+  await model.queue('create', 'The server already accepted this');
+  await until(() => fault && model.error === 'STORAGE_FAILED');
+  assert.equal((await memory.load(projectionKey(uid, scope)))?.outbox.length, 1);
+  assert.equal(model.visiblePending.length, 1);
+  assert.equal(model.visiblePending[0]?.acknowledged, true);
+  await model.refresh();
+  assert.equal((await memory.load(projectionKey(uid, scope)))?.outbox.length, 0);
+  assert.equal(sends, 1);
+});
+
 test('revocation clears messages immediately even if command-journal cleanup fails', async context => {
   const source = fixture(), storage: CommandStorage = { async load() { return undefined; }, async update() { throw new Error('STORAGE_FAILED'); } };
   const model = new TeamMessaging(source.api, storage, uid, scope); context.after(() => model.close()); await model.start(); model.select(conversation.id); await until(() => !!model.state.threads[conversation.id]);
@@ -275,4 +377,299 @@ test('a departed mention recipient fails only its offline message and the outbox
   assert.equal(model.offline, false);
   assert.equal(model.state.conversations[0]?.id, conversation.id);
   assert.deepEqual(storage.records.get(projectionKey(uid, scope))?.outbox[0]?.command, first);
+});
+
+test('an unavailable channel releases only that channel and other durable sends finish', async context => {
+  const storage = memoryStorage(), other = 'other-chat', key = projectionKey(uid, scope);
+  const pending = emptyProjection(uid, scope);
+  pending.outbox = [conversation.id, other].map(conversationId => ({ command: {
+    action: 'mutate', ...scope, conversationId, operation: 'create',
+    messageId: conversationId + '-message', changeId: conversationId + '-change', text: 'Queued',
+  } }));
+  await storage.update(key, () => pending);
+  const sent: string[] = [];
+  const source = fixture(async command => {
+    assert.equal(command.action, 'mutate');
+    if (command.conversationId === conversation.id) throw new Error('CONVERSATION_REQUIRED');
+    sent.push(command.conversationId);
+    return {} as never;
+  });
+  const model = new TeamMessaging(source.api, storage, uid, scope);
+  context.after(() => model.close());
+  await model.start();
+  await until(() => sent.length === 1 && !storage.records.get(key)?.outbox.length);
+  assert.deepEqual(sent, [other]);
+  assert.equal(model.isClosed, false);
+});
+
+test('a delayed older page reconciles newer edits and removals before it enters the projection', async context => {
+  const source = fixture();
+  let finish!: (page: TeamMessage[]) => void;
+  source.api.historyPage = () => new Promise(resolve => { finish = resolve; });
+  const model = new TeamMessaging(source.api, memoryStorage(), uid, scope);
+  context.after(() => model.close());
+  await model.start(); model.select(conversation.id);
+  await until(() => !model.offline);
+  const delta = { uid, ...scope, kind: 'messages' as const, conversationId: conversation.id, fromCache: false };
+  const newest = { ...message, id: 'newest', seq: 3, changeSeq: 3 };
+  const second = { ...message, id: 'second', seq: 2, changeSeq: 2 };
+  source.emit({ ...delta, replace: true, messages: [newest] });
+  const older = model.older();
+  const edited = { ...message, changeSeq: 4, text: 'New edit' };
+  source.emit({ ...delta, replace: false, updatedIds: [message.id], removed: [second.id], messages: [edited] });
+  finish([message, second]);
+  await older;
+  assert.deepEqual(model.state.threads[conversation.id]?.messages, [edited, newest]);
+});
+
+test('a joined channel stays selected while waiting for the exact server admission generation', async context => {
+  const source = fixture();
+  const listeners: Array<(snapshot: MessageSnapshot) => void> = [];
+  source.api.watchMessages = (_scope, _id, next) => { listeners.push(next); return () => {}; };
+  const model = new TeamMessaging(source.api, memoryStorage(), uid, scope);
+  context.after(() => model.close());
+  await model.start();
+  model.select(conversation.id, true, 4);
+  const directory = (generation: number, fromCache: boolean): MessageSnapshot => ({ uid, ...scope, kind: 'directory',
+    fromCache, conversations: [{ ...conversation, channelMemberGenerations: { ['user:' + uid]: generation } }] });
+  const head: MessageSnapshot = { uid, ...scope, kind: 'messages', conversationId: conversation.id, fromCache: false,
+    replace: true, messages: [message] };
+  const first = listeners.at(-1)!;
+  first(directory(3, false));
+  first(directory(4, true));
+  first(head);
+  assert.equal(model.selected, conversation.id);
+  assert.equal(model.state.conversations.length, 0);
+  assert.deepEqual(model.state.threads, {});
+  first(directory(4, false));
+  const fresh = listeners.at(-1)!;
+  assert.notEqual(fresh, first, 'the authenticated admission obtains its own head');
+  fresh(directory(4, false));
+  fresh(head);
+  assert.equal(model.state.conversations[0]?.id, conversation.id);
+  assert.deepEqual(model.state.threads[conversation.id]?.messages, [message]);
+});
+
+test('the account outbox resumes an offline send after its workspace detaches and after a reopen', async context => {
+  const storage = memoryStorage(), environment = new EventTarget(), key = projectionKey(uid, scope);
+  storage.pendingScopes = async user => user === uid && storage.records.get(key)?.outbox.some(command => !command.error) ? [scope] : [];
+  let available = false;
+  const sent: string[] = [];
+  const source = fixture(async command => {
+    assert.equal(command.action, 'mutate');
+    if (!available) throw new Error('SERVICE_UNAVAILABLE');
+    sent.push(command.text);
+    return {} as never;
+  });
+  const account = new AccountTeamOutbox(source.api, uid, storage, environment);
+  context.after(() => account.close());
+  const view = account.attach(scope);
+  await view.model.start(); view.model.select(conversation.id);
+  await view.model.queue('create', 'From the departed view');
+  await until(() => view.model.error === 'SERVICE_UNAVAILABLE');
+  view.release();
+  assert.equal(source.listeners.size, 0);
+  available = true;
+  let now = Date.now() + 60_000;
+  context.mock.method(Date, 'now', () => now);
+  environment.dispatchEvent(new Event('online'));
+  await until(() => sent.length === 1 && !storage.records.get(key)?.outbox.length);
+  assert.deepEqual(sent, ['From the departed view']);
+
+  available = false;
+  const reopened = account.attach(scope);
+  await reopened.model.start(); reopened.model.select(conversation.id);
+  await reopened.model.queue('create', 'Persisted before logout');
+  await until(() => reopened.model.error === 'SERVICE_UNAVAILABLE');
+  account.close();
+  available = true;
+  now += 60_000;
+  const signedBackIn = new AccountTeamOutbox(source.api, uid, storage, environment);
+  context.after(() => signedBackIn.close());
+  await until(() => sent.length === 2 && !storage.records.get(key)?.outbox.length);
+  assert.deepEqual(sent, ['From the departed view', 'Persisted before logout']);
+  assert.equal(source.listeners.size, 0, 'discovery starts delivery without a transcript view');
+});
+
+test('a remaining view takes the delivery lease from the first view without losing FIFO', async context => {
+  const storage = memoryStorage(), key = projectionKey(uid, scope);
+  const sendOrder: string[] = [];
+  let available = false;
+  const source = fixture(async command => {
+    assert.equal(command.action, 'mutate');
+    if (!available) throw new Error('SERVICE_UNAVAILABLE');
+    sendOrder.push(command.text);
+    return {} as never;
+  });
+  const owner = new AccountTeamOutbox(source.api, uid, storage);
+  context.after(() => owner.close());
+  const first = owner.attach(scope), second = owner.attach(scope);
+  await first.model.start(); first.model.select(conversation.id);
+  await second.model.start(); second.model.select(conversation.id);
+  await first.model.queue('create', 'First');
+  await until(() => first.model.error === 'SERVICE_UNAVAILABLE');
+  await second.model.queue('create', 'Second');
+  assert.equal(storage.records.get(key)?.outbox.length, 2);
+  available = true;
+  const now = Date.now() + 60_000;
+  context.mock.method(Date, 'now', () => now);
+  first.release();
+  await until(() => sendOrder.length === 2 && !storage.records.get(key)?.outbox.length);
+  assert.deepEqual(sendOrder, ['First', 'Second']);
+  assert.equal(second.model.selected, conversation.id);
+  second.release();
+});
+
+test('account discovery rescans if an unknown scope is admitted during route startup', async context => {
+  const storage = memoryStorage(), key = projectionKey(uid, scope);
+  let notify!: (key: string) => void, finishInitial!: (scopes: typeof scope[]) => void, scans = 0;
+  storage.onAccountChanged = (_uid, changed) => { notify = changed; return () => {}; };
+  storage.pendingScopes = async () => {
+    if (++scans === 1) return new Promise(resolve => { finishInitial = resolve; });
+    return storage.records.get(key)?.outbox.length ? [scope] : [];
+  };
+  const sent: string[] = [];
+  const source = fixture(async command => {
+    if (command.action === 'mutate') sent.push(command.text);
+    return {} as never;
+  });
+  const owner = new AccountTeamOutbox(source.api, uid, storage);
+  context.after(() => owner.close());
+  const pending = emptyProjection(uid, scope);
+  pending.outbox = [{ command: {
+    action: 'mutate', ...scope, conversationId: conversation.id, operation: 'create', messageId: 'after-scan',
+    changeId: 'after-scan-change', text: 'Committed across views',
+  } }];
+  await storage.update(key, () => pending);
+  notify(key);
+  finishInitial([]);
+  await until(() => sent.length === 1);
+  assert.equal(scans, 2);
+});
+
+function observedCommandStorage() {
+  const memory = memoryStorage();
+  const listeners = new Set<() => void>();
+  return {
+    ...memory,
+    onChanged(_key: string, callback: () => void) {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    },
+    async update(key: string, reduce: Parameters<CommandStorage['update']>[1]) {
+      const before = JSON.stringify(memory.records.get(key));
+      const value = await memory.update(key, reduce);
+      if (JSON.stringify(value) !== before) queueMicrotask(() => listeners.forEach(callback => callback()));
+      return value;
+    },
+  };
+}
+
+test('an acceptance in another outbox view keeps the author bubble until its Firestore echo', async context => {
+  const storage = observedCommandStorage();
+  let accept!: () => void, messageId = '';
+  const source = fixture(async command => {
+    assert.equal(command.action, 'mutate');
+    messageId = command.messageId;
+    return new Promise(resolve => { accept = () => resolve({ changeSeq: 2 } as never); });
+  });
+  const owner = new AccountTeamOutbox(source.api, uid, storage);
+  context.after(() => owner.close());
+  const delivery = owner.attach(scope), author = owner.attach(scope);
+  await delivery.model.start(); delivery.model.select(conversation.id);
+  await author.model.start(); author.model.select(conversation.id);
+  await author.model.queue('create', 'Keep this bubble');
+  await until(() => !!accept);
+  accept();
+  await until(() => author.model.visiblePending.some(pending => pending.acknowledged));
+  assert.equal(author.model.state.outbox.length, 0);
+  assert.equal(author.model.visiblePending.length, 1);
+  source.emit({ uid, ...scope, fromCache: false, kind: 'messages', conversationId: conversation.id,
+    messages: [{ ...message, id: messageId, seq: 2, changeSeq: 2 }] });
+  assert.equal(author.model.visiblePending.length, 0);
+  assert.equal(author.model.state.threads[conversation.id]?.messages.at(-1)?.id, messageId);
+});
+
+test('the submitting view receives a Bot answer refusal from the delivery owner', async context => {
+  const storage = observedCommandStorage();
+  let refuse!: () => void, completed = false;
+  const source = fixture(async command => {
+    assert.equal(command.action, 'answerWait');
+    return new Promise((_resolve, reject) => { refuse = () => reject(new Error('WAIT_CLOSED')); });
+  });
+  const owner = new AccountTeamOutbox(source.api, uid, storage);
+  context.after(() => owner.close());
+  const delivery = owner.attach(scope), author = owner.attach(scope);
+  await delivery.model.start(); delivery.model.select(conversation.id);
+  await author.model.start(); author.model.select(conversation.id);
+  const result = author.model.answer('bot-wait', 'Keep this answer').finally(() => { completed = true; });
+  const rejected = assert.rejects(result, /WAIT_CLOSED/);
+  await until(() => !!refuse);
+  assert.equal(completed, false);
+  refuse();
+  await rejected;
+  assert.equal(author.model.state.outbox.length, 0);
+});
+
+test('channel drafts retain their observed generation and files when a stale send is refused', async context => {
+  const storage = memoryStorage();
+  const channel: TeamConversation = { ...conversation, id: 'channel-1', kind: 'channel', channelMemberGenerations: { 'user:owner': 4 } };
+  const attempted: Array<{ generation?: number; operation?: string }> = [];
+  const source = fixture(async command => {
+    if (command.action === 'submit') attempted.push({ generation: command.payload.channelGeneration });
+    else if (command.action === 'mutate') attempted.push({ generation: command.channelGeneration, operation: command.operation });
+    else throw new Error('Unexpected command');
+    if (command.action === 'submit') throw new Error('STALE_CHANNEL_MEMBERSHIP');
+    return { changeSeq: 2 } as never;
+  }, [channel, conversation]);
+  const model = new TeamMessaging(source.api, storage, uid, scope);
+  context.after(() => model.close());
+  model.setDeliveryEnabled(false);
+  await model.start(); model.select(channel.id);
+  await model.queue('create', 'Draft with file', undefined, undefined, [], ['test-file-id']);
+  await model.queue('edit', 'Revised', 'message001');
+  await model.queue('recall', '', 'message002');
+  model.select(conversation.id);
+  await model.queue('create', 'Independent DM');
+  source.emit({ uid, ...scope, kind: 'directory', fromCache: false,
+    conversations: [{ ...channel, channelMemberGenerations: { 'user:owner': 5 } }, conversation] });
+  model.setDeliveryEnabled(true);
+  await until(() => attempted.length === 4 && model.state.outbox.length === 1);
+  assert.deepEqual(attempted, [
+    { generation: 4 }, { generation: 4, operation: 'edit' }, { generation: 4, operation: 'recall' },
+    { generation: undefined, operation: 'create' },
+  ]);
+  const failed = storage.records.get(projectionKey(uid, scope))?.outbox[0];
+  assert.equal(failed?.error, 'STALE_CHANNEL_MEMBERSHIP');
+  assert.equal(failed?.command.action, 'submit');
+  if (failed?.command.action !== 'submit') throw new Error('Expected the recorded attachment send');
+  assert.equal(failed.command.payload.text, 'Draft with file');
+  assert.deepEqual(failed.command.payload.attachments, ['test-file-id']);
+});
+
+test('a terminal maintainer change and a transient conversation failure allow other sends to drain', async context => {
+  const storage = memoryStorage();
+  const transient = 'retryable-chat', retired = 'retired-chat', key = projectionKey(uid, scope);
+  const pending = emptyProjection(uid, scope);
+  pending.outbox = [retired, transient, transient, conversation.id].map((conversationId, index) => ({ command: {
+    action: 'mutate', ...scope, conversationId, operation: 'create',
+    messageId: 'message-' + index, changeId: 'change-' + index, text: 'Draft ' + index,
+  } }));
+  await storage.update(key, () => pending);
+  const tried: string[] = [];
+  const source = fixture(async command => {
+    if (command.action !== 'mutate') throw new Error('Unexpected command');
+    tried.push(command.messageId);
+    if (command.conversationId === retired) throw new Error('BOT_MAINTAINER_CHANGED');
+    if (command.conversationId === transient) throw new Error('SERVICE_UNAVAILABLE');
+    return {} as never;
+  });
+  const model = new TeamMessaging(source.api, storage, uid, scope);
+  context.after(() => model.close());
+  await model.start();
+  await until(() => tried.length === 3 && !model.state.outbox.some(item => pendingPayload(item).conversationId === conversation.id));
+  assert.deepEqual(tried, ['message-0', 'message-1', 'message-3']);
+  assert.equal(model.state.outbox[0]?.error, 'BOT_MAINTAINER_CHANGED');
+  assert.equal(model.state.outbox[1]?.error, undefined);
+  assert.equal(model.state.outbox[2]?.attempted, undefined);
 });

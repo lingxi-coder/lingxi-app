@@ -12,7 +12,8 @@ export interface TeamsSidebarProps {
   query: string;
   /** An invitation from a link, to be reviewed in the join dialog. */
   initialInvite: string | undefined;
-  onInviteHandled(): void;
+  isCurrentInvite?(code: string): boolean;
+  onInviteHandled(code: string): void;
   /** Show the Teams page. Pressing anything in the sidebar brings it forward, since the page can be showing something else (Apps, say) while the mode is Teams. */
   onShowTeams(): void;
   onOpenSettings(opener?: HTMLButtonElement): void;
@@ -23,15 +24,15 @@ export interface TeamsSidebarProps {
 }
 
 /** The sidebar in Teams mode: the workspace's own sidebar, or a way to sign in when there is no account to open it for. */
-export function TeamsSidebar({ teams, locale, query, initialInvite, onInviteHandled, onShowTeams, onOpenSettings, onOpenServices, onConversationSelected, onOpenDetails }: TeamsSidebarProps) {
+export function TeamsSidebar({ teams, locale, query, initialInvite, isCurrentInvite, onInviteHandled, onShowTeams, onOpenSettings, onOpenServices, onConversationSelected, onOpenDetails }: TeamsSidebarProps) {
   const { workspace, snapshot, signedIn } = teams;
   if (!signedIn) return <nav className="no-drag teams-sidebar desktop-sidebar-list" aria-label={tr('teams_title')} style={listStyle}><TeamsSignIn compact /></nav>;
   if (!workspace || !snapshot) return <div className="no-drag teams-sidebar" style={listStyle}><p role="status" style={noteStyle}>{tr('desktop_teams_loading')}</p></div>;
   return (
     // The capture sees the press before the control does, so the page is already the Teams page when the control opens a dialog or the panel.
     <div className="no-drag teams-sidebar" style={hostStyle} onClickCapture={onShowTeams}>
-      <TeamSidebar workspace={workspace} snapshot={snapshot} locale={locale} query={query} renderAvatar={renderTeamAvatar}
-        initialInvite={initialInvite} onInviteHandled={onInviteHandled} onOpenSettings={onOpenSettings}
+      <TeamSidebar key={snapshot.uid} workspace={workspace} snapshot={snapshot} locale={locale} query={query} renderAvatar={renderTeamAvatar}
+        initialInvite={initialInvite} isCurrentInvite={isCurrentInvite} onInviteHandled={onInviteHandled} onOpenSettings={onOpenSettings}
         onOpenServices={workspace.api.services && workspace.api.serviceMessages ? onOpenServices : undefined} onConversationSelected={onConversationSelected} onOpenDetails={onOpenDetails} settingsInDialog />
     </div>
   );

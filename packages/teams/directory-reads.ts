@@ -129,7 +129,7 @@ function teamReads(uid: string, scope: MessageScope, load: Load) {
         entry.revision++;
       }
     }
-    if (event.kind === 'error') {
+    if (event.kind === 'error' && event.conversationId === undefined) {
       observer.directory = undefined;
       reconcile();
     }

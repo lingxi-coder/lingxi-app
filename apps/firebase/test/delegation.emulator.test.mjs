@@ -112,7 +112,7 @@ beforeEach(async () => {
   for (const name of ['teams', 'users']) await db.recursiveDelete(db.collection(name));
   now = Date.UTC(2026, 10, 26); teams = new TeamsStore(db, () => now); store = new SharedBotsStore(db, () => now); messages = new TeamMessagesStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Delegation test' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const actor of [member, asker, bystander]) await teams.execute(actor, { action: 'join', code, requestId: `join_${actor.uid}` });
   for (const id of [botA, botB, botC, botD]) await publishBot(id, defaults[id]);
   await execute('createConversation', { conversationId: trip, kind: 'group', title: 'Trip', participantUids: [asker.uid, owner.uid, bystander.uid],
@@ -413,7 +413,7 @@ test('delegateTask: a Bot nobody asked does not ask other Bots', options, async 
   await publishBot(botA, { ...defaults[botA], autoReply: { daily: 50 } });
   await execute('setConversationAutoReply', { conversationId: trip, expectedRevision: 0, targets: [botA] }, asker);
   await messages.execute(asker, { action: 'mutate', teamId, generation: 1, conversationId: trip, messageId: messageId(trip, 1), changeId: 'chg_trip_0001', operation: 'create', text: asking });
-  const taskId = admissionId(messageId(trip, 1), botA);
+  const taskId = admissionId(messageId(trip, 1), botA, trip);
   await win(taskId);
   const started = await startTask(taskId, botA);
   assert.deepEqual(offered(started), []);

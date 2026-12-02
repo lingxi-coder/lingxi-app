@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Timestamp } from 'firebase/firestore';
-import { firestoreMessage, firestoreLastMessage, watchFirestoreMessages } from '../../../packages/teams/firestore.js';
+import { firestoreMessage, firestoreLastMessage, watchFirestoreMessages, watchFirestoreTeamRoster } from '../../../packages/teams/firestore.js';
 import { emptyProjection, mergeConversation, mergeDirectory, type MessageSnapshot, type TeamConversation } from '../../../packages/teams/messages.js';
 
 type Last = NonNullable<TeamConversation['lastMessage']>;
@@ -87,6 +87,31 @@ test('Firestore pointer: null is a conversation with no message yet, and anythin
 });
 
 type Listener = { path: string; next(snapshot: unknown): void; fail(error: { code: string }): void };
+test('roster reattaches its terminal listener and waits for server confirmation', context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const watches: Array<Pick<Listener, 'next' | 'fail'>> = [];
+  let stops = 0;
+  const sdk = { doc: () => ({}), onSnapshot(_ref: unknown, _opt: unknown, next: Listener['next'], fail: Listener['fail']) {
+    watches.push({ next, fail });
+    return () => { stops++; };
+  } } as unknown as typeof import('firebase/firestore');
+  const updates: import('../../../packages/teams').TeamRosterSnapshot[] = [];
+  const stop = watchFirestoreTeamRoster(sdk, {} as never, scope.teamId, value => updates.push(value));
+  context.after(stop);
+  const value = (seconds: number, fromCache = false) => ({ metadata: { fromCache }, get: () => ({ seconds, nanoseconds: 0 }) });
+  watches[0]!.next(value(1));
+  watches[0]!.fail({ code: 'unavailable' });
+  watches[0]!.next(value(2));
+  assert.deepEqual(updates, [{ revision: '1:0' }, { invalidated: true }]);
+  context.mock.timers.tick(1000);
+  assert.equal(watches.length, 2);
+  watches[1]!.next(value(2, true));
+  watches[1]!.next(value(3));
+  assert.deepEqual(updates, [{ revision: '1:0' }, { invalidated: true }, { revision: '3:0' }]);
+  stop();
+  assert.equal(stops, 2);
+});
+
 function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknown>; getDocs(): Promise<unknown> }, authorize = true) {
   const listeners: Listener[] = [];
   let stopped = 0;

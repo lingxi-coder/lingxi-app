@@ -137,9 +137,12 @@ Chinese, Japanese and Korean are translated and that the Team glossary holds
 (a Bot is never an "assistant"; direct messages are 私信, not 私聊; the owner of
 a Bot is its "Maintainer").
 
-`generate.py` writes the bundle those views import, `packages/teams/i18n.generated.ts`
-(`--teams-out FILE` writes it elsewhere; a run with `--ios-out` or `--android-out`
-leaves the committed one alone). It holds only the keys the views name: the first
+`generate.py` writes the key types to `packages/teams/i18n.generated.ts` and
+one text module per language under `packages/teams/i18n/`. Web loads the selected
+module on workspace entry or a language change. Desktop uses the matching base
+catalog it already loads for its renderer. `--teams-out FILE` writes the types
+and the sibling `i18n/` directory to a custom location.
+The generated modules hold the keys the views name, using the first
 argument of a `t('key')` or `tk('key')` call, or any string literal that starts
 `teams_`, `friends_`, `services_` or `tw_`, in all of `packages/teams` and in the
 Web and Electron files that import `packages/teams/i18n`. A referenced key must be

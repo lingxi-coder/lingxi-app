@@ -133,6 +133,19 @@ test('media: nonconforming WAV is refused before the upload creates a draft on t
   assert.equal(calls, 0);
 });
 
+test('a channel file upload sends its captured admission only when creating the upload', async () => {
+  const service = uploads();
+  await uploadAttachment({ messages: async <T>(command: MessageCommand) => await service.handle(command) as T },
+    scope, 'test-chat', 'channel-file', { name: 'photo.png', mime: 'image/png', bytes: bytesOf(10) }, { channelGeneration: 7 });
+  assert.deepEqual(service.seen.map(command => 'channelGeneration' in command.payload ? command.payload.channelGeneration : undefined),
+    [7, undefined, undefined]);
+  let tried = 0;
+  await assert.rejects(uploadAttachment({ messages: async () => { tried++; throw new Error('STALE_CHANNEL_MEMBERSHIP'); } },
+    scope, 'test-chat', 'stale-channel-file', { name: 'photo.png', mime: 'image/png', bytes: bytesOf(10) },
+    { channelGeneration: 6, wait: async () => {} }), /STALE_CHANNEL_MEMBERSHIP/);
+  assert.equal(tried, 1, 'an old upload is never reopened with current authority');
+});
+
 test('attachments: a file is read back whole and must be the bytes its message names (L2)', async () => {
   const bytes = bytesOf(ATTACHMENT_FILE_BYTES), file = attachment('photo.png', 'image/png', bytes), calls: string[] = [];
   const read = reader(new Map([[file.attachmentId, bytes]]), calls), api = { messages: async <T>(command: MessageCommand) => await read(command) as T };
@@ -321,6 +334,11 @@ scenario('A message shows its files: a picture in place, a document to open and 
   // Reading a text file here.
   await page.click(page.button('Open')); await until(() => /Flight CA 981/.test(page.text()), 'the text');
   assert.equal(textOf(page.find(n => n.type === 'pre')[0]), 'Flight CA 981\nGate 12');
+  await page.click(page.oneByLabel('Close'));
+  assert.equal(page.find(n => n.type === 'dialog').length, 0, 'the text preview has a named Close button');
+  await page.click(page.oneByLabel('View photo.png'));
+  await page.click(page.oneByLabel('Close'));
+  assert.equal(page.find(n => n.type === 'dialog').length, 0, 'the image preview has the same accessible dismissal');
   // Only the sender is offered to take a file back; it is one change to the message.
   assert.deepEqual(page.find(n => n.type === 'button' && /^Take back /u.test(String(n.props['aria-label'] ?? ''))).map(n => n.props['aria-label']), ['Take back mine.pdf']);
   await page.click(page.oneByLabel('Take back mine.pdf'));
@@ -335,8 +353,7 @@ scenario('A message shows its files: a picture in place, a document to open and 
   assert.equal(page.byLabel('Take back mine.pdf').length, 0);
 });
 
-scenario('A small inline preview starts when visible and aborts when the row leaves', async context => {
-  withDom(context);
+function observePreview(context: Parameters<Parameters<typeof scenario>[1]>[0]) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
   let intersect!: (entries: Array<{ isIntersecting: boolean }>) => void;
   class Observer {
@@ -349,6 +366,12 @@ scenario('A small inline preview starts when visible and aborts when the row lea
     if (descriptor) Object.defineProperty(globalThis, 'IntersectionObserver', descriptor);
     else Reflect.deleteProperty(globalThis, 'IntersectionObserver');
   });
+  return (isIntersecting: boolean) => intersect([{ isIntersecting }]);
+}
+
+scenario('An inline preview aborts when the still-mounted row leaves and reads anew on return', async context => {
+  withDom(context);
+  const intersect = observePreview(context);
   const requests: AbortSignal[] = [];
   const api = { messages: <T,>(_command: MessageCommand, signal?: AbortSignal) => {
     if (signal) requests.push(signal);
@@ -360,10 +383,56 @@ scenario('A small inline preview starts when visible and aborts when the row lea
   const store = { subscribe: () => () => {}, getSnapshot: () => 0 };
   const page = await mount(store, () => createElement(MessageFiles, { api, scope, files: [file], locale: 'en' }));
   assert.equal(requests.length, 0);
-  await page.during(() => intersect([{ isIntersecting: true }]));
+  await page.during(() => intersect(true));
   assert.equal(requests[0]?.aborted, false);
-  await page.unmount();
+  await page.during(() => intersect(false));
   assert.equal(requests[0]?.aborted, true);
+  assert.match(page.text(), /inline\.png/);
+  await page.during(() => intersect(true));
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1]?.aborted, false);
+  await page.unmount();
+  assert.equal(requests[1]?.aborted, true);
+});
+
+scenario('A loaded preview releases its URL offscreen and preserves the same accessible, sized slot', async context => {
+  withDom(context);
+  const intersect = observePreview(context);
+  const bytes = bytesOf(16), file = attachment('album.png', 'image/png', bytes);
+  const calls: string[] = [], read = reader(new Map([[file.attachmentId, bytes]]), calls);
+  const api = { messages: async <T>(command: MessageCommand) => await read(command) as T };
+  const live = new Set<string>();
+  let serial = 0;
+  context.mock.method(URL, 'createObjectURL', () => {
+    const url = `blob:album-${++serial}`;
+    live.add(url);
+    return url;
+  });
+  context.mock.method(URL, 'revokeObjectURL', (url: string) => { live.delete(url); });
+  const store = { subscribe: () => () => {}, getSnapshot: () => 0 };
+  const page = await mount(store, () => createElement(MessageFiles, { api, scope, files: [file], locale: 'en', layout: 'gallery' }));
+  context.after(() => page.unmount());
+  const tile = page.oneByLabel('View album.png');
+  await page.during(() => intersect(true));
+  assert.deepEqual([...live], ['blob:album-1']);
+  const image = page.find(node => node.type === 'img')[0]!;
+  await page.during(() => image.props.onLoad({ currentTarget: { naturalWidth: 640, naturalHeight: 360 } }));
+  await page.during(() => intersect(false));
+  assert.deepEqual([...live], []);
+  assert.equal(page.oneByLabel('View album.png'), tile);
+  const placeholder = page.find(node => node.type === 'img')[0]!;
+  assert.deepEqual([placeholder.props.width, placeholder.props.height, placeholder.props.alt], [640, 360, '']);
+  assert.equal(placeholder.props.style.aspectRatio, '640 / 360');
+
+  await page.click(tile);
+  assert.deepEqual([...live], ['blob:album-2']);
+  assert.equal(page.oneByClass('tw-post-image-full').props.src, 'blob:album-2');
+  assert.equal(calls.length, 2);
+  await page.during(() => intersect(true));
+  await page.during(() => intersect(false));
+  assert.deepEqual([...live], ['blob:album-2'], 'the focused preview retains its source offscreen');
+  await page.click(page.button('Close'));
+  assert.deepEqual([...live], []);
 });
 
 scenario('Saving a file reads it through the service each time it is needed, and a refusal is said in words (L4)', async context => {

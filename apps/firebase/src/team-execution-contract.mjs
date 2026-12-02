@@ -71,9 +71,13 @@ export const chatInputBatch = z.object({
   }
 });
 
-export function admissionId(messageId, sharedBotId) {
-  id.parse(messageId); id.parse(sharedBotId);
-  return createHash('sha256').update(JSON.stringify([messageId, sharedBotId])).digest('hex');
+export function admissionId(messageId, sharedBotId, conversationId) {
+  id.parse(messageId); id.parse(sharedBotId); id.parse(conversationId);
+  return createHash('sha256').update(JSON.stringify([conversationId, messageId, sharedBotId])).digest('hex');
+}
+export function replyRoundId(conversationId, messageId) {
+  id.parse(conversationId); id.parse(messageId);
+  return createHash('sha256').update(conversationId + ':' + messageId).digest('hex');
 }
 export function sharedBotPermits(bot, requester) {
   const record = sharedBotRecord.parse(bot), member = memberRef.parse(requester);

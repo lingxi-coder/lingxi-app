@@ -49,7 +49,7 @@ beforeEach(async () => {
   await db.recursiveDelete(db.collection('teams')); await db.recursiveDelete(db.collection('users'));
   now = Date.UTC(2026, 10, 5); teams = new TeamsStore(db, () => now); store = new SharedBotsStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Execution test' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const actor of [member, other]) await teams.execute(actor, { action: 'join', code, requestId: `join_${actor.uid}` });
   await execute('publishSharedBot', publish());
   await execute('heartbeatDeployment', { ...host, ready: true });
@@ -70,7 +70,7 @@ test('channel visualization Bot publishes a typed artifact through its completio
   }; } };
   const service = createTeamVisualizations({ db, bucket, channels: `${teamId}/${channel}`, clock: () => now });
   async function admit() {
-    const receipt = await execute('submit', { ...submit(), conversationId: channel }, member);
+    const receipt = await execute('submit', { ...submit(), conversationId: channel, channelGeneration: 1 }, member);
     return execute('startTask', { ...host, taskId: receipt.tasks[0].taskId,
       expectedLastChangeSeq: (await channelRef.get()).data().lastChangeSeq });
   }
@@ -115,7 +115,7 @@ test('channel visualization Bot publishes a typed artifact through its completio
   assert.equal((await channelRef.collection('messages').doc(fallback.replyId).get()).data().visualization, undefined);
   const task = { taskKey: 'orders_task', permit: 'orders_permit', task: 'orders', logicalRun: 'run-orders' };
   const reference = { kind: 'dataset', dataset: 'orders' };
-  const source = await execute('submit', { ...submit('task_source'), conversationId: channel }, member);
+  const source = await execute('submit', { ...submit('task_source'), conversationId: channel, channelGeneration: 1 }, member);
   const sourceId = source.messageId;
   const sourceRef = channelRef.collection('messages').doc(sourceId);
   await sourceRef.update({ resourceRef: reference, resourceGrant: 'orders_grant',
@@ -143,11 +143,11 @@ test('channel visualization Bot publishes a typed artifact through its completio
   await execute('setConversationAutoReply', { conversationId: channel, expectedRevision: 0, targets: ['sharedbot_01'] }, member);
   const trigger = { teamId, generation: 1, conversationId: channel, messageId: 'optional_visualization' };
   const messages = new TeamMessagesStore(db, () => now);
-  await messages.execute(member, { ...trigger, action: 'mutate', operation: 'create', changeId: 'optional_trigger', text: 'Any packing ideas?' });
+  await messages.execute(member, { ...trigger, action: 'mutate', channelGeneration: 1, operation: 'create', changeId: 'optional_trigger', text: 'Any packing ideas?' });
   // The message opened a reply round: the Bot's bid settles it before the task may start.
-  assert.deepEqual(await execute('bidReply', { ...host, taskId: admissionId(trigger.messageId, 'sharedbot_01'), tier: 'run', source: 'rule' }),
-    { taskId: admissionId(trigger.messageId, 'sharedbot_01'), round: 'won' });
-  const optional = await execute('startTask', { ...host, taskId: admissionId(trigger.messageId, 'sharedbot_01'),
+  assert.deepEqual(await execute('bidReply', { ...host, taskId: admissionId(trigger.messageId, 'sharedbot_01', channel), tier: 'run', source: 'rule' }),
+    { taskId: admissionId(trigger.messageId, 'sharedbot_01', channel), round: 'won' });
+  const optional = await execute('startTask', { ...host, taskId: admissionId(trigger.messageId, 'sharedbot_01', channel),
     expectedLastChangeSeq: (await channelRef.get()).data().lastChangeSeq });
   assert.equal(optional.task.optional, true);
   await execute('setConversationAutoReply', { conversationId: channel, expectedRevision: 1, targets: [] }, member);
@@ -160,11 +160,17 @@ test('channel visualization Bot publishes a typed artifact through its completio
 });
 
 test('execution 2: simultaneous duplicate submissions create one message, admission and quota charge', options, async () => {
+  const signalRef = db.doc(`teams/${teamId}/signals/sharedbot_01`);
+  const before = (await signalRef.get()).get('updatedAt');
   const payload = submit(), values = await Promise.all(Array.from({ length: 8 }, () => execute('submit', payload, member)));
   assert.ok(values.every(value => value.tasks[0].taskId === values[0].tasks[0].taskId));
   assert.equal((await chatRef().collection('messages').get()).size, 1);
   assert.equal((await db.collection(`teams/${teamId}/tasks`).get()).size, 1);
   assert.ok((await db.collection(`teams/${teamId}/requestQuotas`).get()).docs.every(doc => doc.data().used === 1));
+  const committed = (await signalRef.get()).get('updatedAt');
+  assert.notDeepEqual(committed, before, 'the asked task wakes Team observers at commit');
+  await execute('submit', payload, member);
+  assert.deepEqual((await signalRef.get()).get('updatedAt'), committed, 'replay does not send another signal');
   await assert.rejects(execute('submit', { ...payload, text: 'Changed' }, member), { code: 'MESSAGE_ID_CONFLICT' });
 });
 test('directory: examples are pinned to publication, capabilities come from the active deployment, and metadata stays out of model inputs', options, async () => {
@@ -250,6 +256,51 @@ test('directory: pausing retains the current policy audience but blocks use, and
   await assert.rejects(execute('submit', submit(), member), { code: 'BOT_USE_REQUIRED' });
   await db.doc(`teams/${teamId}/sharedBots/sharedbot_01`).update({ 'identity.state': 'retired' });
   assert.deepEqual((await execute('listSharedBots', {}, member)).bots, []);
+});
+test('directory: only visible Bots load deployment, membership and quota dependencies', options, async () => {
+  const team = db.doc(`teams/${teamId}`), bots = team.collection('sharedBots'), deployments = team.collection('deployments');
+  const [sample, running] = await Promise.all([bots.doc('sharedbot_01').get(), deployments.doc(host.deploymentId).get()]);
+  const bot = sample.data(), deployment = running.data(), batch = db.batch();
+  const visible = [], hidden = [];
+  for (let i = 0; i < 199; i++) {
+    const id = `directory_bot_${String(i).padStart(3, '0')}`, deploymentId = `directory_host_${i}`;
+    const allowed = i < 19;
+    (allowed ? visible : hidden).push(id);
+    batch.set(bots.doc(id), { ...bot, identity: { ...bot.identity, sharedBotId: id, activeDeploymentId: deploymentId,
+      usePolicy: { mode: 'listed', members: [{ uid: allowed ? member.uid : other.uid, generation: 1 }] } } });
+    if (allowed) batch.set(deployments.doc(deploymentId), { ...deployment, sharedBotId: id });
+  }
+  await batch.commit();
+
+  const dependentReads = new Map();
+  const metered = new SharedBotsStore({
+    doc: path => db.doc(path),
+    runTransaction: (work, transactionOptions) => {
+      assert.equal(transactionOptions?.readOnly, true);
+      return db.runTransaction(tx => work({
+        get: query => tx.get(query),
+        getAll(...refs) {
+          for (const ref of refs) {
+            const collection = ref.parent?.id;
+            if (!['deployments', 'members', 'requestQuotas'].includes(collection)) continue;
+            const paths = dependentReads.get(collection) ?? [];
+            paths.push(ref.id);
+            dependentReads.set(collection, paths);
+          }
+          return tx.getAll(...refs);
+        },
+      }), transactionOptions);
+    },
+  }, () => now);
+  const cards = (await metered.execute(member, command('listSharedBots', {}))).bots;
+  assert.deepEqual(cards.map(card => card.sharedBotId), [...visible, 'sharedbot_01']);
+  assert.ok(cards.every(card => card.ready && card.instanceId === undefined));
+  assert.equal(dependentReads.get('deployments').length, cards.length);
+  assert.deepEqual(dependentReads.get('members'), [member.uid, owner.uid]);
+  assert.equal(dependentReads.get('requestQuotas').length, cards.length + 2);
+  const day = new Date(now).toISOString().slice(0, 10);
+  const quotas = new Set(dependentReads.get('requestQuotas'));
+  assert.ok(hidden.every(id => !quotas.has(createHash('sha256').update(JSON.stringify([day, 'bot', id])).digest('hex'))));
 });
 test('directory: the active deployment reports its computer and the name survives an offline heartbeat', options, async () => {
   const card = async () => (await execute('listSharedBots', {}, member)).bots[0];
@@ -480,6 +531,15 @@ test('execution 2: tasks in one Bot Chat start in message order and cannot overl
   const contenders = await Promise.all(Array.from({ length: 6 }, () => store.execute(owner, retry)));
   assert.equal(contenders.filter(value => value.execute).length, 1);
   assert.equal((await store.execute(owner, retry)).execute, false);
+});
+test('execution 2: editing a queued request frees its successor without waiting for the old deadline', options, async () => {
+  const request = submit(), first = await execute('submit', request, member), second = await execute('submit', submit(), member);
+  const messages = new TeamMessagesStore(db, () => now);
+  await messages.execute(member, { action: 'mutate', teamId, generation: 1, conversationId,
+    messageId: request.messageId, changeId: 'edited_request', operation: 'edit', text: 'Updated packing plans' });
+  const next = await execute('startTask', { ...host, taskId: second.tasks[0].taskId });
+  assert.equal(next.execute, true);
+  assert.equal((await taskData(first.tasks[0].taskId)).state, 'cancelled');
 });
 test('execution 2: conversation policy revocation after admission blocks model start', options, async () => {
   const receipt = await execute('submit', submit(), member);
@@ -984,8 +1044,8 @@ test('operations: the record is the only licence to dispatch, and its identity a
   assert.equal(await operationData(payload.operationId), undefined);
   const first = await execute('recordOperation', payload, owner, 'command_record_1');
   assert.deepEqual(first, { operationId: payload.operationId, state: 'dispatched', dispatch: true });
-  // The same command (a lost response) is answered again; a second request for a non-repeatable operation is not a licence.
-  assert.deepEqual(await execute('recordOperation', payload, owner, 'command_record_1'), first);
+  // Every repeat reports the durable record without granting another dispatch for a non-repeatable operation.
+  assert.deepEqual(await execute('recordOperation', payload, owner, 'command_record_1'), { ...first, dispatch: false });
   assert.deepEqual(await execute('recordOperation', payload), { operationId: payload.operationId, state: 'dispatched', dispatch: false });
   await assert.rejects(execute('recordOperation', { ...payload, digest: '3'.repeat(64) }), { code: 'OPERATION_CONFLICT' });
   await assert.rejects(execute('recordOperation', { ...payload, tool: { name: 'shared_list.add', version: '2' } }), { code: 'OPERATION_CONFLICT' });
@@ -1552,7 +1612,7 @@ async function autoGroup({ daily = 5 } = {}) {
 }
 const say = (actor, n, text = 'Does anyone know a quiet hotel near the station?') => new TeamMessagesStore(db, () => now).execute(actor,
   { action: 'mutate', teamId, generation: 1, conversationId: autoChat, messageId: `auto_msg_${n}`, changeId: `auto_chg_${n}`, operation: 'create', text });
-const autoTask = n => admissionId(`auto_msg_${n}`, 'sharedbot_01');
+const autoTask = n => admissionId(`auto_msg_${n}`, 'sharedbot_01', autoChat);
 const autoWatermark = async () => (await autoChatRef().get()).data().lastChangeSeq;
 /** The Bot's host judged the message and bids to answer it; the Chat has one Bot, so its round is settled by that bid. */
 const bidAuto = (n, tier = 'run') => execute('bidReply', { ...host, taskId: autoTask(n), tier, source: 'decision' });
@@ -1750,7 +1810,7 @@ test('channel bots use their own posting permissions on proactive posts and on r
   await assert.rejects(execute('publishChannelMessage', publish), { code: 'CHANNEL_POSTING_DENIED' });
   await assert.rejects(execute('publishChannelMessage', publish, member), { code: 'DEPLOYMENT_REQUIRED' });
   const admit = async () => {
-    const sent = await execute('submit', { ...submit(), conversationId, channelMode: 'posts' }, member);
+    const sent = await execute('submit', { ...submit(), conversationId, channelGeneration: 1, channelMode: 'posts' }, member);
     const started = await execute('startTask', { ...host, taskId: sent.tasks[0].taskId, expectedLastChangeSeq: (await channelRef.get()).data().lastChangeSeq });
     return { sent, started };
   };
@@ -1767,4 +1827,15 @@ test('channel bots use their own posting permissions on proactive posts and on r
   assert.equal(root.channelPost, true);
   assert.equal(root.author.sharedBotId, 'sharedbot_01');
   assert.equal((await channelRef.collection('messages').where('postId', '==', second.sent.messageId).get()).size, 0);
+
+  await rules(['user:member', 'shared_bot:sharedbot_01']);
+  const messages = new TeamMessagesStore(db, () => now);
+  const post = { action: 'mutate', teamId, generation: 1, conversationId, channelGeneration: 1, channelMode: 'posts', messageId: 'closing-post' };
+  await messages.execute(member, { ...post, changeId: 'start-closing-post', operation: 'create', text: 'Nested task' });
+  const nested = await execute('submit', { ...submit(), conversationId, channelGeneration: 1, channelMode: 'posts', replyTo: post.messageId }, member);
+  const running = await execute('startTask', { ...host, taskId: nested.tasks[0].taskId, expectedLastChangeSeq: (await channelRef.get()).data().lastChangeSeq });
+  await messages.execute(member, { ...post, changeId: 'recall-closing-post', operation: 'recall', text: '' });
+  const recalled = await execute('completeTask', result(running, { document: undefined }));
+  assert.equal(recalled.replyId, null);
+  assert.equal((await channelRef.collection('messages').doc(post.messageId).get()).data().postStats.replies, 1);
 });

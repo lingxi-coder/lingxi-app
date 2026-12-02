@@ -1,11 +1,10 @@
-import { TEAMS_CATALOG, type TeamsKey, type TeamsLocale } from './i18n.generated.js';
+import type { TeamsKey, TeamsLocale } from './i18n.generated.js';
 
 export type { TeamsKey, TeamsLocale };
 
 /**
  * The text of the Teams, Friends and Bot-service views. It is the shared catalog, `resources/translations/*.json`, in the five
- * languages every client speaks: `generate.py` copies the keys these sources reference into `i18n.generated.ts`, so a view says
- * `t('teams_you')` and a person on Traditional Chinese, Japanese or Korean reads their own language, not a Chinese or English guess.
+ * languages every client speaks. `generate.py` writes the referenced keys and one independently loadable catalog per language.
  *
  * - A key is a plain snake_case name. Text the mobile clients also show keeps its mobile key (`teams_*`, `friends_*`, `services_*`,
  *   `common_*`); text only Desktop and Web show is `tw_*` (Teams Web). Add a key to all five JSON files, run
@@ -55,13 +54,28 @@ export function fillText(text: string, args: readonly (string | number)[]): stri
 }
 
 const translators = new Map<TeamsLocale, TeamsText>();
+const catalogs = new Map<TeamsLocale, Readonly<Record<string, unknown>>>();
 
-/** The translator for a locale. The same function comes back for the same language, so it is safe in a dependency list. */
+/** Hosts provide the catalog they load for the active language. */
+export function registerTeamsCatalog(locale: TeamsLocale, catalog: Readonly<Record<string, unknown>>): void {
+  catalogs.set(locale, catalog);
+  if (locale === 'en') translators.clear();
+  else translators.delete(locale);
+}
+
+export const hasTeamsCatalog = (locale: string | null | undefined) => catalogs.has(teamsLocale(locale));
+
+/** The translator for a prepared locale. Its identity changes when its catalog becomes available. */
 export function teamsText(locale: string | null | undefined): TeamsText {
   const resolved = teamsLocale(locale);
   let text = translators.get(resolved);
   if (!text) {
-    const translate = (key: TeamsKey, ...args: readonly (string | number)[]): string => fillText(TEAMS_CATALOG[key]?.[resolved] ?? TEAMS_CATALOG[key]?.en ?? key, args);
+    const translate = (key: TeamsKey, ...args: readonly (string | number)[]): string => {
+      const value = catalogs.get(resolved)?.[key];
+      if (typeof value === 'string') return fillText(value, args);
+      const fallback = catalogs.get('en')?.[key];
+      return fillText(typeof fallback === 'string' ? fallback : key, args);
+    };
     text = Object.assign(translate, { locale: resolved });
     translators.set(resolved, text);
   }
@@ -69,8 +83,7 @@ export function teamsText(locale: string | null | undefined): TeamsText {
 }
 
 /**
- * `teamsText` for a component. It keeps no state: the translator of a language is one shared function, so a component can call it on
- * every render, and a module that imports this file does not import React.
+ * `teamsText` for a component. Hosts prepare the selected catalog before publishing the locale to their content.
  */
 export const useTeamsText = teamsText;
 

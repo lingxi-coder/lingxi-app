@@ -1,16 +1,20 @@
 import { digest, emptyRow, makeKey } from './inbox-model.mjs';
-import { expireHeldReply } from './held-replies.mjs';
+import { expireHeldReply, visibleHeldReply } from './held-replies.mjs';
 import { access, captureTiming, channelNotificationAdmission, conversationNotice, owner } from './inbox-store.mjs';
 import { runNotificationTransaction, markNotificationSeen, notifications, prepareNotifications, retireNotification } from './notifications.mjs';
-import { ownerOf } from './shared-bots.mjs';
+import { SharedBotsStore, ownerOf } from './shared-bots.mjs';
 
 export const becameHeld = (before, after) => after?.state === 'awaiting_approval' && before?.state !== 'awaiting_approval';
 
-export async function heldReplyAllowed(tx, acl, task, uid) {
+export async function heldReplyAllowed(tx, acl, task, uid, now) {
   if (!task?.heldAt || task.maintainer?.uid !== uid || task.maintainer.generation !== acl.generation ||
       task.conversationId !== acl.thread.id) return false;
   const bot = (await tx.get(acl.root.collection('sharedBots').doc(task.sharedBotId))).data();
-  return ownerOf(bot, task.maintainer) && bot.identity.state === 'published' && bot.identity.revision === task.botRevision;
+  if (!ownerOf(bot, task.maintainer) || bot.identity.state !== 'published' || bot.identity.revision !== task.botRevision) return false;
+  if (task.state !== 'awaiting_approval') return true;
+  const draft = (await tx.get(acl.root.collection('heldReplies').doc(task.taskId))).data();
+  const store = new SharedBotsStore(acl.root.firestore);
+  return Boolean(await visibleHeldReply(store, tx, acl.root, task, bot, draft, uid, now));
 }
 
 /** Projects only approval metadata. The maintainer reads the draft through the Teams API. */
@@ -36,7 +40,7 @@ export class HeldReplyJobs {
       }, admission);
       const doc = await tx.get(notifications(account).doc(notice.id));
       const pending = task?.heldAt === initial.heldAt && task.state === 'awaiting_approval';
-      if (!acl || acl.generation !== generation || !(await heldReplyAllowed(tx, acl, task, uid))) {
+      if (!acl || acl.generation !== generation || !(await heldReplyAllowed(tx, acl, task, uid, now))) {
         retireNotification(tx, account, doc);
         return pending ? task.deadline : null;
       }

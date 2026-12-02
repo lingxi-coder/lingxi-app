@@ -3,7 +3,7 @@ import test from 'node:test';
 import { observeTranscript, VisibleReadFrontier } from '../../../packages/inbox/visibility';
 
 test('transcript dwell remeasures 16px on scroll and resize, with exact IDs before the read frontier', context => {
-  type Row = { dataset: DOMStringMap; pixels: number; matches(): boolean };
+  type Row = { nodeType: 1; dataset: DOMStringMap; pixels: number; matches(): boolean; querySelectorAll(): Row[] };
   let time = 0, nextFrame = 0, inert = false, focused = true, modal = false;
   const frames = new Map<number, FrameRequestCallback>();
   const document = new EventTarget();
@@ -16,23 +16,27 @@ test('transcript dwell remeasures 16px on scroll and resize, with exact IDs befo
   });
   let resize = () => {};
   const row = (id: string, seq: number, pixels: number, notificationCandidate: boolean): Row => ({
+    nodeType: 1,
     dataset: { messageId: id, messageSeq: String(seq), notificationCandidate: String(notificationCandidate) },
     pixels,
-    matches: () => true,
+    matches() { return this.dataset.messageSeq !== undefined; },
+    querySelectorAll: () => [],
   });
   const human = row('human', 1, 5, true);
   const bot = row('bot', 2, 0, false);
   const reply = row('reply', 3, 0, true);
   const own = row('own', 4, 0, false);
   const rows = [human, bot, reply, own];
+  let rootScans = 0;
   const root = Object.assign(new EventTarget(), {
     parentElement: null,
     children: [],
     contains: (node: Row) => rows.includes(node),
-    querySelectorAll: () => rows,
+    querySelectorAll: () => { rootScans++; return rows; },
     closest: () => inert ? root : null,
   });
   const sampled: Row[] = [];
+  const unobserved: Row[] = [];
   let sample = (_nodes?: Row[]) => {};
   class Observer {
     private pending = new Set<Row>();
@@ -48,22 +52,25 @@ test('transcript dwell remeasures 16px on scroll and resize, with exact IDs befo
       }), this as unknown as IntersectionObserver);
     }
     observe(node: Row) { this.pending.add(node); sampled.push(node); }
-    unobserve(node: Row) { this.pending.delete(node); }
+    unobserve(node: Row) { this.pending.delete(node); unobserved.push(node); }
     disconnect() { this.pending.clear(); }
     takeRecords() { return []; }
   }
   class Resize {
     constructor(callback: () => void) { resize = callback; }
     observe() {}
+    unobserve() {}
     disconnect() {}
   }
   let modalChanged = () => {};
+  let transcriptChanged = (_records: MutationRecord[]) => {};
   class Mutations {
     constructor(private changed: MutationCallback) {}
     observe(target: EventTarget) {
       if (target === document) modalChanged = () => this.changed([
         { type: 'attributes', attributeName: 'open', target: { localName: 'dialog' } } as unknown as MutationRecord,
       ], this as unknown as MutationObserver);
+      else transcriptChanged = records => this.changed(records, this as unknown as MutationObserver);
     }
     disconnect() {}
   }
@@ -168,6 +175,33 @@ test('transcript dwell remeasures 16px on scroll and resize, with exact IDs befo
     advance(1);
     render();
     assert.deepEqual(events, ['human', 1, 'reply', 4]);
+
+    const childMutation = (addedNodes: unknown[], removedNodes: unknown[] = []) =>
+      ({ type: 'childList', addedNodes, removedNodes } as unknown as MutationRecord);
+    const attributeMutation = (target: Row) =>
+      ({ type: 'attributes', attributeName: 'data-message-seq', target } as unknown as MutationRecord);
+    const later = row('later', 5, 0, true);
+    const wrapper = { nodeType: 1, matches: () => false, querySelectorAll: () => [later] };
+    rows.push(later);
+    sampled.length = 0;
+    transcriptChanged([childMutation([wrapper])]);
+    assert.deepEqual(sampled, [later], 'observe the matching row inside the added subtree');
+    delete later.dataset.messageSeq;
+    unobserved.length = 0;
+    transcriptChanged([attributeMutation(later)]);
+    assert.deepEqual(unobserved, [later], 'removing an observed cursor attribute unregisters the row');
+    later.dataset.messageSeq = '5';
+    transcriptChanged([attributeMutation(later)]);
+    assert.equal(sampled.at(-1), later);
+    sampled.length = 0;
+    unobserved.length = 0;
+    transcriptChanged([childMutation([], [wrapper]), childMutation([wrapper]), childMutation([{ nodeType: 3 }])]);
+    assert.deepEqual(sampled, [], 'moving a row within the transcript keeps the current observation');
+    assert.deepEqual(unobserved, []);
+    rows.pop();
+    transcriptChanged([childMutation([], [wrapper])]);
+    assert.deepEqual(unobserved, [later], 'detaching a subtree unregisters its matching rows');
+    assert.equal(rootScans, 1, 'incremental changes never rescan all transcript rows');
   } finally { stop(); }
 });
 

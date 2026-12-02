@@ -112,7 +112,7 @@ export function InboxList({ controller, onOpen, activeKey, locale = 'en', headin
   const end = Math.min(rows.length, indexAt(scroll + viewport) + 5);
   const drafts = useMemo(
     () => new Map(rows.slice(start, end).map((row) => [row.key, controller.draftPreview(row)])),
-    [controller, rows, start, end],
+    [controller, rows, start, end, state.draftRevision],
   );
   const current = rows.find((row) => row.key === actionKey);
   useEffect(() => {

@@ -18,7 +18,7 @@ import { CH_INTERFACE_LOCALE } from '../shared/interfaceLocale.js';
 import { CH_COMPUTER_SETTINGS, CH_COMPUTER_SETTINGS_CHANGED, type ComputerSettingsApi } from '../shared/computerSettings.js';
 import { ModUiIpcQueue } from '../shared/modUiIpcQueue';
 import type { AccountApi, AccountState } from '../shared/account.js';
-import type { DesktopTeamsApi } from '../../../../packages/teams';
+import type { DesktopTeamsApi, TeamRosterSnapshot } from '../../../../packages/teams';
 import type { DesktopFriendsApi } from '../../../../packages/teams/friends';
 import { CH_APPLICATION_MENU, type ApplicationMenuAction } from '../shared/applicationMenu.js';
 import { CH_PROJECT_APPS_DEFAULT, CH_PROJECT_CREATE, CH_PROJECT_FOLDER_PICK, type ProjectCreationPurpose, type ProjectFolderSelection } from '../shared/projectCreation.js';
@@ -568,6 +568,17 @@ const api: LingxiApi = {
     acceptSharedBot: (uid, input) => teamsRequest({ type: 'acceptSharedBot', uid, input }),
     list: uid => teamsRequest({ type: 'list', uid }),
     detail: (uid, teamId) => teamsRequest({ type: 'detail', uid, teamId }),
+    watchTeamRoster: (uid, scope, next) => {
+      const leaseId = crypto.randomUUID();
+      let closed = false;
+      const stop = subscribe('lingxi:teams:roster', (event: { leaseId: string; snapshot: TeamRosterSnapshot }) => {
+        if (event.leaseId === leaseId) next(event.snapshot);
+      });
+      void teamsRequest({ type: 'watchTeamRoster', uid, scope, leaseId }).catch(() => {
+        if (!closed) next({ invalidated: true, terminal: true });
+      });
+      return () => { closed = true; stop(); void teamsRequest({ type: 'unwatchTeamRoster', uid, leaseId }).catch(() => undefined); };
+    },
     historyPage: (uid,scope,conversationId,beforeSeq) => teamsRequest({type:'historyPage',uid,scope,conversationId,beforeSeq}),
     datasets: (uid, request) => teamsRequest({ type: 'datasets', uid, request }),
     approveDatasetTask: (uid, draft) => teamsRequest({ type: 'approveDatasetTask', uid, draft }),

@@ -96,6 +96,9 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
   const [text, setText] = useState(() => workspace.draft(conversation.id));
   const [entities, setEntities] = useState(() => workspace.draftMentions(conversation.id));
   const [formats, setFormats] = useState(() => workspace.draftFormats(conversation.id));
+  const [queuedAnswer, setQueuedAnswer] = useState<{
+    waitId: string; changeId: string; draft: { text: string; entities: MentionEntity[]; formats: MessageFormat[] };
+  }>();
   const [targets, setTargets] = useState<string[]>([]);
   const [caret, setCaret] = useState(0), [active, setActive] = useState(0), [dismissed, setDismissed] = useState(-1);
   const picker = useRef<HTMLInputElement>(null), photoPicker = useRef<HTMLInputElement>(null), videoPicker = useRef<HTMLInputElement>(null);
@@ -108,6 +111,18 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
   const saved = useRef<{ text: string; entities: MentionEntity[]; formats: MessageFormat[] }>();
   const caretTo = useRef<number>();
   const latest = useRef({ text, entities, formats });
+  const pendingAnswer = queuedAnswer && queuedAnswer.waitId === answering?.waitId ? queuedAnswer : undefined;
+  const answerOutcome = pendingAnswer && snapshot.messaging?.sendOutcome(pendingAnswer.changeId);
+  useEffect(() => {
+    if (!pendingAnswer || !answerOutcome || !('error' in answerOutcome || answerOutcome.status === 'accepted')) return;
+    setQueuedAnswer(undefined);
+    onClearAnswering();
+    onAnswered();
+    if ('error' in answerOutcome || latest.current !== pendingAnswer.draft) return;
+    latest.current = { text: '', entities: [], formats: [] };
+    setText(''); setEntities([]); setFormats([]);
+    workspace.setDraft(conversation.id, '', [], []);
+  }, [pendingAnswer, answerOutcome, onClearAnswering, onAnswered, workspace, conversation.id]);
   const postingDenied = !editing && !answering && !canChannelSend(conversation, snapshot.uid, reply?.message);
   const lock = composerLock({ uid: snapshot.uid, conversation, bots: snapshot.bots, botsLoaded: snapshot.botsLoaded, botsUnverified: snapshot.botsUnverified }, locale)
     || (postingDenied ? t('tw_channel_posting_denied') : '');
@@ -355,15 +370,21 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
     if (!event.dataTransfer.files.length) return;
     event.preventDefault(); add([...event.dataTransfer.files]);
   };
-  const sendable = !voiceBusy && (canSendText(text) || (ready.length > 0 && !text.trim())) && filesSettled && bytes <= MESSAGE_BYTES && formats.length <= maxMessageFormats;
+  const sendable = !voiceBusy && !pendingAnswer && (canSendText(text) || (ready.length > 0 && !text.trim())) && filesSettled && bytes <= MESSAGE_BYTES && formats.length <= maxMessageFormats;
 
   const send = async () => {
     if (lock || unavailable || !sendable || snapshot.messageBusy) return;
     const body = text, replied = reply?.message, changing = editing, answered = answering?.waitId, carried = ready;
+    let pendingAnswerId: string | undefined;
+    const submittedDraft = latest.current;
     const ok = await workspace.run(async () => {
       const model = snapshot.messaging;
       if (!model) return;
-      if (answered) { await model.answer(answered, body, formats.length ? formats : undefined); return; }
+      if (answered) {
+        const result = await model.answer(answered, body, formats.length ? formats : undefined);
+        if (result.status === 'queued') pendingAnswerId = result.changeId;
+        return;
+      }
       if (!changing && targets.some(key => !snapshot.bots.some(bot => bot.sharedBotId === key && sharedBotUsable(bot)))) throw new Error('BOT_USE_REQUIRED');
       const mentions = entities.filter(entity => participants.has(`user:${entity.userId}`));
       await model.queue(changing ? 'edit' : 'create', body, changing?.id, replied?.id, changing ? [] : targets, carried,
@@ -375,7 +396,14 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
       if (answered && ANSWER_REFUSED.includes(workspace.getSnapshot().actionError)) onClearAnswering();
       return;
     }
-    if (answered) { onClearAnswering(); onAnswered(); }
+    if (answered) {
+      // Another window or a later retry may still be sending this answer.
+      if (pendingAnswerId) {
+        setQueuedAnswer({ waitId: answered, changeId: pendingAnswerId, draft: submittedDraft });
+        return;
+      }
+      onClearAnswering(); onAnswered();
+    }
     if (changing) onClearEditing();
     else {
       setTargets(current => current === targets ? [] : current); setRefused([]);

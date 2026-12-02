@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { ChannelError, channelMessageFields } from './channel-settings.mjs';
 import { isResourceRef } from './dataset-resource.mjs';
+import { activeChannelGeneration } from './team-duties.mjs';
 import { messagePreview } from './team-message-preview.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('base64url');
@@ -32,7 +34,8 @@ export async function deliverDatasetTaskOutput(db, deliveryId, clock = Date.now)
         permit.plan.expires <= Math.floor(clock() / 1000) || taskHead?.deleted !== false || taskHead.permit !== task.permit ||
         teamDoc?.state !== 'active' || !chat?.participants?.includes('user:' + issuer)) return reject();
     const recipients = Object.keys(grant.audience);
-    if (chat.memberUids?.length !== recipients.length || recipients.some(uid => !chat.memberUids.includes(uid))) return reject();
+    if (!Object.hasOwn(grant.audience, issuer) || chat.memberUids?.length !== recipients.length ||
+        recipients.some(uid => !chat.memberUids.includes(uid))) return reject();
     const members = await tx.getAll(...recipients.map(uid => team.collection('members').doc(uid)));
     if (members.some(m => m.data()?.generation !== grant.audience[m.id])) return reject();
     if (meta.owner.kind === 'team') {
@@ -43,12 +46,25 @@ export async function deliverDatasetTaskOutput(db, deliveryId, clock = Date.now)
     if (old || oldChange) {
       if (!old || !oldChange || old.recalled || old.resourceGrant !== deliveryId || oldChange.messageId !== messageId) return reject();
     } else {
+      if (chat.kind === 'channel') {
+        if (!['chat', 'posts'].includes(delivery.channelMode) || !Number.isSafeInteger(delivery.channelGeneration) ||
+            delivery.channelGeneration < 1 || delivery.channelGeneration !== activeChannelGeneration(chat, issuer)) return reject();
+      } else if (delivery.channelMode !== undefined || delivery.channelGeneration !== undefined) {
+        return reject();
+      }
+      let channelFields;
+      try {
+        channelFields = await channelMessageFields(tx, thread, chat, 'user:' + issuer, { expectedMode: delivery.channelMode });
+      } catch (error) {
+        if (error instanceof ChannelError) return reject();
+        throw error;
+      }
       const seq = chat.lastSeq + 1, changeSeq = chat.lastChangeSeq + 1;
       if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(changeSeq)) throw new Error('INVALID_CHAT_SEQUENCE');
       const now = new Date(clock());
       const author = { kind: 'task', taskId: task.task, logicalRun: task.logicalRun, displayName: task.task };
       tx.create(message, { seq, changeSeq, changeId: messageId, author, kind: 'text', text: delivery.text, createdAt: now,
-        resourceRef: reference, resourceGrant: deliveryId });
+        resourceRef: reference, resourceGrant: deliveryId, ...channelFields });
       tx.create(change, { seq: changeSeq, operation: 'create', messageId, actorUid: issuer, actorKind: 'task',
         generation: grant.audience[issuer], textDigest: createHash('sha256').update(delivery.text).digest('hex'), at: now });
       tx.update(thread, { lastSeq: seq, lastChangeSeq: changeSeq, lastChange: { id: messageId, seq: changeSeq },

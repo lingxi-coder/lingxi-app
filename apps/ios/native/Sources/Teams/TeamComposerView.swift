@@ -15,6 +15,8 @@ struct TeamComposerView: View {
     /// The message being answered and who wrote it.
     let replying: (author: String, text: String)?
     let busy: Bool
+    var postsMode = false
+    var postReply = false
     /// The files of the unsent message and the chosen ones that were not taken. Empty while a message is edited or a
     /// Bot's question is answered: neither carries files, and the files wait in the draft.
     var files: [TeamDraftFile] = []
@@ -413,6 +415,7 @@ struct TeamComposerView: View {
 
     private var placeholder: String {
         if editing != nil { return String(localized: "teams_composer_edit_hint") }
+        if postsMode { return postReply ? String(localized: "teams_message_reply") : String(localized: "teams_settings_channel_posts") }
         let name = (conversation.kind == "channel" ? "#" : "") + context.label
         return String(localized: "teams_composer_hint \(name)")
     }

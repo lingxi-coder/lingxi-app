@@ -3,6 +3,7 @@ import test from 'node:test';
 import { GROUP_WINDOW_MS, buildStreamRows, dayLabel, placeTasks, firstUnreadMessage, formatClock, formatListTime, type StreamOptions, type StreamRow } from '../../../packages/teams/stream';
 import type { TeamMessage } from '../../../packages/teams/messages';
 import { message } from './support/fakeTeams';
+import './support/teamsTestLocales';
 
 const now = Date.UTC(2026, 10, 2, 12, 0, 0); // Monday 2 November 2026, noon UTC
 const options = (more: Partial<StreamOptions> = {}): StreamOptions => ({ lastReadSeq: 99, uid: 'alice', locale: 'en-US', now, timeZone: 'UTC', ...more });

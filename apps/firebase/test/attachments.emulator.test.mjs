@@ -71,7 +71,7 @@ beforeEach(async () => {
   await db.recursiveDelete(db.collection('teams')); await db.recursiveDelete(db.collection('users'));
   now = Date.UTC(2026, 10, 13); teams = new TeamsStore(db, () => now); store = new SharedBotsStore(db, () => now); messages = new TeamMessagesStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Attachment test' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const actor of [member, other]) await teams.execute(actor, { action: 'join', code, requestId: `join_${actor.uid}` });
   // `other` is in the team and not in this Chat.
   await messages.execute(owner, { action: 'create', teamId, generation: 1, conversationId: chat, kind: 'group', title: 'Trip', participantUids: [owner.uid, member.uid] });
@@ -112,6 +112,23 @@ test('attachments: a picture and a document are uploaded in parts, sent, and rea
   await execute('revokeAttachment', { attachmentId: ticket.uploadId, changeId: 'revoke_latest_file' });
   const last = (await chatData()).lastMessage;
   assert.deepEqual([last.id, last.seq, last.preview, last.recalled], [alone.messageId, 2, '', undefined]);
+});
+
+test('an attachment remains in the draft when its post is recalled before a reply is sent', options, async () => {
+  const conversationId = 'chat_attachment_post';
+  const channel = { teamId, generation: 1, conversationId };
+  await messages.execute(owner, { action: 'create', ...channel, kind: 'channel', title: 'Updates', participantUids: [owner.uid, member.uid] });
+  await messages.execute(owner, { action: 'channelSettings', teamId, generation: 1, request: {
+    op: 'posting', conversationId, posting: { mode: 'posts', senders: 'all', selected: [], replies: 'all' },
+  } });
+  const root = { action: 'mutate', ...channel, channelGeneration: 1, messageId: 'attachment-post', channelMode: 'posts' };
+  await messages.execute(owner, { ...root, changeId: 'create-file-post', operation: 'create', text: 'Please attach the agenda.' });
+  const file = await upload(Buffer.from('Agenda'), { conversationId, channelGeneration: 1, name: 'agenda.txt', mime: 'text/plain' });
+  await messages.execute(owner, { ...root, changeId: 'recall-file-post', operation: 'recall', text: '' });
+  await assert.rejects(send([file.uploadId], { conversationId, channelGeneration: 1, channelMode: 'posts', replyTo: root.messageId }), { code: 'CHANNEL_POST_REQUIRED' });
+  assert.equal((await uploadData(file.uploadId)).state, 'verified');
+  assert.equal((await chatData(conversationId)).lastSeq, 1);
+  assert.equal((await messageData(root.messageId, conversationId)).postStats.replies, 0);
 });
 
 test('one reply can mention a participant, ask a Bot and carry an attachment', options, async () => {
@@ -354,13 +371,13 @@ test('media: accepts mixed attachments, retries idempotently, checks readers and
   await messages.execute(owner, { action: 'create', teamId, generation: 1, conversationId, kind: 'channel', title: 'Media', participantUids: [owner.uid, member.uid] });
   const { wav } = await import('./support/team-media-fixtures.mjs');
   const voice = wav(16_000);
-  const recording = await upload(voice, { conversationId, name: 'voice.wav', mime: 'audio/wav' });
-  const document = await upload(pdf(2048), { conversationId, name: 'notes.pdf', mime: 'application/pdf' });
+  const recording = await upload(voice, { conversationId, channelGeneration: 1, name: 'voice.wav', mime: 'audio/wav' });
+  const document = await upload(pdf(2048), { conversationId, channelGeneration: 1, name: 'notes.pdf', mime: 'application/pdf' });
   assert.equal(recording.result.state, 'verified');
   const id = ++serial;
   const args = [recording.uploadId, document.uploadId];
-  const sent = await send(args, { conversationId }, member, id);
-  assert.deepEqual(await send(args, { conversationId }, member, id), sent);
+  const sent = await send(args, { conversationId, channelGeneration: 1 }, member, id);
+  assert.deepEqual(await send(args, { conversationId, channelGeneration: 1 }, member, id), sent);
   const message = await messageData(sent.messageId, conversationId);
   assert.deepEqual(message.attachments.map(file => file.name), ['voice.wav', 'notes.pdf']);
   assert.deepEqual(await download(recording.uploadId, owner), voice);
@@ -375,7 +392,7 @@ test('media: accepts mixed attachments, retries idempotently, checks readers and
   await ref.update({ memberUids: stored.memberUids.filter(uid => uid !== owner.uid) });
   await assert.rejects(download(recording.uploadId, owner), { code: 'CONVERSATION_REQUIRED' });
   await ref.update({ memberUids: stored.memberUids });
-  await execute('revokeAttachment', { attachmentId: recording.uploadId, changeId: 'revoke_voice' });
+  await execute('revokeAttachment', { attachmentId: recording.uploadId, changeId: 'revoke_voice', channelGeneration: 1 });
   await assert.rejects(download(recording.uploadId, member), { code: 'ATTACHMENT_REVOKED' });
   await sweepUploads(db, now);
   assert.equal(await partCount(recording.uploadId), 0);
@@ -405,13 +422,13 @@ test('media: recall at the video size limit seals all shards and concurrent swee
   };
   const tooLong = await post(command('finalizeUpload', { uploadId: 'x'.repeat(1024 * 1024) }), member);
   assert.deepEqual([tooLong.status, (await tooLong.json()).error?.code], [413, 'REQUEST_TOO_LARGE']);
-  const file = await upload(video, { conversationId, name: 'limit.mp4', mime: 'video/mp4' }, member, call);
+  const file = await upload(video, { conversationId, channelGeneration: 1, name: 'limit.mp4', mime: 'video/mp4' }, member, call);
   assert.equal(file.result.state, 'verified');
-  const sent = await send([file.uploadId], { conversationId });
+  const sent = await send([file.uploadId], { conversationId, channelGeneration: 1 });
   assert.equal(sha(await download(file.uploadId, owner, call)), sha(video));
   assert.deepEqual(requests, ['createUpload', ...Array(5).fill('putUploadParts'), 'finalizeUpload', ...Array(3).fill('readAttachmentParts')]);
   await messages.execute(member, { action: 'mutate', teamId, generation: 1, conversationId,
-    messageId: sent.messageId, changeId: 'change_recall_limit', operation: 'recall', text: '' });
+    channelGeneration: 1, messageId: sent.messageId, changeId: 'change_recall_limit', operation: 'recall', text: '' });
   assert.equal((await uploadData(file.uploadId)).state, 'revoked');
   await assert.rejects(execute('readAttachmentParts', { attachmentId: file.uploadId, index: 5 }, owner), { code: 'ATTACHMENT_REVOKED' });
   assert.equal(await partCount(file.uploadId), file.result.parts);
@@ -427,7 +444,7 @@ test('media: a damaged video sample is refused and its upload parts are removed'
   const { playableVideo } = await import('./support/team-media-fixtures.mjs');
   const video = playableVideo(), broken = Buffer.from(video);
   broken.writeUInt32BE(0xffffffff, broken.indexOf('mdat') + 4);
-  const metadata = { conversationId, name: 'clip.mp4', mime: 'video/mp4' };
+  const metadata = { conversationId, channelGeneration: 1, name: 'clip.mp4', mime: 'video/mp4' };
   assert.equal((await upload(video, metadata)).result.state, 'verified');
   const rejected = await upload(broken, metadata);
   assert.equal(rejected.result.code, 'UPLOAD_TYPE_MISMATCH');
@@ -442,10 +459,10 @@ test('media: an explicit Channel Bot task records only audio and video on its so
   await execute('createConversation', { conversationId, kind: 'channel', title: 'Media',
     participantUids: [owner.uid, member.uid], sharedBotIds: [botId] }, owner);
   const { wav, playableVideo } = await import('./support/team-media-fixtures.mjs');
-  const old = await upload(wav(16), { conversationId, name: 'earlier.wav', mime: 'audio/wav' });
-  await send([old.uploadId], { conversationId });
-  const current = await upload(playableVideo(), { conversationId, name: 'current.mp4', mime: 'video/mp4' });
-  const taskId = (await send([current.uploadId], { conversationId, text: 'Describe the clip', targets: [botId] })).tasks[0].taskId;
+  const old = await upload(wav(16), { conversationId, channelGeneration: 1, name: 'earlier.wav', mime: 'audio/wav' });
+  await send([old.uploadId], { conversationId, channelGeneration: 1 });
+  const current = await upload(playableVideo(), { conversationId, channelGeneration: 1, name: 'current.mp4', mime: 'video/mp4' });
+  const taskId = (await send([current.uploadId], { conversationId, channelGeneration: 1, text: 'Describe the clip', targets: [botId] })).tasks[0].taskId;
   const started = await execute('startTask', { ...host, taskId, expectedLastChangeSeq: (await chatData(conversationId)).lastChangeSeq }, owner);
   const result = await execute('completeTask', { ...host, taskId, permitId: started.permitId,
     outcome: 'completed', text: 'There are two frames.', finishedAt: now,
@@ -486,4 +503,21 @@ test('media: Bot DM follows host readiness and reports distinct input statuses',
     assert.equal(finished.replyId, null);
     assert.equal((await db.doc(`teams/${teamId}/tasks/${taskId}`).get()).data()[reason], true);
   }
+});
+
+test('channel discovery and pending approval grant attachment access only after a valid approval', options, async () => {
+  const room = 'attachment-review';
+  const settings = (actor, op, fields = {}) => messages.execute(actor, { action: 'channelSettings', teamId, generation: 1,
+    request: { op, conversationId: room, ...fields } });
+  await messages.execute(owner, { action: 'create', teamId, generation: 1, conversationId: room,
+    kind: 'channel', title: 'Attachment review', participantUids: [owner.uid, member.uid] });
+  const bytes = Buffer.from('Review notes for newly admitted members');
+  const file = await upload(bytes, { conversationId: room, name: 'notes.txt', mime: 'text/plain', channelGeneration: 1 }, owner);
+  await send([file.uploadId], { conversationId: room, text: 'Notes', channelGeneration: 1, channelMode: 'chat' }, owner);
+  await settings(owner, 'access', { visibility: 'directory', admission: 'approval' });
+  await settings(other, 'join', { requestId: 'attachment-request', channelGeneration: 0 });
+  await assert.rejects(download(file.uploadId, other), { code: 'CONVERSATION_REQUIRED' });
+  const [row] = (await settings(owner, 'applications')).applications;
+  await settings(owner, 'decide', { uid: other.uid, applicationId: row.id, approve: true, actorChannelGeneration: 1 });
+  assert.deepEqual(await download(file.uploadId, other), bytes);
 });

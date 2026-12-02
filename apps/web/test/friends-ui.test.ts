@@ -3,7 +3,7 @@ import { after, type TestContext } from 'node:test';
 import { createElement } from 'react';
 import { FriendApiError } from '../../../packages/teams/friends';
 import { friendsErrorText, offerErrorText } from '../../../packages/teams/errors';
-import type { TeamMember } from '../../../packages/teams';
+import type { TeamMember, TeamSummary } from '../../../packages/teams';
 import type { MessageCommand } from '../../../packages/teams/messages';
 import type { FriendsSnapshot, FriendsWorkspace } from '../../../packages/teams/friends-workspace';
 import { TeamsWorkspace } from '../../../packages/teams/workspace';
@@ -1156,11 +1156,16 @@ scenario('the notice after the picker names who was invited, in the person\'s la
   await act(() => { tree.unmount(); });
 });
 
-scenario('the Invites tab has the Invite friends button for an owner or an admin only, and only when the host offers it', async context => {
-  const roles: [string, boolean][] = [['owner', true], ['admin', true], ['member', false]];
-  for (const [role, offered] of roles) {
+scenario('Invite friends requires the invitation duty and a host that offers it', async context => {
+  const roles: [Partial<TeamSummary>, boolean][] = [
+    [{ role: 'owner' }, true],
+    [{ role: 'admin', duties: ['manageInvites'] }, true],
+    [{ role: 'admin', duties: ['editProfile'] }, false],
+    [{ role: 'member' }, false],
+  ];
+  for (const [membership, offered] of roles) {
     const teamsFake = new FakeTeams();
-    teamsFake.teams = [team('team-aaaa', { role: role as 'owner' })];
+    teamsFake.teams = [team('team-aaaa', membership)];
     const workspace = new TeamsWorkspace(teamsFake.api, uid, { storage: memoryStorage, environment: new EventTarget(), refreshDelay: 5 });
     context.after(() => workspace.close());
     await until(() => workspace.getSnapshot().detail?.members.length === 3, 'the team');
@@ -1168,13 +1173,13 @@ scenario('the Invites tab has the Invite friends button for an owner or an admin
     const page = await mount(workspace, snapshot => createElement(TeamSettingsPage as never, { workspace, snapshot, locale: 'en', initialSection: 'invites', onClose() {}, onOpenChat() {}, onInviteFriends: () => { invited++; } } as never));
     context.after(() => page.unmount());
     const button = page.find(node => node.type === 'button' && textOf(node) === 'Invite friends');
-    assert.equal(button.length, offered ? 1 : 0, role);
+    assert.equal(button.length, offered ? 1 : 0, JSON.stringify(membership));
     if (offered) {
       assert.ok(page.text().indexOf('Invite friends') < page.text().indexOf('Create invite link'), 'above Create invite link');
       await page.click(button[0]!); assert.equal(invited, 1);
     }
     const without = await mount(workspace, snapshot => createElement(TeamSettingsPage as never, { workspace, snapshot, locale: 'en', initialSection: 'invites', onClose() {}, onOpenChat() {} } as never));
     context.after(() => without.unmount());
-    assert.equal(without.find(node => node.type === 'button' && textOf(node) === 'Invite friends').length, 0, `${role}: a host that has no Friends offers nothing`);
+    assert.equal(without.find(node => node.type === 'button' && textOf(node) === 'Invite friends').length, 0, `${membership.role}: a host without Friends offers nothing`);
   }
 });

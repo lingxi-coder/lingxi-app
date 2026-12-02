@@ -5,7 +5,7 @@ import type { UseFriends } from '../../../../../packages/teams/useFriendsWorkspa
 import { tr } from '../i18n/locale';
 import { FriendsSignIn } from './FriendsSignIn';
 import { renderTeamAvatar } from './TeamAvatar';
-import { renderTeamMarkdown } from './TeamsMain';
+import { renderTeamMarkdown } from './TeamMarkdown';
 import type { InboxNoticeTarget } from '../../../../../packages/inbox/contracts';
 
 /**

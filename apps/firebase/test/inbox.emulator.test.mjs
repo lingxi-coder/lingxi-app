@@ -116,6 +116,64 @@ const unseen = async () => (await store.execute('me', { action: 'notificationCou
 const observed = (...messageIds) => ({ action: 'notificationObserved', key, generation: 1, messageIds });
 const assistantActionNoticeId = (key, id) => notificationId(db.doc('users/me'), key, 1, 0, 'action:' + id);
 
+test('fanout shares bounded change windows and preserves exact pages for separated watermarks', options, async () => {
+  await seed(180, false, seq => [2, 42].includes(seq) ? { replyTo: 'message_0110' } : {});
+  const cursors = [0, 1, 38, 40, 41, 120, 123, 180];
+  const uids = cursors.map(cursor => 'reader-' + cursor);
+  const batch = db.batch();
+  batch.update(db.doc(thread), { memberUids: uids });
+  batch.set(db.doc(thread + '/inboxMetadata/countIndex'), { revision: 180, visualizationsAfter: 0 });
+  for (const [index, uid] of uids.entries())
+    batch.set(db.doc(`users/${uid}/inbox/${key}`), { sourceRevision: cursors[index] });
+  await batch.commit();
+
+  const prepared = new Map();
+  let cost;
+  store.fold = async (uid, _ref, page) => {
+    prepared.set(uid, page);
+    return false;
+  };
+  store.observe = sample => { cost = sample; };
+  assert.equal(await store.fanout(ref), false);
+  assert.equal(cost.recipientCount, cursors.length);
+  // One read of each change and message in windows of 80, 40 and 43, two shared reply lookups and two head reads.
+  assert.equal(cost.logicalCanonicalReads, 330);
+  for (const cursor of cursors) {
+    const page = prepared.get('reader-' + cursor);
+    assert.equal(page.after, cursor);
+    assert.equal(page.head, 180);
+    assert.deepEqual(page.entries.map(change => change.seq),
+      Array.from({ length: Math.min(180 - cursor, 40) }, (_, index) => cursor + index + 1));
+  }
+  assert.equal(prepared.get('reader-0').byId.get('message_0110').seq, 110);
+
+  await db.doc(thread + '/changes/change_0010').delete();
+  await assert.rejects(store.fanout(ref), { code: 'CHANGE_GAP' });
+});
+
+test('fanout rechecks the live source head before applying prepared changes and can retry', options, async () => {
+  await seed(3, false);
+  const checkpoint = db.doc(thread + '/inboxMetadata/countIndex');
+  await checkpoint.set({ revision: 3, visualizationsAfter: 0 });
+  const fold = store.fold.bind(store);
+  let sourceReset;
+  store.fold = async (...args) => {
+    sourceReset ??= db.doc(thread).update({ lastSeq: 2, lastChangeSeq: 2 });
+    await sourceReset;
+    return fold(...args);
+  };
+  assert.equal(await store.fanout(ref), false);
+  const row = db.doc(`users/me/inbox/${key}`);
+  const first = (await row.get()).data();
+  assert.deepEqual([first.sourceRevision, first.sourceCursor, first.unreadCount], [2, 2, 2]);
+
+  await checkpoint.update({ revision: 2 });
+  store.fold = fold;
+  assert.equal(await store.fanout(ref), false);
+  const replay = (await row.get()).data();
+  assert.deepEqual([replay.sourceRevision, replay.sourceCursor, replay.unreadCount], [2, 2, 2]);
+});
+
 function traceInboxReads() {
   const batches = [], queries = [];
   const database = {
@@ -249,7 +307,7 @@ test('new channels notify on mentions and direct replies once, and mute only sup
     expectedPreferencesRevision: (await get()).preferencesRevision, patch: { notificationMode: 'none' } });
   const messages = new TeamMessagesStore(db, () => now);
   await messages.execute({ uid: 'peer' }, { action: 'mutate', teamId: tid, conversationId: cid,
-    generation: 1, operation: 'create', messageId: 'message_six', changeId: 'change_six',
+    generation: 1, channelGeneration: 1, operation: 'create', messageId: 'message_six', changeId: 'change_six',
     text: 'A reply', replyTo: 'message_0001' });
   await store.fold('me', ref);
   assert.equal(await unseen(), 4);
@@ -321,15 +379,15 @@ test('rapid channel rejoin fences history, direct lookup, and old exact observat
   const channel = (uid, op, args = {}) => messages.execute({ uid }, {
     action: 'channelSettings', teamId: tid, generation: 1, request: { op, conversationId: cid, ...args }
   });
-  const { code } = await channel('peer', 'createInvite');
-  await channel('me', 'redeem', { code });
+  const { code } = await channel('peer', 'createInvite', { name: 'Channel invitation', requestId: 'create-invite', ttlSeconds: 3600, maxUses: 2 });
+  await channel('me', 'join', { code, requestId: 'first-join', channelGeneration: 0 });
   await seed(1, true, () => ({ mentionRecipientUids: ['me'] }));
   const [old] = await inspected();
   assert.equal(old.deliverable, true);
   const previousChannel = (await db.doc(thread).get()).data();
-  await channel('peer', 'remove', { uid: 'me' });
+  await channel('peer', 'remove', { uid: 'me', channelGeneration: 1, actorChannelGeneration: 1 });
   const removedChannel = (await db.doc(thread).get()).data();
-  await channel('me', 'redeem', { code });
+  await channel('me', 'join', { code, requestId: 'second-join', channelGeneration: 2 });
   assert.deepEqual(await notices(), []);
   await assert.rejects(store.execute('me', { action: 'notice', id: old.id }), { code: 'NOTICE_MISSING' });
   assert.deepEqual((await store.execute('me', { action: 'notificationSeen', ids: [old.id] })).seen, []);
@@ -565,7 +623,7 @@ test('two devices merge exact notification receipts and a source read can arrive
   assert.equal(await unseen(), 7);
   const messages = new TeamMessagesStore(db, () => now);
   await messages.execute({ uid: 'peer' }, { action: 'mutate', teamId: tid, conversationId: cid,
-    generation: 1, operation: 'create', messageId: 'message_ten', changeId: 'change_ten', text: 'New' });
+    generation: 1, channelGeneration: 1, operation: 'create', messageId: 'message_ten', changeId: 'change_ten', text: 'New' });
   await store.execute('me', observed('message_ten'));
   await store.fold('me', ref);
   assert.equal((await notices()).find(n => n.messageId === 'message_ten').seenAt, now);
@@ -575,6 +633,27 @@ test('two devices merge exact notification receipts and a source read can arrive
   assert.ok((await assertSucceeds(getDocs(collection(user, 'users/me/notificationBadges')))).size > 0);
   await assertFails(getDocs(collection(other, 'users/me/notificationBadges')));
   await assertFails(setDoc(doc(user, 'users/me/notificationBadges/manual'), { count: 0 }));
+});
+
+test('Bot announcements and scheduled Dataset posts use the channel unread and all-notification paths', options, async () => {
+  await db.doc(thread).update({ kind: 'channel' });
+  await store.fold('me', ref);
+  await store.execute('me', { action: 'preferences', key, generation: 1,
+    expectedPreferencesRevision: (await get()).preferencesRevision, patch: { notificationMode: 'all' } });
+  const messages = [
+    { author: { kind: 'shared_bot', sharedBotId: 'bot_announcement' }, channelPost: true },
+    { author: { kind: 'task', taskId: 'scheduled-report' }, resourceGrant: 'approved-share', channelPost: true },
+    { author: { kind: 'shared_bot', sharedBotId: 'bot_announcement' }, taskId: 'unrelated-task', waitId: 'wait-for-answer' },
+  ];
+  await seed(messages.length, true, seq => messages[seq - 1]);
+  assert.equal((await get()).unreadCount, 2);
+  assert.equal((await get()).mentionCount, 0);
+  assert.equal(await unseen(), 2);
+  assert.equal((await db.collection(thread + '/inboxCountEvents').get()).size, 2);
+  await store.execute('me', observed('message_0002'));
+  assert.equal(await unseen(), 1);
+  await store.execute('me', read(1));
+  assert.equal((await get()).unreadCount, 1);
 });
 
 test('cutover drops old notification projections and keeps other accounts, receipts and original source data scoped', options, async () => {
@@ -771,8 +850,8 @@ test('channel admission skips old history and fences reads frozen before a rapid
   const channel = (uid, op, args = {}) => messages.execute({ uid }, {
     action: 'channelSettings', teamId: tid, generation: 1, request: { op, conversationId: cid, ...args }
   });
-  const { code } = await channel('peer', 'createInvite');
-  await channel('me', 'redeem', { code });
+  const { code } = await channel('peer', 'createInvite', { name: 'Channel invitation', requestId: 'create-invite', ttlSeconds: 3600, maxUses: 2 });
+  await channel('me', 'join', { code, requestId: 'first-join', channelGeneration: 0 });
   const directory = async () => (await messages.execute({ uid: 'me' }, {
     action: 'readStates', teamId: tid, generation: 1, conversationIds: [cid]
   })).states[0];
@@ -783,7 +862,7 @@ test('channel admission skips old history and fences reads frozen before a rapid
 
   await messages.execute({ uid: 'peer' }, {
     action: 'mutate', teamId: tid, generation: 1, conversationId: cid,
-    messageId: 'after_join', changeId: 'after_join_change', operation: 'create', text: 'New message'
+    channelGeneration: 1, messageId: 'after_join', changeId: 'after_join_change', operation: 'create', text: 'New message'
   });
   while (await store.fold('me', ref)) {}
   assert.equal((await directory()).lastReadSeq, 100);
@@ -798,10 +877,10 @@ test('channel admission skips old history and fences reads frozen before a rapid
   const old = (await markUnread(0)).item;
   const batch = 'frozen-channel-read';
   await store.execute('me', { action: 'markAllReadSnapshot', operationId: batch, requestedAt: now });
-  await channel('peer', 'remove', { uid: 'me' });
+  await channel('peer', 'remove', { uid: 'me', channelGeneration: 1, actorChannelGeneration: 1 });
   await assert.rejects(get(), { code: 'SOURCE_ACCESS_REQUIRED' });
   // No projector ran during the removal. Re-admission still reserves a new version range.
-  await channel('me', 'redeem', { code });
+  await channel('me', 'join', { code, requestId: 'second-join', channelGeneration: 2 });
   const restored = await get();
   assert.equal(restored.readThrough, 101);
   assert.ok(restored.manualUnreadRevision > old.manualUnreadRevision + 10_000);

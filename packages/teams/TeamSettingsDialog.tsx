@@ -5,7 +5,7 @@ import { ChannelPanelContent } from './ChannelManagement';
 import { ChannelSettings } from './ChannelSettings';
 import { ConversationPeople } from './ConversationPeople';
 import { PanelTabs, SettingsLayout, type SettingsSection } from './SettingsLayout';
-import { TeamSettingsPage } from './TeamSettingsPage';
+import { TeamProfilePanel } from './TeamProfilePanel';
 import type { TeamsPanel } from './TeamSettingsSurface';
 import { useTeamsText } from './i18n';
 import type { TeamMember } from './index';
@@ -26,7 +26,7 @@ export function TeamSettingsDialog({ controller, status, onInviteFriends, ...pro
   status?: ReactNode;
   onInviteFriends?(): void;
 }) {
-  const { workspace, snapshot, locale, renderAvatar } = props;
+  const { snapshot, locale, renderAvatar } = props;
   const t = useTeamsText(locale);
   const id = useId();
   const { team, conversation } = snapshot;
@@ -38,8 +38,8 @@ export function TeamSettingsDialog({ controller, status, onInviteFriends, ...pro
   const compact = target?.scope === 'conversation' && conversation?.kind === 'dm';
   const conversationTitle = t(channel ? 'tw_channel_settings' : 'tw_conversation_settings');
   const label = activeConversation ? conversationLabel(activeConversation, snapshot.directory, snapshot.uid, { bots: snapshot.bots, locale }) : team.name;
-  const icon = activeConversation ? <ConversationLead conversation={activeConversation} label={label} snapshot={snapshot} locale={locale} size={36} render={renderAvatar} />
-    : <TeamMark id={team.id} name={team.name} size={36} avatar={snapshot.detail?.profile?.avatar} />;
+  const icon = activeConversation ? <ConversationLead conversation={activeConversation} label={label} snapshot={snapshot} locale={locale} size={40} render={renderAvatar} />
+    : <TeamMark id={team.id} name={team.name} size={40} avatar={snapshot.detail?.profile?.avatar} />;
   return <Dialog id={controller.id} className={compact ? 'tw-settings-dialog tw-settings-dialog-compact' : 'tw-settings-dialog'}
     title={activeConversation ? conversationTitle : t('tw_team_settings')}
     subtitle={activeConversation && channel ? `#${label}` : label} icon={icon} closeLabel={t('common_close')} onClose={controller.close}>
@@ -48,14 +48,12 @@ export function TeamSettingsDialog({ controller, status, onInviteFriends, ...pro
         items={[{ id: 'conversation', text: t('drawer_tab_chat') }, { id: 'team', text: t('tw_team') }]}
         onSelect={controller.setScope} />
     </div> : null}
-    {status}
+    {scope !== 'team' ? status : null}
     <div className="tw-scope tw-settings-dialog-body">
       {switchScope || scope === 'team' ? <div className="tw-settings-dialog-pane" hidden={scope !== 'team'}
         {...(switchScope ? { role: 'tabpanel', id: id + '-body-team', 'aria-labelledby': id + '-team' } : {})}>
-        <TeamSettingsPage {...props} embedded inDialog visible={scope === 'team'}
-          initialSection={target?.scope === 'team' ? target.section : undefined}
-          sectionRequest={target?.scope === 'team' ? controller.revision : undefined}
-          onClose={controller.close} onOpenChat={() => controller.finishNavigation(workspace.getSnapshot().selectedConversationId)} onInviteFriends={onInviteFriends} />
+        <TeamProfilePanel key={JSON.stringify([snapshot.uid, team.id, team.generation])} {...props}
+          controller={controller} inDialog status={status} onInviteFriends={onInviteFriends} />
       </div> : null}
       {conversation && (switchScope || scope === 'conversation') ? <div className="tw-settings-dialog-pane" hidden={scope !== 'conversation'}
         {...(switchScope ? { role: 'tabpanel', id: id + '-body-conversation', 'aria-labelledby': id + '-conversation' } : {})}>

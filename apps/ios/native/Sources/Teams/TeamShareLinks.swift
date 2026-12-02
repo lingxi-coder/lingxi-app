@@ -49,7 +49,7 @@ enum TeamShareLinks {
     /// A conversation or Bot is judged only on the server's directory (`directoryFromServer`): an unseen conversation is
     /// `.unavailable` rather than a screen that closes by itself, and a Bot chat is looked for among all conversations.
     enum Step: Equatable {
-        case wait, unavailable, selectTeam, open(String), details
+        case wait, unavailable, selectTeam, open(String), botDetails(String)
     }
 
     static func step(_ request: Request, uid: String?, listed: Bool, teamIDs: [String], selectedTeamID: String,
@@ -63,7 +63,7 @@ enum TeamShareLinks {
         case let .bot(_, botID):
             guard botsLoaded else { return .wait }
             guard bots.contains(where: { $0.sharedBotId == botID }) else { return .unavailable }
-            return TeamsListLogic.findBotDm(conversations, uid: uid, sharedBotId: botID, bots: bots).map { .open($0.id) } ?? .details
+            return TeamsListLogic.findBotDm(conversations, uid: uid, sharedBotId: botID, bots: bots).map { .open($0.id) } ?? .botDetails(botID)
         }
     }
 }

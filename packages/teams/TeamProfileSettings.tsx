@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { teamsErrorText } from './errors';
 import { useTeamsText } from './i18n';
-import type { TeamProfile, TeamProfileChanges, TeamSummary } from './index';
+import { hasTeamDuty, type TeamProfile, type TeamProfileChanges, type TeamSummary } from './index';
 import { TeamMark } from './ui';
 import type { TeamsSnapshot, TeamsWorkspace } from './workspace';
 
@@ -47,7 +47,7 @@ export function TeamProfileSettings({ workspace, snapshot, team, locale }: {
   const detail = snapshot.detail?.team.id === team.id && snapshot.detail.team.generation === team.generation ? snapshot.detail : null;
   const profile = detail?.profile ?? emptyProfile;
   const savedName = detail?.team.name ?? team.name;
-  const editable = team.role !== 'member';
+  const editable = hasTeamDuty(detail?.team ?? team, 'editProfile');
   const [draft, setDraft] = useState<ProfileDraft>();
   const [error, setError] = useState('');
   const [avatarError, setAvatarError] = useState(false);
@@ -127,19 +127,19 @@ export function TeamProfileSettings({ workspace, snapshot, team, locale }: {
               event.currentTarget.value = '';
               if (file) void pick(file);
             }} />
-            <button type="button" disabled={saving || !prepared} onClick={() => picker.current?.click()}>{t(avatar ? 'tw_team_avatar_replace' : 'tw_team_avatar_choose')}</button>
+            <button type="button" disabled={saving || !prepared} onClick={() => picker.current?.click()}>{t(avatar ? 'tw_team_avatar_replace' : 'teams_settings_team_avatar_choose')}</button>
             {avatar ? <button type="button" className="tw-link" disabled={saving || !prepared} onClick={() => {
               setAvatarError(false);
               choose('avatar', null);
-            }}>{t('tw_team_avatar_remove')}</button> : null}
+            }}>{t('teams_settings_team_avatar_remove')}</button> : null}
           </div> : null}
           {!prepared ? <p role="status">{t('tw_team_avatar_preparing')}</p> : null}
-          {avatarError ? <p role="alert" className="tw-error">{t('tw_team_avatar_invalid')}</p> : null}
+          {avatarError ? <p role="alert" className="tw-error">{t('teams_settings_team_avatar_invalid')}</p> : null}
         </div>
       </div>
       <label>{t('teams_name')}<input value={name} maxLength={80} readOnly={!editable || !detail} required
         onChange={event => choose('name', event.currentTarget.value)} /></label>
-      <label>{t('tw_channel_description')}<textarea value={description} maxLength={1000} rows={4} readOnly={!editable || !detail}
+      <label>{t('teams_settings_channel_description')}<textarea value={description} maxLength={1000} rows={4} readOnly={!editable || !detail}
         onChange={event => choose('description', event.currentTarget.value)} /></label>
     </fieldset>
     {conflict ? <div className="tw-form">

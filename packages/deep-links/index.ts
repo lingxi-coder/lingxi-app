@@ -59,7 +59,8 @@ export function parseDeepLink(raw: string): DeepLinkTarget {
   if ((route === 'team/inbox' || route === 'friend/requests') && Object.keys(params).length) throw new DeepLinkError('invalid', 'Unexpected inbox parameter');
   // A team invitation and a friend link each carry exactly one 32-character code, which no other route accepts.
   if (route === 'team/join' || route === 'friend/add' ? Object.keys(params).length !== 1 || !/^[A-Za-z0-9_-]{32}$/u.test(params.code ?? '')
-    : route === 'team/join-channel' ? !/^[A-Za-z0-9_-]{32}$/u.test(params.code ?? '') : params.code !== undefined) throw new DeepLinkError('invalid', 'Invalid invitation code');
+    : route === 'team/join-channel' ? !/^[A-Za-z0-9_-]{32}$/u.test(params.code ?? '')
+      || !['team', 'conversation'].every(key => /^[A-Za-z0-9_-]{8,64}$/u.test(params[key] ?? '')) : params.code !== undefined) throw new DeepLinkError('invalid', 'Invalid invitation code');
   if (route === 'friend/chat' ? Object.keys(params).length !== 1 || !/^[A-Za-z0-9_-]{1,128}$/u.test(params.uid ?? '') : params.uid !== undefined) throw new DeepLinkError('invalid', 'Invalid friend identity');
   // A shared team chat names its team and conversation; a shared Bot names its team and the Bot. Opening one never starts anything.
   if (route === 'team/post' && !['team', 'conversation', 'post'].every(key => /^[A-Za-z0-9_-]{8,64}$/u.test(params[key] ?? ''))) throw new DeepLinkError('invalid', 'Invalid channel post');

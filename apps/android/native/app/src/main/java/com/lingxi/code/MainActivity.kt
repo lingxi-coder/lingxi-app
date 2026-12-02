@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         com.lingxi.code.remote.RemoteControl.foreground()
         InboxController.cached()?.setForeground(true)
+        com.lingxi.code.teams.TeamsWorkspace.wakeDelivery()
         com.lingxi.code.push.PushRegistration.enqueue(applicationContext)
     }
 
@@ -306,9 +307,9 @@ class MainActivity : ComponentActivity() {
             var noticeLoading by remember(inboxAccount.uid) { mutableStateOf(false) }
             var noticeUnavailable by remember(inboxAccount.uid) { mutableStateOf(false) }
             var inboxService by remember(inboxAccount.uid) { mutableStateOf<com.lingxi.code.inbox.InboxRef?>(null) }
-            val openInboxRow: (InboxItem) -> Unit = { row ->
+            fun openInboxSource(row: InboxItem, messageId: String? = null) {
                 when (row.category) {
-                    "team" -> tabState.openInboxTeam(row.ref.sourceId, row.ref.conversationId, row.ref.generation)
+                    "team" -> tabState.openInboxTeam(row.ref.sourceId, row.ref.conversationId, row.ref.generation, messageId)
                     "friend" -> {
                         val peer = row.peerUid ?: com.lingxi.code.friends.FriendsWorkspace.get(applicationContext).state.value.cards
                             .firstOrNull { it.pair?.teamId == row.ref.sourceId && it.pair?.generation == row.ref.generation }?.uid
@@ -330,6 +331,7 @@ class MainActivity : ComponentActivity() {
                     "service" -> inboxService = row.ref
                 }
             }
+            val openInboxRow: (InboxItem) -> Unit = { openInboxSource(it) }
             LaunchedEffect(tabState) {
                 tabState.reselects.collect { event -> if (event.tab == AppTab.Chats && event.depth == 0) inboxOpen = true }
             }
@@ -458,6 +460,8 @@ class MainActivity : ComponentActivity() {
                     when {
                         link.route.startsWith("market/bot/") -> { botMarketHandoffRaw = raw; com.lingxi.code.apps.BotMarketHandoff(parts[2], link.params["versionId"], link.params["intentId"]).save(applicationContext) }
                         link.route in setOf("team/join", "team/inbox") -> tabState.requestTeams(link.params["code"])
+                        link.route == "team/join-channel" -> tabState.requestChannelInvite(com.lingxi.code.teams.ChannelInviteIntent(
+                            link.params.getValue("team"), link.params.getValue("conversation"), link.params.getValue("code")))
                         link.route == "team/chat" || link.route == "team/bot" -> when (val request = com.lingxi.code.teams.TeamShareLinks.request(link)) {
                             null -> handled = false
                             // A friendship's link names its pair team; Friends finds the friend once its cards are in.
@@ -753,7 +757,7 @@ class MainActivity : ComponentActivity() {
                             onOpen = { preview ->
                                 if (inbox.isNoticeAuthorized(preview)) {
                                     inboxNotice = null
-                                    openInboxRow(preview.row)
+                                    openInboxSource(preview.row, preview.target.messageId)
                                 } else {
                                     inboxNotice = null
                                     noticeUnavailable = true

@@ -202,6 +202,11 @@ class TeamsBotTextTest {
         val outbox = listOf(JSONObject("""{"action":"answerWait","payload":{"waitId":"wait_1","changeId":"c1"}}"""), JSONObject("""{"action":"mutate","changeId":"c2"}"""), JSONObject("""{"action":"submit","payload":{"changeId":"c3"}}"""))
         assertEquals(setOf("wait_1"), TeamTaskActions.pendingWaitIds(outbox))
         assertNull(TeamTaskActions.answerableWait(message("shared_bot", "t", "wait_1"), tasks, asker, TeamTaskActions.pendingWaitIds(outbox)))
+        val tasksById = tasks.associateBy { it.taskId }
+        val question = message("shared_bot", "t", "wait_1")
+        assertEquals("wait_1", TeamTaskActions.answerableWait(question, tasksById, asker, emptySet()))
+        assertNull(TeamTaskActions.answerableWait(question, tasksById, asker, TeamTaskActions.pendingWaitIds(outbox)))
+        assertNull(TeamTaskActions.answerableWait(message("shared_bot", "gone", "wait_1"), tasksById, asker, emptySet()))
     }
 
     // Approving a list change (M2 Q05)

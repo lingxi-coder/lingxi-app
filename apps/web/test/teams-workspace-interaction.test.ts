@@ -1,23 +1,34 @@
 import assert from 'node:assert/strict';
 import { type TestContext } from 'node:test';
-import { createElement } from 'react';
-import type { MessageCommand, MessageMutation } from '../../../packages/teams/messages';
+import { createElement, useState } from 'react';
+import { CHANNEL_DUTIES, DEFAULT_POSTING } from '../../../packages/teams/channel-settings';
+import type { MessageCommand, MessageMutation, TeamConversation } from '../../../packages/teams/messages';
 import { TeamsWorkspace, type TeamsSnapshot } from '../../../packages/teams/workspace';
 import { FakeTeams, botCard, conversation, memoryStorage, members, message, team, uid, until } from './support/fakeTeams';
 import { loadTeamsModule } from './support/loadTeamsModule';
-import { classes, editorNode, hostNode, mount, scenario, textOf, withDom } from './support/workspacePage';
+import { classes, editorNode, hostNode, mount, reactTestRenderer, scenario, settle, textOf, withDom } from './support/workspacePage';
+import { FakeFriends } from './support/fakeFriends';
 
 // These tests drive the components' event handlers and effects through react-test-renderer (see support/workspacePage).
 const { TeamConversationView } = loadTeamsModule<typeof import('../../../packages/teams/TeamConversationView')>('TeamConversationView');
 const { TeamDetailsDrawer } = loadTeamsModule<typeof import('../../../packages/teams/TeamDetailsDrawer')>('TeamDetailsDrawer');
-const { ChannelPanelContent } = loadTeamsModule<typeof import('../../../packages/teams/ChannelManagement')>('ChannelManagement');
+const { ChannelDirectory, ChannelPanelContent, TeamChannelAdmins } = loadTeamsModule<typeof import('../../../packages/teams/ChannelManagement')>('ChannelManagement');
 const { TeamSettingsSurface, useTeamsPanel } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsSurface')>('TeamSettingsSurface');
 const { TeamSettingsPage } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsPage')>('TeamSettingsPage');
 const { TeamSidebar } = loadTeamsModule<typeof import('../../../packages/teams/TeamSidebar')>('TeamSidebar');
+const { InvitationList } = loadTeamsModule<typeof import('../../../packages/teams/ManagementFields')>('ManagementFields');
+const { useTeamsWorkspace } = loadTeamsModule<typeof import('../../../packages/teams/useTeamsWorkspace')>('useTeamsWorkspace');
+const { useFriendsWorkspace } = loadTeamsModule<typeof import('../../../packages/teams/useFriendsWorkspace')>('useFriendsWorkspace');
 
 // ── Fixture ──
 
 const at = (minute: number) => new Date(2026, 10, 2, 11, minute).toISOString();
+const verifiedChannel = (row: TeamConversation) => ({
+  channel: { id: row.id, title: row.title, description: row.description ?? '', visibility: row.visibility ?? 'invite',
+    admission: row.admission ?? 'direct', posting: row.posting ?? DEFAULT_POSTING },
+  members: ['alice', 'bob'], grants: {}, duties: CHANNEL_DUTIES, assign: true, delegate: false, invites: [],
+});
+
 async function open(context: TestContext, setup: (fake: FakeTeams) => void = () => {}) {
   withDom(context);
   const fake = new FakeTeams();
@@ -126,6 +137,31 @@ scenario('the unread separator points to the parent post while collapsed and to 
   } finally { await page.unmount(); }
 });
 
+scenario('a deep-linked historical post and reply reconcile live edits and recalls', async context => {
+  const post = message(1, { text: 'Original post', channelPost: true, createdAt: at(1) });
+  const reply = message(2, { text: 'Original reply', postId: post.id, replyTo: post.id, createdAt: at(2) });
+  const { fake, workspace, snapshot } = await open(context, fake => {
+    fake.threads.set('chan-general', [message(3, { text: 'Unrelated recent message', createdAt: at(3) })]);
+    const original = fake.api.messages;
+    fake.api.messages = async <T>(command: MessageCommand): Promise<T> => command.action === 'postHistory'
+      ? { root: post, replies: [reply], next: null } as T
+      : original<T>(command);
+  });
+  workspace.selectConversation('chan-general');
+  await until(() => snapshot().messages.length === 1 && !snapshot().offline);
+  const page = await mount(workspace, conversationView(workspace, { sharedPostId: post.id }));
+  context.after(() => page.unmount());
+  await page.during(() => undefined);
+  assert.match(page.text(), /Original post.*Original reply/);
+  await page.during(() => fake.emit(fake.open('team-aaaa', 'chan-general')[0]!, { kind: 'messages', conversationId: 'chan-general',
+    replace: false, updatedIds: [post.id, reply.id],
+    messages: [{ ...post, changeSeq: 4, text: 'Edited post' }, { ...reply, changeSeq: 5, recalled: true, text: '' }],
+  }));
+  assert.match(page.text(), /Edited post/);
+  assert.doesNotMatch(page.text(), /Original post|Original reply/);
+  assert.equal(snapshot().messages.length, 1, 'the edited rows belong to post history outside the base transcript');
+});
+
 // ── Composer ──
 
 scenario('composer: Enter sends and clears, Shift+Enter and an input method\'s Enter do not, and the unsent text is kept per conversation', async context => {
@@ -229,6 +265,52 @@ for (const first of ['acknowledgement', 'message stream'] as const) {
     assert.equal(current.findByProps({ className: 'tw-msg-delivery' }), delivery);
     assert.equal(current.props['data-message-seq'], 4);
     assert.equal(snapshot().pending.length, 0);
+  });
+}
+
+for (const acknowledgeWhileAway of [false, true]) {
+  scenario(`an accepted outgoing bubble survives A → B → A ${acknowledgeWhileAway ? 'with the reply in B' : 'with the reply in A'}`, async context => {
+    const { fake, workspace, snapshot } = await open(context);
+    workspace.selectConversation('chan-general');
+    await until(() => snapshot().messages.length === 3);
+    const original = fake.messages;
+    let acknowledge: (() => void) | undefined;
+    let send: MessageMutation | undefined;
+    fake.messages = async <T>(command: MessageCommand) => {
+      if (command.action === 'mutate') {
+        send = command;
+        await new Promise<void>(resolve => { acknowledge = resolve; });
+      }
+      return original<T>(command);
+    };
+    context.after(() => acknowledge?.());
+    const page = await mount(workspace, conversationView(workspace));
+    context.after(() => page.unmount());
+    const text = 'Keep this message during navigation';
+    await page.during(() => snapshot().messaging!.queue('create', text, 'switch-message'));
+    await until(() => !!acknowledge);
+    const rows = () => page.find(node => node.props['data-message-id'] === 'switch-message');
+    assert.equal(rows().length, 1);
+    const settleSend = async () => {
+      await page.during(() => acknowledge!());
+      await until(() => snapshot().messaging!.state.outbox.length === 0);
+    };
+    if (!acknowledgeWhileAway) await settleSend();
+    await page.during(() => workspace.selectConversation('dm-bob'));
+    assert.equal(rows().length, 0);
+    if (acknowledgeWhileAway) await settleSend();
+    await page.during(() => workspace.selectConversation('chan-general'));
+    assert.equal(rows().length, 1);
+    assert.equal(rows()[0].findByProps({ className: 'tw-msg-delivery' }).props['data-state'], 'sent');
+    const [watch] = fake.open('team-aaaa', 'chan-general');
+    await page.during(() => fake.emit(watch!, {
+      kind: 'messages', conversationId: 'chan-general', messages: [
+        message(4, { id: 'switch-message', changeId: send!.changeId, author: { kind: 'user', uid }, text }),
+      ],
+    }));
+    assert.equal(rows().length, 1);
+    assert.equal(rows()[0].props['data-message-seq'], 4);
+    assert.equal(mutations(fake).length, 1);
   });
 }
 
@@ -557,6 +639,26 @@ scenario('sidebar: choosing a row opens it, the team menu switches teams, the ro
   assert.ok(page.find(node => node.props['data-row'] === 'chan-b').length === 1);
 });
 
+scenario('sidebar: search and result rows share the indexed labels across a menu rerender', async context => {
+  const { workspace, snapshot } = await open(context);
+  let titleReads = 0;
+  const conversations = snapshot().conversations.map(row => row.id === 'chan-general' ? {
+    ...row, get title() { titleReads++; return row.title; },
+  } : row);
+  const page = await mount(workspace, current => createElement(TeamSidebar, {
+    workspace, snapshot: { ...current, conversations }, locale: 'en', query: 'general',
+  })); context.after(() => page.unmount());
+  assert.equal(page.find(node => node.props['data-row'] === 'chan-general').length, 1);
+  const initialReads = titleReads;
+  assert.equal(initialReads, 1);
+  const switcher = page.oneByClass('tw-switcher');
+  await page.click(switcher);
+  assert.equal(switcher.props['aria-expanded'], true);
+  await page.click(switcher);
+  assert.equal(switcher.props['aria-expanded'], false);
+  assert.equal(titleReads, initialReads);
+});
+
 scenario('sidebar: the existing team menu opens settings and supplies the switcher for focus restoration', async context => {
   const { workspace } = await open(context);
   const opened: Array<HTMLButtonElement | undefined> = [];
@@ -633,6 +735,173 @@ scenario('sidebar: an invitation link opens the join dialog without joining; a b
   assert.equal(snapshot().detail?.team.id, 'team-aaaa');
   assert.equal(snapshot().loading, true);
   assert.match(page.text(), /Loading teams/);
+});
+
+scenario('a replacement Team invitation opens its own form while an earlier confirmation is pending', async context => {
+  const { fake, workspace } = await open(context);
+  const first = 'B'.repeat(32), second = 'C'.repeat(32);
+  let replace: (next: string) => void = () => {};
+  let finish: () => void = () => {};
+  fake.execute = command => {
+    fake.teamCommands.push(command);
+    return new Promise(resolve => { finish = () => resolve({ teamId: 'team-aaaa', generation: 1 }); });
+  };
+  function Host({ snapshot }: { snapshot: TeamsSnapshot }) {
+    const [code, setCode] = useState(first);
+    replace = setCode;
+    return createElement(TeamSidebar, { workspace, snapshot, locale: 'en', initialInvite: code });
+  }
+  const page = await mount(workspace, snapshot => createElement(Host, { snapshot }));
+  context.after(() => page.unmount());
+  await page.submit();
+  await until(() => fake.teamCommands.length === 1, 'confirmation');
+  await page.during(() => replace(second));
+  const field = () => page.find(node => node.type === 'dialog')[0].findByType('input');
+  assert.equal(field().props.value, second);
+  await page.during(finish);
+  assert.equal(field().props.value, second);
+  assert.equal(fake.teamCommands.length, 1);
+});
+
+scenario('a delayed directory join does not navigate after the user changes selection', async context => {
+  const { fake, workspace } = await open(context);
+  const original = fake.messages;
+  let finish: () => void = () => {};
+  let started = false;
+  const channel = { id: 'room-open', title: 'Open room', visibility: 'directory', admission: 'direct', channelGeneration: 2 };
+  fake.messages = async <T>(command: MessageCommand) => {
+    if (command.action !== 'channelSettings') return original<T>(command);
+    if (command.request.op === 'directory') return { channels: [channel] } as T;
+    if (command.request.op === 'myApplications') return { applications: [] } as T;
+    if (command.request.op !== 'join') return original<T>(command);
+    assert.equal(command.request.channelGeneration, 2);
+    started = true;
+    return new Promise<T>(resolve => { finish = () => resolve({ status: 'joined', channelGeneration: 3 } as T); });
+  };
+  const opened: string[] = [];
+  const page = await mount(workspace, snapshot => createElement(ChannelDirectory, {
+    workspace, snapshot, locale: 'en', onOpen: id => opened.push(id),
+  }));
+  context.after(() => page.unmount());
+  await until(() => page.text().includes(channel.title), 'directory');
+  await page.click(page.oneByLabel('Join channel · Open room'));
+  await until(() => started, 'join request');
+  await page.during(() => { workspace.selectConversation('chan-general'); workspace.selectConversation(''); });
+  await page.during(finish);
+  assert.deepEqual(opened, []);
+});
+
+scenario('the channel directory renders independently of paged application history and permits direct entry', async context => {
+  let finish: () => void = () => {};
+  const cursors: (string | undefined)[] = [];
+  const { workspace } = await open(context, fake => {
+    const original = fake.messages;
+    fake.messages = async <T>(command: MessageCommand) => {
+      if (command.action !== 'channelSettings') return original<T>(command);
+      if (command.request.op === 'directory') return { channels: [
+        { id: 'open-room', title: 'Open room', visibility: 'directory', admission: 'direct', channelGeneration: 2 },
+        { id: 'remote-change', title: 'Remote change', visibility: 'directory', admission: 'approval', applicationRevision: 1, channelGeneration: 1 },
+      ] } as T;
+      if (command.request.op === 'myApplications') {
+        cursors.push(command.request.cursor);
+        if (command.request.cursor) return { applications: [{ id: 'history', conversationId: 'older', title: 'Older request', status: 'rejected' }] } as T;
+        return new Promise<T>(resolve => { finish = () => resolve({ applications: [
+          { id: 'request', conversationId: 'open-room', title: 'Open room', status: 'pending' },
+          { id: 'remote-application', conversationId: 'remote-change', title: 'Remote change', status: 'invalid',
+            directoryAdmission: 'direct', channelApplicationRevision: 2 },
+        ], nextCursor: 'older-cursor' } as T); });
+      }
+      return original<T>(command);
+    };
+  });
+  const page = await mount(workspace, snapshot => createElement(ChannelDirectory, { workspace, snapshot, locale: 'en', onOpen() {} }));
+  context.after(() => page.unmount());
+  const join = () => page.oneByLabel('Join channel · Open room');
+  assert.equal(join().props.disabled, false, 'the directory is ready before application history');
+  await page.during(finish);
+  assert.equal(join().props.disabled, false, 'old pending approval does not block a direct channel');
+  assert.equal(page.oneByLabel('Join channel · Remote change').props.disabled, false, 'the newer application view refreshes the cached admission action');
+  await page.click(page.button('Load more'));
+  assert.match(page.text(), /Older request/);
+  assert.deepEqual(cursors, [undefined, 'older-cursor']);
+});
+
+scenario('Channel approval pages follow scope revisions and expiry and send the approver membership generation', async context => {
+  const cursors: (string | undefined)[] = [];
+  const decisions: unknown[] = [];
+  let arrived = false, expiresAt = Infinity;
+  const { fake, workspace, snapshot } = await open(context, setup => {
+    const channel = setup.conversations.get('team-aaaa')![0]!;
+    channel.channelMemberGenerations = { 'user:alice': 4, 'user:bob': 1 };
+    const original = setup.messages;
+    setup.messages = async <T>(command: MessageCommand) => {
+      if (command.action !== 'channelSettings') return original<T>(command);
+      if (command.request.op === 'get') return verifiedChannel(channel) as T;
+      if (command.request.op === 'applications') {
+        cursors.push(command.request.cursor);
+        if (!command.request.cursor) return { applications: [], nextCursor: 'next-cursor' } as T;
+        if (!arrived || Date.now() >= expiresAt) return { applications: [] } as T;
+        return { applications: [{ id: 'app-bob', uid: 'bob', displayName: 'Bob', inviteName: 'Review link' }],
+          ...(Number.isFinite(expiresAt) ? { nextRefreshAt: expiresAt } : {}) } as T;
+      }
+      if (command.request.op === 'decide') { decisions.push(command.request); return { ok: true } as T; }
+      return original<T>(command);
+    };
+  });
+  workspace.selectConversation('chan-general');
+  await until(() => !!snapshot().conversation && !snapshot().offline, 'current channel');
+  const page = await mount(workspace, snapshot => createElement(ChannelPanelContent, { workspace, snapshot, conversation: snapshot.conversation!, locale: 'en' }));
+  context.after(() => page.unmount());
+  await page.click(page.button('Manage channel'));
+  await page.click(page.button('Visibility and join requests'));
+  await page.click(page.button('Load more'));
+  assert.deepEqual(cursors, [undefined, 'next-cursor'], 'an empty first page can still continue');
+  const revise = async (revision: number) => page.during(() => {
+    fake.conversations.get('team-aaaa')![0]!.applicationRevision = revision;
+    for (const watch of fake.open('team-aaaa')) fake.deliver(watch);
+  });
+  arrived = true;
+  await revise(1);
+  await page.click(page.oneByLabel('Approve · Bob'));
+  assert.deepEqual(decisions, [{ op: 'decide', conversationId: 'chan-general', uid: 'bob', applicationId: 'app-bob', approve: true, actorChannelGeneration: 4 }]);
+  expiresAt = Date.now() + 180;
+  await revise(2);
+  assert.match(page.text(), /Review link/);
+  await until(() => !page.text().includes('Review link'), 'the expiry timer to refresh the current page');
+  assert.ok(cursors.slice(1).every(cursor => cursor === 'next-cursor'), 'automatic refresh stays on the current page');
+});
+
+scenario('Team channel administration pages the directory and confirms archiving an orphan', async context => {
+  const { fake, workspace } = await open(context);
+  const original = fake.messages;
+  const first = { id: 'room-first', title: 'Another channel' };
+  const second = { id: 'room-orphan', title: 'Orphaned channel' };
+  const cursors: (string | undefined)[] = [], archived: string[] = [];
+  fake.messages = async <T>(command: MessageCommand) => {
+    if (command.action !== 'channelSettings') return original<T>(command);
+    if (command.request.op === 'list') {
+      cursors.push(command.request.afterChannelId);
+      return (command.request.afterChannelId ? { channels: [second] } : { channels: [first], nextChannelId: first.id }) as T;
+    }
+    if (command.request.op === 'get') return { ...verifiedChannel(conversation(second.id)), members: [], canArchive: true } as T;
+    if (command.request.op === 'archive') {
+      archived.push(command.request.conversationId);
+      return { ok: true } as T;
+    }
+    return original<T>(command);
+  };
+  const page = await mount(workspace, snapshot => createElement(TeamChannelAdmins, { workspace, snapshot, locale: 'en' }));
+  context.after(() => page.unmount());
+  await until(() => page.text().includes(first.title), 'first page');
+  await page.click(page.button('Load more'));
+  assert.deepEqual(cursors, [undefined, first.id]);
+  await page.type(page.find(node => node.type === 'select')[0], second.id);
+  await until(() => page.text().includes('Archive channel'), 'archive control');
+  await page.click(page.button('Archive channel'));
+  assert.equal(archived.length, 0);
+  const dialog = page.find(node => node.type === 'dialog')[0];
+  await page.click(dialog.findAll((node: any) => node.type === 'button' && textOf(node) === 'Archive channel')[0]);
+  assert.deepEqual(archived, [second.id]);
 });
 
 // ── Conversation details and team settings ──
@@ -722,7 +991,7 @@ scenario('team settings confirms ownership handover', async context => {
   assert.deepEqual(fake.teamCommands[0], { action: 'handOver', teamId: 'team-aaaa', uid: target.uid, generation: target.generation });
 });
 
-scenario('team settings promotes or removes members and creates invitation links', async context => {
+scenario('team settings assigns explicit duties, removes members and creates named invitation links', async context => {
   const { fake, workspace, snapshot } = await open(context);
   await until(() => !!snapshot().detail, 'detail');
   fake.execute = async command => {
@@ -731,13 +1000,16 @@ scenario('team settings promotes or removes members and creates invitation links
     return command.action === 'invite' ? { code: 'C'.repeat(32) } : {};
   };
   const page = await mount(workspace, snapshot => createElement(TeamSettingsPage, { workspace, snapshot, locale: 'en', initialSection: 'members', onClose() {}, onOpenChat() {} })); context.after(() => page.unmount());
-  await page.click(page.find(node => node.type === 'button' && textOf(node) === 'Make admin')[0]);
+  await page.click(page.find(node => node.type === 'button' && textOf(node) === 'Edit duties')[0]);
   const inDialog = (name: string) => page.find(node => node.type === 'dialog')[0].findAll((node: any) => node.type === 'button' && textOf(node) === name)[0];
-  assert.match(textOf(page.find(node => node.type === 'dialog')[0]), /Make (Bob|Owner) an admin\?/); assert.match(textOf(page.find(node => node.type === 'dialog')[0]), /Admins can invite people and remove members\./);
-  assert.match(inDialog('Make admin').props.className, /tw-primary/, 'a change of role is not drawn as destruction');
-  await page.click(inDialog('Make admin'));
-  await until(() => fake.teamCommands.length === 1, 'the role command');
-  assert.equal(fake.teamCommands[0]!.action, 'role'); assert.equal((fake.teamCommands[0] as { role: string }).role, 'admin');
+  assert.equal(page.find(node => node.type === 'input' && node.props.type === 'checkbox').length, 4);
+  await page.check(page.find(node => node.type === 'input' && node.props.name === 'editProfile')[0]);
+  await page.submit(page.find(node => node.type === 'dialog')[0].findByType('form'));
+  await until(() => fake.teamCommands.length === 1, 'the duty command');
+  const grant = fake.teamCommands[0]!;
+  assert.equal(grant.action, 'role');
+  assert.deepEqual(grant.action === 'role' && grant.duties, ['editProfile']);
+  assert.equal(grant.action === 'role' && grant.expectedDutyRevision, 0);
   await page.click(page.find(node => node.type === 'button' && textOf(node) === 'Remove' && classes(node).includes('tw-danger-btn'))[0]);
   await until(() => !!inDialog('Remove'), 'the check for Bots');
   assert.match(textOf(page.find(node => node.type === 'dialog')[0]), /Remove (Bob|Owner) from the team\?/); assert.match(textOf(page.find(node => node.type === 'dialog')[0]), /They lose access to its conversations and shared Bots\. They can rejoin with a new invite\./);
@@ -746,17 +1018,82 @@ scenario('team settings promotes or removes members and creates invitation links
   await until(() => fake.teamCommands.length === 3, 'the remove command'); assert.equal(fake.teamCommands[2]!.action, 'remove');
   await page.click(page.button('Invites'));
   const uses = page.find(node => node.type === 'input' && node.props.type === 'number')[0];
+  await page.type(page.find(node => node.type === 'input' && node.props.name === 'name')[0], 'Weekly review');
   await page.type(uses, '5');
   await page.submit(page.find(node => node.type === 'form' && classes(node).includes('tw-settings-fields'))[0]);
   await until(() => fake.teamCommands.length === 4, 'the invite command');
   const invite = fake.teamCommands[3] as { role: string; maxUses: number; ttlSeconds: number };
   assert.deepEqual([invite.role, invite.maxUses, invite.ttlSeconds], ['member', 5, 86400]);
   await until(() => !!snapshot().inviteLink, 'the link');
-  assert.equal(page.find(node => node.type === 'input' && node.props.readOnly === true)[0].props.value, `https://lingxios.net/open/team/join?code=${'C'.repeat(32)}`);
+  assert.equal(snapshot().inviteLink, `https://lingxios.net/open/team/join?code=${'C'.repeat(32)}`);
+});
+
+scenario('a refreshed Team grant invalidates the open duty draft', async context => {
+  const { fake, workspace, snapshot } = await open(context);
+  await until(() => !!snapshot().detail, 'detail');
+  const page = await mount(workspace, snapshot => createElement(TeamSettingsPage, {
+    workspace, snapshot, locale: 'en', initialSection: 'members', onClose() {}, onOpenChat() {},
+  }));
+  context.after(() => page.unmount());
+  await page.click(page.find(node => node.type === 'button' && textOf(node) === 'Edit duties')[0]);
+  await page.check(page.find(node => node.type === 'input' && node.props.name === 'editProfile')[0]);
+  const detail = snapshot().detail!;
+  fake.details.set(detail.team.id, { ...detail, members: detail.members.map(member => ({ ...member, dutyRevision: 1 })) });
+  await page.during(() => workspace.refresh());
+  const dialog = page.find(node => node.type === 'dialog')[0];
+  assert.match(textOf(dialog), /These duties have changed/);
+  assert.equal(dialog.findAll((node: any) => node.type === 'button' && textOf(node) === 'Save')[0].props.disabled, true);
+  await page.submit(dialog.findByType('form'));
+  assert.equal(fake.teamCommands.length, 0);
+});
+
+scenario('a delayed expiry timer cannot copy a link after its deadline', async context => {
+  const { workspace } = await open(context);
+  const clock = Date.now, now = clock(), oldNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let copied = 0;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { async writeText() { copied++; } } } });
+  const link = { id: 'invite-1', name: 'Review link', code: 'C'.repeat(32), expiresAt: new Date(now + 60_000).toISOString(), uses: 0, maxUses: 5, revoked: false };
+  const page = await mount(workspace, () => createElement(InvitationList, {
+    locale: 'en', links: [link], busy: false, url: invite => invite.code, onRevoke() {},
+  }));
+  context.after(async () => {
+    await page.unmount();
+    Date.now = clock;
+    if (oldNavigator) Object.defineProperty(globalThis, 'navigator', oldNavigator); else Reflect.deleteProperty(globalThis, 'navigator');
+  });
+  const copy = page.oneByLabel('Copy · Review link');
+  Date.now = () => now + 60_000;
+  await page.click(copy);
+  assert.equal(copied, 0);
+  assert.match(page.text(), /Expired/);
+});
+
+scenario('Teams and Friends never render a prior workspace for a new account or API', async context => {
+  withDom(context);
+  const first = { teams: new FakeTeams('alice').api, friends: new FakeFriends().api, uid: 'alice' };
+  const second = { teams: new FakeTeams('bob').api, friends: new FakeFriends().api, uid: 'bob' };
+  const replaced = { teams: new FakeTeams('bob').api, friends: new FakeFriends().api, uid: 'bob' };
+  const { create, act } = reactTestRenderer();
+  let tree: ReturnType<typeof create>;
+  const ownership: boolean[][] = [];
+  function Host(props: typeof first) {
+    const teams = useTeamsWorkspace(props.teams, props.uid);
+    const friends = useFriendsWorkspace(props.friends, props.teams, props.uid);
+    ownership.push([
+      !teams.workspace || teams.workspace.api === props.teams && teams.snapshot?.uid === props.uid,
+      !friends.workspace || friends.workspace.api === props.friends && friends.workspace.teams === props.teams && friends.snapshot?.uid === props.uid,
+    ]);
+    return null;
+  }
+  context.after(async () => { await act(async () => tree?.unmount()); });
+  await act(async () => { tree = create(createElement(Host, first)); await settle(); });
+  await act(async () => { tree.update(createElement(Host, second)); await settle(); });
+  await act(async () => { tree.update(createElement(Host, replaced)); await settle(); });
+  assert.equal(ownership.every(row => row.every(Boolean)), true);
 });
 
 scenario('team settings confirms revoking an invite and allows dismissal while the revoke is in flight', async context => {
-  const invite = { id: 'invite-1', role: 'member' as const, expiresAt: new Date(2026, 11, 2).toISOString(), uses: 0, maxUses: 5, revoked: false };
+  const invite = { id: 'invite-1', name: 'Fixture invitation', code: 'C'.repeat(32), role: 'member' as const, expiresAt: new Date(Date.now() + 60_000).toISOString(), uses: 0, maxUses: 5, revoked: false };
   const { fake, workspace, snapshot } = await open(context, setup => { const base = setup.detail; setup.detail = async id => { const value = await base(id); return id === 'team-aaaa' ? { ...value, invites: [invite] } : value; }; });
   await until(() => snapshot().detail?.invites.length === 1, 'the invite');
   const page = await mount(workspace, snapshot => createElement(TeamSettingsPage, { workspace, snapshot, locale: 'en', onClose() {}, onOpenChat() {} })); context.after(() => page.unmount());
@@ -774,6 +1111,74 @@ scenario('team settings confirms revoking an invite and allows dismissal while t
   assert.equal(inDialog('Revoke').props.disabled, true, 'it is not sent twice'); assert.notEqual(inDialog('Cancel').props.disabled, true, 'but the person is not held in the dialog');
   await page.click(inDialog('Cancel')); assert.equal(page.find(node => node.type === 'dialog').length, 0);
   await page.during(() => { release.forEach(done => done()); });
+});
+
+scenario('team invitation creation reuses a failed attempt until its payload changes or succeeds', async context => {
+  const { fake, workspace, snapshot } = await open(context);
+  await until(() => !!snapshot().detail, 'team details');
+  let creations = 0;
+  fake.execute = async command => {
+    fake.teamCommands.push(command);
+    if (command.action === 'invite' && ++creations <= 2) throw new Error('SERVICE_UNAVAILABLE');
+    return {};
+  };
+  const mountInvites = () => mount(workspace, snapshot => createElement(TeamSettingsPage, {
+    workspace, snapshot, locale: 'en', initialSection: 'invites', onClose() {}, onOpenChat() {},
+  }));
+  let page = await mountInvites();
+  context.after(() => page.unmount());
+  const enterName = (name: string) => page.type(page.find(node => node.type === 'input' && node.props.name === 'name')[0], name);
+  const submit = () => page.submit(page.find(node => node.type === 'form' && classes(node).includes('tw-settings-fields'))[0]);
+  await enterName('Weekly review');
+  await submit();
+  await page.unmount();
+  page = await mountInvites();
+  await enterName('Weekly review');
+  await submit();
+  await enterName('Monthly review');
+  await submit();
+  await enterName('Monthly review');
+  await submit();
+  const ids = fake.teamCommands.flatMap(command => command.action === 'invite' ? [command.requestId] : []);
+  assert.equal(ids.length, 4);
+  assert.equal(ids[0], ids[1]);
+  assert.notEqual(ids[1], ids[2]);
+  assert.notEqual(ids[2], ids[3]);
+});
+
+scenario('team invitation pagination retries the same cursor and updates a revoked older entry', async context => {
+  const invite = { id: 'new-link', name: 'New invitation', code: 'B'.repeat(32), role: 'member' as const,
+    expiresAt: new Date(2090, 1, 1).toISOString(), uses: 0, maxUses: 5, revoked: false };
+  const old = { ...invite, id: 'old-link', name: 'Older invitation', code: 'C'.repeat(32) };
+  const { fake, workspace, snapshot } = await open(context, setup => {
+    const detail = setup.detail;
+    setup.detail = async id => ({ ...await detail(id), invites: [invite], nextInviteId: invite.id });
+  });
+  await until(() => snapshot().detail?.nextInviteId === invite.id, 'the first invitation page');
+  let rejected = false;
+  fake.execute = async command => {
+    fake.teamCommands.push(command);
+    if (command.action === 'listInvites') {
+      if (!rejected) { rejected = true; throw new Error('SERVICE_UNAVAILABLE'); }
+      return { invites: [old] };
+    }
+    return { ok: true };
+  };
+  const page = await mount(workspace, snapshot => createElement(TeamSettingsPage, {
+    workspace, snapshot, locale: 'en', initialSection: 'invites', onClose() {}, onOpenChat() {},
+  }));
+  context.after(() => page.unmount());
+  await page.click(page.button('Load more'));
+  assert.match(page.text(), /New invitation/);
+  assert.doesNotMatch(page.text(), /Older invitation/);
+  await page.click(page.button('Retry'));
+  assert.match(page.text(), /New invitation.*Older invitation/);
+  assert.deepEqual(fake.teamCommands.flatMap(command => command.action === 'listInvites' ? [command.afterInviteId] : []), [invite.id, invite.id]);
+  const olderRow = () => page.find(node => node.type === 'li' && textOf(node).includes('Older invitation'))[0];
+  await page.click(olderRow().findAll((node: any) => node.type === 'button' && textOf(node) === 'Revoke')[0]);
+  await page.click(page.find(node => node.type === 'dialog')[0].findAll((node: any) => node.type === 'button' && textOf(node) === 'Revoke')[0]);
+  assert.match(textOf(olderRow()), /Revoked/);
+  assert.equal(fake.teamCommands.at(-1)?.action, 'revokeInvite');
 });
 
 scenario('the conversation view toggles the details drawer through its header button', async context => {
@@ -804,6 +1209,7 @@ scenario('channel settings change Bot behavior for the active channel and stay s
   await page.unmount();
   const settings = await mount(workspace, snapshot => createElement(ChannelPanelContent, { workspace, snapshot, conversation: snapshot.conversation!, locale: 'en' }));
   context.after(() => settings.unmount());
+  await settings.click(settings.button('Manage channel'));
   await settings.click(settings.button('Bots'));
   await settings.click(settings.button('What Bots can use in this chat'));
   assert.match(settings.text(), /Calendar/);
@@ -823,11 +1229,16 @@ scenario('channel panel preserves the chat draft and saves independent post and 
     fake.api.datasets = async <T>() => ({ audience: { alice: 1, bob: 1 }, audienceDigest: 'fixture-audience' }) as T;
     const old = fake.messages;
     fake.messages = async <T>(command: MessageCommand) => {
+      if (command.action === 'channelSettings' && command.request.op === 'get') {
+        const { conversationId } = command.request;
+        return verifiedChannel(fake.conversations.get('team-aaaa')!.find(row => row.id === conversationId)!) as T;
+      }
       if (command.action === 'channelSettings' && command.request.op === 'posting') {
         fake.commands.push(command);
         const { conversationId, posting } = command.request;
         const rows = fake.conversations.get('team-aaaa')!;
-        fake.conversations.set('team-aaaa', rows.map(row => row.id === conversationId ? { ...row, posting } : row));
+        fake.conversations.set('team-aaaa', rows.map(row => row.id === conversationId
+          ? { ...row, posting: { ...(row.posting ?? DEFAULT_POSTING), ...posting } } : row));
         for (const watch of fake.open('team-aaaa')) fake.deliver(watch);
         return { ok: true } as T;
       }
@@ -852,7 +1263,8 @@ scenario('channel panel preserves the chat draft and saves independent post and 
   await page.type(input(), 'Keep this draft');
   await page.click(page.find(node => node.type === 'button' && node.props['aria-label'] === 'Channel details and settings' && node.props.className === 'tw-icon-btn')[0]);
   assert.equal(page.oneByClass('tw-settings-underlay').props.inert, '');
-  assert.equal(page.find(node => node.type === 'button' && node.props.role === 'tab' && node.props['aria-selected'] === true && textOf(node) === 'Members').length, 1);
+  assert.equal(page.find(node => node.type === 'button' && textOf(node) === 'Posting').length, 0, 'details open on the profile');
+  await page.click(page.button('Manage channel'));
   await page.click(page.button('Posting'));
   const settings = () => page.byClass('tw-panel-settings').find(node => node.props['aria-label'] === 'Channel settings')!;
   const fields = () => settings().findAll((node: any) => node.type === 'select');
@@ -868,4 +1280,54 @@ scenario('channel panel preserves the chat draft and saves independent post and 
   assert.match(page.text(), /You do not have permission to post here/);
   assert.equal(page.button('Add visualization').props['aria-haspopup'], 'dialog');
   assert.equal(workspace.draft('chan-general'), 'Keep this draft');
+});
+
+scenario('channel access keeps edited admission across a failed refresh and saves it independently of visibility', async context => {
+  let readsFail = false;
+  const { fake, workspace, snapshot } = await open(context, setup => {
+    setup.conversations.get('team-aaaa')![0]!.visibility = 'directory';
+    const original = setup.messages;
+    setup.messages = async <T>(command: MessageCommand) => {
+      if (command.action !== 'channelSettings') return original<T>(command);
+      if (command.request.op === 'get') {
+        if (readsFail) throw new Error('SERVICE_UNAVAILABLE');
+        return verifiedChannel(setup.conversations.get('team-aaaa')![0]!) as T;
+      }
+      if (command.request.op === 'applications') return { applications: [] } as T;
+      return original<T>(command);
+    };
+  });
+  workspace.selectConversation('chan-general');
+  await until(() => !!snapshot().conversation && !snapshot().offline, 'the channel');
+  const focus: string[] = [];
+  const page = await mount(workspace, snapshot => createElement(ChannelPanelContent, { workspace, snapshot, conversation: snapshot.conversation!, locale: 'en' }),
+    element => ({ ...hostNode(), focus() { if (typeof element.props.children === 'string') focus.push(element.props.children); } }));
+  context.after(() => page.unmount());
+  await page.click(page.button('Manage channel'));
+  assert.equal(focus.at(-1), 'Members');
+  await page.click(page.button('Visibility and join requests'));
+  const admission = () => page.find(node => node.type === 'input' && node.props.name === 'admission' && node.props.value === 'approval')[0];
+  await page.check(admission());
+  assert.equal(page.button('Save').props.disabled, false);
+
+  await page.during(() => {
+    readsFail = true;
+    fake.conversations.get('team-aaaa')![0]!.visibility = 'invite';
+    for (const watch of fake.open('team-aaaa')) fake.deliver(watch);
+  });
+  await until(() => snapshot().conversation?.visibility === 'invite' && page.has('Retry'), 'the failed refresh');
+  assert.equal(admission().props.checked, true);
+  assert.equal(page.button('Save').props.disabled, true);
+  await page.submit(page.find(node => node.type === 'form')[0]);
+  assert.equal(fake.commands.filter(command => command.action === 'channelSettings' && command.request.op === 'access').length, 0);
+
+  readsFail = false;
+  await page.click(page.button('Retry'));
+  assert.equal(admission().props.checked, true);
+  assert.equal(page.button('Save').props.disabled, false);
+  await page.submit(page.find(node => node.type === 'form')[0]);
+  const saved = fake.commands.find(command => command.action === 'channelSettings' && command.request.op === 'access');
+  assert.deepEqual(saved && 'request' in saved ? saved.request : null, { op: 'access', conversationId: 'chan-general', admission: 'approval' });
+  await page.click(page.button('Back to profile'));
+  assert.equal(focus.at(-1), 'Manage channel');
 });

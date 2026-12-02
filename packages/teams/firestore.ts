@@ -8,6 +8,27 @@ import { decodeBotScopes } from './bot-scope.js';
 import { HUMAN_MENTION_MODES, MAX_REPLIES_LIMIT } from './execution-validation.js';
 import { FRIEND_CHAT, type BlockEntry, type FriendCard, type FriendIdentity, type TeamOffer } from './friends.js';
 import type { ListApproval, ListApprovalChange, MessageScope, MessageSnapshot, PostStats, TeamConversation, TeamMessage } from './messages.js';
+import type { TeamRosterSnapshot } from './index.js';
+import { listenWithRetry, retryableFirestoreError } from './firestore-listener.mjs';
+
+/** Membership commands stamp this one document alongside their roster changes. */
+export function watchFirestoreTeamRoster(sdk: Pick<typeof import('firebase/firestore'), 'doc' | 'onSnapshot'>, db: Firestore, teamId: string,
+  next: (snapshot: TeamRosterSnapshot) => void): () => void {
+  let verified = false;
+  const ref = sdk.doc(db, 'teams', teamId, 'signals', 'membership');
+  return listenWithRetry<import('firebase/firestore').DocumentSnapshot>(
+    (onValue, onError) => sdk.onSnapshot(ref, { includeMetadataChanges: true }, onValue, onError), snapshot => {
+    if (snapshot.metadata.hasPendingWrites) return;
+    if (snapshot.metadata.fromCache) {
+      if (verified) next({ invalidated: true });
+      verified = false;
+      return;
+    }
+    verified = true;
+    const stamp = snapshot.get('updatedAt');
+    next({ revision: stamp ? `${stamp.seconds}:${stamp.nanoseconds}` : '' });
+  }, () => { verified = false; next({ invalidated: true }); });
+}
 
 function timestamp(value: unknown): string | null {
   if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') return value.toDate().toISOString();
@@ -133,6 +154,7 @@ function approvalOf(value: unknown): ListApproval | undefined {
 }
 
 const AUTHORITY_LEASE_MS=5*60_000;
+const MESSAGE_IDS_PER_QUERY = 30;
 function membershipLease(uid:string,scope:MessageScope,verifiedAt?:number) {
   const key='lingxi.membershipLease.'+JSON.stringify([uid,scope.teamId,scope.generation]);
   try{
@@ -243,7 +265,11 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
   }
   function fail(error: FirestoreError): void {
     if (closed) return;
-    emit({ kind: 'error', fromCache: true, error: error.code === 'permission-denied' || error.code === 'unauthenticated' ? 'MEMBERSHIP_REQUIRED' : 'MESSAGE_LISTENER_FAILED' });
+    const code = error.code === 'permission-denied' ? 'MEMBERSHIP_REQUIRED'
+      : error.code === 'unauthenticated' ? 'INVALID_SESSION' : 'MESSAGE_LISTENER_FAILED';
+    emit({ kind: 'error', fromCache: true,
+      error: code,
+      retryable: retryableFirestoreError(error.code) });
     close();
   }
   function publish(): void {
@@ -256,13 +282,21 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
     let stopped=false, stopChanges:(()=>void)|undefined, version=0;
     const path = selectedPath, recentQuery = head;
     const current=()=>!closed && !stopped && selectedAllowed && isCurrent();
-    let watermark=directory?.conversations.find(row=>row.id===conversationId)?.lastChangeSeq ?? 0;
+    function failSelected(error: FirestoreError) {
+      if (!current()) return;
+      if (error.code !== 'permission-denied') { fail(error); return; }
+      stopMessages?.();
+      stopMessages = undefined;
+      emit({ kind: 'error', conversationId, fromCache: false, error: 'CONVERSATION_REQUIRED' });
+    }
+    const initialWatermark = directory?.conversations.find(row => row.id === conversationId)?.lastChangeSeq ?? 0;
+    let watermark = initialWatermark;
     const read=sdk.onSnapshot(doc(db,...path,'reads',uid),{includeMetadataChanges:true},mark=>{
       if(!current()) return;
       const value=mark.data(), lastReadSeq=value?.generation===scope.generation ? value.lastReadSeq : 0;
       readSeq.set(conversationId,lastReadSeq);
       emit({kind:'read',conversationId,lastReadSeq,fromCache:mark.metadata.fromCache});
-    },fail);
+    },failSelected);
     const own=sdk.onSnapshot(doc(db,'users',uid,'inbox','team:'+scope.teamId+':'+conversationId),{includeMetadataChanges:true},mark=>{
       const row=mark.data();
       if(!current()) return;
@@ -277,28 +311,43 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
       emit({kind:'read',conversationId,lastReadSeq:count(row.readThrough)??0,fromCache:mark.metadata.fromCache,...value});
     },()=>{ personal.delete(conversationId); });
     stopMessages=()=>{stopped=true;version++;stopChanges?.();read();own();};
-    const recent = async (rebase = false) => {
+    let messagesFromCache: boolean | undefined;
+    let headConfirmed = false;
+    function publishMessages(value: Omit<Extract<SnapshotValue, { kind: 'messages' }>, 'kind' | 'conversationId'>) {
+      messagesFromCache = value.fromCache;
+      emit({ kind: 'messages', conversationId, ...value });
+    }
+    const recent = async (rebase = false, serverOnly = rebase) => {
       const ticket=++version;
-      const pageRequest = sdk.getDocs(recentQuery);
+      const pageRequest = serverOnly ? sdk.getDocsFromServer(recentQuery) : sdk.getDocs(recentQuery);
       let publishedPage = false;
       if (!rebase && initialCache) {
         const cachedPage = initialCache;
         initialCache = undefined;
         void cachedPage.then(cached => {
           if (!publishedPage && current() && version === ticket && cached?.size) {
-            emit({kind:'messages',conversationId,fromCache:true,replace:true,messages:cached.docs.map(d=>firestoreMessage(d.id,d.data())).reverse()});
+            publishMessages({fromCache:true,replace:true,messages:cached.docs.map(d=>firestoreMessage(d.id,d.data())).reverse()});
           }
-        }).catch(error => { if (current() && version === ticket) fail(error); });
+        }).catch(error => { if (current() && version === ticket) failSelected(error); });
       }
       const page=await pageRequest;
       publishedPage = true;
       if(!current() || ticket!==version) return;
-      emit({kind:'messages',conversationId,fromCache:page.metadata.fromCache,replace:true,rebase,messages:page.docs.map(d=>firestoreMessage(d.id,d.data())).reverse()});
+      headConfirmed = !page.metadata.fromCache;
+      publishMessages({fromCache:page.metadata.fromCache,replace:true,rebase,messages:page.docs.map(d=>firestoreMessage(d.id,d.data())).reverse()});
     };
     let chain=Promise.resolve();
     async function consume(page:import('firebase/firestore').QuerySnapshot) {
       if(!current()) return;
-      emit({kind:'messages',conversationId,fromCache:page.metadata.fromCache,replace:false,messages:[]});
+      // A server changes snapshot only proves the delta query is current. A
+      // cache-only head may be missing rows at or below the directory watermark.
+      if (!page.metadata.fromCache && !headConfirmed) {
+        await recent(false, true);
+        if (!current()) return;
+      }
+      if (messagesFromCache !== page.metadata.fromCache) {
+        publishMessages({fromCache:page.metadata.fromCache,replace:false,messages:[]});
+      }
       if(page.empty || page.metadata.fromCache) return;
       // Ignore query removals: a newest-changes window moves on every create and edit.
       const docs=[...page.docs].reverse(), latest=docs[docs.length-1]!.data().seq;
@@ -320,26 +369,34 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
           if(typeof messageId!=='string') throw invalidData();
           if(operation==='delete' || operations.get(messageId)!=='create') operations.set(messageId,operation);
         }
-        const messages:TeamMessage[]=[],removed:string[]=[],updatedIds:string[]=[];
-        const ids=[...operations.keys()];
-        for(let i=0;i<ids.length;i+=8) await Promise.all(ids.slice(i,i+8).map(async id=>{
-          const op=operations.get(id);
-          if(op==='delete'){removed.push(id);return;}
-          const saved=await sdk.getDocFromServer(doc(db,...path,'messages',id));
-          if(!saved.exists()) return;
-          messages.push(firestoreMessage(id,saved.data()));if(op!=='create')updatedIds.push(id);
-        }));
-        if(!current())return;
-        emit({kind:'messages',conversationId,fromCache:page.metadata.fromCache,replace:false,messages,removed,updatedIds});
+        const messages: TeamMessage[] = [], removed: string[] = [], updatedIds: string[] = [], ids: string[] = [];
+        for (const [id, operation] of operations) (operation === 'delete' ? removed : ids).push(id);
+        const messageDocs = collection(db, ...path, 'messages');
+        const requests: Array<Promise<import('firebase/firestore').QuerySnapshot>> = [];
+        // Each change page has at most 50 IDs, so at most two authorized reads run together.
+        for (let offset = 0; offset < ids.length; offset += MESSAGE_IDS_PER_QUERY) {
+          requests.push(sdk.getDocsFromServer(query(messageDocs, where(sdk.documentId(), 'in', ids.slice(offset, offset + MESSAGE_IDS_PER_QUERY)))));
+        }
+        const batches = await Promise.all(requests);
+        if (!current()) return;
+        for (const batch of batches) {
+          for (const saved of batch.docs) {
+            messages.push(firestoreMessage(saved.id, saved.data()));
+            if (operations.get(saved.id) !== 'create') updatedIds.push(saved.id);
+          }
+        }
+        publishMessages({fromCache:page.metadata.fromCache,replace:false,messages,removed,updatedIds});
         at=changes[changes.length-1]!.data().seq;watermark=at;
       }
     }
     void recent().then(()=>{
       if(!current()) return;
-      stopChanges=onSnapshot(sdk.query(collection(db,...path,'changes'),orderBy('seq','desc'),sdk.limit(50)),{includeMetadataChanges:true},page=>{
-        chain=chain.then(()=>consume(page)).catch(e=>{if(current())fail(e);});
-      },fail);
-    }).catch(error=>{if(current())fail(error);});
+      // The initial message page already covers this watermark. The fixed
+      // lower bound leaves room for later deltas and existing gap recovery.
+      stopChanges=onSnapshot(sdk.query(collection(db,...path,'changes'),where('seq','>',initialWatermark),orderBy('seq','desc'),sdk.limit(50)),{includeMetadataChanges:true},page=>{
+        chain=chain.then(()=>consume(page)).catch(failSelected);
+      },failSelected);
+    }).catch(failSelected);
   }
   function close(): void {
     if(closed)return;closed = true; clearTimeout(offlineExpiry);stops.forEach(stop => stop()); stopMessages?.();stopExact?.();stopRecent?.();
@@ -356,7 +413,8 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
               ...((HUMAN_MENTION_MODES as readonly unknown[]).includes(auto.humanMentions) ? { humanMentions: auto.humanMentions as typeof HUMAN_MENTION_MODES[number] } : {}) } } : {};
           const botScopes = decodeBotScopes(value.botScopes);
           return { id: id, kind: value.kind, title: value.title, participants: value.participants,
-            ...(value.kind === 'channel' ? { description: value.description, posting: value.posting, channelAdmins: value.channelAdmins } : {}), ...readers, ...autoReply, ...(botScopes ? { botScopes } : {}), lastSeq: value.lastSeq, lastChangeSeq: value.lastChangeSeq, lastReadSeq: readSeq.get(id) ?? 0, ...(!readSeq.has(id)?{unreadCount:0}:{}), ...(lastMessage ? { lastMessage } : {}) };
+            ...(value.kind === 'channel' ? { description: value.description, posting: value.posting, channelGrants: value.channelGrants, channelMemberGenerations: value.channelMemberGenerations,
+              inviteRevision: value.inviteRevision, applicationRevision: value.applicationRevision, visibility: value.visibility, admission: value.admission } : {}), ...readers, ...autoReply, ...(botScopes ? { botScopes } : {}), lastSeq: value.lastSeq, lastChangeSeq: value.lastChangeSeq, lastReadSeq: readSeq.get(id) ?? 0, ...(!readSeq.has(id)?{unreadCount:0}:{}), ...(lastMessage ? { lastMessage } : {}) };
   }
   let sourceWindow:TeamConversation[]=[];
   let exact:TeamConversation|undefined, exactReady=!conversationId, stopExact:(()=>void)|undefined, windowCache=true;

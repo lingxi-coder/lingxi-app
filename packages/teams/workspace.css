@@ -1997,3 +1997,19 @@ button.tw-lookup-who { text-align: start; }
     outline: 2px solid Highlight; outline-offset: -2px;
   }
 }
+
+/* Profiles lead to management without changing the enclosing workspace layout. */
+.tw-profile-content { display: grid; gap: 16px; padding: 16px; }
+.tw-profile-content > .tw-primary, .tw-profile-content > .tw-danger-btn { justify-self: start; }
+.tw-profile-description { overflow-wrap: anywhere; white-space: pre-wrap; }
+.tw-profile-directory { display: grid; gap: 8px; }
+.tw-profile-directory > button { justify-self: start; }
+.tw-profile-directory ul, .tw-profile-content ul { margin: 0; padding: 0; }
+.tw-scope .tw-settings-back { margin: 8px 16px; text-align: start; }
+.tw-scope .tw-invite-list .tw-managed-invite { display: grid; gap: 6px; align-items: start; }
+.tw-managed-invite label { display: grid; gap: 4px; min-width: 0; }
+.tw-managed-invite input { width: 100%; }
+.tw-channel-toggle { display: flex; align-items: center; gap: 8px; }
+@media (pointer: coarse) {
+  .tw-profile-content button, .tw-scope .tw-invite-list button, .tw-channel-picks label { min-height: 48px; }
+}

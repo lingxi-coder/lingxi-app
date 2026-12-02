@@ -1,5 +1,6 @@
 import englishExtensions from './generated/en.json';
 import en from '../../../../../resources/translations/en.json';
+import { registerTeamsCatalog } from '../../../../../packages/teams/i18n';
 
 export const DESKTOP_LOCALES = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko'] as const;
 export type DesktopLocale = typeof DESKTOP_LOCALES[number];
@@ -10,6 +11,7 @@ const loadedCatalogs: Partial<Record<Exclude<DesktopLocale, 'en'>, TranslationCa
 const catalogRequests = new Map<Exclude<DesktopLocale, 'en'>, Promise<void>>();
 const readyCatalog = Promise.resolve();
 let translationRevisionValue = 0;
+registerTeamsCatalog('en', en);
 
 /** Bumps when a non-English catalog arrives so the existing language-change subscribers repaint. */
 export function translationRevision(): number { return translationRevisionValue; }
@@ -43,7 +45,9 @@ export function loadLocaleCatalog(locale: DesktopLocale): Promise<void> {
   const existing = catalogRequests.get(locale);
   if (existing) return existing;
   const pending = localeImporter(locale).then(([base, extensions]) => {
-    loadedCatalogs[locale] = { ...catalogFromModule(base), ...catalogFromModule(extensions) };
+    const catalog = catalogFromModule(base);
+    loadedCatalogs[locale] = { ...catalog, ...catalogFromModule(extensions) };
+    registerTeamsCatalog(locale, catalog);
     publishTranslations();
   }).catch(() => { catalogRequests.delete(locale); });
   catalogRequests.set(locale, pending);

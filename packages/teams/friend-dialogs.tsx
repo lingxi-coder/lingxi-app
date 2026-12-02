@@ -128,7 +128,7 @@ export function FriendConversationSettings({ workspace, chat, locale, renderAvat
   const t = useTeamsText(locale);
   const [action, setAction] = useState<'remove' | 'block'>();
   return <Dialog className="tw-friend-dialog" title={t('tw_conversation_settings')} subtitle={chat.name} closeLabel={t('common_close')}
-    icon={<Avatar identity={{ kind: 'user', id: chat.uid, name: chat.name }} size={36} render={renderAvatar} />} onClose={onClose}>
+    icon={<Avatar identity={{ kind: 'user', id: chat.uid, name: chat.name }} size={40} render={renderAvatar} />} onClose={onClose}>
     <div className="tw-friend-settings-actions">
       <div>
         <button type="button" aria-haspopup="dialog" onClick={onProfile}><Icon name="person" /><span>{t('friends_menu_view_profile')}</span><Icon name="chevronRight" size={14} /></button>

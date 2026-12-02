@@ -1,37 +1,49 @@
 import type { DatasetBindingDraft, DatasetBotScope } from './dataset-run.js';
+import type { AccountTeamOutbox } from './account-outbox.js';
 import type { DataProviderCommand, DataProvidersApi } from './data-providers.js';
 import type { MessageApi, MessageCommand, MessageScope, TeamMessage } from './messages';
 import type { LocalPublishableBot, SelectedSharedFile, PublishLocalBotInput, PublishedKnowledge, SharedHostStatus, OfferSharedBotInput, AcceptSharedBotInput, TriageLogPage, TriageLogRequest, TriageTarget } from './execution';
 export * from './execution';
 export type TeamRole = 'owner' | 'admin' | 'member';
-export interface TeamSummary { id: string; name: string; memberCount: number; role: TeamRole; generation: number }
-export interface TeamMember { uid: string; displayName: string; role: TeamRole; generation: number }
-export interface TeamInvite { id: string; role: 'admin' | 'member'; expiresAt: string; uses: number; maxUses: number; revoked: boolean }
+export const TEAM_DUTIES = ['editProfile', 'manageMembers', 'manageInvites', 'assignChannelDuties'] as const;
+export type TeamDuty = typeof TEAM_DUTIES[number];
+export const hasTeamDuty = (member: Pick<TeamSummary, 'role' | 'duties'> | undefined, duty: TeamDuty) =>
+  member?.role === 'owner' || (member?.role === 'admin' && member.duties?.includes(duty) === true);
+export interface TeamSummary { id: string; name: string; memberCount: number; role: TeamRole; generation: number; duties?: TeamDuty[] }
+export interface TeamMember { uid: string; displayName: string; role: TeamRole; generation: number; duties?: TeamDuty[]; dutyRevision?: number }
+export interface InviteLink { id: string; name: string; code: string; expiresAt: string; uses: number; maxUses: number; revoked: boolean }
+export interface InviteOptions { name: string; maxUses: number; ttlSeconds: number }
+export interface TeamInvite extends InviteLink { role: 'admin' | 'member' }
+export interface InvitePage<T extends InviteLink = InviteLink> { invites: T[]; nextInviteId?: string }
 /** Team-scoped settings. The avatar is a bounded square PNG thumbnail, encoded as base64. */
 export interface TeamProfile { version: number; description: string; avatar: string | null }
 export type TeamProfileChanges = Partial<Pick<TeamProfile, 'description' | 'avatar'> & Pick<TeamSummary, 'name'>>;
-export interface TeamDetail { team: TeamSummary; members: TeamMember[]; invites: TeamInvite[]; profile?: TeamProfile }
+export interface TeamDetail extends InvitePage<TeamInvite> { team: TeamSummary; members: TeamMember[]; profile?: TeamProfile; rosterRevision?: string; inviteRevision?: string }
+export type TeamRosterSnapshot = { revision: string } | { invalidated: true; terminal?: true };
 export interface TeamRemovalBot { id: string; name: string; revision: number }
 type TeamMemberCommand = { teamId: string; uid: string; generation: number };
 export type TeamCommand =
   | { action: 'create'; teamId: string; name: string }
   | { action: 'delete'; teamId: string }
-  | { action: 'invite'; teamId: string; requestId: string; role: 'admin' | 'member'; maxUses: number; ttlSeconds: number }
+  | ({ action: 'invite'; teamId: string; requestId: string; role: 'admin' | 'member' } & InviteOptions)
   | { action: 'revokeInvite'; teamId: string; inviteId: string }
-  | { action: 'join'; code: string; requestId: string }
+  | { action: 'listInvites'; teamId: string; afterInviteId: string }
+  | { action: 'join'; code: string; requestId: string; expectedTeamId?: string }
   | { action: 'leave'; teamId: string; generation: number }
   | ({ action: 'remove' } & TeamMemberCommand)
   | ({ action: 'removalBlockers' } & TeamMemberCommand)
   | ({ action: 'pauseRemovalBot'; actorGeneration: number; botId: string; revision: number } & TeamMemberCommand)
   | { action: 'updateProfile'; teamId: string; generation: number; version: number; changes: TeamProfileChanges }
-  | { action: 'role'; teamId: string; uid: string; generation: number; role: 'admin' | 'member' }
+  | { action: 'role'; teamId: string; uid: string; generation: number; role: 'admin' | 'member'; duties: TeamDuty[]; expectedDutyRevision: number }
   /** The owner gives the team to a current member and stays as an admin. Bots, Chats and model accounts stay where they are. */
   | { action: 'handOver'; teamId: string; uid: string; generation: number };
-export interface TeamResult { teamId?: string; code?: string; generation?: number; alreadyMember?: boolean; ok?: boolean; blockingBots?: TeamRemovalBot[] }
+export interface TeamResult extends Partial<InvitePage<TeamInvite>> { teamId?: string; code?: string; generation?: number; alreadyMember?: boolean; ok?: boolean; blockingBots?: TeamRemovalBot[] }
 export function teamCommandPath(command: TeamCommand): string {
   return command.action === 'updateProfile' ? `/${encodeURIComponent(command.teamId)}/profile` : '';
 }
 export interface TeamsApi extends MessageApi {
+  outbox?: AccountTeamOutbox;
+  channelNotification?(scope: MessageScope, conversationId: string, mode?: import('../inbox/contracts').NotificationMode): Promise<import('../inbox/contracts').NotificationMode>;
   datasets?<T>(request: Record<string, unknown>): Promise<T>;
   approveDatasetTask?(draft: DatasetBindingDraft): Promise<{ permit: string; planDigest: string }>;
   revokeBotDatasetTask?(scope: DatasetBotScope): Promise<void>;
@@ -59,6 +71,7 @@ export interface TeamsApi extends MessageApi {
   serviceMessages?<T>(command: Record<string, unknown> & { serviceId: string; generation: number; action: string }): Promise<T>;
   list(): Promise<{ teams: TeamSummary[] }>;
   detail(teamId: string): Promise<TeamDetail>;
+  watchTeamRoster?(scope: MessageScope, next: (snapshot: TeamRosterSnapshot) => void): () => void;
   execute(command: TeamCommand): Promise<TeamResult>;
   /** An invalidated selection must be hidden immediately, before refetching. */
   onChanged(callback: (event: { invalidated?: boolean }) => void): () => void;
@@ -83,6 +96,7 @@ export interface DesktopTeamsApi {
   acceptSharedBot(uid: string, input: AcceptSharedBotInput): Promise<{ sharedBotId: string; revision: number }>;
   list(uid: string): Promise<{ teams: TeamSummary[] }>;
   detail(uid: string, teamId: string): Promise<TeamDetail>;
+  watchTeamRoster?(uid: string, scope: MessageScope, next: (snapshot: TeamRosterSnapshot) => void): () => void;
   execute(uid: string, command: TeamCommand): Promise<TeamResult>;
   onChanged: TeamsApi['onChanged'];
   messages<T>(uid: string, command: MessageCommand): Promise<T>;
@@ -99,13 +113,21 @@ export class TeamsApiError extends Error {
 export function teamsTransport(base: string, token: () => Promise<string>, fetcher: typeof fetch = fetch) {
   return async <T>(path = '', body?: unknown, signal?: AbortSignal): Promise<T> => {
     signal?.throwIfAborted();
-    const credential = await token();
-    signal?.throwIfAborted();
     const action = path === '/messages' && body && typeof body === 'object' && 'action' in body ? body.action : undefined;
     const timeout = AbortSignal.timeout(action === 'putUploadParts' || action === 'readAttachmentParts' || action === 'finalizeUpload' ? 90_000 : 20_000);
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    requestSignal.throwIfAborted();
+    let abortCredential!: () => void;
+    const credential = await new Promise<string>((resolve, reject) => {
+      // Account restoration can delay a token provider that does not take an abort signal.
+      abortCredential = () => reject(requestSignal.reason);
+      requestSignal.addEventListener('abort', abortCredential, { once: true });
+      token().then(resolve, reject);
+    }).finally(() => requestSignal.removeEventListener('abort', abortCredential));
+    requestSignal.throwIfAborted();
     const response = await fetcher(`${base}/v1/teams${path}`, { method: body === undefined ? 'GET' : 'POST',
       headers: { Authorization: `Bearer ${credential}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }), cache: 'no-store', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }), cache: 'no-store', redirect: 'error', signal: requestSignal });
     const value = await response.json();
     if (!response.ok) throw new TeamsApiError(value?.error?.code ?? 'SERVICE_UNAVAILABLE', response.status);
     return value as T;

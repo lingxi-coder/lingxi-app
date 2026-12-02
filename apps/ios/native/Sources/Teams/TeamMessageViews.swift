@@ -10,8 +10,7 @@ struct TeamConversationContext {
     let model: TeamMessagingModel
     let conversation: TeamMessageConversation
     let label: String
-    let members: [TeamMember]
-    let bots: [TeamBotCard]
+    private let directory: TeamDirectoryIndex
     let strings: TeamsListStrings
     /// Set in a friend chat (docs/FRIENDS-CLIENTS.md D9): the friend stands in for the conversation's name. Only for the friend
     /// chat itself: a Bot DM on the same pair workspace is an ordinary Bot DM (D22), headed by the Bot.
@@ -19,20 +18,25 @@ struct TeamConversationContext {
     /// The replies of this Chat's Bots that wait for the viewer, kept by the open Chat. `nil` where nothing is read for them (the details of the Chat).
     var held: TeamHeldKeeper? = nil
 
+    var members: [TeamMember] { directory.members }
+    var bots: [TeamBotCard] { directory.bots }
+
     /// The signed-in member as commands and tasks name them.
     var viewer: TeamMemberRef { TeamMemberRef(uid: uid, generation: team.generation) }
     /// The wait a reply to `message` would answer: `message` is a Bot's question whose task still waits for the viewer.
     @MainActor
     func answerableWait(of message: TeamMessage) -> String? {
         guard let waitId = message.waitId, let taskId = message.taskId, message.author.kind != "user" else { return nil }
-        let pending = Set((model.cache?.outbox ?? []).compactMap(\.waitId))
-        return TeamTaskActions.answerableWait(model.tasks.first { $0.taskId == taskId }, viewer: viewer, pendingWaitIds: pending) == waitId ? waitId : nil
+        let index = model.taskIndex()
+        return TeamTaskActions.answerableWait(index.tasksByID[taskId], viewer: viewer, pendingWaitIds: index.pendingWaits) == waitId ? waitId : nil
     }
     /// Where the Bot's request under `message` stands for the viewer, and the name of the member who decides or decided it.
     @MainActor
     func approval(of message: TeamMessage) -> (state: TeamApprovalState, decider: String) {
-        let state = TeamTaskActions.approvalState(waitId: message.waitId ?? "", task: model.tasks.first { $0.taskId == message.taskId }, viewer: viewer,
-                                                  messages: model.cache?.threads[conversation.id]?.messages ?? [])
+        let waitID = message.waitId ?? ""
+        let task = message.taskId.flatMap { model.taskIndex().tasksByID[$0] }
+        let candidates = model.transcriptIndex(conversation.id).messagesByWait[waitID] ?? []
+        let state = TeamTaskActions.approvalState(waitId: waitID, task: task, viewer: viewer, messages: candidates)
         switch state {
         case .waiting(let uid), .approved(let uid), .declined(let uid): return (state, userName(uid))
         case .decide, .closed: return (state, "")
@@ -50,14 +54,12 @@ struct TeamConversationContext {
     var participant: Bool { conversation.participants.isEmpty || conversation.participants.contains("user:\(uid)") }
 
     func userName(_ id: String) -> String {
-        let name = members.first { $0.uid == id }?.displayName ?? ""
-        if !name.isEmpty { return name }
+        if let name = directory.memberNames[id], !name.isEmpty { return name }
         return id == uid ? strings.you : strings.member
     }
 
     func card(forKey key: String?) -> TeamBotCard? {
-        guard let key else { return nil }
-        return bots.first { $0.sharedBotId == key }
+        key.flatMap { directory.botsByID[$0] }
     }
 
     /// The id a Bot's face is drawn from: its `botId`, else the last segment of its key.
@@ -112,6 +114,10 @@ struct TeamConversationContext {
         }
     }
 
+    var channelAdmission: Int? {
+        conversation.kind == "channel" ? conversation.channelGeneration(for: uid) : nil
+    }
+
     /// The context of an open conversation, or `nil` while the viewer, the team, the model or the conversation is
     /// not there (yet).
     @MainActor
@@ -119,13 +125,12 @@ struct TeamConversationContext {
         guard let model = workspace.messaging, let uid = workspace.uid, let team = workspace.team,
               let conversation = model.listedConversations.first(where: { $0.id == conversationID }) else { return nil }
         let strings = TeamsListStrings.current
-        let members = workspace.directory
-        let bots = model.bots
+        let directory = model.directoryIndex(members: workspace.directory)
         let pair = conversationID == FriendsLogic.chatConversationID ? workspace.pair : nil
         return TeamConversationContext(
             uid: uid, team: team, model: model, conversation: conversation,
-            label: pair?.team.name ?? TeamsListLogic.conversationLabel(conversation, members: members, uid: uid, bots: bots, strings: strings),
-            members: members, bots: bots, strings: strings, pair: pair, held: held)
+            label: pair?.team.name ?? TeamsListLogic.conversationLabel(conversation, members: directory.members, uid: uid, bots: directory.bots, strings: strings),
+            directory: directory, strings: strings, pair: pair, held: held)
     }
 }
 
@@ -261,12 +266,9 @@ struct TeamMessageCell: View {
             }
             if !recalled, message.kind == "visualization", let visualization = message.visualization,
                visualization.page?.id == message.id {
-                let channels = (context.model.cache?.conversations ?? []).filter {
-                    $0.kind == "channel" && $0.participants.contains("user:\(context.uid)")
-                }
                 GridRow {
                     TeamVisualizationView(reference: visualization, conversation: context.conversation.id, model: context.model,
-                                          destinations: channels, person: context.userName)
+                                          destinations: context.model.visualizationDestinations(), person: context.userName)
                 }
             }
             if !recalled, case let .pageVersion(page, version)? = message.resourceRef,
@@ -404,13 +406,14 @@ struct TeamMessageCell: View {
     private var cards: some View {
         if let request = message.approvalRequest, let waitId = message.waitId, let taskId = message.taskId {
             let standing = context.approval(of: message)
-            TeamApprovalCard(approval: request, waitId: waitId, taskId: taskId, state: standing.state, deciderName: standing.decider)
+            TeamApprovalCard(approval: request, waitId: waitId, taskId: taskId, state: standing.state, deciderName: standing.decider,
+                             conversationId: context.conversation.id, channelGeneration: context.channelAdmission)
                 .padding(.top, 4)
         }
         let ids = message.taskId.map { [$0] } ?? message.taskIds ?? []
         ForEach(ids, id: \.self) { taskId in
-            if let task = context.model.tasks.first(where: { $0.taskId == taskId }) {
-                let bot = context.bots.first { $0.sharedBotId == task.sharedBotId }
+            if let task = context.model.taskIndex().tasksByID[taskId] {
+                let bot = context.card(forKey: task.sharedBotId)
                 // The reply of a Bot the viewer maintains waits for them, who read it: it is theirs to decide. Everyone else sees the card that says it awaits approval.
                 if task.state == "awaiting_approval", let held = context.held, let row = held.list.row(taskId) {
                     TeamHeldCard(row: row, now: held.list.now, botName: bot?.name ?? context.strings.bot, keeper: held)
@@ -515,10 +518,12 @@ private func styledTeamMessage(_ text: String, entities: [TeamMentionEntity], fo
 
 // MARK: - Unsent commands
 
-/// A message, edit or recall that is saved on this device and not confirmed yet. It keeps its identity
-/// through retries; it can be discarded until the server may have seen it.
+/// A queued command or a sent message awaiting its transcript row.
 struct TeamOutboxCell: View {
     let intent: TeamMessageIntent
+    var acknowledged = false
+    var onConfirmMode: (() -> Void)?
+    var onRecover: (() -> Void)?
     let onDiscard: () -> Void
 
     var body: some View {
@@ -526,10 +531,12 @@ struct TeamOutboxCell: View {
         let inFlight = (intent.attempted == true && intent.error == nil) || (intent.leaseUntil ?? 0) > Date().timeIntervalSince1970 * 1000
         HStack {
             Spacer(minLength: 40)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: acknowledged ? .trailing : .leading, spacing: 3) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: TeamsText.you).font(.subheadline.weight(.semibold))
-                    Text(LocalizedStringKey(status)).font(.caption).foregroundStyle(intent.error == nil ? Color.secondary : Color.orange)
+                    if !acknowledged {
+                        Text(LocalizedStringKey(status)).font(.caption).foregroundStyle(intent.error == nil ? Color.secondary : Color.orange)
+                    }
                     switch intent.operation {
                     case "recall": Text("teams_message_recall").foregroundStyle(.secondary)
                     case "edit":
@@ -551,10 +558,24 @@ struct TeamOutboxCell: View {
                     Button("chat_message_copy") { UIPasteboard.general.string = intent.text }
                         .font(.footnote).minimumHitTarget(minWidth: 0, alignment: .leading)
                 }
-                Button(role: .destructive, action: onDiscard) {
-                    Text("teams_message_discard").font(.footnote).minimumHitTarget(minWidth: 0, alignment: .leading)
+                if acknowledged {
+                    Image(systemName: "checkmark").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel(Text("teams_message_sent"))
+                } else {
+                    if let onConfirmMode {
+                        Button("composer_send", action: onConfirmMode)
+                            .font(.footnote).minimumHitTarget(minWidth: 0, alignment: .leading)
+                            .accessibilityHint(Text("teams_settings_channel_mode_changed"))
+                    }
+                    if let onRecover {
+                        Button("teams_message_edit", systemImage: "pencil", action: onRecover)
+                            .font(.footnote).minimumHitTarget(minWidth: 0, alignment: .leading)
+                    }
+                    Button(role: .destructive, action: onDiscard) {
+                        Text("teams_message_discard").font(.footnote).minimumHitTarget(minWidth: 0, alignment: .leading)
+                    }
+                    .disabled(inFlight)
                 }
-                .disabled(inFlight)
             }
             .modifier(TeamBubbleSurface(own: true, grouped: false))
             .frame(maxWidth: 520, alignment: .trailing)

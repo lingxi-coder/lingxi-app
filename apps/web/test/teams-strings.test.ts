@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
-import { TEAMS_CATALOG } from '../../../packages/teams/i18n.generated';
-import { fillText, intlTag, teamsLocale, teamsText } from '../../../packages/teams/i18n';
+import { fillText, hasTeamsCatalog, intlTag, teamsLocale, teamsText, type TeamsKey } from '../../../packages/teams/i18n';
+import { text as en } from '../../../packages/teams/i18n/en.generated';
+import { text as ja } from '../../../packages/teams/i18n/ja.generated';
+import { text as ko } from '../../../packages/teams/i18n/ko.generated';
+import { text as simplified } from '../../../packages/teams/i18n/zh-Hans.generated';
+import { text as traditional } from '../../../packages/teams/i18n/zh-Hant.generated';
+import { loadTeamsCatalog } from '../src/teams/locale';
 
 // The Team, Friend and Bot-service views take every word from the shared catalog, `resources/translations/*.json`, in the five languages every client
 // speaks (U13). `packages/teams/i18n.generated.ts` is the slice of it the views name, written by `generate.py`. This pins what the generator and the
@@ -11,7 +16,8 @@ const LOCALES = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko'] as const;
 const read = (url: URL) => readFileSync(url, 'utf8');
 const here = (path: string) => new URL(path, import.meta.url);
 const catalogs = Object.fromEntries(LOCALES.map(locale => [locale, JSON.parse(read(here(`../../../resources/translations/${locale}.json`))) as Record<string, unknown>]));
-const keys = Object.keys(TEAMS_CATALOG) as Array<keyof typeof TEAMS_CATALOG>;
+const packs = { en, ja, ko, 'zh-Hans': simplified, 'zh-Hant': traditional } as const;
+const keys = Object.keys(en) as TeamsKey[];
 
 /** Every source whose words are the catalog's: all of `packages/teams` and the Web and Desktop files that render it. */
 function views(): URL[] {
@@ -27,7 +33,8 @@ const isKey = (text: string) => /^[a-z][a-z0-9_]*$/u.test(text);
 test('the bundle a view reads is the catalog: every key, in every language, is the text of resources/translations', () => {
   assert.ok(keys.length >= 700, `the bundle holds ${keys.length} keys; it has stopped scanning the views`);
   const stray: string[] = [];
-  for (const key of keys) for (const locale of LOCALES) if (TEAMS_CATALOG[key][locale] !== catalogs[locale]![key]) stray.push(`${locale} ${key}`);
+  for (const locale of LOCALES) assert.deepEqual(Object.keys(packs[locale]), keys);
+  for (const key of keys) for (const locale of LOCALES) if (packs[locale][key] !== catalogs[locale]![key]) stray.push(`${locale} ${key}`);
   assert.deepEqual(stray, [], 'run python3 resources/translations/generate.py');
 });
 
@@ -45,33 +52,43 @@ test('no view says a word twice inline: no `zh ?` choice, no `zh: boolean` prop,
 
 test('a translation keeps the parameters of the English text, so a value can be filled in whatever order the language needs', () => {
   const placeholder = /%%|%(?:\d+\$)?(?:ll[du]|l[du]|[dus@])/gu, spell = (text: string) => [...text.matchAll(placeholder)].map(match => match[0]).sort();
-  const stray = keys.flatMap(key => LOCALES.filter(locale => spell(TEAMS_CATALOG[key][locale]).join() !== spell(TEAMS_CATALOG[key].en).join()).map(locale => `${locale} ${key}`));
+  const stray = keys.flatMap(key => LOCALES.filter(locale => spell(packs[locale][key]).join() !== spell(en[key]).join()).map(locale => `${locale} ${key}`));
   assert.deepEqual(stray, []);
-  for (const key of keys.filter(key => key.endsWith('_fmt'))) assert.doesNotMatch(TEAMS_CATALOG[key].en, /%[@s]|%lld/u, `${key} uses positional placeholders (%1$s), which iOS keys do not`);
+  for (const key of keys.filter(key => key.endsWith('_fmt'))) assert.doesNotMatch(en[key], /%[@s]|%lld/u, `${key} uses positional placeholders (%1$s), which iOS keys do not`);
 });
 
 test('Traditional Chinese, Japanese and Korean are translated, not left in English or in Simplified Chinese', () => {
   // The same word in two languages on purpose: the product word Bot, a unit, a separator, a format that is only punctuation.
   const same = new Set(['teams_bot_tag', 'teams_usage_tokens_fmt', 'teams_usage_tokens_total_fmt', 'tw_bot_computer_fmt', 'tw_list_change_separator', 'tw_list_separator', 'tw_preview_fmt']);
-  const english = keys.flatMap(key => (['zh-Hant', 'ja', 'ko'] as const).filter(locale => !same.has(key) && TEAMS_CATALOG[key][locale] === TEAMS_CATALOG[key].en).map(locale => `${locale} ${key}`));
+  const english = keys.flatMap(key => (['zh-Hant', 'ja', 'ko'] as const).filter(locale => !same.has(key) && packs[locale][key] === en[key]).map(locale => `${locale} ${key}`));
   assert.deepEqual(english, [], 'add the translation to resources/translations/<locale>.json');
   // Characters only Simplified Chinese writes. A Traditional value that holds one was copied from zh-Hans.
   const simplifiedOnly = /[这个为对们会说开关现点样经动种无与发过还进见网设户务页题请谢议记订许证评识词调负费资购货质转软较载输边达运远选递邮钟钱铁银链锁错长门问间队阅阳阶险际随难项须顺预领风飞馆验]/u;
-  assert.deepEqual(keys.filter(key => simplifiedOnly.test(TEAMS_CATALOG[key]['zh-Hant'])), []);
+  assert.deepEqual(keys.filter(key => simplifiedOnly.test(traditional[key])), []);
 });
 
 test('the glossary of U1: a Bot is never an assistant, direct messages are never 私聊, and a Bot\'s owner is its maintainer', () => {
   const banned: Record<(typeof LOCALES)[number], RegExp> = { en: /assistant|Bot DMs?\b/iu, 'zh-Hans': /助手|私聊/u, 'zh-Hant': /助手|私聊/u, ja: /アシスタント/u, ko: /어시스턴트/u };
-  const stray = keys.flatMap(key => LOCALES.filter(locale => banned[locale].test(TEAMS_CATALOG[key][locale])).map(locale => `${locale} ${key}: ${TEAMS_CATALOG[key][locale]}`));
+  const stray = keys.flatMap(key => LOCALES.filter(locale => banned[locale].test(packs[locale][key])).map(locale => `${locale} ${key}: ${packs[locale][key]}`));
   assert.deepEqual(stray, []);
   const maintainer = { en: 'Maintainer', 'zh-Hans': '维护者', 'zh-Hant': '維護者', ja: 'メンテナー', ko: '메인테이너' } as const;
   for (const locale of LOCALES) {
-    assert.ok(TEAMS_CATALOG.teams_bot_owner_fmt[locale].includes(maintainer[locale]), `${locale}: the line under a Bot's name names its maintainer`);
-    assert.equal(TEAMS_CATALOG.tw_maintainer[locale], maintainer[locale]);
+    assert.ok(packs[locale].teams_bot_owner_fmt.includes(maintainer[locale]), `${locale}: the line under a Bot's name names its maintainer`);
+    assert.equal(packs[locale].tw_maintainer, maintainer[locale]);
   }
 });
 
-test('teamsLocale reads an app language code or a BCP 47 tag, so Traditional Chinese, Japanese and Korean reach their own text', () => {
+test('the requested pack is shared by aliased language tags and leaves other packs unloaded', async () => {
+  assert.ok(LOCALES.every(locale => !hasTeamsCatalog(locale)));
+  const japanese = loadTeamsCatalog('ja-JP');
+  assert.equal(loadTeamsCatalog('ja'), japanese);
+  await japanese;
+  assert.equal(teamsText('ja')('friends_title'), '友だち');
+  assert.deepEqual(LOCALES.filter(locale => hasTeamsCatalog(locale)), ['ja']);
+});
+
+test('teamsLocale reads an app language code or a BCP 47 tag, so Traditional Chinese, Japanese and Korean reach their own text', async () => {
+  await Promise.all(LOCALES.map(loadTeamsCatalog));
   const cases: Array<[string | null | undefined, string]> = [['en', 'en'], ['en-GB', 'en'], ['zh', 'zh-Hans'], ['zh-CN', 'zh-Hans'], ['zh-Hans', 'zh-Hans'], ['zh_SG', 'zh-Hans'], ['zh-Hans-TW', 'zh-Hans'],
     ['zh-TW', 'zh-Hant'], ['zh-HK', 'zh-Hant'], ['zh-Hant', 'zh-Hant'], ['zh_Hant_TW', 'zh-Hant'], ['ja', 'ja'], ['ja-JP', 'ja'], ['ko-KR', 'ko'], ['fr', 'en'], ['', 'en'], [undefined, 'en'], [null, 'en']];
   for (const [tag, expected] of cases) assert.equal(teamsLocale(tag), expected, String(tag));
@@ -82,7 +99,8 @@ test('teamsLocale reads an app language code or a BCP 47 tag, so Traditional Chi
   assert.equal(teamsText(undefined)('teams_loading'), 'Loading…', 'no language is English');
 });
 
-test('a value is filled by position, so a language can put it where its grammar does, and an unused value leaves nothing behind', () => {
+test('a value is filled by position, so a language can put it where its grammar does, and an unused value leaves nothing behind', async () => {
+  await Promise.all([loadTeamsCatalog('ja'), loadTeamsCatalog('zh-Hant')]);
   assert.equal(fillText('%2$s then %1$s', ['a', 'b']), 'b then a');
   assert.equal(fillText('%1$d / %2$d tokens', [3, 4]), '3 / 4 tokens');
   assert.equal(fillText('100%%', []), '100%');

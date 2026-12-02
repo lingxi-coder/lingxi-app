@@ -12,8 +12,9 @@ import {
   type InboxSignalSnapshot,
 } from '../../../packages/inbox/contracts';
 import { InboxController } from '../../../packages/inbox/controller';
-import { shareInboxWatch } from '../../../packages/inbox/firestore';
-import { emptyRecord, enqueue, type InboxRecord, type InboxStorage } from '../../../packages/inbox/storage';
+import { shareInboxWatch, watchInbox } from '../../../packages/inbox/firestore';
+import type { InboxMetadata, InboxStorage } from '../../../packages/inbox/storage';
+import { memoryInbox as memory } from './support/inboxMemory';
 import { mergeRanges, VisibleReadFrontier } from '../../../packages/inbox/visibility';
 import {
   applyMessageSnapshot,
@@ -22,6 +23,7 @@ import {
   type TeamMessage,
 } from '../../../packages/teams/messages';
 import { unreadCount } from '../../../packages/teams/workspace';
+import { saveTeamDraft, teamDraftKey } from '../../../packages/teams/drafts';
 import { loadTeamsModule } from './support/loadTeamsModule';
 import { noticeTargetFromSearch, sourceRoute } from '../src/inbox/route';
 
@@ -51,18 +53,6 @@ function row(id: number, extra: Partial<InboxItem> = {}): InboxItem {
     notificationMode: 'mentions',
     ...extra,
   };
-}
-function memory() {
-  const records = new Map<string, InboxRecord>();
-  const storage: InboxStorage = {
-    async update(uid, reduce) {
-      const copy = structuredClone(records.get(uid) ?? emptyRecord());
-      const value = reduce(copy);
-      records.set(uid, copy);
-      return value;
-    },
-  };
-  return { records, storage };
 }
 function controller(handler: (c: InboxCommand) => unknown, storage = memory().storage) {
   const request: InboxRequest = async <T>(cmd: InboxCommand) => (await handler(cmd)) as T;
@@ -350,19 +340,6 @@ test('filter switches fence late replies and an authoritative replacement evicts
   } finally {
     c.close();
   }
-});
-test('admitted reads coalesce only when unleased, from the same generation and on the same side of mark unread', () => {
-  const record = emptyRecord(),
-    r = row(1);
-  enqueue(record, { action: 'markRead', ...freezeRead(r, 4) }, 'a');
-  enqueue(record, { action: 'markRead', ...freezeRead(r, 5) }, 'b');
-  enqueue(record, { action: 'markUnread', key: r.key, generation: 2, operationId: 'm' }, 'm');
-  enqueue(record, { action: 'markRead', ...freezeRead(r, 6) }, 'c');
-  assert.equal(record.queue.length, 3);
-  const full = emptyRecord();
-  full.queue = Array.from({ length: 10000 }, () => structuredClone(record.queue[1]!));
-  assert.throws(() => enqueue(full, { action: 'markRead', ...freezeRead(r) }, 'next'), /OUTBOX_FULL/);
-  assert.equal(full.queue.length, 10000);
 });
 test('paged transcript retains a recalled old row by ID and enforces 200 in either browsing direction', () => {
   const scope = { teamId: 'team', generation: 1 },
@@ -787,8 +764,75 @@ test('a shared Inbox watch replays the confirmed account snapshot to a second vi
   assert.equal(stops, 1);
 });
 
+test('Inbox refreshes after terminal signal and badge listeners recover from server', context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  type Snapshot = { metadata: { fromCache: boolean }; docs: unknown[] };
+  const watches = new Map<string, { next(snapshot: Snapshot): void; fail(error: { code: string }): void }>();
+  const sdk = {
+    collection: (_db: unknown, ...path: string[]) => path.at(-1),
+    query: (path: string) => path,
+    limit: () => {},
+    onSnapshot(path: string, _options: unknown, next: (value: Snapshot) => void, fail: (error: { code: string }) => void) {
+      watches.set(path, { next, fail });
+      return () => { watches.delete(path); };
+    },
+  } as unknown as typeof import('firebase/firestore');
+  const dirty: (InboxSignalSnapshot | undefined)[] = [], connection: boolean[] = [], errors: string[] = [];
+  const stop = watchInbox(sdk, {} as never, 'alice', value => dirty.push(value), () => {}, error => errors.push(error.message),
+    undefined, online => connection.push(online));
+  context.after(stop);
+  const signals = 'inboxSignals', badges = 'inboxBadges';
+  const server = { metadata: { fromCache: false }, docs: [] };
+  watches.get(signals)!.next(server);
+  watches.get(badges)!.next(server);
+  watches.get(signals)!.fail({ code: 'unavailable' });
+  watches.get(badges)!.fail({ code: 'internal' });
+  assert.equal(watches.size, 0);
+  context.mock.timers.tick(999);
+  assert.equal(watches.size, 0);
+  context.mock.timers.tick(1);
+  assert.equal(watches.size, 2);
+  watches.get(signals)!.next({ ...server, metadata: { fromCache: true } });
+  assert.deepEqual(dirty, [{}]);
+  watches.get(signals)!.next(server);
+  assert.deepEqual(connection, [true, false], 'the badge listener has not recovered yet');
+  watches.get(badges)!.next(server);
+  assert.deepEqual(connection, [true, false, true]);
+  assert.deepEqual(dirty, [{}, undefined, {}, undefined]);
+  assert.deepEqual(errors, ['unavailable', 'internal']);
+  stop();
+  assert.equal(watches.size, 0);
+});
+
+test('Inbox draft previews use the structured account scope and notify subscribers when it changes', async context => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true,
+    value: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key) } });
+  context.after(() => { if (previous) Object.defineProperty(globalThis, 'localStorage', previous); else Reflect.deleteProperty(globalThis, 'localStorage'); });
+  const item = row(1);
+  const key = teamDraftKey('alice', item.ref.sourceId, item.ref.generation, item.ref.conversationId);
+  values.set('lingxi.teamDraft.' + key, 'Legacy text');
+  const model = controller(() => ({ items: [item], next: null }));
+  context.after(() => model.close());
+  await model.start();
+  assert.equal(model.draftPreview(item), 'Legacy text');
+  saveTeamDraft(key, { text: 'Structured draft', entities: [], formats: [] });
+  assert.equal(model.getSnapshot().draftRevision, 1);
+  assert.equal(model.draftPreview(item), 'Structured draft');
+  saveTeamDraft(teamDraftKey('another-account', item.ref.sourceId, item.ref.generation, item.ref.conversationId), {
+    text: 'Other draft', entities: [], formats: [],
+  });
+  assert.equal(model.getSnapshot().draftRevision, 1);
+  saveTeamDraft(key, { text: '', entities: [], formats: [] });
+  assert.equal(model.getSnapshot().draftRevision, 2);
+  assert.equal(model.draftPreview(item), '');
+});
+
 test('a remote update outside the cached page neither rewrites it nor scans the outbox', async () => {
-  let record = emptyRecord(), writeCount = 0, updateCount = 0;
+  let record: InboxMetadata = {}, writeCount = 0, updateCount = 0, preferenceReads = 0;
+  const outbox = memory().storage.outbox;
   const storage: InboxStorage = {
     async read(_, select) { return select(structuredClone(record)); },
     async update(_, reduce, shouldWrite) {
@@ -798,6 +842,7 @@ test('a remote update outside the cached page neither rewrites it nor scans the 
       if (!shouldWrite || shouldWrite(result)) { writeCount++; record = copy; }
       return result;
     },
+    outbox: { ...outbox, preferenceIntents(uid) { preferenceReads++; return outbox.preferenceIntents(uid); } },
   };
   let receive: (value: InboxSignalSnapshot) => void = () => {};
   const head = row(0), older = row(99);
@@ -815,12 +860,13 @@ test('a remote update outside the cached page neither rewrites it nor scans the 
   });
   try {
     await model.start();
-    writeCount = updateCount = 0;
+    writeCount = updateCount = preferenceReads = 0;
     receive({ '0': { revision: 2, historyFloor: 0, changes: [{ key: older.key, revision: 2 }] } });
     for (let i = 0; i < 50 && !lookedUp; i++) await wait(10);
     assert.equal(lookedUp, true);
     assert.equal(writeCount, 0);
     assert.equal(updateCount, 1);
+    assert.equal(preferenceReads, 0);
   } finally { model.close(); }
 });
 
@@ -852,4 +898,94 @@ test('a source preview only loads original completion content and attaches autho
   const mismatched = await readSourceNotice(api, scope, { ...target, kind: 'completion', messageId: 'old', through: 3 });
   assert.deepEqual(mismatched, { task });
   assert.deepEqual(actions, ['getTask', 'history', 'getTask', 'getTask']);
+});
+
+test('Inbox reruns delivery when a read is admitted as an empty drain is finishing', async () => {
+  const item = row(1);
+  for (let offset = 0; offset < 5; offset++) {
+    const { storage } = memory();
+    const claim = storage.outbox.claim;
+    const fixture: { finishEmpty?: () => void } = {};
+    storage.outbox.claim = (uid, owner) => fixture.finishEmpty ? claim(uid, owner)
+      : new Promise(resolve => { fixture.finishEmpty = () => resolve({ pending: 0 }); });
+    const sent: InboxCommand[] = [];
+    const model = controller(command => { sent.push(command); return {}; }, storage);
+    try {
+      model.startOutbox();
+      assert.ok(fixture.finishEmpty);
+      fixture.finishEmpty();
+      for (let turn = 0; turn < offset; turn++) await Promise.resolve();
+      await model.markRead(item);
+      assert.equal(sent.length, 1, 'admission must wake the drain in microtask ' + offset);
+      assert.equal(sent[0]?.action, 'markRead');
+      assert.equal(await storage.outbox.count('alice'), 0);
+    } finally { model.close(); }
+  }
+});
+
+test('Inbox keeps a preference based on a fresh server revision when an older chain is rejected', async () => {
+  const { storage } = memory();
+  let current = row(1, { preferencesRevision: 0 });
+  let finishStale: (() => void) | undefined;
+  const until = async (ready: () => boolean) => {
+    for (let tries = 0; tries < 200 && !ready(); tries++) await wait(1);
+    assert.ok(ready(), 'the expected Inbox queue state was reached');
+  };
+  const attempts: number[] = [];
+  const model = controller(command => {
+    if (command.action === 'list') return { items: [current] };
+    assert.equal(command.action, 'preferences');
+    const expected = command.expectedPreferencesRevision!;
+    attempts.push(expected);
+    if (expected === 0)
+      return new Promise((_resolve, reject) => { finishStale = () => reject(new Error('PREFERENCE_REVISION_CONFLICT')); });
+    assert.equal(expected, current.preferencesRevision);
+    current = { ...current, ...command.patch, preferencesRevision: expected + 1 };
+    return { item: current };
+  }, storage);
+  try {
+    await model.start();
+    const stale = model.preferences(model.getSnapshot().items[0]!, { pinOrder: 5 });
+    await until(() => !!finishStale);
+    const dependent = model.preferences(model.getSnapshot().items[0]!, { archived: true });
+    await until(() => model.getSnapshot().pending === 2);
+    current = { ...current, preferencesRevision: 1, notificationMode: 'all' };
+    await model.refresh();
+    const authoritative = model.getSnapshot().items[0]!;
+    assert.equal(authoritative.archived, false, 'the dependent archive is not projected onto a newer server row');
+    assert.equal(authoritative.preferencesRevision, 1);
+    const newer = model.preferences(authoritative, { notificationMode: 'none' });
+    await until(() => model.getSnapshot().pending === 3);
+    finishStale?.();
+    await Promise.all([stale, dependent, newer]);
+    assert.deepEqual(attempts, [0, 1]);
+    assert.equal(current.notificationMode, 'none');
+    assert.equal(current.pinOrder, null);
+    assert.equal(current.archived, false);
+    assert.equal(await storage.outbox.count('alice'), 0);
+  } finally { model.close(); }
+});
+
+test('Inbox restores archived and pinned preferences on its leased first page while offline', async () => {
+  const { storage } = memory();
+  const items = [row(1, { preferencesRevision: 0 }), row(2, { preferencesRevision: 0 }), row(3, { preferencesRevision: 0 })];
+  let online = true;
+  const request = (command: InboxCommand) => {
+    if (!online) throw new Error('INBOX_OFFLINE');
+    assert.equal(command.action, 'list');
+    return { items };
+  };
+  const first = controller(request, storage), reopened = controller(request, storage);
+  try {
+    await first.start();
+    online = false;
+    await first.preferences(items[0]!, { archived: true });
+    await first.preferences(items[2]!, { pinOrder: 10 });
+    first.close();
+    await reopened.start();
+    assert.equal(reopened.getSnapshot().offline, true);
+    assert.equal(reopened.getSnapshot().pending, 2);
+    assert.deepEqual(reopened.getSnapshot().items.map(item => item.key), [items[2]!.key, items[1]!.key]);
+    assert.equal(reopened.getSnapshot().items[0]?.pinOrder, 10);
+  } finally { first.close(); reopened.close(); }
 });

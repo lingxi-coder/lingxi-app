@@ -97,7 +97,13 @@ enum TeamsPointerParser {
             return TeamConversationAutoReply(revision: revision, targets: targets, maxReplies: most, humanMentions: mode)
         }
         return TeamMessageConversation(id: id, kind: kind, title: title, participants: participants, lastSeq: lastSeq, lastChangeSeq: lastChangeSeq,
-                                       lastReadSeq: lastReadSeq, sharedBotId: sharedBotId, lastMessage: last, readers: data["memberUids"] as? [String], autoReply: auto,
+                                       lastReadSeq: lastReadSeq, sharedBotId: sharedBotId, channelDescription: data["description"] as? String ?? "",
+                                       channelGrants: ChannelDutyGrant.decode(data["channelGrants"]),
+                                       channelPosting: ChannelPostingRule(data["posting"] as? [String: Any]),
+                                       channelMemberGenerations: (data["channelMemberGenerations"] as? [String: Any])?.compactMapValues { safeInteger($0) } ?? [:],
+                                       inviteRevision: safeInteger(data["inviteRevision"]) ?? 0,
+                                       applicationRevision: safeInteger(data["applicationRevision"]) ?? 0,
+                                       lastMessage: last, readers: data["memberUids"] as? [String], autoReply: auto,
                                        // The same: an entry that cannot be read is no narrowing, and never a reason to hide the conversation.
                                        botScopes: TeamBotScopeRules.decode(data["botScopes"]))
     }

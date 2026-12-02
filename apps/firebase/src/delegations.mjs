@@ -122,7 +122,8 @@ export async function delegate(store, { tx, team, task, bot, deployment, now, ca
         quotaOwner: bot.identity.sharedBotId, dailyLimit: bot.delegation.daily,
         // Kept on the target's task, and shown with it.
         task: { delegationId: ref.id, rootTaskId: task.rootTaskId, parentTaskId: task.taskId, parentBotId: bot.identity.sharedBotId, depth, chain: links, expectReply: call.expectReply } },
-      command: { payload: { conversationId: task.conversationId, messageId, changeId, text: `@${target.name} ${call.text}`, targets: [call.target], replyTo: task.messageId } } });
+      command: { payload: { conversationId: task.conversationId, messageId, changeId, text: `@${target.name} ${call.text}`, targets: [call.target], replyTo: task.messageId,
+        ...(conversation.data()?.kind === 'channel' ? { channelGeneration: task.channelGeneration ?? 1 } : {}) } } });
   } catch (error) {
     // `submit` writes nothing before it has checked everything: a refusal of the Chat, the person or the quota leaves the transaction as it was.
     if (error instanceof SharedBotError && error.status >= 400 && error.status < 500) return refused(error.code);

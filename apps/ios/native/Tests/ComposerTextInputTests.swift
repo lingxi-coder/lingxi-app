@@ -166,13 +166,13 @@ final class ComposerTextInputTests: XCTestCase {
     func testAppearanceRefreshPreservesMarkedText() throws {
         let view = input(text: "/review ")
         let font = try XCTUnwrap(view.textView.font)
-        view.updateAppearance(font: font, textColor: .label, hintColor: .secondaryLabel)
+        view.updateAppearance(font: font, textColor: .label, hintColor: .secondaryLabel, stylesText: false)
         view.textView.selectedRange = NSRange(location: view.textView.text.utf16.count, length: 0)
         view.textView.setMarkedText("正在输入", selectedRange: NSRange(location: 4, length: 0))
         let before = try XCTUnwrap(view.textView.markedTextRange)
         let markedText = view.textView.text(in: before)
 
-        view.updateAppearance(font: font, textColor: .label, hintColor: .tertiaryLabel)
+        view.updateAppearance(font: font, textColor: .label, hintColor: .tertiaryLabel, stylesText: false)
         let after = try XCTUnwrap(view.textView.markedTextRange)
         XCTAssertEqual(view.textView.text(in: after), markedText)
         XCTAssertEqual(view.textView.text, "/review 正在输入")

@@ -203,19 +203,19 @@ export interface MemberExecutionPayloads {
   listSharedBots: Record<string, never>;
   createConversation: { conversationId: string; kind: 'bot_dm' | 'group' | 'channel'; title: string; participantUids: string[]; sharedBotIds: string[] };
   /** A message that asks Bots, carries files (`attachments`: checked uploads of this sender for this conversation), or both. */
-  submit: { channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[] };
-  createUpload: { conversationId: string; uploadId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string };
+  submit: { channelGeneration?: number; channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[] };
+  createUpload: { channelGeneration?: number; conversationId: string; uploadId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string };
   putUploadParts: { uploadId: string; index: number; data: string[] };
   finalizeUpload: { uploadId: string };
   /** Take a file out of an unsent message. */
   cancelUpload: { uploadId: string };
   readAttachmentParts: { attachmentId: string; index: number };
   /** The sender takes a file back out of a sent message. */
-  revokeAttachment: { attachmentId: string; changeId: string };
+  revokeAttachment: { channelGeneration?: number; attachmentId: string; changeId: string };
   pauseSharedBot: { sharedBotId: string; expectedRevision: number };
   deleteSharedBot: { sharedBotId: string; expectedRevision: number };
-  answerWait: { conversationId: string; waitId: string; messageId: string; changeId: string; text: string; formats?: MessageFormat[] };
-  decideWait: { conversationId: string; waitId: string; messageId: string; changeId: string; decision: 'approve' | 'deny' };
+  answerWait: { channelGeneration?: number; conversationId: string; waitId: string; messageId: string; changeId: string; text: string; formats?: MessageFormat[] };
+  decideWait: { channelGeneration?: number; conversationId: string; waitId: string; messageId: string; changeId: string; decision: 'approve' | 'deny' };
   cancelTask: { taskId: string };
   getTask: { taskId: string };
   listTasks: { conversationId?: string; after?: string };

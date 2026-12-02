@@ -28,6 +28,7 @@ class FriendLinkTest {
         FriendLink.Requests -> Triple("requests", null, null)
         is FriendLink.Chat -> Triple("chat", null, uid)
         is FriendLink.Pair -> Triple("pair", teamId, null)
+        is FriendLink.Offer -> Triple("offer", teamId, null)
     }
 
     @Test fun typedLinksFollowTheSharedVectors() {

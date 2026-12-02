@@ -4,6 +4,7 @@ import { DATA_CONTRACT_SHA256, DATA_PROTOCOL_VERSION, isResourceRef } from './da
 import { deliverDatasetTaskOutput } from './dataset-task-delivery.mjs';
 import { LingxiDataError } from './data-error.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
+import { activeChannelGeneration, requireChannelGeneration } from './team-duties.mjs';
 import { TeamMessagesStore } from './team-messages.mjs';
 
 /** Every Core call has this long; a host's `liveHost` waits for an offer up to 20 s, so it alone is given 5 s more than that. */
@@ -104,6 +105,13 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
     if (body?.action !== 'share') return command(token, body, signal);
     const input = publish.parse(body);
     const { dataset, via, operation, destination, mode, projection, readers, reshare, audienceDigest } = input;
+    const chat = (await db.doc(`teams/${destination.team}/conversations/${destination.conversation}`).get()).data();
+    const channel = chat?.kind === 'channel' ? {
+      channelMode: chat.posting?.mode ?? 'chat', channelGeneration: activeChannelGeneration(chat, user.uid),
+    } : {};
+    if (chat) requireChannelGeneration(chat, user.uid, channel.channelGeneration, (status, code) => {
+      throw new LingxiDataError(status, code);
+    });
     const call = (action, fields = {}) => command(token, { protocol: DATA_PROTOCOL_VERSION, dataset, via, operation, command: { action, ...fields } });
     let reference = input.reference;
     if (mode === 'pinned' && !reference) {
@@ -119,7 +127,8 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
     if (!isResourceRef(pending.reference) || !id.safeParse(pending.grant).success ||
         pending.messageId !== 'share_' + pending.grant) throw new LingxiDataError(503, 'DATA_UNAVAILABLE');
     // Only this trusted writer can attach a prepared grant. Replaying after a crash uses the same message and change IDs.
-    const message = { conversationId: destination.conversation, changeId: pending.messageId, messageId: pending.messageId, text: input.text };
+    const message = { conversationId: destination.conversation, changeId: pending.messageId, messageId: pending.messageId,
+      text: input.text, ...channel };
     const shared = { reference: pending.reference, grant: pending.grant };
     if (input.sharedBot) {
       const bots = new SharedBotsStore(db);

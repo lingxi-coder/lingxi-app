@@ -62,7 +62,7 @@ beforeEach(async () => {
   await db.recursiveDelete(db.collection('teams')); await db.recursiveDelete(db.collection('users')); generations.clear();
   now = Date.UTC(2026, 10, 12); teams = new TeamsStore(db, () => now); store = new SharedBotsStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Handover test' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const actor of [member, other]) await teams.execute(actor, { action: 'join', code, requestId: `join_${actor.uid}` });
   await execute('publishSharedBot', publish());
   await execute('heartbeatDeployment', { ...oldHost, ready: true });
@@ -237,7 +237,7 @@ test('handover: a party who leaves the team ends the offer, and joining again do
   assert.equal((await execute('getTransfer', { transferId: 'transfer_0001' })).state, 'void');
   assert.equal((await execute('getTransfer', { transferId: 'transfer_0001' })).state, 'void', 'asked again, the same');
   assert.equal((await card(owner)).transfer, undefined);
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite_02', role: 'member', maxUses: 1, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite_02', role: 'member', maxUses: 1, ttlSeconds: 3600 });
   const joined = await teams.execute(other, { action: 'join', code, requestId: 'join_again' }); generations.set(other.uid, joined.generation);
   assert.equal(joined.generation, 2);
   await assert.rejects(execute('acceptTransfer', { transferId: 'transfer_0001' }, other), { code: 'TRANSFER_PARTY_REQUIRED' }, 'the offer was made to the earlier membership');
@@ -266,7 +266,8 @@ test('handover: maintaining a Bot, owning the team, paying for the model and the
   const roles = async () => Object.fromEntries((await db.collection(`teams/${teamId}/members`).get()).docs.map(doc => [doc.id, doc.data().role]));
   assert.deepEqual(await roles(), { owner: 'owner', member: 'member', other: 'member' });
   await assert.rejects(execute('pauseSharedBot', { sharedBotId: botId, expectedRevision: 3 }), { code: 'MAINTAINER_REQUIRED' });
-  await assert.rejects(teams.execute(other, { action: 'role', teamId, uid: member.uid, generation: 1, role: 'admin' }), { code: 'ROLE_REQUIRED' });
+  await assert.rejects(teams.execute(other, { action: 'role', teamId, uid: member.uid, generation: 1, role: 'admin',
+    duties: ['manageInvites', 'manageMembers', 'editProfile', 'assignChannelDuties'], expectedDutyRevision: 0 }), { code: 'ROLE_REQUIRED' });
   // Paying: a request after the switch is given to the new maintainer's deployment alone.
   await execute('createConversation', { conversationId: 'chat_owner_001', kind: 'bot_dm', title: 'Travel', participantUids: [owner.uid], sharedBotIds: [botId] });
   const asked = await execute('submit', submit('chat_owner_001'), owner), task = await taskData(asked.tasks[0].taskId);

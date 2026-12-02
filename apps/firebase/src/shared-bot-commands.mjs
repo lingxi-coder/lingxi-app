@@ -155,20 +155,20 @@ const payloads = {
     expectedAccountEpoch: positive, newAccountEpoch: positive }).strict()
     .refine(value => value.newAccountEpoch > value.expectedAccountEpoch, 'Account epoch must advance'),
   // A message that asks Bots, carries files, or both. A message with neither is an ordinary message and is not sent here.
-  submit: z.object({ ...thread, channelMode: z.enum(['chat', 'posts']).optional(), messageId: executionId, changeId: executionId, text: z.string().refine(value => Buffer.byteLength(value, 'utf8') <= 8192),
+  submit: z.object({ ...thread, channelMode: z.enum(['chat', 'posts']).optional(), channelGeneration: positive.optional(), messageId: executionId, changeId: executionId, text: z.string().refine(value => Buffer.byteLength(value, 'utf8') <= 8192),
     targets: z.array(executionId).max(8).refine(unique), replyTo: executionId.optional(),
     mentionEntities: mentionEntitiesSchema.optional(), formats: messageFormatsSchema.optional(),
     attachments: z.array(executionId).min(1).max(attachmentLimits.messageFiles).refine(unique).optional() }).strict()
     .refine(value => value.targets.length > 0 || value.attachments !== undefined).refine(value => value.text.length > 0 || value.attachments !== undefined)
     .refine(value => validMentionEntities(value.text, value.mentionEntities) && validMessageFormats(value.text, value.formats)),
   // Files in a message (detailed design 19): uploaded for one Chat in parts of at most 700 KiB, checked as a whole, then carried by a message.
-  createUpload: z.object({ ...thread, uploadId: executionId, name: fileName, mime: z.enum(attachmentTypes),
+  createUpload: z.object({ ...thread, channelGeneration: positive.optional(), uploadId: executionId, name: fileName, mime: z.enum(attachmentTypes),
     byteLength: z.number().int().min(1).max(attachmentLimits.fileBytes), sha256: digest }).strict(),
   putUploadParts: z.object({ uploadId: executionId, index: partIndex, data: z.array(base64Part).min(1).max(attachmentLimits.writeParts) }).strict(),
   finalizeUpload: z.object({ uploadId: executionId }).strict(),
   cancelUpload: z.object({ uploadId: executionId }).strict(),
   readAttachmentParts: z.object({ attachmentId: executionId, index: partIndex }).strict(),
-  revokeAttachment: z.object({ attachmentId: executionId, changeId: executionId }).strict(),
+  revokeAttachment: z.object({ attachmentId: executionId, changeId: executionId, channelGeneration: positive.optional() }).strict(),
   publishChannelMessage: z.object({ ...host, ...thread, text, channelMode: z.enum(['chat', 'posts']) }).strict(),
   listHostTasks: z.object({ ...host, after: executionId.optional() }).strict(),
   startTask: z.object({ ...host, ...task, expectedLastChangeSeq: cursor, permitNonce: permitNonce.optional() }).strict(),
@@ -234,9 +234,9 @@ const payloads = {
   listHistory: z.object({ sharedBotId: executionId, beforeRevision: positive.optional() }).strict(),
   resolveOperation: z.object({ ...task, operationId: digest, resolution: z.enum(['succeeded', 'failed']) }).strict(),
   listOperations: z.object(task).strict(),
-  answerWait: z.object({ ...thread, waitId: executionId, messageId: executionId, changeId: executionId, text, formats: messageFormatsSchema.optional() }).strict()
+  answerWait: z.object({ ...thread, channelGeneration: positive.optional(), waitId: executionId, messageId: executionId, changeId: executionId, text, formats: messageFormatsSchema.optional() }).strict()
     .refine(value => validMessageFormats(value.text, value.formats)),
-  decideWait: z.object({ ...thread, waitId: executionId, messageId: executionId, changeId: executionId,
+  decideWait: z.object({ ...thread, channelGeneration: positive.optional(), waitId: executionId, messageId: executionId, changeId: executionId,
     decision: z.enum(['approve', 'deny']) }).strict(),
   cancelTask: z.object(task).strict(),
   getTask: z.object(task).strict(),

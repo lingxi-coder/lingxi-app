@@ -9,7 +9,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { TeamsStore } from '../src/teams.mjs';
 import { SharedBotsStore } from '../src/shared-bots.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
-import { admissionId } from '../src/team-execution-contract.mjs';
+import { admissionId, replyRoundId } from '../src/team-execution-contract.mjs';
 import { HeldReplyJobs } from '../src/held-reply-jobs.mjs';
 import { approvalMs, expireHeldReply } from '../src/held-replies.mjs';
 
@@ -38,10 +38,10 @@ const draftData = async id => (await draftRef(id).get()).data();
 const chatRef = id => db.doc(`teams/${teamId}/conversations/${id}`);
 const chatMessages = async chat => (await chatRef(chat).collection('messages').orderBy('seq').get()).docs.map(doc => ({ id: doc.id, ...doc.data() }));
 const messageId = (chat, n) => `msg_${chat.slice(-4)}_${String(n).padStart(4, '0')}`;
-const taskOf = (chat, n, sharedBotId = botId) => admissionId(messageId(chat, n), sharedBotId);
+const taskOf = (chat, n, sharedBotId = botId) => admissionId(messageId(chat, n), sharedBotId, chat);
 /** A member writes to the Chat; each Bot of it that allows auto-reply is offered the message as an optional task nobody was shown. */
 const say = (actor, chat, n, text = asking) => messages.execute(actor, { action: 'mutate', teamId, generation: 1, conversationId: chat, messageId: messageId(chat, n),
-  changeId: `chg_${chat.slice(-4)}_${String(n).padStart(4, '0')}`, operation: 'create', text });
+  changeId: `chg_${chat.slice(-4)}_${String(n).padStart(4, '0')}`, operation: 'create', text, ...(chat === 'chat_held_channel' ? { channelGeneration: 1 } : {}) });
 /** A member asks the Bot by name: a task somebody asked for. */
 const ask = (actor, chat, n, sharedBotId = botId) => execute('submit', { conversationId: chat, messageId: messageId(chat, n), changeId: `chg_${chat.slice(-4)}_${String(n).padStart(4, '0')}`,
   text: asking, targets: [sharedBotId] }, actor).then(receipt => receipt.tasks[0].taskId);
@@ -92,7 +92,7 @@ beforeEach(async () => {
   for (const name of ['teams', 'users']) await db.recursiveDelete(db.collection(name));
   now = Date.UTC(2026, 10, 25); teams = new TeamsStore(db, () => now); store = new SharedBotsStore(db, () => now); messages = new TeamMessagesStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Held replies test' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const actor of [member, other]) await teams.execute(actor, { action: 'join', code, requestId: `join_${actor.uid}` });
   // The owner's Bot and the member's Bot, both allowing auto-reply; two group Chats switch it on, and the owner's Bot has a Bot DM with the member too.
   await execute('publishSharedBot', publication(botId, host, owner));
@@ -350,11 +350,11 @@ test('supersede: a media-only channel message closes held replies and open round
   const bytes = wav(16), sha256 = createHash('sha256').update(bytes).digest('hex');
   const sendVoice = async n => {
     const uploadId = `voice_upload_${n}`;
-    await execute('createUpload', { conversationId: channel, uploadId, name: 'voice.wav', mime: 'audio/wav',
+    await execute('createUpload', { conversationId: channel, channelGeneration: 1, uploadId, name: 'voice.wav', mime: 'audio/wav',
       byteLength: bytes.length, sha256 }, member);
     await execute('putUploadParts', { uploadId, index: 0, data: [bytes.toString('base64')] }, member);
     await execute('finalizeUpload', { uploadId }, member);
-    return execute('submit', { conversationId: channel, messageId: messageId(channel, n),
+    return execute('submit', { conversationId: channel, channelGeneration: 1, messageId: messageId(channel, n),
       changeId: `change_voice${n}`, text: '', targets: [], attachments: [uploadId] }, member);
   };
   const first = await sendVoice(2);
@@ -365,7 +365,7 @@ test('supersede: a media-only channel message closes held replies and open round
   assert.equal(await taskData(taskOf(channel, 2)), undefined);
 
   await say(member, channel, 3);
-  const round = n => db.doc(`teams/${teamId}/replyRounds/${messageId(channel, n)}`).get();
+  const round = n => db.doc(`teams/${teamId}/replyRounds/${replyRoundId(channel, messageId(channel, n))}`).get();
   assert.equal((await round(3)).data().state, 'open');
   assert.deepEqual((await sendVoice(4)).tasks, []);
   assert.equal((await round(3)).data().state, 'voided');

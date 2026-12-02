@@ -51,14 +51,26 @@ const sidebar = '.teams-sidebar';
 const row = id => `${sidebar} [data-row="${id}"]`;
 const settingsDialog = 'dialog.tw-settings-dialog[open]';
 const channelDetails = '.desktop-window-toolbar .tw-head-actions button[aria-haspopup="dialog"][aria-label="Channel settings"]';
-const pickSettingsSection = (page, title) => run(`Array.from(document.querySelectorAll(${JSON.stringify(page + ' .tw-settings-nav button')})).find(button => button.textContent.trim() === ${JSON.stringify(title)}).click()`);
-const teamSettings = `${settingsDialog} .tw-settings-dialog-pane:not([hidden]) [aria-label="Team settings"].tw-panel-settings`;
-const channelSettings = `${settingsDialog} .tw-settings-dialog-pane:not([hidden]) [aria-label="Channel settings"].tw-panel-settings`;
+async function pickSettingsSection(page, title) {
+  const match = `Array.from(document.querySelectorAll(${JSON.stringify(page + ' .tw-settings-nav button')})).find(button => button.textContent.trim() === ${JSON.stringify(title)} && button.getClientRects().length)`;
+  await wait(match);
+  await run(match + '.click()');
+}
+const settingsPane = `${settingsDialog} .tw-settings-dialog-pane:not([hidden])`;
+const settingsProfile = `${settingsPane} .tw-profile-content`;
+const teamSettings = `${settingsPane} [aria-label="Team settings"].tw-panel-settings:has(.tw-settings-nav)`;
+const channelSettings = `${settingsPane} [aria-label="Channel settings"].tw-panel-settings:has(.tw-settings-nav)`;
 const teamSettingsBack = `${settingsDialog} > .tw-dialog-panel > .tw-dialog-heading button[aria-label="Close"]`;
+async function enterManagement(name) {
+  const match = `Array.from(document.querySelectorAll(${JSON.stringify(`${settingsProfile} button`)})).find(button => button.textContent.trim() === ${JSON.stringify(name)} && button.getClientRects().length)`;
+  await wait(match);
+  await run(match + '.click()');
+}
 async function openTeamSettings() {
   await click(`${sidebar} .tw-switcher`);
   await wait(`document.querySelector('${sidebar} [role="menu"]')`);
   await run(`Array.from(document.querySelectorAll('${sidebar} [role="menuitem"]')).find(item => item.textContent.trim() === 'Team members & settings').click()`);
+  await enterManagement('Manage team');
   await wait(`document.querySelector(${JSON.stringify(teamSettings)})`);
 }
 // The marked buttons of the rail; the Teams button is named with its unread count, which these checks are not about.
@@ -90,6 +102,73 @@ async function assertDialogCentered(selector = 'dialog.tw-dialog[open]') {
 }
 const result = {};
 try {
+  if (process.env.LINGXI_TEST_COLLABORATION_ROUTING === '1') {
+    await load('?inbox=1&friends=1&collaborationRouting=1');
+    await configureFixtureWindow(win);
+    const home = '.desktop-rail-chats';
+    const invite = 'dialog.tw-dialog[open]';
+    const inboxRow = '[data-row-key="team:team-aaaa:chan-general"]';
+    await wait(`window.deliverLink && document.querySelector('${inboxRow}') && !document.querySelector('.friends-sidebar')`);
+    await run(`window.deliverLink('friend/add', { code: ${JSON.stringify('a'.repeat(32))} })`);
+    await wait(`document.querySelector('.friends-sidebar ${invite}')?.textContent.includes('Morgan')`);
+    await click(`${invite} [data-autofocus]`);
+    assert.equal((await calls()).some(([kind, command]) => kind === 'friends' && command.action === 'redeem'), false);
+    await click(home);
+    await wait(`!document.querySelector('.friends-sidebar')`);
+    await run(`window.deliverLink('friend/requests', {})`);
+    await wait(`document.querySelector('.friends-sidebar [aria-labelledby="tw-friends-requests"]')?.textContent.includes('Casey')`);
+
+    await click(home);
+    await wait(`document.querySelector('${inboxRow}')?.getClientRects().length`);
+    await click('[data-row-key="team:team-retired:chan-general"]');
+    await wait(`Array.from(document.querySelectorAll('[role="alert"]')).some(alert => alert.textContent.includes('no longer has access'))`);
+    assert.equal(await shown('.teams-page'), false, 'a stale Inbox row does not select the remembered Team');
+    await run('window.pauseNextTeamList()');
+    await click(inboxRow);
+    await wait(`Boolean(window.resumeTeamList)`);
+    await click('.desktop-rail-friends');
+    await wait(`document.querySelector('.friends-page')`);
+    await run('window.resumeTeamList()');
+    await delay(100);
+    assert.equal(await shown('.friends-page'), true, 'the delayed Inbox selection does not override a later action');
+
+    await click(railTeams);
+    await wait(`document.querySelector('${row('chan-general')}')`);
+    await click(row('chan-general'));
+    await wait(`document.querySelector('${row('chan-general')}[aria-current="page"]')`);
+    assert.equal((await rows()).includes('older-team-chat'), false, 'the ordinary membership window omits this older room');
+    await run(`window.deliverLink('team/chat', { team: 'team-aaaa', conversation: 'older-team-chat' })`);
+    await wait(`document.querySelector('.teams-page') && document.querySelector('.desktop-window-toolbar')?.textContent.includes('Earlier planning')`);
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ collaborationRouting: true }));
+    win.destroy(); app.exit(0);
+    return;
+  }
+  if (process.env.LINGXI_TEST_TEAM_INVITE_INBOX === '1') {
+    await load('?inbox=1');
+    await configureFixtureWindow(win);
+    await wait('window.deliverLink && !document.querySelector(".teams-sidebar")');
+    const field = 'document.querySelector("dialog.tw-dialog[open] input")';
+    for (const code of ['B'.repeat(32), 'C'.repeat(32)]) {
+      await run(`window.deliverLink('team/join', { code: ${JSON.stringify(code)} })`);
+      await wait(`${field}?.value === ${JSON.stringify(code)}`);
+    }
+    assert.ok(await run(`Boolean(document.querySelector(${JSON.stringify(sidebar)}))`), 'the Team link explicitly shows the Teams sidebar');
+    assert.deepEqual((await calls()).filter(call => call[0] === 'execute' && call[1].action === 'join'), []);
+    await click('dialog.tw-dialog[open] .tw-dialog-actions button[type="button"]');
+    await wait('!document.querySelector("dialog.tw-dialog[open]")');
+    await click('.desktop-rail-chats');
+    for (const [conversation, code, title] of [['chan-general', 'D'.repeat(32), 'general'], ['chan-design', 'E'.repeat(32), 'design']]) {
+      const target = { team: 'team-aaaa', conversation, code };
+      await run(`window.deliverLink('team/join-channel', ${JSON.stringify(target)})`);
+      await wait(`document.querySelector('dialog.tw-dialog[open] .tw-dialog-title')?.textContent === ${JSON.stringify(title)}`);
+    }
+    assert.deepEqual((await calls()).filter(([method, command]) => method === 'messages' && command.action === 'channelSettings' && command.request.op === 'join'), []);
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ unifiedInboxTeamInvite: true }));
+    win.destroy(); app.exit(0);
+    return;
+  }
   if (process.env.LINGXI_TEST_TEAM_SETTINGS === '1') {
     await load('?saved=teams&theme=light&groupDm=1');
     await configureFixtureWindow(win);
@@ -113,6 +192,9 @@ try {
     await press(homeGear);
     await wait(`document.querySelector(${JSON.stringify(settingsDialog)})?.matches(':modal')`);
     await assertDialogCentered(settingsDialog);
+    assert.equal(await shown(teamSettings), false, 'the Team popup opens on its profile');
+    await enterManagement('Manage team');
+    await wait(`document.querySelector(${JSON.stringify(teamSettings)})`);
     assert.equal(await sidebarWidth(), initialWidth);
     const columns = () => run(`getComputedStyle(document.querySelector('${layout}')).gridTemplateColumns.split(' ').length`);
     assert.equal(await columns(), 2);
@@ -164,39 +246,49 @@ try {
     assert.equal(await run(`document.querySelector('${editor}') === window.settingsTestEditor`), true);
     assert.equal(await run(`document.querySelector('${editor}').textContent`), 'Draft from Electron');
     await press(channelDetails);
+    await assertDialogCentered(settingsDialog);
+    assert.equal(await shown(channelSettings), false, 'the channel popup opens on its profile');
+    await enterManagement('Manage channel');
     await wait(`document.querySelector(${JSON.stringify(channelSettings)})`);
     assert.equal(await shown(teamSettings), false);
-    assert.equal(await run(`document.querySelector(${JSON.stringify(channelSettings + ' h2')}).textContent`), 'General');
-    await pickSettingsSection(channelSettings, 'Roles');
+    assert.equal(await run(`document.querySelector(${JSON.stringify(channelSettings + ' h2')}).textContent`), 'Members');
+    await pickSettingsSection(channelSettings, 'Edit duties');
     const roster = `${channelSettings} .tw-channel-roster`;
-    const appointBob = `${roster} [aria-label="Make administrator · Bob"]`;
-    const removeBob = `${roster} [aria-label="Remove administrator · Bob"]`;
-    await wait(`document.querySelector('${appointBob}')`);
-    await click(appointBob);
-    await wait(`document.querySelector('${removeBob}')`);
-    assert.equal(await run(`document.querySelector('${removeBob}').closest('li').querySelector('.tw-settings-role').textContent`), 'Channel admin');
+    const editBob = `${roster} [aria-label="Edit duties · Bob"]`;
+    await wait(`document.querySelector(${JSON.stringify(editBob)})`);
+    const toggleDuty = `${channelSettings} input[name="manageInvites"]`;
+    const saveDuty = `${channelSettings} form button[type=submit]`;
+    await click(editBob);
+    await click(toggleDuty);
+    await click(saveDuty);
+    await wait(`document.querySelector(${JSON.stringify(editBob)})?.closest('li').querySelector('.tw-settings-role').textContent === 'Channel admin'`);
     if (screenshots) {
       await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-      await delay(150);
       writeFileSync(join(screenshots, 'channel-roles-desktop.png'), (await win.webContents.capturePage()).toPNG());
     }
     await setViewport(600, 575);
     assert.equal(await run(`document.querySelector(${JSON.stringify(channelSettings)}).scrollWidth === document.querySelector(${JSON.stringify(channelSettings)}).clientWidth`), true);
-    await click(removeBob);
-    await wait(`document.querySelector('${appointBob}')`);
-    await run(`document.querySelector('${appointBob}').focus()`);
+    await click(editBob);
+    assert.equal(await run(`document.querySelector(${JSON.stringify(toggleDuty)}).checked`), true);
+    await click(toggleDuty);
+    await click(saveDuty);
+    await wait(`document.querySelector(${JSON.stringify(editBob)})?.closest('li').querySelector('.tw-settings-role').textContent === 'Member'`);
+    await run(`document.querySelector(${JSON.stringify(editBob)}).focus()`);
     await win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
     await wait(`!document.querySelector(${JSON.stringify(channelSettings)}) && document.activeElement === document.querySelector(${JSON.stringify(channelDetails)})`);
     await load('?saved=teams&theme=light&channelAdmin=1');
     await wait(`document.querySelector(${JSON.stringify(row('chan-general'))})`);
     await click(row('chan-general'));
     await wait(`document.querySelector(${JSON.stringify(channelDetails)})`);
-    await click(channelDetails);
-    await pickSettingsSection(channelSettings, 'Roles');
-    assert.equal(await run(`document.querySelector('${roster} .tw-settings-role').textContent`), 'Channel admin');
-    assert.equal(await run(`document.querySelectorAll('${roster} button').length`), 0);
+    await press(channelDetails);
+    await wait(`document.querySelector(${JSON.stringify(settingsProfile)})?.textContent.includes('Channel admin')`);
+    assert.equal(await shown(`${settingsProfile} [aria-label^="Edit duties"]`), false);
+    await enterManagement('Manage channel');
     await pickSettingsSection(channelSettings, 'Posting');
-    assert.equal(await run(`document.querySelector('${channelSettings} fieldset').disabled`), false);
+    const postingFields = `document.querySelector(${JSON.stringify(channelSettings + ' fieldset')})`;
+    await wait(`${postingFields}?.disabled === false`);
+    assert.equal(await run(`${postingFields}.disabled`), false);
+    assert.doesNotMatch(await run(`document.querySelector(${JSON.stringify(channelSettings)}).innerText`), /Edit duties|Invite links/);
 
     await load('?saved=teams&theme=dark&friends=1');
     await wait(`document.querySelector('${row('chan-general')}')`);
@@ -228,7 +320,8 @@ try {
     await menuAction('team-details');
     await wait(`!document.querySelector('${settingsDialog}')`);
     await menuAction('team-details');
-    await wait(`document.querySelector(${JSON.stringify(nav + ' [aria-current=page]')})?.textContent === 'General'`);
+    await wait(`document.querySelector(${JSON.stringify(settingsProfile)})`);
+    assert.equal(await shown(teamSettings), false);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ teamSettings: true }));
     win.destroy(); app.exit(0);
@@ -591,8 +684,10 @@ try {
   assert.equal(await run(`document.querySelector('${settingsDialog} .tw-dialog-heading-text p').textContent`), '#general');
   assert.equal(await run(`document.querySelector('.teams-conversation').clientWidth`), conversationWidth);
   assert.doesNotMatch(await run(`document.querySelector('.desktop-window-toolbar .tw-conv-head').innerText`), /Add data|Platform readable/);
-  assert.equal(await shown(channelSettings), true);
+  assert.equal(await shown(channelSettings), false, 'the Channel popup opens on its profile');
   assert.equal(await shown(`${settingsDialog} .tw-settings-dialog-scope`), false, 'Channel settings contains only channel navigation');
+  await enterManagement('Manage channel');
+  await pickSettingsSection(channelSettings, 'Edit profile');
   await click(teamSettingsBack);
   await wait(`document.activeElement?.matches(${JSON.stringify(identityOpener)})`);
   result.settingsPopup = true;
@@ -601,7 +696,7 @@ try {
   await assertDialogCentered(settingsDialog);
   await menuAction('team-details');
   await wait(`!document.querySelector('${settingsDialog}')`);
-  // The team switcher menu is also a direct route to Team settings.
+  // The Team switcher menu opens the Team profile and offers management there.
   assert.equal(await run(`document.querySelectorAll('${sidebar} .tw-sidebar-head button').length`), 1);
   assert.equal(await run(`Boolean(document.querySelector('${sidebar} [aria-label="Team members & settings"]'))`), false);
   await openTeamSettings();
@@ -798,6 +893,7 @@ try {
       await wait(`document.querySelector('${settingsDialog}')`);
       await delay(500);
       await snap(`channel-overview-${theme}.png`);
+      await enterManagement('Manage channel');
       await pickSettingsSection(channelSettings, 'Posting');
       await snap(`teams-channel-settings-${theme}.png`);
       await load(`?saved=bots&theme=${theme}`);

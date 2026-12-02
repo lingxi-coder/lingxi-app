@@ -5,7 +5,9 @@ import {
   type TeamsSnapshot,
 } from '../../../packages/teams/workspace';
 import type { MessageCommand, TeamConversation } from '../../../packages/teams/messages';
+import type { TeamRosterSnapshot } from '../../../packages/teams';
 import { FakeTeams, botCard, conversation, memoryStorage, members, message, settle, team, uid, until } from './support/fakeTeams';
+import './support/teamsTestLocales';
 
 // ── Pure helpers ──
 
@@ -76,6 +78,21 @@ test('conversationLabel: a Bot DM is the Bot\'s name, with the person for the Bo
   const others = conversation('b2', { kind: 'bot_dm', title: 'Scribe', participants: ['user:bob', `shared_bot:${card.sharedBotId}`] });
   assert.equal(conversationLabel(others, people, uid, { bots: [card] }), 'Scribe · Bob');
   assert.equal(conversationLabel({ ...others, }, people, uid, { bots: [card] }), 'Scribe · Bob', 'the Bot is found in the participants too');
+});
+
+test('indexed conversation labels keep generated titles with duplicate names and missing-directory fallbacks', () => {
+  const people = Object.assign(members('alice', 'bob', 'carol'), {
+    find() { throw new Error('the indexed label must not scan the member directory'); },
+  });
+  const memberNames = new Map([['alice', 'Alice'], ['bob', 'Bob'], ['carol', 'Bob']]);
+  const group = conversation('g', { kind: 'group', title: 'Bob、Alice、Bob', participants: ['user:alice', 'user:bob', 'user:carol'] });
+  assert.equal(conversationLabel(group, people, uid, { locale: 'zh-Hans', memberNames }), 'Bob、Bob');
+  assert.equal(conversationLabel({ ...group, title: 'Alice, Alice, Bob' }, people, uid, { memberNames }), 'Alice, Alice, Bob');
+  const card = botCard({ name: 'Scribe' });
+  const bots = Object.assign([card], { find() { throw new Error('the indexed label must not scan Bots'); } });
+  const bot = conversation('bot', { kind: 'bot_dm', title: 'Stored', participants: ['user:unknown', `shared_bot:${card.sharedBotId}`] });
+  assert.equal(conversationLabel(bot, people, uid, { bots, memberNames, botNames: new Map([[card.sharedBotId, 'Scribe']]) }), 'Scribe · Member');
+  assert.equal(conversationLabel(bot, people, uid, { bots, memberNames, botNames: new Map() }), 'Stored · Member');
 });
 
 test('conversationParticipants lists other people, then Bots, then the viewer, with the local Bot id for avatars', () => {
@@ -232,6 +249,69 @@ test('switching teams closes the previous controller and leaves no listeners on 
   assert.equal(fake.open('team-bbbb', '').length,0);
 });
 
+test('opening and switching Teams only load the selected detail and release inactive roster watches', async context => {
+  const leases: Array<{ id: string; open: boolean; emit(snapshot: TeamRosterSnapshot): void }> = [];
+  const { fake, workspace, snapshot } = workspaceFixture(value => {
+    value.teams.push(team('team-cccc', { generation: 3 }));
+    for (const summary of value.teams) value.details.set(summary.id, {
+      team: summary, members: members('alice', 'bob'), invites: [], rosterRevision: '',
+    });
+    value.api.watchTeamRoster = (scope, emit) => {
+      const lease = { id: scope.teamId, open: true, emit };
+      leases.push(lease);
+      return () => { lease.open = false; };
+    };
+  });
+  context.after(() => workspace.close());
+  await until(() => snapshot().detail?.team.id === 'team-aaaa');
+  assert.equal(fake.listCalls, 1);
+  assert.deepEqual(fake.detailCalls, ['team-aaaa']);
+
+  workspace.selectTeam('team-bbbb');
+  await until(() => snapshot().detail?.team.id === 'team-bbbb');
+  workspace.selectTeam('team-cccc');
+  await until(() => snapshot().detail?.team.id === 'team-cccc');
+  assert.deepEqual(leases.filter(lease => lease.open).map(lease => lease.id), ['team-cccc']);
+  const current = fake.details.get('team-cccc')!;
+  fake.details.set('team-cccc', { ...current, team: { ...current.team, memberCount: 3 }, rosterRevision: '2:0' });
+  leases[0]!.emit({ invalidated: true });
+  leases[1]!.emit({ revision: '1:0' });
+  leases[2]!.emit({ revision: '' });
+  leases[2]!.emit({ revision: '2:0' });
+  await until(() => snapshot().detail?.rosterRevision === '2:0');
+  assert.equal(fake.listCalls, 1);
+  assert.deepEqual(fake.detailCalls, ['team-aaaa', 'team-bbbb', 'team-cccc', 'team-cccc']);
+  assert.equal(snapshot().teams.find(row => row.id === 'team-cccc')!.memberCount, 3);
+
+  workspace.close();
+  assert.equal(leases.some(lease => lease.open), false);
+});
+
+test('a roster refresh cannot apply a different membership generation before the Team index', async context => {
+  let notify: ((snapshot: TeamRosterSnapshot) => void) | undefined;
+  const { fake, workspace, snapshot } = workspaceFixture(value => {
+    value.api.watchTeamRoster = (_scope, next) => {
+      notify = next;
+      return () => {};
+    };
+  });
+  context.after(() => workspace.close());
+  await until(() => snapshot().detail?.team.generation === 1 && !!notify);
+  const original = snapshot().authority;
+  const updated = team('team-aaaa', { role: 'member', generation: 4 });
+  fake.teams[0] = updated;
+  fake.details.set(updated.id, { team: updated, members: members('alice'), invites: [], rosterRevision: '4:0' });
+  let resolveIndex: (() => void) | undefined;
+  fake.list = () => new Promise(resolve => { resolveIndex = () => resolve({ teams: [...fake.teams] }); });
+  notify!({ revision: '4:0' });
+  await until(() => !!resolveIndex);
+  assert.equal(snapshot().detail, null);
+  assert.ok(snapshot().authority > original);
+  resolveIndex!();
+  await until(() => snapshot().detail?.team.generation === 4);
+  assert.equal(snapshot().team?.role, 'member');
+});
+
 test('legacy explicit directory watching respects monotonic reads and membership fencing', async context => {
   const { fake, workspace, snapshot } = workspaceFixture(()=>{}, {maxWatchedTeams:1}); context.after(() => workspace.close());
   await until(() => snapshot().unreadByTeam['team-aaaa'] === 3 && snapshot().unreadByTeam['team-bbbb'] === 2, 'both counts');
@@ -304,7 +384,7 @@ test('execute: an invite shows its link; a failure keeps its code', async contex
   const { fake, workspace, snapshot } = workspaceFixture(value => { value.execute = async command => { value.teamCommands.push(command); if (command.action === 'join') throw new Error('INVITE_UNAVAILABLE'); return { code }; }; });
   context.after(() => workspace.close());
   await until(() => !!snapshot().messaging, 'load');
-  assert.equal(await workspace.execute({ action: 'invite', teamId: 'team-aaaa', requestId: 'request-1', role: 'member', maxUses: 1, ttlSeconds: 3600 }), true);
+  assert.equal(await workspace.execute({ action: 'invite', name: 'Fixture invitation', teamId: 'team-aaaa', requestId: 'request-1', role: 'member', maxUses: 1, ttlSeconds: 3600 }), true);
   assert.equal(snapshot().inviteLink, `https://lingxios.net/open/team/join?code=${code}`);
   assert.equal(await workspace.execute({ action: 'join', code, requestId: 'request-2' }), false);
   assert.equal(snapshot().error, 'INVITE_UNAVAILABLE'); assert.equal(snapshot().busy, false);
@@ -316,7 +396,7 @@ test('execute: a result that arrives after an invalidation is not applied', asyn
   const { fake, workspace, snapshot } = workspaceFixture(value => { value.execute = () => new Promise(resolve => { release = resolve; }); });
   context.after(() => workspace.close());
   await until(() => !!snapshot().messaging, 'load');
-  const pending = workspace.execute({ action: 'invite', teamId: 'team-aaaa', requestId: 'request-1', role: 'member', maxUses: 1, ttlSeconds: 3600 });
+  const pending = workspace.execute({ action: 'invite', name: 'Fixture invitation', teamId: 'team-aaaa', requestId: 'request-1', role: 'member', maxUses: 1, ttlSeconds: 3600 });
   fake.invalidate();
   release({ code: 'B'.repeat(32) });
   assert.equal(await pending, false);

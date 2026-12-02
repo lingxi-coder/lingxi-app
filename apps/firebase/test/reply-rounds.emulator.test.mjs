@@ -8,7 +8,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { TeamsStore } from '../src/teams.mjs';
 import { SharedBotsStore } from '../src/shared-bots.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
-import { admissionId } from '../src/team-execution-contract.mjs';
+import { admissionId, replyRoundId } from '../src/team-execution-contract.mjs';
 import { ReplyRoundJobs } from '../src/reply-round-jobs.mjs';
 import { InboxJobs } from '../src/inbox-jobs.mjs';
 import { settleReplyRound } from '../src/reply-rounds.mjs';
@@ -34,8 +34,9 @@ const taskRef = id => db.doc(`teams/${teamId}/tasks/${id}`);
 const taskData = async id => (await taskRef(id).get()).data();
 const chatRef = id => db.doc(`teams/${teamId}/conversations/${id}`);
 const messageId = n => `msg_${String(n).padStart(4, '0')}`;
-const taskOf = (n, b = alpha) => admissionId(messageId(n), b.id);
-const roundData = async n => (await db.doc(`teams/${teamId}/replyRounds/${messageId(n)}`).get()).data();
+const taskOf = (n, b = alpha) => admissionId(messageId(n), b.id, trip);
+const roundId = n => replyRoundId(trip, messageId(n));
+const roundData = async n => (await db.doc(`teams/${teamId}/replyRounds/${roundId(n)}`).get()).data();
 const allTasks = async () => (await db.collection(`teams/${teamId}/tasks`).get()).docs.map(doc => doc.data());
 const rounds = async () => (await db.collection(`teams/${teamId}/replyRounds`).get()).docs.map(doc => doc.data());
 const said = (actor, n, text, more = {}) => messages.execute(actor, { action: 'mutate', teamId, generation: 1, conversationId: trip, messageId: messageId(n),
@@ -49,7 +50,7 @@ const listed = b => execute('listHostTasks', b.host, b.maintainer);
 const beat = (b, ready = true) => execute('heartbeatDeployment', { ...b.host, ready }, b.maintainer);
 const result = (started, b, more = {}) => ({ ...b.host, taskId: started.task.taskId, permitId: started.permitId, outcome: 'completed', text: 'The Station Inn is quiet.',
   finishedAt: now, inputGrantIds: started.inputs.map(grant => grant.grantId), outputAudience: { mode: 'published_inputs' }, usage: { status: 'missing' }, ...more });
-const jobs = (phase, n) => settleReplyRound(db, () => now, { teamId, roundId: messageId(n), phase });
+const jobs = (phase, n) => settleReplyRound(db, () => now, { teamId, roundId: roundId(n), phase });
 const order = taskId => createHash('sha256').update(taskId).digest('hex');
 const settings = (revision, more = {}) => execute('setConversationAutoReply', { conversationId: trip, expectedRevision: revision, targets: ids, ...more }, member);
 const states = async (n, bots = all) => Object.fromEntries(await Promise.all(bots.map(async b => { const t = await taskData(taskOf(n, b)); return [b.name, t && [t.state, t.declineReason, t.round?.outcome]]; })));
@@ -64,7 +65,7 @@ beforeEach(async () => {
   for (const name of ['teams', 'users']) await db.recursiveDelete(db.collection(name));
   now = Date.UTC(2026, 10, 26); teams = new TeamsStore(db, () => now); store = new SharedBotsStore(db, () => now); messages = new TeamMessagesStore(db, () => now);
   await teams.execute(owner, { action: 'create', teamId, name: 'Rounds test' });
-  const { code } = await teams.execute(owner, { action: 'invite', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
+  const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite_01', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const actor of [member, other]) await teams.execute(actor, { action: 'join', code, requestId: `join_${actor.uid}` });
   for (const b of all) { await execute('publishSharedBot', publication(b), b.maintainer); await beat(b); }
   await execute('createConversation', { conversationId: trip, kind: 'group', title: 'Trip', participantUids: [member.uid, other.uid], sharedBotIds: ids }, member);
@@ -80,7 +81,7 @@ test('a message nobody asked a Bot about opens a round, and a task of it does no
   assert.deepEqual(round.candidates.map(c => c.sharedBotId).sort(), ids);
   for (const b of all) {
     const task = await taskData(taskOf(1, b));
-    assert.deepEqual([task.roundId, task.optional, task.visibility, task.state, task.addressed], [messageId(1), true, 'hidden', 'queued', undefined]);
+    assert.deepEqual([task.roundId, task.optional, task.visibility, task.state, task.addressed], [roundId(1), true, 'hidden', 'queued', undefined]);
     assert.equal((await listed(b)).tasks[0].round, 'open', 'the host is told the round has not chosen yet');
   }
   await assert.rejects(begin(alpha, 1), { code: 'ROUND_OPEN' });
@@ -237,7 +238,7 @@ test('the timers of a round are set from its tasks, once for the round, and the 
   const timers = new ReplyRoundJobs({ db, enqueue, clock: () => now });
   await say(member, 1);
   for (const b of all) await timers.candidate(teamId, taskOf(1, b));
-  assert.deepEqual(queued.map(job => job.payload), all.map(() => ({ type: 'replyRound', teamId, roundId: messageId(1), phase: 'bids' })));
+  assert.deepEqual(queued.map(job => job.payload), all.map(() => ({ type: 'replyRound', teamId, roundId: roundId(1), phase: 'bids' })));
   assert.deepEqual(new Set(queued.map(job => job.id)).size, 1, 'one job for the round');
   assert.equal(queued[0].delay, 16, 'fifteen seconds and one more, so the queue is never early');
   for (const b of all) await bid(b, 1, 'run', 0.5);
@@ -255,7 +256,7 @@ test('the timers of a round are set from its tasks, once for the round, and the 
   // The queue's job reaches the round.
   await say(other, 2);
   now += 15000;
-  await new InboxJobs(null, null, enqueue, null, timers).run({ type: 'replyRound', teamId, roundId: messageId(2), phase: 'bids' });
+  await new InboxJobs(null, null, enqueue, null, timers).run({ type: 'replyRound', teamId, roundId: roundId(2), phase: 'bids' });
   assert.equal((await roundData(2)).state, 'resolved');
 });
 
@@ -384,13 +385,13 @@ test('a message that mentions only people is for them: no Bot answers, unless th
   await say(member, 2, '@other have a look at this hotel', mention);
   assert.equal((await roundData(1)).state, 'voided', 'it is a new message of the Chat all the same');
   assert.deepEqual(await allTasks().then(list => list.filter(t => t.messageId === messageId(2))), []);
-  assert.equal((await db.doc(`teams/${teamId}/replyRounds/${messageId(2)}`).get()).exists, false);
+  assert.equal((await db.doc(`teams/${teamId}/replyRounds/${roundId(2)}`).get()).exists, false);
   await settings(1, { humanMentions: 'judge' });
   await say(member, 3, '@other have a look at this hotel', mention);
   assert.equal((await roundData(3)).candidates.length, 3, 'judged as any message is');
   await settings(2, { humanMentions: 'quiet' });
   await say(member, 4, '@other have a look at this hotel', mention);
-  assert.equal((await db.doc(`teams/${teamId}/replyRounds/${messageId(4)}`).get()).exists, false);
+  assert.equal((await db.doc(`teams/${teamId}/replyRounds/${roundId(4)}`).get()).exists, false);
   // A message that asks a Bot and mentions a person is the Bot's.
   const both = await ask(member, 5, [beta], '@other Beta bot please help', mention);
   assert.equal(both.tasks.length, 1);
@@ -417,7 +418,7 @@ test('a reply to a Bot\'s message is spoken to that Bot: its round has it alone,
   assert.equal((await roundData(3)).candidates.length, 3);
   // A reply that also mentions a person, in a chat that does not judge those, is for the person.
   await say(member, 4, '@other see above', { replyTo: reply.replyId, mentionEntities: [{ userId: other.uid, offset: 0, length: 6 }] });
-  assert.equal((await db.doc(`teams/${teamId}/replyRounds/${messageId(4)}`).get()).exists, false);
+  assert.equal((await db.doc(`teams/${teamId}/replyRounds/${roundId(4)}`).get()).exists, false);
 });
 
 test('a Bot called by its name is spoken to, as a whole word, with case and width folded; a name inside a word is not a call', options, async () => {
@@ -438,7 +439,7 @@ test('a Bot called by its name is spoken to, as a whole word, with case and widt
   // A Bot that was named but may not answer unasked still keeps the others out.
   await execute('setConversationAutoReply', { conversationId: trip, expectedRevision: 1, targets: [alpha.id, beta.id] }, member);
   await say(member, 8, 'Gamma bot, what do you think?');
-  assert.equal((await db.doc(`teams/${teamId}/replyRounds/${messageId(8)}`).get()).exists, false);
+  assert.equal((await db.doc(`teams/${teamId}/replyRounds/${roundId(8)}`).get()).exists, false);
   assert.equal((await allTasks()).filter(t => t.messageId === messageId(8)).length, 0);
 });
 
@@ -500,7 +501,7 @@ test('the round is the service\'s alone: it has no rule for a client, and what b
   await say(member, 1);
   await bid(alpha, 1, 'run');
   const round = await roundData(1);
-  assert.equal(JSON.stringify(Object.keys(round).sort()), JSON.stringify(['bids', 'candidates', 'conversationId', 'createdAt', 'deadlineAt', 'expireAt', 'maxReplies', 'roundId', 'schemaVersion', 'state']));
+  assert.equal(JSON.stringify(Object.keys(round).sort()), JSON.stringify(['bids', 'candidates', 'conversationId', 'createdAt', 'deadlineAt', 'expireAt', 'maxReplies', 'messageId', 'roundId', 'schemaVersion', 'state']));
   // `listHostTasks` carries the state of the round to the Desktop of each Bot, and nothing of the others' bids.
   const row = (await listed(beta)).tasks[0];
   assert.equal(row.round, 'open');

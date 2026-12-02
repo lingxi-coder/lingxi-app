@@ -1,3 +1,4 @@
+import { hasTeamDuty } from './team-duties.mjs';
 import { createDatasetRender } from './dataset-render.mjs';
 import { getStorage } from 'firebase-admin/storage';
 import { createDatasetPages } from './dataset-pages.mjs';
@@ -17,7 +18,7 @@ import { InboxStore } from './inbox-store.mjs';
 import { InboxDelivery } from './inbox-delivery.mjs';
 import { InboxJobs, inboxBootstrapID } from './inbox-jobs.mjs';
 import { digest, messageUnreadJobID } from './inbox-model.mjs';
-import { enqueueInvitationSweep, manager, reconcileInvitationOfferPage, retireRemovedInvitation } from './invitation-offers.mjs';
+import { enqueueInvitationSweep, reconcileInvitationOfferPage, retireRemovedInvitation } from './invitation-offers.mjs';
 import { notificationStartTime } from './notification-cutover.mjs';
 import { HeldReplyJobs, becameHeld } from './held-reply-jobs.mjs';
 import { ReplyRoundJobs, becameCandidate, becameWinner } from './reply-round-jobs.mjs';
@@ -28,7 +29,7 @@ import { createMarketGateway } from './market-gateway.mjs';
 import { createHandler } from './catalog.mjs';
 import { CatalogStore } from './store.mjs';
 import { createPushHandler, PushStore } from './push.mjs';
-import { PAIR_CONVERSATION_ID, createTeamsHandler, datasetBodyLimit, teamProfileBodyLimit, TeamsStore } from './teams.mjs';
+import { PAIR_CONVERSATION_ID, cleanTeamMembershipPage, createTeamsHandler, datasetBodyLimit, reconcileTeamMembershipCleanups, teamProfileBodyLimit, teamsHttpRequest, TeamsStore } from './teams.mjs';
 import { FriendsStore, friendNotifier } from './friends.mjs';
 import { sweepUploads } from './team-attachments.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
@@ -151,8 +152,7 @@ export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxI
     res.status(413).json({ error: { code: 'REQUEST_TOO_LARGE' } });
     return;
   }
-  const request = new Request(url, { method: req.method, headers,
-    ...(!['GET', 'HEAD'].includes(req.method) ? { body: req.rawBody } : {}) });
+  const request = teamsHttpRequest(url, req.method, headers, req.rawBody);
   const output = await datasetBrowserHandler?.(request) ?? await teamsHandler(request);
   output.headers.forEach((value, key) => res.set(key, value));
   res.status(output.status).send(Buffer.from(await output.arrayBuffer()));
@@ -238,11 +238,7 @@ export const inboxApi = onRequest(
     for (const [key, value] of Object.entries(req.headers))
       if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
     const response = await inboxHandler(
-      new Request(new URL(req.url, 'https://inbox.internal'), {
-        method: req.method,
-        headers,
-        ...(!['GET', 'HEAD'].includes(req.method) ? { body: req.rawBody } : {})
-      })
+      teamsHttpRequest(new URL(req.url, 'https://inbox.internal'), req.method, headers, req.rawBody)
     );
     response.headers.forEach((value, key) => res.set(key, value));
     res.status(response.status).send(Buffer.from(await response.arrayBuffer()));
@@ -282,7 +278,7 @@ const membershipTrigger = (collection, kind) =>
     const before = e.data.before.data(), after = e.data.after.data();
     const generationChanged = before?.generation !== after?.generation;
     const work = [];
-    if (kind === 'team' && manager(before) && (!manager(after) || generationChanged))
+    if (kind === 'team' && hasTeamDuty(before, 'manageInvites') && (!hasTeamDuty(after, 'manageInvites') || generationChanged))
       work.push(enqueueInvitationSweep(enqueue, { teamId: sourceId, senderUid: uid, eventId: e.id }));
     if (generationChanged) {
       work.push(enqueue({type:'reconcile',uid,kind,sourceId}));
@@ -292,6 +288,19 @@ const membershipTrigger = (collection, kind) =>
   });
 export const onInboxTeamMember = membershipTrigger('teams', 'team');
 export const onInboxServiceMember = membershipTrigger('services', 'service');
+export const onTeamMembershipCleanup = onDocumentWritten(
+  { ...triggerOpts, document: 'teams/{teamId}/membershipCleanups/{uid}' },
+  event => {
+    const job = event.data.after.data();
+    if (job) return cleanTeamMembershipPage(teamsDb, event.params.teamId, event.params.uid, job.generation, job.page);
+  });
+export const sweepTeamMembershipCleanups = onSchedule({
+  schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
+  memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3,
+}, async () => {
+  const result = await reconcileTeamMembershipCleanups(teamsDb);
+  if (result.attempted) info('teams.membershipCleanup', result);
+});
 const taskTrigger = (collection, kind) =>
   onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/tasks/{taskId}' }, async e => {
     const task = e.data.after.data() ?? e.data.before.data();

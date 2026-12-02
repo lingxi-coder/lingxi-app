@@ -74,6 +74,7 @@ export function teamLinkRequest(target: DeepLinkTarget): TeamLinkRequest | null 
 
 interface TeamLinkSnapshot {
   loading: boolean; uid: string; selectedTeamId: string; botsLoaded: boolean; messagingConnecting: boolean;
+  offline: boolean; loadError?: string;
   teams: readonly { id: string }[]; bots: readonly SharedBotCard[]; conversations: readonly TeamConversation[];
 }
 /**
@@ -88,16 +89,18 @@ export type TeamLinkStep =
   | { step: 'team'; teamId: string }
   | { step: 'select'; conversationId: string } | { step: 'bots' };
 
-export function teamLinkStep(request: Exclude<TeamLinkRequest, { kind: 'pair' }>, snapshot: TeamLinkSnapshot): TeamLinkStep {
+export function teamLinkStep(request: Exclude<TeamLinkRequest, { kind: 'pair' }>, snapshot: TeamLinkSnapshot, opened = false): TeamLinkStep {
   if (snapshot.loading) return { step: 'wait' };
-  if (!snapshot.teams.some(team => team.id === request.teamId)) return { step: 'unavailable' };
-  if (snapshot.selectedTeamId !== request.teamId) return request.kind === 'conversation'
-    ? { step: 'open', teamId: request.teamId, conversationId: request.conversationId } : { step: 'team', teamId: request.teamId };
+  if (!snapshot.teams.some(team => team.id === request.teamId)) return { step: snapshot.loadError ? 'wait' : 'unavailable' };
   if (request.kind === 'conversation') {
-    if (snapshot.messagingConnecting) return { step: 'wait' };
-    return snapshot.conversations.some(conversation => conversation.id === request.conversationId)
-      ? { step: 'select', conversationId: request.conversationId } : { step: 'unavailable' };
+    const selectedTeam = snapshot.selectedTeamId === request.teamId;
+    if (selectedTeam && !snapshot.messagingConnecting && !snapshot.offline && snapshot.conversations.some(row => row.id === request.conversationId))
+      return { step: 'select', conversationId: request.conversationId };
+    // A bounded sidebar page cannot establish absence. Watch the exact membership-filtered row first.
+    if (!opened) return { step: 'open', teamId: request.teamId, conversationId: request.conversationId };
+    return { step: !selectedTeam || snapshot.messagingConnecting || snapshot.offline ? 'wait' : 'unavailable' };
   }
+  if (snapshot.selectedTeamId !== request.teamId) return { step: 'team', teamId: request.teamId };
   if (!snapshot.botsLoaded || snapshot.messagingConnecting) return { step: 'wait' };
   if (!snapshot.bots.some(card => card.sharedBotId === request.botId)) return { step: 'unavailable' };
   const existing = findBotDm(snapshot.conversations, snapshot.uid, request.botId, snapshot.bots);

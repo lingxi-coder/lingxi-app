@@ -5,6 +5,10 @@ import SwiftUI
 struct TeamConversationDetailsSheet: View {
     @Environment(TeamsWorkspace.self) private var workspace
     @Environment(\.dismiss) private var dismiss
+    @Environment(InboxStore.self) private var inbox
+    @State private var leaving = false
+    @State private var leaveGeneration: Int?
+    @State private var leaveError: LocalizedStringKey?
     /// The Chat and auto-reply revision a change was sent from: the switches wait until the listener brings the next
     /// revision, since another toggle before then would send the old one and conflict.
     @State private var autoReplySent: String?
@@ -104,8 +108,43 @@ struct TeamConversationDetailsSheet: View {
                 .padding(.vertical, 4)
                 .accessibilityElement(children: .combine)
             }
-            if conversation.kind == "channel" && !model.offline {
-                TeamVisualizationSettings(conversation: conversation.id, model: model)
+            if conversation.kind == "channel", let team = workspace.team {
+                let grant = NativeDuties.channelGrant(conversation, team: team, uid: context.uid)
+                let maintainer = context.bots.contains { bot in
+                    bot.maintainer.uid == context.uid && bot.maintainer.generation == team.generation
+                        && conversation.participants.contains("shared_bot:" + bot.sharedBotId)
+                }
+                Section {
+                    if !conversation.channelDescription.isEmpty { Text(conversation.channelDescription) }
+                    let ref = InboxRef(kind: .team, sourceId: team.id, conversationId: conversation.id, generation: team.generation)
+                    if let row = inbox.row(ref) { InboxChannelNotificationMenu(row: row) }
+                    if grant?.duties.isEmpty == false || grant?.delegate == true || team.hasDuty("assignChannelDuties") || maintainer {
+                        NavigationLink("teams_settings_manage_channel") {
+                            ChannelManagementPage(team: team, conversation: conversation,
+                                bots: context.bots.filter { conversation.participants.contains("shared_bot:" + $0.sharedBotId) })
+                        }
+                    }
+                    if conversation.participants.contains("user:" + context.uid) {
+                        Button("teams_settings_leave_channel", role: .destructive) {
+                            leaveGeneration = conversation.channelGeneration(for: context.uid)
+                            leaving = true
+                        }
+                            .confirmationDialog("teams_settings_leave_channel", isPresented: $leaving, titleVisibility: .visible) {
+                                Button("teams_settings_leave_channel", role: .destructive) {
+                                    guard let generation = leaveGeneration else { return }
+                                    Task {
+                                        do {
+                                            let result = try await workspace.channel(team: team, op: "leave", fields: ["conversationId": conversation.id,
+                                                "channelGeneration": generation])
+                                            if result.blockedBy?.isEmpty == false { leaveError = "teams_settings_channel_bot_dependency" }
+                                            else if let onClose { onClose() } else { dismiss() }
+                                        } catch { leaveError = "teams_settings_channel_action_failed" }
+                                    }
+                                }
+                            }
+                    }
+                    if let leaveError { Text(leaveError).foregroundStyle(.red) }
+                }
             }
             if unread.isUnread {
                 Section {

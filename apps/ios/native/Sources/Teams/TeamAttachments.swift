@@ -23,6 +23,12 @@ struct TeamReadFile: Codable, Equatable, Sendable {
 }
 
 /// A file in an unsent message. `sent` is how many of its bytes the service has.
+struct TeamRecoveryFile: Codable, Equatable, Sendable {
+    let uploadId: String
+    let name: String
+    let mime: String
+}
+
 struct TeamDraftFile: Equatable, Sendable, Identifiable {
     enum State: Equatable, Sendable { case uploading, ready, failed }
     let uploadId: String
@@ -35,6 +41,7 @@ struct TeamDraftFile: Equatable, Sendable, Identifiable {
     var error: String?
     var retryable = false
     var voicePreview: Data? = nil
+    var channelGeneration: Int? = nil
     var id: String { uploadId }
 }
 
@@ -241,7 +248,7 @@ enum TeamAttachments {
     /// Whether an answer will not change by asking again. Anything else (no connection, a busy service) is tried again.
     static func isFinal(_ code: String) -> Bool {
         code.hasPrefix("UPLOAD_") || code.hasPrefix("ATTACHMENT_") || code.hasPrefix("INVALID_")
-            || ["CONVERSATION_REQUIRED", "MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "SIGN_IN_REQUIRED", "INVALID_SESSION", "REQUEST_TOO_LARGE", "COMMAND_ID_CONFLICT"].contains(code)
+            || ["CONVERSATION_REQUIRED", "MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "STALE_CHANNEL_MEMBERSHIP", "SIGN_IN_REQUIRED", "INVALID_SESSION", "REQUEST_TOO_LARGE", "COMMAND_ID_CONFLICT"].contains(code)
     }
 
     /// Owns the file's assembly buffer and consumes one response at a time off the main actor.

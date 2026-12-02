@@ -1,11 +1,13 @@
+import { channelNotification } from '../../../../../packages/teams/inbox-preferences';
 import type { InboxController } from '../../../../../packages/inbox/controller';
 import { inboxKey, type InboxMutation } from '../../../../../packages/inbox/contracts';
 import { withDirectoryReads } from '../../../../../packages/teams/directory-reads.js';
-import { browserInboxStorage, enqueue } from '../../../../../packages/inbox/storage';
+import { browserInboxStorage } from '../../../../../packages/inbox/storage';
 import type { DesktopInboxApi } from '../../shared/inbox';
 import { DESKTOP_BRIDGE_GLOBAL } from '../../shared/desktopBridge';
 import type { DesktopTeamsApi, TeamsApi } from '../../../../../packages/teams';
 import { createDataProvidersApi } from '../../../../../packages/teams/data-providers';
+import { AccountTeamOutbox } from '../../../../../packages/teams/account-outbox';
 
 /** The two switches of the Bots page that keep this Mac serving, as the Teams pages change them. */
 export interface HostBackground {
@@ -15,6 +17,28 @@ export interface HostBackground {
 }
 
 const readers = new Map<string, Pick<InboxController, 'mutate'>>();
+const outboxes = new WeakMap<DesktopTeamsApi, Map<string, { owner: AccountTeamOutbox; clients: number }>>();
+
+/** Teams and Friends use the same delivery owner during this signed-in renderer session. */
+export function holdDesktopTeamsOutbox(desktop: DesktopTeamsApi, uid: string, api: TeamsApi) {
+  let accounts = outboxes.get(desktop);
+  if (!accounts) { accounts = new Map(); outboxes.set(desktop, accounts); }
+  let entry = accounts.get(uid);
+  if (!entry) {
+    entry = { owner: new AccountTeamOutbox(api, uid, undefined, window), clients: 0 };
+    accounts.set(uid, entry);
+  }
+  entry.clients++;
+  api.outbox = entry.owner;
+  const held = entry;
+  return () => {
+    if (api.outbox === held.owner) api.outbox = undefined;
+    if (--held.clients === 0) {
+      held.owner.close();
+      accounts.delete(uid);
+    }
+  };
+}
 export function registerDesktopInboxReads(uid: string | null, controller: Pick<InboxController, 'mutate'>) {
   if (uid) readers.set(uid, controller);
   return () => {
@@ -26,7 +50,7 @@ async function recordVisible(uid: string, command: InboxMutation) {
   const controller = readers.get(uid);
   if (controller) return controller.mutate(command);
   // The selected conversation may mount before the inbox effect. Its account-scoped intent drains on start.
-  await browserInboxStorage.update(uid, (state) => enqueue(state, command, crypto.randomUUID()));
+  await browserInboxStorage.outbox.admit(uid, [{ id: crypto.randomUUID(), command }]);
 }
 
 /** The renderer's `TeamsApi` over the preload bridge, for one account. */
@@ -58,6 +82,7 @@ export function desktopTeamsApi(
     openBotMarket: () => desktop.openBotMarket(uid),
     list: () => desktop.list(uid),
     detail: (teamId) => desktop.detail(uid, teamId),
+    watchTeamRoster: desktop.watchTeamRoster?.bind(desktop, uid),
     execute: (command) => desktop.execute(uid, command),
     ...(desktop.historyPage
       ? {
@@ -85,6 +110,7 @@ export function desktopTeamsApi(
               ...(observedFailureRevision === undefined ? {} : { observedFailureRevision }),
               operationId: crypto.randomUUID(),
             }),
+          channelNotification: (scope, id, mode) => channelNotification((command) => inbox.request(uid, command), scope, id, mode),
           peerReceipt: (scope, id) =>
             inbox.request<{ readThrough: number | null }>(uid, {
               action: 'peerReceipt',

@@ -1,10 +1,11 @@
-import { validMessageFormats, type MessageFormat } from './message-format.js';
-import { parseMentionEntities, shiftMentionEntities, type MentionEntity } from './mentions.js';
+import type { MessageFormat } from './message-format.js';
+import { shiftMentionEntities, type MentionEntity } from './mentions.js';
+import { onTeamDraft, readTeamDraft, saveTeamDraft, teamDraftKey, type TeamDraft } from './drafts.js';
 import { executionCommand, sharedBotUsable, type SharedBotCard } from './execution.js';
 import { botDmHandedOver } from './compose.js';
 import { indexedDbCommandStorage } from './command-storage.js';
-import { inviteLink, type TeamCommand, type TeamDetail, type TeamMember, type TeamSummary, type TeamsApi } from './index.js';
-import { mergeConversation, mergeConversationRead, TeamMessaging, type CommandStorage, type MessageScope, type PendingCommands, type TeamConversation, type TeamMessage, type VisiblePendingMessage } from './messages.js';
+import { inviteLink, type InviteOptions, type TeamCommand, type TeamDetail, type TeamInvite, type TeamMember, type TeamSummary, type TeamsApi } from './index.js';
+import { channelWriteScope, mergeConversation, mergeConversationRead, TeamMessaging, type CommandStorage, type MessageScope, type PendingCommands, type TeamConversation, type TeamMessage, type VisiblePendingMessage } from './messages.js';
 import { admitFiles, isFinalUploadError, uploadAttachment, type AttachmentType, type DraftFile, type FileRefusal } from './attachments.js';
 import { teamsText } from './i18n.js';
 
@@ -56,21 +57,27 @@ const userIds = (conversation: TeamConversation): string[] => conversation.parti
 const sharedBotIdOf = (conversation: TeamConversation): string | undefined => conversation.participants.find(value => value.startsWith('shared_bot:'))?.slice(11);
 const cardFor = (key: string | undefined, bots: readonly SharedBotCard[]) => key ? bots.find(bot => bot.sharedBotId === key) : undefined;
 
-export interface LabelOptions { bots?: readonly SharedBotCard[]; locale?: string }
+export interface LabelOptions {
+  bots?: readonly SharedBotCard[];
+  locale?: string;
+  memberNames?: ReadonlyMap<string, string>;
+  botNames?: ReadonlyMap<string, string>;
+}
 /** A person's display name, falling back to "You" / "Member" for people the directory does not list. */
-function memberName(id: string, members: readonly TeamMember[], uid: string, locale: string): string {
-  const t = teamsText(locale);
-  return members.find(member => member.uid === id)?.displayName || (id === uid ? (t('teams_you')) : (t('teams_member')));
+function memberName(id: string, members: readonly TeamMember[], uid: string, locale: string, names?: ReadonlyMap<string, string>): string {
+  const name = names ? names.get(id) : members.find(member => member.uid === id)?.displayName;
+  return name || teamsText(locale)(id === uid ? 'teams_you' : 'teams_member');
 }
 /** Titles made of the participants' own names are generated defaults, not names a person chose. */
 function isGeneratedTitle(title: string, names: string[]): boolean {
   const parts = title.split(/[,、]/u).map(part => part.trim()).filter(Boolean);
   if (!parts.length || parts.length !== names.length) return false;
-  const rest = [...names];
+  const remaining = new Map<string, number>();
+  for (const name of names) remaining.set(name, (remaining.get(name) ?? 0) + 1);
   for (const part of parts) {
-    const index = rest.indexOf(part);
-    if (index < 0) return false;
-    rest.splice(index, 1);
+    const count = remaining.get(part);
+    if (count === undefined) return false;
+    if (count === 1) remaining.delete(part); else remaining.set(part, count - 1);
   }
   return true;
 }
@@ -81,16 +88,19 @@ function isGeneratedTitle(title: string, names: string[]): boolean {
  */
 export function conversationLabel(conversation: TeamConversation, members: readonly TeamMember[], uid: string, options: LabelOptions = {}): string {
   const locale = options.locale ?? 'en', t = teamsText(locale), title = conversation.title.trim();
-  const people = userIds(conversation);
   if (conversation.kind === 'channel') return title || (t('teams_conversation_channel'));
+  const people = userIds(conversation);
+  const nameOf = (id: string) => memberName(id, members, uid, locale, options.memberNames);
   if (conversation.kind === 'bot_dm') {
-    const bot = cardFor(sharedBotIdOf(conversation), options.bots ?? [])?.name || title || t('teams_bot_tag');
+    const botId = sharedBotIdOf(conversation);
+    const botName = options.botNames && botId ? options.botNames.get(botId) : cardFor(botId, options.bots ?? [])?.name;
+    const bot = botName || title || t('teams_bot_tag');
     const others = people.filter(id => id !== uid);
-    return people.includes(uid) || !others.length ? bot : `${bot} · ${others.map(id => memberName(id, members, uid, locale)).join(t('tw_list_separator'))}`;
+    return people.includes(uid) || !others.length ? bot : `${bot} · ${others.map(nameOf).join(t('tw_list_separator'))}`;
   }
-  const names = people.map(id => memberName(id, members, uid, locale));
+  const names = people.map(nameOf);
   if (title && !isGeneratedTitle(title, names)) return title;
-  const others = people.filter(id => id !== uid).map(id => memberName(id, members, uid, locale));
+  const others = names.filter((_, index) => people[index] !== uid);
   return others.join(t('tw_list_separator')) || title || (conversation.kind === 'dm' ? (t('teams_label_direct')) : (t('teams_conversation_group')));
 }
 
@@ -293,7 +303,7 @@ const EMPTY_MEMBERS: TeamMember[] = [], EMPTY_BOTS: SharedBotCard[] = [], EMPTY_
 const EMPTY_FILES: DraftFile[] = [];
 /** A chosen file, as the browser's `File` is. */
 export interface PickedFile { name: string; type: string; size: number; arrayBuffer(): Promise<ArrayBuffer> }
-type UploadSource = { uploadId: string; file: PickedFile; name: string; mime: AttachmentType };
+type UploadSource = { uploadId: string; file: PickedFile; name: string; mime: AttachmentType; channelGeneration?: number };
 type ActiveUpload = { controller: AbortController; created: boolean; done?: Promise<void> };
 const EMPTY_OUTBOX: PendingCommands['outbox'] = [];
 
@@ -365,6 +375,7 @@ export class TeamsWorkspace {
   private current: TeamsSnapshot;
   private readonly listeners = new Set<() => void>();
   private readonly storage: () => CommandStorage;
+  private readonly accountOutbox: TeamsApi['outbox'];
   private readonly environment: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> | undefined;
   private readonly refreshDelay: number;
   private readonly maxWatchedTeams: number;
@@ -373,20 +384,27 @@ export class TeamsWorkspace {
   private readonly stops: (() => void)[] = [];
   private closed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  // A response is applied only if no newer request or invalidation superseded it.
+  private detailTimer: ReturnType<typeof setTimeout> | undefined;
+  // Switching the selected Team supersedes its detail independently of the membership index.
   private epoch = 0;
+  private detailEpoch = 0;
   private authority = 0;
   private selection = '';
   private listed = false;
   private refreshing = 0;
   private busy = false;
+  private readonly pendingInvites = new Map<string, { payload: string; id: string; sending: boolean }>();
   private submitting = false;
   private messageBusy = false;
   private error = '';
   private loadError = '';
+  private listError = '';
   private actionError = '';
   private teams: TeamSummary[] = [];
   private detail: TeamDetail | null = null;
+  private roster: (MessageScope & { stop(): void }) | undefined;
+  private rosterRetry?: ReturnType<typeof setTimeout>;
+  private rosterRetryDelay = 1000;
   private readonly directories = new Map<string, TeamMember[]>();
   private link = '';
   // The selected team's controller and Bot cards.
@@ -400,7 +418,9 @@ export class TeamsWorkspace {
   private botsUnverified = false;
   private botsError = '';
   private readonly conversationByTeam = new Map<string, string>();
-  private readonly drafts = new Map<string, { text: string; entities: MentionEntity[]; formats: MessageFormat[] }>();
+  private readonly confirmedAdmissions = new Map<string, { id: string; generation?: number }>();
+  private readonly drafts = new Map<string, TeamDraft>();
+  private writingDraft = false;
   private draftFillRevision = 0;
   // Files of unsent messages, kept like the text drafts. Each upload is for one conversation of one membership and ends there.
   private readonly draftFileLists = new Map<string, DraftFile[]>();
@@ -412,6 +432,7 @@ export class TeamsWorkspace {
 
   constructor(readonly api: TeamsApi, readonly uid: string, options: TeamsWorkspaceOptions = {}) {
     this.storage = options.storage ?? indexedDbCommandStorage;
+    this.accountOutbox = options.storage ? undefined : api.outbox;
     this.environment = options.environment ?? (typeof window === 'undefined' ? undefined : window);
     this.refreshDelay = options.refreshDelay ?? 80;
     this.maxWatchedTeams = options.maxWatchedTeams ?? 0;
@@ -425,6 +446,12 @@ export class TeamsWorkspace {
       this.openMessaging(team);
     }
     this.current = this.build();
+    this.stops.push(onTeamDraft(key => {
+      if (this.writingDraft) return;
+      if (!key) this.drafts.clear();
+      else if (key.startsWith(this.uid + ':')) this.drafts.delete(key);
+      if (!key || key === this.draftKey(this.messaging?.selected ?? '')) this.publish();
+    }));
     if (!this.pair) this.stops.push(api.onChanged(event => this.changed(event)));
     // Held for the workspace's whole life: the Web adapter stops every message listener when its last callback leaves.
     this.stops.push(api.onMessagesChanged(signal => { if (!signal || signal.bots) void this.botCards?.refresh(); }));
@@ -446,34 +473,14 @@ export class TeamsWorkspace {
 
   draftFormats = (conversationId: string): MessageFormat[] => this.readDraft(conversationId).formats;
 
-  private readDraft(conversationId: string): { text: string; entities: MentionEntity[]; formats: MessageFormat[] } {
+  private readDraft(conversationId: string): TeamDraft {
     const key = this.draftKey(conversationId);
     const cached = this.drafts.get(key);
     if (cached) return cached;
     try {
-      const storage = globalThis.localStorage;
-      const current = storage?.getItem('lingxi.teamStructuredDraft.v1.' + key);
-      if (current !== null && current !== undefined) {
-        const value = JSON.parse(current);
-        if (typeof value?.text === 'string' && value.text) {
-          const draft = { text: value.text, entities: parseMentionEntities(value.text, value.entities),
-            formats: validMessageFormats(value.text, value.formats) ? value.formats : [] };
-          this.drafts.set(key, draft);
-          return draft;
-        }
-      } else {
-        const text = storage?.getItem('lingxi.teamDraft.' + key);
-        if (text) {
-          let entities: MentionEntity[] = [];
-          try {
-            const legacy = JSON.parse(storage?.getItem('lingxi.teamDraftMentions.' + key) ?? 'null');
-            if (legacy?.text === text) entities = parseMentionEntities(text, legacy.entities);
-          } catch { /* Legacy mention data is optional. */ }
-          const draft = { text, entities, formats: [] };
-          this.drafts.set(key, draft);
-          return draft;
-        }
-      }
+      const draft = readTeamDraft(key);
+      if (draft.text) this.drafts.set(key, draft);
+      return draft;
     } catch { /* Storage may be unavailable. */ }
     return { text: '', entities: [], formats: [] };
   }
@@ -484,18 +491,12 @@ export class TeamsWorkspace {
     const value = { text, entities: entities ?? shiftMentionEntities(current.text, text, current.entities),
       formats: formats ?? (text.startsWith(current.text) ? current.formats : []) };
     if (text) this.drafts.set(key, value); else this.drafts.delete(key);
-    try {
-      const storage = globalThis.localStorage, recordKey = 'lingxi.teamStructuredDraft.v1.' + key;
-      if (text) storage?.setItem(recordKey, JSON.stringify({ text, entities: value.entities, ...(value.formats.length ? { formats: value.formats } : {}) }));
-      else {
-        // Clear legacy keys before removing the record that takes precedence over them.
-        storage?.removeItem('lingxi.teamDraft.' + key);
-        storage?.removeItem('lingxi.teamDraftMentions.' + key);
-        storage?.removeItem(recordKey);
-      }
-    } catch { this.actionError = 'STORAGE_FAILED'; this.publish(); }
+    this.writingDraft = true;
+    try { saveTeamDraft(key, value); }
+    catch { this.actionError = 'STORAGE_FAILED'; this.publish(); }
+    finally { this.writingDraft = false; }
   };
-  private draftKey(conversationId: string): string { return `${this.uid}:${this.selection}:${this.messagingTeam?.generation ?? 0}:${conversationId}`; }
+  private draftKey(conversationId: string): string { return teamDraftKey(this.uid, this.selection, this.messagingTeam?.generation ?? 0, conversationId); }
 
   /** A delayed export or draft fill must still belong to this live membership. */
   isCurrentScope = (scope: MessageScope, authority: number): boolean => !this.closed && this.authority === authority
@@ -517,9 +518,14 @@ export class TeamsWorkspace {
   addFiles = (conversationId: string, files: readonly PickedFile[], allowMedia = true): { name: string; code: FileRefusal; byteLength?: number }[] => {
     const model = this.messaging;
     if (!model || this.closed || !files.length) return [];
+    const conversation = model.state.conversations.find(row => row.id === conversationId);
+    if (!conversation) return [];
+    let authority: ReturnType<typeof channelWriteScope>;
+    try { authority = channelWriteScope(conversation, this.uid); }
+    catch (error) { this.actionError = codeOf(error, 'STALE_CHANNEL_MEMBERSHIP'); this.publish(); return []; }
     const key = this.draftKey(conversationId), scope = model.scope, old = this.draftFileLists.get(key) ?? EMPTY_FILES;
     const { accepted, refused } = admitFiles(old, files, allowMedia);
-    const started = accepted.map(item => ({ ...item, uploadId: crypto.randomUUID() }));
+    const started = accepted.map(item => ({ ...item, ...authority, uploadId: crypto.randomUUID() }));
     if (started.length) {
       this.draftFileLists.set(key, [...old, ...started.map(item => ({ uploadId: item.uploadId, name: item.name, mime: item.mime, byteLength: item.file.size, state: 'uploading' as const, sent: 0,
         ...(item.mime === 'audio/wav' && item.file instanceof Blob ? { voicePreview: item.file } : {}) }))]);
@@ -575,7 +581,7 @@ export class TeamsWorkspace {
     try {
       const bytes = new Uint8Array(await item.file.arrayBuffer());
       await uploadAttachment(this.api, scope, conversationId, uploadId, { name: item.name, mime: item.mime, bytes },
-        { signal, onCreated: () => { job.created = true; }, onProgress: sent => patch({ sent }) });
+        { signal, channelGeneration: item.channelGeneration, onCreated: () => { job.created = true; }, onProgress: sent => patch({ sent }) });
       this.uploadSources.delete(uploadId);
       patch({ state: 'ready', sent: bytes.length });
     } catch (error) {
@@ -588,40 +594,127 @@ export class TeamsWorkspace {
 
   // ── Team list and selection ──
 
-  /** Refetch the team list and the selected team's detail. The newest request wins. */
-  readonly refresh = async (): Promise<void> => {
+  /** Refetch the team list and the selected team's detail. The newest request for each wins. */
+  readonly refresh = (): Promise<void> => this.refreshTeams();
+
+  private async refreshTeams(retainSelectedDetail = false): Promise<void> {
     if (this.closed || this.pair) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
     const request = ++this.epoch, teamId = this.selection;
+    const detailRequest = retainSelectedDetail ? this.detailEpoch : ++this.detailEpoch;
+    if (!retainSelectedDetail) clearTimeout(this.detailTimer);
     this.refreshing++;
     try {
-      const [list, current] = await Promise.allSettled([this.api.list(), teamId ? this.api.detail(teamId) : Promise.resolve(null)]);
+      const [list, current] = await Promise.allSettled([
+        this.api.list(),
+        teamId && !retainSelectedDetail ? this.api.detail(teamId) : Promise.resolve(null),
+      ]);
       if (request !== this.epoch || this.closed) return;
       if (list.status === 'rejected') throw list.reason;
       this.teams = list.value.teams; this.listed = true;
-      if (current.status === 'rejected') this.error = this.loadError = codeOf(current.reason);
-      else { this.detail = current.value; this.error = this.loadError = ''; if (current.value) this.directories.set(current.value.team.id, current.value.members); }
-      // A selection follows the list: a team that is gone (left, removed, deleted) is dropped, one that merely failed to load is kept.
-      if (this.syncSelection()) queueMicrotask(() => void this.refresh());
+      if (this.listError && this.loadError === this.listError) this.error = this.loadError = '';
+      this.listError = '';
+      const previousSelection = this.selection;
+      const previousGeneration = this.messagingTeam?.generation;
+      this.syncSelection();
+      if (this.selection && (this.selection !== previousSelection
+        || (retainSelectedDetail && previousGeneration !== this.messagingTeam?.generation))) await this.refreshSelectedDetail();
+      else if (!retainSelectedDetail) this.applyDetail(teamId, detailRequest, current);
     } catch (error) {
       if (request !== this.epoch || this.closed) return;
-      this.listed = true; this.error = this.loadError = codeOf(error);
+      this.listed = true; this.error = this.loadError = this.listError = codeOf(error);
       // Only a verdict hides what is shown; a connectivity failure keeps the last list and the open conversations.
-      if (isVerdict(error)) { this.detail = null; this.teams = []; this.link = ''; }
+      if (isVerdict(error)) {
+        this.detailEpoch++;
+        this.stopRoster();
+        this.directories.clear();
+        this.detail = null; this.teams = []; this.link = '';
+      }
     } finally {
       this.refreshing--;
       this.publish();
     }
-  };
+  }
+
+  private async refreshSelectedDetail(): Promise<void> {
+    const teamId = this.selection;
+    if (this.closed || this.pair || !teamId) return;
+    const request = ++this.detailEpoch;
+    this.refreshing++;
+    this.publish();
+    try {
+      this.applyDetail(teamId, request, { status: 'fulfilled', value: await this.api.detail(teamId) }, true);
+    } catch (reason) {
+      this.applyDetail(teamId, request, { status: 'rejected', reason }, true);
+    } finally {
+      this.refreshing--;
+      this.publish();
+    }
+  }
+
+  private applyDetail(teamId: string, request: number, current: PromiseSettledResult<TeamDetail | null>, verifyIndex = false): void {
+    if (this.closed || request !== this.detailEpoch || teamId !== this.selection) return;
+    if (current.status === 'rejected') {
+      const code = codeOf(current.reason);
+      this.error = this.loadError = this.listError || code;
+      if (isVerdict(current.reason)) {
+        this.detail = null;
+        this.link = '';
+        this.directories.delete(teamId);
+      }
+      if (verifyIndex && ['MEMBERSHIP_REQUIRED', 'STALE_MEMBERSHIP', 'SIGN_IN_REQUIRED', 'INVALID_SESSION'].includes(code)) {
+        this.changed({ invalidated: true });
+      }
+      return;
+    }
+    const detail = current.value;
+    if (detail && (detail.team.id !== teamId || this.messagingTeam?.generation !== detail.team.generation)) {
+      this.detail = null;
+      this.link = '';
+      this.directories.delete(teamId);
+      this.error = this.loadError = this.listError || 'STALE_MEMBERSHIP';
+      if (verifyIndex) this.changed({ invalidated: true });
+      return;
+    }
+    this.error = this.loadError = this.listError;
+    this.detail = detail;
+    if (detail) {
+      this.teams = this.teams.map(team => team.id === teamId ? detail.team : team);
+      this.messagingTeam = detail.team;
+      this.directories.set(teamId, detail.members);
+      this.watchSelectedRoster(detail.team);
+    }
+  }
 
   selectTeam = (id: string): void => {
     if (this.closed || id === this.selection) return;
     const summary = this.teams.find(team => team.id === id);
     if (!summary) return;
-    this.selection = id; this.detail = null; this.link = ''; this.error = '';
+    this.setSelection(id); this.error = '';
     this.openMessaging(summary);
     this.reconcileWatchers();
-    void this.refresh();
-    this.publish();
+    void this.refreshSelectedDetail();
+  };
+
+  /** A lost response leaves the invite attempt available across panel navigation. */
+  submitInvite = async (scope: MessageScope, options: InviteOptions & { conversationId?: string; role?: TeamInvite['role'] },
+    submit: (requestId: string) => Promise<boolean>): Promise<boolean> => {
+    if (this.closed) return false;
+    const key = JSON.stringify([scope.teamId, scope.generation, options.conversationId]);
+    const payload = JSON.stringify([options.name, options.maxUses, options.ttlSeconds, options.role]);
+    let attempt = this.pendingInvites.get(key);
+    if (attempt?.sending) return false;
+    if (attempt?.payload !== payload) {
+      attempt = { payload, id: crypto.randomUUID(), sending: false };
+      this.pendingInvites.set(key, attempt);
+    }
+    attempt.sending = true;
+    try {
+      const saved = await submit(attempt.id);
+      if (saved) this.pendingInvites.delete(key);
+      return saved;
+    } finally { attempt.sending = false; }
   };
 
   /** Run a team command: one at a time; ignored after an invalidation; refetches afterwards. Resolves `true` when applied. */
@@ -639,18 +732,18 @@ export class TeamsWorkspace {
         if (this.closed) return false;
         const self = current.members.find(member => member.uid === this.uid);
         if (current.team.id !== result.teamId || current.team.generation !== result.generation || self?.generation !== result.generation) throw new Error('STALE_MEMBERSHIP');
-        this.selection = result.teamId; this.detail = current;
+        this.setSelection(result.teamId);
         this.teams = [...this.teams.filter(team => team.id !== result.teamId), current.team];
-        this.directories.set(result.teamId, current.members);
         this.syncSelection();
+        this.applyDetail(result.teamId, this.detailEpoch, { status: 'fulfilled', value: current });
         // The proof resolves confirmation; remaining refresh errors belong to the workspace load state.
-        void this.refresh().catch(() => {});
+        void this.refreshTeams(true);
         return true;
       }
-      if (command.action === 'delete' || command.action === 'leave') { this.dropSelection(); this.closeMessaging(); }
+      if (command.action === 'delete' || command.action === 'leave') { this.setSelection(''); this.closeMessaging(); }
       if (authorized !== this.authority) { await this.refresh(); return false; }
       if (result.code) this.link = inviteLink(result.code);
-      if (result.teamId && command.action === 'create') { this.selection = result.teamId; this.detail = null; }
+      if (result.teamId && command.action === 'create') this.setSelection(result.teamId);
       await this.refresh();
       return true;
     } catch (error) {
@@ -675,10 +768,17 @@ export class TeamsWorkspace {
    * listed, or once the list arrives. A team the viewer is not in is never replaced by another one; `loading` false with
    * `teamId` missing from `teams` means the viewer has no access, unless `loadError` says the list itself failed to load.
    */
-  openConversation = (teamId: string, conversationId: string): void => {
+  openConversation = (teamId: string, conversationId: string, options?: { joined?: boolean; channelGeneration?: number }): void => {
     if (this.closed || this.pair) return;
     this.conversationByTeam.set(teamId, conversationId);
-    if (this.selection === teamId) { this.selectConversation(conversationId); return; }
+    if (options?.joined) this.confirmedAdmissions.set(teamId, { id: conversationId, generation: options.channelGeneration });
+    if (this.selection === teamId && this.messaging) {
+      if (options?.joined) {
+        this.confirmedAdmissions.delete(teamId);
+        this.messaging.select(conversationId, true, options.channelGeneration);
+      } else this.selectConversation(conversationId);
+      return;
+    }
     if (this.teams.some(team => team.id === teamId)) { this.selectTeam(teamId); return; }
     if (!this.listed) this.initialTeamId = teamId;
   };
@@ -745,7 +845,9 @@ export class TeamsWorkspace {
   close(): void {
     if (this.closed) return;
     this.closed = true; this.epoch++; this.authority++;
+    this.pendingInvites.clear();
     clearTimeout(this.timer);
+    this.stopRoster();
     for (const upload of this.uploads.values()) upload.controller.abort();
     this.uploads.clear(); this.uploadSources.clear(); this.draftFileLists.clear();
     this.closeMessaging();
@@ -759,9 +861,10 @@ export class TeamsWorkspace {
 
   private changed(event: { invalidated?: boolean }): void {
     if (this.closed) return;
+    clearTimeout(this.detailTimer);
     if (event.invalidated) {
       // Hide the selection's detail now, before refetching. Open conversations keep their own access checks.
-      this.epoch++; this.authority++;
+      this.epoch++; this.detailEpoch++; this.authority++;
       this.detail = null; this.teams = []; this.link = ''; this.listed = false;
       for (const watcher of this.watchers.values()) watcher.stop();
       this.watchers.clear(); this.unread.clear();
@@ -771,34 +874,98 @@ export class TeamsWorkspace {
     this.timer = setTimeout(() => void this.refresh(), this.refreshDelay);
   }
 
-  private dropSelection(): void { this.selection = ''; this.detail = null; this.link = ''; }
+  private stopRoster(): void {
+    const previous = this.roster;
+    this.roster = undefined;
+    previous?.stop();
+    clearTimeout(this.detailTimer);
+    clearTimeout(this.rosterRetry);
+    this.rosterRetry = undefined;
+    this.rosterRetryDelay = 1000;
+  }
 
-  /** Make the controller follow the selected team. Returns whether a new team was chosen and still needs its detail. */
-  private syncSelection(): boolean {
-    let chose = false;
-    if (this.selection && !this.teams.some(team => team.id === this.selection)) { this.directories.delete(this.selection); this.dropSelection(); }
+  private watchSelectedRoster(team: TeamSummary): void {
+    const watch = this.api.watchTeamRoster;
+    if (!watch || this.rosterRetry || (this.roster?.teamId === team.id && this.roster.generation === team.generation)) return;
+    if (this.roster) this.stopRoster();
+    const lease = { teamId: team.id, generation: team.generation, stop: () => {} };
+    this.roster = lease;
+    const ended = () => {
+      if (this.closed || this.roster !== lease) return;
+      this.roster = undefined;
+      lease.stop();
+      if (this.rosterRetryDelay === 1000) this.changed({ invalidated: true });
+      this.rosterRetry = setTimeout(() => {
+        this.rosterRetry = undefined;
+        if (!this.closed && this.selection === team.id && this.messagingTeam?.generation === team.generation)
+          this.watchSelectedRoster(team);
+      }, this.rosterRetryDelay);
+      this.rosterRetryDelay = Math.min(this.rosterRetryDelay * 2, 30000);
+    };
+    try {
+      const stop = watch.call(this.api, lease, event => {
+        if (this.closed || this.roster !== lease) return;
+        if ('invalidated' in event) {
+          if (event.terminal) ended(); else this.changed(event);
+          return;
+        }
+        this.rosterRetryDelay = 1000;
+        if (event.revision === this.detail?.rosterRevision) return;
+        if (this.timer !== undefined) return;
+        this.detailEpoch++;
+        clearTimeout(this.detailTimer);
+        this.detailTimer = setTimeout(() => void this.refreshSelectedDetail(), this.refreshDelay);
+      });
+      if (this.roster === lease) lease.stop = stop;
+      else stop();
+    } catch {
+      ended();
+    }
+  }
+
+  private setSelection(id: string): void {
+    if (this.selection === id) return;
+    this.detailEpoch++;
+    this.stopRoster();
+    this.selection = id; this.detail = null; this.link = '';
+  }
+
+  /** Make the controller follow the selected team's current membership. */
+  private syncSelection(): void {
+    if (this.selection && !this.teams.some(team => team.id === this.selection)) { this.directories.delete(this.selection); this.setSelection(''); }
     if (!this.selection && this.teams.length) {
-      this.selection = this.teams.find(team => team.id === this.initialTeamId)?.id ?? this.teams[0]!.id;
-      chose = true;
+      this.setSelection(this.teams.find(team => team.id === this.initialTeamId)?.id ?? this.teams[0]!.id);
     }
     this.initialTeamId = '';
     const summary = this.teams.find(team => team.id === this.selection);
     if (!summary) this.closeMessaging();
-    else if (this.messagingTeam?.id !== summary.id || this.messagingTeam.generation !== summary.generation) this.openMessaging(summary);
+    else if (this.messagingTeam?.id !== summary.id || this.messagingTeam.generation !== summary.generation) {
+      if (this.detail?.team.generation !== summary.generation) {
+        this.detail = null;
+        this.directories.delete(summary.id);
+        this.stopRoster();
+      }
+      this.openMessaging(summary);
+    }
     else this.messagingTeam = summary;
     this.reconcileWatchers();
-    return chose;
   }
 
   private openMessaging(team: TeamSummary): void {
     this.closeMessaging();
     const scope = { teamId: team.id, generation: team.generation };
-    const messaging = new TeamMessaging(this.api, this.storage(), this.uid, scope);
+    const account = this.accountOutbox?.attach(scope);
+    const messaging = account?.model ?? new TeamMessaging(this.api, this.storage(), this.uid, scope);
     const stop = messaging.onChanged(() => { if (this.messaging === messaging) this.publish(); });
     const online = () => { void messaging.refresh(); void this.refresh(); };
     const focus = () => { void messaging.refresh(); if (this.error) void this.refresh(); };
     this.environment?.addEventListener('online', online); this.environment?.addEventListener('focus', focus);
-    this.releaseMessaging = () => { stop(); messaging.close(); this.environment?.removeEventListener('online', online); this.environment?.removeEventListener('focus', focus); };
+    this.releaseMessaging = () => {
+      stop();
+      if (account) account.release(); else messaging.close();
+      this.environment?.removeEventListener('online', online);
+      this.environment?.removeEventListener('focus', focus);
+    };
     const botCards = new BotCards(this.api, scope, (bots, error = '', blocked = []) => {
       if (this.botCards !== botCards) return;
       this.bots = bots ?? EMPTY_BOTS; this.blockedBotIds = blocked; this.botsUnverified = !bots || !!error; this.botsError = error; this.botsLoaded = this.botsLoaded || !!bots; this.publish();
@@ -807,7 +974,9 @@ export class TeamsWorkspace {
     this.bots = EMPTY_BOTS; this.blockedBotIds = []; this.botsLoaded = false; this.botsUnverified = false; this.botsError = ''; this.actionError = '';
     void messaging.start().catch(() => { if (this.messaging === messaging) { this.actionError = 'STORAGE_FAILED'; this.publish(); } });
     const remembered = this.conversationByTeam.get(team.id);
-    if (remembered) messaging.select(remembered);
+    const admission = this.confirmedAdmissions.get(team.id);
+    this.confirmedAdmissions.delete(team.id);
+    if (remembered) messaging.select(remembered, admission?.id === remembered, admission?.generation);
     void botCards.refresh();
   }
 

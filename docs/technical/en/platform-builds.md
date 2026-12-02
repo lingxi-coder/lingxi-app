@@ -66,18 +66,18 @@ Undefined FFI symbols indicate a binding/library/component mismatch; missing And
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app/tree/main/apps/ios/native/scripts/build-xcframework.sh)
 
-- [lingxi-app/apps/ios/native/scripts/build-xcframework.sh](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/ios/native/scripts/build-xcframework.sh) — Committed source (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/ios/native/scripts/build-linux-runtime.sh](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/ios/native/scripts/build-linux-runtime.sh) — Committed source (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/ios/native/scripts/verify-linux-runtime.sh](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/ios/native/scripts/verify-linux-runtime.sh) — Committed source (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/ios/native/project.yml](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/ios/native/project.yml) — Committed source (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/android/native/scripts/build-jni.sh](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/android/native/scripts/build-jni.sh) — Committed source (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/android/native/app/build.gradle.kts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/android/native/app/build.gradle.kts) — Committed source (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/android/ffi/uniffi.toml](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/android/ffi/uniffi.toml) — Committed source (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/ios/ffi/uniffi.toml](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/ios/ffi/uniffi.toml) — Committed source (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/electron/scripts/package-macos-flare.sh](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/scripts/package-macos-flare.sh) — Committed source (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/ios/native/scripts/build-xcframework.sh](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/ios/native/scripts/build-xcframework.sh) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/ios/native/scripts/build-linux-runtime.sh](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/ios/native/scripts/build-linux-runtime.sh) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/ios/native/scripts/verify-linux-runtime.sh](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/ios/native/scripts/verify-linux-runtime.sh) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/ios/native/project.yml](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/ios/native/project.yml) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/android/native/scripts/build-jni.sh](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/android/native/scripts/build-jni.sh) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/android/native/app/build.gradle.kts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/android/native/app/build.gradle.kts) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/android/ffi/uniffi.toml](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/android/ffi/uniffi.toml) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/ios/ffi/uniffi.toml](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/ios/ffi/uniffi.toml) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/electron/scripts/package-macos-flare.sh](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/scripts/package-macos-flare.sh) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
 - [mobile-linux-runtime/scripts/checks/check-resource-contracts.sh](https://github.com/lingxi-coder/mobile-linux-runtime/blob/5dd627e1049ba85e0563b7f351f79b00267c58c3/scripts/checks/check-resource-contracts.sh) — Committed source (5dd627e1049ba85e0563b7f351f79b00267c58c3)
 
-- lingxi-app: HEAD 8d01e28f18ff59f8e511061606503032ef08cf45; Referenced input fingerprint sha256:323278cf65c9b6f73f46b2fe8c01f1f6c844ed0b446afe948231ad54add91bef
+- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
 - mobile-linux-runtime: HEAD 5dd627e1049ba85e0563b7f351f79b00267c58c3; Referenced input fingerprint sha256:5dd456cd771483f341bb99d25aff43140c96f893f6de5541c381c2083f162064; Product pin 224cc6b272e1e8ee4385a03efd34bd79b18fd8ce
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

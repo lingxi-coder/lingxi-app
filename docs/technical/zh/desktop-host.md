@@ -80,17 +80,17 @@ npm run verify:package
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app/tree/main/apps/electron/src/main/bridge.ts)
 
-- [lingxi-app/apps/electron/src/main/index.ts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/src/main/index.ts) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/electron/src/main/bridge.ts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/src/main/bridge.ts) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/electron/src/main/bridgeDiscovery.ts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/src/main/bridgeDiscovery.ts) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/electron/src/main/validation.ts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/src/main/validation.ts) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/electron/src/main/host-utils.ts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/src/main/host-utils.ts) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/electron/src/preload/index.ts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/src/preload/index.ts) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/electron/src/preload/event-replay.ts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/src/preload/event-replay.ts) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/electron/src/renderer/bridge/useBridge.ts](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/src/renderer/bridge/useBridge.ts) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/electron/scripts/package-macos-flare.sh](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/scripts/package-macos-flare.sh) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
-- [lingxi-app/apps/electron/package.json](https://github.com/lingxi-coder/lingxi-app/blob/8d01e28f18ff59f8e511061606503032ef08cf45/apps/electron/package.json) — 已提交源码 (8d01e28f18ff59f8e511061606503032ef08cf45)
+- [lingxi-app/apps/electron/src/main/index.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/main/index.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/electron/src/main/bridge.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/main/bridge.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/electron/src/main/bridgeDiscovery.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/main/bridgeDiscovery.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/electron/src/main/validation.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/main/validation.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/electron/src/main/host-utils.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/main/host-utils.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/electron/src/preload/index.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/preload/index.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/electron/src/preload/event-replay.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/preload/event-replay.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/electron/src/renderer/bridge/useBridge.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/renderer/bridge/useBridge.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/electron/scripts/package-macos-flare.sh](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/scripts/package-macos-flare.sh) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/apps/electron/package.json](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/package.json) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
 
-- lingxi-app: HEAD 8d01e28f18ff59f8e511061606503032ef08cf45; 所据文件指纹 sha256:323278cf65c9b6f73f46b2fe8c01f1f6c844ed0b446afe948231ad54add91bef
+- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; 所据文件指纹 sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

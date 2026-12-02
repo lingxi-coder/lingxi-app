@@ -56,18 +56,18 @@ Verification method: Environment validation
 
 [Source repository](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/agent/src/context.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/agent/src/context.rs) — Committed source (170457f35e572074024824e9e9fdb7c0566391e7)
-- [harness-runtime/crates/agent/src/handle.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/agent/src/handle.rs) — Committed source (170457f35e572074024824e9e9fdb7c0566391e7)
-- [harness-runtime/crates/agent/src/runner.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/agent/src/runner.rs) — Committed source (170457f35e572074024824e9e9fdb7c0566391e7)
-- [harness-runtime/crates/agent/src/pool.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/agent/src/pool.rs) — Committed source (170457f35e572074024824e9e9fdb7c0566391e7)
-- [harness-runtime/crates/agent/src/pool/capacity.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/agent/src/pool/capacity.rs) — Committed source (170457f35e572074024824e9e9fdb7c0566391e7)
-- [harness-runtime/crates/runtime/src/desktop/background_agent.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/runtime/src/desktop/background_agent.rs) — Committed source (170457f35e572074024824e9e9fdb7c0566391e7)
-- [harness-runtime/crates/runtime/src/desktop/session_agents.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/runtime/src/desktop/session_agents.rs) — Committed source (170457f35e572074024824e9e9fdb7c0566391e7)
-- [harness-runtime/crates/tasks/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/tasks/src/lib.rs) — Committed source (170457f35e572074024824e9e9fdb7c0566391e7)
-- [harness-runtime/crates/tasks/src/handlers/local_agent.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/tasks/src/handlers/local_agent.rs) — Committed source (170457f35e572074024824e9e9fdb7c0566391e7)
-- [harness-runtime/crates/coordinator/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/coordinator/src/lib.rs) — Committed source (170457f35e572074024824e9e9fdb7c0566391e7)
-- [harness-runtime/crates/runtime/src/parked_agent_restore.rs](https://github.com/lingxi-coder/harness-runtime/blob/170457f35e572074024824e9e9fdb7c0566391e7/crates/runtime/src/parked_agent_restore.rs) — Committed source (170457f35e572074024824e9e9fdb7c0566391e7)
+- [harness-runtime/crates/agent/src/context.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/agent/src/context.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/agent/src/handle.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/agent/src/handle.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/agent/src/runner.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/agent/src/runner.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/agent/src/pool.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/agent/src/pool.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/agent/src/pool/capacity.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/agent/src/pool/capacity.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/runtime/src/desktop/background_agent.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/src/desktop/background_agent.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/runtime/src/desktop/session_agents.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/src/desktop/session_agents.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/tasks/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/tasks/src/lib.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/tasks/src/handlers/local_agent.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/tasks/src/handlers/local_agent.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/coordinator/src/lib.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/coordinator/src/lib.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
+- [harness-runtime/crates/runtime/src/parked_agent_restore.rs](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/runtime/src/parked_agent_restore.rs) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
 
-- harness-runtime: HEAD 170457f35e572074024824e9e9fdb7c0566391e7; Referenced input fingerprint sha256:5692a0227164a2afb0a9171a174ceb6532861720e2c66101f2dac5cb6c48ea1e; Product pin 170457f35e572074024824e9e9fdb7c0566391e7
+- harness-runtime: HEAD 116cc3d78963dff80363dc4d9cc5a106e80bf544; Referenced input fingerprint sha256:5677dbc1557d52e25857777471dfe8eeb23e535859945879f140f6258d0a6fcd; Product pin 116cc3d78963dff80363dc4d9cc5a106e80bf544
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

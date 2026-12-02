@@ -379,6 +379,7 @@ fn is_live_turn_event(event: &TurnEvent) -> bool {
             | TurnEvent::CompactPhase { .. }
             | TurnEvent::CompactEnded
             | TurnEvent::RateLimit { .. }
+            | TurnEvent::UsageRoute(_)
             | TurnEvent::RawUtilization { .. }
             | TurnEvent::SubagentActivity { .. }
             | TurnEvent::ApiRetry { .. }
@@ -432,6 +433,7 @@ fn focus_refresh_for_turn_event(event: &TurnEvent) -> FocusRefreshKind {
         | TurnEvent::CompactStarted
         | TurnEvent::CompactPhase { .. }
         | TurnEvent::CompactEnded
+        | TurnEvent::UsageRoute(_)
         | TurnEvent::RawUtilization { .. }
         | TurnEvent::CommandCatalogRefreshed { .. }
         | TurnEvent::ResumeCatalogRefreshed { .. }
@@ -588,6 +590,8 @@ pub struct ChatWidget {
     /// backend's `state.last_rate_limit_text` dedupe slot; reset by `/clear`
     /// with the scrollback).
     last_rate_limit_text: Option<String>,
+    pub(crate) usage_accounts: Option<crate::session::UsageAccounts>,
+    usage_route: Option<tui_core::session_usage::RecentRoute>,
     /// One-shot guard for the overage-transition notice
     /// (`useRateLimitWarningNotification.tsx` `hasShownOverageNotification`):
     /// set when the notice fires, reset when a `RateLimit` event shows the
@@ -811,6 +815,8 @@ impl ChatWidget {
             export_dir: crate::export::default_export_dir(),
             cost: None,
             last_rate_limit_text: None,
+            usage_accounts: None,
+            usage_route: None,
             has_shown_overage_notification: false,
             subscription: None,
             status_line: None,
@@ -2379,6 +2385,7 @@ impl ChatWidget {
             // `RawUtilization`'s ONLY consumer is the configured statusline
             // command's `rate_limits` input: fold it into the shared pump slot
             // (no visible row of its own).
+            TurnEvent::UsageRoute(route) => self.usage_route = Some(route),
             TurnEvent::RawUtilization {
                 five_hour_utilization,
                 five_hour_resets_at,
@@ -2408,6 +2415,7 @@ impl ChatWidget {
                 // (they read `session.models`' `is_current`, frozen at launch
                 // otherwise). Provider-scoped so a wire id shared across
                 // providers only dots the switched-to provider's row.
+                self.usage_route = None;
                 self.set_current_model(&request_model, profile.as_deref());
                 // Refresh the statusline model + re-arm the pump so the command
                 // reports the new model (claude-code re-runs on model change).
@@ -4976,6 +4984,7 @@ impl ChatWidget {
     fn clear_transcript(&mut self) {
         self.transcript.clear();
         self.last_rate_limit_text = None;
+        self.usage_route = None;
         // (review M1) Reset per-turn side-tables so `/clear` starts clean.
         self.tool_inputs.clear();
         self.current_todo = None;
@@ -5653,9 +5662,50 @@ impl ChatWidget {
             Ok(runtime) => runtime,
             Err(err) => return self.show_system_text(&format!("/usage failed: {err}"), true),
         };
-        let cost = runtime.block_on(handle.snapshot_cost());
-        self.bottom_pane
-            .show_view(Box::new(ScreenView::usage(&cost, default_tab)));
+        if matches!(self.invoked_slash.as_str(), "/cost" | "/stats") {
+            let cost = runtime.block_on(handle.snapshot_cost());
+            self.bottom_pane
+                .show_view(Box::new(ScreenView::usage(&cost, default_tab)));
+        } else {
+            let directory = self
+                .usage_accounts
+                .as_ref()
+                .and_then(|source| (source.directory)());
+            let result = runtime.block_on(tui_core::session_usage::SessionUsage::read(
+                handle.as_ref(),
+                directory.as_ref(),
+                self.usage_route.as_ref(),
+                self.usage_accounts.as_ref().map(|s| &s.live),
+            ));
+            let (report, cost) = match result {
+                Ok(report) => report,
+                Err(message) => return self.show_system_text(message, true),
+            };
+            let title = self
+                .resume_rows
+                .iter()
+                .find(|row| row.uuid.to_string() == report.session_id)
+                .map(|row| row.title.as_str());
+            let week = report
+                .account
+                .as_ref()
+                .filter(|a| {
+                    a.auth_kind == lingxi_core::host::provider_accounts::AccountAuthKind::OAuth
+                })
+                .and_then(|a| {
+                    self.usage_accounts
+                        .as_ref()
+                        .map(|source| (source.week)(a.clone()))
+                });
+            self.bottom_pane
+                .show_view(Box::new(ScreenView::session_usage(
+                    &report,
+                    &cost,
+                    title,
+                    &self.session.doctor.cli_version,
+                    week,
+                )));
+        }
         ChatOutcome::Continue
     }
 

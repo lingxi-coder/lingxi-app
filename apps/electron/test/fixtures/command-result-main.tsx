@@ -6,6 +6,18 @@ import { tokens } from '../../src/renderer/theme/tokens';
 import '../../src/renderer/global.css';
 import '../../src/renderer/components/CommandResultPanel.css';
 import '../../src/renderer/components/SlashCommandMenu.css';
+const credential = new URLSearchParams(location.search).get('session');
+const sessionId = '3e2a5b80-2281-43f1-8209-01c40d348611';
+const sample = JSON.stringify({
+  schema: 'lingxi.session-usage.v1', sessionId, cwd: '/work/lingxi', model: 'example-model', profile: 'example', messages: 14, turns: 5, backend: 'Responses',
+  input: 1500, output: 120, cacheRead: 1000, cacheWrite: 80, reasoning: 30, calls: 4, apiSeconds: 1.25, costUsd: 0.0173, incompletePricing: false,
+  account: { id: 'only-this-account', generation: 2, scope: 'fixture', name: 'Work account', authKind: credential },
+  context: { used: 650, capacity: 1000, categories: [{ kind: 'system_prompt', tokens: 250 }, { kind: 'messages', tokens: 400 }, { kind: 'free_space', tokens: 350 }] },
+});
+const usageSource = { sessionId, title: 'Session report', version: '1.0.0', accountWeek: async (key: {id: string}) => {
+  document.body.dataset.queried = key.id;
+  return { usedPercent: 42, resetsAt: Date.now() + 86400000 };
+} };
 function Fixture() {
   const [open, setOpen] = useState(false);
   const palette = tokens(new URLSearchParams(location.search).get('theme') === 'dark');
@@ -14,7 +26,7 @@ function Fixture() {
     <button id="outside" onClick={() => document.body.dataset.outsideClicked = 'true'}>Other action</button>
     <div id="composer" style={{ position: 'absolute', bottom: 24, left: 24, width: 'min(820px, calc(100% - 48px))' }}>
     <div id="prompt" role="textbox" contentEditable suppressContentEditableWarning tabIndex={0} style={{ minHeight: 100, border: `1px solid ${palette.border}`, borderRadius: 20, padding: 16 }}>Draft stays editable</div>
-    {open && <CommandResultPanel item={{ type: 'command', id: 'usage', name: '/usage', isError: false, output: 'Total cost: $3.88\nTotal duration (API): 1h 55m 27s\nTotal duration (wall): 6h 42m 42s\nTotal code changes: 947 lines added, 284 lines removed\ndeepseek-flash: 3.1m input, 308.0k output, 2.7m cache read\nA future metric without a colon\nvery-long-provider-model-name-over-32-characters: 500 input, 20 output' }} onClose={() => { setOpen(false); document.getElementById('prompt')?.focus(); }} onDismiss={() => setOpen(false)} />}
+    {open && <CommandResultPanel usageSource={credential ? usageSource : undefined} item={{ type: 'command', id: 'usage', name: '/usage', isError: false, output: credential ? sample : 'Total cost: $3.88\nTotal duration (API): 1h 55m 27s\nTotal duration (wall): 6h 42m 42s\nTotal code changes: 947 lines added, 284 lines removed\ndeepseek-flash: 3.1m input, 308.0k output, 2.7m cache read\nA future metric without a colon\nvery-long-provider-model-name-over-32-characters: 500 input, 20 output' }} onClose={() => { setOpen(false); document.getElementById('prompt')?.focus(); }} onDismiss={() => setOpen(false)} />}
     </div>
   </main></Theme.Provider>;
 }

@@ -2,8 +2,8 @@ import { CH_DECISION } from '../shared/decision.js';
 import type { DecisionHost } from './decision.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
 import { CH_SESSION_HISTORY, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, historyCursor, isHistoryImageReference, type SessionHistoryPreview, type SessionResumePreview, type TranscriptHistoryPage } from '../shared/sessionHistory.js';
-import type { UsageReport, ReportQuery } from '../../../../packages/usage/model.js';
-import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_USAGE_REPORT, CH_USAGE_QUERY, CH_USAGE_SYNC, type ProviderAccountCommand } from '../shared/providerAccounts.js';
+import type { UsageAccountKey, UsageReport, ReportQuery } from '../../../../packages/usage/model.js';
+import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, type ProviderAccountCommand } from '../shared/providerAccounts.js';
 import type { DesktopProviderAccounts } from './provider-accounts.js';
 import { ProviderVaultClient, ProviderVaultError, vaultIdForAccount, vaultInstallPlan, vaultUpsertFor } from './provider-vault.js';
 import { ProviderVaultLinks } from './provider-vault-links.js';
@@ -677,8 +677,8 @@ export class HostController {
     return { accounts: [], providers: [], ...accounts, accountsUnavailable: !accounts, providersUnavailable: !accounts || accounts.providersUnavailable, observedAt };
   }
   private providerAccounts?: DesktopProviderAccounts;
-  private usageService?: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'>;
-  attachUsageService(service: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'>): void { this.usageService = service; }
+  private usageService?: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'> & Partial<Pick<DesktopProviderAccounts, 'accountWeek'>>;
+  attachUsageService(service: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'> & Partial<Pick<DesktopProviderAccounts, 'accountWeek'>>): void { this.usageService = service; }
   attachProviderAccounts(service: DesktopProviderAccounts): void { this.providerAccounts = service; this.attachUsageService(service); }
   attachLocalAppAuthoring(capture: (appId: string, ref: SessionRef, version: number) => Promise<CapturedLocalAppAuthoring>): void {
     this.captureLocalAppAuthoring = capture;
@@ -1747,6 +1747,11 @@ export class HostController {
         void this.resyncVaultProfiles(result.effective.providers);
       }
       return result;
+    });
+    this.ipc.handle(CH_USAGE_WEEK, (event: IpcMainInvokeEvent, key: UsageAccountKey) => {
+      this.assertSender(event);
+      if (!this.usageService?.accountWeek) throw new Error('Limits unavailable.');
+      return this.usageService.accountWeek(key);
     });
     this.ipc.handle(CH_USAGE_REPORT, (event: IpcMainInvokeEvent) => { this.assertSender(event); return this.usageReport(); });
     this.ipc.handle(CH_USAGE_QUERY, (event: IpcMainInvokeEvent, query: ReportQuery) => {
@@ -3997,7 +4002,7 @@ export class HostController {
       CH_SESSION_METADATA_CAPTURE, CH_SESSION_METADATA_RELEASE, CH_SESSION_TOUCH, CH_SESSION_RENAME,
       CH_SESSION_WORKSPACE, CH_NATIVE_AUDIO_FLOW_LEASE,
       CH_WORKSPACE_FILES_SEARCH, CH_COMPUTER_SETTINGS,
-      CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_USAGE_REPORT, CH_USAGE_QUERY, CH_USAGE_SYNC, 'lingxi:provider-accounts:routing:get', CH_PROJECT_SETTINGS, 'lingxi:provider-settings', CH_PROVIDER_VAULT,
+      CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, 'lingxi:provider-accounts:routing:get', CH_PROJECT_SETTINGS, 'lingxi:provider-settings', CH_PROVIDER_VAULT,
       CH_PLUGIN_INSTALL_COUNTS,
       CH_PLUGIN_SECRET_GET, CH_PLUGIN_SECRET_SET, CH_PLUGIN_SECRET_CLEAR, CH_PLUGIN_SECRET_CLEANUP,
       CH_BRIDGE_RESTART, CH_DIAGNOSTICS_GET, CH_MICROPHONE_ACCESS_GET,

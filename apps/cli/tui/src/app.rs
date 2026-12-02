@@ -1019,6 +1019,7 @@ pub fn run_app(
     permission_rx: Receiver<PermissionExchange>,
     ask_user_question_rx: Receiver<AskUserQuestionExchange>,
     computer_access_rx: Receiver<ComputerAccessExchange>,
+    usage_accounts: Option<crate::session::UsageAccounts>,
     subscription: Option<lingxi_core::host::subscription::SharedSubscription>,
     status_line: Option<crate::status_line::SharedStatusLine>,
     fusion_settings: Option<
@@ -1185,6 +1186,7 @@ pub fn run_app(
         .set_emoji_completion_enabled(emoji_completion_enabled);
     app.chat_widget
         .set_startup_view_mode(startup_view_mode.as_deref());
+    app.chat_widget.usage_accounts = usage_accounts;
     if let Some(slot) = subscription {
         app.chat_widget.set_subscription(slot);
     }

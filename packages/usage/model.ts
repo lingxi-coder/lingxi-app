@@ -40,6 +40,7 @@ export interface ReportQuery {
   apiKeyId?: string;
   projectId?: string;
 }
+export interface UsageAccountKey { id: string; generation: number; scope: string }
 export interface QuotaWindow {
   unit?: 'credits';
   usedPercent: number;

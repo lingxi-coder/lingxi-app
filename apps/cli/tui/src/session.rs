@@ -580,3 +580,18 @@ mod tests {
         assert_eq!(ids, vec!["claude-sonnet-5"]);
     }
 }
+
+/// Native CLI hosts supply the account directory and run the official quota read off the UI thread.
+pub struct UsageAccounts {
+    pub live: tui_core::session_usage::LiveSession,
+    pub directory: std::sync::Arc<
+        dyn Fn() -> Option<lingxi_core::host::provider_accounts::AccountSnapshot> + Send + Sync,
+    >,
+    pub week: Box<
+        dyn Fn(
+                tui_core::session_usage::AccountSelection,
+            ) -> tokio::sync::oneshot::Receiver<Option<tui_core::session_usage::Week>>
+            + Send
+            + Sync,
+    >,
+}

@@ -121,3 +121,24 @@ test('OAuth limits survive unreadable API provider settings and an OAuth-only di
   assert.equal(mixed.accounts[0]?.week?.usedPercent, 42);
   assert.equal(mixed.providersUnavailable, true);
 });
+
+test('a chat requests only its selected OAuth generation and discards a replacement during the read', async () => {
+  const oauth = { ...directory.accounts[0]!, authKind: 'oauth' as const, executionBindingId: 'openai-chatgpt' };
+  let current = { ...directory, accounts: [oauth, { ...oauth, accountId: 'two' }] };
+  const queried: string[] = [];
+  let rotate = false;
+  const service = new DesktopProviderUsage({
+    directory: async () => current,
+    limits: async account => {
+      queried.push(account.accountId);
+      if (rotate) current = { ...current, accounts: [{ ...oauth, identityGeneration: 2 }] };
+      return { week: { usedPercent: 0, resetsAt: null }, month: null };
+    },
+  });
+  const key = { id: oauth.accountId, generation: 1, scope: directory.storeScope };
+  assert.equal((await service.accountWeek(key))?.usedPercent, 0);
+  await assert.rejects(service.accountWeek({ ...key, scope: 'elsewhere' }));
+  rotate = true;
+  await assert.rejects(service.accountWeek(key));
+  assert.deepEqual(queried, ['one', 'one']);
+});

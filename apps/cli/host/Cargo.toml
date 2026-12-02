@@ -18,6 +18,7 @@ lingxi-deep-links = { path = "../../../packages/deep-links-rs" }
 host-identity = { path = "../../../packages/host-identity" }
 lingxi-llm-client.workspace = true
 http-client.workspace = true
+provider-usage = { path = "../../../packages/provider-usage", features = ["native-accounts"] }
 configuration-admin = { workspace = true }
 # Single source of truth for the product namespace (config dir/file names, env
 # var names, memory filenames, plugin manifest dir). The CLI routes its runtime

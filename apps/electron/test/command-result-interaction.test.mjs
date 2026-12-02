@@ -69,6 +69,21 @@ test('command result popover anchors above the composer without blocking input o
       });
     });
 
+    for (const [kind, session] of Object.entries(result.sessions)) {
+      assert.equal(session.selected, 'Usage');
+      assert.match(session.usage, /Input tokens[\s\S]+1,500/);
+      assert.match(session.usage, /Output tokens[\s\S]+120/);
+      assert.equal(session.queried, kind === 'oauth' ? 'only-this-account' : null);
+      assert.equal(session.usage.includes('Weekly limit'), kind === 'oauth');
+      if (kind === 'oauth') assert.match(session.usage, /42% used/);
+      assert.match(session.context, /65%/);
+      assert.match(session.info, /Session report/);
+      assert.match(session.info, /API backend[\s\S]*Responses/);
+      assert.match(session.info, /Turns[\s\S]*5/);
+      assert.match(session.info, /3e2a5b80-2281-43f1-8209-01c40d348611/);
+      assert.equal(session.focus, 'prompt');
+      assert.equal(session.overflow, false);
+    }
     for (const viewport of [result.desktop, result.narrow]) {
       assert.equal(viewport.open, true);
       assert.equal(viewport.overflow, false);

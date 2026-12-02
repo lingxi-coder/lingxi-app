@@ -6,7 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+native-accounts = ["dep:core", "dep:secret"]
+
 [dependencies]
+core = { workspace = true, optional = true }
+secret = { workspace = true, optional = true }
 async-trait.workspace = true
 lingxi-llm-client.workspace = true
 serde.workspace = true

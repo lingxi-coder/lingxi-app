@@ -1231,6 +1231,7 @@ dependencies = [
  "plugin",
  "predicates",
  "provider-config",
+ "provider-usage",
  "regex",
  "reqwest",
  "rustix 0.38.44",
@@ -6445,8 +6446,10 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "core",
  "lingxi-llm-client",
  "lingxi-provider-reports",
+ "secret",
  "serde",
  "serde_json",
  "tokio",

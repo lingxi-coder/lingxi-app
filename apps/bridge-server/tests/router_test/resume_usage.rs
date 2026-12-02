@@ -121,3 +121,42 @@ async fn resume_usage_snapshot_crosses_idle_websocket_and_late_usage_stays_filte
         endpoint.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn slash_usage_returns_the_active_sessions_provider_counters() {
+    use lingxi_core::host::{CostSnapshot, SlashDispatchResult, StatusSnapshot};
+    let handle = Arc::new(MockOrchestratorHandle::new());
+    let session_id = uuid::Uuid::new_v4().to_string();
+    handle.set_status_snapshot(StatusSnapshot {
+        session_id: session_id.clone(),
+        model: "shared-model".into(),
+        cwd: "/project".into(),
+        ..Default::default()
+    });
+    handle.set_cost_snapshot(CostSnapshot {
+        input_tokens: 50,
+        cache_read_tokens: 200,
+        cache_creation_tokens: 20,
+        output_tokens: 34,
+        api_calls: 2,
+        ..Default::default()
+    });
+    let router = router_with(handle, Arc::new(MockTaskRegistry { rows: vec![] }));
+    let result = router
+        .dispatch_slash(
+            "/usage --json".into(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let SlashDispatchResult::Handled { display } = result.result else {
+        panic!("usage must not start a model turn")
+    };
+    let report: serde_json::Value = serde_json::from_str(display.string_at("").unwrap()).unwrap();
+    assert_eq!(report["sessionId"], session_id);
+    assert_eq!(report["input"], 270);
+    assert_eq!(report["output"], 34);
+    assert_eq!(report["cacheRead"], 200);
+    assert_eq!(report["calls"], 2);
+    assert!(report["account"].is_null());
+}

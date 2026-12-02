@@ -3835,6 +3835,8 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
           <CommandResultPanel
             key={`${bridge.conversation.sessionKey}:${bridge.conversation.commandResult.id}`}
             item={bridge.conversation.commandResult}
+            usageSource={{ sessionId: activeSessionId ?? '', title: bridge.desktop.sessions.find(s => s.uuid === activeSessionId)?.title,
+              version: bridge.bootstrap?.versions?.app, accountWeek: bridge.providerAccounts?.accountWeek }}
             onClose={() => { bridge.dismissCommandResult(); focusPrompt(); }}
             onDismiss={bridge.dismissCommandResult}
           />

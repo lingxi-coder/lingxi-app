@@ -27,7 +27,38 @@ async function main() {
     await wc.executeJavaScript('document.querySelector("#open").click()'); await delay(50);
     await wc.executeJavaScript('document.querySelector("#outside").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); document.querySelector("#outside").focus(); document.querySelector("#outside").click()'); await delay(50);
     const outside = await wc.executeJavaScript('({ closed: !document.querySelector("[role=dialog]"), focus: document.activeElement.id, acted: document.body.dataset.outsideClicked === "true" })');
-    console.log(JSON.stringify({ desktop, narrow, dismissed, buttonClosed, outside }));
+    const sessions = {};
+    for (const kind of ['oauth', 'api_key']) {
+      const target = new URL(url);
+      target.searchParams.set('session', kind);
+      target.searchParams.set('theme', kind === 'oauth' ? 'light' : 'dark');
+      window.setSize(kind === 'oauth' ? 850 : 390, 790);
+      await window.loadURL(target.href);
+      await wc.executeJavaScript('document.querySelector("#open").click()');
+      for (let i = 0; i < 60 && !(await wc.executeJavaScript('!!document.querySelector("[role=tab][aria-selected=true]")')); i++) await delay(25);
+      if (kind === 'oauth') for (let i = 0; i < 60 && !(await wc.executeJavaScript('!!document.querySelector("meter")')); i++) await delay(25);
+      const visible = () => wc.executeJavaScript('document.querySelector("[role=tabpanel]:not([hidden])").innerText');
+      const usage = await visible();
+      const selected = await wc.executeJavaScript('document.activeElement.textContent');
+      if (screenshotDir) {
+        await wc.executeJavaScript("Promise.all(document.querySelector('[role=dialog]').getAnimations().map(a => a.finished))");
+        await delay(160);
+        const rect = await wc.executeJavaScript("(() => { const {x,y,width,height} = document.querySelector('[role=dialog]').getBoundingClientRect(); return { x: Math.floor(x), y: Math.floor(y), width: Math.ceil(width), height: Math.ceil(height) }; })()");
+        await writeFile(screenshotDir + '/session-' + kind + '.png', (await wc.capturePage(rect)).toPNG());
+      }
+      async function press(keyCode) {
+        wc.sendInputEvent({ type: 'keyDown', keyCode }); wc.sendInputEvent({ type: 'keyUp', keyCode }); await delay(70);
+      }
+      await press('Left');
+      const context = await visible();
+      await press('End');
+      const info = await visible();
+      const queried = await wc.executeJavaScript('document.body.dataset.queried ?? null');
+      const overflow = await wc.executeJavaScript('Array.from(document.querySelectorAll("[role=tabpanel]:not([hidden]), .session-usage-tabs")).some(el => el.scrollWidth > el.clientWidth + 1)');
+      await press('Escape');
+      sessions[kind] = { usage, context, info, selected, queried, overflow, focus: await wc.executeJavaScript('document.activeElement.id') };
+    }
+    console.log(JSON.stringify({ desktop, narrow, dismissed, buttonClosed, outside, sessions }));
   } finally { window.destroy(); }
 }
 main().then(() => app.exit(0), (error) => { console.error(error); app.exit(1); });

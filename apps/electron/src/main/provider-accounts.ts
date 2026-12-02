@@ -508,6 +508,8 @@ export class DesktopProviderAccounts {
     return this.usage.usageAccounts();
   }
 
+  accountWeek(key: import('../../../../packages/usage/model.js').UsageAccountKey) { return this.usage.accountWeek(key); }
+
   queryUsage(query: ReportQuery): Promise<ProviderHistory> { return this.usage.queryUsage(query); }
 
   private async readLimits(account: ProviderAccountMetadata) {

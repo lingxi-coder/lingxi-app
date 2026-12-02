@@ -61,6 +61,7 @@ pub struct ScreenView {
     /// Height of the most recently rendered body viewport. A one-row default
     /// preserves deterministic navigation before the first render.
     viewport_height: Cell<u16>,
+    wrap_width: Cell<Option<u16>>,
     /// Optional tab strip (`(label, body)` pairs). Empty for single-body
     /// screens; non-empty for the `/usage` Usage/Stats screen, where `Tab`
     /// (and `←`/`→`) cycle the active tab and swap [`Self::lines`] to its body.
@@ -68,6 +69,7 @@ pub struct ScreenView {
     /// Index into [`Self::tabs`] of the active tab (`0` when untabbed).
     active_tab: usize,
     is_help: bool,
+    pending_week: Option<tokio::sync::oneshot::Receiver<Option<tui_core::session_usage::Week>>>,
 }
 
 impl ScreenView {
@@ -86,9 +88,11 @@ impl ScreenView {
             focusable: false,
             selected: 0,
             viewport_height: Cell::new(1),
+            wrap_width: Cell::new(None),
             tabs: Vec::new(),
             active_tab: 0,
             is_help: false,
+            pending_week: None,
         }
     }
 
@@ -112,9 +116,11 @@ impl ScreenView {
             focusable: false,
             selected: 0,
             viewport_height: Cell::new(1),
+            wrap_width: Cell::new(None),
             tabs,
             active_tab,
             is_help: false,
+            pending_week: None,
         };
         view.rebuild_tab_lines();
         view
@@ -301,11 +307,6 @@ impl ScreenView {
                     .map(|line| Line::from(line.to_string())),
             );
         }
-        usage_lines.push(Line::from(""));
-        usage_lines.push(Line::from(Span::styled(
-            "Plan usage limits require a Claude.ai subscription.",
-            Style::default().add_modifier(Modifier::DIM),
-        )));
         if !cost.loops.is_empty() {
             usage_lines.push(Line::from(""));
             usage_lines.extend(Self::loops_section_lines(&cost.loops));
@@ -328,6 +329,136 @@ impl ScreenView {
             UsageTab::Stats => 1,
         };
         Self::tabbed("Usage", tabs, default, "tab to switch · esc to close")
+    }
+
+    /// Current-session report. The quota request belongs to this view and is discarded on close.
+    pub fn session_usage(
+        report: &tui_core::session_usage::SessionUsage,
+        cost: &CostSnapshot,
+        title: Option<&str>,
+        version: &str,
+        week: Option<tokio::sync::oneshot::Receiver<Option<tui_core::session_usage::Week>>>,
+    ) -> Self {
+        let mut usage = Vec::new();
+        if let Some(account) = &report.account {
+            if account.auth_kind == lingxi_core::host::provider_accounts::AccountAuthKind::OAuth {
+                usage.push(header(&format!("Weekly limit · {}", account.name)));
+                usage.push(Line::from(if week.is_some() {
+                    "Loading weekly limit…"
+                } else {
+                    "Weekly limit unavailable"
+                }));
+                usage.push(Line::from(""));
+            }
+        }
+        if report.account.is_none() && report.profile.as_deref() == Some("openai-chatgpt") {
+            usage.extend([
+                header("Weekly limit"),
+                Line::from("Weekly limit unavailable"),
+                Line::from(""),
+            ]);
+        }
+        usage.extend([
+            header("Session token usage"),
+            row("Input tokens", &group_digits(report.input)),
+            row("Output tokens", &group_digits(report.output)),
+            row("Cache read", &group_digits(report.cache_read)),
+            row("Cache write", &group_digits(report.cache_write)),
+        ]);
+        if report.reasoning > 0 {
+            usage.push(row("Reasoning", &group_digits(report.reasoning)));
+        }
+        usage.extend([
+            row(
+                "Total tokens",
+                &group_digits(report.input.saturating_add(report.output)),
+            ),
+            row("Model calls", &report.calls.to_string()),
+            row(
+                "API time",
+                &cost::render::format_duration_ms(
+                    u64::try_from(cost.api_duration.as_millis()).unwrap_or(u64::MAX),
+                ),
+            ),
+            row(
+                if report.incomplete_pricing {
+                    "Estimated cost"
+                } else {
+                    "Cost"
+                },
+                &format!("${:.4}", report.cost_usd),
+            ),
+        ]);
+        if !cost.loops.is_empty() {
+            usage.extend(Self::loops_section_lines(&cost.loops));
+        }
+        let context = report
+            .context
+            .as_ref()
+            .filter(|c| c.capacity > 0)
+            .map_or_else(
+                || vec![Line::from("Context window unavailable")],
+                |c| {
+                    Self::context(
+                        &report.model,
+                        &lingxi_core::host::ContextUsageSnapshot {
+                            live_context_tokens: c.used,
+                            max_context_tokens: c.capacity,
+                            breakdown: c.categories.clone(),
+                            ..Default::default()
+                        },
+                    )
+                    .lines
+                },
+            );
+        let mut info = Vec::new();
+        if let Some(title) = title {
+            info.push(row("Title", title));
+        }
+        info.extend([
+            row("Version", version),
+            row("Session ID", &report.session_id),
+            row("Directory", &report.cwd),
+            row("Model", &report.model),
+        ]);
+        if let Some(profile) = &report.profile {
+            info.push(row("Profile", profile));
+        }
+        if let Some(a) = &report.account {
+            info.push(row("Account", &a.name));
+        }
+        if let Some(backend) = &report.backend {
+            info.push(row("API backend", backend));
+        }
+        if let Some(turns) = report.turns {
+            info.push(row("Turns", &group_digits(turns)));
+        }
+        info.push(row("Messages", &report.messages.to_string()));
+        if let Some(c) = &report.context {
+            if c.capacity > 0 {
+                info.push(row(
+                    "Context",
+                    &format!(
+                        "{} / {} tokens",
+                        group_digits(c.used),
+                        group_digits(c.capacity)
+                    ),
+                ));
+            }
+        }
+        let mut view = Self::tabbed(
+            "Usage",
+            vec![
+                ("Context".into(), context),
+                ("Usage".into(), usage),
+                ("Session info".into(), info),
+            ],
+            1,
+            "←/→ switch · ↑/↓ scroll · esc to close",
+        );
+        view.wrap_width.set(Some(80));
+        view.pending_week = week;
+        view
     }
 
     /// Oracle `gl()`: Loops is a Usage *section*, hidden when there are no
@@ -496,6 +627,15 @@ impl ScreenView {
             .join("\n")
     }
 
+    fn paragraph(&self) -> Paragraph<'static> {
+        let lines = Paragraph::new(self.lines.clone());
+        if self.wrap_width.get().is_some() {
+            lines.wrap(ratatui::widgets::Wrap { trim: false })
+        } else {
+            lines
+        }
+    }
+
     fn reveal_selection(&mut self) {
         let height = self.viewport_height.get().max(1);
         if self.selected < self.scroll {
@@ -523,18 +663,18 @@ impl Renderable for ScreenView {
         let inner = block.inner(area);
         self.viewport_height.set(inner.height.max(1));
         block.render(area, buf);
-        Paragraph::new(self.lines.clone())
-            .scroll((self.scroll, 0))
-            .render(inner, buf);
+        if self.wrap_width.get().is_some() {
+            self.wrap_width.set(Some(inner.width.max(1)));
+        }
+        self.paragraph().scroll((self.scroll, 0)).render(inner, buf);
     }
 
-    /// Body lines + the border rows (the paragraph never soft-wraps, so the
-    /// height is width-independent). The bottom viewport clamps this to its
-    /// maximum, and the body scrolls within what it gets.
-    fn desired_height(&self, _width: u16) -> u16 {
-        u16::try_from(self.lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_add(2)
+    /// Include wrapped rows so a long session ID or working directory remains readable.
+    fn desired_height(&self, width: u16) -> u16 {
+        let rows = self.wrap_width.get().map_or(self.lines.len(), |_| {
+            self.paragraph().line_count(width.saturating_sub(2).max(1))
+        });
+        u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2)
     }
 
     fn cursor_pos(&self, area: Rect) -> Option<(u16, u16)> {
@@ -567,9 +707,65 @@ impl BottomPaneView for ScreenView {
             }
         }
     }
+    fn needs_redraw(&self) -> bool {
+        self.pending_week.is_some()
+    }
+
+    fn handle_tick(&mut self, _now: std::time::Instant) -> ViewOutcome {
+        if let Some(receiver) = self.pending_week.as_mut() {
+            use tokio::sync::oneshot::error::TryRecvError;
+            let result = match receiver.try_recv() {
+                Err(TryRecvError::Empty) => return ViewOutcome::Pending,
+                Ok(value) => value,
+                Err(TryRecvError::Closed) => None,
+            };
+            self.pending_week = None;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            let text = result
+                .filter(|week| {
+                    (0.0..=100.0).contains(&week.used_percent)
+                        && week
+                            .resets_at
+                            .is_none_or(|ms| u128::try_from(ms).is_ok_and(|reset| reset > now))
+                })
+                .map_or_else(
+                    || "Weekly limit unavailable".to_string(),
+                    |week| {
+                        let count = (week.used_percent / 5.0).round() as usize;
+                        let reset = llm_runtime::model::rate_limit::format_reset_time(
+                            week.resets_at.map(|ms| ms / 1000),
+                            true,
+                            true,
+                        );
+                        format!(
+                            "{}{}  {}% used{}",
+                            "━".repeat(count),
+                            "─".repeat(20 - count),
+                            week.used_percent,
+                            reset.map_or_else(String::new, |time| format!(" · resets {time}"))
+                        )
+                    },
+                );
+            self.tabs[1].1[1] = Line::from(text);
+            if self.active_tab == 1 {
+                let scroll = self.scroll;
+                self.rebuild_tab_lines();
+                self.scroll = scroll;
+            }
+        }
+        ViewOutcome::Pending
+    }
+
     /// Route a key: scroll keys move the window, `Esc`/bare `q` close.
     fn handle_key(&mut self, key: KeyEvent) -> ViewOutcome {
-        let max = u16::try_from(self.lines.len().saturating_sub(1)).unwrap_or(u16::MAX);
+        let visual_rows = self
+            .wrap_width
+            .get()
+            .map_or(self.lines.len(), |width| self.paragraph().line_count(width));
+        let max = u16::try_from(visual_rows.saturating_sub(1)).unwrap_or(u16::MAX);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => ViewOutcome::Cancelled,
             // Tab / ←/→ cycle the active tab on a tabbed screen (the `/usage`
@@ -739,6 +935,18 @@ fn header(text: &str) -> Line<'static> {
         text.to_string(),
         Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
     ))
+}
+
+fn group_digits(n: u64) -> String {
+    let digits = n.to_string();
+    let mut result = String::new();
+    for (index, digit) in digits.bytes().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            result.push(',');
+        }
+        result.push(char::from(digit));
+    }
+    result
 }
 
 fn row(key: &str, label: &str) -> Line<'static> {
@@ -1428,6 +1636,71 @@ mod tests {
         assert!(text.contains("Total code changes:"), "{text}");
         assert!(text.contains("Usage by model:"), "{text}");
         assert!(text.contains("claude-opus-4-8:"), "{text}");
+    }
+
+    #[test]
+    fn current_session_usage_changes_tabs_while_its_official_week_loads() {
+        use lingxi_core::host::provider_accounts::AccountAuthKind;
+        use tui_core::session_usage::{AccountSelection, Context, SessionUsage, Week};
+        let report = SessionUsage {
+            schema: "lingxi.session-usage.v1",
+            session_id: "this-session".into(),
+            cwd: "/work".into(),
+            model: "example".into(),
+            profile: Some("openai-chatgpt".into()),
+            messages: 4,
+            turns: Some(2),
+            backend: Some("Responses".into()),
+            input: 1500,
+            output: 100,
+            cache_read: 1000,
+            cache_write: 5,
+            reasoning: 10,
+            calls: 2,
+            api_seconds: 1.2,
+            cost_usd: 0.3,
+            incomplete_pricing: false,
+            context: Some(Context {
+                used: 300,
+                capacity: 1000,
+                categories: vec![],
+            }),
+            account: Some(AccountSelection {
+                id: "account".into(),
+                generation: 2,
+                scope: "test".into(),
+                name: "Work".into(),
+                auth_kind: AccountAuthKind::OAuth,
+            }),
+        };
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let mut view = ScreenView::session_usage(
+            &report,
+            &CostSnapshot::default(),
+            Some("Example"),
+            "1.0",
+            Some(receive),
+        );
+        assert!(view.body_text().contains("Weekly limit · Work"));
+        assert!(view.body_text().contains("1,500"));
+        view.handle_key(KeyEvent::from(KeyCode::Left));
+        assert!(view.body_text().contains("30%"));
+        send.send(Some(Week {
+            used_percent: 42.0,
+            resets_at: None,
+        }))
+        .unwrap();
+        view.handle_tick(std::time::Instant::now());
+        assert!(view.body_text().contains("30%"));
+        view.handle_key(KeyEvent::from(KeyCode::Right));
+        assert!(view.body_text().contains("42% used"));
+        view.handle_key(KeyEvent::from(KeyCode::Right));
+        assert!(view.body_text().contains("this-session") && view.body_text().contains("/work"));
+        let mut api = report;
+        api.account.as_mut().unwrap().auth_kind = AccountAuthKind::ApiKey;
+        let view = ScreenView::session_usage(&api, &CostSnapshot::default(), None, "1.0", None);
+        assert!(!view.body_text().contains("Weekly limit"));
+        assert!(view.body_text().contains("Output tokens"));
     }
 
     #[test]

@@ -2464,6 +2464,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
     // drivers for the real store-key / device-flow / browser sign-in
     // effects, wired below.
     let connect_key_store = tui_build.runtime.credentials.clone();
+    let usage_accounts = cli_usage_accounts(crate::run::lingxi_home_dir(), &tui_build.runtime);
     // (`!` bash mode) Sandboxed bash runner for `!`-prefixed commands, cloned
     // before `tui_build` is consumed — same convention as the clusters above.
     let bash_runner = tui_build.runtime.bash_runner.clone();
@@ -4249,6 +4250,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
             permission_rx,
             ask_user_question_rx,
             computer_access_rx,
+            Some(usage_accounts),
             Some(subscription),
             Some(status_line),
             Some(fusion_settings),
@@ -4858,6 +4860,52 @@ fn command_describe_request(
             .expect("command object");
     }
     input
+}
+
+fn cli_usage_accounts(
+    home: std::path::PathBuf,
+    engine: &harness_runtime::desktop::DesktopRuntime,
+) -> tui::session::UsageAccounts {
+    let credentials = engine.credentials.clone();
+    let services = engine.audio_provider_services().0;
+    let live = tui_core::session_usage::LiveSession {
+        state: engine.orchestrator.session(),
+        backend: Box::new(move |profile| {
+            services
+                .profile_is_current(profile)
+                .then(|| provider_usage::native_accounts::backend(&services.snapshot(), profile))
+                .flatten()
+        }),
+    };
+    use harness_runtime::provider_accounts::{account_store_scope, load_account_snapshot};
+    use provider_usage::native_accounts::{read_limits, selected, Selection};
+    let scope = account_store_scope(
+        &home,
+        &format!("{:?}", credentials.account_storage_backend()),
+    );
+    let directory = std::sync::Arc::new(move || load_account_snapshot(&home, &scope).ok());
+    let read_directory = directory.clone();
+    let runtime = tokio::runtime::Handle::current();
+    tui::session::UsageAccounts {
+        directory,
+        live,
+        week: Box::new(move |key| {
+            let credentials = credentials.clone();
+            let directory = read_directory.clone();
+            let (mut send, receive) = tokio::sync::oneshot::channel();
+            runtime.spawn(async move {
+            let read = async {
+                let request = Selection { account_id: key.id, identity_generation: key.generation, store_scope: key.scope };
+                let account = selected(&directory()?, &request).ok()?;
+                let limits = read_limits(&account, &credentials).await.ok()?;
+                selected(&directory()?, &request).ok()?;
+                serde_json::from_value(limits.get("week")?.clone()).ok()
+            };
+            tokio::select! { _ = send.closed() => {}, week = read => { let _ = send.send(week); } }
+        });
+            receive
+        }),
+    }
 }
 
 async fn described_tui_commands(

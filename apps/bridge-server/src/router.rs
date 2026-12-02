@@ -791,6 +791,7 @@ pub struct EngineCommandRouter {
     team_registry: Option<Arc<dyn lingxi_core::host::team_registry::TeamRegistryHandle>>,
     /// Shared runtime catalog used by account-aware model routes.
     catalog_registry: harness_runtime::desktop::FusionCatalogRegistry,
+    usage_session: Option<tui_core::session_usage::LiveSession>,
     provider_account_store: Option<Arc<harness_runtime::provider_accounts::ProviderAccountStore>>,
     provider_account_update_lock:
         tokio::sync::Mutex<Option<lingxi_core::host::provider_accounts::AccountSnapshot>>,
@@ -915,6 +916,35 @@ impl EngineCommandRouter {
         raw: &Utf16JsonProjection,
     ) -> Option<lingxi_core::host::SlashDispatchResult> {
         let parsed = parse_slash_command(raw)?;
+        if source_text_eq_ascii(&parsed.name, "usage") {
+            let args = parsed.raw_args.string_at("")?.trim();
+            if args == "--json" || args.starts_with("--json ") {
+                let route = args
+                    .strip_prefix("--json ")
+                    .and_then(|s| serde_json::from_str(s).ok());
+                let injected = self.provider_account_update_lock.lock().await.clone();
+                let directory = match (injected, &self.provider_account_store) {
+                    (Some(snapshot), _) => Some(snapshot),
+                    (None, Some(store)) => store.snapshot().await.ok(),
+                    _ => None,
+                };
+                let report = tui_core::session_usage::SessionUsage::read(
+                    self.handle.as_ref(),
+                    directory.as_ref(),
+                    route.as_ref(),
+                    self.usage_session.as_ref(),
+                )
+                .await;
+                let display = match report {
+                    Ok((report, _)) => serde_json::to_string(&report)
+                        .unwrap_or_else(|_| "Session usage unavailable".into()),
+                    Err(message) => message.to_owned(),
+                };
+                return Some(lingxi_core::host::SlashDispatchResult::Handled {
+                    display: display.into(),
+                });
+            }
+        }
         if source_text_eq_ascii(&parsed.name, "diff") {
             let focus = parsed.raw_args;
             let prompt: Utf16JsonProjection = if source_text_is_empty(&focus) {
@@ -1485,6 +1515,7 @@ impl EngineCommandRouter {
             team_registry: None,
             catalog_registry: harness_runtime::desktop::FusionCatalogRegistry::default(),
             provider_account_store: None,
+            usage_session: None,
             provider_account_update_lock: tokio::sync::Mutex::new(None),
             realtime_audio: None,
             media_cloud_audio: None,
@@ -1709,6 +1740,12 @@ impl EngineCommandRouter {
         }
     }
 
+    pub fn with_usage_session(mut self, session: tui_core::session_usage::LiveSession) -> Self {
+        self.usage_session = Some(session);
+        self
+    }
+
+    #[must_use]
     pub fn with_provider_account_store(
         mut self,
         store: Arc<harness_runtime::provider_accounts::ProviderAccountStore>,

@@ -61,3 +61,43 @@
 @media (prefers-contrast: more) {
   .command-utility-popover { border-color: var(--command-text-muted); }
 }
+
+.session-usage { font-size: .8125rem; }
+.session-usage-tabs { position: sticky; top: 0; z-index: 1; display: flex; gap: .375rem; padding-block: .35rem .5rem; background: var(--command-surface); }
+.session-usage-tabs button, .session-usage-week-status button { appearance: none; border: 0; border-radius: .45rem; padding: .45rem .7rem; background: transparent; color: var(--command-text-muted); font: inherit; cursor: pointer; }
+.session-usage-tabs button { position: relative; }
+.session-usage-tabs button[aria-selected="true"] { background: var(--command-surface-muted); color: var(--command-text); }
+.session-usage-tabs button[aria-selected="true"]::after { content: ''; position: absolute; bottom: .12rem; left: 40%; right: 40%; border-block-end: 2px solid currentColor; }
+.session-usage-tabs button:focus-visible, .session-usage-week-status button:focus-visible { outline: none; background: var(--command-text); color: var(--command-surface); }
+.session-usage section[role=tabpanel] { padding-block: .25rem; }
+.session-usage section[role=tabpanel]:focus-visible { outline: none; background: var(--command-surface-muted); }
+.session-usage-week { padding: .65rem 0 1rem; border-bottom: 1px solid var(--command-ring); }
+.session-usage-week h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: .65rem; margin: 0 0 .65rem; font-size: .875rem; }
+.session-usage-week h3 span, .session-usage-week small, .session-usage-week-status, .session-usage-tokens span, .session-usage-context-summary span, .session-usage-rows dt { color: var(--command-text-muted); font-weight: 400; }
+.session-usage-meter, .session-usage-week-status { display: flex; align-items: center; gap: .8rem; }
+.session-usage-meter meter { flex: 1; min-width: 2rem; height: .5rem; border: 0; border-radius: 1rem; background: var(--command-surface-muted); appearance: none; }
+.session-usage-meter meter::-webkit-meter-bar { height: .5rem; background: var(--command-surface-muted); border: 0; }
+.session-usage-meter meter::-webkit-meter-optimum-value { border-radius: 1rem; background: var(--command-accent); }
+.session-usage-week small { display: block; margin-top: .4rem; }
+.session-usage-week-status button { text-decoration: underline; }
+.session-usage-tokens { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .6rem; padding: .85rem 0 1rem; }
+.session-usage-tokens span, .session-usage-tokens strong { display: block; }
+.session-usage-tokens strong, .session-usage-context-summary strong { font-size: clamp(1.15rem, 3.5vw, 1.65rem); font-weight: 580; letter-spacing: -.035em; line-height: 1.35; }
+.session-usage-tokens strong, .session-usage-meter strong, .session-usage-rows dd, .session-usage-context-summary { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.session-usage-rows { margin: 0; user-select: text; }
+.session-usage-rows > div { display: grid; grid-template-columns: minmax(5.5rem, .8fr) minmax(0, 1.6fr); gap: .8rem; align-items: baseline; padding-block: .45rem; border-top: 1px solid var(--command-ring); }
+.session-usage-rows dd { margin: 0; text-align: end; }
+.session-usage-context-summary { display: flex; flex-wrap: wrap; gap: .65rem; align-items: baseline; margin: .75rem 0; }
+.session-usage-context-bar { display: flex; overflow: hidden; min-height: .5rem; margin-bottom: .85rem; background: var(--command-surface-muted); border-radius: 1rem; }
+.session-usage-context-bar i { display: block; background: var(--command-accent); }
+.session-usage-context-bar [data-category=free_space] { background: var(--command-surface-muted); }
+.session-usage-context-bar [data-category=system_tools], .session-usage-context-bar [data-category=mcp_tools] { background: #69999b; }
+.session-usage-context-bar [data-category=skills], .session-usage-context-bar [data-category=memory_files] { background: #a18ac0; }
+.session-usage-context-bar [data-category=autocompact_buffer] { background: #9d9ca0; }
+@media (forced-colors: active) {
+  .session-usage-tabs button:focus-visible, .session-usage [role=tabpanel]:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+.command-utility-popover:has(.session-usage) { max-height: min(36.5rem, var(--command-available-height, calc(100dvh - 180px))); }
+@media (max-width: 480px) {
+  .session-usage-rows > div { grid-template-columns: minmax(7rem, 1fr) minmax(0, 1.2fr); }
+}

@@ -20,6 +20,8 @@ use std::{
 };
 
 pub mod codex;
+#[cfg(feature = "native-accounts")]
+pub mod native_accounts;
 
 const DAY: u64 = 86_400;
 const MAX_INPUT: u64 = 16_384;

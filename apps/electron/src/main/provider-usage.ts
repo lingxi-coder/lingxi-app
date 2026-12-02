@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { reportingProvider } from '../../../firebase/src/usage-providers.mjs';
 import type {
-  AccountLimitWindows,
+  AccountLimitWindows, UsageAccountKey,
   ProviderHistory,
   ReportQuery,
   UsageProvider,
@@ -100,6 +100,19 @@ export class DesktopProviderUsage {
             .digest('hex')
         : null,
     }));
+  }
+
+  async accountWeek(key: UsageAccountKey) {
+    const select = (directory: ProviderAccountSnapshot) => {
+      const account = directory.accounts.find(a => a.accountId === key?.id && a.identityGeneration === key.generation
+        && a.enabled && a.authKind === 'oauth' && a.credentialRef.storeScope === key.scope);
+      if (!account || directory.storeScope !== key.scope) throw new Error('Account changed.');
+      return account;
+    };
+    const account = select(await this.options.directory());
+    const result = await this.options.limits(account);
+    select(await this.options.directory());
+    return result.week;
   }
 
   async usageAccounts(): Promise<Pick<UsageReport, 'accounts' | 'providers' | 'providersUnavailable'>> {

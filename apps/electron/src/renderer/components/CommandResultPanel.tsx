@@ -3,6 +3,7 @@ import { useI18n } from '../i18n/useI18n';
 import { useEffect, useLayoutEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { commandName, commandPresentation, type CommandRunItem } from '../model/runItem';
 import { useT } from '../theme/ThemeContext';
+import { SessionUsage, parseSessionUsage, type UsagePanelSource } from './SessionUsage';
 import { CommandBody } from './CommandOutput';
 import { Icon } from './Icon';
 import { CommandIcon } from './CommandIdentity';
@@ -11,8 +12,8 @@ import { commandPaletteColor } from './commandPaletteIcons';
 const useBrowserLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 /** Ephemeral utility output, intentionally independent of the conversation transcript. */
-export function CommandResultPanel({ item, onClose, onDismiss = onClose }: {
-  item: CommandRunItem; onClose(): void; onDismiss?(): void;
+export function CommandResultPanel({ item, onClose, onDismiss = onClose, usageSource }: {
+  item: CommandRunItem; usageSource?: UsagePanelSource; onClose(): void; onDismiss?(): void;
 }) {
   const t = useT();
   useI18n();
@@ -20,6 +21,7 @@ export function CommandResultPanel({ item, onClose, onDismiss = onClose }: {
   const [maxHeight, setMaxHeight] = useState(448);
   const titleId = useId();
   const presentation = commandPresentation(item);
+  const report = !item.isError && commandName(item) === 'usage' ? parseSessionUsage(item.output) : null;
   const commandColor = commandPaletteColor(item.name, t.dark);
   useBrowserLayoutEffect(() => {
     const anchor = ref.current?.parentElement;
@@ -60,16 +62,16 @@ export function CommandResultPanel({ item, onClose, onDismiss = onClose }: {
         <CommandIcon command={item.name} size={28} />
         <div className="command-utility-heading">
           <h2 id={titleId} data-error={item.isError || undefined}>
-            {item.isError && <Icon name="shieldAlert" size={17} />}{presentation.title}
+            {item.isError && <Icon name="shieldAlert" size={17} />}{report ? tr('su_session_usage') : presentation.title}
           </h2>
           <p>{item.name || tr("slash_command_output_title")}</p>
         </div>
         <button type="button" aria-label={tr("desktop_ui_close_command")} onClick={onClose}><Icon name="x" size={18} /></button>
       </header>
-      <div className="command-utility-content" role={item.isError ? 'alert' : undefined} aria-live={item.isError ? undefined : 'polite'} data-error={item.isError || undefined}>
-        <CommandBody item={item} />
+      <div className="command-utility-content" role={item.isError ? 'alert' : undefined} aria-live={item.isError || report ? undefined : 'polite'} data-error={item.isError || undefined}>
+        {report ? <SessionUsage report={report} source={usageSource} /> : <CommandBody item={item} />}
       </div>
-      <footer className="command-utility-footer">{tr('slash_result_temporary')}</footer>
+      {!report && <footer className="command-utility-footer">{tr('slash_result_temporary')}</footer>}
     </div>
   );
 }

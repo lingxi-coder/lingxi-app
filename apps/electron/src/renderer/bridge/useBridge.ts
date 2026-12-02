@@ -2,6 +2,7 @@ import type { SessionMetadataSelection } from '../../shared/sessionWorkspace.js'
 import { EMPTY_TRANSCRIPT_HISTORY, initialHistory, recentTranscript, type SessionHistoryPreview, type SessionResumePreview } from '../../shared/sessionHistory.js';
 import { prependHistory } from './conversation.js';
 import { prependRuntimeHistory } from './runtimeCenterState.js';
+import { desktopCommandIsShadowed } from './slashDispatch';
 import type { ProviderAccountsApi } from '../../shared/providerAccounts';
 import { COMPACT_DURING_TURN, isCompactTurnRejection } from './compactRejection';
 import type { NativeRealtimeAudioCommand, NativeRealtimeAudioState } from '../../shared/realtimeAudio.js';
@@ -1587,7 +1588,8 @@ export function useBridge(): UseBridge {
     const command = raw.trim();
     const sessionId = activeSessionIdRef.current;
     if (sessionLoadingRef.current || !host || !sessionId || !command.startsWith('/')) return false;
-    if (isSideQuestionCommand(command, runtimeStatesRef.current.get(sessionId)?.desktop.slashCommands ?? [])) {
+    const catalog = runtimeStatesRef.current.get(sessionId)?.desktop.slashCommands ?? [];
+    if (isSideQuestionCommand(command, catalog)) {
       const turnId = ++nextSideQuestionTurn.current;
       if (onTerminal) slashCommandTerminals.current.register(sessionId, turnId, onTerminal);
       const turns = sideQuestionTurns.current.get(sessionId) ?? new Set<number>();
@@ -1623,7 +1625,8 @@ export function useBridge(): UseBridge {
       conversation: beginSlashCommand(state.conversation, command),
     }));
     try {
-      await host.command(sessionId, { type: 'run_slash_command', raw: command, images, turn_id: turnId });
+      const wireCommand = command.toLowerCase() === '/usage' && !desktopCommandIsShadowed(command, catalog) ? '/usage --json' : command;
+      await host.command(sessionId, { type: 'run_slash_command', raw: wireCommand, images, turn_id: turnId });
     } catch (cause) {
       slashCommandTerminals.current.observe(sessionId, {
         type: 'slash_command_result', turn_id: turnId, display: messageFrom(cause), is_error: true,

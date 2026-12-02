@@ -235,6 +235,7 @@ export class SessionRuntime {
   private disposed = false;
   private restartChain: Promise<void> = Promise.resolve();
   private generation = 0;
+  private usageRoute?: { generation: number; sessionId: string; selection: Pick<import('../shared/providerAccounts.js').ProviderAccountRouting, 'model' | 'selectedAccountId' | 'identityGeneration'> };
   private desiredRunning = false;
   private recoveryEpoch = 0;
   private recoveryTimer: NodeJS.Timeout | undefined;
@@ -1751,7 +1752,9 @@ export class SessionRuntime {
     this.pendingSlashCommands.set(turnId, pending);
     this.notifyActivityChanged();
     try {
-      client.sendCommand(command);
+      const route = this.usageRoute;
+      client.sendCommand(command.raw === '/usage --json' && route?.generation === this.generation && route.sessionId === this.sessionId
+        ? { ...command, raw: command.raw + ' ' + JSON.stringify(route.selection) } : command);
     } catch (error) {
       this.finishPendingSlashCommand(turnId, pending);
       throw error;
@@ -2841,8 +2844,14 @@ export class SessionRuntime {
         this.installAudioSessionContext(client, generation, event);
         return;
       }
+      if (event.type === 'session_started' || event.type === 'session_resumed' || event.type === 'session_ended' || event.type === 'model_changed') this.usageRoute = undefined;
       if (event.type === 'provider_account_routing') {
-        try { this.opts.onProviderAccountRouting?.(parseProviderAccountRouting(JSON.parse(event.event_json))); }
+        try {
+          const parsed = parseProviderAccountRouting(JSON.parse(event.event_json));
+          const { model, selectedAccountId, identityGeneration } = parsed;
+          this.usageRoute = { generation, sessionId: this.sessionId, selection: { model, selectedAccountId, identityGeneration } };
+          this.opts.onProviderAccountRouting?.(parsed);
+        }
         catch { this.diagnostics.add('warn', 'host', 'Invalid account routing event was ignored.'); }
         return;
       }

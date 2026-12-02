@@ -2837,6 +2837,20 @@ pub async fn assemble_with_account_credentials(
     )
     .with_cron_firer(cron_firer)
     .with_session_cron(runtime.session_lifecycle.cron_scheduler.clone())
+    .with_usage_session({
+        let services = runtime.audio_provider_services().0;
+        tui_core::session_usage::LiveSession {
+            state: runtime.orchestrator.session(),
+            backend: Box::new(move |profile| {
+                services
+                    .profile_is_current(profile)
+                    .then(|| {
+                        provider_usage::native_accounts::backend(&services.snapshot(), profile)
+                    })
+                    .flatten()
+            }),
+        }
+    })
     .with_provider_account_store(provider_account_store, initial_account_snapshot)
     .with_catalog_registry(runtime.catalog_registry.clone())
     .with_provider_model_catalog_listings(provider_model_catalog_listings)

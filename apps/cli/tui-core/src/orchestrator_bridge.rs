@@ -437,6 +437,8 @@ pub enum TurnEvent {
         /// `anthropic-ratelimit-unified-7d-reset` (Unix-epoch seconds).
         seven_day_resets_at: Option<u64>,
     },
+    /// Identity of the account selected for the current model call.
+    UsageRoute(crate::session_usage::RecentRoute),
     /// A one-off system notice for the transcript, fired by an app-level
     /// async effect that isn't itself a turn (e.g. a settings picker's
     /// secret/settings save or test-search result). NOT emitted by
@@ -1047,6 +1049,19 @@ impl OutputStream for BridgeOutputStream {
             upgrade_paths: upgrade_paths.map(<[String]>::to_vec),
             credits_required,
         });
+    }
+
+    async fn emit_provider_account_routing(
+        &self,
+        event: &lingxi_core::host::provider_accounts::ProviderAccountRoutingEvent,
+    ) {
+        let _ = self
+            .tx
+            .send(TurnEvent::UsageRoute(crate::session_usage::RecentRoute {
+                model: event.model.clone(),
+                selected_account_id: event.selected_account_id.clone(),
+                identity_generation: event.identity_generation,
+            }));
     }
 
     async fn emit_raw_utilization(

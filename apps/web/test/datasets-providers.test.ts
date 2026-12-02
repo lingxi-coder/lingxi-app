@@ -948,6 +948,21 @@ scenario('a failed cloud report is retried as the same report, whatever the serv
   assert.match(page.text(), /The report is published/u);
 });
 
+// ---------------------------------------------------------------------------------------------------- an IPv6-only host
+
+scenario("Supabase's direct host, which has only an IPv6 address, points to the session pooler before anything is sent", async context => {
+  withDom(context);
+  const { api } = fake({ desktop: false });
+  const page = await mount(still, workspace(api));
+  await page.click(page.button('+Add provider'));
+  const hint = /Supabase's direct host has only an IPv6 address.*Session pooler host under Connect/u;
+  assert.doesNotMatch(page.text(), hint);
+  await page.type(inputIn(fieldOf(page, 'Host')), 'db.ujzrsrkvculdvkicgftv.supabase.co');
+  assert.match(page.text(), hint);
+  await page.type(inputIn(fieldOf(page, 'Host')), 'aws-0-us-west-1.pooler.supabase.com');
+  assert.doesNotMatch(page.text(), hint);
+});
+
 // ---------------------------------------------------------------------------------------------------- the CA certificate
 
 const certificateBox = (page: Page) => inputIn(fieldOf(page, 'CA certificate'), 'textarea');

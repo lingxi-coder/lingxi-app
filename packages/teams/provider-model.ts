@@ -246,7 +246,7 @@ export function partitionsOffered(input: { live: boolean; backing?: { partition?
 // ------------------------------------------------------------------------------------------------------ errors
 
 /** How a failed live read or provider call reads to a person. */
-export type LiveFailure = 'offline' | 'host' | 'access' | 'query' | 'gone' | 'busy' | 'disabled' | 'credential' | 'address' | 'other';
+export type LiveFailure = 'offline' | 'host' | 'unreachable' | 'access' | 'query' | 'gone' | 'busy' | 'disabled' | 'credential' | 'address' | 'other';
 
 /**
  * The service names a query's refusal in lower case (`invalid_query`, `provider_unavailable`), and the Desktop's own errors in upper case:
@@ -256,7 +256,8 @@ export type LiveFailure = 'offline' | 'host' | 'access' | 'query' | 'gone' | 'bu
 export function liveFailure(code: string): LiveFailure {
   switch (code.toUpperCase()) {
     case 'OWNER_OFFLINE': case 'PROVIDER_OFFLINE': return 'offline';
-    case 'DATA_HOST_UNAVAILABLE': case 'PROVIDER_UNAVAILABLE': case 'CREDENTIAL_STORE_UNAVAILABLE': return 'host';
+    case 'DATA_HOST_UNAVAILABLE': case 'CREDENTIAL_STORE_UNAVAILABLE': return 'host';
+    case 'PROVIDER_UNAVAILABLE': return 'unreachable';
     case 'DATA_ACCESS_REQUIRED': case 'PROVIDER_DENIED': case 'LIVE_GRANT_CHANGED': case 'INVALID_SESSION': case 'SIGN_IN_REQUIRED': return 'access';
     case 'INVALID_QUERY': case 'LIMIT_EXCEEDED': case 'PROJECTION_EXCEEDS_GRANT': case 'UNSUPPORTED_BY_PROVIDER': case 'PARTITION_EMPTY': case 'SCAN_BUDGET_EXCEEDED': return 'query';
     case 'PROVIDER_NOT_FOUND': case 'DATA_NOT_FOUND': case 'NOT_LIVE_DATASET': return 'gone';
@@ -269,12 +270,15 @@ export function liveFailure(code: string): LiveFailure {
   }
 }
 
-export type ProviderFailure = 'inUse' | 'host' | 'keychain' | 'invalid' | 'conflict' | 'gone' | 'busy' | 'disabled' | 'address' | 'credential' | 'plane' | 'other';
+export type ProviderFailure = 'inUse' | 'host' | 'unreachable' | 'ipv6' | 'keychain' | 'invalid' | 'conflict' | 'gone' | 'busy' | 'disabled' | 'address' | 'credential' | 'plane' | 'other';
 
 export function providerFailure(code: string): ProviderFailure {
   switch (code.toUpperCase()) {
     case 'PROVIDER_IN_USE': return 'inUse';
-    case 'DATA_HOST_UNAVAILABLE': case 'PROVIDER_UNAVAILABLE': return 'host';
+    case 'DATA_HOST_UNAVAILABLE': return 'host';
+    // The database did not answer; the Desktop names a host that has only IPv6 addresses its network cannot reach.
+    case 'PROVIDER_UNAVAILABLE': return 'unreachable';
+    case 'PROVIDER_IPV6_ONLY': return 'ipv6';
     case 'CREDENTIAL_STORE_UNAVAILABLE': return 'keychain';
     case 'INVALID_INPUT': case 'INVALID_DATA_REQUEST': return 'invalid';
     case 'DATA_CONFLICT': return 'conflict';
@@ -287,6 +291,14 @@ export function providerFailure(code: string): ProviderFailure {
     case 'USE_OPEN_LIVE': case 'USE_QUERY_LIVE': case 'USE_PREPARE_CAPTURE': case 'USE_CAPTURE_REPORT': return 'other';
     default: return 'other';
   }
+}
+
+/**
+ * Supabase's direct connection host, `db.<project ref>.supabase.co`, has an IPv6 address only: the cloud plane and a network without
+ * IPv6 cannot reach it, and its session pooler can.
+ */
+export function supabaseDirectHost(host: string): boolean {
+  return /^db\.[a-z0-9]+\.supabase\.co\.?$/iu.test(host.trim());
 }
 
 // ------------------------------------------------------------------------------------------------------ the provider form

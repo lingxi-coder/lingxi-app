@@ -13,7 +13,7 @@ import { dataText, type DataKey, type DataText } from './data-text.js';
 import { useTeamsText } from './i18n.js';
 import {
   caProblem, canPage, columnKind, connectionOf, filterOps, filterValue, formDefaults, gridQuery, isSupported, keyCandidates, liveFailure, missingFields,
-  partitionCandidates, providerFailure, registerDraftOf, registerInput, registerProblem, supportedColumns, withColumns, withoutSecrets,
+  partitionCandidates, providerFailure, registerDraftOf, registerInput, registerProblem, supabaseDirectHost, supportedColumns, withColumns, withoutSecrets,
   type ColumnKind, type FilterOp, type FormValues, type GridFilter, type GridSort, type ProviderNode, type RegisterDraft,
 } from './provider-model.js';
 
@@ -21,11 +21,11 @@ const STATE_KEYS = {
   online: 'state_online', offline: 'state_offline', disabled: 'state_disabled', elsewhere: 'state_elsewhere', unregistered: 'state_unregistered',
 } as const satisfies Record<ProviderNode['state'], DataKey>;
 const FAILURE_KEYS = {
-  inUse: 'e_in_use', host: 'e_host', keychain: 'e_keychain', invalid: 'e_invalid', conflict: 'e_conflict', gone: 'e_gone', busy: 'e_busy', disabled: 'e_disabled',
+  inUse: 'e_in_use', host: 'e_host', unreachable: 'e_unreachable', ipv6: 'e_ipv6', keychain: 'e_keychain', invalid: 'e_invalid', conflict: 'e_conflict', gone: 'e_gone', busy: 'e_busy', disabled: 'e_disabled',
   address: 'e_address', credential: 'e_credential', plane: 'e_plane', other: 'e_other',
 } as const satisfies Record<ReturnType<typeof providerFailure>, DataKey>;
 const LIVE_KEYS = {
-  offline: 'l_offline', host: 'l_host', access: 'l_access', query: 'l_query', gone: 'l_gone', busy: 'l_busy', disabled: 'l_disabled', credential: 'l_credential',
+  offline: 'l_offline', host: 'l_host', unreachable: 'l_unreachable', access: 'l_access', query: 'l_query', gone: 'l_gone', busy: 'l_busy', disabled: 'l_disabled', credential: 'l_credential',
   address: 'l_address', other: 'l_other',
 } as const satisfies Record<ReturnType<typeof liveFailure>, DataKey>;
 const TABLE_KIND_KEYS = {
@@ -213,8 +213,9 @@ function certificateProblem(values: FormValues, d: DataText): string | undefined
 }
 
 /** The hints under a field: examples of what to enter, and what becomes of a credential on each plane. */
-function fieldHints(form: ProviderForm, field: ProviderFormField, plane: ProviderPlane, d: DataText): string[] {
+function fieldHints(form: ProviderForm, field: ProviderFormField, plane: ProviderPlane, d: DataText, value?: FormValues[string]): string[] {
   const hints: string[] = [];
+  if (field.name === 'host' && typeof value === 'string' && supabaseDirectHost(value)) hints.push(d('h_supabase_direct'));
   if (form.kind === 'objects' && field.name === 'endpoint') hints.push(d('h_endpoint'));
   if (form.kind === 'objects' && field.name === 'region') hints.push(d('h_region'));
   if (field.name === 'ca') hints.push(d('h_ca'));
@@ -297,7 +298,7 @@ function ProviderFields({ form, fields, values, plane, busy, d, onChange, onPick
     return <label key={field.name}>{label}{field.required && <span aria-hidden="true"> *</span>}
       <input type={field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text'} autoComplete="off" spellCheck={false}
         value={typeof value === 'string' ? value : ''} disabled={busy} onChange={event => onChange(field.name, event.currentTarget.value)} />
-      {fieldHints(form, field, plane, d).map(hint => <span key={hint} className="tw-hint">{hint}</span>)}
+      {fieldHints(form, field, plane, d, value).map(hint => <span key={hint} className="tw-hint">{hint}</span>)}
     </label>;
   })}</>;
 }

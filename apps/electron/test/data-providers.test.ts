@@ -7,7 +7,7 @@ import test from 'node:test';
 import type { ChildProcess } from 'node:child_process';
 
 import {
-  DataProviderError, DataProviders, appCode, dataBinary, parseCommand, registryPlan, securityKeychain, socketRequest,
+  DataProviderError, DataProviders, appCode, connectionHost, dataBinary, ipv6Unreachable, parseCommand, registryPlan, securityKeychain, socketRequest,
   type Keychain, type Run, type RunResult, type SpawnHost,
 } from '../src/main/teams/dataProviders';
 
@@ -93,6 +93,7 @@ interface RigOptions {
   host?: Handler;
   run?: (args: string[], stdin: string | undefined) => RunResult;
   endpoint?: string | undefined;
+  ipv6Unreachable?: (host: string) => Promise<boolean>;
 }
 
 function rig(t: test.TestContext, options: RigOptions = {}): Rig {
@@ -157,7 +158,7 @@ function rig(t: test.TestContext, options: RigOptions = {}): Rig {
     },
     { userData, runtimeRoot: runtime, binary: BIN, keychain, run, spawnHost, device: 'Test-Mac', testHostKeyFile: join(userData, 'host.key'),
       ...('endpoint' in options ? (options.endpoint ? { endpoint: options.endpoint } : {}) : { endpoint: 'https://gateway.example/v1/teams/datasets' }),
-      backoff: { baseMs: 10, maxMs: 40 }, tokenRefreshMs: 50 },
+      backoff: { baseMs: 10, maxMs: 40 }, tokenRefreshMs: 50, ...(options.ipv6Unreachable ? { ipv6Unreachable: options.ipv6Unreachable } : {}) },
   );
   t.after(async () => {
     value.providers.close();
@@ -387,6 +388,39 @@ test('a failed check takes back the keychain item and the file, and the service 
   assert.deepEqual(readdirSync(r.registry()), []);
   assert.equal(r.keychain.items.size, 0);
   assert.ok(!r.events.includes('gateway:registerProvider'));
+});
+
+test('a database that does not answer at a host with IPv6 addresses only, which this network cannot reach, is named as such', async t => {
+  const asked: string[] = [];
+  let registry = (): string => '';
+  const host: Handler = command => command.cmd === 'check' ? { error: { code: 'provider_unavailable' } } : command.cmd === 'reload'
+    ? { providers: readdirSync(registry()).map(name => name.slice(0, -5)), rejected: [] } : { hostKey: HOST_KEY, providers: [], rejected: [] };
+  const postgres = { kind: 'postgres', host: 'db.abc.supabase.co', port: 5432, database: 'postgres', user: 'postgres', password: 'pw', tls: 'verify' } as const;
+  const v6 = rig(t, { host, ipv6Unreachable: async name => { asked.push(name); return true; } });
+  registry = v6.registry;
+  await assert.rejects(v6.providers.execute(UID, { action: 'add', name: 'Orders', connection: postgres }), { message: 'PROVIDER_IPV6_ONLY' });
+  assert.deepEqual(asked, ['db.abc.supabase.co']);
+  assert.deepEqual(readdirSync(v6.registry()), []);
+  assert.equal(v6.keychain.items.size, 0);
+  // A host this network can reach keeps the database's own failure, and so does any other failure.
+  const v4 = rig(t, { host, ipv6Unreachable: async () => false });
+  registry = v4.registry;
+  await assert.rejects(v4.providers.execute(UID, { action: 'add', name: 'Orders', connection: postgres }), { message: 'PROVIDER_UNAVAILABLE' });
+  const denied = rig(t, { host: command => command.cmd === 'check' ? { error: { code: 'provider_denied' } } : host(command),
+    ipv6Unreachable: async () => { throw new Error('not asked'); } });
+  registry = denied.registry;
+  await assert.rejects(denied.providers.execute(UID, { action: 'add', name: 'Orders', connection: postgres }), { message: 'PROVIDER_DENIED' });
+});
+
+test('the host a network connection names is the one checked for IPv6, and a file kind or a list of servers names none', async () => {
+  assert.equal(connectionHost({ kind: 'mysql', host: '[2600::1]', port: 3306, database: 'd', user: 'u', tls: 'verify' }), '2600::1');
+  assert.equal(connectionHost({ kind: 'mongodb', uri: 'mongodb+srv://u:p@cluster.example.com/' }), 'cluster.example.com');
+  assert.equal(connectionHost({ kind: 'mongodb', uri: 'mongodb://a.example.com,b.example.com/' }), undefined);
+  assert.equal(connectionHost({ kind: 'redis', url: 'rediss://:p@[2600::2]:6380', prefix: 'p:' }), '2600::2');
+  assert.equal(connectionHost({ kind: 'objects', endpoint: 'https://s3.example.com', region: 'r', bucket: 'b', style: 'virtual', accessKeyId: 'a', secretAccessKey: 's' }), 's3.example.com');
+  assert.equal(connectionHost({ kind: 'sqlite', location: { pick: 'x' } }), undefined);
+  // An IPv4 literal is never IPv6-only, and no DNS is asked for it.
+  assert.equal(await ipv6Unreachable('192.0.2.1'), false);
 });
 
 test('a file or folder is named by a token from the dialog, once, and the renderer cannot name a path', async t => {

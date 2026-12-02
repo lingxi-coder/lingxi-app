@@ -5,7 +5,7 @@ import { PROVIDER_FORMS } from '../../../packages/teams/data-providers.js';
 import { DATA_KEYS, DATA_ROWS, dataText } from '../../../packages/teams/data-text.js';
 import {
   caProblem, canPage, columnKind, connectionOf, discoveredDataset, filterOps, filterValue, formDefaults, gridQuery, keyCandidates, liveFailure, missingFields,
-  parseSelection, partitionCandidates, partitionList, partitionsOffered, providerFailure, providerNodes, providerState, registerDraftOf, registerInput,
+  parseSelection, partitionCandidates, partitionList, partitionsOffered, providerFailure, providerNodes, providerState, registerDraftOf, registerInput, supabaseDirectHost,
   registerProblem, reportColumns, reportProblem, reportSpecOf, selectionKey, shareModes, withColumns, withoutSecrets, cloudState, type ReportDraft,
 } from '../../../packages/teams/provider-model.js';
 
@@ -195,7 +195,7 @@ test('the codes of the cloud plane have a message each, and a query refusal read
   assert.equal(liveFailure('invalid_query'), 'query');
   assert.equal(liveFailure('projection_exceeds_grant'), 'query');
   assert.equal(liveFailure('scan_budget_exceeded'), 'query');
-  assert.equal(liveFailure('provider_unavailable'), 'host');
+  assert.equal(liveFailure('provider_unavailable'), 'unreachable');
   assert.equal(liveFailure('PROVIDER_BUSY'), 'busy');
   assert.equal(liveFailure('PROVIDER_DISABLED'), 'disabled');
   assert.equal(liveFailure('PROVIDER_CREDENTIAL'), 'credential');
@@ -212,8 +212,25 @@ test('the codes of the cloud plane have a message each, and a query refusal read
   }
   for (const locale of ['en', 'zh-Hans', 'zh-TW', 'ja', 'ko']) {
     const d = dataText(locale);
-    const texts = new Set([d('e_busy'), d('e_disabled'), d('e_address'), d('e_credential'), d('e_plane'), d('e_other'), d('l_busy'), d('l_disabled'), d('l_credential'), d('l_address'), d('l_other')]);
-    assert.equal(texts.size, 11, `${locale}: every failure reads differently`);
+    const texts = new Set([d('e_busy'), d('e_disabled'), d('e_address'), d('e_credential'), d('e_plane'), d('e_other'), d('l_busy'), d('l_disabled'), d('l_credential'), d('l_address'), d('l_other'),
+      d('e_host'), d('e_unreachable'), d('e_ipv6'), d('l_host'), d('l_unreachable')]);
+    assert.equal(texts.size, 16, `${locale}: every failure reads differently`);
+  }
+});
+
+test('a database that does not answer is not a missing LingXi Data, and a host this network cannot reach over IPv6 is named', () => {
+  assert.equal(providerFailure('DATA_HOST_UNAVAILABLE'), 'host');
+  assert.equal(providerFailure('PROVIDER_UNAVAILABLE'), 'unreachable');
+  assert.equal(providerFailure('provider_unavailable'), 'unreachable');
+  assert.equal(providerFailure('PROVIDER_IPV6_ONLY'), 'ipv6');
+  assert.equal(liveFailure('DATA_HOST_UNAVAILABLE'), 'host');
+  assert.equal(liveFailure('PROVIDER_UNAVAILABLE'), 'unreachable');
+});
+
+test("Supabase's direct host is told apart from its pooler and from other hosts", () => {
+  for (const host of ['db.ujzrsrkvculdvkicgftv.supabase.co', 'DB.abc123.SUPABASE.CO', ' db.abc.supabase.co. ']) assert.equal(supabaseDirectHost(host), true, host);
+  for (const host of ['aws-0-us-west-1.pooler.supabase.com', 'abc.supabase.co', 'db.abc.supabase.co.evil.example', 'db.example.com', '']) {
+    assert.equal(supabaseDirectHost(host), false, host);
   }
 });
 

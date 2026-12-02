@@ -1,8 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createSocket } from 'node:dgram';
+import { Resolver } from 'node:dns/promises';
 import { constants as fsConstants } from 'node:fs';
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { createConnection } from 'node:net';
+import { createConnection, isIP } from 'node:net';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -343,6 +345,47 @@ function objectsEndpoint(value: string, local: boolean): string {
   return `${url.protocol}//${url.host}`;
 }
 
+/** The one host a network connection names; none for a file kind, a URL that does not parse or a MongoDB list of servers. */
+export function connectionHost(input: ProviderConnectionInput): string | undefined {
+  const hostOf = (value: string): string | undefined => {
+    // A MongoDB list of servers parses as one name with commas in it.
+    try { const host = new URL(value).hostname.replace(/^\[|\]$/gu, ''); return host && !host.includes(',') ? host : undefined; } catch { return undefined; }
+  };
+  switch (input.kind) {
+    case 'postgres': case 'mysql': return input.host.replace(/^\[|\]$/gu, '');
+    case 'mongodb': return hostOf(input.uri);
+    case 'redis': return hostOf(input.url);
+    case 'objects': return hostOf(input.endpoint);
+    case 'sqlite': case 'files': return undefined;
+  }
+}
+
+const PROBE_MS = 3_000;
+
+/**
+ * Whether `host` has IPv6 addresses only and this computer has no route to them. The system resolver of a Mac without IPv6 hides
+ * such a host altogether, so DNS is asked for each family directly; connecting a UDP socket asks for a route and sends nothing.
+ */
+export async function ipv6Unreachable(host: string): Promise<boolean> {
+  const route = (address: string): Promise<boolean> => new Promise(resolve => {
+    const socket = createSocket('udp6');
+    const done = (routed: boolean): void => { socket.close(); resolve(routed); };
+    // Without a callback a failed connect is an `error` event.
+    socket.once('error', () => done(false));
+    socket.once('connect', () => done(true));
+    socket.connect(443, address);
+  });
+  const family = isIP(host);
+  if (family === 4) return false;
+  if (family === 6) return !(await route(host));
+  const resolver = new Resolver({ timeout: PROBE_MS, tries: 2 });
+  // Only an answer without addresses (`ENODATA`) says a family is absent; a query that failed says nothing, and nothing is blamed on IPv6.
+  const lookup = (query: Promise<string[]>): Promise<string[] | undefined> =>
+    query.catch((error: NodeJS.ErrnoException) => error.code === 'ENODATA' ? [] : undefined);
+  const [v4, v6] = await Promise.all([lookup(resolver.resolve4(host)), lookup(resolver.resolve6(host))]);
+  return v4?.length === 0 && !!v6?.length && !(await route(v6[0]!));
+}
+
 function checkUrl(value: string, schemes: string[], local: boolean): void {
   let url: URL;
   try { url = new URL(value); } catch { throw invalid(); }
@@ -424,6 +467,8 @@ export interface DataProvidersOptions {
   testHostKeyFile?: string;
   backoff?: { baseMs: number; maxMs: number };
   tokenRefreshMs?: number;
+  /** Tests only: in place of [`ipv6Unreachable`]. */
+  ipv6Unreachable?: (host: string) => Promise<boolean>;
 }
 
 interface HostRun {
@@ -573,7 +618,7 @@ export class DataProviders {
       for (const secret of plan.secrets) await this.keychain.write(keychainService(provider), secret.account, secret.value);
       await writeAtomic(file, JSON.stringify(body));
       await this.reload(context, provider);
-      const check = await this.request(context, { cmd: 'check', provider }) as ProviderCheck;
+      const check = await this.request(context, { cmd: 'check', provider }).catch(error => this.explain(error, input)) as ProviderCheck;
       await this.gateway(context, { operation: newOperation(), command: { action: 'registerProvider', provider, kind: input.kind, name, plane: 'desktop', hostKey, device,
         capabilities: check.capabilities } });
       this.picks.delete(input.kind === 'sqlite' || input.kind === 'files' ? input.location.pick : '');
@@ -637,7 +682,10 @@ export class DataProviders {
           ...(typeof connection.ca === 'string' ? { ca: connection.ca } : {}) };
         await this.ensureHost(context);
         await this.reload(context, provider);
-        if (input.connection) capabilities = (await this.request(context, { cmd: 'check', provider }) as ProviderCheck).capabilities;
+        if (input.connection) {
+          const connection = input.connection;
+          capabilities = (await this.request(context, { cmd: 'check', provider }).catch(error => this.explain(error, connection)) as ProviderCheck).capabilities;
+        }
       }
       const answer = await this.gateway<{ version: number }>(context, { operation: newOperation(), command: { action: 'updateProvider', provider,
         expectedVersion: input.expectedVersion, ...(input.name === undefined ? {} : { name: input.name }),
@@ -670,6 +718,13 @@ export class DataProviders {
     await rm(join(await this.registry(context.uid), `${provider}.json`), { force: true }).catch(() => undefined);
     await this.reload(context).catch(() => undefined);
     for (const account of accounts) await this.keychain.remove(keychainService(provider), account).catch(() => undefined);
+  }
+
+  /** A database that did not answer: a host with IPv6 addresses only, which this computer's network cannot reach, is named as such. */
+  private async explain(error: unknown, input: ProviderConnectionInput): Promise<never> {
+    const host = error instanceof DataProviderError && error.code === 'PROVIDER_UNAVAILABLE' ? connectionHost(input) : undefined;
+    if (host && await (this.options.ipv6Unreachable ?? ipv6Unreachable)(host).catch(() => false)) throw new DataProviderError('PROVIDER_IPV6_ONLY');
+    throw error;
   }
 
   private async test(context: TeamAccountContext, provider: string): Promise<ProviderCheck> {

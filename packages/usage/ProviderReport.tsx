@@ -9,12 +9,10 @@ export function ProviderReport({
   provider,
   locale,
   query,
-  received,
 }: {
   provider: UsageProvider;
   locale: string;
   query?: QueryHistory;
-  received(history: ProviderHistory): void;
 }) {
   const t = providerCopy(locale),
     common = usageCopy(locale);
@@ -30,16 +28,17 @@ export function ProviderReport({
     const id = String(values.get('scope') ?? '').trim();
     const request = {
       provider: provider.id,
+      expectedBinding: provider.binding,
       managementCredential: String(values.get('credential') ?? '').trim(),
       ...(id ? (reporting === 'monitoring' ? { projectId: id } : { apiKeyId: id }) : {}),
     };
-    form.reset();
+    const credential = form.elements.namedItem('credential');
+    if (credential instanceof HTMLInputElement) credential.value = '';
     setError(null);
     setPending(true);
     try {
       const result = await query(request);
       if (result.state === 'available') {
-        received(result);
         setEditing(false);
       } else setError(result.state);
     } catch {
@@ -65,7 +64,9 @@ export function ProviderReport({
           <strong>{provider.name}</strong>{' '}
           <span className="usage-note">
             {current && history.scope
-              ? [t[history.scope], history.scopeId, common.updated + ' ' + observed].filter(Boolean).join(' · ')
+              ? [t[history.scope], history.scopeId, common.updated + ' ' + observed]
+                  .filter(Boolean)
+                  .join(' · ')
               : provider.disabled
                 ? common.disabled
                 : t[state]}
@@ -98,10 +99,11 @@ export function ProviderReport({
             />
           </label>
           <label>
-            {reporting === 'monitoring' ? t.projectId : t.keyId}
+            {reporting === 'monitoring' ? t.projectId : reporting === 'management' ? t.keyHash : t.keyId}
             <input
               name="scope"
               type="text"
+              pattern={reporting === 'management' ? '[a-fA-F0-9]{64}' : undefined}
               defaultValue={history?.scopeId ?? ''}
               required={reporting === 'monitoring'}
               maxLength={200}

@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod default_marketplace_seed;
+mod engine_usage;
 
 use bridge::McpEndpoint;
 use bridge_server::boot::{self, BridgeArgs};
@@ -55,6 +56,19 @@ fn main() -> anyhow::Result<()> {
 }
 
 async fn async_main(started_at: Instant) -> anyhow::Result<()> {
+    let mut args = std::env::args().skip(1);
+    if let Some(action @ ("--engine-usage-directory" | "--engine-account-limits")) = args.next().as_deref() {
+        let packaged = match args.next().as_deref() {
+            None => false,
+            Some("--packaged-credential-stdin-only") if args.next().is_none() => true,
+            _ => anyhow::bail!("Invalid account reporting arguments"),
+        };
+        let home = boot::brand_home().ok_or_else(|| anyhow::anyhow!("Account directory unavailable"))?;
+        let report = engine_usage::run(&home, action == "--engine-account-limits", packaged)
+            .await.map_err(anyhow::Error::msg)?;
+        println!("{report}");
+        return Ok(());
+    }
     if std::env::args().skip(1).eq(["--provider-limits"]) {
         return provider_usage::codex::run().await.map_err(anyhow::Error::msg);
     }

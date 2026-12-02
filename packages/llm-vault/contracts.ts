@@ -27,6 +27,8 @@ export interface VaultProvider {
   keyHint: string;
   source: VaultSource;
   revision: number;
+  /** Creation identity for this record, including when an ID is removed and reused. */
+  generationId?: string | null;
   /** Whether the Web proxy can call it; Desktop-only kinds (Azure, Bedrock, Vertex, Foundry) are stored but not proxied. */
   webUsable: boolean;
   createdAt: number | null;

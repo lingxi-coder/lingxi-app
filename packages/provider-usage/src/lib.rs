@@ -7,10 +7,12 @@ use lingxi_llm_client::{
     builtin_providers, AccountFailure, AccountIdentity, AccountMetric, AccountQuery,
     AccountTokenBucket, AccountTokenUsage, LlmClientBuilder,
 };
-use lingxi_llm_client::{HttpTransport, Transport};
+use lingxi_llm_client::{HttpExecutor, HttpRequest, HttpTransport, Transport};
+use lingxi_provider_reports::{self as daily, GoogleApi};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Duration;
 use std::{
     collections::BTreeMap,
     io::Read,
@@ -102,7 +104,7 @@ fn present(
         AccountMetric::Available { scope, value, .. } => {
             match days(provider, value.buckets, since, until) {
                 Ok(days) => {
-                    return json!({"state":"available","scope":scope.kind,"scopeId":scope.id,"observedAt":now * 1000,"days":days})
+                    return json!({"state":"available","scope":scope.kind,"scopeId":scope.id,"observedAt":now * 1000,"coveredFrom":since*1000,"coveredUntil":until*1000,"days":days})
                 }
                 Err(_) => "failed",
             }
@@ -124,12 +126,7 @@ async fn query(
     http: Arc<dyn Transport>,
 ) -> Result<Value, &'static str> {
     // Profile and endpoints come only from the pinned SDK catalog.
-    let (id, protocol) = match request.provider.as_str() {
-        "anthropic" => ("anthropic", ProtocolFamily::AnthropicMessages),
-        "openai" => ("openai", ProtocolFamily::OpenAiResponses),
-        "gemini" | "vertex-gemini" => ("google", ProtocolFamily::GeminiGenerateContent),
-        _ => return Err("Unsupported reporting provider"),
-    };
+    let google = matches!(request.provider.as_str(), "gemini" | "vertex-gemini");
     let valid_id = |id: &String| {
         !id.is_empty()
             && id.len() <= 200
@@ -146,21 +143,25 @@ async fn query(
             .into_iter()
             .flatten()
             .all(valid_id)
-        || (id == "google" && (request.project_id.is_none() || request.api_key_id.is_some()))
-        || (id != "google" && request.project_id.is_some())
+        || (google && (request.project_id.is_none() || request.api_key_id.is_some()))
+        || (!google && request.project_id.is_some())
     {
         return Err("Invalid reporting query");
     }
 
-    let mut profile = builtin_providers()
+    if google || request.provider == "openrouter" {
+        return Ok(daily_report(&request, now, http.as_ref()).await);
+    }
+    let (id, protocol) = match request.provider.as_str() {
+        "anthropic" => ("anthropic", ProtocolFamily::AnthropicMessages),
+        "openai" => ("openai", ProtocolFamily::OpenAiResponses),
+        _ => return Err("Unsupported reporting provider"),
+    };
+    let profile = builtin_providers()
         .map_err(|_| "Provider configuration unavailable")?
         .into_iter()
         .find(|p| p.provider_id.as_str() == id && p.protocol == protocol)
         .ok_or("Reporting profile unavailable")?;
-    if request.provider == "vertex-gemini" {
-        profile.protocol = ProtocolFamily::VertexGemini;
-        profile.gemini_file_search = lingxi_llm_client::protocol::ServiceSetting::Disabled;
-    }
     let name = profile.profile_name.clone();
     let client = LlmClientBuilder::with_transport(http, &[profile])
         .with_region(Region::International)
@@ -184,6 +185,70 @@ async fn query(
         now,
         report.fetched_at_unix,
     ))
+}
+
+async fn daily_report(request: &Request, now: u64, http: &dyn Transport) -> Value {
+    let get = |url: url::Url| async move {
+        let response = HttpExecutor::new(http)
+            .execute_bounded(
+                HttpRequest {
+                    method: "GET".into(),
+                    url: url.into(),
+                    headers: vec![(
+                        "authorization".into(),
+                        format!("Bearer {}", request.management_credential),
+                    )],
+                    http1_header_layout: None,
+                    body: Default::default(),
+                    timeout: Some(Duration::from_secs(20)),
+                },
+                2 * 1024 * 1024,
+            )
+            .await
+            .map_err(|_| daily::Error::Unavailable)?;
+        match response.status {
+            200..=299 => {
+                serde_json::from_slice(&response.body).map_err(|_| daily::Error::InvalidReport)
+            }
+            401 | 403 => Err(daily::Error::AccessDenied),
+            _ => Err(daily::Error::Unavailable),
+        }
+    };
+    let query = async {
+        if request.provider == "openrouter" {
+            daily::openrouter(request.api_key_id.as_deref(), now, get).await
+        } else {
+            let api = if request.provider == "gemini" {
+                GoogleApi::Gemini
+            } else {
+                GoogleApi::Vertex
+            };
+            daily::google(
+                api,
+                request.project_id.as_deref().unwrap_or_default(),
+                now,
+                get,
+            )
+            .await
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(60), query).await {
+        Ok(Ok(report)) => {
+            let scope = if request.project_id.is_some() {
+                "project"
+            } else if request.api_key_id.is_some() {
+                "api_key"
+            } else {
+                "account"
+            };
+            let days: Vec<_> = report.days.into_iter().map(|d| json!({"day":d.day,"provider":request.provider,"input":d.input,"output":d.output,"cacheRead":d.cache_read,"cacheWrite":d.cache_write})).collect();
+            json!({"state":"available","scope":scope,"scopeId":request.project_id.as_ref().or(request.api_key_id.as_ref()),"observedAt":now*1000,"coveredFrom":report.from*1000,"coveredUntil":report.until*1000,"days":days})
+        }
+        Ok(Err(daily::Error::AccessDenied)) => {
+            json!({"state":"access_denied","observedAt":now*1000,"days":[]})
+        }
+        _ => json!({"state":"failed","observedAt":now*1000,"days":[]}),
+    }
 }
 
 /// Single private stdin request. Stdout contains only the public report.

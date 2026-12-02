@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cacheReadShare, usageCsv, usagePeriod } from '../../../packages/usage/model.ts';
+import { cacheReadShare, reportCoverage, usageCsv, usagePeriod } from '../../../packages/usage/model.ts';
 
 test('date and provider filters use the same official rows for the chart, table, totals and export', () => {
   const now = Date.UTC(2026, 11, 2, 10);
@@ -35,4 +35,13 @@ test('date and provider filters use the same official rows for the chart, table,
   assert.equal(usagePeriod(rows, 'anthropic', 30, now).total.cacheWrite, 120);
   assert.match(usageCsv(seven.details), /"2026-12-02","anthropic","200","50","100","60",50\.00/);
   assert.equal(usagePeriod(rows, 'no-key', 7, now).details.length, 0);
+});
+
+test('a legacy report retains its original UTC coverage when opened weeks later', () => {
+  const observedAt = Date.UTC(2026, 10, 24, 12);
+  const report = {state:'available' as const, observedAt, days:[{day:'2026-11-24',provider:'openai',input:240,output:15,cacheRead:100,cacheWrite:null}]};
+  const range = reportCoverage(report);
+  assert.equal(range.from, Date.UTC(2026, 9, 26));
+  assert.equal(usagePeriod(report.days, 'openai', 7, range.until - 1).details.length, 1);
+  assert.deepEqual(reportCoverage({...report, coveredFrom:1, coveredUntil:2}), {from:1,until:2});
 });

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { reportingProvider } from './usage-providers.mjs';
 import { z } from 'zod';
 import { presetOf, VaultError } from './llm-vault.mjs';
 
@@ -12,7 +13,11 @@ const label = z
   .max(256)
   .regex(/^[^\u0000-\u001f\u007f]+$/u);
 const window = z
-  .object({ usedPercent: z.number().min(0).max(100), resetsAt: count.max(8_640_000_000_000_000).nullable() })
+  .object({
+    usedPercent: z.number().min(0).max(100),
+    resetsAt: count.max(8_640_000_000_000_000).nullable(),
+    unit: z.literal('credits').optional(),
+  })
   .strict()
   .nullable();
 const limitReport = z
@@ -27,6 +32,7 @@ const limitReport = z
             state: z.enum(['ready', 'unavailable', 'disabled']),
             week: window,
             month: window,
+            monthlyCredits: window.optional(),
           })
           .strict(),
       )
@@ -34,20 +40,18 @@ const limitReport = z
     observedAt: count,
   })
   .strict();
-const reportingMethods = new Map([
-  ['openai', 'admin'],
-  ['anthropic', 'admin'],
-  ['gemini', 'monitoring'],
-  ['vertex-gemini', 'monitoring'],
-]);
 const querySchema = z
   .object({
-    provider: z.enum(['openai', 'anthropic', 'gemini', 'vertex-gemini']),
+    provider: z.enum(['openai', 'anthropic', 'gemini', 'vertex-gemini', 'openrouter']),
     managementCredential: z
       .string()
       .min(1)
       .max(8192)
       .regex(/^[^\s\x00-\x1f\x7f]+$/u),
+    expectedBinding: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/u)
+      .optional(),
     apiKeyId: z.string().min(1).max(200).optional(),
     projectId: z.string().min(1).max(200).optional(),
   })
@@ -58,17 +62,15 @@ function providersOf(rows) {
   for (const row of rows) {
     const preset = presetOf(row.presetId);
     const official = preset && row.baseUrl?.replace(/\/+$/, '') === preset.baseUrl.replace(/\/+$/, '');
-    const vertex =
-      row.desktopType === 'vertex-gemini' &&
-      /^https:\/\/(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com(?::443)?(?:\/|$)/iu.test(row.baseUrl);
-    const id = vertex ? 'vertex-gemini' : official ? preset.id : 'custom/' + row.id;
+    const supported = reportingProvider(row.baseUrl, row.desktopType ?? row.protocol ?? preset?.protocol);
+    const id =
+      supported?.id ??
+      (official && !reportingProvider(preset.baseUrl, preset.protocol) ? preset.id : 'custom/' + row.id);
     const group = groups.get(id) ?? {
-      id,
-      name: vertex ? 'Google Vertex AI' : official ? preset.label : row.label,
-      reporting: reportingMethods.get(id) ?? null,
+      ...(supported ?? { id, name: official ? preset.label : row.label, reporting: null }),
       members: [],
     };
-    group.members.push([row.id, row.revision]);
+    group.members.push([row.id, row.generationId ?? row.createdAt ?? null, row.revision]);
     groups.set(id, group);
   }
   return [...groups.values()].map(({ members, ...provider }) => ({
@@ -80,10 +82,13 @@ function providersOf(rows) {
 // A fixed, bundled executable uses the same pinned llm-client as Desktop. Credentials
 // travel only on stdin. Never propagate native stderr, command input or provider bodies.
 let activeReports = 0;
-export async function sdkReport(query, signal) {
+export async function sdkReport(
+  query,
+  signal,
+  bin = fileURLToPath(new URL('../bin/provider-usage', import.meta.url)),
+) {
   if (activeReports >= 3) throw new VaultError(429, 'USAGE_BUSY');
   activeReports++;
-  const bin = fileURLToPath(new URL('../bin/provider-usage', import.meta.url));
   try {
     return await new Promise((resolve, reject) => {
       const child = execFile(
@@ -142,7 +147,7 @@ export class LlmUsageStore {
     const cached = new Map(reports.docs.map((doc) => [doc.id, doc.data()]));
     const providers = providersOf(rows).map(({ provider, binding }) => {
       const saved = cached.get(provider.id);
-      return saved?.binding === binding ? { ...provider, history: saved.history } : provider;
+      return { ...provider, binding, ...(saved?.binding === binding ? { history: saved.history } : {}) };
     });
     const saved = limits.data();
     const accounts =
@@ -154,20 +159,29 @@ export class LlmUsageStore {
   async query(uid, body, vault, signal) {
     const parsed = querySchema.safeParse(body);
     if (!parsed.success) throw new VaultError(400, 'INVALID_USAGE');
-    const query = parsed.data;
+    const { expectedBinding, ...query } = parsed.data;
     const find = async () =>
       providersOf(await vault.list(uid)).find(
         ({ provider }) => provider.id === query.provider && provider.reporting,
       );
     const group = await find();
     if (!group) throw new VaultError(404, 'PROVIDER_NOT_FOUND');
+    if (expectedBinding !== undefined && expectedBinding !== group.binding)
+      throw new VaultError(409, 'PROVIDER_CHANGED');
+    const ref = this.root(uid).collection('usageReports').doc(query.provider);
+    const requestId = randomUUID();
+    // Reserve the provider before network I/O. All function instances agree on
+    // the order even when two provider responses carry the same timestamp.
+    await ref.set({ pending: requestId }, { merge: true });
     const history = await this.fetchReport(query, signal);
     if (history.state === 'available') {
-      if (group.binding !== (await find())?.binding) throw new VaultError(409, 'PROVIDER_CHANGED');
-      const ref = this.root(uid).collection('usageReports').doc(query.provider);
       await this.db.runTransaction(async (tx) => {
         const saved = (await tx.get(ref)).data();
-        if (saved?.binding === group.binding && saved.history.observedAt > history.observedAt) return;
+        if (saved?.pending !== requestId) throw new VaultError(409, 'USAGE_SUPERSEDED');
+        const current = providersOf(await vault.list(uid, tx)).find(
+          ({ provider }) => provider.id === query.provider,
+        );
+        if (current?.binding !== group.binding) throw new VaultError(409, 'PROVIDER_CHANGED');
         tx.set(ref, { binding: group.binding, history });
       });
     }

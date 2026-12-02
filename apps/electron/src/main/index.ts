@@ -1,3 +1,4 @@
+import { DesktopProviderUsage } from './provider-usage.js';
 import { DatasetTaskHost } from './teams/datasetTasks.js';
 import { BotMarketHost } from './bots/marketHost.js';
 import { systemDecisionCredentials } from './decisionCredentials.js';
@@ -751,7 +752,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         ...(botWorkspace ? { permissionTimeoutSecs: BOT_PERMISSION_TIMEOUT_SECS } : {}),
         scheduledController: scheduled?.isControllerSession(workspace, ref.sessionId) ?? false,
         providerAccountHome: productPaths.brandHome,
-        providerAccountBackend: `desktop-broker:${credentialBroker?.credentialChannel ?? 'development'}`,
+        providerAccountBackend: credentialBroker ? `desktop-broker:${credentialBroker.credentialChannel ?? 'development'}` : undefined,
         model,
         apiBaseUrl: configured.apiBaseUrl,
       };
@@ -793,6 +794,13 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   flushConversationSpaces = host.flushConversationSpaces.bind(host);
   host.attachDecision(decisionHost);
   if (providerAccounts) host.attachProviderAccounts(providerAccounts);
+  else host.attachUsageService(new DesktopProviderUsage({
+    directory: () => sessionCatalog.engineUsageDirectory(),
+    accountHome: () => sessionCatalog.productPaths().then(paths => paths.brandHome),
+    customProfiles: () => sessionCatalog.providerSettings().then(value => value.effective.providers),
+    limits: account => sessionCatalog.engineAccountLimits(account),
+    history: query => sessionCatalog.providerUsage(query),
+  }));
   host.attachLocalAppAuthoring((appId, ref, version) => {
     if (!localApps) throw new Error('The Local App authoring host is unavailable');
     return localApps.captureAuthoringSession(appId, ref, version);

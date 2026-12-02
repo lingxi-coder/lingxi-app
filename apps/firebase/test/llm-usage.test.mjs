@@ -33,7 +33,12 @@ test('the reporting routes use the authenticated owner and accept Desktop limits
   );
   assert.deepEqual(seen, ['alice', 'alice', 'alice']);
   await assert.rejects(
-    new LlmUsageStore({}).sync('alice', { accounts: [], observedAt: Date.now(), days: [], apiKey: 'fixture' }),
+    new LlmUsageStore({}).sync('alice', {
+      accounts: [],
+      observedAt: Date.now(),
+      days: [],
+      apiKey: 'fixture',
+    }),
     { code: 'INVALID_USAGE' },
   );
 });
@@ -60,7 +65,7 @@ test(
     assert.match(process.env.FIRESTORE_EMULATOR_HOST, /^(127\.0\.0\.1|localhost):\d+$/u);
     const { initializeApp, deleteApp } = await import('firebase-admin/app');
     const { getFirestore } = await import('firebase-admin/firestore');
-    const app = initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'demo-lingxi-usage' }, randomUUID());
+    const app = initializeApp({ projectId: 'demo-lingxi-usage-reports' }, randomUUID());
     const db = getFirestore(app),
       uid = randomUUID(),
       other = randomUUID(),
@@ -92,11 +97,21 @@ test(
         ],
       }),
     );
-    const vertex = { id: 'regional', label: 'Vertex', desktopType: 'vertex-gemini', revision: 2,
-      baseUrl: 'https://us-central1-aiplatform.googleapis.com/v1' };
+    const vertex = {
+      id: 'regional',
+      label: 'Vertex',
+      desktopType: 'vertex-gemini',
+      revision: 2,
+      baseUrl: 'https://us-central1-aiplatform.googleapis.com/v1',
+    };
     const proxy = { ...vertex, id: 'other', baseUrl: 'https://aiplatform.googleapis.com.proxy.test' };
-    assert.deepEqual((await store.read(uid, [vertex, proxy])).providers.map(p => [p.id,p.reporting]),
-      [['vertex-gemini','monitoring'], ['custom/other',null]]);
+    assert.deepEqual(
+      (await store.read(uid, [vertex, proxy])).providers.map((p) => [p.id, p.reporting]),
+      [
+        ['vertex-gemini', 'monitoring'],
+        ['custom/other', null],
+      ],
+    );
     await store.query(uid, body, vault);
     await store.query(uid, { ...body, apiKeyId: 'key_123' }, vault);
     const account = {
@@ -122,5 +137,66 @@ test(
     assert.equal((await store.read(other, [row])).providers[0].history, undefined);
     assert.deepEqual((await store.read(other, [])).accounts, []);
     assert.equal((await store.read(uid, [{ ...row, revision: 2 }])).providers[0].history, undefined);
+  },
+);
+test(
+  'recreated provider bindings and overlapping queries preserve the selected reporting identity',
+  { skip: !process.env.FIRESTORE_EMULATOR_HOST },
+  async (t) => {
+    assert.match(process.env.FIRESTORE_EMULATOR_HOST, /^(127\.0\.0\.1|localhost):\d+$/u);
+    const { initializeApp, deleteApp } = await import('firebase-admin/app');
+    const { getFirestore } = await import('firebase-admin/firestore');
+    const { VaultStore, parseKeyring } = await import('../src/llm-vault.mjs');
+    const app = initializeApp({ projectId: 'demo-lingxi-usage-reports' }, randomUUID());
+    const db = getFirestore(app),
+      uid = randomUUID();
+    t.after(async () => {
+      await db.recursiveDelete(db.collection('llmVault').doc(uid));
+      await db.terminate();
+      await deleteApp(app);
+    });
+    const vault = new VaultStore(
+      db,
+      parseKeyring(
+        JSON.stringify({ current: 'test', keys: { test: Buffer.alloc(32, 1).toString('base64') } }),
+      ),
+    );
+    const input = { action: 'upsert', id: 'openai', presetId: 'openai', apiKey: 'fixture-inference-a' };
+    const a = await vault.upsert(uid, input, 'web');
+    let block = false;
+    const started = Promise.withResolvers(),
+      release = Promise.withResolvers();
+    const store = new LlmUsageStore(db, Date.now, async (q) => {
+      if (block && !q.apiKeyId) {
+        started.resolve();
+        await release.promise;
+      }
+      return {
+        state: 'available',
+        scope: q.apiKeyId ? 'api_key' : 'organization',
+        scopeId: q.apiKeyId ?? null,
+        observedAt: 1000,
+        days: [],
+      };
+    });
+    const query = { provider: 'openai', managementCredential: 'fixture-only' };
+    const oldBinding = (await store.read(uid, await vault.list(uid))).providers[0].binding;
+    await store.query(uid, { ...query, apiKeyId: 'former-key' }, vault);
+    await vault.remove(uid, { action: 'delete', id: 'openai' }, 'web');
+    const b = await vault.upsert(uid, { ...input, apiKey: 'fixture-inference-b' }, 'web');
+    assert.equal(a.revision, b.revision);
+    assert.notEqual(a.generationId, b.generationId);
+    await assert.rejects(store.query(uid, { ...query, expectedBinding: oldBinding }, vault), {
+      code: 'PROVIDER_CHANGED',
+    });
+    assert.equal((await store.read(uid, await vault.list(uid))).providers[0].history, undefined);
+    block = true;
+    const first = store.query(uid, query, vault);
+    const obsolete = assert.rejects(first, { code: 'USAGE_SUPERSEDED' });
+    await started.promise;
+    await store.query(uid, { ...query, apiKeyId: 'new-key' }, vault);
+    release.resolve();
+    await obsolete;
+    assert.equal((await store.read(uid, await vault.list(uid))).providers[0].history.scopeId, 'new-key');
   },
 );

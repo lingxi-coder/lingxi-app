@@ -179,7 +179,10 @@ function Fixture() {
             input: n * 4, output: n / 2, cacheRead: n * 2, cacheWrite: p ? n / 4 : null };
         }) } } : {}),
     }));
-    return { observedAt: now, providers,
+    return { observedAt: now, providers: [...providers, { id:'archive', name:'Archived report', reporting:null,
+      history:{state:'available' as const,scope:'project' as const,observedAt:now-12*day,coveredFrom:now-25*day,coveredUntil:now-12*day,
+        days:[{day:new Date(now-13*day).toISOString().slice(0,10),provider:'archive',input:null,output:731,cacheRead:null,cacheWrite:null}]}
+    }],
       accounts: [{ id: 'pro', provider: 'OpenAI', name: 'ChatGPT Pro', state: 'ready' as const,
         week: { usedPercent: 68, resetsAt: now + 2 * day }, month: { usedPercent: 31, resetsAt: now + 12 * day } }],
     };

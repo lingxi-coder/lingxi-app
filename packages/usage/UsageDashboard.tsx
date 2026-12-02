@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { usageCopy } from './strings';
 import { providerCopy } from './providerCopy';
 import { ProviderReport, type QueryHistory } from './ProviderReport';
 import {
   cacheReadShare,
+  DAY_MS,
+  reportCoverage,
   usageCsv,
   usagePeriod,
   type AccountLimits,
@@ -40,8 +42,10 @@ function AccountRows({ account, locale, now }: { account: AccountLimits; locale:
           </small>
         )}
       </div>
-      {(['week', 'month'] as const).map((key) => {
+      {(['week', 'month', 'monthlyCredits'] as const).map((key) => {
+        if (key === 'monthlyCredits' && !account.monthlyCredits) return null;
         const limit = account[key];
+        const label = limit?.unit === 'credits' ? t.monthlyCredits : t[key];
         const expired = limit?.resetsAt != null && limit.resetsAt <= now;
         const available = account.state === 'ready' && limit && !expired;
         const status =
@@ -55,7 +59,7 @@ function AccountRows({ account, locale, now }: { account: AccountLimits; locale:
         return (
           <div className="usage-limit" key={key}>
             <div>
-              <span>{t[key]}</span>
+              <span>{label}</span>
               {available && limit.resetsAt !== null && (
                 <small>
                   {t.reset} {dateTime.format(limit.resetsAt)}
@@ -68,7 +72,7 @@ function AccountRows({ account, locale, now }: { account: AccountLimits; locale:
                   min={0}
                   max={100}
                   value={limit.usedPercent}
-                  aria-label={account.name + ' · ' + t[key]}
+                  aria-label={account.name + ' · ' + label}
                   className={limit.usedPercent >= 100 ? 'usage-full' : ''}
                 />
                 <span className="usage-percent">
@@ -104,14 +108,30 @@ export function UsageDashboard({ locale, source, load, query, sync }: Props) {
   const [period, setPeriod] = useState<7 | 30>(7);
   const [filter, setFilter] = useState('');
   const [syncState, setSyncState] = useState<'idle' | 'pending' | 'done' | 'failed'>('idle');
+  const sequence = useRef(0);
+  const latest = useRef(new Map<string, number>());
+  const pending = useRef(new Map<string, Promise<unknown>>());
+  const completed = useRef(new Map<string, number>());
+  useEffect(() => () => latest.current.clear(), []);
   useEffect(() => {
+    const beforeLoad = sequence.current;
     let current = true;
     setLoading(true);
     setFailed(false);
     void load()
       .then(
         (value) => {
-          if (current) setReport(value);
+          if (current)
+            setReport((previous) => ({
+              ...value,
+              providers: value.providers.map((provider) => {
+                const newer = (completed.current.get(provider.id) ?? 0) > beforeLoad;
+                const live =
+                  newer &&
+                  previous?.providers.find((p) => p.id === provider.id && p.binding === provider.binding);
+                return live ? { ...provider, history: live.history } : provider;
+              }),
+            }));
         },
         () => {
           if (current) setFailed(true);
@@ -133,17 +153,31 @@ export function UsageDashboard({ locale, source, load, query, sync }: Props) {
   }, [report]);
   const selected = names.has(filter) ? filter : '';
   const now = Date.now();
-  const today = Math.floor((report?.observedAt ?? now) / 86_400_000);
+  const visible = useMemo(
+    () => report?.providers.filter((p) => !selected || p.id === selected) ?? [],
+    [report, selected],
+  );
+  const histories = useMemo(
+    () => visible.flatMap((p) => (p.history?.state === 'available' ? [p.history] : [])),
+    [visible],
+  );
+  const coverage = useMemo(() => histories.map(reportCoverage), [histories]);
+  const reportEnd = coverage.length ? Math.max(...coverage.map((c) => c.until)) : now;
+  const endDay = Math.floor((reportEnd - 1) / DAY_MS) * DAY_MS;
   const data = useMemo(
     () =>
       usagePeriod(
-        report?.providers.flatMap((p) => p.history?.days ?? []) ?? [],
+        histories.flatMap((h) => h.days),
         selected,
         period,
-        today * 86_400_000,
+        endDay,
       ),
-    [report, selected, period, today],
+    [histories, selected, period, endDay],
   );
+  const incomplete = data.days.map((row) => {
+    const start = Date.parse(row.day + 'T00:00:00Z');
+    return coverage.some((c) => c.from > start || c.until < Math.min(start + DAY_MS, reportEnd));
+  });
   const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const formatDay = (day: string) => date.format(new Date(day + 'T00:00:00Z'));
   const compact = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
@@ -165,25 +199,58 @@ export function UsageDashboard({ locale, source, load, query, sync }: Props) {
       setSyncState('failed');
     }
   };
-  const visible = report?.providers.filter((p) => !selected || p.id === selected) ?? [];
-  const available = visible.filter((p) => p.history?.state === 'available').length;
+  const available = histories.length;
   const providerRows = visible.map((p) => (
     <ProviderReport
-      key={p.id}
+      key={p.id + '/' + (p.binding ?? '')}
       provider={p}
       locale={locale}
-      query={loading ? undefined : query}
-      received={(history) =>
-        setReport(
-          (previous) =>
-            previous && {
-              ...previous,
-              providers: previous.providers.map((item) => (item.id === p.id ? { ...item, history } : item)),
-            },
-        )
+      query={
+        loading || !query
+          ? undefined
+          : async (request) => {
+              const id = ++sequence.current;
+              latest.current.set(p.id, id);
+              const earlier = pending.current.get(p.id);
+              const task = Promise.resolve(earlier)
+                .catch(() => undefined)
+                .then(() => {
+                  if (latest.current.get(p.id) !== id) throw new Error('Usage query superseded');
+                  return query(request);
+                });
+              pending.current.set(p.id, task);
+              const history = await task.finally(() => {
+                if (pending.current.get(p.id) === task) pending.current.delete(p.id);
+              });
+              if (latest.current.get(p.id) !== id) throw new Error('Usage query superseded');
+              if (history.state === 'available') {
+                completed.current.set(p.id, ++sequence.current);
+                setReport(
+                  (previous) =>
+                    previous && {
+                      ...previous,
+                      providers: previous.providers.map((item) =>
+                        item.id === p.id && item.binding === p.binding ? { ...item, history } : item,
+                      ),
+                    },
+                );
+              }
+              return history;
+            }
       }
     />
   ));
+  const coverageLabel = t.coverage.replace(
+    '{date}',
+    new Intl.DateTimeFormat(locale, {
+      timeZone: 'UTC',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).format(reportEnd),
+  );
   const controls = (
     <div className="usage-actions">
       <button type="button" disabled={loading} onClick={refresh}>
@@ -272,6 +339,12 @@ export function UsageDashboard({ locale, source, load, query, sync }: Props) {
           ) : (
             <div className="usage-report-list">{providerRows}</div>
           ))}
+        {available > 0 && (
+          <p className="usage-note">
+            {coverageLabel}
+            {incomplete.some(Boolean) ? ' · ' + t.pendingDays : ''}
+          </p>
+        )}
         {report &&
           (data.details.length ? (
             <>
@@ -288,9 +361,9 @@ export function UsageDashboard({ locale, source, load, query, sync }: Props) {
                     <span>0</span>
                   </div>
                   <div className="usage-bars">
-                    {data.days.map((row) => (
+                    {data.days.map((row, index) => (
                       <div
-                        className="usage-slot"
+                        className={incomplete[index] ? 'usage-slot usage-incomplete' : 'usage-slot'}
                         key={row.day}
                         title={[
                           formatDay(row.day),
@@ -377,7 +450,9 @@ export function UsageDashboard({ locale, source, load, query, sync }: Props) {
             </>
           ) : (
             (available > 0 || !visible.length) && (
-              <p className="usage-empty">{visible.length ? t.noData : labels.noKeys}</p>
+              <p className="usage-empty">
+                {report.providersUnavailable ? t.error : visible.length ? t.noData : labels.noKeys}
+              </p>
             )
           ))}
       </section>

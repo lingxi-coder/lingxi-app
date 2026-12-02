@@ -673,11 +673,13 @@ export class HostController {
   }
   private async readUsageReport(): Promise<UsageReport> {
     const observedAt = Date.now();
-    const accounts = await this.providerAccounts?.usageAccounts().catch(() => undefined);
-    return { accounts: [], providers: [], ...accounts, accountsUnavailable: !accounts, observedAt };
+    const accounts = await this.usageService?.usageAccounts().catch(() => undefined);
+    return { accounts: [], providers: [], ...accounts, accountsUnavailable: !accounts, providersUnavailable: !accounts || accounts.providersUnavailable, observedAt };
   }
   private providerAccounts?: DesktopProviderAccounts;
-  attachProviderAccounts(service: DesktopProviderAccounts): void { this.providerAccounts = service; }
+  private usageService?: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'>;
+  attachUsageService(service: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'>): void { this.usageService = service; }
+  attachProviderAccounts(service: DesktopProviderAccounts): void { this.providerAccounts = service; this.attachUsageService(service); }
   attachLocalAppAuthoring(capture: (appId: string, ref: SessionRef, version: number) => Promise<CapturedLocalAppAuthoring>): void {
     this.captureLocalAppAuthoring = capture;
   }
@@ -1749,8 +1751,8 @@ export class HostController {
     this.ipc.handle(CH_USAGE_REPORT, (event: IpcMainInvokeEvent) => { this.assertSender(event); return this.usageReport(); });
     this.ipc.handle(CH_USAGE_QUERY, (event: IpcMainInvokeEvent, query: ReportQuery) => {
       this.assertSender(event);
-      if (!this.providerAccounts) throw new Error('Provider accounts unavailable.');
-      return this.providerAccounts.queryUsage(query);
+      if (!this.usageService) throw new Error('Provider accounts unavailable.');
+      return this.usageService.queryUsage(query);
     });
     this.ipc.handle(CH_USAGE_SYNC, async (event: IpcMainInvokeEvent, expectedUid: unknown) => {
       this.assertSender(event);

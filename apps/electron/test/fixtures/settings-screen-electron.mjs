@@ -41,10 +41,17 @@ async function runUsageScenario(window, webContents) {
   await delay(80);
   const fits = await run('document.querySelector(".settings-content-scroll").scrollWidth <= document.querySelector(".settings-content-scroll").clientWidth + 1');
   await run('document.querySelector(".usage-provider-line button").click()');
-  await run(`(() => { const form = document.querySelector(".usage-credential"); form.elements.credential.value = 'usage-test'; form.elements.scope.value = 'key_fixture'; form.requestSubmit(); })()`);
+  await run(`(() => { const form = document.querySelector(".usage-credential"); form.elements.credential.value = 'rejected'; form.elements.scope.value = 'key_fixture'; form.requestSubmit(); })()`);
+  await waitFor(webContents, '!!document.querySelector(".usage-credential [role=alert]")');
+  const preserved = await run(`(() => { const form = document.querySelector(".usage-credential"); return form.elements.scope.value === 'key_fixture' && form.elements.credential.value === ''; })()`);
+  if (!preserved) throw new Error('Retry must keep the key ID and clear the management credential.');
+  await run(`(() => { const form = document.querySelector(".usage-credential"); form.elements.credential.value = 'usage-test'; form.requestSubmit(); })()`);
   await waitFor(webContents, 'document.querySelectorAll(".usage-dashboard tbody tr").length === 1 && document.querySelector(".usage-provider-line").textContent.includes("key_fixture")');
   const received = await run('document.querySelector(".usage-dashboard tbody").textContent');
   if (!received.includes('881')) throw new Error('Scoped provider report did not replace the previous report.');
+  await select('archive');
+  await run('document.querySelectorAll(".usage-segments button")[0].click()');
+  await waitFor(webContents, 'document.querySelector(".usage-dashboard tbody")?.textContent.includes("731")');
   await select('local');
   await waitFor(webContents, '!!document.querySelector(".usage-provider") && !document.querySelector(".usage-dashboard tbody")');
   return { limits, fits };

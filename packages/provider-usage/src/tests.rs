@@ -183,3 +183,44 @@ async fn vertex_uses_its_own_project_metric_and_keeps_cache_unknown() {
         json!([{"provider":"vertex-gemini","day":"2025-01-01","input":61,"output":17,"cacheRead":null,"cacheWrite":null}])
     );
 }
+
+#[tokio::test]
+async fn monthly_workspace_credit_limit_is_visible_alongside_rolling_quota() {
+    for rolling in [
+        Value::Null,
+        json!({"primary_window":{"limit_window_seconds":30*DAY,"used_percent":10}}),
+    ] {
+        let grant = serde_json::from_value(
+            json!({"accessToken":"fixture","organizationId":"selected","fedramp":true}),
+        )
+        .unwrap();
+        let result=codex::limits(grant,http(vec![("https://chatgpt.com/backend-api/wham/usage",200,
+          json!({"plan_type":"enterprise","rate_limit":rolling,"spend_control":{"individual_limit":{"used_percent":32,"reset_at":NOW}}}))])).await.unwrap();
+        let key = if rolling.is_null() {
+            "month"
+        } else {
+            "monthlyCredits"
+        };
+        assert_eq!(
+            result[key],
+            json!({"unit":"credits","usedPercent":32.0,"resetsAt":NOW*1000})
+        );
+        if !rolling.is_null() {
+            assert_eq!(result["month"]["usedPercent"], 10.0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn openrouter_returns_official_cache_reads_with_exact_coverage() {
+    let mut req = request("openrouter");
+    req.api_key_id = Some("a".repeat(64));
+    let report=query(req,NOW,http(vec![("https://openrouter.ai/api/v1/activity?api_key_hash=",200,
+        json!({"data":[{"date":"2025-01-01","prompt_tokens":61,"completion_tokens":17,"cached_tokens":31}]}))])).await.unwrap();
+    assert_eq!(report["scope"], "api_key");
+    assert_eq!(report["coveredUntil"], NOW * 1000);
+    assert_eq!(
+        report["days"][0],
+        json!({"day":"2025-01-01","provider":"openrouter","input":61,"output":17,"cacheRead":31,"cacheWrite":null})
+    );
+}

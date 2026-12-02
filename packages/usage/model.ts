@@ -18,42 +18,51 @@ export type ReportState =
   | 'failed';
 export interface ProviderHistory {
   state: ReportState;
-  scope?: 'organization' | 'api_key' | 'project';
+  scope?: 'organization' | 'api_key' | 'project' | 'account';
   scopeId?: string | null;
   observedAt: number;
+  coveredFrom?: number;
+  coveredUntil?: number;
   days: ProviderDay[];
 }
 export interface UsageProvider {
+  binding?: string;
   id: string;
   name: string;
-  reporting: 'admin' | 'monitoring' | null;
+  reporting: 'admin' | 'monitoring' | 'management' | null;
   disabled?: boolean;
   history?: ProviderHistory;
 }
 export interface ReportQuery {
   provider: string;
+  expectedBinding?: string;
   managementCredential: string;
   apiKeyId?: string;
   projectId?: string;
 }
 export interface QuotaWindow {
+  unit?: 'credits';
   usedPercent: number;
   resetsAt: number | null;
 }
-export interface AccountLimits {
+export interface AccountLimitWindows {
+  week: QuotaWindow | null;
+  month: QuotaWindow | null;
+  monthlyCredits?: QuotaWindow | null;
+}
+export interface AccountLimits extends AccountLimitWindows {
   id: string;
   observedAt?: number;
   name: string;
   provider: string;
   state: 'ready' | 'unavailable' | 'disabled';
-  week: QuotaWindow | null;
-  month: QuotaWindow | null;
 }
 export interface UsageReport {
   accounts: AccountLimits[];
   providers: UsageProvider[];
   observedAt: number;
   accountsUnavailable?: boolean;
+  providersUnavailable?: boolean;
 }
 export const DAY_MS = 86_400_000;
 export const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -67,6 +76,14 @@ function accumulate(sum: TokenUsage, row: TokenUsage, first: boolean) {
       b = row[key];
     sum[key] = first ? b : a === null || b === null ? null : a + b;
   }
+}
+
+/** Reports saved before coverage was explicit queried the preceding 29 UTC dates and today. */
+export function reportCoverage(history: ProviderHistory) {
+  return {
+    from: history.coveredFrom ?? (Math.floor(history.observedAt / DAY_MS) - 29) * DAY_MS,
+    until: history.coveredUntil ?? history.observedAt,
+  };
 }
 
 export function usagePeriod(rows: readonly ProviderDay[], provider: string, count: 7 | 30, now: number) {

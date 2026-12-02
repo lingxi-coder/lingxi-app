@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
@@ -119,7 +119,7 @@ export function metadataOf(id, data) {
   return { id, presetId: data.presetId ?? null, label: data.label, protocol: data.protocol, desktopType: data.desktopType ?? null,
     baseUrl: data.baseUrl, models: data.models ?? [], defaultModel: data.defaultModel ?? null,
     apiVersion: data.apiVersion ?? null, region: data.region ?? null, keyHint: data.keyHint,
-    source: data.source, revision: data.revision,
+    source: data.source, revision: data.revision, generationId: data.generationId ?? null,
     webUsable: WEB_PROTOCOLS.includes(data.protocol), createdAt: millis(data.createdAt), updatedAt: millis(data.updatedAt) };
 }
 
@@ -137,8 +137,9 @@ export class VaultStore {
   /** One audit row. `vaultAudit` is its own collection group so its TTL policy (on `expiresAt`) reaches nothing else. */
   audit(uid) { return this.root(uid).collection('vaultAudit').doc(); }
 
-  async list(uid) {
-    const snapshot = await this.root(uid).collection('providers').orderBy('createdAt').get();
+  async list(uid, transaction) {
+    const query = this.root(uid).collection('providers').orderBy('createdAt');
+    const snapshot = transaction ? await transaction.get(query) : await query.get();
     return snapshot.docs.map(doc => metadataOf(doc.id, doc.data()));
   }
 
@@ -172,7 +173,7 @@ export class VaultStore {
         // Azure's API version and Bedrock's region, which Desktop needs to call the provider; the proxy does not use them.
         apiVersion: input.apiVersion ?? old?.apiVersion ?? null, region: input.region ?? old?.region ?? null,
         ...(sealedKey ?? {}), source: old && !sealedKey ? old.source : source, revision: (old?.revision ?? 0) + 1,
-        createdAt: old?.createdAt ?? now, updatedAt: now,
+        generationId: old?.generationId ?? randomUUID(), createdAt: old?.createdAt ?? now, updatedAt: now,
       };
       const { keyFingerprint: _dropped, ...kept } = old ?? {};
       tx.set(ref, { ...kept, ...data });

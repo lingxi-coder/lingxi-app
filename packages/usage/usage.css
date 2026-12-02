@@ -417,3 +417,7 @@
 .usage-credential .usage-actions {
   grid-column: 1 / -1;
 }
+
+.usage-slot.usage-incomplete {
+  background: repeating-linear-gradient(135deg, transparent 0 3px, var(--u-rule) 3px 4px);
+}

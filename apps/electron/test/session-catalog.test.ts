@@ -538,3 +538,20 @@ test('a failed native brand discovery is not retained by later Host operations',
   assert.equal((await catalog.productPaths()).brandHome, brandHome);
   assert.equal(calls, 2);
 });
+
+test('two slow report children leave session catalog navigation available', async () => {
+  const project = mkdtempSync(join(tmpdir(), 'lingxi-report-pool-'));
+  const waiting: Array<() => void> = [];
+  const catalog = new ProjectSessionCatalog({ catalogWorker:false, serverBin:'/bridge-server', timeoutMs:300,
+    spawnProcess: ((_bin:string,args:string[]) => {
+      if (args[0] !== '--provider-usage') return fakeChild(JSON.stringify({version:1,sessions:[]}));
+      const child = Object.assign(new EventEmitter(), {stdin:new PassThrough(), stdout:new PassThrough(), stderr:new PassThrough(),kill:()=>true});
+      waiting.push(() => { child.stdout.emit('data',Buffer.from('{"state":"available","days":[]}')); child.emit('close',0,null); });
+      return child;
+    }) as any });
+  const requests = ['openai','anthropic'].map(provider=>catalog.providerUsage({provider, managementCredential:'fixture'}));
+  try {
+    assert.equal(waiting.length, 2);
+    assert.deepEqual((await catalog.list(project)).sessions, []);
+  } finally { waiting.forEach(release=>release()); await Promise.allSettled(requests); catalog.dispose(); rmSync(project,{recursive:true,force:true}); }
+});

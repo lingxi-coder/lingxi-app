@@ -5,7 +5,7 @@ import { ChannelPanelContent } from './ChannelManagement';
 import { ChannelSettings } from './ChannelSettings';
 import { ConversationPeople } from './ConversationPeople';
 import { SettingsLayout, type SettingsSection } from './SettingsLayout';
-import { TeamSettingsPage } from './TeamSettingsPage';
+import { TeamProfilePanel } from './TeamProfilePanel';
 import type { TeamsPanel } from './TeamSettingsSurface';
 import { useTeamsText } from './i18n';
 import type { TeamMember } from './index';
@@ -27,7 +27,7 @@ export function TeamSettingsDialog({ controller, status, onNavigate, onInviteFri
   onNavigate(conversationId: string): void;
   onInviteFriends?(): void;
 }) {
-  const { workspace, snapshot, locale, renderAvatar } = props;
+  const { snapshot, locale, renderAvatar } = props;
   const t = useTeamsText(locale);
   const { team, conversation } = snapshot;
   const { target } = controller;
@@ -44,13 +44,8 @@ export function TeamSettingsDialog({ controller, status, onNavigate, onInviteFri
     title={title} subtitle={channel ? `#${label}` : label} icon={icon} closeLabel={t('common_close')} onClose={controller.close}>
     <div className="tw-scope tw-settings-dialog-body">
       <div className="tw-settings-dialog-pane">
-        {target.scope === 'team' ? <TeamSettingsPage key={JSON.stringify([snapshot.uid, team.id, team.generation])} {...props} embedded inDialog
-          initialSection={target.section} sectionRequest={controller.revision} status={status} onInviteFriends={onInviteFriends}
-          onClose={controller.close} onOpenChat={() => onNavigate(workspace.getSnapshot().selectedConversationId)}
-          onOpenChannel={(id, channelGeneration) => {
-            workspace.openConversation(team.id, id, { joined: true, channelGeneration });
-            onNavigate(id);
-          }} />
+        {target.scope === 'team' ? <TeamProfilePanel key={JSON.stringify([snapshot.uid, team.id, team.generation])}
+          {...props} controller={controller} inDialog status={status} onInviteFriends={onInviteFriends} onNavigate={onNavigate} />
           : activeConversation && (channel
             ? <ChannelPanelContent {...props} conversation={activeConversation} inDialog />
             : <DirectConversationSettings key={activeConversation.id} {...props} conversation={activeConversation} />)}

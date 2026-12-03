@@ -357,16 +357,16 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   const editProfile = can('editProfile');
   const hasBots = participant && people.some(person => person.kind === 'bot');
   const sections: { id: Section; text: string; icon: IconName }[] = [
-    ...(inDialog || editProfile ? [{ id: 'general', text: t(inDialog ? 'settings_group_general' : 'teams_settings_duty_profile'), icon: 'sliders' } as const] : []),
-    ...(inDialog || can('manageMembers') ? [{ id: 'members', text: t('teams_members'), icon: 'person' } as const] : []),
+    ...(editProfile ? [{ id: 'general', text: t(inDialog ? 'settings_group_general' : 'teams_settings_duty_profile'), icon: 'sliders' } as const] : []),
+    ...(can('manageMembers') ? [{ id: 'members', text: t('teams_members'), icon: 'person' } as const] : []),
     ...(assign || delegating ? [{ id: 'admins', text: t('teams_settings_edit_duties'), icon: 'lock' } as const] : []),
     ...(can('manageAccess') || can('approveMembers') ? [{ id: 'access', text: t('teams_settings_duty_access'), icon: 'lock' } as const] : []),
     ...(can('manageInvites') ? [{ id: 'invites', text: t('teams_settings_channel_invite_links'), icon: 'link' } as const] : []),
     ...(can('managePosting') ? [{ id: 'posting', text: t('teams_settings_channel_posting'), icon: 'send' } as const] : []),
-    ...(canDetach || inDialog && hasBots ? [{ id: 'bots', text: t('remote_bots'), icon: 'bot' } as const] : []),
+    ...(canDetach ? [{ id: 'bots', text: t('remote_bots'), icon: 'bot' } as const] : []),
   ];
   const active = sections.find(item => item.id === section) ?? sections[0];
-  const inSettings = (inDialog || managing) && !!active;
+  const inSettings = managing && !!active;
   useLayoutEffect(() => {
     if (!moveFocus.current) return;
     moveFocus.current = false;
@@ -459,7 +459,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   const blockedNotice = blocked.length ? <div role="alert"><p>{t('teams_settings_channel_bot_dependency')}</p>
     <ul>{blocked.map(bot => <li key={bot.id}>{bot.name}</li>)}</ul></div> : null;
   return <section ref={page} className="tw-panel-settings" aria-label={t('tw_channel_settings')}>
-    {inDialog ? null : inSettings ? <button type="button" className="tw-link tw-settings-back" onClick={() => {
+    {inSettings ? <button type="button" className="tw-link tw-settings-back" onClick={() => {
         moveFocus.current = true; setManaging(false); setError(''); setNotice('');
       }}>{t('tw_back_profile')}</button> :
       <div className="tw-profile-content">
@@ -474,9 +474,9 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
           <BotSettings workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} />
         </details> : null}
         {leave}
+        {blockedNotice}
         {error ? <p role="alert">{error}</p> : null}
       </div>}
-    {!inDialog ? blockedNotice : null}
     {inSettings ? <SettingsLayout tabs={!inDialog} inDialog={inDialog} vertical={vertical} label={t('tw_channel_settings')} sections={sections} active={active} heading={settingHeading}
       onSelect={next => {
         setSection(next);
@@ -491,7 +491,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
         }}>{t('common_retry')}</button> : null}
         {readSettings && !managementRead ? <p role="status">{t('teams_loading')}</p> : null}
         {notice ? <p role="status">{notice}</p> : null}
-        {inDialog ? blockedNotice : null}
+        {blockedNotice}
         {active.id === 'general' && editProfile ? <form className="tw-form" onSubmit={event => {
           event.preventDefault();
           if (profileChanges && values.title.trim()) void run({ op: 'profile', conversationId: id, actorChannelGeneration, ...profileChanges }, () => {
@@ -507,11 +507,6 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
             }} /></label>
           </fieldset>{save(!profileChanges || !values.title.trim())}
         </form> : null}
-        {inDialog && active.id === 'general' ? <div className="tw-settings-group">
-          {!editProfile ? description : null}
-          {notifications}
-          {leave}
-        </div> : null}
         {active.id === 'posting' ? <form className="tw-form" onSubmit={event => {
           event.preventDefault();
           if (canSavePosting) void run({ op: 'posting', conversationId: id, actorChannelGeneration, posting: postingChanges }, () => {

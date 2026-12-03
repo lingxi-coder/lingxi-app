@@ -7,8 +7,8 @@ const lifetime = 7 * 24 * 60 * 60 * 1000;
 type StoragePort = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 /** A pending invitation survives registration, closed tabs and refresh. The
  * backend still checks expiry/revocation and joining always needs confirmation. */
-export function readInviteIntent(url: string, storage: StoragePort, now = Date.now()): string {
-  const incoming = inviteCode(url);
+export function readInviteIntent(url: string, storage: StoragePort, now = Date.now(), projectId?: string): string {
+  const incoming = inviteCode(url, projectId);
   if (incoming) return incoming;
   try {
     const raw: unknown = JSON.parse(storage.getItem(key) ?? 'null');

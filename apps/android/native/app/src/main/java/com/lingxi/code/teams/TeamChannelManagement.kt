@@ -453,7 +453,8 @@ internal fun TeamChannelAssignmentSheet(model: TeamsViewModel, team: TeamSummary
                         confirmButton = { TextButton(onClick = {
                             confirmArchive = false
                             run {
-                                model.channel(team, "archive", JSONObject().put("conversationId", current.getString("id")))
+                                model.channel(team, "archive", JSONObject().put("conversationId", current.getString("id"))
+                                    .put("actorChannelGeneration", row.channelGeneration(uid)))
                                 channel = null; data = null
                                 load()
                             }
@@ -553,7 +554,9 @@ private fun ChannelManagementFields(model: TeamsViewModel, team: TeamSummary, co
     }
     fun send(op: String, values: JSONObject, reload: Boolean = false, saved: () -> Unit = {}) = scope.launch {
         run {
-            val result = request(op, values)
+            val result = request(op, values.apply {
+                if (!has("actorChannelGeneration")) put("actorChannelGeneration", conversation.channelGeneration("user:$uid"))
+            })
             currentCoroutineContext().ensureActive()
             if (result.rows("blockedBy").isNotEmpty()) {
                 error = R.string.teams_settings_channel_bot_dependency
@@ -821,7 +824,7 @@ private fun ChannelManagementFields(model: TeamsViewModel, team: TeamSummary, co
 }
 
 internal data class ChannelInviteIntent(val team: String, val conversation: String, val code: String) {
-    val url: String get() = "https://lingxios.net/open/team/join-channel?team=$team&conversation=$conversation&code=$code"
+    val url: String get() = "$TEAMS_API_ROOT/open/team/join-channel?team=$team&conversation=$conversation&code=$code"
 }
 
 private data class ChannelInviteAttempt(val generation: Long, val requestId: String, val previousStatus: String)
@@ -978,22 +981,7 @@ internal fun TeamNativeProfileForm(team: TeamSummary, profile: TeamProfile?, sta
             preparing = true
             try {
                 val thumbnail = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                        input.readNBytes(20 * 1024 * 1024 + 1)
-                    } ?: error("Image unavailable")
-                    require(bytes.size <= 20 * 1024 * 1024)
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    require(bounds.outWidth > 0 && bounds.outHeight > 0)
-                    var sample = 1
-                    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
-                    val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-                    val image = requireNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))
-                    val side = minOf(image.width, image.height)
-                    val crop = android.graphics.Bitmap.createBitmap(image, (image.width - side) / 2, (image.height - side) / 2, side, side)
-                    val output = java.io.ByteArrayOutputStream()
-                    android.graphics.Bitmap.createScaledBitmap(crop, 96, 96, true).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output)
-                    android.util.Base64.encodeToString(output.toByteArray(), android.util.Base64.NO_WRAP)
+                    context.contentResolver.openInputStream(uri)?.use(::prepareTeamAvatar) ?: error("Image unavailable")
                 }
                 val latest = draft?.values ?: current
                 draft = draftChange(draft, current, latest.copy(avatar = thumbnail))

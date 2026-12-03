@@ -877,11 +877,11 @@ final class TeamsWorkspace {
     /// Creates a dm, group or channel with people and Bots and returns its id; the model selects it. Every Bot
     /// must be usable now (`BOT_USE_REQUIRED`).
     func createConversation(kind: String, title: String, parties: [String], botParties: [String] = []) async -> String? {
-        let id = UUID().uuidString
+        var id: String?
         let done = await run {
             guard let model = self.messaging else { throw TeamMessageFailure(code: "INVALID_SESSION") }
             if botParties.contains(where: { key in !model.bots.contains { $0.sharedBotId == key && $0.selectable } }) { throw TeamMessageFailure(code: "BOT_USE_REQUIRED") }
-            try await model.create(kind: kind, title: JSText.trim(title), uids: parties, sharedBotIds: botParties, id: id)
+            id = try await model.create(kind: kind, title: JSText.trim(title), uids: parties, sharedBotIds: botParties)
         }
         return done ? id : nil
     }
@@ -923,9 +923,7 @@ final class TeamsWorkspace {
                 opened = existing.id
                 return
             }
-            let id = UUID().uuidString
-            try await model.create(kind: "dm", title: TeamsListLogic.defaultConversationTitle([peerUID], members: self.directory, uid: uid), uids: [peerUID], id: id)
-            opened = id
+            opened = try await model.create(kind: "dm", title: TeamsListLogic.defaultConversationTitle([peerUID], members: self.directory, uid: uid), uids: [peerUID])
         }
         return done ? opened : nil
     }
@@ -942,6 +940,14 @@ final class TeamsWorkspace {
 
     private func attempt<T>(_ operation: @MainActor () async throws -> T) async -> Result<T, Error> {
         do { return .success(try await operation()) } catch { return .failure(error) }
+    }
+
+    func currentDutyMember(in team: TeamSummary, member: TeamMember) async throws -> TeamMember {
+        let detail: TeamDetail = try await call("/" + Self.pathComponent(team.id))
+        guard detail.team.id == team.id, detail.team.generation == team.generation, detail.team.role == "owner",
+              let current = detail.members.first(where: { $0.uidBytes == member.uidBytes }),
+              current.generation == member.generation, current.role != "owner" else { throw TeamMessageFailure(code: "STALE_MEMBERSHIP") }
+        return current
     }
 
     func olderInvites(for team: TeamSummary, after cursor: String) async throws -> TeamInvitePage {

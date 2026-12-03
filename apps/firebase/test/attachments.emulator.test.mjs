@@ -119,7 +119,7 @@ test('an attachment remains in the draft when its post is recalled before a repl
   const channel = { teamId, generation: 1, conversationId };
   await messages.execute(owner, { action: 'create', ...channel, kind: 'channel', title: 'Updates', participantUids: [owner.uid, member.uid] });
   await messages.execute(owner, { action: 'channelSettings', teamId, generation: 1, request: {
-    op: 'posting', conversationId, posting: { mode: 'posts', senders: 'all', selected: [], replies: 'all' },
+    op: 'posting', actorChannelGeneration: 1, conversationId, posting: { mode: 'posts', senders: 'all', selected: [], replies: 'all' },
   } });
   const root = { action: 'mutate', ...channel, channelGeneration: 1, messageId: 'attachment-post', channelMode: 'posts' };
   await messages.execute(owner, { ...root, changeId: 'create-file-post', operation: 'create', text: 'Please attach the agenda.' });
@@ -514,7 +514,7 @@ test('channel discovery and pending approval grant attachment access only after 
   const bytes = Buffer.from('Review notes for newly admitted members');
   const file = await upload(bytes, { conversationId: room, name: 'notes.txt', mime: 'text/plain', channelGeneration: 1 }, owner);
   await send([file.uploadId], { conversationId: room, text: 'Notes', channelGeneration: 1, channelMode: 'chat' }, owner);
-  await settings(owner, 'access', { visibility: 'directory', admission: 'approval' });
+  await settings(owner, 'access', { actorChannelGeneration: 1, visibility: 'directory', admission: 'approval' });
   await settings(other, 'join', { requestId: 'attachment-request', channelGeneration: 0 });
   await assert.rejects(download(file.uploadId, other), { code: 'CONVERSATION_REQUIRED' });
   const [row] = (await settings(owner, 'applications')).applications;

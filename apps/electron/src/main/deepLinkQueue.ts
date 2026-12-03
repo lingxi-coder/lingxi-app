@@ -7,10 +7,10 @@ export type DeepLinkDelivery = { id: string; target: DeepLinkTarget };
  */
 export class DeepLinkQueue {
   private readonly pending: Array<DeepLinkDelivery & { key: string }> = [];
-  constructor(private readonly capacity = 32) {}
+  constructor(private readonly capacity = 32, private readonly inviteProjectId?: string) {}
   enqueue(raw: string): DeepLinkDelivery | null {
-    const target = parseDeepLink(raw);
-    const key = buildDeepLink(target);
+    const target = parseDeepLink(raw, this.inviteProjectId);
+    const key = buildDeepLink(target, 'https', this.inviteProjectId);
     const existing = this.pending.find(item => item.key === key);
     if (existing) return null;
     if (this.pending.length >= this.capacity) throw new Error('Too many pending LingXi links. Open or dismiss the queued links, then try again.');

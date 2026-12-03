@@ -41,7 +41,7 @@ export async function deliverDatasetTaskOutput(db, deliveryId, clock = Date.now)
     if (meta.owner.kind === 'team') {
       const ownerTeam = db.collection('teams').doc(meta.owner.id);
       const [t, member] = await tx.getAll(ownerTeam, ownerTeam.collection('members').doc(issuer));
-      if (t.data()?.state !== 'active' || !['owner', 'admin'].includes(member.data()?.role)) return reject();
+      if (t.data()?.state !== 'active' || t.data().kind === 'pair' || member.data()?.role !== 'owner') return reject();
     } else if (meta.owner.kind !== 'user' || meta.owner.id !== issuer) return reject();
     if (old || oldChange) {
       if (!old || !oldChange || old.recalled || old.resourceGrant !== deliveryId || oldChange.messageId !== messageId) return reject();

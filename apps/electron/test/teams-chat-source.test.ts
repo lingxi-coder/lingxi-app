@@ -188,3 +188,18 @@ test('shared Bot Chat source keeps only the exact resource reference and removes
   const legacy = { dataset: 'orders', record: 'order-1', revision: 2, schemaVersion: 1 };
   assert.equal('dataRef' in chatSourceMessage('message_0001', { ...row, dataRef: legacy }), false);
 });
+
+test('bounded catch-up changes retain recalls and edits on their own pages', async () => {
+  const f = fixture();
+  f.edit(10, 'revised'); f.edit(11, '', true);
+  const request: ChatReadRequest = { ...f.scope, mode:'changes', afterChangeSeq:650,
+    throughMessageSeq:600, throughChangeSeq:651, editsOnly:true };
+  const first = await f.reader.read(request);
+  assert.deepEqual(first.messages.map(msg => [msg.seq,msg.text]), [[10,'revised']]);
+  assert.equal(first.hasMore, true);
+  const second = await f.reader.read({ ...request, afterChangeSeq:651, throughChangeSeq:652 });
+  assert.deepEqual(second.messages.map(msg => [msg.seq,msg.recalled]), [[11,true]]);
+  assert.equal(second.hasMore, false);
+  await assert.rejects(f.reader.read({ ...request, throughChangeSeq:653 }), /INVALID_READ_CURSOR/);
+  f.reader.close();
+});

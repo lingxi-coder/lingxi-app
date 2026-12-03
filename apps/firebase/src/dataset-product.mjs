@@ -4,7 +4,7 @@ import { DATA_CONTRACT_SHA256, DATA_PROTOCOL_VERSION, isResourceRef } from './da
 import { deliverDatasetTaskOutput } from './dataset-task-delivery.mjs';
 import { LingxiDataError } from './data-error.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
-import { activeChannelGeneration, requireChannelGeneration } from './team-duties.mjs';
+import { checkDatasetChannelIntent } from './dataset-message-grant.mjs';
 import { TeamMessagesStore } from './team-messages.mjs';
 
 /** Every Core call has this long; a host's `liveHost` waits for an offer up to 20 s, so it alone is given 5 s more than that. */
@@ -29,12 +29,38 @@ const publish = z.object({
   action: z.literal('share'), dataset: id, via: id.optional(), operation: id,
   destination: z.object({ team: id, conversation: id }).strict(),
   generation: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  channelMode: z.enum(['chat', 'posts']).optional(),
+  channelGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
   audienceDigest: id, mode: z.enum(['pinned', 'live', 'edit']).default('pinned'),
   projection: projection.default({}), readers: z.record(id, projection).default({}), reshare: z.boolean().default(false),
   reference: z.custom(isResourceRef).optional(),
   sharedBot: id.optional(),
   text: z.string().min(1).refine(value => Buffer.byteLength(value) <= 8192),
 }).strict();
+
+async function reserveShareChannel(db, user, input) {
+  const { destination, dataset, operation, generation, channelGeneration, channelMode } = input;
+  const thread = db.doc(`teams/${destination.team}/conversations/${destination.conversation}`);
+  if (channelMode === undefined && channelGeneration === undefined) {
+    const chat = (await thread.get()).data();
+    if (!chat) throw new LingxiDataError(403, 'DATA_ACCESS_REQUIRED');
+    checkDatasetChannelIntent(chat, user.uid, input);
+    return;
+  }
+  const team = thread.parent.parent;
+  const operationId = createHash('sha256').update(JSON.stringify([user.uid, dataset, operation])).digest('hex');
+  const reservation = thread.collection('datasetShareIntents').doc(operationId);
+  await db.runTransaction(async tx => {
+    const [root, self, current, previous] = await tx.getAll(team, team.collection('members').doc(user.uid), thread, reservation);
+    if (root.get('state') !== 'active' || !self.exists || !current.exists) throw new LingxiDataError(403, 'DATA_ACCESS_REQUIRED');
+    if (self.get('generation') !== generation) throw new LingxiDataError(409, 'STALE_MEMBERSHIP');
+    checkDatasetChannelIntent(current.data(), user.uid, input);
+    if (previous.exists) {
+      if (previous.get('generation') !== generation || previous.get('channelGeneration') !== channelGeneration ||
+          previous.get('channelMode') !== channelMode) throw new LingxiDataError(409, 'DATA_SHARE_CHANGED');
+    } else tx.create(reservation, { generation, channelGeneration, channelMode });
+  });
+}
 
 export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentity) {
   if (!origin) return null;
@@ -105,13 +131,7 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
     if (body?.action !== 'share') return command(token, body, signal);
     const input = publish.parse(body);
     const { dataset, via, operation, destination, mode, projection, readers, reshare, audienceDigest } = input;
-    const chat = (await db.doc(`teams/${destination.team}/conversations/${destination.conversation}`).get()).data();
-    const channel = chat?.kind === 'channel' ? {
-      channelMode: chat.posting?.mode ?? 'chat', channelGeneration: activeChannelGeneration(chat, user.uid),
-    } : {};
-    if (chat) requireChannelGeneration(chat, user.uid, channel.channelGeneration, (status, code) => {
-      throw new LingxiDataError(status, code);
-    });
+    await reserveShareChannel(db, user, input);
     const call = (action, fields = {}) => command(token, { protocol: DATA_PROTOCOL_VERSION, dataset, via, operation, command: { action, ...fields } });
     let reference = input.reference;
     if (mode === 'pinned' && !reference) {
@@ -128,7 +148,7 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
         pending.messageId !== 'share_' + pending.grant) throw new LingxiDataError(503, 'DATA_UNAVAILABLE');
     // Only this trusted writer can attach a prepared grant. Replaying after a crash uses the same message and change IDs.
     const message = { conversationId: destination.conversation, changeId: pending.messageId, messageId: pending.messageId,
-      text: input.text, ...channel };
+      text: input.text, ...(input.channelMode ? { channelMode: input.channelMode, channelGeneration: input.channelGeneration } : {}) };
     const shared = { reference: pending.reference, grant: pending.grant };
     if (input.sharedBot) {
       const bots = new SharedBotsStore(db);

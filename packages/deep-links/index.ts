@@ -1,5 +1,14 @@
 /** Product navigation only: parsing a link never performs an action. */
 export const MAX_LINK_LENGTH = 32768;
+export const productWebOrigin = 'https://lingxios.net';
+
+/** The shareable Hosting site of the signed-in Firebase project. */
+export function teamInviteOrigin(projectId?: string): string {
+  if (!projectId || projectId === 'lingxi-5e4b2' || projectId.startsWith('demo-')) return productWebOrigin;
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/u.test(projectId)) throw new Error('Invalid Firebase project');
+  return `https://${projectId}.web.app`;
+}
+export const isTeamInviteRoute = (route: string): boolean => route === 'team/join' || route === 'team/join-channel';
 export type DeepLinkTarget = {
   route: string;
   params: Record<string, string>;
@@ -27,7 +36,7 @@ function validatePayload(value: unknown, depth = 0): void {
     if (url.username || url.password || url.search) throw new DeepLinkError('invalid', 'Import URLs must not contain credentials or query parameters');
   }
 }
-export function parseDeepLink(raw: string): DeepLinkTarget {
+export function parseDeepLink(raw: string, inviteProjectId?: string): DeepLinkTarget {
   if (!raw || raw.length > MAX_LINK_LENGTH || /[\u0000-\u0020\u007f]/u.test(raw) || /%(?![\da-f]{2})/iu.test(raw)) throw new DeepLinkError('invalid', 'Invalid link');
   // Reject traversal before URL normalizes dot segments into another route.
   if (raw.split(/[?#]/u)[0]!.split('/').some(segment => /^(\.|%2e){1,2}$/iu.test(segment))) throw new DeepLinkError('invalid', 'Invalid route');
@@ -36,7 +45,8 @@ export function parseDeepLink(raw: string): DeepLinkTarget {
   if (url.username || url.password || url.port) throw new DeepLinkError('invalid', 'Invalid link authority');
   let encoded: string;
   if (url.protocol === 'lingxi:') encoded = url.hostname + url.pathname;
-  else if (url.protocol === 'https:' && url.hostname === 'lingxios.net' && url.pathname.startsWith('/open/')) encoded = url.pathname.slice(6);
+  else if (url.protocol === 'https:' && (url.origin === productWebOrigin || url.origin === teamInviteOrigin(inviteProjectId))
+    && url.pathname.startsWith('/open/')) encoded = url.pathname.slice(6);
   else throw new DeepLinkError('unsupported', 'Unsupported link origin');
   let route: string;
   try {
@@ -70,6 +80,8 @@ export function parseDeepLink(raw: string): DeepLinkTarget {
   if (params.intentId && (!route.startsWith('market/bot/') || !/^[A-Za-z0-9_-]{1,128}$/.test(params.intentId))) throw new DeepLinkError('invalid', 'Invalid Bot handoff identity');
   if (params.versionId && (!route.startsWith('market/bot/') || !/^[A-Za-z0-9_-]{1,128}$/.test(params.versionId))) throw new DeepLinkError('invalid', 'Invalid Bot release identity');
   if (route.startsWith('market/bot/') && (!/^[A-Za-z0-9_-]{1,128}$/.test(route.split('/')[2]!) || Object.keys(params).some(key => key !== 'versionId' && key !== 'intentId'))) throw new DeepLinkError('invalid', 'Invalid Bot market link');
+  if (url.protocol === 'https:' && url.origin !== (isTeamInviteRoute(route) ? teamInviteOrigin(inviteProjectId) : productWebOrigin))
+    throw new DeepLinkError('unsupported', 'Unsupported link origin');
   const result: DeepLinkTarget = { route, params };
   if (url.hash) {
     if (!(route === 'new' || route.startsWith('import/') || route.startsWith('terminal/'))) throw new DeepLinkError('invalid', 'Unexpected payload');
@@ -85,13 +97,14 @@ export function parseDeepLink(raw: string): DeepLinkTarget {
   }
   return result;
 }
-export function buildDeepLink(target: DeepLinkTarget, format: 'https' | 'scheme' = 'https'): string {
+export function buildDeepLink(target: DeepLinkTarget, format: 'https' | 'scheme' = 'https', inviteProjectId?: string): string {
   const path = target.route.split('/').map(encodeURIComponent).join('/');
   const params = { ...target.params };
   if (params.message) params.message = params.message.toLowerCase();
   const query = new URLSearchParams(Object.entries(params).sort(([a], [b]) => a.localeCompare(b))).toString();
   const fragment = target.payload ? `#${new URLSearchParams({ payload: JSON.stringify(target.payload) })}` : '';
-  const raw = `${format === 'https' ? 'https://lingxios.net/open/' : 'lingxi://'}${path}${query ? `?${query}` : ''}${fragment}`;
-  parseDeepLink(raw);
+  const origin = isTeamInviteRoute(target.route) ? teamInviteOrigin(inviteProjectId) : productWebOrigin;
+  const raw = `${format === 'https' ? origin + '/open/' : 'lingxi://'}${path}${query ? `?${query}` : ''}${fragment}`;
+  parseDeepLink(raw, inviteProjectId);
   return raw;
 }

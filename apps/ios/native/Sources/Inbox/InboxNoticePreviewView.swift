@@ -6,7 +6,7 @@ struct InboxNoticePreviewView: View {
     @Environment(\.dismiss) private var dismiss
     let preview: InboxNotificationPreview
     var loadAssistant: (() async -> [String])?
-    let openConversation: () -> Void
+    let openConversation: (String?) -> Void
 
     @State private var message: TeamMessage?
     @State private var task: TeamTask?
@@ -39,7 +39,7 @@ struct InboxNoticePreviewView: View {
                             Label("inbox_notice_unavailable", systemImage: "text.bubble")
                         }
                     }
-                    Button("inbox_open_conversation", action: openConversation)
+                    Button("inbox_open_conversation") { openConversation(message?.id ?? preview.target.messageId) }
                         .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

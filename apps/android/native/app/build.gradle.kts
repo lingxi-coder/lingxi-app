@@ -97,6 +97,7 @@ android {
         buildConfigField("String", "MOBILE_LINUX_SDK_VERSION", "\"$mobileLinuxSdkVersion\"")
         buildConfigField("String", "LOCAL_APP_MARKET_API_ROOT", groovy.json.JsonOutput.toJson(localAppMarketApiRoot))
         buildConfigField("String", "TEAMS_API_ORIGIN", groovy.json.JsonOutput.toJson(teamsApiOrigin))
+        manifestPlaceholders["teamsInviteHost"] = URI(teamsApiOrigin).host
         buildConfigField("String", "LINGXI_DATASET_BROWSER_ORIGIN",
             groovy.json.JsonOutput.toJson(providers.gradleProperty("lingxiDatasetBrowserOrigin").getOrElse("")))
         buildConfigField("String", "BOT_MARKET_API_ROOT", groovy.json.JsonOutput.toJson(botMarketApiRoot))

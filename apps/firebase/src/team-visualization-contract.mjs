@@ -109,7 +109,7 @@ async function checkDatasetOwner(tx, db, uid, owner) {
     const team = db.collection('teams').doc(owner.id);
     const [root, member] = await tx.getAll(team, team.collection('members').doc(uid));
     if (root.data()?.state === 'active' && root.data().kind !== 'pair'
-        && ['owner', 'admin'].includes(member.data()?.role)) return;
+        && member.data()?.role === 'owner') return;
   }
   fail(409, 'DATA_SHARE_CHANGED');
 }

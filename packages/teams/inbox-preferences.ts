@@ -8,6 +8,6 @@ export async function channelNotification(request: InboxRequest, scope: MessageS
   catch (e) { if (!(e instanceof Error) || e.message !== 'INBOX_ITEM_MISSING') throw e; }
   if (mode === undefined) return item?.notificationMode ?? 'mentions';
   const result = await request<{ item: InboxItem }>({ action: 'preferences', key, generation,
-    expectedPreferencesRevision: item?.preferencesRevision ?? 0, patch: { notificationMode: mode } });
+    operationId: crypto.randomUUID(), expectedPreferencesRevision: item?.preferencesRevision ?? 0, patch: { notificationMode: mode } });
   return result.item.notificationMode;
 }

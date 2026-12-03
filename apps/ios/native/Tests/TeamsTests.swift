@@ -4,6 +4,106 @@ import XCTest
 
 final class TeamsTests: XCTestCase {
 
+    func testAmbiguousTeamSubmissionKeepsOnlyIdenticalAccountAndPayload() {
+        var attempt = TeamSubmissionAttempt()
+        let original = attempt.identifier(uid: "owner", value: "Team")
+        attempt.completed(original, success: false, error: "SERVICE_UNAVAILABLE")
+        XCTAssertEqual(attempt.identifier(uid: "owner", value: "Team"), original)
+        let edited = attempt.identifier(uid: "owner", value: "Team 2")
+        XCTAssertNotEqual(edited, original)
+        attempt.completed(original, success: true, error: "")
+        XCTAssertEqual(attempt.identifier(uid: "owner", value: "Team 2"), edited)
+        let other = attempt.identifier(uid: "member", value: "Team 2")
+        XCTAssertNotEqual(other, edited)
+        attempt.completed(other, success: false, error: "STALE_MEMBERSHIP")
+        XCTAssertNotEqual(attempt.identifier(uid: "member", value: "Team 2"), other)
+    }
+
+    func testChannelGrantProtectionDependsOnCurrentDutiesOrDelegation() {
+        var grant = ChannelDutyGrant(generation: 2, duties: [], delegate: false, revision: 3)
+        XCTAssertFalse(grant.protectsMember)
+        grant.delegate = true
+        XCTAssertTrue(grant.protectsMember)
+        grant.delegate = false; grant.duties = ["manageMembers"]
+        XCTAssertTrue(grant.protectsMember)
+    }
+
+    @MainActor
+    func testPostReplyReconnectPreservesCursorAcrossDisjointPages() throws {
+        func message(_ seq: Int) throws -> TeamMessage {
+            try TeamMessagingModel.decodeMessage(documentID: "message_\(seq)", data: [
+                "seq": seq, "author": ["kind": "user", "uid": "author"], "kind": "text",
+                "text": "Reply", "changeSeq": seq, "changeId": "change_\(seq)"
+            ])
+        }
+        let root = try message(1)
+        let initial = try (2...11).map(message), latest = try (62...111).map(message)
+        let page = TeamPostPage(root: root, replies: latest, next: 62)
+        XCTAssertEqual(page.continuation(previousIDs: Set(initial.map(\.id)), previousNext: nil, loadingOlder: false), 62)
+        XCTAssertNil(page.continuation(previousIDs: Set(latest.map(\.id)), previousNext: nil, loadingOlder: false))
+        XCTAssertEqual(page.continuation(previousIDs: Set(latest.map(\.id)), previousNext: nil, loadingOlder: true), 62)
+        XCTAssertEqual(TeamNotificationWindow.firstSequence(around: 4), 1)
+        XCTAssertEqual(TeamNotificationWindow.firstSequence(around: 250), 225)
+    }
+
+    @MainActor
+    func testVerifiedNotificationResolvesOldDMChannelMessageAndPostReply() throws {
+        let data: [String: Any] = ["seq": 350, "author": ["kind": "user", "uid": "author"], "kind": "text",
+                                   "text": "Anchor", "changeSeq": 351, "changeId": "change_anchor"]
+        let message = try TeamMessagingModel.decodeMessage(documentID: "message_anchor", data: data)
+        for kind in ["dm", "friend_chat", "channel"] {
+            XCTAssertEqual(TeamNotificationDestination(message: message, kind: kind, alreadyLoaded: false), .timeline(first: 325))
+            XCTAssertEqual(TeamNotificationDestination(message: message, kind: kind, alreadyLoaded: true), .timeline(first: nil))
+        }
+        var reply = message
+        reply.postId = "post_root"
+        XCTAssertEqual(TeamNotificationDestination(message: reply, kind: "channel", alreadyLoaded: false), .post("post_root"))
+        var recalled = data
+        recalled["recalled"] = true
+        XCTAssertNil(TeamNotificationDestination(message: try TeamMessagingModel.decodeMessage(documentID: "message_anchor", data: recalled),
+                                                 kind: "dm", alreadyLoaded: true))
+    }
+
+    func testTeamInvitesUseOnlySelectedEnvironmentForOpenAndPaste() throws {
+        let stage = try XCTUnwrap(URL(string: "https://lxi-data-https-stg-261119-e3d7.web.app"))
+        let prod = try XCTUnwrap(URL(string: "https://lingxios.net"))
+        let code = String(repeating: "x", count: 32)
+        let ordinary = stage.appendingPathComponent("open/team/join").absoluteString + "?code=" + code
+        let channel = stage.appendingPathComponent("open/team/join-channel").absoluteString +
+            "?team=test_team&conversation=test_room&code=" + code
+        let web = stage.appendingPathComponent("teams/join").absoluteString +
+            "?channelTeam=test_team&channel=test_room&channelCode=" + code
+        XCTAssertEqual(TeamInvitation.link(code, origin: stage), ordinary)
+        XCTAssertEqual(ChannelInviteIntent(team: "test_team", conversation: "test_room", code: code).url(for: stage)?.absoluteString, channel)
+        XCTAssertEqual(TeamInvitation.code(ordinary, origin: stage, scheme: "lingxi-datasetqa"), code)
+        XCTAssertNil(TeamInvitation.code(ordinary, origin: prod, scheme: "lingxi"))
+        for input in [channel, web, "lingxi-datasetqa://team/join-channel?team=test_team&conversation=test_room&code=" + code] {
+            XCTAssertEqual(ChannelInviteIntent.parse(input, origin: stage, scheme: "lingxi-datasetqa"),
+                           ChannelInviteIntent(team: "test_team", conversation: "test_room", code: code))
+            XCTAssertNil(ChannelInviteIntent.parse(input, origin: prod, scheme: "lingxi"))
+        }
+        XCTAssertNil(ChannelInviteIntent.parse(web + "&channelCode=" + code, origin: stage, scheme: "lingxi-datasetqa"))
+        XCTAssertNil(ChannelInviteIntent.parse(channel.replacingOccurrences(of: stage.host!, with: stage.host! + ".example"), origin: stage, scheme: "lingxi-datasetqa"))
+    }
+
+    func testDatasetShareKeepsPostingPolicyAndMembershipFromTheFirstAttempt() {
+        var chat = TeamMessageConversation(id: "channel", kind: "channel", title: "General", participants: ["user:actor"],
+                                           lastSeq: 0, lastChangeSeq: 0, lastReadSeq: 0)
+        chat.channelPosting.mode = "posts"
+        chat.channelMemberGenerations["user:actor"] = 3
+        let pending = TeamDatasetShareIntent(conversation: chat, uid: "actor")
+        chat.channelPosting.mode = "chat"
+        chat.channelMemberGenerations["user:actor"] = 4
+        XCTAssertEqual(pending.channelMode, "posts")
+        XCTAssertEqual(pending.channelGeneration, 3)
+        XCTAssertNotEqual(pending.id, TeamDatasetShareIntent(conversation: chat, uid: "actor").id)
+        let dm = TeamMessageConversation(id: "dm", kind: "dm", title: "", participants: ["user:actor", "user:peer"],
+                                         lastSeq: 0, lastChangeSeq: 0, lastReadSeq: 0)
+        let direct = TeamDatasetShareIntent(conversation: dm, uid: "actor")
+        XCTAssertNil(direct.channelMode)
+        XCTAssertNil(direct.channelGeneration)
+    }
+
     func testChannelAdmissionIsDurableAndPresentInBothMessageForms() throws {
         let intent = TeamMessageIntent(teamId: "team_one", generation: 2, conversationId: "channel_one",
             messageId: "message_one", changeId: "change_one", operation: "create", text: "draft", replyTo: nil,

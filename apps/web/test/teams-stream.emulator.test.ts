@@ -17,7 +17,7 @@ test('directory streams a newest channel outside the first 50 IDs and refreshes 
   const { TeamMessagesStore } = await import('../../firebase/src/team-messages.mjs');
   // @ts-expect-error The emulator exercises the production JavaScript inbox projection.
   const { InboxStore } = await import('../../firebase/src/inbox-store.mjs');
-  const projectId = 'demo-lingxi-teams-t0', uid = 'directory-reader', peer = 'directory-writer', teamId = 'directory-team';
+  const projectId = 'demo-lingxi-teams-t0', uid = 'directory-reader', peer = 'directory-writer-é', teamId = 'directory-team';
   const adminApp = backend('firebase-admin/app').initializeApp({ projectId }, 'directory-reads');
   const admin = backend('firebase-admin/firestore').getFirestore(adminApp);
   const app = initializeApp({ projectId, apiKey:'emulator-only', appId:'directory-reads' }, 'directory-reads');

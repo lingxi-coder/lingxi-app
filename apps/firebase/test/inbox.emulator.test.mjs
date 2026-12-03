@@ -379,7 +379,7 @@ test('rapid channel rejoin fences history, direct lookup, and old exact observat
   const channel = (uid, op, args = {}) => messages.execute({ uid }, {
     action: 'channelSettings', teamId: tid, generation: 1, request: { op, conversationId: cid, ...args }
   });
-  const { code } = await channel('peer', 'createInvite', { name: 'Channel invitation', requestId: 'create-invite', ttlSeconds: 3600, maxUses: 2 });
+  const { code } = await channel('peer', 'createInvite', { actorChannelGeneration: 1, name: 'Channel invitation', requestId: 'create-invite', ttlSeconds: 3600, maxUses: 2 });
   await channel('me', 'join', { code, requestId: 'first-join', channelGeneration: 0 });
   await seed(1, true, () => ({ mentionRecipientUids: ['me'] }));
   const [old] = await inspected();
@@ -842,6 +842,58 @@ test('a queued receipt opt-in cannot override a newer opt-out', options, async (
   await assert.rejects(store.execute('me', enable), { code: 'DM_RECEIPTS_REVISION_CONFLICT' });
 });
 
+test('lost preference acknowledgements replay the committed operation without losing the subsequent edit', options, async () => {
+  await seed(1);
+  const pin = { action: 'preferences', key, generation: 1, expectedPreferencesRevision: 0, operationId: 'pin-operation', patch: { pinOrder: 1024 } };
+  const mute = { ...pin, expectedPreferencesRevision: 1, operationId: 'mute-operation', patch: { notificationMode: 'none' } };
+  const [first, concurrent] = await Promise.all([store.execute('me', pin), store.execute('me', pin)]);
+  assert.deepEqual(concurrent, first);
+  assert.equal(first.item.preferencesRevision, 1);
+  assert.equal('lastPreferenceOperation' in first.item, false);
+  assert.deepEqual(await store.execute('me', pin), first);
+  await assert.rejects(store.execute('me', { ...pin, patch: { archived: true } }), { code: 'OPERATION_CONFLICT' });
+  await assert.rejects(store.execute('me', { ...pin, expectedPreferencesRevision: 1 }), { code: 'OPERATION_CONFLICT' });
+  await assert.rejects(store.execute('me', { ...pin, operationId: 'other-device' }), { code: 'PREFERENCE_REVISION_CONFLICT' });
+  const second = await store.execute('me', mute);
+  assert.equal(second.item.preferencesRevision, 2);
+  assert.equal(second.item.notificationMode, 'none');
+  assert.deepEqual(await store.execute('me', pin), second);
+  assert.deepEqual(await store.execute('me', mute), second);
+  assert.equal((await store.execute('peer', pin)).item.preferencesRevision, 1);
+  now += 8 * 86400000;
+  await assert.rejects(store.execute('me', pin), { code: 'PREFERENCE_REVISION_CONFLICT' });
+  assert.deepEqual(await store.execute('me', mute), second, 'the latest receipt survives an extended offline interval');
+});
+
+for (const kind of ['dm', 'group']) {
+  test(`rejoined ordinary ${kind} starts reading after the prior team membership`, options, async () => {
+    await db.doc(thread).update({ kind });
+    await seed(100);
+    assert.equal((await get()).unreadCount, 100);
+    now += 1000;
+    await db.doc(team + '/members/me').set({ generation: 2, joinedAt: new Date(now) });
+    const messages = new TeamMessagesStore(db, () => now);
+    await messages.execute({ uid: 'peer' }, {
+      action: 'mutate', teamId: tid, generation: 1, conversationId: cid, messageId: 'after_join', changeId: 'after_join_change',
+      operation: 'create', text: 'First message of the new membership'
+    });
+    while (await store.fold('me', ref)) {}
+    const row = await get();
+    assert.equal(row.ref.generation, 2);
+    assert.equal(row.readThrough, 100);
+    assert.equal(row.unreadCount, 1);
+    const state = (await messages.execute({ uid: 'me' }, { action: 'readStates', teamId: tid, generation: 2, conversationIds: [cid] })).states[0];
+    assert.equal(state.lastReadSeq, 100);
+    const canonical = await db.doc(thread + '/reads/me').get();
+    assert.deepEqual(canonical.data(), { generation: 2, lastReadSeq: 100 });
+    assert.equal((await db.doc('users/me/inbox/' + key).get()).get('actualReadRevision') ?? 0, 0);
+    const afterRead = (await store.execute('me', { ...read(101), generation: 2 })).item;
+    assert.equal(afterRead.readThrough, 101);
+    assert.equal(afterRead.unreadCount, 0);
+    assert.equal((await store.execute('me', { action: 'teamUnread' })).byTeam[tid]?.badge ?? 0, 0);
+  });
+}
+
 test('channel admission skips old history and fences reads frozen before a rapid rejoin', options, async () => {
   await db.doc(team + '/members/peer').update({ role: 'owner' });
   await db.doc(thread).update({ kind: 'channel', memberUids: ['peer'], participants: ['user:peer'] });
@@ -850,7 +902,7 @@ test('channel admission skips old history and fences reads frozen before a rapid
   const channel = (uid, op, args = {}) => messages.execute({ uid }, {
     action: 'channelSettings', teamId: tid, generation: 1, request: { op, conversationId: cid, ...args }
   });
-  const { code } = await channel('peer', 'createInvite', { name: 'Channel invitation', requestId: 'create-invite', ttlSeconds: 3600, maxUses: 2 });
+  const { code } = await channel('peer', 'createInvite', { actorChannelGeneration: 1, name: 'Channel invitation', requestId: 'create-invite', ttlSeconds: 3600, maxUses: 2 });
   await channel('me', 'join', { code, requestId: 'first-join', channelGeneration: 0 });
   const directory = async () => (await messages.execute({ uid: 'me' }, {
     action: 'readStates', teamId: tid, generation: 1, conversationIds: [cid]
@@ -875,6 +927,9 @@ test('channel admission skips old history and fences reads frozen before a rapid
     operationId: 'unread_' + expectedManualUnreadRevision
   });
   const old = (await markUnread(0)).item;
+  const oldPreference = { action: 'preferences', key, generation: 1, operationId: 'pre-removal-mute',
+    expectedPreferencesRevision: old.preferencesRevision, patch: { notificationMode: 'none' } };
+  await store.execute('me', oldPreference);
   const batch = 'frozen-channel-read';
   await store.execute('me', { action: 'markAllReadSnapshot', operationId: batch, requestedAt: now });
   await channel('peer', 'remove', { uid: 'me', channelGeneration: 1, actorChannelGeneration: 1 });
@@ -885,6 +940,7 @@ test('channel admission skips old history and fences reads frozen before a rapid
   assert.equal(restored.readThrough, 101);
   assert.ok(restored.manualUnreadRevision > old.manualUnreadRevision + 10_000);
   assert.ok(restored.preferencesRevision > old.preferencesRevision + 10_000);
+  await assert.rejects(store.execute('me', oldPreference), { code: 'PREFERENCE_REVISION_CONFLICT' });
   const fresh = (await markUnread(restored.manualUnreadRevision)).item;
   assert.deepEqual((await store.execute('me', read(101, old.manualUnreadRevision + 10_000))).item, fresh);
   await new InboxJobs(store, null, async () => {}).run({ type: 'readBatch', uid: 'me', id: batch });

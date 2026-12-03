@@ -346,16 +346,16 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
             )
             // Keyed by the account: another account's services are never shown.
             sheet == "services" -> androidx.compose.runtime.key(uid) { HostedServicesScreen(onClose = dismiss) }
-            sheet == "create" -> CreateTeamSheet(
-                busy = teams.busy, error = teams.error,
-                onSubmit = { name -> workspace.teamsModel.execute(mapOf("action" to "create", "teamId" to UUID.randomUUID().toString(), "name" to name.trim())) { sheet = ""; setStack(emptyList()) } },
+            sheet == "create" -> androidx.compose.runtime.key(uid) { CreateTeamSheet(
+                uid = uid, busy = teams.busy, error = teams.error,
+                onSubmit = { name, teamId -> workspace.teamsModel.execute(mapOf("action" to "create", "teamId" to teamId, "name" to name)) { sheet = ""; setStack(emptyList()) } },
                 onDismiss = dismiss,
-            )
-            sheet == "join" -> JoinTeamSheet(
-                prefill = joinPrefill, busy = teams.busy, error = teams.error,
-                onSubmit = { code -> workspace.teamsModel.execute(mapOf("action" to "join", "code" to code, "requestId" to UUID.randomUUID().toString())) { sheet = ""; joinPrefill = ""; setStack(emptyList()) } },
+            ) }
+            sheet == "join" -> androidx.compose.runtime.key(uid) { JoinTeamSheet(
+                uid = uid, prefill = joinPrefill, busy = teams.busy, error = teams.error,
+                onSubmit = { code, requestId -> workspace.teamsModel.execute(mapOf("action" to "join", "code" to code, "requestId" to requestId)) { sheet = ""; joinPrefill = ""; setStack(emptyList()) } },
                 onDismiss = dismiss,
-            )
+            ) }
             sheet == "channelInvite" && channelInvite != null && uid != null -> {
                 val team = teams.teams.firstOrNull { it.id == channelInvite.team }
                 val offer = friendsState.offers.firstOrNull { it.teamId == channelInvite.team }.takeIf { friendsState.uid == uid }
@@ -417,8 +417,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
                 mode = sheet, uid = uid, members = teams.detail?.members.orEmpty(), messaging = messaging,
                 onOpen = { id -> sheet = ""; openConversation(id) },
                 onCreate = { kind, title, parties, sharedBotIds ->
-                    val id = UUID.randomUUID().toString()
-                    workspace.messagingModel.create(kind, title, parties, id, sharedBotIds) { sheet = ""; openConversation(id) }
+                    workspace.messagingModel.create(kind, title, parties, sharedBotIds = sharedBotIds) { id -> sheet = ""; openConversation(id) }
                 },
                 onDismiss = dismiss,
             )

@@ -1,4 +1,5 @@
 import type { DatasetBindingDraft, DatasetBotScope } from './dataset-run.js';
+import { teamInviteOrigin } from '../deep-links/index.js';
 import type { AccountTeamOutbox } from './account-outbox.js';
 import type { DataProviderCommand, DataProvidersApi } from './data-providers.js';
 import type { MessageApi, MessageCommand, MessageScope, TeamMessage } from './messages';
@@ -42,6 +43,7 @@ export function teamCommandPath(command: TeamCommand): string {
   return command.action === 'updateProfile' ? `/${encodeURIComponent(command.teamId)}/profile` : '';
 }
 export interface TeamsApi extends MessageApi {
+  readonly inviteProjectId?: string;
   outbox?: AccountTeamOutbox;
   channelNotification?(scope: MessageScope, conversationId: string, mode?: import('../inbox/contracts').NotificationMode): Promise<import('../inbox/contracts').NotificationMode>;
   datasets?<T>(request: Record<string, unknown>): Promise<T>;
@@ -77,6 +79,7 @@ export interface TeamsApi extends MessageApi {
   onChanged(callback: (event: { invalidated?: boolean }) => void): () => void;
 }
 export interface DesktopTeamsApi {
+  readonly inviteProjectId?: string;
   datasets<T>(uid: string, request: Record<string, unknown>): Promise<T>;
   approveDatasetTask(uid: string, draft: DatasetBindingDraft): Promise<{ permit: string; planDigest: string }>;
   revokeScheduledDatasetTask(uid: string, task: string): Promise<void>;
@@ -133,19 +136,19 @@ export function teamsTransport(base: string, token: () => Promise<string>, fetch
     return value as T;
   };
 }
-export function inviteCode(input: string): string | null {
+export function inviteCode(input: string, projectId?: string): string | null {
   const value = input.trim();
   if (/^[A-Za-z0-9_-]{32}$/u.test(value)) return value;
   try {
     const url = new URL(value);
     if (url.username || url.password || url.port || url.hash) return null;
     if (!(url.protocol === 'lingxi:' && url.hostname === 'team' && url.pathname === '/join')
-      && !(url.protocol === 'https:' && url.hostname === 'lingxios.net' && ['/open/team/join', '/teams/join'].includes(url.pathname))) return null;
+      && !(url.origin === teamInviteOrigin(projectId) && ['/open/team/join', '/teams/join'].includes(url.pathname))) return null;
     const entries = [...url.searchParams];
     return entries.length === 1 && entries[0]![0] === 'code' && /^[A-Za-z0-9_-]{32}$/u.test(entries[0]![1]) ? entries[0]![1] : null;
   } catch { return null; }
 }
-export function inviteLink(code: string): string {
+export function inviteLink(code: string, projectId?: string): string {
   if (!/^[A-Za-z0-9_-]{32}$/u.test(code)) throw new Error('Invalid invite');
-  return `https://lingxios.net/open/team/join?code=${code}`;
+  return `${teamInviteOrigin(projectId)}/open/team/join?code=${code}`;
 }

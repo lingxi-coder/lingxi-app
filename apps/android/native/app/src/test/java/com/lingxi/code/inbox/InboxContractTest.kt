@@ -109,11 +109,16 @@ class InboxContractTest {
         assertFalse(frozen.apply(afterSecond).manualUnread)
     }
 
-    @Test fun preferencePatchesMergeAndPreserveExplicitNull() {
+    @Test fun preferenceRetriesKeepTheirIdentityAndIndependentObservationsBreakTheChain() {
         val item = InboxItem(team, "friend", "Title", pinOrder = 123)
         val mute = InboxOperation.preferences(item, JSONObject().put("notificationMode", "none"))
         val unpin = InboxOperation.preferences(item, JSONObject().put("pinOrder", JSONObject.NULL))
-        val output = requireNotNull(mute.coalesce(unpin)).apply(item)
+        assertNull(mute.coalesce(unpin))
+        val (dependent, parent) = unpin.queuedPreference(item.preferencesRevision, mute, item.preferencesRevision)
+        assertEquals(mute.admission, parent)
+        assertEquals(unpin.body.getString("operationId"), dependent.body.getString("operationId"))
+        assertNull(unpin.queuedPreference(item.preferencesRevision + 1, mute, item.preferencesRevision).second)
+        val output = dependent.apply(mute.apply(item))
         assertEquals("none", output.notificationMode)
         assertNull(output.pinOrder)
     }
@@ -302,6 +307,7 @@ class InboxContractTest {
     @Test fun preferencePatchDoesNotRebaseOverAnotherDevicesUpdate() {
         val row = InboxItem(team, "team", "Channel", preferencesRevision = 4)
         val mute = InboxOperation.preferences(row, JSONObject().put("notificationMode", "none"))
+        assertEquals(mute.body.getString("operationId"), JSONObject(mute.body.toString()).getString("operationId"))
         assertEquals(4L, mute.body.getLong("expectedPreferencesRevision"))
         val changed = mute.apply(row)
         assertEquals(5L, changed.preferencesRevision)

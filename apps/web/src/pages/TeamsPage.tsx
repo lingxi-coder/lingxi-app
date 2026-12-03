@@ -4,7 +4,7 @@ import { useAuthUser } from '../app/useAuthUser';
 import { auth } from '../app/firebase';
 import { SignInCard } from '../teams/SignInCard';
 import { clearChannelInviteIntent, clearInviteIntent, readChannelInviteIntent, readInviteIntent, retainChannelInviteIntent, retainInviteIntent } from '../teams/invite-intent';
-import { buildDeepLink } from '../../../../packages/deep-links';
+import { buildDeepLink, productWebOrigin, teamInviteOrigin } from '../../../../packages/deep-links';
 import type { ChannelInvite } from '../../../../packages/teams/channel-settings';
 import { ChatTopbarTarget } from '../../../../packages/teams/ChatTopbar';
 import { useTeamsText } from '../../../../packages/teams/i18n';
@@ -51,7 +51,9 @@ const SignedIn = lazyWorkspace(async () => {
 export default function TeamsPage({ locale }: { locale: Locale }) {
   const t = useTeamsText(locale);
   const user = useAuthUser();
-  const [code, setCode] = useState(() => readInviteIntent(`https://lingxios.net${location.pathname}${location.search}${location.hash}`, inviteStorage));
+  const projectId = auth.app.options.projectId;
+  const inviteOrigin = teamInviteOrigin(projectId);
+  const [code, setCode] = useState(() => readInviteIntent(`${inviteOrigin}${location.pathname}${location.search}${location.hash}`, inviteStorage, Date.now(), projectId));
   const handledInvite = useRef(code);
   const [channelInvite, setChannelInvite] = useState(() => readChannelInviteIntent(location.search, channelStorage));
   const [showChannelInvite, setShowChannelInvite] = useState(true);
@@ -77,7 +79,7 @@ export default function TeamsPage({ locale }: { locale: Locale }) {
   };
   return <ChatTopbarTarget.Provider value={chatTopbar}><main className="teams-web"><header className="teams-web-nav"><a href="/">LingXi</a><a href="/inbox">{locale === 'zh' ? '消息' : 'Messages'}</a><a href="/friends">{t('friends_title')}</a><h1>{t('teams_title')}</h1><a href="/remote">{t('tw_nav_remote')}</a><div ref={setChatTopbar} className="teams-web-chat-slot" /><span>{user?.displayName || user?.email}</span>{user ? <button disabled={busy} onClick={() => void signOutNow()}>{t('tw_sign_out')}</button> : null}</header>
     {channelInvite && !showChannelInvite && user ? <p className="teams-web-note"><button type="button" onClick={() => setShowChannelInvite(true)}>{t('teams_settings_resume_channel_invite')}</button></p> : null}
-    {channelInvite && /Macintosh|Windows|X11/u.test(navigator.userAgent) ? <p className="teams-web-note"><a href={buildDeepLink({
+    {channelInvite && inviteOrigin === productWebOrigin && /Macintosh|Windows|X11/u.test(navigator.userAgent) ? <p className="teams-web-note"><a href={buildDeepLink({
       route: 'team/join-channel', params: { team: channelInvite.teamId, conversation: channelInvite.conversationId, code: channelInvite.code },
     }, 'scheme')}>{t('tw_channel_open_desktop')}</a></p> : null}
     {user === undefined ? <p role="status" className="teams-web-note">{t('teams_loading')}</p> : user

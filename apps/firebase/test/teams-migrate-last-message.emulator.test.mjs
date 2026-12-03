@@ -7,6 +7,7 @@ import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import { messagePreview } from '../src/team-message-preview.mjs';
+import { teamDirectId } from '../src/team-conversations.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { TeamsStore } from '../src/teams.mjs';
 import { BATCH_SIZE, applyLastMessageRepairs, describePlan, isWholePointer, planLastMessageRepairs } from '../scripts/teams-migrate-last-message.mjs';
@@ -147,17 +148,17 @@ test('migrate lastMessage: a conversation that changed since it was read fails i
 test('migrate lastMessage: a repaired pointer keeps its message in step through later edits and recalls', options, async () => {
   const now = Date.now();
   const teams = new TeamsStore(db, () => now), messages = new TeamMessagesStore(db, () => now), owner = { uid: 'owner', name: 'Owner' };
-  const scope = { teamId: 'live-team', generation: 1, conversationId: 'live-chat' };
+  const scope = { teamId: 'live-team', generation: 1, conversationId: teamDirectId('live-team', 'owner', 'alice') };
   await teams.execute(owner, { action: 'create', teamId: 'live-team', name: 'Live team' });
   const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId: 'live-team', requestId: 'invite001', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   await teams.execute({ uid: 'alice', name: 'Alice' }, { action: 'join', code, requestId: 'join-alice' });
   await messages.execute(owner, { action: 'create', ...scope, kind: 'dm', title: 'Owner and Alice', participantUids: ['owner', 'alice'] });
   await messages.execute(owner, { action: 'mutate', ...scope, messageId: 'message01', changeId: 'change001', operation: 'create', text: 'First   message\nsecond line' });
-  const live = db.doc('teams/live-team/conversations/live-chat');
+  const live = db.doc(`teams/live-team/conversations/${scope.conversationId}`);
   const { id, seq, at: created } = (await live.get()).get('lastMessage');
   await live.update({ lastMessage: { id, seq, at: created } });   // the shape older data has
   const plan = await planLastMessageRepairs(db);
-  assert.deepEqual(plan.repairs.map(repair => repair.path), ['teams/live-team/conversations/live-chat']);
+  assert.deepEqual(plan.repairs.map(repair => repair.path), [live.path]);
   await applyLastMessageRepairs(db, plan.repairs);
   assert.deepEqual(plain((await live.get()).get('lastMessage')), { id: 'message01', seq: 1, at: created.toMillis(), author: { kind: 'user', uid: 'owner' }, preview: 'First message second line' });
   await messages.execute(owner, { action: 'mutate', ...scope, messageId: 'message01', changeId: 'change002', operation: 'edit', text: 'Edited' });

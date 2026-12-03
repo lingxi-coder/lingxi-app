@@ -90,6 +90,7 @@ internal fun FriendsTab(
     var routeOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var stackText by rememberSaveable { mutableStateOf("") }
     var inboxConversation by rememberSaveable { mutableStateOf<String?>(null) }
+    var inboxMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var fromInbox by rememberSaveable { mutableStateOf(false) }
     val ownsRoute = uid != null && routeOwner == uid
     val stack = if (ownsRoute) stackText.split('\n').filter { it.isNotEmpty() } else emptyList()
@@ -98,6 +99,7 @@ internal fun FriendsTab(
         stackText = next.joinToString("\n")
         if (next.none { it.startsWith("chat:") }) {
             inboxConversation = null
+            inboxMessage = null
             fromInbox = false
         }
     }
@@ -105,6 +107,7 @@ internal fun FriendsTab(
     // A chat replaces Add friend, which led to it; beside the list (wide) it replaces whatever is in the pane.
     fun openChat(friendUid: String) {
         inboxConversation = null
+        inboxMessage = null
         fromInbox = false
         setStack(if (wide) listOf("chat:$friendUid") else stack.filterNot { it == "add" || it.startsWith("chat:") } + "chat:$friendUid")
     }
@@ -150,6 +153,7 @@ internal fun FriendsTab(
                     openChat(target.uid)
                     fromInbox = target.expectedTeam != null
                     inboxConversation = target.conversationId?.takeUnless { it == FriendsLogic.CHAT_CONVERSATION_ID }
+                    inboxMessage = target.messageId
                 } else { setStack(emptyList()); workspace.chatUnavailable() }
             }
             is FriendLink.Pair -> {
@@ -221,7 +225,8 @@ internal fun FriendsTab(
                     entry == "blocked" -> BlockedPeopleScreen(
                         state, showBack = !wide, onClose = { close(entry) }, onRetry = workspace::retry, onUnblock = workspace::unblock, modifier = m,
                     )
-                    entry.startsWith("chat:") -> FriendChatScreen(workspace, state, uid, entry.removePrefix("chat:"), showBack = !wide || fromInbox, onBack = { close(entry) }, modifier = m, initialConversation = inboxConversation)
+                    entry.startsWith("chat:") -> FriendChatScreen(workspace, state, uid, entry.removePrefix("chat:"), showBack = !wide || fromInbox, onBack = { close(entry) }, modifier = m,
+                        initialConversation = inboxConversation, notificationMessage = inboxMessage, onNotificationHandled = { inboxMessage = null })
                 }
             }
             if (wide) {

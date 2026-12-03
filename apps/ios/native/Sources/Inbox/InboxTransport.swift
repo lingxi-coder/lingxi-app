@@ -21,7 +21,7 @@ struct InboxTransport {
     func request<T: Decodable>(_ body: [String: Any], endpoint: String = "/v1/inbox") async throws -> T {
         guard let user = Auth.auth().currentUser, user.uid == uid else { throw CancellationError() }
         let token = try await user.getIDToken()
-        var request = URLRequest(url: URL(string: "https://lingxios.net" + endpoint)!)
+        var request = URLRequest(url: TeamsApiOrigin.endpoint(String(endpoint.drop(while: { $0 == "/" }))))
         request.httpMethod = "POST"
         request.timeoutInterval = 20
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
@@ -123,10 +123,7 @@ struct InboxTransport {
             body["operationId"] = operation.id
             body["expectedManualUnreadRevision"] = operation.expectedManualUnreadRevision
         case .preferences:
-            body["expectedPreferencesRevision"] = operation.expectedPreferencesRevision
-            if let patch = operation.preferences {
-                body["patch"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(patch))
-            }
+            body = try operation.preferenceRequest()
         case .peerReceipts:
             body = ["action": "accountPreferences", "dmReceipts": operation.enabled ?? false]
             body["expectedDMReceiptsRevision"] = operation.expectedDMReceiptsRevision

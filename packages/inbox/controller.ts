@@ -719,7 +719,9 @@ export class InboxController {
         const result = await this.options.request<{
           item?: InboxItem;
           results?: Array<{ ok: boolean; code?: string }>;
-        }>(head.command);
+        }>(head.command.action === 'preferences' && !head.command.operationId
+          ? { ...head.command, operationId: head.id }
+          : head.command);
         if (head.command.action === 'preferences' && result?.item) {
           const item = result.item;
           this.set({
@@ -742,7 +744,7 @@ export class InboxController {
           this.set({ items: [], hasMore: false, badge: 0, messageBadge: 0, error: reason });
           break;
         }
-        if (reason === 'PREFERENCE_REVISION_CONFLICT' && head.command.action === 'preferences') {
+        if ((reason === 'PREFERENCE_REVISION_CONFLICT' || reason === 'OPERATION_CONFLICT') && head.command.action === 'preferences') {
           const pending = await outbox.finish(uid, head, { action: 'discardPreferences' });
           this.set({ pending });
           changed = true;

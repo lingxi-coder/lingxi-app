@@ -344,16 +344,39 @@ private struct ChannelDutyEdit: View {
     @State private var delegate = false
     @State private var error: LocalizedStringKey?
     @State private var busy = false
-    @State private var baseline: (generation: Int, actor: Int, revision: Int)?
+    @State private var baseline: (generation: Int, actor: Int, grant: ChannelDutyGrant?)?
+    @State private var needsReload = false
+
+    private func reloadConflict() async {
+        do {
+            let current = try await workspace.channel(team: team, op: "get", fields: ["conversationId": channel.id])
+            try Task.checkCancellation()
+            guard isCurrent(), current.assign == true || current.delegate == true,
+                  current.channelMemberGenerations?["user:" + member.uid] == channelGeneration,
+                  (current.channelMemberGenerations?["user:" + (workspace.uid ?? "")] ?? 0) == actorChannelGeneration else {
+                throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP")
+            }
+            let grant = current.grants?[member.uid]
+            baseline = (channelGeneration, actorChannelGeneration, grant)
+            duties = grant?.duties ?? []; delegate = grant?.delegate ?? false
+            needsReload = false
+            error = channelError(TeamMessageFailure(code: "DUTIES_CHANGED"))
+        } catch is CancellationError {} catch { self.error = channelError(error) }
+    }
 
     var body: some View {
         Form {
             if let error { Text(error).foregroundStyle(.red) }
             Section("teams_settings_edit_duties") {
                 NativeDutyChoices(options: NativeDuties.channel, duties: $duties) { duty in
-                    assign || (ownDuties.contains(duty) && grant?.duties.contains(duty) != true)
+                    assign || (ownDuties.contains(duty) && baseline?.grant?.duties.contains(duty) != true)
                 }
                 if assign { Toggle("teams_settings_duty_delegate", isOn: $delegate) }
+            }
+            if needsReload {
+                Button("common_retry") {
+                    Task { guard !busy else { return }; busy = true; await reloadConflict(); busy = false }
+                }.disabled(busy)
             }
             Button("common_save") {
                 Task {
@@ -364,21 +387,25 @@ private struct ChannelDutyEdit: View {
                         _ = try await workspace.channel(team: team, op: "duties", fields: ["conversationId": channel.id, "uid": member.uid,
                             "memberGeneration": member.generation, "duties": duties, "delegate": delegate,
                             "channelGeneration": baseline.generation, "actorChannelGeneration": baseline.actor,
-                            "expectedDutyRevision": baseline.revision])
+                            "expectedDutyRevision": baseline.grant?.revision ?? 0])
                         guard isCurrent() else { return }
                         await reload()
                         if isCurrent() { dismiss() }
                     } catch {
                         self.error = channelError(error)
-                        if (error as? TeamMessageFailure)?.code == "DUTIES_CHANGED", isCurrent() { await reload() }
+                        if (error as? TeamMessageFailure)?.code == "DUTIES_CHANGED", isCurrent() {
+                            self.baseline = nil; needsReload = true
+                            await reloadConflict()
+                        }
                     }
                 }
-            }.disabled(busy || !isCurrent())
+            }.disabled(busy || !isCurrent() || baseline == nil ||
+                (Set(duties) == Set(baseline?.grant?.duties ?? []) && delegate == (baseline?.grant?.delegate ?? false)))
         }
         .navigationTitle(member.displayName)
         .onAppear {
-            guard baseline == nil else { return }
-            baseline = (channelGeneration, actorChannelGeneration, grant?.revision ?? 0)
+            guard baseline == nil, !needsReload else { return }
+            baseline = (channelGeneration, actorChannelGeneration, grant)
             duties = grant?.duties ?? []; delegate = grant?.delegate ?? false
         }
         .onChange(of: isCurrent()) { _, current in if !current { dismiss() } }
@@ -442,27 +469,27 @@ private struct ChannelAssignmentDetails: View {
     let archived: () -> Void
     @State private var result: ChannelSettingsResult?
     @State private var error: LocalizedStringKey?
-    @State private var confirmArchive = false
+    @State private var archiveAdmission: Int?
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             if let result, isCurrent() {
                 ChannelDutyList(team: team, channel: channel, result: result, assign: true, ownDuties: [], isCurrent: isCurrent, reload: load)
                 if result.canArchive == true {
-                    Button("teams_settings_channel_archive", role: .destructive) { confirmArchive = true }
+                    Button("teams_settings_channel_archive", role: .destructive) { archiveAdmission = result.channelMemberGenerations?["user:" + (workspace.uid ?? "")] ?? 0 }
                 }
             }
         }.navigationTitle(channel.title).task(id: isCurrent()) { await load() }
-            .confirmationDialog("teams_settings_channel_archive", isPresented: $confirmArchive) {
+            .confirmationDialog("teams_settings_channel_archive", isPresented: Binding(get: { archiveAdmission != nil }, set: { if !$0 { archiveAdmission = nil } }), presenting: archiveAdmission) { admission in
                 Button("teams_settings_channel_archive", role: .destructive) {
                     Task {
                         do {
-                            _ = try await workspace.channel(team: team, op: "archive", fields: ["conversationId": channel.id])
+                            _ = try await workspace.channel(team: team, op: "archive", fields: ["conversationId": channel.id, "actorChannelGeneration": admission])
                             if isCurrent() { archived(); dismiss() }
                         } catch { self.error = channelError(error) }
                     }
                 }
-            } message: { Text("teams_settings_channel_archive_body") }
+            } message: { _ in Text("teams_settings_channel_archive_body") }
     }
 
     private func load() async {
@@ -499,7 +526,7 @@ struct ChannelManagementPage: View {
         let grant = current.flatMap { NativeDuties.channelGrant($0, team: team, uid: uid) }
         return ChannelManagementAuthority(uid: uid, revision: workspace.authority, duties: grant?.duties ?? [],
             delegate: grant?.delegate == true, assign: team.hasDuty("assignChannelDuties"),
-            participant: current?.participants.contains("user:" + uid) == true)
+            participant: current?.participants.contains("user:" + uid) == true, admission: current?.channelGeneration(for: uid) ?? 0)
     }
 
     var body: some View {
@@ -523,6 +550,7 @@ private struct ChannelManagementAuthority: Hashable {
     let delegate: Bool
     let assign: Bool
     let participant: Bool
+    let admission: Int
 }
 
 private struct ChannelProfileFields: Equatable {
@@ -704,7 +732,7 @@ private struct ChannelManagementForm: View {
                 HStack {
                     Text(member.displayName)
                     Spacer()
-                    if member.uid != workspace.uid, member.role != "owner", team.role == "owner" || details?.grants?[member.uid] == nil {
+                    if member.uid != workspace.uid, member.role != "owner", team.role == "owner" || details?.grants?[member.uid]?.protectsMember != true {
                         Button("teams_remove", role: .destructive) {
                             remove = Removal(member: member, generation: conversation.channelGeneration(for: member.uid),
                                              actorGeneration: conversation.channelGeneration(for: authority.uid))
@@ -910,9 +938,12 @@ private struct ChannelManagementForm: View {
     }
 
     private func send(_ action: String, _ fields: [String: Any], reload: Bool = false, saved: @escaping () -> Void = {}) {
+        var request = fields
+        request["conversationId"] = conversation.id
+        if request["actorChannelGeneration"] == nil { request["actorChannelGeneration"] = authority.admission }
         perform {
             do {
-                let result = try await workspace.channel(team: team, op: action, fields: fields.merging(["conversationId": conversation.id]) { _, value in value })
+                let result = try await workspace.channel(team: team, op: action, fields: request)
                 try Task.checkCancellation()
                 guard isCurrent() else { return }
                 if result.blockedBy?.isEmpty == false {
@@ -983,8 +1014,26 @@ struct ChannelInviteIntent: Identifiable, Equatable {
     let conversation: String
     let code: String
     var id: String { code }
-    var url: URL? {
-        var value = URLComponents(string: "https://lingxios.net/open/team/join-channel")
+
+    static func parse(_ raw: String, origin: URL = TeamsApiOrigin.url, scheme: String = TeamInvitation.nativeScheme) -> Self? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var parts = URLComponents(string: text), parts.user == nil, parts.password == nil, parts.fragment == nil else { return nil }
+        if TeamInvitation.matches(parts, origin: origin), parts.path == "/teams/join" {
+            let keys = ["channelTeam": "team", "channel": "conversation", "channelCode": "code"]
+            guard let items = parts.queryItems, items.count == keys.count, Set(items.map(\.name)) == Set(keys.keys) else { return nil }
+            parts.path = "/open/team/join-channel"
+            parts.queryItems = items.compactMap { item in keys[item.name].map { URLQueryItem(name: $0, value: item.value) } }
+        }
+        guard let url = parts.url, let target = CanonicalDeepLink.parse(url, teamOrigin: origin, teamScheme: scheme),
+              target.route == "team/join-channel", let team = target.params["team"], let conversation = target.params["conversation"],
+              let code = target.params["code"] else { return nil }
+        return Self(team: team, conversation: conversation, code: code)
+    }
+
+    var url: URL? { url(for: TeamsApiOrigin.url) }
+
+    func url(for origin: URL) -> URL? {
+        var value = URLComponents(url: origin.appendingPathComponent("open/team/join-channel"), resolvingAgainstBaseURL: false)
         value?.queryItems = [URLQueryItem(name: "team", value: team), URLQueryItem(name: "conversation", value: conversation), URLQueryItem(name: "code", value: code)]
         return value?.url
     }

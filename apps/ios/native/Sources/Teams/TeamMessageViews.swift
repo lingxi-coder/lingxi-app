@@ -51,11 +51,11 @@ struct TeamConversationContext {
         return message.text
     }
     /// The viewer may send here (a Bot's owner reading someone else's Bot DM only observes).
-    var participant: Bool { conversation.participants.isEmpty || conversation.participants.contains("user:\(uid)") }
+    var participant: Bool { conversation.participants.isEmpty || conversation.participants.contains { $0.utf8.elementsEqual("user:\(uid)".utf8) } }
 
     func userName(_ id: String) -> String {
-        if let name = directory.memberNames[id], !name.isEmpty { return name }
-        return id == uid ? strings.you : strings.member
+        if let name = directory.memberNames[Data(id.utf8)], !name.isEmpty { return name }
+        return id.utf8.elementsEqual(uid.utf8) ? strings.you : strings.member
     }
 
     func card(forKey key: String?) -> TeamBotCard? {
@@ -70,7 +70,7 @@ struct TeamConversationContext {
     /// Who wrote a message, as an avatar identity.
     func identity(of message: TeamMessage) -> TeamIdentity {
         if message.author.kind == "user" {
-            return TeamIdentity(kind: .user, id: message.author.uid, name: userName(message.author.uid), isSelf: message.author.uid == uid)
+            return TeamIdentity(kind: .user, id: message.author.uid, name: userName(message.author.uid), isSelf: message.author.isUser(uid))
         }
         if message.author.kind == "task", let id = message.author.taskId, let name = message.author.displayName {
             return TeamIdentity(kind: .task, id: id, name: name, isSelf: false)
@@ -80,7 +80,7 @@ struct TeamConversationContext {
         return TeamIdentity(kind: .bot, id: card?.sharedBotId ?? message.author.sharedBotId ?? message.author.uid, name: name.isEmpty ? strings.bot : name, isSelf: false)
     }
 
-    func isMine(_ message: TeamMessage) -> Bool { message.author.kind == "user" && message.author.uid == uid }
+    func isMine(_ message: TeamMessage) -> Bool { message.author.isUser(uid) }
 
     /// Who wrote a message, as its author line reads: "You" on the viewer's own messages (docs/TEAMS-UI-POLISH.md U3), else the
     /// name of the person or the Bot.

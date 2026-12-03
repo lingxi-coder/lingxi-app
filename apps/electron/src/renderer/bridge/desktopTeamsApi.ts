@@ -61,6 +61,7 @@ export function desktopTeamsApi(
   inbox: DesktopInboxApi | undefined = typeof window === 'undefined' ? undefined : window[DESKTOP_BRIDGE_GLOBAL]?.inbox,
 ): TeamsApi {
   return {
+    inviteProjectId: desktop.inviteProjectId,
     hostStatus: () => desktop.hostStatus(uid),
     ...(background
       ? {

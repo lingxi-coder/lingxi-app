@@ -33,6 +33,13 @@ internal data class ConversationPreview(val text: String, val byline: String? = 
 
 /** Mirrors `packages/teams/workspace.ts`: same ordering, grouping, labels and previews as the Desktop. */
 internal object TeamsListLogic {
+    fun directId(team: String, first: String, second: String): String {
+        val pair = listOf(first, second).sorted()
+        val bytes = (listOf(team) + pair).joinToString("\u0000").toByteArray(Charsets.UTF_8)
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        return "dm_" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(hash)
+    }
+
     /** Edits and recalls never advance `lastSeq`, so this is the number of messages written since the watermark. */
     fun unreadCount(conversation: TeamMessageConversation): Int = (conversation.lastSeq - conversation.lastReadSeq).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 

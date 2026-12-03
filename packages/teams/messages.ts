@@ -1,4 +1,5 @@
 import type { ChannelCommand, ChannelPosting } from './channel-settings.js';
+import { teamDirectId } from './dm-id.js';
 import type { MentionEntity } from './mentions.js';
 import type { ResourceRef } from './dataset-resource.js';
 import type { TeamVisualization } from './visualization.js';
@@ -735,7 +736,12 @@ export class TeamMessaging {
     if (this.closed) throw new Error('INVALID_SESSION');
     if (sharedBotIds.length > 8 || new Set(sharedBotIds).size !== sharedBotIds.length || (kind === 'dm' && sharedBotIds.length)
       || (kind === 'bot_dm' && (sharedBotIds.length !== 1 || participantUids.length !== 1))) throw new Error('INVALID_BOT_TARGET');
-    const conversationId = crypto.randomUUID();
+    if (kind === 'dm' && (participantUids.length !== 2 || new Set(participantUids).size !== 2 || !participantUids.includes(this.uid)))
+      throw new Error('INVALID_INPUT');
+    const conversationId = kind === 'dm'
+      ? await teamDirectId(this.scope.teamId, participantUids[0]!, participantUids[1]!)
+      : crypto.randomUUID();
+    if (this.closed) throw new Error('INVALID_SESSION');
     const command: CreationCommand = sharedBotIds.length && kind !== 'dm'
       ? executionCommand(this.scope, 'createConversation', { conversationId, kind, title, participantUids: [...participantUids], sharedBotIds: [...sharedBotIds] })
       : { action: 'create', ...this.scope, conversationId, kind, title, participantUids: [...participantUids] };
@@ -926,7 +932,9 @@ export class TeamMessaging {
         const leaseId = creation.leaseId;
         const unselectedWatchVersion = this.watching && !this.selected ? this.watchVersion : undefined;
         try {
-          await this.api.messages(command, this.lifetime.signal);
+          const ack = await this.api.messages<{ conversationId?: string }>(command, this.lifetime.signal);
+          if (command.action === 'create' && command.kind === 'dm' && ack?.conversationId !== conversationId)
+            throw new Error('CONVERSATION_REJECTED');
           if (this.closed) return;
           // The successful write can reach us before an older directory snapshot.
           if (this.selected === conversationId || unselectedWatchVersion === this.watchVersion) this.awaitCreationEcho(conversationId);

@@ -315,16 +315,18 @@ type ChannelPanelProps = Context & { conversation: TeamConversation; renderAvata
 
 export function ChannelPanelContent(props: ChannelPanelProps) {
   const { snapshot, conversation } = props;
-  return <ChannelPanel key={JSON.stringify([snapshot.uid, snapshot.team?.id, snapshot.team?.generation, conversation.id])} {...props} />;
+  const actorChannelGeneration = conversation.participants.includes(`user:${snapshot.uid}`)
+    ? membershipGeneration(conversation.channelMemberGenerations, snapshot.uid) : 0;
+  return <ChannelPanel key={JSON.stringify([snapshot.uid, snapshot.team?.id, snapshot.team?.generation, conversation.id, actorChannelGeneration])}
+    {...props} actorChannelGeneration={actorChannelGeneration} />;
 }
 
-function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar, visible = true, vertical, inDialog, onAddFriend }: ChannelPanelProps) {
+function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar, visible = true, vertical, inDialog, onAddFriend, actorChannelGeneration }: ChannelPanelProps & { actorChannelGeneration: number }) {
   const t = useTeamsText(locale), team = snapshot.team!, scope = { teamId: team.id, generation: team.generation };
   const assign = hasTeamDuty(team, 'assignChannelDuties');
   const selfGrant = conversation.channelGrants?.[`user:${snapshot.uid}`];
   const principalIds = new Set(conversation.participants);
   const participant = principalIds.has(`user:${snapshot.uid}`);
-  const actorChannelGeneration = participant ? membershipGeneration(conversation.channelMemberGenerations, snapshot.uid) : 0;
   const duties = participant && team.role === 'owner' ? CHANNEL_DUTIES :
     participant && selfGrant?.generation === team.generation ? selfGrant.duties : [];
   const can = (duty: ChannelDuty) => duties.includes(duty);
@@ -442,7 +444,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
           }) })}>{t('teams_confirm_remove_button')}</button> : null}
       {showActions && person.kind === 'bot' && (can('manageBots') || bot?.maintainer.uid === snapshot.uid) ?
         <button type="button" disabled={busy || snapshot.offline} onClick={() => setConfirmation({ title: t('tw_channel_remove_fmt', person.name),
-          action: () => void run({ op: 'detachBot', conversationId: id, botId: person.id }, () => setNotice(t('tw_channel_bot_removed'))) })}>
+          action: () => void run({ op: 'detachBot', conversationId: id, actorChannelGeneration, botId: person.id }, () => setNotice(t('tw_channel_bot_removed'))) })}>
           {t('teams_settings_channel_remove_bot')}
         </button> : null}
     </li>;
@@ -489,7 +491,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
         {inDialog ? blockedNotice : null}
         {active.id === 'general' && editProfile ? <form className="tw-form" onSubmit={event => {
           event.preventDefault();
-          if (profileChanges && values.title.trim()) void run({ op: 'profile', conversationId: id, ...profileChanges }, () => {
+          if (profileChanges && values.title.trim()) void run({ op: 'profile', conversationId: id, actorChannelGeneration, ...profileChanges }, () => {
             setProfile({}); setNotice(t('teams_bot_scope_saved')); reloadManagement();
           });
         }}>
@@ -509,7 +511,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
         </div> : null}
         {active.id === 'posting' ? <form className="tw-form" onSubmit={event => {
           event.preventDefault();
-          if (canSavePosting) void run({ op: 'posting', conversationId: id, posting: postingChanges }, () => {
+          if (canSavePosting) void run({ op: 'posting', conversationId: id, actorChannelGeneration, posting: postingChanges }, () => {
             setPosting({}); setNotice(t('teams_bot_scope_saved')); reloadManagement();
           });
         }}>
@@ -545,7 +547,7 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
         {active.id === 'access' ? <div className="tw-settings-group">
           {mayManageAccess ? <form className="tw-form" onSubmit={event => {
             event.preventDefault();
-            if (accessChanges) void run({ op: 'access', conversationId: id, ...accessChanges }, () => {
+            if (accessChanges) void run({ op: 'access', conversationId: id, actorChannelGeneration, ...accessChanges }, () => {
               setAccess({}); setNotice(t('teams_bot_scope_saved')); reloadManagement(); reloadApplications();
             });
           }}>
@@ -576,11 +578,11 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
           <p>{t('tw_channel_invite_scope')}</p>
           <InviteFields locale={locale} busy={busy || invitations.busy || snapshot.offline}
             onCreate={options => workspace.submitInvite(scope, { ...options, conversationId: id },
-              requestId => run({ op: 'createInvite', conversationId: id, requestId, ...options }, reloadManagement))} />
+              requestId => run({ op: 'createInvite', conversationId: id, actorChannelGeneration, requestId, ...options }, reloadManagement))} />
           {management ? <InvitationList locale={locale} busy={busy || invitations.busy || snapshot.offline} links={invitations.invites}
-            url={link => channelInviteLink({ teamId: team.id, conversationId: id, code: link.code })}
+            url={link => channelInviteLink({ teamId: team.id, conversationId: id, code: link.code }, workspace.api.inviteProjectId)}
             onRevoke={link => setConfirmation({ title: t('teams_settings_channel_invite_revoke_confirm'),
-              action: () => void run({ op: 'revokeInvite', conversationId: id, inviteId: link.id }, () => {
+              action: () => void run({ op: 'revokeInvite', conversationId: id, actorChannelGeneration, inviteId: link.id }, () => {
                 invitations.markRevoked(link.id); reloadManagement();
               }) })} /> : null}
           {invitations.error ? <p role="alert" className="tw-error">{channelError(invitations.error, locale)}</p> : null}
@@ -647,6 +649,8 @@ export function TeamChannelAdmins({ workspace, snapshot, locale, renderAvatar, v
   const managementRead = useChannelRead<Management>(workspace, teamId, generation, selected, canAssign && selected ? JSON.stringify([selected, revision]) : undefined);
   const management = managementRead?.data;
   const channels = list.page?.channels;
+  const actorChannelGeneration = management?.members.includes(snapshot.uid)
+    ? membershipGeneration(management.channelMemberGenerations, snapshot.uid) : 0;
   if (!canAssign) return null;
   const run = async (request: ChannelRequest) => {
     setBusy(true); setError('');
@@ -654,7 +658,7 @@ export function TeamChannelAdmins({ workspace, snapshot, locale, renderAvatar, v
     catch (e) {
       setError(channelError(e, locale));
       const code = e instanceof Error ? e.message : '';
-      if (code.includes('DUTIES_CHANGED') || code.includes('CHANNEL_ARCHIVE_REQUIRES_ORPHAN')) setRevision(value => value + 1);
+      if (code.includes('DUTIES_CHANGED') || code.includes('STALE_CHANNEL_MEMBERSHIP') || code.includes('CHANNEL_ARCHIVE_REQUIRES_ORPHAN')) setRevision(value => value + 1);
       return false;
     }
     finally { setBusy(false); }
@@ -673,9 +677,8 @@ export function TeamChannelAdmins({ workspace, snapshot, locale, renderAvatar, v
       if (list.error) setListRevision(value => value + 1);
       if (managementRead?.error) setRevision(value => value + 1);
     }}>{t('common_retry')}</button> : null}
-    {management?.assign ? <ChannelDutyEditor key={selected} management={management} snapshot={snapshot} locale={locale} renderAvatar={renderAvatar}
+    {management?.assign ? <ChannelDutyEditor key={JSON.stringify([selected, actorChannelGeneration])} management={management} snapshot={snapshot} locale={locale} renderAvatar={renderAvatar}
       busy={busy || snapshot.offline} save={async (member, grant) => {
-        const actorChannelGeneration = management.members.includes(snapshot.uid) ? membershipGeneration(management.channelMemberGenerations, snapshot.uid) : 0;
         const saved = await run({ op: 'duties', conversationId: selected, uid: member.uid, memberGeneration: member.generation, actorChannelGeneration, ...grant });
         if (saved) setRevision(value => value + 1);
         return saved;
@@ -683,7 +686,7 @@ export function TeamChannelAdmins({ workspace, snapshot, locale, renderAvatar, v
     {management?.canArchive ? <button type="button" className="tw-danger-btn" disabled={busy || snapshot.offline} onClick={() => setConfirmArchive(true)}>{t('teams_settings_channel_archive')}</button> : null}
     {management?.canArchive && confirmArchive ? <Dialog role="alertdialog" title={t('teams_settings_channel_archive')} description={t('teams_settings_channel_archive_body')} onClose={() => setConfirmArchive(false)}>
       <div className="tw-dialog-actions"><button type="button" data-autofocus onClick={() => setConfirmArchive(false)}>{t('common_cancel')}</button>
-        <button type="button" className="tw-danger-btn" disabled={busy || snapshot.offline} onClick={() => { void run({ op: 'archive', conversationId: selected }).then(saved => {
+        <button type="button" className="tw-danger-btn" disabled={busy || snapshot.offline} onClick={() => { void run({ op: 'archive', conversationId: selected, actorChannelGeneration: 0 }).then(saved => {
           if (saved) { setConfirmArchive(false); select(''); setListRevision(value => value + 1); }
         }); }}>{t('teams_settings_channel_archive')}</button></div>
     </Dialog> : null}

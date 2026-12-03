@@ -104,11 +104,34 @@ async function* scanOwnedDatasets(db, ids) {
   }
 }
 
+const inboxHistoryPath = /^users\/([^/]+)\/(?:inboxTombstones\/([^/]+)|inbox\/([^/]+)\/(?:metadata\/checkpoint|epochs\/[^/]+\/inboxTaskMarks\/[^/]+))$/u;
+
 async function* scanUsers(db, ids) {
   if (!ids.size) return;
+  const liveInbox = new Set();
   for (const [name, fields] of Object.entries(userFields)) {
     for await (const doc of db.collectionGroup(name).select(...fields).stream()) {
-      if (userPath.test(doc.ref.path) && fromUser(doc, ids)) yield doc;
+      if (userPath.test(doc.ref.path) && fromUser(doc, ids)) {
+        if (name === 'inbox') liveInbox.add(doc.ref.path);
+        yield doc;
+      }
+    }
+  }
+  // Firestore collection queries omit deleted parents, even while their checkpoints or task marks remain.
+  const orphanPaths = new Set();
+  for (const group of ['metadata', 'inboxTaskMarks', 'inboxTombstones']) {
+    for await (const doc of db.collectionGroup(group).select().stream()) {
+      const match = inboxHistoryPath.exec(doc.ref.path);
+      if (!match) continue;
+      const [, uid, tombstoneKey, inboxKey] = match, key = tombstoneKey ?? inboxKey;
+      const path = `users/${uid}/inbox/${key}`;
+      if (scopedKey(key, ids) && !liveInbox.has(path)) orphanPaths.add(path);
+    }
+  }
+  for (const paths of batches([...orphanPaths], 100)) {
+    for (const doc of await db.getAll(...paths.map(path => db.doc(path)), { fieldMask: ['__name__'] })) {
+      if (doc.exists) throw new Error('TEAM_CUTOVER_USER_SCOPE_CHANGED');
+      yield doc;
     }
   }
 }
@@ -178,7 +201,7 @@ async function verifyRecords(db, approved, documents, error, describe = record) 
   const unseen = new Map(approved.map(row => [row.path, row]));
   for await (const doc of documents) {
     const expected = unseen.get(doc.ref.path), actual = describe(doc);
-    if (!expected || expected.stamp !== actual.stamp || expected.ownerKey !== actual.ownerKey) throw new Error(error);
+    if (!expected || (doc.exists && expected.stamp !== actual.stamp) || expected.ownerKey !== actual.ownerKey) throw new Error(error);
     unseen.delete(doc.ref.path);
   }
   // A retired document can be absent. An occupied path outside the approved scope cannot be reused.
@@ -241,6 +264,7 @@ async function retireInboxRow(db, ref, row, ids) {
   });
   // The projection can create a checkpoint after deleting the parent. Retry its descendants by approved path.
   await db.recursiveDelete(ref);
+  await account.collection('inboxTombstones').doc(ref.id).delete();
 }
 
 async function clearHistory(db, { ref, matches }, ids) {

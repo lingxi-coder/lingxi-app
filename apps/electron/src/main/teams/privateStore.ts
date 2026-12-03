@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
-import { link, lstat, mkdir, open, readdir, realpath, rename, rm, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises';
 import type { TeamRunResult, BotChatScope, TeamTaskCheckpoint } from './process.js';
 import type { TaskUsage } from '../../../../../packages/teams/execution.js';
 import { parseVisualizationArtifact, type VisualizationArtifact } from '../../../../../packages/teams/visualization.js';
@@ -15,6 +15,7 @@ export interface TeamModelRoute {
 export interface PublishedDocument { resourceId: string; revision: number; kind: 'persona' | 'file' | 'skill'; name: string; text: string; digest: string }
 export interface TeamPersonaSnapshot extends TeamModelRoute { instructions: string; provider_account_profiles: Record<string, unknown>[]; documents: PublishedDocument[] }
 export interface SharedBotBinding { schemaVersion: 1; ownerUid: string; teamId: string; generation: number; sharedBotId: string; deploymentId: string; instanceId: string; revision: number; snapshot: string; accountEpoch: number; publicationId: string; grantIds: string[]; sessionEpoch: number }
+export const TEAM_DATA_REF_BYTES = 64 * 1024 * 1024;
 export interface TeamDataRef { path: string; sha256: string; bytes: number }
 export type OpenBotVisualization = (artifact: VisualizationArtifact) => Promise<{
   transfer: PreparedVisualization;
@@ -171,6 +172,8 @@ function bindingText(value: SharedBotBinding, uid: string): string {
   return JSON.stringify(value);
 }
 
+export { read as readTeamPrivateText, writeTemporary as writeTeamTemporary, syncDirectory as syncTeamDirectory };
+
 /** Execution 2 storage is independent of personal definitions and retired host data. */
 export class TeamPrivateStore {
   readonly root: string;
@@ -275,6 +278,37 @@ export class TeamPrivateStore {
     await unlink(reference.path).catch(error => { if (error.code !== 'ENOENT') throw error; });
   }
 
+  /** A retry resumes its own partial pages. Only a fully verified set is installed as durable history. */
+  async historyStage(uid: string, key: string, taskKey: string, sourceVersion: string) {
+    if (![key, taskKey, sourceVersion].every(id => /^[a-f0-9]{64}$/u.test(id))) throw new Error('UNSAFE_TEAM_STORAGE');
+    const { runtime } = await this.owner(uid);
+    const root = await directory(join(runtime, 'source-history'));
+    const final = join(root, key);
+    const stagingRoot = await directory(join(root, '.pending'));
+    const pending = await directory(join(stagingRoot, taskKey));
+    const entries = await readdir(pending);
+    for (const previous of entries) if (previous !== sourceVersion && /^[a-f0-9]{64}$/u.test(previous))
+      await rm(join(pending, previous), { recursive: true, force: true });
+    if (await lstat(final).then(() => true, error => { if (error.code !== 'ENOENT') throw error; return false; })) {
+      return { dir: await directory(final), publish: async () => {}, discard: async () => {} };
+    }
+    const dir = await directory(join(pending, sourceVersion));
+    await Promise.all([pending, stagingRoot, root, runtime].map(syncDirectory));
+    const clearPending = () => rmdir(pending).catch(error => {
+      if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+    });
+    return { dir, publish: async () => {
+      await syncDirectory(dir);
+      try { await rename(dir, final); }
+      catch (error) {
+        if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        await directory(final);
+      }
+      await syncDirectory(root);
+      await syncDirectory(runtime);
+      await clearPending();
+    }, discard: async () => { await rm(dir, { recursive: true, force: true }); await clearPending(); } };
+  }
   /** Immutable, digest checked transport spool. Runtime journal remains the input authority. */
   async dataRef(uid: string, value: unknown): Promise<TeamDataRef> {
     return this.writeDataRef((await this.owner(uid)).transport, value);
@@ -282,7 +316,7 @@ export class TeamPrivateStore {
 
   private async writeDataRef(root: string, value: unknown): Promise<TeamDataRef> {
     const text = JSON.stringify(value), sha256 = digest(text), bytes = Buffer.byteLength(text);
-    if (bytes > 64 * 1024 * 1024) throw new Error('TEAM_INPUT_CAPACITY');
+    if (bytes > TEAM_DATA_REF_BYTES) throw new Error('TEAM_INPUT_CAPACITY');
     const path = join(root, `${sha256}-${randomBytes(16).toString('hex')}`);
     try { await create(path, text); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     if (await read(path, bytes) !== text) throw new Error('UNSAFE_TEAM_STORAGE'); return { path, sha256, bytes };

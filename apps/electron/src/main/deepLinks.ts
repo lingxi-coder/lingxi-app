@@ -2,7 +2,7 @@ import { nativeTr } from '../shared/nativeLocale.js';
 import { app, BrowserWindow, ipcMain, dialog, clipboard } from 'electron';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { buildDeepLink, DeepLinkError } from '../../../../packages/deep-links/index';
+import { buildDeepLink, DeepLinkError, teamInviteOrigin } from '../../../../packages/deep-links/index';
 import { DeepLinkQueue } from './deepLinkQueue';
 import type { ConversationSpace } from '../shared/conversationSpaces.js';
 
@@ -17,8 +17,9 @@ export function workspaceLinkKey(path: string): string {
 }
 /** A single main-process queue survives renderer reload and window closure. */
 export function installDeepLinks(projects: () => string[], show: () => void, ready: () => Promise<void>,
-  resolveSession: (sessionId: string, projectPath?: string, workspaceKey?: string) => Promise<SessionLinkOwner | undefined>) {
-  const queue = new DeepLinkQueue();
+  resolveSession: (sessionId: string, projectPath?: string, workspaceKey?: string) => Promise<SessionLinkOwner | undefined>, inviteProjectId?: string) {
+  const queue = new DeepLinkQueue(32, inviteProjectId);
+  const invitePrefix = teamInviteOrigin(inviteProjectId) + '/open/team/join';
   const startupErrors: string[] = [];
   const notify = () => BrowserWindow.getAllWindows().forEach(w => w.webContents.send('lingxi:deep-link:available'));
   const report = (key: string) => {
@@ -50,7 +51,7 @@ export function installDeepLinks(projects: () => string[], show: () => void, rea
     window.webContents.on('did-finish-load', () => { if (queue.hasPending) notify(); });
   });
   const consumeArguments = (args: string[]) => {
-    for (const value of args) if (/^(lingxi:\/\/|https:\/\/lingxios\.net\/open\/)/iu.test(value)) enqueue(value);
+    for (const value of args) if (/^(lingxi:\/\/|https:\/\/lingxios\.net\/open\/)/iu.test(value) || value.startsWith(invitePrefix)) enqueue(value);
   };
   app.on('second-instance', (_event, args) => consumeArguments(args));
   consumeArguments(process.argv.slice(1));

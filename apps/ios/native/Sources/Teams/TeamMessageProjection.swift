@@ -110,6 +110,7 @@ struct TeamMessage: Decodable, Equatable, Identifiable, Sendable {
         let kind: String; let uid: String; let sharedBotId: String?; let displayName: String?
         var taskId: String? = nil
         var logicalRun: String? = nil
+        func isUser(_ account: String) -> Bool { kind == "user" && uid.utf8.elementsEqual(account.utf8) }
         private enum CodingKeys: String, CodingKey { case kind, uid, sharedBotId, displayName, taskId, logicalRun }
         init(kind: String, uid: String = "", sharedBotId: String? = nil, displayName: String? = nil) {
             self.kind = kind; self.uid = uid; self.sharedBotId = sharedBotId; self.displayName = displayName
@@ -409,6 +410,8 @@ struct ChannelDutyGrant: Decodable, Equatable, Sendable {
     var duties: [String]
     var delegate: Bool
     var revision: Int? = nil
+
+    var protectsMember: Bool { delegate || !duties.isEmpty }
 
     static func decode(_ fields: Any?) -> [String: Self] {
         (fields as? [String: [String: Any]])?.compactMapValues { value in

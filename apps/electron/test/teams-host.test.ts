@@ -52,7 +52,15 @@ function fixture(t:any,run?:TeamHostProcessOptions extends never?never:(o:TeamHo
 async function savedExecution(f:{privateStore:TeamPrivateStore},fields:{scope:any;teamId:string;taskId:string;deadlineAt:number;commandId:string;payload:Record<string,unknown>}&Record<string,unknown>){
  const batch=await f.privateStore.dataRef('owner',{batch:fields.taskId});return {schemaVersion:2 as const,generation:1,epoch:1,messageSeq:1,lastChangeSeq:1000,batch,ask:false,dispatched:0,recoveries:0,...fields};
 }
-async function settle(check:()=>boolean){for(let i=0;i<150;i++){if(check())return;await new Promise(r=>setTimeout(r,5));}assert.ok(check(),'condition settled');}
+async function settle(check: () => boolean) {
+  // These conditions include filesystem sync and worker scheduling on the test machine.
+  const deadline = performance.now() + 10_000;
+  while (performance.now() < deadline) {
+    if (check()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.ok(check(), 'condition settled');
+}
 
 test('local Bot capabilities follow the actual selected or default route without model or provider requests',async t=>{
  const selected:string[]=[],providerCalls:string[]=[];

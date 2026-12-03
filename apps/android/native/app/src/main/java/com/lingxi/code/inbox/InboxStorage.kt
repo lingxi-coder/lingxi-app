@@ -10,18 +10,24 @@ import java.io.File
 
 /** Local state and pending writes live in no-backup storage, separately from evictable summaries. */
 internal class InboxStorage(context: Context) :
-    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "conversation-inbox.db").path, null, 2) {
+    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "conversation-inbox.db").path, null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE preferences (owner TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, name))")
         db.execSQL("CREATE TABLE pages (owner TEXT NOT NULL, cache_key TEXT NOT NULL, value TEXT NOT NULL, bytes INTEGER NOT NULL, touched INTEGER NOT NULL, PRIMARY KEY(owner, cache_key))")
-        db.execSQL("CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, slot TEXT NOT NULL, admission TEXT NOT NULL, value TEXT NOT NULL, bytes INTEGER NOT NULL, failure TEXT)")
+        db.execSQL("CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, slot TEXT NOT NULL, admission TEXT NOT NULL, value TEXT NOT NULL, bytes INTEGER NOT NULL, failure TEXT, preference_base INTEGER, preference_parent TEXT)")
         db.execSQL("CREATE INDEX inbox_outbox_owner ON outbox(owner, id)")
         createNotificationDelivery(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS delivery")
-        createNotificationDelivery(db)
+        if (oldVersion < 2) {
+            db.execSQL("DROP TABLE IF EXISTS delivery")
+            createNotificationDelivery(db)
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE outbox ADD COLUMN preference_base INTEGER")
+            db.execSQL("ALTER TABLE outbox ADD COLUMN preference_parent TEXT")
+        }
     }
 
     private fun createNotificationDelivery(db: SQLiteDatabase) {
@@ -119,10 +125,11 @@ internal class InboxStorage(context: Context) :
         writableDatabase.delete("pages", "owner = ?", arrayOf(owner))
     }
 
-    fun enqueue(owner: String, operation: InboxOperation): Boolean = write { db ->
+    fun enqueue(owner: String, operation: InboxOperation, observedPreferencesRevision: Long? = null): Boolean = write { db ->
         // Only a compatible operation at this conversation's tail may be replaced.
         // A manual unread between two reads is part of the write order.
-        val tail = db.rawQuery(
+        val preference = operation.action == "preferences"
+        val tail = if (preference) null else db.rawQuery(
             "SELECT id, slot, admission, value FROM outbox WHERE owner = ? AND slot LIKE ? ESCAPE '!' AND failure IS NULL ORDER BY id DESC LIMIT 1",
             arrayOf(owner, operation.slot.substringBeforeLast(':').replace("_", "!_") + ":%"),
         ).use {
@@ -131,7 +138,15 @@ internal class InboxStorage(context: Context) :
                 previous.coalesce(operation)?.let { merged -> Triple(it.getLong(0), previous, merged) }
             } else null
         }
-        val admitted = tail?.third ?: operation
+        val observed = observedPreferencesRevision ?: operation.body.optLong("expectedPreferencesRevision")
+        val (admitted, parent) = if (preference) db.rawQuery(
+            "SELECT value, admission, preference_base FROM outbox WHERE owner = ? AND slot = ? AND failure IS NULL ORDER BY id DESC LIMIT 1",
+            arrayOf(owner, operation.slot),
+        ).use { rows ->
+            if (!rows.moveToFirst()) operation to null
+            else operation.queuedPreference(observed, InboxOperation(operation.ref, JSONObject(rows.getString(0)), rows.getString(1)),
+                if (rows.isNull(2)) null else rows.getLong(2))
+        } else (tail?.third ?: operation) to null
         val data = admitted.body.toString()
         val bytes = data.toByteArray().size
         val totals = db.rawQuery(
@@ -143,6 +158,7 @@ internal class InboxStorage(context: Context) :
         tail?.let { db.delete("outbox", "id = ?", arrayOf(it.first.toString())) }
         db.insertOrThrow("outbox", null, ContentValues().apply {
             put("owner", owner); put("slot", admitted.slot); put("admission", admitted.admission); put("value", data); put("bytes", bytes)
+            if (preference) { put("preference_base", observed); put("preference_parent", parent) }
         })
         true
     }
@@ -154,7 +170,9 @@ internal class InboxStorage(context: Context) :
             while (it.moveToNext()) {
                 val body = JSONObject(it.getString(0))
                 val ref = InboxRef.fromKey(body.getString("key"), body.getLong("generation")) ?: error("Invalid persisted inbox key")
-                add(InboxOperation(ref, body, it.getString(1)))
+                val admission = it.getString(1)
+                if (body.optString("action") == "preferences" && !body.has("operationId")) body.put("operationId", admission)
+                add(InboxOperation(ref, body, admission))
             }
         }
     }
@@ -163,9 +181,22 @@ internal class InboxStorage(context: Context) :
         writableDatabase.delete("outbox", "owner = ? AND admission = ?", arrayOf(owner, operation.admission))
     }
 
-    fun reject(owner: String, operation: InboxOperation, reason: String) {
-        writableDatabase.update("outbox", ContentValues().apply { put("failure", reason) },
-            "owner = ? AND admission = ?", arrayOf(owner, operation.admission))
+    fun reject(owner: String, operation: InboxOperation, reason: String) = write { db ->
+        val failure = ContentValues().apply { put("failure", reason) }
+        val rejected = mutableSetOf(operation.admission)
+        if (operation.action == "preferences" && reason in setOf("OPERATION_CONFLICT", "PREFERENCE_REVISION_CONFLICT")) {
+            db.rawQuery("SELECT admission, preference_parent, preference_base FROM outbox WHERE owner = ? AND slot = ? AND failure IS NULL ORDER BY id",
+                arrayOf(owner, operation.slot)).use { rows ->
+                var previous: String? = null
+                while (rows.moveToNext()) {
+                    val id = rows.getString(0)
+                    val parent = if (rows.isNull(2)) previous else rows.getString(1)
+                    if (parent != null && parent in rejected) rejected.add(id)
+                    previous = id
+                }
+            }
+        }
+        for (id in rejected) db.update("outbox", failure, "owner = ? AND admission = ?", arrayOf(owner, id))
     }
 
     fun hasRejected(owner: String): Boolean = readableDatabase.rawQuery(

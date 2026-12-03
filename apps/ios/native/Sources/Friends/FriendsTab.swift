@@ -65,6 +65,7 @@ struct FriendsTab: View {
     @State private var sheet: FriendsSheet?
     @State private var scrollToTop = 0
     @State private var scrollToRequests = 0
+    @State private var notification: FriendsInboxRoute?
 
     var body: some View {
         content
@@ -149,13 +150,15 @@ struct FriendsTab: View {
         let closeIfCurrent = { if isCurrent(route, authority: authority) { close() } }
         switch route {
         case let .chat(uid):
-            FriendChatView(uid: uid, onClose: closeIfCurrent, onBots: { push(.bots(uid)) })
+            let target = notification.flatMap { $0.peer == uid && $0.ref.conversationId == FriendsLogic.chatConversationID ? $0 : nil }
+            FriendChatView(uid: uid, notification: target, onClose: closeIfCurrent, onBots: { push(.bots(uid)) })
         case let .bots(uid):
             FriendBotsView(uid: uid, onOpenBot: { conversationID in
                 if isCurrent(route, authority: authority) { openBotChat(uid, conversationID) }
             }, onBack: { open(.chat(uid)) }, onClose: closeIfCurrent)
         case let .botChat(uid, conversationID):
-            FriendBotChatView(uid: uid, conversationID: conversationID, onBack: { open(.chat(uid)) }, onClose: closeIfCurrent)
+            let target = notification.flatMap { $0.peer == uid && $0.ref.conversationId == conversationID ? $0 : nil }
+            FriendBotChatView(uid: uid, conversationID: conversationID, notification: target, onBack: { open(.chat(uid)) }, onClose: closeIfCurrent)
         case .add:
             AddFriendView(onOpenChat: { open(.chat($0)) })
         case .me:
@@ -191,7 +194,8 @@ struct FriendsTab: View {
 
     // MARK: Navigation
 
-    private func open(_ route: FriendsRoute) {
+    private func open(_ route: FriendsRoute, notification: FriendsInboxRoute? = nil) {
+        self.notification = notification
         if wide { pane = route } else { path = route.stack }
     }
 
@@ -232,6 +236,7 @@ struct FriendsTab: View {
 
     /// Another account: what was open belonged to the old one.
     private func resetNavigation() {
+        notification = nil
         path = []
         pane = nil
     }
@@ -265,9 +270,9 @@ struct FriendsTab: View {
             return
         }
         if request.ref.conversationId == FriendsLogic.chatConversationID {
-            open(.chat(request.peer))
+            open(.chat(request.peer), notification: request)
         } else {
-            open(.botChat(uid: request.peer, conversationID: request.ref.conversationId))
+            open(.botChat(uid: request.peer, conversationID: request.ref.conversationId), notification: request)
         }
     }
 

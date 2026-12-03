@@ -10,7 +10,7 @@ import * as contract from '../../../packages/deep-links/index';
 import { DeepLinkQueue } from '../src/main/deepLinkQueue';
 import * as nativeLocale from '../src/shared/nativeLocale';
 
-function runtime(ready: () => Promise<void> = async () => {}) {
+function runtime(ready: () => Promise<void> = async () => {}, inviteProjectId?: string) {
   const app = Object.assign(new EventEmitter(), { isReady: () => state.ready, isPackaged: false, setAsDefaultProtocolClient: () => false });
   const state = { ready: false, clipboard: '', shown: 0, notices: [] as unknown[], dialogs: [] as any[] };
   const windows: any[] = [];
@@ -33,7 +33,7 @@ function runtime(ready: () => Promise<void> = async () => {}) {
   const key = `project.${createHash('sha256').update(realpathSync.native(tmpdir())).digest('hex')}`;
   const api = exported.installDeepLinks(() => [tmpdir()], () => state.shown++, ready,
     async (_id: string, path?: string, workspace?: string) => path && path !== tmpdir() || workspace && workspace !== key
-      ? undefined : { projectPath: tmpdir(), workspaceKey: key, mode: 'chat' });
+      ? undefined : { projectPath: tmpdir(), workspaceKey: key, mode: 'chat' }, inviteProjectId);
   const window = () => {
     const webContents = Object.assign(new EventEmitter(), { mainFrame: {}, send: (...args: any[]) => state.notices.push(args) });
     const value = { webContents };
@@ -58,6 +58,28 @@ test('cold-launch error copy resolves after language restoration instead of free
     assert.match(r.state.dialogs[0].message, /この LingXi リンク/);
     assert.doesNotMatch(r.state.dialogs[0].message, /unsupported-destination/);
   } finally { nativeLocale.setNativeLocale('en'); }
+});
+
+test('the Stage desktop queues Team and Channel invitations received at startup or by clipboard', async () => {
+  const project = 'lxi-data-https-stg-261119-e3d7', code = 'b'.repeat(32);
+  const origin = contract.teamInviteOrigin(project);
+  const r = runtime(undefined, project);
+  r.app.emit('second-instance', {}, ['electron', `${origin}/open/team/join?code=${code}`]);
+  r.state.ready = true;
+  r.app.emit('ready');
+  const w = r.window();
+  const next = () => r.handlers.get('lingxi:deep-link:next')!(w.sender);
+  const first = await next();
+  assert.equal(first.target.route, 'team/join');
+  r.handlers.get('lingxi:deep-link:ack')!(w.sender, first.id);
+  r.state.clipboard = `${origin}/open/team/join-channel?team=team1234&conversation=chan1234&code=${code}`;
+  r.api.openClipboard();
+  const second = await next();
+  assert.equal(second.target.route, 'team/join-channel');
+  r.handlers.get('lingxi:deep-link:ack')!(w.sender, second.id);
+  r.open(`https://lingxios.net/open/team/join?code=${code}`);
+  assert.equal(await next(), null);
+  assert.equal(r.state.dialogs.length, 1);
 });
 
 test('real main handlers buffer cold launch until restoration and replay after renderer/window recreation', async () => {

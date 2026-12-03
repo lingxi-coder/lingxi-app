@@ -223,6 +223,7 @@ internal data class TeamPostPage(val root: TeamMessage, val replies: List<TeamMe
 internal data class TeamMessageThread(val messages: List<TeamMessage> = emptyList(), val hasEarlier: Boolean = false, val hasLater: Boolean = false)
 internal data class TeamMessageCache(val uid: String, val teamId: String, val generation: Long,
     val conversations: List<TeamMessageConversation> = emptyList(), val threads: Map<String, TeamMessageThread> = emptyMap(), val outbox: List<JSONObject> = emptyList(), val creation: JSONObject? = null, val commands: List<JSONObject> = emptyList()) {
+    fun hasPendingDelivery(): Boolean = creation?.has("error") == false || outbox.any { !it.has("error") } || commands.any { !it.has("error") }
     fun json(): JSONObject {
         return JSONObject().put("version", 1).put("uid", uid).put("teamId", teamId).put("generation", generation).put("outbox", JSONArray(outbox)).put("creation", creation).put("commands", JSONArray(commands))
     }
@@ -240,6 +241,21 @@ internal fun JSONObject.stringOrNull(key: String) = if (isNull(key)) null else g
 
 /** Atomic, app-private HTTP command journal. Message bodies are cached by Firestore. */
 internal class TeamCommandStorage(private val directory: File) {
+    data class PendingScope(val teamId: String, val generation: Long)
+
+    /** Discover recoverable durable journals after process death, including hidden friend-pair teams. */
+    fun pendingScopes(uid: String): List<PendingScope> = synchronized(lock) {
+        directory.listFiles { file -> file.isFile && file.extension == "json" }.orEmpty().mapNotNull { saved ->
+            try {
+                val row = JSONObject(saved.readText())
+                if (row.optString("uid") != uid) return@mapNotNull null
+                val cache = TeamMessageCache.parse(row)
+                if (cache.generation > 0 && cache.hasPendingDelivery() && saved == file(uid, cache.teamId, cache.generation))
+                    PendingScope(cache.teamId, cache.generation) else null
+            } catch (_: org.json.JSONException) { null } catch (_: IllegalArgumentException) { null }
+        }
+    }
+
     private fun file(uid: String, teamId: String, generation: Long): File {
         check(directory.isDirectory || directory.mkdirs())
         val key = JSONArray(listOf(uid, teamId, generation.toString())).toString()

@@ -10,13 +10,14 @@ import java.net.URLEncoder
 /** Parsing never runs commands, fetches an import or changes application state. */
 data class DeepLink(val route: String, val params: Map<String, String>, val payload: Map<String, Any?>) {
     companion object {
-        fun parse(raw: String?): DeepLink? = runCatching {
+        fun parse(raw: String?, inviteOrigin: String = com.lingxi.code.teams.TEAMS_API_ROOT): DeepLink? = runCatching {
             require(raw != null && raw.length <= 32768 && raw.none { it <= ' ' || it == '\u007f' })
             val uri = URI(raw)
-            require(uri.userInfo == null && uri.port == -1)
+            require(uri.userInfo == null && (uri.scheme == "https" || uri.port == -1))
             val route = when {
                 uri.scheme == "lingxi" -> (uri.host ?: error("Missing host")) + (uri.rawPath ?: "")
-                uri.scheme == "https" && uri.host == "lingxios.net" -> (uri.rawPath ?: "").removePrefix("/open/").also { require(uri.rawPath.startsWith("/open/")) }
+                uri.scheme == "https" && (uri.host == "lingxios.net" || uri.rawAuthority == URI(inviteOrigin).rawAuthority) ->
+                    (uri.rawPath ?: "").removePrefix("/open/").also { require(uri.rawPath.startsWith("/open/")) }
                 else -> error("Unsupported origin")
             }.split('/').joinToString("/") { segment ->
                 val decoded = decode(segment.replace("+", "%2B"))
@@ -24,6 +25,10 @@ data class DeepLink(val route: String, val params: Map<String, String>, val payl
                 decoded
             }
             require(Regex("^(session/[^/]+|project/[^/]+|new|settings/[^/]+|provider/[^/]+|extensions/(mcp|skill|plugin)/[^/]+|cron/(job|run)/[^/]+|terminal/[^/]+|apps/[^/]+|market/(bot/)?[^/]+|runtime/(agent|task|plan|review|activity)/[^/]+|import/(mcp|plugin|skill|provider)|remote/[^/]+/[^/]+|team/(join|join-channel|inbox|chat|bot)|friend/(add|requests|chat))$").matches(route))
+            if (uri.scheme == "https") {
+                val host = if (route == "team/join" || route == "team/join-channel") URI(inviteOrigin).rawAuthority else "lingxios.net"
+                require(uri.rawAuthority == host)
+            }
             val params = pairs(uri.rawQuery).mapValues { (key, value) ->
                 if (key == "message") value.lowercase(java.util.Locale.ROOT) else value
             }
@@ -72,7 +77,8 @@ data class DeepLink(val route: String, val params: Map<String, String>, val payl
             fun encode(value: String) = URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
             val query = params.mapValues { (key, value) -> if (key == "message") value.lowercase(java.util.Locale.ROOT) else value }.toSortedMap().entries.joinToString("&") { encode(it.key) + "=" + encode(it.value) }
             val fragment = if (payload.isEmpty()) "" else "#payload=" + encode(JSONObject(payload).toString())
-            val raw = "https://lingxios.net/open/" + route.split('/').joinToString("/") { encode(it) } + (if (query.isEmpty()) "" else "?$query") + fragment
+            val origin = if (route == "team/join" || route == "team/join-channel") com.lingxi.code.teams.TEAMS_API_ROOT else "https://lingxios.net"
+            val raw = "$origin/open/" + route.split('/').joinToString("/") { encode(it) } + (if (query.isEmpty()) "" else "?$query") + fragment
             require(parse(raw) != null)
             return raw
         }

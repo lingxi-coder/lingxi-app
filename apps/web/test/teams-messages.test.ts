@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { TeamMessaging, applyMessageSnapshot, emptyProjection, pendingCommands, pendingPayload, projectionKey, type MessageApi, type MessageSnapshot, type PendingCommands, type CommandStorage, type TeamConversation, type TeamMessage } from '../../../packages/teams/messages.js';
 import { AccountTeamOutbox } from '../../../packages/teams/account-outbox.js';
+import { teamDirectId } from '../../../packages/teams/dm-id.js';
+
+test('ordinary DM identities are stable across clients, member order and display names', async () => {
+  const expected = 'dm_Vc-4RqJ5i3wnEVtrAQXNAPAMAtgS2q9moMd720t3iC8';
+  assert.equal(await teamDirectId('team-test', 'alice', 'bob'), expected);
+  assert.equal(await teamDirectId('team-test', 'bob', 'alice'), expected);
+  assert.equal(await teamDirectId('team-test', '😀', '\uE000'), 'dm_Co1ZoKYt-s7z5uMGhVP16MzgwGS5iYPG-hhZzn9cva8');
+  assert.notEqual(await teamDirectId('team-test', 'a_b', 'c'), await teamDirectId('team-test', 'a', 'b_c'));
+});
 const scope = { teamId: 'test-team', generation: 1 }, uid = 'owner';
 const conversation: TeamConversation = { id: 'test-chat', kind: 'dm', title: 'Fixture', participants: ['user:owner'], lastSeq: 1, lastChangeSeq: 1, lastReadSeq: 0 };
 const message: TeamMessage = { id: 'message01', seq: 1, author: { kind: 'user', uid }, kind: 'text', text: 'Synthetic', createdAt: null, changeSeq: 1, changeId: 'change001' };

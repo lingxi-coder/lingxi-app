@@ -374,6 +374,7 @@ private fun ConversationBody(
     var postRefresh by remember(openedPost) { mutableIntStateOf(0) }
     var loadedPostPages by remember(openedPost, notificationPostAnchor) { mutableIntStateOf(0) }
     var scrollTarget by remember(uid, team.id, team.generation, conversationId) { mutableStateOf<String?>(null) }
+    var startId by remember(uid, team.id, team.generation, conversationId) { mutableStateOf<String?>(null) }
     var restoreFailure by remember(conversationId) { mutableStateOf(false) }
     val postId = openedPost
     val knownPostRows = remember(history, postPage, postId, notificationPostAnchor) {
@@ -422,21 +423,30 @@ private fun ConversationBody(
     }
     LaunchedEffect(notificationMessage, messaging.selected, messaging.directoryCached, conversationId, foreground) {
         if (notificationMessage == null || messaging.selected != conversationId || messaging.directoryCached || !foreground) return@LaunchedEffect
-        try {
+        var retryDelay = 1_000L
+        while (true) try {
             val message = workspace.messagingModel.messageForNavigation(conversationId, notificationMessage)
             currentCoroutineContext().ensureActive()
             if (message != null) {
                 notificationPostAnchor = (message.seq + 1).takeIf { message.postId != null }
                 openedPost = message.postId ?: message.id.takeIf { message.channelPost }
+                if (openedPost == null) startId = message.id
                 scrollTarget = message.id
-            }
-            onNotificationMessageHandled()
+            } else onNotificationMessageHandled()
+            break
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (failure is com.google.firebase.firestore.FirebaseFirestoreException &&
-                failure.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.UNAVAILABLE) return@LaunchedEffect
+            if (failure is com.google.firebase.firestore.FirebaseFirestoreException && failure.code in setOf(
+                    com.google.firebase.firestore.FirebaseFirestoreException.Code.UNAVAILABLE,
+                    com.google.firebase.firestore.FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+                    com.google.firebase.firestore.FirebaseFirestoreException.Code.ABORTED)) {
+                delay(retryDelay)
+                retryDelay = (retryDelay * 2).coerceAtMost(15_000L)
+                continue
+            }
             onNotificationMessageHandled()
+            break
         }
     }
     val inboxRef = remember(team.id, conversationId, team.generation) { com.lingxi.code.inbox.InboxRef("team", team.id, conversationId, team.generation) }
@@ -457,7 +467,6 @@ private fun ConversationBody(
             anchorWaitExpired = true
         }
     }
-    var startId by remember(conversationId, postId) { mutableStateOf<String?>(null) }
     var loadOlderAt by remember(conversationId) { mutableStateOf<Long?>(null) }
     LaunchedEffect(messages.firstOrNull()?.seq, messaging.loadingHistory) {
         val before = loadOlderAt ?: return@LaunchedEffect
@@ -548,7 +557,7 @@ private fun ConversationBody(
     // Restore a late divider even if the viewport already opened, and respect any user's scroll.
     LaunchedEffect(uid, inboxRef, anchor, openingReady, thread != null) {
         if (!openingReady || thread == null) return@LaunchedEffect
-        if ((messages.isNotEmpty() || outbox.isNotEmpty()) && !manualScroll &&
+        if (notificationMessage == null && (messages.isNotEmpty() || outbox.isNotEmpty()) && !manualScroll &&
             (!initial || anchor != null && anchorWaitExpired)) {
             val divider = stream.indexOfFirst { it === StreamItem.NewMessages }
             listState.scrollToItem(if (divider >= 0) maxOf(0, divider - 1) else maxOf(0, stream.lastIndex))
@@ -559,7 +568,7 @@ private fun ConversationBody(
         }
     }
     LaunchedEffect(newestSeq, outbox.size) {
-        if (!initial) return@LaunchedEffect
+        if (!initial || notificationMessage != null) return@LaunchedEffect
         val wasAtBottom = listState.isAtBottom()
         val arrived = messages.count { it.seq > knownSeq && !(it.authorKind == "user" && it.authorUid == uid) }
         knownSeq = newestSeq
@@ -642,11 +651,13 @@ private fun ConversationBody(
         if (index >= 0) {
             listState.scrollToItem(index)
             scrollTarget = null
+            if (target == notificationMessage) onNotificationMessageHandled()
         }
     }
     fun showPost(id: String?) {
         notificationPostAnchor = null
         scrollTarget = null
+        startId = null
         openedPost = id
         editingId = null
         setDraft(draft.copy(replyToId = null))

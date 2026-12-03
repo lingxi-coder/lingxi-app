@@ -7,7 +7,7 @@ import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore as adminFirestore } from 'firebase-admin/firestore';
 import { collection, collectionGroup, deleteDoc, deleteField, doc, getDoc, getDocs, orderBy, query,
   runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
-import { createTeamConversation, prepareSharedConversation } from '../src/team-conversations.mjs';
+import { createTeamConversation, prepareSharedConversation, teamDirectId } from '../src/team-conversations.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { messagePreview } from '../src/team-message-preview.mjs';
 
@@ -21,7 +21,8 @@ const bot = { name: 'Fixture Bot', identity: { schemaVersion: 1, sharedBotId, te
 let environment, adminApp, admin;
 const user = uid => environment.authenticatedContext(uid).firestore();
 const ref = (db, suffix) => doc(db, `teams/team-test/${suffix}`);
-const conversation = (id = 'ordinary') => ({ teamId: 'team-test', conversationId: id, callerUid: 'alice', callerGeneration: 1, kind: 'dm', title: 'Fixture', participants: ['user:alice', 'user:bob'] });
+const directId = teamDirectId('team-test', 'alice', 'bob');
+const conversation = (id = directId) => ({ teamId: 'team-test', conversationId: id, callerUid: 'alice', callerGeneration: 1, kind: 'dm', title: 'Fixture', participants: ['user:alice', 'user:bob'] });
 const create = (input = conversation()) => createTeamConversation(admin, input);
 const createBotChat = (callerUid = 'alice', conversationId = 'bot-chat') => admin.runTransaction(async tx => {
   const value = await prepareSharedConversation(tx, admin.doc('teams/team-test'), { uid: callerUid, generation: 1 },
@@ -56,7 +57,7 @@ after(async () => {
 const defined = value => Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined));
 // `last` overrides lastMessage fields on create (undefined drops a field). `pointer` overrides the dotted lastMessage
 // updates of an edit/recall: by default the newest message gets the refreshed preview / the recall blanking; null writes none.
-function mutation(writer, db, current, { operation = 'create', mid = 'message01', changeId = 'change001', text = 'Synthetic message', author = { kind: 'user', uid: 'alice' }, changeSeq = current.lastChangeSeq + 1, seq = current.lastSeq + 1, cid = 'ordinary', generation = 1, textDigest = createHash('sha256').update(operation === 'recall' ? '' : text).digest('hex'),
+function mutation(writer, db, current, { operation = 'create', mid = 'message01', changeId = 'change001', text = 'Synthetic message', author = { kind: 'user', uid: 'alice' }, changeSeq = current.lastChangeSeq + 1, seq = current.lastSeq + 1, cid = directId, generation = 1, textDigest = createHash('sha256').update(operation === 'recall' ? '' : text).digest('hex'),
   last = {}, pointer, replyTo } = {}, parts = ['conversation', 'message', 'change']) {
   const parent = `conversations/${cid}`;
   const newest = current.lastMessage?.id === mid;
@@ -72,7 +73,7 @@ function mutation(writer, db, current, { operation = 'create', mid = 'message01'
   if (parts.includes('change')) writer.set(ref(db, `${parent}/changes/${changeId}`), { seq: changeSeq, messageId: mid, operation, actorUid: author.kind === 'shared_bot' ? 'owner' : author.uid, generation, ...(current.kind === 'channel' ? { channelGeneration: current.channelMemberGenerations?.[`user:${author.uid}`] ?? 1 } : {}), at: serverTimestamp(), textDigest });
 }
 async function send(db, args = {}, parts) {
-  const current = (await getDoc(ref(db, `conversations/${args.cid ?? 'ordinary'}`))).data();
+  const current = (await getDoc(ref(db, `conversations/${args.cid ?? directId}`))).data();
   const batch = writeBatch(db);
   mutation(batch, db, current, args, parts);
   return batch.commit();
@@ -96,12 +97,12 @@ test('teams: clients cannot create a conversation or inject a hidden reader', op
     { kind: 'bot_dm', participants: ['user:alice', principal], memberUids: ['alice'] },
   ]) await assertFails(setDoc(ref(alice, 'conversations/injected'), { ...data, title: '', lastSeq: 0, lastMessage: null, lastChangeSeq: 0, lastChange: null }));
   await create();
-  await assertFails(updateDoc(ref(alice, 'conversations/ordinary'), { memberUids: ['alice', 'bob', 'hidden'] }));
-  await assertFails(getDoc(ref(user('hidden'), 'conversations/ordinary')));
+  await assertFails(updateDoc(ref(alice, `conversations/${directId}`), { memberUids: ['alice', 'bob', 'hidden'] }));
+  await assertFails(getDoc(ref(user('hidden'), `conversations/${directId}`)));
 });
 test('teams: trusted creation derives exact ACL, includes Bot owner and checks allowlist', options, async () => {
   const dm = await create();
-  assert.deepEqual(dm.memberUids, ['alice', 'bob']);
+  assert.deepEqual(dm.record.memberUids, ['alice', 'bob']);
   const botDm = await createBotChat();
   assert.deepEqual(botDm.memberUids, ['alice', 'owner']);
   assert.equal(botDm.sharedBotId, sharedBotId);
@@ -114,7 +115,10 @@ test('teams: trusted creation derives exact ACL, includes Bot owner and checks a
 test('teams: trusted creation retries are idempotent, identity changes conflict', options, async () => {
   const [a, b] = await Promise.all([create(), create()]);
   assert.deepEqual(a, b);
-  await assert.rejects(create({ ...conversation(), title: 'Different request' }), { status: 409 });
+  assert.deepEqual(await create({ ...conversation(), title: 'Peer display name' }), a);
+  const group = { ...conversation('ordinary-group'), kind: 'group' };
+  await create(group);
+  await assert.rejects(create({ ...group, title: 'Different request' }), { status: 409 });
   await admin.doc('teams/team-test/members/alice').delete();
   await assert.rejects(create(), { status: 403 });
 });
@@ -122,22 +126,22 @@ test('teams: unauthenticated, nonmember, removed member and deleted team cannot 
   await create();
   const alice = user('alice');
   await send(alice);
-  for (const db of [environment.unauthenticatedContext().firestore(), user('outsider')]) await assertFails(getDoc(ref(db, 'conversations/ordinary/messages/message01')));
+  for (const db of [environment.unauthenticatedContext().firestore(), user('outsider')]) await assertFails(getDoc(ref(db, `conversations/${directId}/messages/message01`)));
   await admin.doc('teams/team-test/members/alice').delete();
-  await assertFails(getDoc(ref(alice, 'conversations/ordinary/messages/message01')));
+  await assertFails(getDoc(ref(alice, `conversations/${directId}/messages/message01`)));
   await assertFails(send(user('bob'), { author: { kind: 'user', uid: 'alice' }, mid: 'message02', changeId: 'change002' }));
   await admin.doc('teams/team-test').delete();
-  await assertFails(getDoc(ref(user('bob'), 'conversations/ordinary/messages/message01')));
+  await assertFails(getDoc(ref(user('bob'), `conversations/${directId}/messages/message01`)));
 });
 test('teams: one real client transaction commits all three documents', options, async () => {
   await create();
   const alice = user('alice');
   await assertSucceeds(runTransaction(alice, async transaction => {
-    const current = await transaction.get(ref(alice, 'conversations/ordinary'));
+    const current = await transaction.get(ref(alice, `conversations/${directId}`));
     mutation(transaction, alice, current.data());
   }));
-  assert.equal((await getDoc(ref(alice, 'conversations/ordinary'))).data().lastSeq, 1);
-  assert.equal((await getDoc(ref(alice, 'conversations/ordinary/changes/change001'))).data().seq, 1);
+  assert.equal((await getDoc(ref(alice, `conversations/${directId}`))).data().lastSeq, 1);
+  assert.equal((await getDoc(ref(alice, `conversations/${directId}/changes/change001`))).data().seq, 1);
 });
 test('teams: no orphan cursor, message or change receipt, skipped seq or duplicate ID', options, async () => {
   await create();
@@ -149,7 +153,7 @@ test('teams: no orphan cursor, message or change receipt, skipped seq or duplica
   await send(alice);
   await assertFails(send(alice, { mid: 'message01', changeId: 'change002' }));
   await assertFails(send(alice, { mid: 'message02', changeId: 'change001' }));
-  assert.equal((await getDoc(ref(alice, 'conversations/ordinary'))).data().lastSeq, 1);
+  assert.equal((await getDoc(ref(alice, `conversations/${directId}`))).data().lastSeq, 1);
 });
 test('teams: Bot authorship cannot be forged or used outside the conversation', options, async () => {
   await create();
@@ -171,26 +175,26 @@ test('teams: offline catch-up includes edits and permanent recalls without addin
   await send(alice);
   await send(alice, { operation: 'edit', text: 'Edited', changeId: 'change002' });
   await send(alice, { operation: 'recall', changeId: 'change003' });
-  const changes = await getDocs(query(collection(bob, 'teams/team-test/conversations/ordinary/changes'), where('seq', '>', 1), orderBy('seq')));
+  const changes = await getDocs(query(collection(bob, `teams/team-test/conversations/${directId}/changes`), where('seq', '>', 1), orderBy('seq')));
   assert.deepEqual(changes.docs.map(change => [change.data().seq, change.data().operation]), [[2, 'edit'], [3, 'recall']]);
-  const message = (await getDoc(ref(bob, 'conversations/ordinary/messages/message01'))).data();
+  const message = (await getDoc(ref(bob, `conversations/${directId}/messages/message01`))).data();
   assert.equal(message.text, ''); assert.equal(message.recalled, true); assert.equal(message.changeSeq, 3);
-  const current = (await getDoc(ref(bob, 'conversations/ordinary'))).data();
+  const current = (await getDoc(ref(bob, `conversations/${directId}`))).data();
   assert.equal(current.lastSeq, 1); assert.equal(current.lastChangeSeq, 3);
   await assertFails(send(alice, { operation: 'edit', text: 'Revived', changeId: 'change004' }));
-  await assertFails(updateDoc(ref(alice, 'conversations/ordinary/messages/message01'), { recalled: false }));
+  await assertFails(updateDoc(ref(alice, `conversations/${directId}/messages/message01`), { recalled: false }));
 });
 test('teams: direct recall of an attachment message requires the command endpoint', options, async () => {
   await create();
   const alice = user('alice');
   await send(alice);
   await environment.withSecurityRulesDisabled(async context => {
-    await updateDoc(ref(context.firestore(), 'conversations/ordinary/messages/message01'), {
+    await updateDoc(ref(context.firestore(), `conversations/${directId}/messages/message01`), {
       attachments: [{ attachmentId: 'upload_001', name: 'voice.wav', mime: 'audio/wav', byteLength: 46, sha256: 'a'.repeat(64) }],
     });
   });
   await assertFails(send(alice, { operation: 'recall', changeId: 'change002' }));
-  assert.equal((await getDoc(ref(alice, 'conversations/ordinary/messages/message01'))).data().attachments.length, 1);
+  assert.equal((await getDoc(ref(alice, `conversations/${directId}/messages/message01`))).data().attachments.length, 1);
 });
 
 test('teams: another author cannot edit/recall and change receipts are immutable', options, async () => {
@@ -199,8 +203,8 @@ test('teams: another author cannot edit/recall and change receipts are immutable
   await send(alice);
   await assertFails(send(bob, { operation: 'edit', author: { kind: 'user', uid: 'bob' }, changeId: 'change002' }));
   await assertFails(send(bob, { operation: 'recall', author: { kind: 'user', uid: 'bob' }, changeId: 'change002' }));
-  await assertFails(updateDoc(ref(alice, 'conversations/ordinary/changes/change001'), { operation: 'recall' }));
-  await assertFails(deleteDoc(ref(alice, 'conversations/ordinary/changes/change001')));
+  await assertFails(updateDoc(ref(alice, `conversations/${directId}/changes/change001`), { operation: 'recall' }));
+  await assertFails(deleteDoc(ref(alice, `conversations/${directId}/changes/change001`)));
 });
 test('teams: self-only server-time heartbeat cannot change membership or generation', options, async () => {
   const alice = user('alice');
@@ -215,10 +219,10 @@ test('teams: text limit is UTF-8 bytes and read watermarks never move backwards'
   const alice = user('alice');
   await assertFails(send(alice, { text: '中'.repeat(2731) }));
   await assertSucceeds(send(alice, { text: '中'.repeat(2730) }));
-  await assertSucceeds(setDoc(ref(alice, 'conversations/ordinary/reads/alice'), { lastReadSeq: 1, generation: 1 }));
-  await assertFails(updateDoc(ref(alice, 'conversations/ordinary/reads/alice'), { lastReadSeq: 0 }));
-  await assertFails(updateDoc(ref(alice, 'conversations/ordinary/reads/alice'), { lastReadSeq: 2 }));
-  await assertFails(setDoc(ref(user('bob'), 'conversations/ordinary/reads/alice'), { lastReadSeq: 1, generation: 1 }));
+  await assertSucceeds(setDoc(ref(alice, `conversations/${directId}/reads/alice`), { lastReadSeq: 1, generation: 1 }));
+  await assertFails(updateDoc(ref(alice, `conversations/${directId}/reads/alice`), { lastReadSeq: 0 }));
+  await assertFails(updateDoc(ref(alice, `conversations/${directId}/reads/alice`), { lastReadSeq: 2 }));
+  await assertFails(setDoc(ref(user('bob'), `conversations/${directId}/reads/alice`), { lastReadSeq: 1, generation: 1 }));
 });
 test('teams: unimplemented App, task, invite and epoch writes remain denied', options, async () => {
   const alice = user('alice');
@@ -332,11 +336,11 @@ test('teams: SDK message receipts and reads must match the current membership ge
   await admin.doc('teams/team-test/members/alice').update({ generation: 2 });
   await assertFails(send(alice));
   await assertSucceeds(send(alice, { generation: 2 }));
-  await assertFails(setDoc(ref(alice, 'conversations/ordinary/reads/alice'), { lastReadSeq: 1, generation: 1 }));
-  await assertSucceeds(setDoc(ref(alice, 'conversations/ordinary/reads/alice'), { lastReadSeq: 1, generation: 2 }));
+  await assertFails(setDoc(ref(alice, `conversations/${directId}/reads/alice`), { lastReadSeq: 1, generation: 1 }));
+  await assertSucceeds(setDoc(ref(alice, `conversations/${directId}/reads/alice`), { lastReadSeq: 1, generation: 2 }));
 });
 
-const lastOf = async (db, cid = 'ordinary') => (await getDoc(ref(db, `conversations/${cid}`))).data().lastMessage;
+const lastOf = async (db, cid = directId) => (await getDoc(ref(db, `conversations/${cid}`))).data().lastMessage;
 test('teams: lastMessage mirrors the created message with its author and a bounded preview', options, async () => {
   await create();
   const alice = user('alice');
@@ -414,7 +418,7 @@ test('teams: recalling the newest message must blank its preview and mark the po
 });
 test('teams: a pointer that is not whole is never completed or recalled by a client write; the next message replaces it', options, async () => {
   const partial = async (cid, pointer) => {
-    await create(conversation(cid));
+    await create({ ...conversation(cid), kind: 'group' });
     const parent = `teams/team-test/conversations/${cid}`;
     await admin.doc(`${parent}/messages/message01`).set({ seq: 1, author: { kind: 'user', uid: 'alice' }, kind: 'text', text: 'Partial', createdAt: new Date(), changeSeq: 1, changeId: 'change001' });
     await admin.doc(`${parent}/changes/change001`).set({ seq: 1, messageId: 'message01', operation: 'create', actorUid: 'alice', generation: 1, at: new Date(), textDigest: createHash('sha256').update('Partial').digest('hex') });
@@ -436,7 +440,7 @@ test('teams: a pointer that is not whole is never completed or recalled by a cli
 test('teams: the trusted HTTP route and the rules-checked SDK write the same lastMessage shape and continue each other', options, async () => {
   await create();
   const alice = user('alice'), store = new TeamMessagesStore(admin);
-  const http = (operation, messageId, changeId, text) => store.execute({ uid: 'alice' }, { action: 'mutate', teamId: 'team-test', generation: 1, conversationId: 'ordinary', messageId, changeId, operation, text });
+  const http = (operation, messageId, changeId, text) => store.execute({ uid: 'alice' }, { action: 'mutate', teamId: 'team-test', generation: 1, conversationId: directId, messageId, changeId, operation, text });
   const keys = async () => Object.keys(await lastOf(alice)).sort();
   await http('create', 'message01', 'change001', 'First via HTTP');
   const shape = await keys();
@@ -460,7 +464,7 @@ test('legacy SDK writes ordinary DM replies to existing local messages', options
   const alice = user('alice');
   await assertSucceeds(send(alice));
   await assertSucceeds(send(alice, { mid: 'message02', changeId: 'change002', replyTo: 'message01', text: 'Following up' }));
-  const reply = await getDoc(ref(alice, 'conversations/ordinary/messages/message02'));
+  const reply = await getDoc(ref(alice, `conversations/${directId}/messages/message02`));
   assert.equal(reply.data().replyTo, 'message01');
 });
 

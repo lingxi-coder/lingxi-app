@@ -20,7 +20,7 @@ export type ChatReadRequest = { teamId: string; generation: number; conversation
   | { mode: 'range'; fromSeqExclusive: number; toSeqInclusive: number }
   | { mode: 'before'; beforeSeq: number; limit?: number }
   | { mode: 'byId'; messageId: string }
-  | { mode: 'changes'; afterChangeSeq: number; throughMessageSeq: number }
+  | { mode: 'changes'; afterChangeSeq: number; throughMessageSeq: number; throughChangeSeq?: number; editsOnly?: boolean }
 );
 export interface ChatReadResult { messages: ChatSourceMessage[]; lastSeq: number; lastChangeSeq: number; hasMore: boolean }
 function dataId(value: unknown): value is string {
@@ -120,20 +120,25 @@ export function createChatSourceReader(sdk: typeof import('firebase/firestore'),
     const before = await authorize(request), path = ['teams', request.teamId, 'conversations', request.conversationId, 'messages'] as const;
     let messages: ChatSourceMessage[] = [], hasMore = false;
     if (request.mode === 'changes') {
-      if (request.afterChangeSeq > before.lastChangeSeq || request.throughMessageSeq > before.lastSeq) fail('INVALID_READ_CURSOR');
+      const end = request.throughChangeSeq ?? before.lastChangeSeq;
+      if (request.afterChangeSeq > end || end > before.lastChangeSeq || request.throughMessageSeq > before.lastSeq) fail('INVALID_READ_CURSOR');
+      hasMore = end < before.lastChangeSeq;
       const ids = new Set<string>();
       let changeCursor = request.afterChangeSeq;
-      while (changeCursor < before.lastChangeSeq) {
-        const size = Math.min(200, before.lastChangeSeq - changeCursor);
+      while (changeCursor < end) {
+        const size = Math.min(200, end - changeCursor);
         const query = sdk.query(sdk.collection(db, 'teams', request.teamId, 'conversations', request.conversationId, 'changes'),
-          sdk.where('seq', '>', changeCursor), sdk.where('seq', '<=', before.lastChangeSeq), sdk.orderBy('seq'), sdk.limit(size));
+          sdk.where('seq', '>', changeCursor), sdk.where('seq', '<=', end), sdk.orderBy('seq'), sdk.limit(size));
         const key = JSON.stringify([request, changeCursor, size]);
         let page = await queryPage(query, key, before.lastChangeSeq);
         if (page.size !== size || page.docs.some((doc, index) => doc.data().seq !== changeCursor + index + 1)) {
           verified.delete(key); page = await sdk.getDocsFromServer(query); assertCurrent();
         }
         if (page.size !== size || page.docs.some((doc, index) => doc.data().seq !== changeCursor + index + 1)) fail('CHANGE_GAP');
-        for (const doc of page.docs) { if (!id(doc.data().messageId)) fail('INVALID_DATA'); ids.add(doc.data().messageId); }
+        for (const doc of page.docs) {
+          if (!id(doc.data().messageId)) fail('INVALID_DATA');
+          if (!request.editsOnly || doc.data().operation !== 'create') ids.add(doc.data().messageId);
+        }
         changeCursor += size;
       }
       const pending = [...ids]; let next = 0;
@@ -196,7 +201,8 @@ export function createChatSourceReader(sdk: typeof import('firebase/firestore'),
         || (request.mode === 'recent' && !counter(request.throughSeq, 1))
         || (request.mode === 'range' && (!counter(request.fromSeqExclusive) || !counter(request.toSeqInclusive, 1)))
         || (request.mode === 'before' && (!counter(request.beforeSeq, 1) || (request.limit !== undefined && (!counter(request.limit, 1) || request.limit > 200))))
-        || (request.mode === 'changes' && (!counter(request.afterChangeSeq) || !counter(request.throughMessageSeq, 1)))
+        || (request.mode === 'changes' && (!counter(request.afterChangeSeq) || !counter(request.throughMessageSeq, 1)
+          || (request.throughChangeSeq !== undefined && !counter(request.throughChangeSeq))))
         || (request.mode === 'byId' && !id(request.messageId)) || !['recent', 'range', 'before', 'byId', 'changes'].includes(request.mode)) return Promise.reject(new Error('INVALID_INPUT'));
       const key = JSON.stringify(request), pending = inflight.get(key);
       if (pending) return pending.then(value => structuredClone(value));

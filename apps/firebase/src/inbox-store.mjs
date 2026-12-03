@@ -142,6 +142,7 @@ function publicRow(row) {
     titleSort,
     baseline,
     unreadBaseline,
+    lastPreferenceOperation,
     lastActualReadAt,
     actualReadRevision,
     readRevisionFloor,
@@ -970,8 +971,20 @@ export class InboxStore {
       if (readReceipt) return this.receipt(tx, uid, acl);
       let row = current ? { ...current } : await initialChatInboxRow(tx, doc, { ...ref, generation: acl.generation }, acl.chat);
       if (p.action === 'get') return { item: publicRow(row) };
-      let card, readUpdate;
+      let card, readUpdate, preferenceReceipt;
       if (p.action === 'preferences') {
+        if (p.operationId) {
+          preferenceReceipt = account.collection('inboxOperations').doc(digest('preferences', p.key, acl.generation, p.operationId));
+          // Keep the latest receipt on the row so an offline client can resume even after TTL cleanup.
+          // Earlier operations are independently replayable for the same retention period as receipt-sharing decisions.
+          const latest = row.lastPreferenceOperation;
+          const saved = latest?.id === p.operationId ? latest : (await tx.get(preferenceReceipt)).data();
+          if (saved && (saved === latest || millis(saved.expiresAt) > now)) {
+            if (saved.expected !== p.expectedPreferencesRevision || !isDeepStrictEqual(saved.patch, p.patch)) deny(409, 'OPERATION_CONFLICT');
+            if (saved.floor !== (row.readRevisionFloor ?? 0)) deny(409, 'PREFERENCE_REVISION_CONFLICT');
+            return { item: publicRow(row) };
+          }
+        }
         if (p.expectedPreferencesRevision !== (row.preferencesRevision ?? 0))
           deny(409, 'PREFERENCE_REVISION_CONFLICT');
         row = {
@@ -983,6 +996,10 @@ export class InboxStore {
           preferencesRevision: (row.preferencesRevision ?? 0) + 1,
           stateRevision: row.stateRevision + 1
         };
+        if (preferenceReceipt) row.lastPreferenceOperation = {
+          id: p.operationId, expected: p.expectedPreferencesRevision, patch: p.patch, floor: row.readRevisionFloor ?? 0
+        };
+        else delete row.lastPreferenceOperation;
       } else if (p.action === 'markUnread') {
         if (p.expectedManualUnreadRevision === undefined) {
           // A previously recorded pre-release mutation can be acknowledged.
@@ -1050,6 +1067,7 @@ export class InboxStore {
           readUpdate = readRef;
       }
       const write = await prepareInboxRow(tx, account, doc, before, row, now);
+      if (preferenceReceipt) tx.set(preferenceReceipt, { ...row.lastPreferenceOperation, expiresAt: new Date(now + 7 * DAY) });
       if (readUpdate) tx.set(readUpdate, { lastReadSeq: row.readThrough, generation: acl.generation });
       writeFriendCount(tx, card, row);
       write();
@@ -1450,7 +1468,9 @@ export class InboxStore {
       if (page !== prepared) cost.logicalCanonicalReads += page.sourceReads ?? 0;
       const { entries, byId } = page;
       const seen = read.data(), membershipStart = inboxMembershipStart(ref.kind, acl.member);
-      if (row.unreadBaseline === undefined && (ref.kind === 'service' || chat.kind === 'channel')) {
+      const rejoinedHumanChat = ref.kind === 'team' && acl.scope.kind !== 'pair' && acl.generation > 1 &&
+        (chat.kind === 'dm' || chat.kind === 'group');
+      if (row.unreadBaseline === undefined && (ref.kind === 'service' || chat.kind === 'channel' || rejoinedHumanChat)) {
         row.unreadBaseline = await membershipReadBaseline(tx, acl.thread, chat.lastSeq, membershipStart, cost);
         if (row.unreadBaseline > row.readThrough) {
           row.readThrough = row.unreadBaseline;

@@ -71,7 +71,7 @@ const stamp = (value: unknown) => {
   const at = typeof value === 'string' ? Date.parse(value) : NaN;
   return Number.isSafeInteger(at) && at >= 0 ? { toMillis: () => at } : fail('INVALID_SOURCE_TIME');
 };
-interface Session { after: number; lastSeq: number; messages: Map<string, ChatSourceMessage>; changed: Array<{ seq: number; messageId: string }> }
+interface Session { after: number; lastSeq: number; messages: Map<string, ChatSourceMessage>; sequence: string[]; changed: Array<{ messageId: string; edit: boolean }> }
 
 /**
  * Reads a service session's messages for the Bot that answers in it, with the same requests and the same checks as the
@@ -82,7 +82,7 @@ interface Session { after: number; lastSeq: number; messages: Map<string, ChatSo
 export function createServiceChatReader(call: (command: Record<string, unknown>) => Promise<unknown>, sessionLimit = 32) {
   const sessions = new Map<string, Session>(), queues = new Map<string, Promise<unknown>>();
   async function follow(request: ChatReadRequest, key: string): Promise<Session & { lastChangeSeq: number }> {
-    const session = sessions.get(key) ?? { after: 0, lastSeq: 0, messages: new Map<string, ChatSourceMessage>(), changed: [] };
+    const session: Session = sessions.get(key) ?? { after: 0, lastSeq: 0, messages: new Map(), sequence: [], changed: [] };
     for (;;) {
       const page = await call({ action: 'sync', serviceId: request.teamId, generation: request.generation, conversationId: request.conversationId, after: session.after }) as
         { conversation?: { lastSeq?: unknown; lastChangeSeq?: unknown }; changes?: unknown; messages?: unknown; hasMore?: unknown };
@@ -94,8 +94,12 @@ export function createServiceChatReader(call: (command: Record<string, unknown>)
         if (change?.seq !== session.after + index + 1 || typeof change.messageId !== 'string') return fail('CHANGE_GAP');
         const data = sent.get(change.messageId); if (!data) return fail('MESSAGE_GAP');
         const { id: _id, editedAt, createdAt, ...rest } = data;
-        session.messages.set(change.messageId, chatSourceMessage(change.messageId, { ...rest, createdAt: stamp(createdAt), ...(editedAt == null ? {} : { editedAt: stamp(editedAt) }) }));
-        session.changed.push({ seq: change.seq as number, messageId: change.messageId });
+        const message = chatSourceMessage(change.messageId, { ...rest, createdAt: stamp(createdAt), ...(editedAt == null ? {} : { editedAt: stamp(editedAt) }) });
+        const previous = session.messages.get(change.messageId);
+        if ((previous?.seq ?? session.sequence.length + 1) !== message.seq) return fail('MESSAGE_GAP');
+        if (!previous) session.sequence.push(change.messageId);
+        session.messages.set(change.messageId, message);
+        session.changed.push({ messageId: change.messageId, edit: previous !== undefined });
       }
       session.after += page.changes.length; session.lastSeq = lastSeq;
       if (session.after > lastChangeSeq || (!page.changes.length && session.after !== lastChangeSeq)) return fail('CHANGE_GAP');
@@ -109,22 +113,26 @@ export function createServiceChatReader(call: (command: Record<string, unknown>)
   async function perform(request: ChatReadRequest, key: string): Promise<ChatReadResult> {
     // A read that stopped half way leaves nothing behind: the next one follows the session from its start.
     const session = await follow(request, key).catch((error: unknown) => { sessions.delete(key); throw error; });
-    const all = [...session.messages.values()].sort((a, b) => a.seq - b.seq);
+    const interval = (from: number, to: number) => session.sequence.slice(from, to).map(id => session.messages.get(id)!);
     let messages: ChatSourceMessage[] = [], hasMore = false;
     if (request.mode === 'changes') {
-      if (request.afterChangeSeq > session.lastChangeSeq || request.throughMessageSeq > session.lastSeq) fail('INVALID_READ_CURSOR');
-      const ids = new Set(session.changed.filter(change => change.seq > request.afterChangeSeq).map(change => change.messageId));
-      messages = all.filter(message => ids.has(message.messageId) && message.seq <= request.throughMessageSeq);
+      const end = request.throughChangeSeq ?? session.lastChangeSeq;
+      if (!counter(end) || request.afterChangeSeq > end || end > session.lastChangeSeq || request.throughMessageSeq > session.lastSeq) fail('INVALID_READ_CURSOR');
+      hasMore = end < session.lastChangeSeq;
+      const ids = new Set(session.changed.slice(request.afterChangeSeq, end)
+        .filter(change => !request.editsOnly || change.edit).map(change => change.messageId));
+      messages = [...ids].map(id => session.messages.get(id)!).filter(message => message.seq <= request.throughMessageSeq)
+        .sort((a,b) => a.seq-b.seq);
     } else if (request.mode === 'byId') {
       const found = session.messages.get(request.messageId); if (found) messages = [found];
     } else if (request.mode === 'before') {
-      const size = request.limit ?? 200, earlier = all.filter(message => message.seq < request.beforeSeq);
-      hasMore = earlier.length > size; messages = earlier.slice(-size);
+      const size = request.limit ?? 200, end = Math.min(session.lastSeq, request.beforeSeq - 1);
+      hasMore = end > size; messages = interval(Math.max(0, end-size), end);
     } else {
       const to = request.mode === 'recent' ? request.throughSeq : request.toSeqInclusive;
       const from = request.mode === 'recent' ? Math.max(0, to - 200) : request.fromSeqExclusive;
       if (to > session.lastSeq || to <= from) fail('INVALID_READ_CURSOR');
-      messages = all.filter(message => message.seq > from && message.seq <= to);
+      messages = interval(from, to);
       if (messages.length !== to - from || messages.some((message, index) => message.seq !== from + index + 1)) fail('MESSAGE_GAP');
       hasMore = from > 0;
     }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildDeepLink, parseDeepLink } from '../../../packages/deep-links';
 import { inviteCode, inviteLink, teamsTransport } from '../../../packages/teams';
+import { channelInviteLink } from '../../../packages/teams/channel-settings';
 import { resolveRoute, securityZone } from '../src/app/router';
 
 test('Team invitations roundtrip without folding case or automatically joining', () => {
@@ -25,6 +26,26 @@ test('Team invitations reject ambiguous or credential-bearing links', () => {
     `lingxi://session/abc?code=${code}`, `https://lingxios.net.evil/open/team/join?code=${code}`,
     `https://user:password@lingxios.net/open/team/join?code=${code}`, 'lingxi://team/join?code=short',
   ]) { assert.throws(() => parseDeepLink(raw)); assert.equal(inviteCode(raw), null, raw); }
+});
+test('shared Team and Channel invitations stay in their issuing project through copy and open', () => {
+  const stage = 'lxi-data-https-stg-261119-e3d7', code = 'A'.repeat(32);
+  for (const project of [undefined, stage]) {
+    const origin = project ? `https://${project}.web.app` : 'https://lingxios.net';
+    const opposite = project ? undefined : stage;
+    const team = inviteLink(code, project);
+    const channel = channelInviteLink({ teamId: 'team1234', conversationId: 'chan1234', code }, project);
+    assert.equal(new URL(team).origin, origin);
+    assert.equal(inviteCode(team, project), code);
+    assert.equal(inviteCode(team, opposite), null);
+    assert.equal(new URL(channel).origin, origin);
+    for (const share of [team, channel]) {
+      const target = parseDeepLink(share, project);
+      assert.deepEqual(parseDeepLink(buildDeepLink(target, 'https', project), project), target);
+      assert.throws(() => parseDeepLink(share, opposite));
+      assert.throws(() => parseDeepLink(share.replace(origin, origin + '.invalid'), project));
+    }
+  }
+  assert.throws(() => parseDeepLink(`https://${stage}.web.app/open/new`, stage));
 });
 test('Teams transport never redirects credentials and preserves server errors', async () => {
   let options: RequestInit | undefined;

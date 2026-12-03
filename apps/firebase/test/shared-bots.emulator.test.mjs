@@ -1802,7 +1802,7 @@ test('channel bots use their own posting permissions on proactive posts and on r
   await execute('createConversation', { conversationId, kind: 'channel', title: 'Bot posts',
     participantUids: [owner.uid, member.uid], sharedBotIds: ['sharedbot_01'] }, member);
   const rules = (selected, replies = 'all') => new TeamMessagesStore(db, () => now).execute(owner, {
-    action: 'channelSettings', teamId, generation: 1, request: { op: 'posting', conversationId,
+    action: 'channelSettings', teamId, generation: 1, request: { op: 'posting', actorChannelGeneration: 1, conversationId,
       posting: { mode: 'posts', senders: 'selected', selected, replies } },
   });
   await rules(['user:member']);

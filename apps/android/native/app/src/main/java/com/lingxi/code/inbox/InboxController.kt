@@ -642,10 +642,11 @@ internal class InboxController private constructor(
                     return@launch
                 }
                 if (account == null || !valid(account)) return@launch
+                val observed = projection.value[operation.ref.key]?.takeIf { it.ref == operation.ref }?.preferencesRevision ?: 0L
                 val queued = outboxLock.withLock {
                     if (!valid(account)) return@withLock false
                     val queued = withContext(Dispatchers.IO) {
-                        if (store.enqueue(account, operation)) store.pending(account) else null
+                        if (store.enqueue(account, operation, observed)) store.pending(account) else null
                     }
                     if (!valid(account) || queued == null) return@withLock false
                     pending.value = queued
@@ -891,7 +892,8 @@ internal class InboxController private constructor(
         if (reason in sourceAuthorityErrors) invalidateCloud(uid, operation.ref)
         withContext(Dispatchers.IO) { store.reject(uid, operation, reason) }
         if (valid(uid)) mutable.update {
-            it.copy(rejected = true, writeError = if (reason == "PREFERENCE_REVISION_CONFLICT") "preferenceConflict" else it.writeError)
+            val conflict = reason == "PREFERENCE_REVISION_CONFLICT" || operation.action == "preferences" && reason == "OPERATION_CONFLICT"
+            it.copy(rejected = true, writeError = if (conflict) "preferenceConflict" else it.writeError)
         }
     }
 
@@ -1652,7 +1654,7 @@ internal class InboxController private constructor(
         private val sourceAuthorityErrors = setOf("STALE_MEMBERSHIP", "SOURCE_ACCESS_REQUIRED", "CONVERSATION_REQUIRED", "MEMBERSHIP_REQUIRED",
             "INBOX_ITEM_MISSING", "SERVICE_ENTRY_REQUIRED", "SERVICE_WITHDRAWN", "INBOX_AUTHORITY_GONE", "SOURCE_NOT_FOUND", "STALE_GENERATION")
         private val terminalErrors = sourceAuthorityErrors + setOf("UNAUTHENTICATED", "PERMISSION_DENIED", "SIGN_IN_REQUIRED",
-            "INVALID_INBOX_REF", "INVALID_INPUT", "NOT_FOUND", "INVALID_READ_CURSOR", "MANUAL_REVISION_REQUIRED", "MANUAL_REVISION_CONFLICT", "PREFERENCE_REVISION_CONFLICT")
+            "INVALID_INBOX_REF", "INVALID_INPUT", "NOT_FOUND", "INVALID_READ_CURSOR", "MANUAL_REVISION_REQUIRED", "MANUAL_REVISION_CONFLICT", "PREFERENCE_REVISION_CONFLICT", "OPERATION_CONFLICT")
 
         @Volatile private var instance: InboxController? = null
         fun get(context: Context): InboxController = instance ?: synchronized(this) {

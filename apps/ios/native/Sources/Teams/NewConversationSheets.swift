@@ -91,9 +91,10 @@ struct CreateTeamSheet: View {
     @Environment(\.dismiss) private var dismiss
     let onDone: () -> Void
     @State private var name = ""
+    @State private var attempt = TeamSubmissionAttempt()
 
     private var trimmed: String { JSText.trim(name) }
-    private var valid: Bool { !trimmed.isEmpty && trimmed.count <= 80 }
+    private var valid: Bool { !trimmed.isEmpty && trimmed.utf16.count <= 80 }
 
     var body: some View {
         NavigationStack {
@@ -110,9 +111,12 @@ struct CreateTeamSheet: View {
                 }
                 Section {
                     Button("teams_create") {
+                        guard let uid = workspace.uid else { return }
+                        let name = trimmed, id = attempt.identifier(uid: uid, value: name)
                         Task {
-                            let created = await workspace.execute(["action": "create", "teamId": UUID().uuidString, "name": trimmed])
-                            if created { onDone() }
+                            let created = await workspace.execute(["action": "create", "teamId": id, "name": name])
+                            attempt.completed(id, success: created, error: workspace.error)
+                            if created, workspace.uid == uid { onDone() }
                         }
                     }
                     .disabled(!valid || workspace.busy)
@@ -133,10 +137,13 @@ struct JoinTeamSheet: View {
     @Environment(TeamsWorkspace.self) private var workspace
     @Environment(\.dismiss) private var dismiss
     let prefill: String
+    let onChannel: (ChannelInviteIntent) -> Void
     let onDone: () -> Void
     @State private var text = ""
+    @State private var attempt = TeamSubmissionAttempt()
 
     private var code: String? { TeamInvitation.code(text) }
+    private var channel: ChannelInviteIntent? { ChannelInviteIntent.parse(text) }
 
     var body: some View {
         NavigationStack {
@@ -147,7 +154,7 @@ struct JoinTeamSheet: View {
                         .autocorrectionDisabled()
                         .privacySensitive()
                         .accessibilityIdentifier("teams.invite")
-                    if !JSText.isBlank(text) && code == nil {
+                    if !JSText.isBlank(text) && code == nil && channel == nil {
                         Text("teams_invite_invalid").font(.footnote).foregroundStyle(.red)
                     }
                 } footer: {
@@ -158,13 +165,16 @@ struct JoinTeamSheet: View {
                 }
                 Section {
                     Button("teams_join_confirm") {
-                        guard let code else { return }
+                        if let channel { onChannel(channel); return }
+                        guard let code, let uid = workspace.uid else { return }
+                        let id = attempt.identifier(uid: uid, value: code)
                         Task {
-                            let joined = await workspace.execute(["action": "join", "code": code, "requestId": UUID().uuidString])
-                            if joined { onDone() }
+                            let joined = await workspace.execute(["action": "join", "code": code, "requestId": id])
+                            attempt.completed(id, success: joined, error: workspace.error)
+                            if joined, workspace.uid == uid { onDone() }
                         }
                     }
-                    .disabled(code == nil || workspace.busy)
+                    .disabled((code == nil && channel == nil) || workspace.busy)
                 }
             }
             .navigationTitle("teams_join")
@@ -199,7 +209,7 @@ struct NewConversationSheet: View {
     private var model: TeamMessagingModel? { workspace.messaging }
     private var offline: Bool { model?.offline ?? true }
     private var kind: String { mode == .newChannel ? "channel" : direct }
-    private var people: [TeamMember] { workspace.directory.filter { $0.uid != uid } }
+    private var people: [TeamMember] { workspace.directory.filter { !$0.uid.utf8.elementsEqual(uid.utf8) } }
     private var usableBots: [TeamBotCard] { (model?.bots ?? []).filter(\.selectable) }
     private var trimmedTitle: String { JSText.trim(title) }
     /// A channel is always named; so is a group without people (Bots only).
@@ -244,8 +254,8 @@ struct NewConversationSheet: View {
                 }
             }
             Section {
-                ForEach(people) { member in
-                    let chosen = parties.contains(member.uid)
+                ForEach(people, id: \.uidBytes) { member in
+                    let chosen = parties.contains { $0.utf8.elementsEqual(member.uid.utf8) }
                     Button { choose(member.uid) } label: {
                         HStack(spacing: 12) {
                             PersonAvatar(id: member.uid, name: member.displayName, size: 24)
@@ -318,7 +328,7 @@ struct NewConversationSheet: View {
 
     private func choose(_ id: String) {
         if kind == "dm" { parties = [id] }
-        else if let index = parties.firstIndex(of: id) { parties.remove(at: index) }
+        else if let index = parties.firstIndex(where: { $0.utf8.elementsEqual(id.utf8) }) { parties.remove(at: index) }
         else { parties.append(id) }
     }
 

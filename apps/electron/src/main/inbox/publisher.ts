@@ -87,6 +87,7 @@ export class SummaryPublisher {
         key,
         generation,
         expectedPreferencesRevision,
+        operationId: createHash('sha256').update(JSON.stringify(['preferences', key, generation, expectedPreferencesRevision, patch])).digest('hex'),
         patch,
       });
     } catch (error) {

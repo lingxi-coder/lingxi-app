@@ -215,6 +215,8 @@ expected generation are read in the same trusted transaction. RC is unchanged.
 | `mutate` | Stable `messageId`, `changeId`, `operation: create|edit|recall`, `text`, optional create-only `replyTo`; returns the acknowledged change identity |
 | `read` | `lastReadSeq`; returns the monotonic confirmed watermark |
 
+For an ordinary Team DM, both members open the same conversation across devices. Sort the two raw UIDs by UTF-16 code unit, join the team ID and the ordered UIDs with NUL separators, and encode the result as UTF-8. The conversation ID is `dm_` followed by the full unpadded base64url SHA-256 digest. The server derives the ID and returns it after a transaction checks current membership. Reopening the DM preserves its original history and title. The `dm_` namespace is reserved for these conversations.
+
 T2 writes human text messages. Bot DM execution and authenticated Bot triggers
 are covered by T3. Only the author may edit/recall a message. Replies reference an existing
 message in the same conversation. Recall permanently clears the server body;

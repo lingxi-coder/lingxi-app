@@ -203,7 +203,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
             <option value="member">{t('teams_member')}</option><option value="admin">{t('teams_admin')}</option>
           </select></label> : null}
         </InviteFields>
-        <InvitationList locale={locale} busy={busy || invitations.busy} links={invitations.invites} url={link => inviteLink(link.code)}
+        <InvitationList locale={locale} busy={busy || invitations.busy} links={invitations.invites} url={link => inviteLink(link.code, workspace.api.inviteProjectId)}
           subtitle={link => role((link as TeamInvite).role)}
           canRevoke={link => team.role === 'owner' || (link as TeamInvite).role === 'member'}
           onRevoke={link => ask({ action: 'revokeInvite', teamId: team.id, inviteId: link.id }, t('teams_confirm_revoke_title'),

@@ -159,6 +159,7 @@ struct FriendBotChatView: View {
     let uid: String
     /// The Bot DM, a conversation of the pair workspace.
     let conversationID: String
+    var notification: FriendsInboxRoute?
     /// Back to the friend chat; also what happens when the Bot DM is not there (any more).
     let onBack: () -> Void
     /// The friendship is over: Back from the unavailable state closes the whole friend area.
@@ -184,7 +185,7 @@ struct FriendBotChatView: View {
             if chat.ended {
                 FriendChatUnavailableView(onClose: onClose)
             } else {
-                TeamConversationView(conversationID: conversationID, onGone: onBack)
+                TeamConversationView(conversationID: conversationID, onGone: onBack, verifiedMessageID: notification?.verifiedMessageID, notificationRequest: notification?.request)
                     .environment(chat.workspace)
                     .id(chat.teamID + ":" + String(chat.generation))
             }

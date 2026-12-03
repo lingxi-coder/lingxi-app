@@ -8,6 +8,25 @@ import XCTest
 final class TeamsListLogicTests: XCTestCase {
     private let uid = "u1"
 
+    func testDirectIDIsIndependentOfTheOpener() {
+        let expected = "dm_Vc-4RqJ5i3wnEVtrAQXNAPAMAtgS2q9moMd720t3iC8"
+        XCTAssertEqual(TeamsListLogic.directID(team: "team-test", "alice", "bob"), expected)
+        XCTAssertEqual(TeamsListLogic.directID(team: "team-test", "bob", "alice"), expected)
+        XCTAssertEqual(TeamsListLogic.directID(team: "team-test", "😀", "\u{E000}"), "dm_Co1ZoKYt-s7z5uMGhVP16MzgwGS5iYPG-hhZzn9cva8")
+    }
+
+    func testDMCacheDistinguishesByteDistinctFirebaseIDs() {
+        let composed = "member-é", decomposed = "member-e\u{301}"
+        let chat = TeamMessageConversation(id: "chat", kind: "dm", title: "", participants: ["user:viewer", "user:\(composed)"],
+                                           lastSeq: 0, lastChangeSeq: 0, lastReadSeq: 0)
+        XCTAssertEqual(TeamsListLogic.findDm([chat], uid: "viewer", peerUid: composed)?.id, chat.id)
+        XCTAssertNil(TeamsListLogic.findDm([chat], uid: "viewer", peerUid: decomposed))
+        let author = TeamMessage.Author(kind: "user", uid: composed)
+        XCTAssertTrue(author.isUser(composed))
+        XCTAssertFalse(author.isUser(decomposed))
+        XCTAssertNotEqual(TeamsListLogic.directID(team: "team-test", "viewer", composed), TeamsListLogic.directID(team: "team-test", "viewer", decomposed))
+    }
+
     func testStaleDirectorySnapshotCannotUndoTheLatestPreviewOrRecall() {
         func conversation(_ seq: Int, revision: Int, read: Int, recalled: Bool = false) -> TeamMessageConversation {
             let last = TeamLastMessage(id: "m\(seq)", seq: seq, atMs: Int64(seq), authorKind: "user", authorUid: "u2",

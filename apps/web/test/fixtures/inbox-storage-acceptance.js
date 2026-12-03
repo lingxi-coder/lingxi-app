@@ -138,6 +138,41 @@ async page => {
     preferences.remaining.some(item => item.generation === 2) && preferences.remaining.some(item => item.key === 'other'),
   'the preferences index fences dependent edits by item and generation');
 
+  const lostAck = await page.evaluate(async () => {
+    const uid = 'lost-preference-ack';
+    const row = { key: 'team:record01:thread01', ref: { kind: 'team', sourceId: 'record01', conversationId: 'thread01', generation: 1 },
+      preferencesRevision: 0, notificationMode: 'all', pinOrder: null };
+    const committed = new Map(), attempts = [];
+    const request = async command => {
+      if (command.action !== 'preferences') return { items: [] };
+      attempts.push(command);
+      if (!command.operationId) throw Error('INVALID_INPUT');
+      const receipt = committed.get(command.operationId);
+      if (receipt) {
+        if (JSON.stringify(receipt) !== JSON.stringify(command)) throw Error('OPERATION_CONFLICT');
+        return { item: { ...row } };
+      }
+      if (command.expectedPreferencesRevision !== row.preferencesRevision) throw Error('PREFERENCE_REVISION_CONFLICT');
+      Object.assign(row, command.patch);
+      row.preferencesRevision++;
+      committed.set(command.operationId, command);
+      if (attempts.length === 1) throw Error('INBOX_OFFLINE');
+      return { item: { ...row } };
+    };
+    const base = { ...row };
+    const writer = new window.InboxController({ uid, request });
+    writer.startOutbox();
+    try {
+      await writer.preferences(base, { pinOrder: 1024 });
+      await writer.preferences(base, { notificationMode: 'none' });
+    } finally { writer.close(); }
+    return { row, attempts, pending: await window.inboxStorage.outbox.count(uid) };
+  });
+  assert(lostAck.attempts.length === 3 && lostAck.attempts[0].operationId === lostAck.attempts[1].operationId &&
+    lostAck.attempts[1].operationId !== lostAck.attempts[2].operationId && lostAck.row.preferencesRevision === 2 &&
+    lostAck.row.pinOrder === 1024 && lostAck.row.notificationMode === 'none' && lostAck.pending === 0,
+    'a lost acknowledgement reuses the persisted operation ID and the dependent preference still reaches the server');
+
   const cachedPreferences = await page.evaluate(async () => {
     const uid = 'cached-preferences';
     const item = (id, lastActivityAt) => ({
@@ -223,5 +258,6 @@ async page => {
     work.operations.filter(name => name === 'outbox.cursor.delete').length === 1 &&
     work.operations.every(name => !name.startsWith('accounts.') && !name.endsWith('.getAll')),
   'admission, lease and acknowledgement each touch one intent with no account-ledger read or rewrite');
-  return { migration: 'PASS', crossTabAndReload: 'PASS', offlineReplay: 'PASS', preferences: 'PASS', cachedPreferences: 'PASS', coalescing: 'PASS', limits: 'PASS', perIntent: work.operations };
+  return { migration: 'PASS', crossTabAndReload: 'PASS', offlineReplay: 'PASS', preferences: 'PASS', lostPreferenceAcknowledgement: 'PASS',
+    cachedPreferences: 'PASS', coalescing: 'PASS', limits: 'PASS', perIntent: work.operations };
 }

@@ -34,7 +34,7 @@ import { AgentDataError } from './teams/agentData.js';
 import { resolveTeamBinaries } from './teams/process.js';
 import { accountSessionStore } from './account-storage.js';
 import { accountSessionDiagnosticScope, brokerAccountSessionStore } from './account-broker-storage.js';
-import firebaseConfig from '../shared/firebaseConfig.json';
+import { desktopTeamEnvironment } from './teams/environment.js';
 import { ScheduledTaskService } from './scheduled.js';
 import { GitService } from './git.js';
 import { app, BrowserWindow, dialog, Menu, net, powerMonitor, powerSaveBlocker, protocol, safeStorage, session as electronSession, shell, Notification, type Session } from 'electron';
@@ -143,6 +143,7 @@ protocol.registerSchemesAsPrivileged([{
 
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
 const securedSessions = new WeakSet<Session>();
+const teamEnvironment = desktopTeamEnvironment(process.env.LINGXI_STAGING_FIREBASE, process.env.LINGXI_TEAMS_API_ORIGIN);
 let bridge: SessionRuntimeManager | null = null;
 let host: HostController | null = null;
 let browserIntegration: BrowserIntegration | null = null;
@@ -202,7 +203,7 @@ const deepLinks = installDeepLinks(() => deepLinkProjects(), () => {
   let window = getMainWindow();
   if (!window && host) { createWindow(); window = getMainWindow(); }
   if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
-}, () => deepLinkReady, (...args) => resolveDeepLinkSession(...args));
+}, () => deepLinkReady, (...args) => resolveDeepLinkSession(...args), teamEnvironment.accountConfig.projectId);
 
 
 /**
@@ -297,6 +298,7 @@ function createWindow(): BrowserWindow | undefined {
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(moduleDirectory, '../preload/index.cjs'),
+      additionalArguments: [`--lingxi-teams-project=${teamEnvironment.accountConfig.projectId}`],
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
@@ -831,29 +833,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     // or the notifier is disposed, and the caller keeps its dedupe key.
     return notifier?.scheduledRun(title, body, ref) ?? false;
   }, (error) => diagnostics.add('warn', 'host', sanitizeDiagnostic(error)), { keepAwake, datasetTasks: () => datasetTasks });
-  let accountConfig: Pick<typeof firebaseConfig, 'projectId' | 'authDomain' | 'apiKey' | 'appId'> = firebaseConfig;
-  let teamsOrigin: string | undefined;
-  const stagedFirebase = process.env.LINGXI_STAGING_FIREBASE;
-  const stagedOrigin = process.env.LINGXI_TEAMS_API_ORIGIN;
-  if (stagedFirebase || stagedOrigin) {
-    if (!diagnosticAccountScope || !stagedFirebase || !stagedOrigin) throw new Error('Staging requires an isolated development account and Teams origin');
-    const candidate = JSON.parse(stagedFirebase);
-    const origin = new URL(stagedOrigin);
-    if (origin.protocol !== 'https:' || origin.href !== origin.origin + '/' || origin.hostname === 'lingxios.net' ||
-        !candidate || typeof candidate.projectId !== 'string' || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/u.test(candidate.projectId) ||
-        candidate.projectId === firebaseConfig.projectId || candidate.authDomain !== candidate.projectId + '.firebaseapp.com' ||
-        typeof candidate.apiKey !== 'string' || !/^1:\d+:web:[a-f0-9]+$/u.test(candidate.appId)) {
-      throw new Error('Invalid staging account configuration');
-    }
-    accountConfig = { projectId: candidate.projectId, authDomain: candidate.authDomain, apiKey: candidate.apiKey, appId: candidate.appId };
-    teamsOrigin = origin.origin;
-  }
+  const { accountConfig, apiOrigin: teamsOrigin, staged } = teamEnvironment;
+  if (staged && !diagnosticAccountScope) throw new Error('Staging requires an isolated development account');
   const account = new AccountService(accountConfig, credentialBroker
     ? brokerAccountSessionStore(credentialBroker, diagnosticAccountScope)
     : accountSessionStore(join(app.getPath('userData'), 'firebase-account.enc'), safeStorage), url => shell.openExternal(url));
   host.attachAccount(account, undefined, new ProviderVaultLinks(app.getPath('userData')));
   const teamsService = new TeamsService(account, accountConfig, teamsOrigin);
-  const datasetOrigin = process.env.LINGXI_DATASET_PRODUCT_ORIGIN ?? teamsOrigin;
+  const datasetOrigin = process.env.LINGXI_DATASET_PRODUCT_ORIGIN ?? (staged ? teamsOrigin : undefined);
   if (credentialBroker?.datasetTaskVault && datasetOrigin) {
     datasetTasks = new DatasetTaskHost(join(userData, 'dataset-task-bindings'), datasetOrigin, account,
       credentialBroker.datasetTaskVault(), (uid, request) => teamsService.datasets(uid, request));
@@ -868,6 +855,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   });
   inboxService = new InboxService({
     account, teams: teamsService, userData,
+    endpoint: `${teamsOrigin}/v1/inbox`,
     configHome: productPaths.brandHome,
     sourceCredentials: accountSessionStore(join(userData, 'inbox', 'source-credentials.enc'), safeStorage),
     isFocused: () => windowFocused,
@@ -926,7 +914,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const stopInboxIpc = installInboxIpc(inboxService, () => [...mainWindows], rendererTarget().url);
   const stopInboxInvalidation = sessionCatalog.onInvalidated(() => inboxService?.invalidateLocal());
   // Friends listens in the Teams service's Firestore session, so it stops first.
-  const stopFriendsIpc = installFriendsIpc(new FriendsService(account, teamsService), () => [...mainWindows]);
+  const stopFriendsIpc = installFriendsIpc(new FriendsService(account, teamsService, teamsOrigin), () => [...mainWindows]);
   const dataProviders = new DataProviders(account, teamsService, {
     userData, endpoint: teamsService.datasetsUrl,
     binary: dataBinary(process.env, process.platform, { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),

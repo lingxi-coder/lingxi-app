@@ -37,6 +37,41 @@ import org.junit.Test
 import org.mockito.Mockito.*
 
 class TeamMessagingQueueTest {
+    @Test fun freshProcessDrainsOrdinaryAndFriendJournalsWithoutOpeningEitherView() = runBlocking {
+        Harness().use { h ->
+            h.start()
+            h.busy["mutate"] = 100
+            withContext(h.dispatcher) { h.model.queue("create", "Recover after restart") }
+            eventually { h.refused.isNotEmpty() && h.storage.load(MEMBER, TEAM, GENERATION).outbox.singleOrNull()?.has("leaseUntil") == false }
+            withContext(h.dispatcher) { h.model.stop() }
+            val original = h.storage.load(MEMBER, TEAM, GENERATION).outbox.single()
+            val friendTeam = "f_restart"
+            h.storage.update(MEMBER, friendTeam, GENERATION) { cache -> cache.copy(outbox = listOf(JSONObject(original.toString())
+                .put("teamId", friendTeam).put("changeId", "friend_change").put("messageId", "friend_message"))) }
+            h.storage.update("other_uid", TEAM, GENERATION) { it.copy(outbox = listOf(original)) }
+            h.busy.clear()
+            h.startColdDelivery()
+            eventually {
+                h.sent.size == 2 && h.storage.pendingScopes(MEMBER).isEmpty()
+            }
+            assertEquals(setOf(TEAM, friendTeam), h.sent.map { it.getString("teamId") }.toSet())
+            assertEquals(1, h.storage.pendingScopes("other_uid").size)
+        }
+    }
+
+    @Test fun olderOrdinaryNotificationLoadsItsVerifiedMessageWindow() = runBlocking {
+        Harness().use { h ->
+            h.knownLastSeq = 120
+            h.start()
+            h.installNotificationWindow()
+            val target = withContext(h.dispatcher) { h.model.messageForNavigation(CHAT, "older_message") }
+            assertEquals(30L, target?.seq)
+            val thread = h.model.state.value.cache!!.threads.getValue(CHAT)
+            assertEquals("older_message", thread.messages.single().id)
+            assertTrue(thread.hasEarlier && thread.hasLater)
+        }
+    }
+
     @Test fun acceptedMessageStaysInItsConversationUntilFirestoreDeliversTheOwnRow() = runBlocking {
         Harness(secondConversation = true).use { h ->
             h.start()
@@ -482,6 +517,7 @@ class TeamMessagingQueueTest {
         private lateinit var memberListener: EventListener<DocumentSnapshot>
         private lateinit var directoryListener: EventListener<QuerySnapshot>
         var conversationKind: String? = null
+        var knownLastSeq = 0L
         @Volatile var botProjection: JSONObject? = null
         @Volatile var listBotsDelayMs: Long = 0
         val sent = CopyOnWriteArrayList<JSONObject>()
@@ -615,7 +651,7 @@ class TeamMessagingQueueTest {
                         doReturn(id).`when`(row).id
                         doReturn(mapOf("kind" to (conversationKind ?: if (bot) "bot_dm" else "dm"), "title" to "Queue regression",
                             "participants" to if (bot) listOf("user:$MEMBER", "shared_bot:$BOT") else listOf("user:$MEMBER", "user:owner_test"),
-                            "lastSeq" to 0L, "lastChangeSeq" to 0L, "lastMessage" to null,
+                            "lastSeq" to knownLastSeq, "lastChangeSeq" to 0L, "lastMessage" to null,
                             "channelMemberGenerations" to mapOf("user:$MEMBER" to 7L))).`when`(row).data
                     }
                 }
@@ -641,6 +677,26 @@ class TeamMessagingQueueTest {
             withContext(dispatcher) { model.queue("create", text) }
             eventually { !model.state.value.submitting }
             withContext(dispatcher) { assertEquals("Public queue must use the live directory", "", model.state.value.error) }
+        }
+        suspend fun startColdDelivery() = withContext(dispatcher) {
+            val worker = TeamMessagingDelivery(scope, directory, auth, db, mock(com.lingxi.code.inbox.InboxController::class.java), "http://127.0.0.1:${server.localPort}")
+            worker.wake()
+            worker.wake()
+        }
+
+        fun installNotificationWindow() {
+            val collection = db.collection("teams").document(teamId).collection("conversations").document(CHAT).collection("messages")
+            val old = mock(DocumentSnapshot::class.java)
+            doReturn(true).`when`(old).exists()
+            doReturn("older_message").`when`(old).id
+            doReturn(mapOf("seq" to 30L, "author" to mapOf("kind" to "user", "uid" to MEMBER), "kind" to "text",
+                "text" to "Earlier notification", "changeSeq" to 30L, "changeId" to "older_change")).`when`(old).data
+            val query = collection.orderBy("seq").startAt(6L).limit(50)
+            val page = mock(QuerySnapshot::class.java)
+            doReturn(listOf(old)).`when`(page).documents
+            val document = collection.document("older_message")
+            doReturn(Tasks.forResult(old)).`when`(document).get(com.google.firebase.firestore.Source.SERVER)
+            doReturn(Tasks.forResult(page)).`when`(query).get(com.google.firebase.firestore.Source.SERVER)
         }
         suspend fun awaitDelivery() = eventually {
             sent.isNotEmpty() && storage.load(MEMBER, teamId, GENERATION).outbox.isEmpty()

@@ -158,6 +158,7 @@ export type InboxMutation =
       action: 'preferences';
       key: string;
       generation: number;
+      operationId?: string;
       expectedPreferencesRevision?: number;
       patch: Partial<InboxPreferences>;
     }

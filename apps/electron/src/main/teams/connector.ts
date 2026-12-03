@@ -11,6 +11,7 @@ import type { AcceptSharedBotInput, BotComputer, LocalPublishableBot, OfferShare
 import { isAutomaticReplyCopy } from '../../../../../packages/teams/execution.js';
 import { isPublishedBotScope, isSharedListWrite } from '../../../../../packages/teams/execution-validation.js';
 import { TeamsApiError, type TeamSummary } from '../../../../../packages/teams/index.js';
+import { readBotInput } from './historyArchive.js';
 import type { ChatReadRequest, ChatReadResult, ChatSourceMessage } from '../../../../../packages/teams/chat-source.js';
 import { isServiceId } from '../../../../../packages/teams/hosted-service.js';
 import { ATTACHMENT_MESSAGE_BYTES, ATTACHMENT_MESSAGE_FILES, downloadAttachment, isMediaAttachment, type MessageAttachment } from '../../../../../packages/teams/attachments.js';
@@ -1237,12 +1238,13 @@ export class TeamConnector implements LocalTeamHost {
     const inspected = runResult(await run({ executable:bins.host,home:paths.home,tmp:paths.tmp,signal,assertCurrent:assert,bootstrap:{version:3,type:'inspect_scope',storageRoot:paths.runtime,workerExecutable:bins.worker,scope} })); assert();
     const cursor = inspected.cursor;
     if (cursor.lastMessageSeq >= prepared.messageSeq) throw new Error('TASK_INPUT_ALREADY_COMMITTED');
-    const source = await this.options.service.hostReadChat(c,{...sourceScope,...(cursor.sessionRevision === 0 ? {mode:'recent' as const,throughSeq:prepared.messageSeq} : {mode:'range' as const,fromSeqExclusive:cursor.lastMessageSeq,toSeqInclusive:prepared.messageSeq})}); assert();
-    const changes = cursor.lastMessageSeq ? await this.options.service.hostReadChat(c,{...sourceScope,mode:'changes',afterChangeSeq:cursor.lastChangeSeq,throughMessageSeq:cursor.lastMessageSeq}) : undefined; assert();
-    if (changes && (changes.lastChangeSeq < source.lastChangeSeq
-      || changes.messages.some(message => message.changeSeq > source.lastChangeSeq))) throw new Error('CHAT_CHANGED');
     if (prepared.deployment.definitionDigest !== b.snapshot || prepared.deployment.accountEpoch !== b.accountEpoch || prepared.inputs.some(g => !snapshot.documents.some(d => d.resourceId === g.resourceId && d.digest === g.digest))
       || prepared.inputs.length !== snapshot.documents.length) throw new Error('INPUT_GRANT_REQUIRED');
+    const input = await readBotInput(async request => {
+      assert(); const result = await this.options.service.hostReadChat(c, request); assert(); return result;
+    }, (key, task, version) => this.options.privateStore.historyStage(c.uid, key, task, version), sourceScope, scope, cursor,
+    task.taskId, prepared.messageId, prepared.messageSeq, withoutMedia); assert();
+    const { source } = input;
     const current = source.messages.find(message => message.messageId === prepared.messageId);
     const media = unasked ? [] : (current?.attachments ?? []).filter(file => isMediaAttachment(file) && !file.revoked);
     const candidates = media.filter(file => teamModelAcceptsMedia(snapshot, file.mime));
@@ -1258,7 +1260,7 @@ export class TeamConnector implements LocalTeamHost {
     });
     const reference = await this.options.privateStore.dataRef(c.uid,{schemaVersion:1,batchId:task.taskId,...scope,expectedSessionRevision:cursor.sessionRevision,
       fromSeqExclusive:cursor.sessionRevision === 0 ? Math.max(0,prepared.messageSeq-200) : cursor.lastMessageSeq,toSeqInclusive:prepared.messageSeq,lastChangeSeq:source.lastChangeSeq,
-      bootstrap:cursor.sessionRevision === 0,currentMessageId:prepared.messageId,messages,changes:changes?.messages.map(withoutMedia) ?? [],...(files.length ? { files } : {})});
+      bootstrap:cursor.sessionRevision === 0,currentMessageId:prepared.messageId,messages,changes:input.changes,...(input.history ? { history: input.history } : {}),...(files.length ? { files } : {})});
     // Once the permit is saved the batch belongs to the execution record: a continuing worker is given the same bytes, and the record's end releases them.
     let kept = false;
     try {

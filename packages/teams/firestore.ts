@@ -403,7 +403,7 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
   }
   function decode(id:string,value:DocumentData):TeamConversation {
           const lastMessage = firestoreLastMessage(value.lastMessage);
-          if (!Array.isArray(value.participants) || !value.participants.every((principal: unknown) => typeof principal === 'string' && /^(user:[A-Za-z0-9_-]{1,128}|shared_bot:[A-Za-z0-9_-]{8,64})$/u.test(principal))) throw invalidData();
+          if (!Array.isArray(value.participants) || !value.participants.every((principal: unknown) => typeof principal === 'string' && /^(user:[^/\u0000-\u001f\u007f]{1,128}|shared_bot:[A-Za-z0-9_-]{8,64})$/u.test(principal))) throw invalidData();
           if (value.kind === 'bot_dm' && value.participants.filter((principal: string) => principal.startsWith('shared_bot:')).length !== 1) throw invalidData();
           const readers = Array.isArray(value.memberUids) && value.memberUids.every((reader: unknown) => typeof reader === 'string') ? { readers: value.memberUids as string[] } : {};
           const auto = value.autoReply, autoReply = auto && Number.isSafeInteger(auto.revision) && Array.isArray(auto.targets) && auto.targets.every((target: unknown) => typeof target === 'string')

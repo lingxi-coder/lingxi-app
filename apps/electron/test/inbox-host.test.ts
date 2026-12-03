@@ -14,6 +14,9 @@ import { LocalNotifications, localNotificationID } from '../src/main/inbox/local
 import { NoticeDelivery } from '../src/main/inbox/notificationDelivery.js';
 import { LocalInboxStore, localEntry } from '../src/main/inbox/local.js';
 import type { AccountSessionStore } from '../src/main/account.js';
+import { desktopTeamEnvironment } from '../src/main/teams/environment.js';
+import { FriendsService } from '../src/main/teams/friends.js';
+import { TeamsService } from '../src/main/teams/service.js';
 
 const key = 'assistant:source:session';
 function row(id = 'session', time = 100): DesktopInboxSession {
@@ -101,6 +104,37 @@ function fixture(
     },
   };
 }
+
+test('desktop Team, Friends and Inbox requests use the active account service origin', async t => {
+  const projectId = 'lxi-data-https-stg-261119-e3d7', staging = `https://${projectId}.web.app`;
+  const config = JSON.stringify({ projectId, authDomain: projectId + '.firebaseapp.com', appId: '1:1:web:abc', apiKey: 'fixture' });
+  for (const origin of ['https://lingxios.net', 'https://lingxi-5e4b2.web.app', 'https://lingxi-5e4b2.firebaseapp.com', 'http://insecure.test', staging + '/wrong']) {
+    assert.throws(() => desktopTeamEnvironment(config, origin));
+  }
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer token-alice');
+    requests.push(String(input));
+    return Response.json({ items: [], next: null });
+  });
+  const account = { snapshot: () => ({ user: { uid: 'alice' } }), getIdToken: async () => 'token-alice', onChanged: () => () => {} };
+  for (const environment of [desktopTeamEnvironment(), desktopTeamEnvironment(config, staging)]) {
+    const dir = mkdtempSync(join(tmpdir(), 'inbox-team-environment-'));
+    const origin = environment.apiOrigin;
+    const teams = new TeamsService(account, environment.accountConfig, origin);
+    const friends = new FriendsService(account, teams, origin);
+    const { service: inbox } = fixture('alice', [], dir, { endpoint: origin + '/v1/inbox', fetcher: undefined });
+    try {
+      await teams.detail('team1234', 'alice');
+      await friends.profile('alice');
+      await inbox.request('alice', { action: 'list' });
+      assert.deepEqual(requests.splice(0), [origin + '/v1/teams/team1234', origin + '/v1/friends/profile', origin + '/v1/inbox']);
+    } finally {
+      inbox.close(); friends.close(); teams.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
 
 test('Desktop Messages receives the exact count while its list is blocked and clears it at account changes', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'lingxi-message-badge-'));

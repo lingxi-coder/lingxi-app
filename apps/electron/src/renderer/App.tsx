@@ -1131,7 +1131,7 @@ export function App() {
               emptyIcon={<DesktopIcon name="bell" size={26} />} />
           ) : null}
           {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}>
-            <TeamsMain teams={teams} friends={friends} locale={locale} settings={teamSettings} details={teamDetails} drawer={teamsDrawer} services={botServices}
+            <TeamsMain onOpenFriendChat={() => { setProjectBrowser(false); setSidebarMode('home'); setPage('friends'); }} teams={teams} friends={friends} locale={locale} settings={teamSettings} details={teamDetails} drawer={teamsDrawer} services={botServices}
               inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)}
               channelInvite={channelInvite} channelInviteVisible={channelInviteVisible} channelTeamCode={channelTeamCode}
               isCurrentChannelInvite={invite => activeChannelInvite.current === invite}

@@ -105,7 +105,7 @@ final class InboxStore {
     @ObservationIgnored private var flush: Task<Void, Never>?
     @ObservationIgnored private var cacheWrite: Task<Void, Never>?
     @ObservationIgnored private var inFlight: String?
-    @ObservationIgnored private var badgeFromServer = 0
+    @ObservationIgnored private var bootstrappingBadge = false
     @ObservationIgnored private var teamUnreadTotals: [String: InboxTransport.TeamUnread.Totals]?
     @ObservationIgnored private var teamUnreadVerifiedAt: Int64?
     @ObservationIgnored private var teamUnreadRefresh: Task<Void, Never>?
@@ -158,7 +158,7 @@ final class InboxStore {
         assistantSync = false; dmReceipts = false; dmReceiptsReady = false; markingAllRead = false; stagedRead = nil; issue = nil
         lastCloudRenewal = nil; loadedCloudPages = 0
         listVersions = nil; listSignals = nil; listListenerReady = false; changedKeys = []; listGap = false; listRetryAt = 0; rowVersions = [:]
-        badgeFromServer = 0; unreadBadge = 0; offline = true; visible = []
+        bootstrappingBadge = false; unreadBadge = 0; offline = true; visible = []
         notificationOffer = nil
         notificationUnavailable = false
         if let pendingNotification, !pendingNotification.belongsToAccountTransition(from: previous, to: account) {
@@ -281,15 +281,19 @@ final class InboxStore {
             }
         }
         badges = account.collection("inboxBadges").limit(to: 16).addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
+            let ready = snapshot?.documents.contains { $0.documentID == "0" && $0.data()["privateChatUnreadReady"] as? Bool == true } ?? false
             let total = snapshot?.documents.reduce(0) { count, doc in
-                count + min(100, max(0, (doc.data()["count"] as? NSNumber)?.intValue ?? 0))
+                count + min(100, max(0, (doc.data()["privateChatUnreadCount"] as? NSNumber)?.intValue ?? 0))
             }
             Task { @MainActor in
                 guard let self, self.epoch == life, Auth.auth().currentUser?.uid == uid else { return }
                 if self.subscriptionUnauthorized(error) { self.purgeCloud(); return }
                 guard error == nil, snapshot?.metadata.isFromCache == false, let total else { return }
-                self.badgeFromServer = total
-                self.updateBadge()
+                self.unreadBadge = ready ? min(100, total) : 0
+                guard !ready, !self.bootstrappingBadge else { return }
+                self.bootstrappingBadge = true
+                do { let _: InboxTransport.Ack = try await InboxTransport(uid: uid).request(["action": "bootstrapMessageUnread"]) }
+                catch { if self.epoch == life { self.bootstrappingBadge = false } }
             }
         }
     }
@@ -789,7 +793,7 @@ final class InboxStore {
             listSignals = nil
             listListenerReady = false
             dropCloud { _ in true }
-            badgeFromServer = 0
+            unreadBadge = 0
             offline = true
         }
         persistCloudCache()
@@ -875,7 +879,7 @@ final class InboxStore {
     }
 
     private func matches(_ row: InboxRow) -> Bool {
-        filter.accepts(row, archivedOnly: showArchived) && row.category != .assistant
+        filter.accepts(row, archivedOnly: showArchived) && row.isPrivateChat
     }
 
     private func rebuild() {
@@ -925,7 +929,6 @@ final class InboxStore {
             }
         }
         updateTeamUnread()
-        updateBadge()
     }
 
     private func updateTeamUnread() {
@@ -1654,16 +1657,6 @@ final class InboxStore {
                 do { try await Task.sleep(for: .seconds(25)) } catch { return }
             } while !Task.isCancelled
         }
-    }
-
-    private func updateBadge() {
-        let localCount = local.values.lazy.map(applyingPending).filter { row in
-            !row.archived && (row.isUnread || row.needsAttention) &&
-                !(self.allowsAssistantSync(row.key) && self.state.assistantGenerations[row.ref.sourceId] != nil)
-        }.count
-        let total = min(100, badgeFromServer + localCount)
-        guard unreadBadge != total else { return }
-        unreadBadge = total
     }
 
     func foregroundNotification(_ id: String, recipient: String) async -> NotificationRow? {

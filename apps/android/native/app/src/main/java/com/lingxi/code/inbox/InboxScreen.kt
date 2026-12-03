@@ -118,7 +118,7 @@ internal fun InboxScreenContent(
     Surface(modifier.fillMaxSize().testTag("inbox.root")) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.session_details_messages), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                Text(stringResource(R.string.inbox_title), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 if (onOpenSettings != null) NotificationsSettingsButton(onOpenSettings)
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.inbox_options)) }

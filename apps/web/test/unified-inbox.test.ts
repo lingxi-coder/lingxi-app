@@ -78,14 +78,21 @@ test('key deduplicates a Friends pair, rejects ambiguous segments, and routes by
   );
 });
 
-test('Messages and Projects keep separate lists, cached pages and bulk-read scopes', async () => {
-  const messages = [row(1, { category: 'friend' }), row(2), row(3, { category: 'service' })];
+function friendRow(id: number): InboxItem {
+  const ref = { kind: 'team' as const, sourceId: 'f_pair' + id, conversationId: 'friend_chat', generation: 2 };
+  return row(id, { ref, key: inboxKey(ref), category: 'friend', peerUid: 'friend' + id, conversationKind: 'dm' });
+}
+
+test('Private chats shows only a friends pair in lists, cached pages and bulk-read scopes', async () => {
+  const messages = [friendRow(1)];
+  const other = [row(2, { conversationKind: 'dm' }), row(3, { category: 'service' }), row(5, { conversationKind: 'channel' }),
+    row(6, { category: 'friend', conversationKind: 'bot_dm' }), row(7, { conversationKind: 'group' })];
   const agent = row(4, { category: 'assistant' });
   const { records, storage } = memory();
   const scopes: (string | undefined)[] = [];
   const request: InboxRequest = async <T>(command: InboxCommand): Promise<T> => {
     if (command.action === 'list') {
-      return { items: [...messages, agent].filter(item => matchesInboxCategory(item.category, command.category)) } as T;
+      return { items: [...messages, ...other, agent].filter(item => matchesInboxCategory(item, command.category)) } as T;
     }
     if (command.action === 'markAllReadSnapshot') {
       scopes.push(command.category);
@@ -693,7 +700,7 @@ test('All hides archived conversations while Unread and Attention can include th
 });
 
 test('batched Inbox changes and an expired signal window preserve loaded Messages pages', async () => {
-  const rows = Array.from({ length: 500 }, (_, i) => row(i));
+  const rows = Array.from({ length: 500 }, (_, i) => friendRow(i));
   let signal: (value: InboxSignalSnapshot) => void = () => {};
   const calls: InboxCommand[] = [];
   let revision = 1;
@@ -845,7 +852,7 @@ test('a remote update outside the cached page neither rewrites it nor scans the 
     outbox: { ...outbox, preferenceIntents(uid) { preferenceReads++; return outbox.preferenceIntents(uid); } },
   };
   let receive: (value: InboxSignalSnapshot) => void = () => {};
-  const head = row(0), older = row(99);
+  const head = friendRow(0), older = friendRow(99);
   let lookedUp = false;
   const model = new InboxController({
     uid: 'fixture', scope: 'messages', storage,

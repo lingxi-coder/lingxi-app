@@ -28,7 +28,7 @@ test('groupConversations: kinds map to sections and each section is newest first
   ];
   const groups = groupConversations(rows, uid);
   assert.deepEqual(groups.channels.map(value => value.id), ['chan-new', 'chan-old']);
-  assert.deepEqual(groups.direct.map(value => value.id), ['group', 'dm']);
+  assert.deepEqual(groups.direct.map(value => value.id), ['group']);
   assert.deepEqual(groups.botDirect.map(value => value.id), ['bot']);
 });
 
@@ -808,20 +808,6 @@ test('defaultConversationTitle lists everyone with the creator first, and stops 
   const dm = conversation('d', { kind: 'group', title: 'Alice, Bob, Owner', participants: ['user:alice', 'user:bob', 'user:owner'] });
   assert.equal(conversationLabel(dm, people, 'alice'), 'Bob, Owner');
   assert.equal(conversationLabel({ ...dm, title: 'Launch crew' }, people, 'alice'), 'Launch crew', 'a name someone chose is kept');
-});
-
-test('openDm opens the existing dm, otherwise creates one with exactly the two people; one action at a time', async context => {
-  const { fake, workspace, snapshot } = workspaceFixture(); context.after(() => workspace.close());
-  await until(() => snapshot().conversations.length === 2 && !!snapshot().detail, 'team A');
-  assert.equal(await workspace.openDm('bob'), true);
-  assert.equal(snapshot().selectedConversationId, 'dm-a', 'bob already has a dm with the viewer'); assert.equal(fake.commands.filter(command => command.action === 'create').length, 0);
-  const first = workspace.openDm('owner'), second = workspace.openDm('owner');
-  assert.equal(await second, false, 'a second action while one runs does nothing'); assert.equal(await first, true);
-  await until(() => fake.commands.some(command => command.action === 'create'), 'the creation');
-  const created = fake.commands.filter(command => command.action === 'create');
-  assert.equal(created.length, 1);
-  assert.deepEqual([created[0]!.kind, created[0]!.participantUids, created[0]!.title], ['dm', ['alice', 'owner'], 'Alice, Owner']);
-  assert.equal(snapshot().messageBusy, false);
 });
 
 test('loadError: a failed refetch is reported and the next good one clears it, without discarding what is shown', async context => {

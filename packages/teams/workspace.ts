@@ -37,7 +37,7 @@ export function compareConversations(a: TeamConversation, b: TeamConversation): 
 
 export interface ConversationGroups { channels: TeamConversation[]; direct: TeamConversation[]; botDirect: TeamConversation[] }
 /**
- * Sidebar sections: channels, people (dm and group), and Bot chats. A Bot's maintainer can read other
+ * Team sidebar sections: channels, groups and Bot chats. A Bot's maintainer can read other
  * members' chats with that Bot; those follow the viewer's own Bot chats.
  */
 export function groupConversations(conversations: readonly TeamConversation[], uid: string): ConversationGroups {
@@ -45,7 +45,7 @@ export function groupConversations(conversations: readonly TeamConversation[], u
   for (const conversation of conversations) {
     if (conversation.kind === 'channel') channels.push(conversation);
     else if (conversation.kind === 'bot_dm') botDirect.push(conversation);
-    else direct.push(conversation);
+    else if (conversation.kind === 'group') direct.push(conversation);
   }
   const mine = (conversation: TeamConversation) => !conversation.participants.length || conversation.participants.includes(`user:${uid}`);
   channels.sort(compareConversations); direct.sort(compareConversations);
@@ -801,7 +801,7 @@ export class TeamsWorkspace {
   attempt = async (action: () => Promise<unknown>): Promise<void> => { await this.run(action); };
 
   /** Create a dm, group or channel with people and Bots. Selects it. Bots must be usable now. */
-  createConversation = (kind: 'dm' | 'group' | 'channel', title: string, parties: string[], botParties: string[] = []): Promise<boolean> => this.run(async () => {
+  createConversation = (kind: 'group' | 'channel', title: string, parties: string[], botParties: string[] = []): Promise<boolean> => this.run(async () => {
     const model = this.messaging;
     if (!model) return;
     if (botParties.some(key => !this.bots.some(bot => bot.sharedBotId === key && sharedBotUsable(bot)))) throw new Error('BOT_USE_REQUIRED');
@@ -826,15 +826,6 @@ export class TeamsWorkspace {
     // The ID comes from the same DM-opening path, so a slow directory listener cannot lose the draft.
     this.fillExample(target, example);
   });
-  /** Open the viewer's DM with a person, creating it when there is none. */
-  openDm = (peerUid: string): Promise<boolean> => this.run(async () => {
-    const model = this.messaging;
-    if (!model) return;
-    const existing = findDm(model.state.conversations, this.uid, peerUid);
-    if (existing) model.select(existing.id);
-    else await model.create('dm', defaultConversationTitle([peerUid], this.detail?.members ?? this.directories.get(this.selection) ?? EMPTY_MEMBERS, this.uid), [this.uid, peerUid]);
-  });
-
   /** Explicitly mark the directory row through its current last message, including personal unread flags. */
   markRead = (conversationId: string = this.messaging?.selected ?? ''): Promise<boolean> =>
     this.run(async () => this.messaging?.markRead(undefined, conversationId));

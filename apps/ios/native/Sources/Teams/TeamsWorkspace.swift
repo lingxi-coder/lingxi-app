@@ -914,22 +914,6 @@ final class TeamsWorkspace {
         return opened
     }
 
-    /// Opens the viewer's DM with a person, creating it when there is none. Returns the conversation to show.
-    func openDM(peerUID: String) async -> String? {
-        var opened: String?
-        let done = await run {
-            guard let model = self.messaging, let uid = self.uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
-            if let existing = TeamsListLogic.findDm(model.cache?.conversations ?? [], uid: uid, peerUid: peerUID) {
-                opened = existing.id
-                return
-            }
-            let id = UUID().uuidString
-            try await model.create(kind: "dm", title: TeamsListLogic.defaultConversationTitle([peerUID], members: self.directory, uid: uid), uids: [peerUID], id: id)
-            opened = id
-        }
-        return done ? opened : nil
-    }
-
     @discardableResult
     func markRead(_ conversationID: String) async -> Bool {
         guard let model = messaging, let conversation = model.cache?.conversations.first(where: { $0.id == conversationID }),

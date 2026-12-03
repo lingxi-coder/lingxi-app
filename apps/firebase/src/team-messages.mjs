@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { mirrorHttpRead } from './inbox-store.mjs';
 import { shard } from './inbox-model.mjs';
 import { channelCommand, channelFields, channelMessageFields, countPostReply, executeChannelCommand, interactWithPost } from './channel-settings.mjs';
-import { createTeamConversation } from './team-conversations.mjs';
+import { PAIR_CONVERSATION_ID, createTeamConversation } from './team-conversations.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
 import { completeLastMessage, contentPreview, messagePreview } from './team-message-preview.mjs';
 import { recallAttachments } from './team-attachments.mjs';
@@ -65,12 +65,12 @@ function conversation(snapshot, read, generation) {
 
 // The directory contains up to 50 conversations and one exact selection. Check all
 // requested memberships at the same snapshot as the viewer's private counters.
-async function readStates(tx, db, team, uid, generation, ids) {
+async function readStates(tx, db, team, uid, generation, ids, pair) {
   const refs = [...new Set(ids)].map(id => team.collection('conversations').doc(id));
-  const conversations = await tx.getAll(...refs, { fieldMask: ['memberUids'] });
+  const conversations = await tx.getAll(...refs, { fieldMask: ['memberUids', 'kind'] });
   const visible = conversations.filter(doc => {
     const members = doc.get('memberUids');
-    return Array.isArray(members) && members.includes(uid);
+    return Array.isArray(members) && members.includes(uid) && (doc.get('kind') !== 'dm' || pair && doc.id === PAIR_CONVERSATION_ID);
   });
   if (!visible.length) return { states: [] };
   const inbox = db.collection('users').doc(uid).collection('inbox');
@@ -137,17 +137,20 @@ export class TeamMessagesStore {
       if (service) serviceScope.check(team.data(), self.data(), user.uid);
       else if (team.data()?.state !== 'active' || !self.exists) fail(403, 'MEMBERSHIP_REQUIRED');
       if (self.data().generation !== input.generation) fail(409, 'STALE_MEMBERSHIP');
+      const pair = team.get('kind') === 'pair';
       const threads = teamRef.collection('conversations');
-      if (input.action === 'readStates') return readStates(tx, this.db, teamRef, user.uid, input.generation, input.conversationIds);
+      if (input.action === 'readStates') return readStates(tx, this.db, teamRef, user.uid, input.generation, input.conversationIds, pair);
       if (input.action === 'list') {
         let query = threads.where('memberUids', 'array-contains', user.uid).orderBy('__name__').limit(101);
         if (input.after) query = query.startAfter(input.after);
-        const page = await tx.get(query), docs = page.docs.slice(0, 100);
+        const page = await tx.get(query), slice = page.docs.slice(0, 100);
+        const docs = slice.filter(doc => service || doc.get('kind') !== 'dm' || pair && doc.id === PAIR_CONVERSATION_ID);
         const reads = docs.length ? await tx.getAll(...docs.map(doc => doc.ref.collection('reads').doc(user.uid))) : [];
-        return { conversations: docs.map((doc, index) => conversation(doc, reads[index].data(), input.generation)), next: page.size > 100 ? docs.at(-1).id : null };
+        return { conversations: docs.map((doc, index) => conversation(doc, reads[index].data(), input.generation)), next: page.size > 100 ? slice.at(-1).id : null };
       }
       const ref = threads.doc(input.conversationId), current = await tx.get(ref), c = current.data();
       if (!c?.memberUids.includes(user.uid)) fail(403, 'CONVERSATION_REQUIRED');
+      if (!service && c.kind === 'dm' && (!pair || ref.id !== PAIR_CONVERSATION_ID)) fail(403, 'FRIEND_REQUIRED');
       const readRef = ref.collection('reads').doc(user.uid);
       if (input.action === 'read') {
         const read = (await tx.get(readRef)).data();

@@ -2726,7 +2726,7 @@
     <string name="mobile_bots_chats_failed">채팅을 불러오지 못했습니다. 다시 시도하세요.</string>
     <string name="mobile_bots_chats_loading">채팅을 불러오는 중…</string>
     <string name="teams_group_channels">채널</string>
-    <string name="teams_group_direct">개인 메시지</string>
+    <string name="teams_group_direct">그룹 채팅</string>
     <string name="teams_group_bot_chats">Bot 대화</string>
     <string name="teams_section_expand">펼치기</string>
     <string name="teams_section_collapse">접기</string>
@@ -2828,7 +2828,7 @@
     <string name="teams_clip_message">LingXi 팀 메시지</string>
     <string name="teams_invite_role">참가 시 역할</string>
     <string name="teams_invite_invalid">LingXi 초대 링크 또는 32자리 코드를 붙여넣으세요.</string>
-    <string name="teams_new_message_title">새 메시지</string>
+    <string name="teams_new_message_title">새 그룹</string>
     <string name="teams_new_channel_title">새 채널</string>
     <string name="teams_new_bot_title">Bot과 대화</string>
     <string name="teams_new_channel_name">채널 이름</string>
@@ -3332,7 +3332,7 @@
     <string name="notifications_unavailable">만료됨</string>
     <string name="notifications_unseen">확인하지 않음</string>
     <string name="notifications_unseen_count">확인하지 않은 알림 %1$d개</string>
-    <string name="inbox_title">메시지</string>
+    <string name="inbox_title">개인 채팅</string>
     <string name="inbox_badge_one_fmt">확인이 필요한 대화 %1$d개</string>
     <string name="inbox_badge_other_fmt">확인이 필요한 대화 %1$d개</string>
     <string name="inbox_assistant">어시스턴트</string>

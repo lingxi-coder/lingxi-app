@@ -115,7 +115,7 @@ struct TabShell<ChatsContent: View, SettingsContent: View>: View {
     }
     private func label(for tab: AppTab) -> LocalizedStringKey {
         switch tab {
-        case .chats: "session_details_messages"
+        case .chats: "inbox_title"
         case .notifications: "notifications_title"
         case .bots: "remote_bots"
         case .teams: "teams_title"
@@ -167,7 +167,7 @@ struct TabShell<ChatsContent: View, SettingsContent: View>: View {
         let teamsValue: LocalizedStringKey = teamsUnread.count > 0 ? "tabs_badge_unread \(teamsUnread.count)" : (teamsUnread.manual ? "inbox_unread" : "")
         let friendsValue: LocalizedStringKey = friendsBadgeText == nil ? "" : "tabs_badge_unread \(friendsUnread)"
         return TabView(selection: selection) {
-            Tab("session_details_messages", systemImage: "bubble.left.and.bubble.right", value: AppTab.chats) {
+            Tab("inbox_title", systemImage: "bubble.left.and.bubble.right", value: AppTab.chats) {
                 chats()
                     .toolbar(barVisibility(for: .chats), for: .tabBar)
             }

@@ -1157,7 +1157,7 @@ struct RootView: View {
                                     .accessibilityIdentifier("settings.gear")
                                 }
                                 ToolbarItem(placement: .topBarLeading) {
-                                    Button("session_details_messages", systemImage: "bubble.left.and.bubble.right") {
+                                    Button("inbox_title", systemImage: "bubble.left.and.bubble.right") {
                                         navigation.closeSidebar()
                                         showsInbox = true
                                     }

@@ -40,7 +40,7 @@ beforeEach(async () => {
   await teams.execute(owner, { action: 'create', teamId, name: 'Synthetic message team' });
   const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite001', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const user of [alice, hidden]) await teams.execute(user, { action: 'join', code, requestId: `join-${user.uid}` });
-  await execute({ action: 'create', ...scope, kind: 'dm', title: 'Owner and Alice', participantUids: ['owner', 'alice'] });
+  await execute({ action: 'create', ...scope, kind: 'group', title: 'Owner and Alice', participantUids: ['owner', 'alice'] });
 });
 after(async () => { await environment?.cleanup(); await db?.terminate(); if (app) await deleteApp(app); });
 

@@ -72,7 +72,7 @@ after(async () => {
   if (app) await deleteApp(app);
 });
 async function seed(n, foldInitial = true, fields = () => ({}), target = ref) {
-  const root = target.kind === 'service' ? 'services/' + target.sourceId : team;
+  const root = (target.kind === 'service' ? 'services/' : 'teams/') + target.sourceId;
   const thread = root + '/conversations/' + target.conversationId;
   const batch = db.batch();
   for (let i = 1; i <= n; i++) {
@@ -210,22 +210,43 @@ function watchMessageBadge(t, client) {
   };
 }
 
-test('Messages backfill resumes across pages and counts a concurrent write exactly once', options, async t => {
-  await seed(4);
+async function seedPrivateChat(count = 4) {
+  const sourceId = 'f_pair_me_peer', conversationId = 'friend_chat';
+  const team = 'teams/' + sourceId, thread = team + '/conversations/' + conversationId;
+  const ref = { kind: 'team', sourceId, conversationId };
+  const key = 'team:' + sourceId + ':' + conversationId;
+  const batch = db.batch();
+  batch.set(db.doc(team), { kind: 'pair', state: 'active', name: 'Friends' });
+  const memberUids = ['me', 'peer'];
+  for (const uid of memberUids) {
+    batch.set(db.doc(team + '/members/' + uid), { generation: 1, joinedAt: new Date(0) });
+    const other = uid === 'me' ? 'peer' : 'me';
+    batch.set(db.doc('users/' + uid + '/friends/' + other), { state: 'friends', teamId: sourceId, generation: 1, displayName: other });
+  }
+  batch.set(db.doc(thread), { kind: 'dm', memberUids, participants: memberUids.map(uid => 'user:' + uid), title: 'Friends', lastSeq: 0, lastChangeSeq: 0 });
+  await batch.commit();
+  await seed(count, true, () => ({}), ref);
+  const get = async () => (await store.execute('me', { action: 'get', key })).item;
+  return { team, thread, ref, key, get, read: through => ({ action: 'markRead', key, generation: 1, through, manualUnreadRevision: 0 }) };
+}
+
+test('Private chat backfill resumes across pages and counts a concurrent write exactly once', options, async t => {
+  const { key, read, get } = await seedPrivateChat();
   const primary = db.doc('users/me/inbox/' + key);
-  const { messageUnreadContribution, ...legacyRow } = (await primary.get()).data();
-  assert.equal(messageUnreadContribution, 4);
+  const { privateChatUnreadContribution, ...legacyRow } = (await primary.get()).data();
+  assert.equal(privateChatUnreadContribution, 4);
   const batch = db.batch();
   batch.set(primary, legacyRow);
-  batch.update(db.doc('users/me/inboxBadges/' + shard(key)), { messageUnreadCount: 0 });
+  batch.update(db.doc('users/me/inboxBadges/' + shard(key)), { privateChatUnreadCount: 0 });
   for (let i = 0; i < 53; i++) {
-    const conversationId = 'extra_' + String(i).padStart(4, '0');
-    const rowKey = 'team:' + tid + ':' + conversationId;
-    batch.set(db.doc(team + '/conversations/' + conversationId), { memberUids: i === 52 ? ['peer'] : ['me'] });
+    const sourceId = 'f_extra_' + String(i).padStart(4, '0'), root = 'teams/' + sourceId;
+    const conversationId = 'friend_chat', rowKey = 'team:' + sourceId + ':' + conversationId;
+    batch.set(db.doc(root), { kind: 'pair', state: 'active' });
+    batch.set(db.doc(root + '/members/me'), { generation: 1 });
+    batch.set(db.doc(root + '/conversations/' + conversationId), { kind: 'dm', memberUids: i === 52 ? ['peer'] : ['me', 'peer'], participants: ['user:me', 'user:peer'] });
     batch.set(db.doc('users/me/inbox/' + rowKey), {
-      ...legacyRow, key: rowKey, ref: { ...legacyRow.ref, conversationId },
-      category: i === 50 ? 'friend' : 'team', archived: i === 51, unreadCount: i === 49 ? 0 : 2,
-      manualUnread: i === 49
+      ...legacyRow, key: rowKey, ref: { ...legacyRow.ref, sourceId, conversationId },
+      category: 'friend', archived: i === 51, unreadCount: i === 49 ? 0 : 2, manualUnread: i === 49
     });
   }
   batch.set(db.doc('users/me/inbox/assistant:host:session'), { ...legacyRow, category: 'assistant' });
@@ -247,12 +268,12 @@ test('Messages backfill resumes across pages and counts a concurrent write exact
   await resumed.run(task);
   const badges = await db.collection('users/me/inboxBadges').get();
   assert.ok(badges.size <= 16);
-  assert.equal(badges.docs.reduce((sum, d) => sum + (d.data().messageUnreadCount ?? 0), 0), 101);
-  assert.equal((await get()).messageUnreadContribution, undefined);
+  assert.equal(badges.docs.reduce((sum, d) => sum + (d.data().privateChatUnreadCount ?? 0), 0), 101);
+  assert.equal((await get()).privateChatUnreadContribution, undefined);
 });
 
-test('Messages badge follows cross-device reads and reconnect, independently of Notifications', options, async t => {
-  await seed(4);
+test('Private chat badge follows cross-device reads and reconnect, independently of Notifications', options, async t => {
+  const { team, thread, ref, key, read, get } = await seedPrivateChat();
   await store.execute('me', { action: 'bootstrapMessageUnread' });
   const jobs = new InboxJobs(store, null, async () => {});
   await jobs.run({ type: 'messageUnreadBackfill', uid: 'me' });
@@ -260,7 +281,7 @@ test('Messages badge follows cross-device reads and reconnect, independently of 
   const a = watchMessageBadge(t, deviceA), b = watchMessageBadge(t, deviceB);
   await Promise.all([a.waitFor(4), b.waitFor(4)]);
   await assertFails(getDocs(collection(env.authenticatedContext('peer').firestore(), 'users/me/inboxBadges')));
-  await assertFails(setDoc(doc(deviceA, 'users/me/inboxBadges/0'), { messageUnreadCount: 999 }));
+  await assertFails(setDoc(doc(deviceA, 'users/me/inboxBadges/0'), { privateChatUnreadCount: 999 }));
   assert.equal(await unseen(), 4);
   await store.execute('me', { action: 'notificationSeen', ids: [(await notices())[0].id] });
   assert.equal(await unseen(), 3);
@@ -287,7 +308,7 @@ test('Messages badge follows cross-device reads and reconnect, independently of 
   }
   const beforeRevoke = [a.events.length, b.events.length];
   await db.doc(team + '/members/me').delete();
-  await jobs.run({ type: 'reconcile', uid: 'me', kind: 'team', sourceId: tid });
+  await jobs.run({ type: 'reconcile', uid: 'me', kind: 'team', sourceId: ref.sourceId });
   await Promise.all([a.waitFor(0, beforeRevoke[0]), b.waitFor(0, beforeRevoke[1])]);
   assert.equal((await db.doc('users/me/inbox/' + key).get()).exists, false);
 });
@@ -458,7 +479,7 @@ test('Inbox head versions and exact rows share authority across member changes',
   await seed(1, false);
   await store.fold('me', ref);
   const signal = shard(key);
-  const page = await store.execute('me', { action: 'list', category: 'messages', includeSignals: true, includeVersions: true });
+  const page = await store.execute('me', { action: 'list', category: 'team', includeSignals: true, includeVersions: true });
   assert.equal(page.items[0].key, key);
   assert.ok(page.signals[signal] > 0);
   const document = () => db.doc('users/me/inboxSignals/' + signal).get();
@@ -704,6 +725,7 @@ test('cutover drops old notification projections and keeps other accounts, recei
   assert.equal((await db.doc(thread + '/messages/message_0001').get()).exists, true);
 });
 test('the latest recalled preview stays at its original position until another message arrives', options, async () => {
+  await db.doc(thread).update({ kind: 'group' });
   const messages = new TeamMessagesStore(db, () => now);
   const send = (operation, messageId, changeId, text) => messages.execute({ uid: 'peer' }, {
     action: 'mutate', teamId: tid, conversationId: cid, generation: 1, operation, messageId, changeId, text
@@ -788,7 +810,7 @@ test('ordered fold, duplicates, 99+ partial reads, frozen manual revision, and l
   );
 });
 test('own rules, revoked membership, DM double opt-in and generation reset', options, async () => {
-  await seed(1);
+  const { key, team, thread, ref, get, read } = await seedPrivateChat(1);
   await db.doc(thread + '/reads/peer').set({ lastReadSeq: 1, generation: 1 });
   const receipt = () => store.execute('me', { action: 'peerReceipt', key, generation: 1 });
   assert.deepEqual(await receipt(), { readThrough: null });
@@ -1340,6 +1362,7 @@ test(
   'existing history and HTTP read share authoritatively confirmed cursor without clearing manual unread',
   options,
   async () => {
+    await db.doc(thread).update({ kind: 'group' });
     await seed(55);
     const messages = new TeamMessagesStore(db, () => now),
       scope = { teamId: tid, conversationId: cid, generation: 1 };
@@ -1930,8 +1953,9 @@ test('revocation cleanup paginates independently of source access checks', optio
   while (queued.length) await runner.run(queued.shift());
   assert.equal((await db.collection('users/me/inbox').get()).size, 0);
 });
-test('Messages search and read batches leave Agent conversations in Projects', options, async () => {
+test('Private chat search and mark-all-read preserve Team and Project unread state', options, async () => {
   await seed(1);
+  const privateChat = await seedPrivateChat();
   const src = { sourceId: 'project-device', sourceSecret: 'p'.repeat(40) };
   const { generation } = await store.execute('me', { action: 'assistantSource', ...src, enabled: true });
   await store.execute('me', {
@@ -1939,15 +1963,16 @@ test('Messages search and read batches leave Agent conversations in Projects', o
     baseline: 0, sourceRevision: 1, sourceCursor: 1, lastActivityAt: now,
     previewKind: 'reply', pendingActionCount: 0, state: 'completed'
   });
-  const messages = await store.execute('me', { action: 'list', category: 'messages', searchPrefix: 'chat' });
-  assert.deepEqual(messages.items.map(row => row.key), [key]);
+  const messages = await store.execute('me', { action: 'list', category: 'messages', searchPrefix: 'peer' });
+  assert.deepEqual(messages.items.map(row => row.key), [privateChat.key]);
   const projects = await store.execute('me', { action: 'list', category: 'assistant' });
   assert.deepEqual(projects.items.map(row => row.key), ['assistant:project-device:project-chat']);
   const start = { action: 'markAllReadSnapshot', category: 'messages', operationId: 'message-batch', requestedAt: now };
   await store.execute('me', start);
   await new InboxJobs(store, null, async () => {}).run({ type: 'readBatch', uid: 'me', id: start.operationId });
   const remaining = await store.execute('me', { action: 'list', filter: 'unread' });
-  assert.deepEqual(remaining.items.map(row => row.key), ['assistant:project-device:project-chat']);
+  assert.deepEqual(remaining.items.map(row => row.key).sort(), ['assistant:project-device:project-chat', key].sort());
+  assert.equal((await privateChat.get()).unreadCount, 0);
 });
 
 test(

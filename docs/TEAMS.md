@@ -168,6 +168,8 @@ the local conversation and do not need its engine; a pending invite survives the
 login page. The Web removes the code from its address bar after capturing it and
 uses `no-referrer` on invitation/Teams pages.
 
+Private chats are one-to-one conversations between accepted friends. The same friendship opens the same chat from any shared team and stays accessible when a person leaves the team. The Private chats list, unread badge and bulk read action use only that friendship conversation. Team members can open a member profile to chat with a friend or send a friend request.
+
 Web and Desktop show `packages/teams` as three workspace views, `TeamSidebar`,
 `TeamConversationView` and `TeamDetailsDrawer`, all reading one `TeamsWorkspace` that the
 page or window opens for the signed-in account (`useTeamsWorkspace`). The Web page
@@ -210,7 +212,7 @@ expected generation are read in the same trusted transaction. RC is unchanged.
 | Action | Additional fields / result |
 | --- | --- |
 | `list` (Bot context) | Optional `after` conversation ID; returns up to 100 authorized conversations, read watermarks and `next` |
-| `create` | Stable `conversationId`, human `participantUids`, `kind: dm|group|channel`, nonempty `title`; caller must participate and every participant must be a current member |
+| `create` | Stable `conversationId`, human `participantUids`, `kind: group|channel`, nonempty `title`; caller must participate and every participant must be a current member |
 | `sync` (Bot context) | `after` change sequence; returns up to 100 contiguous immutable changes, the latest referenced messages, current conversation/read watermarks and `hasMore` in one consistent transaction |
 | `mutate` | Stable `messageId`, `changeId`, `operation: create|edit|recall`, `text`, optional create-only `replyTo`; returns the acknowledged change identity |
 | `read` | `lastReadSeq`; returns the monotonic confirmed watermark |

@@ -18,7 +18,7 @@ async function main() {
     const teamId = 'electron-messages'; await call('execute', input.uid, { action: 'create', teamId, name: 'Electron messaging probe' });
     const invite = await call('execute', input.uid, { action: 'invite', teamId, requestId: 'ipc-invite01', role: 'member', maxUses: 1, ttlSeconds: 3600 });
     await post({ action: 'join', code: invite.code, requestId: 'ipc-member-join' });
-    await call('messages', input.uid, { action: 'create', teamId, generation: 1, conversationId: 'electron-chat', kind: 'dm', title: 'IPC chat', participantUids: [input.uid, 'teams-member'] });
+    await call('messages', input.uid, { action: 'create', teamId, generation: 1, conversationId: 'electron-chat', kind: 'group', title: 'IPC group', participantUids: [input.uid, 'teams-member'] });
     await assert.rejects(call('messages', 'wrong-account', { action: 'list', teamId, generation: 1 }));
     await window.webContents.executeJavaScript(readFileSync(input.rendererProbe, 'utf8'));
     const result = await window.webContents.executeJavaScript(`window.runTeamMessageProbe(${JSON.stringify(input.uid)})`);

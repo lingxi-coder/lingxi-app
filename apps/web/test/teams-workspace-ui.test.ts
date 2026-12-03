@@ -313,6 +313,7 @@ async function open(setup: (fake: FakeTeams) => void = () => {}) {
   fake.conversations.set('team-aaaa', [
     conversation('chan-general', { title: 'general', participants: ['user:alice', 'user:bob', `shared_bot:${bot.sharedBotId}`], lastSeq: 7, lastReadSeq: 3, lastMessage: { id: 'message-7', seq: 7, at: at(40), preview: 'Ship it', author: { kind: 'user', uid: 'bob' } } }),
     conversation('dm-bob', { kind: 'dm', title: 'Alice, Bob', lastSeq: 1, lastReadSeq: 1, lastMessage: { id: 'dm-1', seq: 1, at: at(10), preview: 'Lunch?', author: { kind: 'user', uid: 'alice' } } }),
+    conversation('group-bob', { kind: 'group', title: 'Alice, Bob', lastSeq: 1, lastReadSeq: 1, lastMessage: { id: 'dm-1', seq: 1, at: at(10), preview: 'Lunch?', author: { kind: 'user', uid: 'alice' } } }),
     conversation('bot-chat', { kind: 'bot_dm', title: 'Fixture Bot', participants: ['user:alice', `shared_bot:${bot.sharedBotId}`], lastSeq: 2, lastReadSeq: 2 }),
     conversation('group-1', { kind: 'group', title: 'Alice, Bob, Owner', participants: ['user:alice', 'user:bob', 'user:owner', `shared_bot:${bot.sharedBotId}`] }),
   ]);
@@ -355,9 +356,9 @@ test('sidebar: team switcher, three sections with their add buttons, rows with p
   assert.match(markup, /<nav class="tw-scope tw-sidebar" aria-label="Teams">/);
   assert.match(markup, /class="tw-switcher" aria-haspopup="menu" aria-expanded="false"/); assert.match(markup, /Acme/);
   assert.doesNotMatch(markup, /class="tw-switcher"[^>]*aria-label="3 unread"/, 'inactive teams use the unified inbox badge');
-  for (const heading of ['Channels', 'Direct messages', 'Bot chats']) assert.match(markup, new RegExp(`<h3 id="tw-section-[a-zA-Z]+">${heading}</h3>`));
-  for (const add of ['New channel', 'New message', 'Message a Bot']) assert.match(markup, new RegExp(`aria-label="${add}"`));
-  assert.match(markup, /class="tw-row-title">general</); assert.match(markup, /class="tw-row-title">Bob</, 'a dm is named after the other person, not its stored title');
+  for (const heading of ['Channels', 'Group chats', 'Bot chats']) assert.match(markup, new RegExp(`<h3 id="tw-section-[a-zA-Z]+">${heading}</h3>`));
+  for (const add of ['New channel', 'New group', 'Message a Bot']) assert.match(markup, new RegExp(`aria-label="${add}"`));
+  assert.match(markup, /class="tw-row-title">general</); assert.match(markup, /class="tw-row-title">Bob</, 'an unnamed group lists the other members');
   assert.match(markup, /class="tw-row-title">Fixture Bot</); assert.match(markup, /class="tw-row-title">Bob, Owner</, 'a group without a chosen name lists the others');
   assert.match(markup, /class="tw-row-byline">Bob<\/span><span class="tw-row-preview">Ship it</, 'channels name the sender'); assert.match(markup, /class="tw-row-byline">You<\/span><span class="tw-row-preview">Lunch\?</);
   assert.match(markup, /class="tw-row-lead"[^>]*><span class="tw-avatar"[^>]*>G</, 'channels have a named avatar');
@@ -370,11 +371,12 @@ test('sidebar: team switcher, three sections with their add buttons, rows with p
 test('sidebar: roving tabindex gives the list one tab stop, the open conversation if there is one', async context => {
   const { workspace, snapshot } = await open(); context.after(() => workspace.close());
   const first = rowTags(html(sidebar(workspace, snapshot())));
+  assert.ok(first.every(row => row.id !== 'dm-bob'));
   assert.equal(first.length, 4); assert.deepEqual(first.filter(row => /tabindex="0"/.test(row.tag)).map(row => row.id), [first[0]!.id], 'the first row when none is open');
-  workspace.selectConversation('dm-bob'); await until(() => snapshot().selectedConversationId === 'dm-bob', 'selection');
+  workspace.selectConversation('group-bob'); await until(() => snapshot().selectedConversationId === 'group-bob', 'selection');
   const second = rowTags(html(sidebar(workspace, snapshot())));
-  assert.deepEqual(second.filter(row => /tabindex="0"/.test(row.tag)).map(row => row.id), ['dm-bob']);
-  assert.deepEqual(second.filter(row => /aria-current="page"/.test(row.tag)).map(row => row.id), ['dm-bob']);
+  assert.deepEqual(second.filter(row => /tabindex="0"/.test(row.tag)).map(row => row.id), ['group-bob']);
+  assert.deepEqual(second.filter(row => /aria-current="page"/.test(row.tag)).map(row => row.id), ['group-bob']);
 });
 
 test('sidebar: unread rows have a row menu, zh text, and details when the host offers them', async context => {
@@ -382,7 +384,7 @@ test('sidebar: unread rows have a row menu, zh text, and details when the host o
   const unreadOnly = html(sidebar(workspace, snapshot(), { onOpenDetails() {} }));
   assert.equal(count(unreadOnly, /class="tw-row-more"/g), 4, 'with details every row has the menu');
   const zh = html(sidebar(workspace, snapshot(), { locale: 'zh-Hans' }));
-  for (const text of ['频道', '私信', 'Bot 对话', '新建频道', '与 Bot 对话', '已连接']) assert.ok(zh.includes(text), text);
+  for (const text of ['频道', '群聊', 'Bot 对话', '新建频道', '与 Bot 对话', '已连接']) assert.ok(zh.includes(text), text);
   assert.match(zh, /aria-label="4 条未读"/); assert.match(zh, /class="tw-row-byline">你<\/span><span class="tw-row-preview">Lunch\?</);
   // The details panel has one button, the conversation header's. The sidebar reaches the panel through the team menu (an entry that
   // needs a host to open it, driven in teams-workspace-interaction.test.ts) and has no second always-visible button for it.
@@ -392,19 +394,19 @@ test('sidebar: unread rows have a row menu, zh text, and details when the host o
   assert.equal(count(/<header class="tw-sidebar-head">[^]*?<\/header>/.exec(withHost)?.[0] ?? '', /<button/g), 1, 'the team switcher is the only control in its row');
 });
 
-test('a manually unread DM with no incoming count has an accessible dot and a mark-as-read action', async context => {
+test('a manually unread group with no incoming count has an accessible dot and a mark-as-read action', async context => {
   const { workspace, snapshot } = await open(fake => {
-    const row = fake.conversations.get('team-aaaa')!.find(value => value.id === 'dm-bob')!;
+    const row = fake.conversations.get('team-aaaa')!.find(value => value.id === 'group-bob')!;
     Object.assign(row, { unreadCount: 0, manualUnread: true, manualUnreadRevision: 3 });
   });
   context.after(() => workspace.close());
   const markup = html(sidebar(workspace, snapshot(), { query: 'Lunch?' }));
-  assert.match(markup, /data-unread="true" data-kind="dm"/);
+  assert.match(markup, /data-unread="true" data-kind="group"/);
   assert.match(markup, /class="tw-badge tw-badge-dot" role="img" aria-label="Unread"><\/span>/);
   assert.doesNotMatch(markup, /aria-label="0 unread"/);
   assert.match(markup, /aria-label="Conversation actions"/);
-  workspace.selectConversation('dm-bob');
-  await until(() => snapshot().conversation?.id === 'dm-bob');
+  workspace.selectConversation('group-bob');
+  await until(() => snapshot().conversation?.id === 'group-bob');
   assert.match(html(view(workspace, snapshot())), /aria-label="Mark as read"/);
 });
 
@@ -413,8 +415,8 @@ test('sidebar: avatars come from the host when it renders them, from initials ot
   const asked: string[] = [];
   const renderAvatar = (identity: { kind: string; id: string; name: string }): ReactNode => { asked.push(`${identity.kind}:${identity.name}`); return identity.kind === 'bot' ? createElement('img', { src: 'bot.png', alt: '' }) : undefined; };
   const markup = html(sidebar(workspace, snapshot(), { renderAvatar }));
-  assert.ok(asked.includes('bot:Fixture Bot') && asked.includes('user:Bob'));
-  assert.match(markup, /tw-avatar-custom[^>]*>\s*<img src="bot.png"/); assert.match(markup, />B<\/span>/, 'a person without a custom avatar gets initials');
+  assert.ok(asked.includes('bot:Fixture Bot') && !asked.includes('user:Bob'));
+  assert.match(markup, /tw-avatar-custom[^>]*>\s*<img src="bot.png"/); assert.match(markup, />B<\/span>/, 'a group has its own initials');
 });
 
 test('sidebar: empty, loading, offline and failed states', async context => {
@@ -458,18 +460,18 @@ test('sidebar: a long list shows its first fifty rows and "Show more", and alway
 test('sidebar: a query narrows every section to the conversations whose name or newest message contains it, and says when there are none', async context => {
   const { workspace, snapshot } = await open(); context.after(() => workspace.close());
   const ids = (query?: string) => rowTags(html(sidebar(workspace, snapshot(), query === undefined ? {} : { query }))).map(row => row.id).sort();
-  const everything = ['bot-chat', 'chan-general', 'dm-bob', 'group-1'];
+  const everything = ['bot-chat', 'chan-general', 'group-1', 'group-bob'];
   assert.deepEqual(ids(), everything, 'no query lists them all');
   assert.deepEqual(ids(''), everything); assert.deepEqual(ids('   '), everything, 'a blank query is no query');
   assert.deepEqual(ids('GENERAL'), ['chan-general'], 'by name, in any case');
   assert.deepEqual(ids('  fixture '), ['bot-chat'], 'surrounding space is ignored');
   assert.deepEqual(ids('ship it'), ['chan-general'], 'by the newest message');
-  assert.deepEqual(ids('lunch'), ['dm-bob']);
+  assert.deepEqual(ids('lunch'), ['group-bob']);
   assert.deepEqual(ids('owner'), ['group-1'], 'by the name a group is shown under');
   const none = html(sidebar(workspace, snapshot(), { query: 'zzz-no-such-thing' }));
   assert.deepEqual(rowTags(none), []); assert.match(none, /<p class="tw-empty-line" role="status">No matching conversations\.<\/p>/);
   assert.doesNotMatch(none, /No channels yet|No messages yet|No Bot chats yet/, 'a section that has nothing to show for the query does not say it is empty');
-  for (const add of ['New channel', 'New message', 'Message a Bot']) assert.match(none, new RegExp(`aria-label="${add}"`), 'and the sections keep their buttons');
+  for (const add of ['New channel', 'New group', 'Message a Bot']) assert.match(none, new RegExp(`aria-label="${add}"`), 'and the sections keep their buttons');
   assert.doesNotMatch(html(sidebar(workspace, snapshot(), { query: 'general' })), /No matching conversations/);
   assert.match(html(sidebar(workspace, snapshot(), { query: '搜索', locale: 'zh-Hans' })), /没有匹配的会话。/);
 });
@@ -559,7 +561,7 @@ test('conversation view: someone else\'s Bot dm is read-only; a Bot dm needs its
     fake.threads.set('others-bot-chat', [message(1, { text: 'Hi bot' })]);
   });
   context.after(() => workspace.close());
-  await until(() => snapshot().conversations.length === 5, 'five conversations');
+  await until(() => snapshot().conversations.length === 6, 'the additional Bot conversation');
   workspace.selectConversation('others-bot-chat'); await until(() => snapshot().messages.length === 1, 'their thread');
   const observer = html(view(workspace, snapshot()));
   assert.match(observer, /only participants can send messages/); assert.doesNotMatch(observer, /role="textbox"/); assert.doesNotMatch(observer, /aria-label="Reply"/);
@@ -653,8 +655,8 @@ test('an unavailable Bot keeps the failed message visible with a retry action, w
 test('queued previews retain send order across Firestore and command acknowledgements from either side of the clock', async context => {
   const { fake, workspace, snapshot } = await open();
   context.after(() => workspace.close());
-  workspace.selectConversation('dm-bob');
-  await until(() => snapshot().conversation?.id === 'dm-bob' && !snapshot().offline);
+  workspace.selectConversation('group-bob');
+  await until(() => snapshot().conversation?.id === 'group-bob' && !snapshot().offline);
   const original = fake.messages;
   const waiting = new Map<string, (value: { changeSeq: number }) => void>();
   fake.messages = async <T>(command: Parameters<typeof original>[0]): Promise<T> => {
@@ -665,7 +667,7 @@ test('queued previews retain send order across Firestore and command acknowledge
   await model.queue('create', 'First local', 'first-local');
   await until(() => waiting.has('first-local'));
   await model.queue('create', 'Second local', 'second-local');
-  const base = snapshot().conversations.find(value => value.id === 'dm-bob')!;
+  const base = snapshot().conversations.find(value => value.id === 'group-bob')!;
   const committed = (id: string, seq: number, change: number, preview: string) => {
     const row = { ...base, lastSeq: seq, lastChangeSeq: change, lastMessage: { id, seq, at: at(1), author: { kind: 'user' as const, uid }, preview } };
     return html(sidebar(workspace, { ...snapshot(), conversations: [row] }));

@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { archivedChannelKind, channelDuties } from './team-duties.mjs';
 import { sharedBotPermits } from './team-execution-contract.mjs';
 
+export const PAIR_CONVERSATION_ID = 'friend_chat';
+
 const segment = z.string().min(1).max(128).regex(/^[^/\u0000-\u001f\u007f]+$/u);
 const id = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
 const inputSchema = z.object({
@@ -93,6 +95,7 @@ export async function createTeamConversation(db, input) {
     if (snapshots[memberUids.indexOf(args.callerUid)].data().generation !== args.callerGeneration) {
       throw new TeamConversationError(409, 'Stale membership', 'STALE_MEMBERSHIP');
     }
+    if (args.kind === 'dm') throw new TeamConversationError(403, 'Open the private chat through an accepted friendship', 'FRIEND_REQUIRED');
     if (existing.exists) {
       const previous = existing.data();
       if (previous.kind === archivedChannelKind || previous.requestDigest !== requestDigest)

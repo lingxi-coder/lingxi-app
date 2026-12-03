@@ -78,7 +78,7 @@ enum TeamsListLogic {
         return a.id == b.id ? 0 : (a.id < b.id ? -1 : 1)
     }
 
-    /// The sections of the list: channels, people (dm and group) and Bot DMs. A Bot's owner can read other
+    /// The team sections: channels, groups and Bot DMs. A Bot's owner can read other
     /// members' DMs with that Bot; those follow the viewer's own Bot DMs.
     static func groupConversations(_ conversations: [TeamMessageConversation], uid: String) -> TeamConversationGroups {
         var channels: [TeamMessageConversation] = [], direct: [TeamMessageConversation] = [], botDirect: [TeamMessageConversation] = []
@@ -86,7 +86,8 @@ enum TeamsListLogic {
             switch conversation.kind {
             case "channel": channels.append(conversation)
             case "bot_dm": botDirect.append(conversation)
-            default: direct.append(conversation)
+            case "group": direct.append(conversation)
+            default: break
             }
         }
         func mine(_ conversation: TeamMessageConversation) -> Bool {

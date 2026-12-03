@@ -1,5 +1,5 @@
 import { FieldPath } from 'firebase-admin/firestore';
-import { DAY, deny, digest, messageCategories, millis, searchTitle } from './inbox-model.mjs';
+import { DAY, deny, digest, isPrivateChatRow, millis, searchTitle } from './inbox-model.mjs';
 
 const open = state => state === 'queued' || state === 'running';
 const expired = (snapshot, now) => now - snapshot.createTime.toMillis() > 55 * 60000;
@@ -64,7 +64,7 @@ export async function runReadBatch(store, uid, id, enqueue) {
     .filter(
       r =>
         (v.scope.archived === null || r.archived === v.scope.archived) &&
-        (v.scope.category === 'messages' ? messageCategories.includes(r.category) : !v.scope.category || r.category === v.scope.category) &&
+        (v.scope.category === 'messages' ? isPrivateChatRow(r) : !v.scope.category || r.category === v.scope.category) &&
         (v.scope.filter !== 'attention' || r.needsAttention) &&
         (!v.scope.prefix || r.titleSort.startsWith(v.scope.prefix))
     );

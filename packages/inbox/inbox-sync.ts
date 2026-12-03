@@ -27,7 +27,7 @@ interface InboxWindow {
 }
 
 export const matchesInboxWindow = (item: InboxItem, view: InboxWindow) =>
-  matchesInboxCategory(item.category, view.category) &&
+  matchesInboxCategory(item, view.category) &&
   (view.archived ? item.archived : !item.archived || view.filter !== 'all') &&
   (view.filter !== 'unread' || isUnread(item)) &&
   (view.filter !== 'attention' || needsAttention(item));

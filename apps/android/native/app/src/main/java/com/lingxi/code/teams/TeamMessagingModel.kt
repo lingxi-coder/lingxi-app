@@ -306,7 +306,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                                 else TeamMessageConversation.fromDocument(doc.id, doc.data.orEmpty(), 0, ::firestoreMillis).merging(old)
                             }
                         }
-                    }
+                    }.filter { it.kind != "dm" || teamId.startsWith("f_") && it.id == com.lingxi.code.friends.FriendsLogic.CHAT_CONVERSATION_ID }
                 } catch (_: TeamMessageFailure) {
                     // One bad conversation document stops this team's listeners; a half-parsed list is never shown.
                     invalidData(); return@attachWatch

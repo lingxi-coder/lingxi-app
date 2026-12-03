@@ -52,7 +52,7 @@ internal object TeamsListLogic {
     /** Channels / people (dm + group) / Bot DMs; a Bot owner's view of other people's Bot DMs follows the viewer's own. */
     fun groupConversations(conversations: List<TeamMessageConversation>, uid: String): TeamConversationGroups {
         val channels = conversations.filter { it.kind == "channel" }.sortedWith(::compareConversations)
-        val direct = conversations.filter { it.kind != "channel" && it.kind != "bot_dm" }.sortedWith(::compareConversations)
+        val direct = conversations.filter { it.kind == "group" }.sortedWith(::compareConversations)
         fun mine(c: TeamMessageConversation) = c.participants.isEmpty() || "user:$uid" in c.participants
         val botDirect = conversations.filter { it.kind == "bot_dm" }.sortedWith(Comparator { a, b -> mine(b).compareTo(mine(a)).takeIf { it != 0 } ?: compareConversations(a, b) })
         return TeamConversationGroups(channels, direct, botDirect)

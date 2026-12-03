@@ -170,7 +170,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
                   {identity}<span className="tw-person-more"><Icon name="more" /></span>
                 </summary>
                 <div className="tw-person-actions">
-                  {friend ? <button type="button" aria-haspopup="dialog" onClick={() => onAddFriend(member)}>{t('friends_add')}</button> : null}
+                  {friend ? <button type="button" aria-haspopup="dialog" onClick={() => onAddFriend(member)}>{t('friends_menu_view_profile')}</button> : null}
                   {manage && team.role === 'owner' ? <>
                     <button type="button" disabled={busy} onClick={() => { setError(''); setEditing({ member, duties: member.duties ?? [] }); }}>
                       {t('teams_settings_edit_duties')}

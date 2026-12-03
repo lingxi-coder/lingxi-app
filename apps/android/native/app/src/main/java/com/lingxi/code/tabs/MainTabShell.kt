@@ -400,7 +400,7 @@ private fun TabIcon(tab: AppTab, badge: ConversationUnread) {
 }
 
 private fun AppTab.labelRes(): Int = when (this) {
-    AppTab.Chats -> R.string.session_details_messages
+    AppTab.Chats -> R.string.inbox_title
     AppTab.Notifications -> R.string.notifications_title
     AppTab.Bots -> R.string.remote_bots
     AppTab.Teams -> R.string.teams_title

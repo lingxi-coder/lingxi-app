@@ -86,7 +86,7 @@ export function DesktopInboxPanel({ inbox, locale, activeKey, onOpen }: {
   ) : null;
   return <div className="desktop-inbox-panel">
     <InboxList controller={inbox.controller} locale={locale} activeKey={activeKey} onOpen={onOpen}
-      heading={<h2>{tr('tw_messages')}</h2>} settings={settings} />
+      heading={<h2>{tr('inbox_title')}</h2>} settings={settings} />
     {!inbox.uid && <p className="desktop-inbox-sign-in">{cn ? '登录后查看好友、团队和 Bot 消息。' : 'Sign in to view messages from friends, teams, and bots.'}</p>}
   </div>;
 }

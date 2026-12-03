@@ -93,7 +93,6 @@ internal class InboxController private constructor(
     private var dmReceiptsRevision: Long? = null
     private val receiptWrites = Mutex()
     private val localAssistant = MutableStateFlow<List<InboxItem>>(emptyList())
-    private val publishedAssistants = MutableStateFlow<Set<String>>(emptySet())
     private val otherAssistant = MutableStateFlow<List<InboxItem>>(emptyList())
     private val pending = MutableStateFlow<List<InboxOperation>>(emptyList())
     private val deviceIdSeed = runCatching { com.lingxi.code.push.PushRegistration.identity(context).id }
@@ -142,13 +141,7 @@ internal class InboxController private constructor(
     private var localOwner: String = ""
     private val assistantPublisher = InboxAssistantPublisher(store, ::request, notifications::privateNoticeVersions)
 
-    val badge = combine(badgeCount, localAssistant, projection, publishedAssistants) { count, local, confirmed, published ->
-        val localUnread = local.count { row ->
-            val mirrored = assistantCloudAllowed(row.key) && (row.key in published || confirmed[row.key]?.localOnly == false)
-            row.localOnly && row.needsBadge && !mirrored
-        }
-        (count + localUnread).coerceAtMost(100)
-    }.stateIn(scope, SharingStarted.Eagerly, 0)
+    val badge = badgeCount.asStateFlow()
     val teamUnread = combine(teamUnreadTotals, projection, pending, TeamUnreadTotals::badges)
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())
     val teamBadge = teamUnread.map { byTeam ->
@@ -240,7 +233,6 @@ internal class InboxController private constructor(
         writingTeams = emptySet()
         teamSignalRevisions = null
         teamUnreadTotals.value = TeamUnreadTotals()
-        publishedAssistants.value = emptySet()
         dmReceiptsRevision = null
         pending.value = emptyList()
         cloudItems = emptyList()
@@ -331,6 +323,7 @@ internal class InboxController private constructor(
                 receiveRowSignals(rowSignals)
             }
         }
+        var bootstrappingBadge = false
         registrations += root.collection("inboxBadges").limit(16).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
             if (!valid(uid) || listenerEpoch != accountEpoch) return@addSnapshotListener
             if (error != null) {
@@ -338,7 +331,16 @@ internal class InboxController private constructor(
                 return@addSnapshotListener
             }
             if (snapshot?.metadata?.isFromCache == false) {
-                badgeCount.value = snapshot.documents.sumOf { (it.getLong("count") ?: 0).coerceIn(0, 100) }.coerceAtMost(100).toInt()
+                val ready = snapshot.documents.any { it.id == "0" && it.getBoolean("privateChatUnreadReady") == true }
+                badgeCount.value = if (ready) snapshot.documents.sumOf { (it.getLong("privateChatUnreadCount") ?: 0).coerceIn(0, 100) }.coerceAtMost(100).toInt() else 0
+                if (!ready && !bootstrappingBadge) {
+                    bootstrappingBadge = true
+                    scope.launch {
+                        try { request(uid, JSONObject().put("action", "bootstrapMessageUnread")) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { bootstrappingBadge = false }
+                    }
+                }
                 accountVerifiedAt = System.currentTimeMillis()
                 renewSignalAuthority()
                 scheduleLeaseExpiry()
@@ -1282,9 +1284,8 @@ internal class InboxController private constructor(
                 syncRequested = false
                 val entries = assistantSources.values.filter { it.publishable && it.route.hostId == null }
                 try {
-                    val (changed, published) = assistantPublisher.sync(uid, assistantConsent, entries)
+                    val (changed, _) = assistantPublisher.sync(uid, assistantConsent, entries)
                     if (valid(uid)) {
-                        publishedAssistants.value = published
                         if (changed) refreshSoon()
                     }
                 } catch (cancelled: CancellationException) {

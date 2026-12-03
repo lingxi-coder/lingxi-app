@@ -75,7 +75,7 @@ export function TeamProfilePanel({ controller, workspace, snapshot, locale, inDi
         <Avatar identity={{ kind: 'user', id: member.uid, name: member.displayName }} size={32} render={renderAvatar} />
         <div className="tw-person-text"><b>{member.displayName}</b><small>{t(member.role === 'owner' ? 'teams_owner' : member.role === 'admin' ? 'teams_admin' : 'teams_member')}</small></div>
         {member.uid !== uid && onAddFriend ? <button type="button" aria-haspopup="dialog"
-          onClick={() => onAddFriend(member)}>{t('friends_add')}</button> : null}
+          onClick={() => onAddFriend(member)}>{t('friends_menu_view_profile')}</button> : null}
       </li>)}</ul>
     </> : null}
     {!canManage ? <TeamSettingsPage embedded inDialog={inDialog} visible={false} workspace={workspace} snapshot={snapshot} locale={locale}

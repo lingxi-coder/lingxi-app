@@ -190,7 +190,6 @@ struct NewConversationSheet: View {
     let onOpen: (String) -> Void
 
     private static let maxBots = 8
-    @State private var direct = "dm"
     @State private var title = ""
     @State private var parties: [String] = []
     @State private var botParties: [String] = []
@@ -198,14 +197,14 @@ struct NewConversationSheet: View {
 
     private var model: TeamMessagingModel? { workspace.messaging }
     private var offline: Bool { model?.offline ?? true }
-    private var kind: String { mode == .newChannel ? "channel" : direct }
+    private var kind: String { mode == .newChannel ? "channel" : "group" }
     private var people: [TeamMember] { workspace.directory.filter { $0.uid != uid } }
     private var usableBots: [TeamBotCard] { (model?.bots ?? []).filter(\.selectable) }
     private var trimmedTitle: String { JSText.trim(title) }
     /// A channel is always named; so is a group without people (Bots only).
     private var named: Bool { kind == "channel" || (kind == "group" && parties.isEmpty) }
     private var valid: Bool {
-        kind == "dm" ? parties.count == 1 : (parties.count + botParties.count > 0 && (!named || !trimmedTitle.isEmpty) && trimmedTitle.count <= 120)
+        parties.count + botParties.count > 0 && (!named || !trimmedTitle.isEmpty) && trimmedTitle.count <= 120
     }
     private func owner(_ id: String) -> String { workspace.directory.first { $0.uid == id }?.displayName ?? id }
 
@@ -226,22 +225,9 @@ struct NewConversationSheet: View {
 
     private var form: some View {
         Form {
-            if mode == .newMessage {
-                Section {
-                    Picker("teams_conversation_type", selection: $direct) {
-                        Text("teams_conversation_dm").tag("dm")
-                        Text("teams_conversation_group").tag("group")
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("teams.new.kind")
-                    .onChange(of: direct) { _, _ in parties = []; botParties = [] }
-                }
-            }
-            if kind != "dm" {
-                Section {
-                    TextField(LocalizedStringKey(kind == "channel" ? "teams_new_channel_name" : "teams_new_group_name_optional"), text: $title)
-                        .accessibilityIdentifier("teams.new.title")
-                }
+            Section {
+                TextField(LocalizedStringKey(kind == "channel" ? "teams_new_channel_name" : "teams_new_group_name_optional"), text: $title)
+                    .accessibilityIdentifier("teams.new.title")
             }
             Section {
                 ForEach(people) { member in
@@ -254,7 +240,7 @@ struct NewConversationSheet: View {
                             if kind == "channel" {
                                 ChannelCheckbox(checked: chosen)
                             } else {
-                                Image(systemName: chosen ? (kind == "dm" ? "largecircle.fill.circle" : "checkmark.circle.fill") : "circle")
+                                Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(chosen ? Color.accentColor : Color.secondary)
                                     .accessibilityHidden(true)
                             }
@@ -266,9 +252,9 @@ struct NewConversationSheet: View {
                 }
                 if people.isEmpty { Text("teams_new_no_members").font(.footnote).foregroundStyle(.secondary) }
             } header: {
-                Text(LocalizedStringKey(kind == "dm" ? "teams_new_to" : "teams_members"))
+                Text("teams_members")
             }
-            if kind != "dm" && !usableBots.isEmpty {
+            if !usableBots.isEmpty {
                 Section {
                     ForEach(usableBots) { bot in
                         let chosen = botParties.contains(bot.sharedBotId)
@@ -307,7 +293,7 @@ struct NewConversationSheet: View {
                 Section { Text(LocalizedStringKey(TeamsErrors.key(workspace.actionError))).foregroundStyle(.red).accessibilityIdentifier("teams.error") }
             }
             Section {
-                Button(LocalizedStringKey(kind == "dm" ? "teams_new_open_dm" : kind == "group" ? "teams_new_create_group" : "teams_new_create_channel")) {
+                Button(LocalizedStringKey(kind == "group" ? "teams_new_create_group" : "teams_new_create_channel")) {
                     Task { await submit() }
                 }
                 .disabled(workspace.messageBusy || offline || !valid)
@@ -317,8 +303,7 @@ struct NewConversationSheet: View {
     }
 
     private func choose(_ id: String) {
-        if kind == "dm" { parties = [id] }
-        else if let index = parties.firstIndex(of: id) { parties.remove(at: index) }
+        if let index = parties.firstIndex(of: id) { parties.remove(at: index) }
         else { parties.append(id) }
     }
 
@@ -329,15 +314,10 @@ struct NewConversationSheet: View {
     private func submit() async {
         guard valid, !offline else { return }
         tried = true
-        let opened: String?
-        if kind == "dm" {
-            opened = await workspace.openDM(peerUID: parties[0])
-        } else {
-            let name = kind == "group" && trimmedTitle.isEmpty
-                ? TeamsListLogic.defaultConversationTitle(parties, members: workspace.directory, uid: uid)
-                : trimmedTitle
-            opened = await workspace.createConversation(kind: kind, title: name, parties: parties, botParties: botParties)
-        }
+        let name = kind == "group" && trimmedTitle.isEmpty
+            ? TeamsListLogic.defaultConversationTitle(parties, members: workspace.directory, uid: uid)
+            : trimmedTitle
+        let opened = await workspace.createConversation(kind: kind, title: name, parties: parties, botParties: botParties)
         if let opened { onOpen(opened) }
     }
 

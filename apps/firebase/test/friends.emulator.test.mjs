@@ -87,6 +87,41 @@ async function consistent(a, b) {
   return f ? 'ended' : 'none';
 }
 
+test('private chat requires accepted friendship and survives leaving the shared team', options, async () => {
+  const teamId = 'ordinary-team';
+  await teams.execute(alice, { action: 'create', teamId, name: 'Team' });
+  const { code } = await teams.execute(alice, { action: 'invite', teamId, name: 'Join', requestId: rid(),
+    role: 'member', maxUses: 1, ttlSeconds: 3600 });
+  await teams.execute(bob, { action: 'join', code, requestId: rid() });
+  const proposed = { action: 'create', teamId, generation: 1, conversationId: 'team-direct01', kind: 'dm',
+    title: 'Private chat', participantUids: [alice.uid, bob.uid] };
+  await rejects(messages.execute(alice, proposed), 403, 'FRIEND_REQUIRED');
+  const old = db.doc('teams/' + teamId + '/conversations/' + proposed.conversationId);
+  await old.set({ kind: 'dm', participants: ['user:alice', 'user:bob'], memberUids: ['alice', 'bob'], lastSeq: 0, lastChangeSeq: 0 });
+  await rejects(messages.execute(alice, { schemaVersion: 1, commandId: rid(), teamId, generation: 1, action: 'submit',
+    payload: { conversationId: old.id, messageId: 'old-message', changeId: 'old-change', text: 'Hello', targets: ['sharedbot_01'] } }), 403, 'FRIEND_REQUIRED');
+  await friends.profile(alice); await friends.profile(bob);
+  await act(alice, { action: 'request', via: 'team', teamId, uid: bob.uid, requestId: rid() });
+  assert.deepEqual(await activePairTeams(), []);
+  await rejects(messages.execute(bob, proposed), 403, 'FRIEND_REQUIRED');
+  const accepted = await act(bob, { action: 'accept', otherUid: alice.uid });
+  const ref = { teamId: accepted.teamId, generation: 1, conversationId: PAIR_CONVERSATION_ID };
+  const send = (actor, id) => messages.execute(actor, { ...ref, action: 'mutate', operation: 'create',
+    messageId: id, changeId: 'change-' + id, text: id });
+  await send(alice, 'message-first');
+  await teams.execute(bob, { action: 'leave', teamId, generation: 1 });
+  await send(bob, 'message-reply');
+  assert.deepEqual((await messages.execute(alice, { action: 'history', ...ref })).messages.map(m => m.id), ['message-first', 'message-reply']);
+  assert.deepEqual(await ids('users/bob/teams'), []);
+  const inbox = new InboxStore(db, () => now);
+  await inbox.fold(alice.uid, { kind: 'team', sourceId: ref.teamId, conversationId: ref.conversationId });
+  const page = await inbox.execute(alice.uid, { action: 'list', category: 'messages' });
+  assert.deepEqual(page.items.map(item => [item.peerUid, item.ref.conversationId]), [[bob.uid, PAIR_CONVERSATION_ID]]);
+  await act(alice, { action: 'block', otherUid: bob.uid });
+  await rejects(send(bob, 'message-blocked'), 403, 'MEMBERSHIP_REQUIRED');
+  assert.deepEqual((await inbox.execute(alice.uid, { action: 'list', category: 'messages' })).items, []);
+});
+
 test('profile avatar can be uploaded, read by friends, and removed without changing other settings', options, async () => {
   const avatar = 'data:image/jpeg;base64,/9j/2Q==';
   const original = await friends.profile(alice);
@@ -606,12 +641,11 @@ test('accept: creates the pair team, its single dm, both cards and the friendshi
   const conversation = await data(`teams/${teamId}/conversations/${PAIR_CONVERSATION_ID}`);
   assert.deepEqual([conversation.kind, conversation.participants, conversation.memberUids, conversation.createdBy, conversation.lastSeq, conversation.lastMessage],
     ['dm', ['user:alice', 'user:bob'], ['alice', 'bob'], 'alice', 0, null]);
-  // The record is byte-for-byte what the trusted conversation constructor writes in an ordinary team.
+  // Sharing an ordinary team cannot open a second private conversation for these friends.
   await teams.execute(alice, { action: 'create', teamId: 'plain-team', name: 'Plain' });
   const { code } = await teams.execute(alice, { action: 'invite', name: 'Fixture invitation', teamId: 'plain-team', requestId: 'invite01', role: 'member', maxUses: 1, ttlSeconds: 3600 });
   await teams.execute(bob, { action: 'join', code, requestId: 'join-bob' });
-  const plain = await createTeamConversation(db, { teamId: 'plain-team', conversationId: 'plain-chat', callerUid: 'alice', callerGeneration: 1, kind: 'dm', title: 'Friends', participants: ['user:alice', 'user:bob'] });
-  assert.deepEqual(conversation, plain);
+  await rejects(createTeamConversation(db, { teamId: 'plain-team', conversationId: 'plain-chat', callerUid: 'alice', callerGeneration: 1, kind: 'dm', title: 'Friends', participants: ['user:alice', 'user:bob'] }), 403, 'FRIEND_REQUIRED');
   for (const [owner, peer, name] of [['alice', 'bob', 'Bob'], ['bob', 'alice', 'Alice']]) {
     const card = await data(`users/${owner}/friends/${peer}`);
     assert.deepEqual(Object.keys(card).sort(), ['displayName', 'generation', 'since', 'state', 'teamId', 'updatedAt']);

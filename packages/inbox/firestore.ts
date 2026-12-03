@@ -51,9 +51,9 @@ export function watchInbox(
     (snap, recovered) => {
       badge(snap.docs.reduce((sum, doc) => sum + Math.max(0, Number(doc.data().count) || 0), 0));
       if (messageBadge && !snap.metadata.fromCache) {
-        const ready = snap.docs.some(doc => doc.id === '0' && doc.data().messageUnreadReady === true);
+        const ready = snap.docs.some(doc => doc.id === '0' && doc.data().privateChatUnreadReady === true);
         messageBadge(ready
-          ? snap.docs.reduce((sum, doc) => sum + (Number(doc.data().messageUnreadCount) || 0), 0)
+          ? snap.docs.reduce((sum, doc) => sum + (Number(doc.data().privateChatUnreadCount) || 0), 0)
           : undefined);
       }
       if (recovered) { badgeFailed = false; reportConnection(); dirty(); }

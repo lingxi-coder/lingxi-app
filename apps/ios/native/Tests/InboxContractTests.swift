@@ -11,6 +11,20 @@ final class InboxContractTests: XCTestCase {
                  manualUnread: true, manualUnreadRevision: 5)
     }
 
+    func testPrivateChatsRequireTheHumanFriendConversation() {
+        var row = friendRow()
+        XCTAssertTrue(row.isPrivateChat)
+        row.conversationKind = "dm"
+        XCTAssertTrue(row.isPrivateChat)
+        for kind in ["channel", "group", "bot_dm"] {
+            row.conversationKind = kind
+            XCTAssertFalse(row.isPrivateChat)
+        }
+        row.conversationKind = "dm"
+        row.category = .team
+        XCTAssertFalse(row.isPrivateChat)
+    }
+
     func testCanonicalFriendIdentityAndGeneration() throws {
         let row = friendRow()
         XCTAssertTrue(row.valid)

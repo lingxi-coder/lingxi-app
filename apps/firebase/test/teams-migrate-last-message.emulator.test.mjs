@@ -151,7 +151,7 @@ test('migrate lastMessage: a repaired pointer keeps its message in step through 
   await teams.execute(owner, { action: 'create', teamId: 'live-team', name: 'Live team' });
   const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId: 'live-team', requestId: 'invite001', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   await teams.execute({ uid: 'alice', name: 'Alice' }, { action: 'join', code, requestId: 'join-alice' });
-  await messages.execute(owner, { action: 'create', ...scope, kind: 'dm', title: 'Owner and Alice', participantUids: ['owner', 'alice'] });
+  await messages.execute(owner, { action: 'create', ...scope, kind: 'group', title: 'Owner and Alice', participantUids: ['owner', 'alice'] });
   await messages.execute(owner, { action: 'mutate', ...scope, messageId: 'message01', changeId: 'change001', operation: 'create', text: 'First   message\nsecond line' });
   const live = db.doc('teams/live-team/conversations/live-chat');
   const { id, seq, at: created } = (await live.get()).get('lastMessage');

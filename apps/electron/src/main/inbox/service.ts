@@ -940,7 +940,7 @@ export class InboxService {
           (row) =>
             isUnread(row) &&
             (c.archived === undefined || matchesArchiveView(row.archived, c)) &&
-            matchesInboxCategory(row.category, c.category) &&
+            matchesInboxCategory(row, c.category) &&
             (!prefix || titleOf(row).startsWith(prefix)) &&
             (c.filter !== 'attention' || needsAttention(row)),
         ),
@@ -1224,7 +1224,7 @@ export class InboxService {
     const rows = new Map<string, InboxItem>();
     const matches = (row: InboxItem) => matchesArchiveView(row.archived, c) &&
       (!prefix || titleOf(row).startsWith(prefix)) &&
-      matchesInboxCategory(row.category, c.category) &&
+      matchesInboxCategory(row, c.category) &&
       (c.filter !== 'unread' || isUnread(row)) &&
       (c.filter !== 'attention' || needsAttention(row));
     for (const item of cloud.items) {

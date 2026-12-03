@@ -24,7 +24,7 @@ export function ConversationPeople({ people, directory, locale, renderAvatar, on
           <summary className="tw-person-row" aria-label={`${person.name} · ${t('tw_more')}`}>
             {identity}<span className="tw-person-more"><Icon name="more" /></span>
           </summary>
-          <div className="tw-person-actions"><button type="button" aria-haspopup="dialog" onClick={() => onAddFriend(member)}>{t('friends_add')}</button></div>
+          <div className="tw-person-actions"><button type="button" aria-haspopup="dialog" onClick={() => onAddFriend(member)}>{t('friends_menu_view_profile')}</button></div>
         </details> : <div className="tw-person-row">{identity}</div>}
       </li>;
     })}

@@ -41907,31 +41907,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "消息"
+            "value": "私聊"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "訊息"
+            "value": "私聊"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Messages"
+            "value": "Private chats"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "メッセージ"
+            "value": "個人チャット"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "메시지"
+            "value": "개인 채팅"
           }
         }
       }
@@ -115733,31 +115733,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "私信"
+            "value": "群聊"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "私訊"
+            "value": "群聊"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Direct messages"
+            "value": "Group chats"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ダイレクトメッセージ"
+            "value": "グループチャット"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "개인 메시지"
+            "value": "그룹 채팅"
           }
         }
       }
@@ -120539,31 +120539,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "新建私信"
+            "value": "新建群聊"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "新增私訊"
+            "value": "建立群聊"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "New message"
+            "value": "New group"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "新しいメッセージ"
+            "value": "新しいグループ"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "새 메시지"
+            "value": "새 그룹"
           }
         }
       }

@@ -421,8 +421,9 @@ export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'),
   let stopRecent: (() => void) | undefined;
   function updateDirectory() {
     if(!exactReady)return;
-    const rows=sourceWindow.filter(row=>row.id!==conversationId || !stopExact);
-    if(exact && !rows.some(r=>r.id===exact!.id))rows.push(exact);
+    const visible = (row: TeamConversation) => row.kind !== 'dm' || scope.teamId.startsWith('f_') && row.id === 'friend_chat';
+    const rows=sourceWindow.filter(row=>visible(row) && (row.id!==conversationId || !stopExact));
+    if(exact && visible(exact) && !rows.some(r=>r.id===exact!.id))rows.push(exact);
     directory={fromCache:windowCache,conversations:rows};
     selectedAllowed=!!conversationId && rows.some(row=>row.id===conversationId);
     if(!selectedAllowed){stopMessages?.();stopMessages=undefined;}

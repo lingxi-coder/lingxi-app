@@ -37,7 +37,7 @@ async function open(context: TestContext, setup: (fake: FakeTeams) => void = () 
   fake.bots = [bot];
   fake.conversations.set('team-aaaa', [
     conversation('chan-general', { title: 'general', participants: ['user:alice', 'user:bob', `shared_bot:${bot.sharedBotId}`], lastSeq: 3, lastReadSeq: 1, lastMessage: { id: 'message-3', seq: 3, at: at(3), preview: 'Three', author: { kind: 'user', uid: 'bob' } } }),
-    conversation('dm-bob', { kind: 'dm', title: 'Alice, Bob', lastSeq: 0, lastReadSeq: 0 }),
+    conversation('dm-bob', { kind: 'group', title: 'Alice, Bob', lastSeq: 0, lastReadSeq: 0 }),
   ]);
   fake.conversations.set('team-bbbb', [conversation('chan-b', { lastSeq: 2, lastReadSeq: 0 })]);
   fake.threads.set('chan-general', [
@@ -581,6 +581,8 @@ scenario('jumping from history loads the latest page and preserves skipped unrea
 scenario('the DM checks peer receipts only when it can display the outgoing delivery status', async context => {
   const requests: Array<(value: { readThrough: number }) => void> = [];
   const { fake, workspace, snapshot } = await open(context, fake => {
+    const peerChat = fake.conversations.get('team-aaaa')!.find(row => row.id === 'dm-bob')!;
+    peerChat.kind = 'dm';
     fake.threads.set('dm-bob', [message(1)]);
     fake.api.peerReceipt = () => new Promise(resolve => requests.push(resolve));
   });
@@ -674,7 +676,7 @@ scenario('sidebar: the existing team menu opens settings and supplies the switch
 });
 
 scenario('sidebar: arrow keys move between rows; the + buttons open dialogs that create things', async context => {
-  const { fake, workspace, snapshot } = await open(context);
+  const { fake, workspace } = await open(context);
   const page = await mount(workspace, snapshot => createElement(TeamSidebar, { workspace, snapshot, locale: 'en' } as never)); context.after(() => page.unmount());
   // Keyboard movement uses the DOM; give the container the rows to move between.
   const focused: string[] = [];
@@ -698,21 +700,13 @@ scenario('sidebar: arrow keys move between rows; the + buttons open dialogs that
   const created = commandsOf(fake, 'create')[0] as { kind: string; title: string; participantUids: string[] };
   assert.deepEqual([created.kind, created.title, created.participantUids], ['channel', 'planning', ['alice', 'bob']]);
   await until(() => page.find(node => node.type === 'dialog').length === 0, 'the dialog to close');
-  // A person you already talk to: the existing dm opens, no second one is made.
-  const radios = () => page.find(node => node.type === 'input' && node.props.type === 'radio' && node.props.name === 'tw-people');
-  await page.click(page.oneByLabel('New message'));
-  assert.match(textOf(dialog()), /New message/); assert.equal(page.button('Open message').props.disabled, true);
-  await page.check(radios()[0]);
+  // Teams can create a group; a one-to-one human conversation is opened from Friends.
+  await page.click(page.oneByLabel('New group'));
+  assert.equal(page.find(node => node.type === 'input' && node.props.type === 'radio').length, 0);
+  await page.check(page.find(node => node.type === 'input' && node.props.type === 'checkbox')[0]);
   await page.submit();
-  await until(() => snapshot().selectedConversationId === 'dm-bob', 'the existing dm');
-  assert.equal(commandsOf(fake, 'create').length, 1); await until(() => page.find(node => node.type === 'dialog').length === 0, 'the dialog to close');
-  // A person you do not: a new dm with exactly the two of you.
-  await page.click(page.oneByLabel('New message'));
-  await page.check(radios()[1]);
-  await page.submit();
-  await until(() => commandsOf(fake, 'create').length === 2, 'the new dm');
-  const dm = commandsOf(fake, 'create')[1] as { kind: string; participantUids: string[] };
-  assert.deepEqual([dm.kind, dm.participantUids], ['dm', ['alice', 'owner']]);
+  await until(() => commandsOf(fake, 'create').length === 2, 'the new group');
+  assert.equal((commandsOf(fake, 'create')[1] as { kind: string }).kind, 'group');
 });
 
 scenario('sidebar: an invitation link opens the join dialog without joining; a bad code cannot be confirmed', async context => {

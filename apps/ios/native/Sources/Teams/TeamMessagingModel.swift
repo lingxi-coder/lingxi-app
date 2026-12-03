@@ -292,7 +292,7 @@ final class TeamMessagingModel {
                             let data = doc.data().filter { Self.conversationFields.contains($0.key) }
                             return try TeamsPointerParser.parseConversation(id: doc.documentID, data: data, lastReadSeq: 0, millis: Self.milliseconds)
                                 .merging(previous[doc.documentID])
-                        }
+                        }.filter { $0.kind != "dm" || self.teamId.hasPrefix("f_") && $0.id == FriendsLogic.chatConversationID }
                     } catch {
                         // A conversation that breaks the stored contract is never shown half-parsed: the team's
                         // listeners stop with INVALID_DATA, as on Desktop.

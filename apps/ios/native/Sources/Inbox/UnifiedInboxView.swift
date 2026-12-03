@@ -70,7 +70,7 @@ struct UnifiedInboxView: View {
         }
         .listStyle(.plain)
         .accessibilityIdentifier("inbox.list")
-        .navigationTitle("session_details_messages")
+        .navigationTitle("inbox_title")
         .refreshable { inbox.refreshNow() }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {

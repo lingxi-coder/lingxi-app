@@ -21,7 +21,7 @@ const bot = { name: 'Fixture Bot', identity: { schemaVersion: 1, sharedBotId, te
 let environment, adminApp, admin;
 const user = uid => environment.authenticatedContext(uid).firestore();
 const ref = (db, suffix) => doc(db, `teams/team-test/${suffix}`);
-const conversation = (id = 'ordinary') => ({ teamId: 'team-test', conversationId: id, callerUid: 'alice', callerGeneration: 1, kind: 'dm', title: 'Fixture', participants: ['user:alice', 'user:bob'] });
+const conversation = (id = 'ordinary') => ({ teamId: 'team-test', conversationId: id, callerUid: 'alice', callerGeneration: 1, kind: 'group', title: 'Fixture', participants: ['user:alice', 'user:bob'] });
 const create = (input = conversation()) => createTeamConversation(admin, input);
 const createBotChat = (callerUid = 'alice', conversationId = 'bot-chat') => admin.runTransaction(async tx => {
   const value = await prepareSharedConversation(tx, admin.doc('teams/team-test'), { uid: callerUid, generation: 1 },
@@ -455,7 +455,7 @@ test('teams: the trusted HTTP route and the rules-checked SDK write the same las
   assert.deepEqual(await keys(), shape);
 });
 
-test('legacy SDK writes ordinary DM replies to existing local messages', options, async () => {
+test('legacy SDK writes group replies to existing local messages', options, async () => {
   await create();
   const alice = user('alice');
   await assertSucceeds(send(alice));

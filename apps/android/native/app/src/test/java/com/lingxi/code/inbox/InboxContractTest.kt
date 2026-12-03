@@ -15,6 +15,16 @@ class InboxContractTest {
     private val team = InboxRef("team", "pair_42", "chat", 4)
     private val assistant = InboxRef("assistant", "host", "session", 0)
 
+    @Test fun privateChatsOnlyMatchAnAcceptedFriendsHumanConversation() {
+        val pair = InboxItem(InboxRef("team", "f_pair", "friend_chat", 1), "friend", "Friend")
+        val query = InboxQuery(category = "messages")
+        assertTrue(pair.matches(query))
+        assertTrue(checkNotNull(InboxItem.parse(pair.copy(conversationKind = "dm").json())).matches(query))
+        for (kind in listOf("channel", "group", "bot_dm")) assertFalse(pair.copy(conversationKind = kind).matches(query))
+        assertFalse(pair.copy(category = "team", conversationKind = "dm").matches(query))
+        assertFalse(pair.copy(ref = team).matches(query))
+    }
+
     @Test fun pushTapWaitsForItsAuthenticatedRecipient() {
         val id = "8".repeat(64)
         val cloud = NotificationLaunch.Request(id, "alice")

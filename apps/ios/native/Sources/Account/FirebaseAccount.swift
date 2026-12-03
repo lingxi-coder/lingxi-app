@@ -109,6 +109,8 @@ final class FirebaseAccount {
             _ = try await Auth.auth().signIn(with: credential)
         }
     }
+    func clearMessage() { message = nil }
+
     func resetPassword(email: String) {
         perform {
             try await Auth.auth().sendPasswordReset(withEmail: email.trimmingCharacters(in: .whitespacesAndNewlines))

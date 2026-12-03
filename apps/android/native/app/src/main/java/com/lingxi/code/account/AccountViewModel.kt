@@ -69,6 +69,8 @@ class AccountViewModel : ViewModel() {
         val provider = OAuthProvider.newBuilder("apple.com").setScopes(listOf("email", "name")).build()
         (auth.pendingAuthResult ?: auth.startActivityForSignInWithProvider(activity, provider)).await()
     }
+    fun clearMessage() { mutableState.update { it.copy(messageRes = null) } }
+
     fun resetPassword(email: String) = perform {
         auth.sendPasswordResetEmail(email.trim()).await()
         mutableState.update { it.copy(messageRes = R.string.account_reset_sent) }

@@ -10,7 +10,7 @@ final class FirebaseAccountUITests: XCTestCase {
         let account = app.buttons["settings.page.account"]
         XCTAssertTrue(account.waitForExistence(timeout: 10))
         account.tap()
-        XCTAssertTrue(app.staticTexts["LingXi 账户"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["account.heading"].waitForExistence(timeout: 10))
     }
 
     private func launch() throws -> XCUIApplication {

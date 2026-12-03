@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
@@ -268,7 +269,9 @@ fun SettingsHost(
                 }
                 page(SettingsRoutes.FUSION) { Text(stringResource(R.string.settings_parity_fusion_unavailable)) }
                 page(SettingsRoutes.GENERAL) { GeneralSettingsPage(onNavigate = { navController.navigate(it) }, onReplayOnboarding = onReplayOnboarding) }
-                page(SettingsRoutes.ACCOUNT) { NativeAccountPage(state, onCredentials = { navController.navigate(SettingsRoutes.PROVIDER_ACCOUNTS) }) }
+                page(SettingsRoutes.ACCOUNT, modifier = Modifier.imePadding()) {
+                    NativeAccountPage(state, onCredentials = { navController.navigate(SettingsRoutes.PROVIDER_ACCOUNTS) })
+                }
                 page(SettingsRoutes.PROVIDER_ACCOUNTS) { ProviderAccountsPage(engineBridge, resolvedStore.providerAccounts, state.llmCatalogEntries, onChanged = { resolvedStore.refreshAfterProviderAccountMutation() }, onMobileProfiles = { navController.navigate(SettingsRoutes.providerList(ProviderKind.Llm.name)) }) }
                 page(SettingsRoutes.ABOUT) { NativeAboutPage(onLicenses = { navController.navigate(SettingsRoutes.OPEN_SOURCE) }) }
                 composable(SettingsRoutes.ARCHIVED) {
@@ -517,12 +520,13 @@ private fun NavGraphBuilder.page(
     route: String,
     scroll: ScrollState? = null,
     topPadding: Dp = 16.dp,
+    modifier: Modifier = Modifier,
     content: @Composable (NavBackStackEntry) -> Unit,
 ) {
     composable(route) { entry ->
         val scrollState = scroll ?: rememberScrollState()
         Box(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp)

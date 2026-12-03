@@ -2,11 +2,11 @@ import XCTest
 import UIKit
 
 final class DesktopSettingsUITests: XCTestCase {
-    private func launch(theme: String = "dark", largeText: Bool = false) -> XCUIApplication {
+    private func launch(theme: String = "dark", largeText: Bool = false, language: String = "zh-Hans") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
         app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-theme", theme]
+        app.launchArguments += ["-AppleLanguages", "(\(language))", "-theme", theme]
         if largeText { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         if UIDevice.current.userInterfaceIdiom == .pad {
             XCUIDevice.shared.orientation = .landscapeLeft
@@ -152,12 +152,12 @@ final class DesktopSettingsUITests: XCTestCase {
     }
 
     func testNativeAccountFormInLightDarkAndLargeText() {
-        for (theme, largeText) in [("light", false), ("dark", false), ("light", true)] {
-            let app = launch(theme: theme, largeText: largeText)
+        for (theme, largeText, language) in [("light", false, "en"), ("dark", false, "zh-Hans"), ("light", true, "en")] {
+            let app = launch(theme: theme, largeText: largeText, language: language)
             let account = app.buttons["settings.page.account"]
             if !account.isHittable { app.collectionViews.firstMatch.swipeUp() }
             account.tap()
-            XCTAssertTrue(app.staticTexts["LingXi 账户"].waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["account.heading"].waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertFalse(app.buttons["settings.apply-saved"].exists)
             XCTAssertFalse(app.descendants(matching: .any)["settings.engine-disconnected"].exists)
             if app.buttons["account.signout"].exists { app.buttons["account.signout"].tap() }
@@ -167,13 +167,12 @@ final class DesktopSettingsUITests: XCTestCase {
             XCTAssertFalse(app.buttons["account.apple"].exists, "Disabled provider must not appear as a working login option")
             attach("Account-\(theme)-\(largeText ? "large" : "standard")")
             let email = app.textFields["account.email"]
-            if !email.isHittable { app.collectionViews.firstMatch.swipeUp() }
+            if !email.isHittable { app.scrollViews.firstMatch.swipeUp() }
             XCTAssertTrue(email.exists, app.debugDescription)
             email.tap()
-            email.typeText("native-ui@example.com")
+            email.typeText("native-ui@example.com\n")
             let password = app.secureTextFields["account.password"]
             XCTAssertTrue(password.exists)
-            password.tap()
             password.typeText("synthetic-password")
             let submit = app.buttons["account.submit"]
             XCTAssertTrue(submit.isEnabled)

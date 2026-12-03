@@ -32,6 +32,46 @@ import org.junit.runner.RunWith
 class FirebaseAccountUiTest {
     @get:Rule val rule = createComposeRule()
 
+    @Test fun keyboardSubmissionAndModeChanges() {
+        var submitted: Triple<String, String, Boolean>? = null
+        val email = "keyboard@example.test"
+        rule.setContent {
+            LingXiTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    AccountCredentials(
+                        state = AccountUiState(),
+                        onSubmit = { address, password, register -> submitted = Triple(address, password, register) },
+                        onResetPassword = {},
+                        clearMessage = {},
+                    )
+                }
+            }
+        }
+        val emailField = rule.onNodeWithTag("account.email")
+        val passwordField = rule.onNodeWithTag("account.password")
+        val submit = rule.onNodeWithTag("account.submit")
+        submit.assertIsNotEnabled()
+        rule.onNodeWithTag("account.reset").assertIsNotEnabled()
+        emailField.performClick()
+        emailField.performTextInput(email)
+        emailField.performImeAction()
+        passwordField.assertIsFocused().performTextInput("test-password")
+        passwordField.performImeAction()
+        rule.runOnIdle { assertEquals(Triple(email, "test-password", false), submitted) }
+
+        rule.onNodeWithTag("account.mode").performScrollTo().performClick()
+        emailField.assertTextContains(email)
+        submit.assertIsNotEnabled()
+        rule.onNodeWithTag("account.reset").assertDoesNotExist()
+        passwordField.performScrollTo().performClick()
+        passwordField.performTextInput("new-test-password")
+        passwordField.performImeAction()
+        rule.runOnIdle { assertEquals(Triple(email, "new-test-password", true), submitted) }
+        rule.onNodeWithTag("account.mode").performScrollTo().performClick()
+        submit.assertIsNotEnabled()
+        rule.onNodeWithTag("account.reset").assertIsEnabled()
+    }
+
     @Test fun liveAuthentication() {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("firebaseLive") == "true")
@@ -89,7 +129,7 @@ class FirebaseAccountUiTest {
             capture("android-firebase-registered")
             rule.onNodeWithTag("account.signout").performScrollTo().performClick()
             rule.waitUntil(20_000) { auth.currentUser == null && !model.state.value.busy }
-            rule.onNodeWithTag("account.mode").performScrollTo().performClick()
+            rule.onNodeWithTag("account.reset").assertExists()
             credentials(email, "wrong-password-123")
             rule.waitUntil(30_000) { !model.state.value.busy && model.state.value.messageRes != null }
             assertNull(auth.currentUser)

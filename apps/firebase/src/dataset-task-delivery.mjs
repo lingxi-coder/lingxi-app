@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { FieldValue } from 'firebase-admin/firestore';
 import { ChannelError, channelMessageFields } from './channel-settings.mjs';
 import { isResourceRef } from './dataset-resource.mjs';
 import { activeChannelGeneration } from './team-duties.mjs';
@@ -66,7 +67,8 @@ export async function deliverDatasetTaskOutput(db, deliveryId, clock = Date.now)
       tx.create(message, { seq, changeSeq, changeId: messageId, author, kind: 'text', text: delivery.text, createdAt: now,
         resourceRef: reference, resourceGrant: deliveryId, ...channelFields });
       tx.create(change, { seq: changeSeq, operation: 'create', messageId, actorUid: issuer, actorKind: 'task',
-        generation: grant.audience[issuer], textDigest: createHash('sha256').update(delivery.text).digest('hex'), at: now });
+        generation: grant.audience[issuer], textDigest: createHash('sha256').update(delivery.text).digest('hex'),
+        at: FieldValue.serverTimestamp() });
       tx.update(thread, { lastSeq: seq, lastChangeSeq: changeSeq, lastChange: { id: messageId, seq: changeSeq },
         lastMessage: { id: messageId, seq, author, at: now, preview: messagePreview(delivery.text) } });
     }

@@ -5,6 +5,7 @@ import { SharedBotError } from './shared-bots.mjs';
 import { contentPreview } from './team-message-preview.mjs';
 import { attachmentLimits } from './team-attachment-limits.mjs';
 import { requireChannelGeneration } from './team-duties.mjs';
+import { pooled } from './async-work.mjs';
 
 /**
  * Files in a Team message (detailed design 19). A member uploads a file for one Chat in parts, the service checks the whole
@@ -192,13 +193,13 @@ export async function revokeAttachment(store, { tx, team, identity, command: { p
   const channelGeneration = requireChannelGeneration(chat.value, identity.uid, p.channelGeneration, deny);
   retire(tx, ref, 'revoked', now, { revokedAt: now });
   if (message && !message.recalled) {
-    const changeSeq = chat.value.lastChangeSeq + 1, at = new Date(now);
+    const changeSeq = chat.value.lastChangeSeq + 1;
     if (!Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
     const attachments = (message.attachments ?? []).map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
     tx.update(messageRef, { attachments, changeSeq, changeId: p.changeId });
     tx.create(changeRef, { seq: changeSeq, messageId: upload.messageId, operation: 'edit', actorUid: identity.uid, generation: identity.generation,
       ...(channelGeneration ? { channelGeneration } : {}),
-      textDigest: createHash('sha256').update(message.text, 'utf8').digest('hex'), at });
+      textDigest: createHash('sha256').update(message.text, 'utf8').digest('hex'), at: FieldValue.serverTimestamp() });
     const update = { lastChangeSeq: changeSeq, lastChange: { id: p.changeId, seq: changeSeq } };
     if (chat.value.lastMessage?.id === upload.messageId) update['lastMessage.preview'] = contentPreview(message.text, attachments);
     tx.update(chat.ref, update);
@@ -232,9 +233,14 @@ export async function recallAttachments(tx, team, message, now) {
 
 /** Retire stale drafts and reclaim terminal uploads in restartable, byte-bounded batches. */
 export async function sweepUploads(db, now = Date.now(), limit = 200) {
-  const expired = await db.collectionGroup('uploads').where('expiresAt', '<=', now).limit(limit).get();
-  for (const { ref } of expired.docs) {
-    for (;;) {
+  const deadline = Date.now() + 4 * 60_000;
+  const pagesPerUpload = 1 + Math.ceil(attachmentLimits.fileBytes / partBytes / readParts);
+  const expired = await db.collectionGroup('uploads').where('expiresAt', '<=', now).select().limit(limit).get();
+  let visited = 0;
+  await pooled(expired.docs, async ({ ref }) => {
+    if (Date.now() >= deadline) return;
+    visited++;
+    for (let page = 0; page < pagesPerUpload && Date.now() < deadline; page++) {
       const more = await db.runTransaction(async tx => {
         const upload = (await tx.get(ref)).data();
         if (!upload || upload.state === 'attached' || upload.expiresAt == null || upload.expiresAt > now) return false;
@@ -251,6 +257,6 @@ export async function sweepUploads(db, now = Date.now(), limit = 200) {
       });
       if (!more) break;
     }
-  }
-  return expired.size;
+  }, 4);
+  return visited;
 }

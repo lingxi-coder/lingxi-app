@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { ApiError } from './catalog.mjs';
+import { ApiError } from './http-error.mjs';
+import { pooled } from './async-work.mjs';
+import { deleteExpiredSnapshots } from './firestore-expiry.mjs';
 
 export const REGISTRATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const DEFAULT_MESSAGE_TTL_SECONDS = 60 * 60;
@@ -131,9 +133,10 @@ export class PushStore {
   }
 
   async active(uid) {
-    const snapshot = await this.db.collection('pushInstallations').where('uid', '==', uid).get();
+    const snapshot = await this.db.collection('pushInstallations').where('uid', '==', uid)
+      .where('notificationsEnabled', '==', true).where('expiresAt', '>', new Date(this.clock())).get();
     return snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))
-      .filter((d) => d.notificationsEnabled && d.fcmInstallationId && millis(d.expiresAt) > this.clock());
+      .filter((d) => d.fcmInstallationId && millis(d.expiresAt) > this.clock());
   }
 
   async invalidate(device) {
@@ -167,26 +170,20 @@ export class PushStore {
     for (let page = 0; page < 20; page++) {
       const snapshot = await this.db.collection('pushInstallations').where('expiresAt', '<=', new Date(this.clock())).limit(100).get();
       if (snapshot.empty) break;
-      for (const doc of snapshot.docs) {
-        await this.db.runTransaction(async (tx) => {
+      await pooled(snapshot.docs, async doc => {
+        const removed = await this.db.runTransaction(async (tx) => {
           const current = (await tx.get(doc.ref)).data();
-          if (!current || millis(current.expiresAt) > this.clock()) return;
+          if (!current || !(millis(current.expiresAt) <= this.clock())) return false;
           const claimRef = current.registrationHash ? this.claim(current.registrationHash) : null;
           const claim = claimRef ? (await tx.get(claimRef)).data() : null;
           if (claim?.installationId === doc.id) tx.delete(claimRef);
-          tx.delete(doc.ref); deleted++;
+          tx.delete(doc.ref);
+          return true;
         });
-      }
+        if (removed) deleted++;
+      });
     }
-    // A closed rate-limit window is worthless. Losing one that was refreshed a moment ago only
-    // resets that user's quota, so these are plain batch deletes (and not counted in `deleted`).
-    for (let page = 0; page < 20; page++) {
-      const snapshot = await this.db.collection('pushSelfLimits').where('expiresAt', '<=', new Date(this.clock())).limit(100).get();
-      if (snapshot.empty) break;
-      const batch = this.db.batch();
-      for (const doc of snapshot.docs) batch.delete(doc.ref);
-      await batch.commit();
-    }
+    await deleteExpiredSnapshots(this.db, this.db.collection('pushSelfLimits').where('expiresAt', '<=', new Date(this.clock())));
     return { deleted };
   }
 }

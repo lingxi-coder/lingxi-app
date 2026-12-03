@@ -615,7 +615,8 @@ export class SharedBotsStore {
     const author = { kind: 'shared_bot', sharedBotId, displayName: bot.name };
     tx.create(ref.collection('messages').doc(messageId), { seq, changeSeq, changeId, author, kind: 'text', text: p.text, createdAt: at, ...fields });
     tx.create(ref.collection('changes').doc(changeId), { seq: changeSeq, messageId, operation: 'create',
-      actorUid: identity.uid, generation: identity.generation, at, textDigest: createHash('sha256').update(p.text).digest('hex') });
+      actorUid: identity.uid, generation: identity.generation, at: FieldValue.serverTimestamp(),
+      textDigest: createHash('sha256').update(p.text).digest('hex') });
     tx.update(ref, { lastSeq: seq, lastChangeSeq: changeSeq, lastChange: { id: changeId, seq: changeSeq },
       lastMessage: { id: messageId, seq, at, author, preview: messagePreview(p.text) } });
     return { messageId, changeId, changeSeq };
@@ -705,7 +706,8 @@ export class SharedBotsStore {
       ...(p.replyTo ? { replyTo: p.replyTo } : {}), ...(attachments.length ? { attachments } : {}) });
     files.attach(p.messageId);
     tx.create(ref.collection('changes').doc(p.changeId), { seq: changeSeq, messageId: p.messageId, operation: 'create',
-      actorUid: identity.uid, generation: identity.generation, textDigest: createHash('sha256').update(sharedText).digest('hex'), at,
+      actorUid: identity.uid, generation: identity.generation, textDigest: createHash('sha256').update(sharedText).digest('hex'),
+      at: FieldValue.serverTimestamp(),
       ...(channelGeneration === undefined ? {} : { channelGeneration }), submissionDigest: digest, submissionReceipt: response });
     tx.update(ref, { lastSeq: seq, lastChangeSeq: changeSeq, lastChange: { id: p.changeId, seq: changeSeq },
       // A message of files alone is listed by their names.
@@ -1100,7 +1102,8 @@ export class SharedBotsStore {
     tx.create(conversation.ref.collection('messages').doc(messageId), { seq, changeSeq, changeId, author, kind: 'text', text,
       taskId: task.taskId, replyTo: task.messageId, ...(postId ? { postId } : {}), createdAt: at, ...fields });
     tx.create(conversation.ref.collection('changes').doc(changeId), { seq: changeSeq, messageId, operation: 'create',
-      actorUid: identity.uid, generation: identity.generation, at, textDigest: createHash('sha256').update(text).digest('hex') });
+      actorUid: identity.uid, generation: identity.generation, at: FieldValue.serverTimestamp(),
+      textDigest: createHash('sha256').update(text).digest('hex') });
     tx.update(conversation.ref, { lastSeq: seq, lastChangeSeq: changeSeq, lastChange: { id: changeId, seq: changeSeq },
       lastMessage: { id: messageId, seq, at, author, preview: messagePreview(text) } });
     return seq;
@@ -1384,7 +1387,8 @@ export class SharedBotsStore {
     tx.create(ref.collection('messages').doc(p.messageId), { seq, changeSeq, changeId: p.changeId, text: p.text, kind: 'text', author,
       createdAt: at, ...(p.formats?.length ? { formats: p.formats } : {}), replyTo: wait.messageId, ...channelContent, waitId: p.waitId, sourceTaskId: task.taskId, ...(deciding ? { decision: p.decision } : {}) });
     tx.create(ref.collection('changes').doc(p.changeId), { seq: changeSeq, messageId: p.messageId, operation: 'create',
-      actorUid: identity.uid, generation: identity.generation, textDigest: createHash('sha256').update(p.text).digest('hex'), at,
+      actorUid: identity.uid, generation: identity.generation, textDigest: createHash('sha256').update(p.text).digest('hex'),
+      at: FieldValue.serverTimestamp(),
       ...(channelGeneration === undefined ? {} : { channelGeneration }), submissionDigest: digest, submissionReceipt: response });
     tx.update(ref, { lastSeq: seq, lastChangeSeq: changeSeq, lastChange: { id: p.changeId, seq: changeSeq },
       lastMessage: { id: p.messageId, seq, at, author, preview: messagePreview(p.text) } });

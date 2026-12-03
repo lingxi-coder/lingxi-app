@@ -60,11 +60,11 @@ async function fixture(send) {
       await pushStore.mutate(id, input, uid);
       return { id, input };
     },
-    async notice(kind = 'reply') {
+    async notice(kind = 'reply', validFor = 60_000) {
       const id = digest(randomUUID());
       const event = {
         id, key, kind, generation: 1, through: 1, lastActivityAt: now,
-        retainUntil: new Date(now + 86_400_000), deliverUntil: new Date(now + 60_000)
+        retainUntil: new Date(now + 86_400_000), deliverUntil: new Date(now + validFor)
       };
       await runNotificationTransaction(db, async tx => {
         const admit = await prepareNotifications(tx, account, [event], now, 0);
@@ -115,6 +115,54 @@ test('a registration that changes owners after the dispatch claim cannot reach t
   f.advance(16_000);
   await f.delivery.deliver(f.task(id, device.id).payload);
   assert.equal(reads, 2);
+  assert.equal(f.sent.length, 0);
+});
+
+test('an interrupted final registration read leaves a reclaimable lease and sends once', options, async () => {
+  const f = await fixture();
+  const device = await f.install(), id = await f.notice('reply', 5 * 60_000);
+  const registration = f.pushStore.device(device.id);
+  const attempt = f.account.collection('inboxDeliveryKeys').doc(digest(id, device.id));
+  let reads = 0, enter, release;
+  const entered = new Promise(resolve => { enter = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  f.delivery.pushStore = { device: () => ({
+    async get() {
+      if (++reads === 2) {
+        enter();
+        await blocked;
+      }
+      return registration.get();
+    }
+  }) };
+  const { payload } = f.task(id, device.id);
+  const finished = assert.rejects(f.delivery.deliver(payload), /DELIVERY_LEASE_EXPIRED/u);
+  try {
+    await entered;
+    assert.equal((await attempt.get()).data().state, 'claimed');
+    f.advance(61_000);
+    await f.delivery.deliver(payload);
+    assert.equal((await attempt.get()).data().state, 'sent');
+  } finally {
+    release();
+    await finished;
+  }
+  assert.equal(f.sent.length, 1);
+});
+
+test('an expired send fence reports an uncertain outcome without resending', options, async () => {
+  const f = await fixture();
+  const device = await f.install(), id = await f.notice();
+  const attempt = f.account.collection('inboxDeliveryKeys').doc(digest(id, device.id));
+  const observed = [];
+  f.delivery.observeUnknown = data => observed.push(data);
+  f.delivery.pushStore = { device() { assert.fail('An uncertain send must never look up the device again'); } };
+  await attempt.create({ state: 'sending', claimId: 'prior', leaseUntil: f.clock() - 1 });
+  const { payload } = f.task(id, device.id);
+  await f.delivery.deliver(payload);
+  await f.delivery.deliver(payload);
+  assert.equal((await attempt.get()).data().state, 'unknown');
+  assert.deepEqual(observed, [{ attempt: attempt.id }]);
   assert.equal(f.sent.length, 0);
 });
 

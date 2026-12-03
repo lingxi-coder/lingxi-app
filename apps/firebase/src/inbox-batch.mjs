@@ -1,5 +1,5 @@
 import { FieldPath } from 'firebase-admin/firestore';
-import { DAY, deny, digest, isPrivateChatRow, millis, searchTitle } from './inbox-model.mjs';
+import { DAY, deny, digest, inboxRecoveryDelayMs, isPrivateChatRow, millis, searchTitle } from './inbox-model.mjs';
 
 const open = state => state === 'queued' || state === 'running';
 const expired = (snapshot, now) => now - snapshot.createTime.toMillis() > 55 * 60000;
@@ -26,7 +26,8 @@ export async function startReadBatch(store, uid, p) {
     }
     if (!p.requestedAt || p.requestedAt < now - 300000 || p.requestedAt > now + 60000)
       deny(409, 'BATCH_REQUEST_EXPIRED');
-    const v = { state: 'queued', processed: 0, signature, scope, after: null, expiresAt: new Date(now + 30 * DAY) };
+    const v = { state: 'queued', processed: 0, signature, scope, after: null,
+      recoveryAt: now + inboxRecoveryDelayMs, expiresAt: new Date(now + 30 * DAY) };
     tx.create(doc, v);
     return { jobId: doc.id, state: v.state, processed: v.processed };
   });
@@ -98,8 +99,10 @@ export async function runReadBatch(store, uid, id, enqueue) {
     tx.update(job, {
       state: more ? 'running' : 'complete',
       after: page.docs.at(-1)?.id ?? cur.after,
-      processed: cur.processed + targets.length
+      processed: cur.processed + targets.length,
+      ...(more ? { recoveryAt: store.clock() + inboxRecoveryDelayMs } : {})
     });
   });
-  if (more) await enqueue({ type: 'readBatch', uid, id });
+  if (more) await enqueue({ type: 'readBatch', uid, id },
+    digest('readBatchPage', uid, id, page.docs.at(-1).id));
 }

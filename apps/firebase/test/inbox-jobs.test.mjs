@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
-  requireNotificationCompositeIndexes, requireNotificationFieldIndexes, requireNotificationFunctions
+  requireNotificationCompositeIndexes, requireNotificationFieldIndexes, requireNotificationFunctions, requirePushInstallationIndex
 } from '../scripts/check-notification-cutover.mjs';
-import { InboxJobs } from '../src/inbox-jobs.mjs';
+import { InboxJobs, inboxTaskQueue } from '../src/inbox-jobs.mjs';
+import { inboxStageFunctions, inboxStageProject } from '../src/inbox-stage-config.mjs';
+import { scheduleInboxRecovery } from '../src/inbox-recovery.mjs';
+import { reconcileInvitationOfferPage } from '../src/invitation-offers.mjs';
 import * as functions from '../src/index.mjs';
 import { notificationStartTime } from '../src/notification-cutover.mjs';
 import { notificationVersion } from '../src/notifications.mjs';
@@ -21,38 +26,41 @@ test('notification admission stays disabled until an explicit valid UTC cutoff',
 
 function foldHarness(fanout) {
   const thread = 'teams/team-one/conversations/conversation-one';
-  let version = 1;
+  let version = 1, transactions = 0;
   const versionAt = () => {
     const seconds = version;
     return { version: seconds, seconds, nanoseconds: 0, isEqual: earlier => earlier.seconds === seconds };
   };
-  const documents = new Map([[thread, {}]]), queue = new Map(), removed = [];
+  const documents = new Map([[thread, {}]]), queue = new Map();
   const snapshot = path => ({
     exists: documents.has(path), data: () => documents.get(path),
     updateTime: path === thread && versionAt()
   });
   const collection = prefix => ({ doc: id => {
     const path = prefix + '/' + id;
-    return { path, collection: name => collection(path + '/' + name) };
+    return { path, get: async () => snapshot(path), collection: name => collection(path + '/' + name) };
   } });
   const db = {
     collection,
-    runTransaction: async callback => callback({
-      get: async doc => snapshot(doc.path),
-      getAll: async (...docs) => docs.map(doc => snapshot(doc.path)),
-      set: (doc, data) => documents.set(doc.path, data),
-      update: (doc, patch) => documents.set(doc.path, { ...documents.get(doc.path), ...patch }),
-      delete: doc => documents.delete(doc.path)
-    })
+    runTransaction: async callback => {
+      transactions++;
+      return callback({
+        get: async doc => snapshot(doc.path),
+        getAll: async (...docs) => docs.map(doc => snapshot(doc.path)),
+        set: (doc, data) => documents.set(doc.path, data),
+        update: (doc, patch) => documents.set(doc.path, { ...documents.get(doc.path), ...patch }),
+        delete: doc => documents.delete(doc.path)
+      });
+    }
   };
   let failContinuation = false;
-  const jobs = new InboxJobs({ db, clock: () => 42_000, fanout, fold: async uid => removed.push(uid) }, null,
+  const jobs = new InboxJobs({ db, clock: () => 42_000, fanout }, null,
     async (payload, id, delay = 0) => {
       assert.equal(delay, 0);
       if (payload.pass && failContinuation) { failContinuation = false; throw Error('enqueue unavailable'); }
       if (!queue.has(id)) queue.set(id, payload);
     });
-  return { jobs, queue, removed, versionAt, advance() { version++; },
+  return { jobs, queue, versionAt, advance() { version++; }, get transactions() { return transactions; },
     failContinuation() { failContinuation = true; },
     ref: { kind: 'team', sourceId: 'team-one', conversationId: 'conversation-one' } };
 }
@@ -68,15 +76,15 @@ test('one immediate fold coalesces a burst and catches a commit made during a ru
     if (heads.length === 1) { harness.advance(); await harness.jobs.wake(harness.ref); }
     return false;
   });
-  const { jobs, queue, ref, removed } = harness;
+  const { jobs, queue, ref } = harness;
   const current = { memberUids: ['sender'] };
-  await jobs.conversation(ref, { memberUids: ['sender', 'former-member'] }, current);
+  await jobs.conversation(ref, current, current);
   for (let i = 0; i < 49; i++) { harness.advance(); await jobs.conversation(ref, current, current); }
   assert.equal(queue.size, 1);
+  assert.equal(harness.transactions, 2);
   const first = queue.values().next().value;
   await jobs.run(first);
   assert.deepEqual(heads, [50, 51]);
-  assert.deepEqual(removed, ['former-member']);
   await jobs.run(first);
   assert.equal(heads.length, 2);
   harness.advance();
@@ -146,10 +154,17 @@ test('cutover requires explicit, ready field indexes for source and invitation c
     indexConfig: { indexes: [{ state, queryScope, fields: [{ fieldPath, order: 'ASCENDING' }] }] }
   });
   const key = field('key'), teamId = field('teamId', 'READY', 'COLLECTION_GROUP', 'teamOffers');
-  assert.doesNotThrow(() => requireNotificationFieldIndexes(fieldOverrides, [key, teamId]));
-  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [key]), /teamId/u);
-  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [field('key', 'CREATING'), teamId]), /key/u);
-  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [field('key', 'READY', 'COLLECTION_GROUP'), teamId]), /key/u);
+  const recovery = [
+    field('expiresAt', 'READY', 'COLLECTION', 'inboxFoldJobs'), field('state', 'READY', 'COLLECTION_GROUP', 'inboxJobs'),
+    field('state', 'READY', 'COLLECTION_GROUP', 'inboxReadBatches'), field('expiresAt', 'READY', 'COLLECTION_GROUP', 'uploads'),
+    field('at', 'READY', 'COLLECTION_GROUP', 'changes'), field('expiresAt', 'READY', 'COLLECTION_GROUP', 'heldReplies')
+  ];
+  assert.doesNotThrow(() => requireNotificationFieldIndexes(fieldOverrides, [key, teamId, ...recovery]));
+  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [key, ...recovery]), /teamId/u);
+  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [key, teamId]), /inboxFoldJobs/u);
+  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides, [field('key', 'CREATING'), teamId, ...recovery]), /key/u);
+  assert.throws(() => requireNotificationFieldIndexes(fieldOverrides,
+    [field('key', 'READY', 'COLLECTION_GROUP'), teamId, ...recovery]), /key/u);
   assert.throws(() => requireNotificationFieldIndexes(fieldOverrides,
     [{ ...key, indexConfig: { ...key.indexConfig, reverting: true } }, teamId]), /key/u);
 });
@@ -173,10 +188,107 @@ test('cutover requires the exact ready timestamp-first membership baseline compo
     baseline(index) ? { ...index, state: 'CREATING' } : index)), required);
 });
 
-test('Messages backfill has its own rate-limited worker', () => {
+test('public Inbox work, Messages backfill and maintenance use separate rate-limited queues', () => {
   assert.equal(functions.inboxWork.__endpoint.taskQueueTrigger.rateLimits.maxConcurrentDispatches, 16);
   assert.deepEqual(functions.inboxUnreadBackfill.__endpoint.taskQueueTrigger.rateLimits,
     { maxConcurrentDispatches: 2, maxDispatchesPerSecond: 2 });
+  assert.deepEqual(functions.inboxMaintenance.__endpoint.taskQueueTrigger.rateLimits,
+    { maxConcurrentDispatches: 4, maxDispatchesPerSecond: 4 });
+  for (const type of ['fold', 'readBatch', 'notificationDeliver', 'replyRound', 'heldReply'])
+    assert.equal(inboxTaskQueue(type), 'inboxWork', type);
+  for (const type of ['bootstrap', 'reconcile', 'inboxRecovery', 'notificationSweep', 'assistantConsentPrune',
+    'invitationAuthoritySweep', 'conversationMemberRemoval'])
+    assert.equal(inboxTaskQueue(type), 'inboxMaintenance', type);
+  assert.equal(inboxTaskQueue('messageUnreadBackfill'), 'inboxUnreadBackfill');
+  assert.ok(inboxStageFunctions.every(name => functions[name]?.__endpoint));
+  assert.equal(functions.pruneTeamUploads.__endpoint.scheduleTrigger.schedule, 'every 5 minutes');
+  assert.equal(functions.sweepInboxWork.__endpoint.scheduleTrigger.schedule, '* * * * *');
+});
+
+test('Bot timeouts recover every minute while normal Inbox scans keep the five-minute cadence', async () => {
+  const runs = [], enqueue = async task => runs.push(task.work);
+  await scheduleInboxRecovery(enqueue, Date.UTC(2026, 11, 2, 22, 1));
+  assert.deepEqual(runs.splice(0), ['botDeadlines']);
+  await scheduleInboxRecovery(enqueue, Date.UTC(2026, 11, 2, 22, 5));
+  assert.deepEqual(runs, ['botDeadlines', 'fold', 'source', 'bootstrap', 'readBatch']);
+});
+
+test('Firebase discovery for Inbox Stage registers no secrets for unused services', () => {
+  const script = [
+    "import './src/index.mjs';",
+    "import { declaredParams } from 'firebase-functions/params';",
+    'console.log(JSON.stringify(declaredParams.map(param => param.name)));'
+  ].join('\n');
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: fileURLToPath(new URL('../', import.meta.url)),
+    env: { ...process.env, GCLOUD_PROJECT: inboxStageProject,
+      FIREBASE_CONFIG: JSON.stringify({ projectId: inboxStageProject }), LINGXI_DATASET_RENDER_ORIGIN: '' },
+    encoding: 'utf8'
+  });
+  assert.deepEqual(JSON.parse(output), []);
+});
+
+test('the active Push device query requires the index in the named Push database', async () => {
+  const { indexes } = JSON.parse(await readFile(new URL('../../../infra/firebase/push.indexes.json', import.meta.url), 'utf8'));
+  const deployed = indexes.map(index => ({ ...index, state: 'READY',
+    name: 'projects/demo-fixture/databases/push-notifications/collectionGroups/pushInstallations/indexes/index' }));
+  assert.doesNotThrow(() => requirePushInstallationIndex(indexes, deployed));
+  assert.throws(() => requirePushInstallationIndex(indexes, []), /missing or building/u);
+});
+
+test('a Bot policy continuation pages through notification records directly', async () => {
+  const cursor = { key: 'team:team:chat', taskId: 'one', path: 'users/user/inboxNotices/notice' };
+  const queue = [], read = [];
+  const runner = new InboxJobs({ async pruneBotNotificationPage(task) {
+    read.push(task.noticeAfter);
+    return task.noticeAfter ? null : cursor;
+  } }, null, async task => queue.push(task));
+  await runner.run({ type: 'botNotificationPolicy', kind: 'team', sourceId: 'team', botId: 'bot', eventId: 'event' });
+  for (const task of queue) await runner.run(task);
+  assert.deepEqual(read, [undefined, cursor]);
+  assert.deepEqual(queue.map(({ type }) => type), ['botNotificationPolicy']);
+});
+
+test('200 revoked members are deferred in bounded, deduplicated maintenance pages', async () => {
+  const queue = new Map(), removed = [], pruned = [];
+  const runner = new InboxJobs({
+    async removeRevokedConversation(uid) { removed.push(uid); },
+    async pruneNotificationSourcePage(uid) { pruned.push(uid); }
+  }, null, async (task, id) => queue.set(id, task));
+  const ref = { kind: 'team', sourceId: 'team', conversationId: 'chat' };
+  const memberUids = Array.from({ length: 200 }, (_, i) => `member-${i}`);
+  await runner.conversation(ref, { memberUids }, null, undefined, 'remove-all');
+  await runner.conversation(ref, { memberUids }, null, undefined, 'remove-all');
+  assert.deepEqual([removed.length, pruned.length], [0, 0]);
+  assert.deepEqual([...queue.values()].map(({ uids }) => uids.length), [32, 32, 32, 32, 32, 32, 8]);
+  for (const task of queue.values()) await runner.run(task);
+  assert.deepEqual(removed, memberUids);
+  assert.deepEqual(pruned, memberUids);
+});
+
+test('an invitation authority page reads the same team and sender only once', async () => {
+  const ref = path => ({ path, id: path.split('/').at(-1), collection: name => ({ doc: id => ref(path + '/' + name + '/' + id) }) });
+  const snapshot = (ref, value) => ({ ref, id: ref.id, data: () => value, exists: value !== undefined });
+  const docs = Array.from({ length: 16 }, (_, i) => {
+    const user = ref('users/recipient-' + i), offer = ref(user.path + '/teamOffers/team');
+    return snapshot({ ...offer, parent: { parent: user } }, { teamId: 'team', fromUid: 'sender' });
+  });
+  const query = { where: () => query, orderBy: () => query, limit: () => query };
+  const reads = [], queued = [];
+  const db = { doc: ref, collectionGroup: () => query, runTransaction: callback => callback({
+    get: async actual => { assert.equal(actual, query); return { docs, size: docs.length }; },
+    getAll: async (...refs) => refs.map(doc => {
+      reads.push(doc.path);
+      return snapshot(doc, doc.path === 'teams/team' ? { state: 'active', kind: 'standard' }
+        : doc.path.endsWith('/sender') && doc.path.startsWith('teams/') ? { role: 'owner' }
+        : doc.path.startsWith('friendships/') ? { state: 'friends' } : undefined);
+    })
+  }) };
+  await reconcileInvitationOfferPage(db, async payload => queued.push(payload), { teamId: 'team', senderUid: 'sender', eventId: 'review' }, 1000);
+  assert.equal(reads.length, 66);
+  assert.equal(reads.filter(path => path === 'teams/team').length, 1);
+  assert.equal(reads.filter(path => path === 'teams/team/members/sender').length, 1);
+  assert.equal(queued[0].after, docs.at(-1).ref.path);
 });
 
 test('cutover requires all notification authority triggers with the same cutoff', () => {
@@ -187,7 +299,8 @@ test('cutover requires all notification authority triggers with the same cutoff'
     serviceConfig: { environmentVariables: { NOTIFICATIONS_START_AT: cutoff } }
   }));
   assert.doesNotThrow(() => requireNotificationFunctions(deployed, cutoff));
-  for (const trigger of ['onInboxAssistantConsent', 'onInboxTeamBotPolicy', 'onInboxServiceBotPolicy']) {
+  for (const trigger of ['onInboxAssistantConsent', 'onInboxTeamBotPolicy', 'onInboxServiceBotPolicy',
+    'inboxMaintenance', 'sweepInboxWork', 'pruneTeamUploads']) {
     assert.throws(() => requireNotificationFunctions(deployed.filter(fn => !fn.name.endsWith('/' + trigger)), cutoff),
       error => error.message.includes('Missing active function ' + trigger));
   }

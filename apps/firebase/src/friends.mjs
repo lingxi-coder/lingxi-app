@@ -4,6 +4,7 @@ import { FieldValue, Filter } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { FRIEND_COPY, sendFriendPush } from './push.mjs';
 import { TEAM_MEMBER_LIMIT, TeamsError, admitMember, createPairTeam, displayName, endTeam } from './teams.mjs';
+import { deleteExpiredSnapshots } from './firestore-expiry.mjs';
 import { runNotificationTransaction, notificationChanged, invitationId, invitationNotice, markNotificationSeen, notifications, prepareNotifications } from './notifications.mjs';
 import { offerHasAuthority, pairKey, prepareOfferResolution } from './invitation-offers.mjs';
 
@@ -160,24 +161,7 @@ export class FriendsStore {
     await this.sweep(this.db.collectionGroup('teamOffers').where('expiresAt', '<=', new Date(this.clock() - OFFER_GRACE_MS)));
   }
   /** Deletes expired snapshots so concurrent renewals keep their new expiry. */
-  async sweep(query) {
-    const writer = this.db.bulkWriter();
-    try {
-      for (let page = 0; page < 20; page++) {
-        const snapshot = await query.limit(100).get();
-        if (snapshot.empty) break;
-        const writes = snapshot.docs.map(async doc => {
-          try { await writer.delete(doc.ref, { lastUpdateTime: doc.updateTime }); }
-          catch (error) {
-            if (error.code !== 5 && error.code !== 9) throw error;
-          }
-        });
-        await Promise.all([writer.flush(), ...writes]);
-      }
-    } finally {
-      await writer.close();
-    }
-  }
+  sweep(query) { return deleteExpiredSnapshots(this.db, query); }
 
   /** The caller's profile, created with the first friend code on first use. `patch` changes display name, handle
    * (case-folded lock in `handles/`, swapped in the same transaction) and discoverability settings. */

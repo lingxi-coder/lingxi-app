@@ -12,6 +12,7 @@ import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { admissionId, replyRoundId } from '../src/team-execution-contract.mjs';
 import { HeldReplyJobs } from '../src/held-reply-jobs.mjs';
 import { approvalMs, expireHeldReply, supersedable } from '../src/held-replies.mjs';
+import { recoverInboxWork } from '../src/inbox-recovery.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
 const projectId = 'demo-lingxi-held-replies', teamId = 'team_held_01', botId = 'sharedbot_01', otherBotId = 'sharedbot_02';
@@ -244,12 +245,17 @@ test('timeout: ten minutes after the hold the job declines the reply, and the vi
   await assert.rejects(approve(taskId), { code: 'REPLY_EXPIRED' });
   await assert.rejects(reject(taskId), { code: 'REPLY_EXPIRED' });
   assert.equal((await chatMessages(trip)).length, 1, 'the message that asked, and nothing else');
-  assert.deepEqual(await expire(taskId), { ended: true });
+  const heldJobs = new HeldReplyJobs({ db, clock: () => now });
+  const recovery = { store: { db }, held: heldJobs };
+  assert.deepEqual(await recoverInboxWork(recovery, { work: 'heldReply', cutoff: now }),
+    { work: 'heldReply', scanned: 1, resumed: 1 });
   const task = await taskData(taskId);
   assert.deepEqual([task.state, task.declineReason, task.finishedAt], ['declined', 'approval_timeout', now]);
   assert.equal((await draftRef(taskId).get()).exists, false);
   // Once more is nothing, and what happened is what a late decision hears.
   assert.deepEqual(await expire(taskId), { ended: false });
+  assert.deepEqual(await recoverInboxWork(recovery, { work: 'heldReply', cutoff: now }),
+    { work: 'heldReply', scanned: 0, resumed: 0 });
   await assert.rejects(approve(taskId), { code: 'REPLY_EXPIRED' });
 });
 

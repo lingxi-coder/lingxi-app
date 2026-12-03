@@ -4,6 +4,7 @@ import { confirmShareDelivery } from './dataset-message-grant.mjs';
 import { confirmVisualizationDelivery } from './team-visualization-contract.mjs';
 import { recallVisualization } from './team-visualization-storage.mjs';
 import { createHash } from 'node:crypto';
+import { FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { mirrorHttpRead } from './inbox-store.mjs';
 import { shard } from './inbox-model.mjs';
@@ -247,7 +248,8 @@ export class TeamMessagesStore {
       const now = new Date(clock);
       const change = { seq: changeSeq, messageId: input.messageId, operation: input.operation,
         actorUid: user.uid, generation: input.generation, ...(channelGeneration ? { channelGeneration } : {}),
-        textDigest, ...(mentionDigest ? { mentionDigest } : {}), ...(formatDigest ? { formatDigest } : {}), at: now };
+        textDigest, ...(mentionDigest ? { mentionDigest } : {}), ...(formatDigest ? { formatDigest } : {}),
+        at: FieldValue.serverTimestamp() };
       const update = { lastChangeSeq: changeSeq, lastChange: { id: input.changeId, seq: changeSeq } };
       if (input.operation === 'create') {
         const author = { kind: 'user', uid: user.uid };

@@ -12,6 +12,12 @@ const region = 'us-central1';
 const configuredFile = path => readFile(new URL(path, root), 'utf8');
 const loadJSON = async path => JSON.parse(await configuredFile(path));
 const lastComponent = resource => resource?.split('/').at(-1);
+const requiredFields = [
+  ['inboxNotices', 'COLLECTION', 'key'], ['teamOffers', 'COLLECTION_GROUP', 'teamId'],
+  ['inboxFoldJobs', 'COLLECTION', 'expiresAt'], ['inboxJobs', 'COLLECTION_GROUP', 'state'],
+  ['inboxReadBatches', 'COLLECTION_GROUP', 'state'], ['uploads', 'COLLECTION_GROUP', 'expiresAt'],
+  ['changes', 'COLLECTION_GROUP', 'at'], ['heldReplies', 'COLLECTION_GROUP', 'expiresAt']
+];
 
 function indexSignature(group, { queryScope, fields }) {
   const ordered = fields.map(({ fieldPath, order, arrayConfig }) => [fieldPath, order ?? arrayConfig]);
@@ -21,9 +27,7 @@ function indexSignature(group, { queryScope, fields }) {
 }
 
 export function requireNotificationFieldIndexes(fieldOverrides, deployed) {
-  for (const [group, queryScope, fieldPath] of [
-    ['inboxNotices', 'COLLECTION', 'key'], ['teamOffers', 'COLLECTION_GROUP', 'teamId']
-  ]) {
+  for (const [group, queryScope, fieldPath] of requiredFields) {
     const definition = fieldOverrides.find(field => field.collectionGroup === group && field.fieldPath === fieldPath);
     if (!definition?.indexes?.some(index => index.queryScope === queryScope && index.order === 'ASCENDING'))
       throw new Error(`Firestore index definition is missing: ${group} ${queryScope} ${fieldPath}`);
@@ -36,11 +40,26 @@ export function requireNotificationFieldIndexes(fieldOverrides, deployed) {
   }
 }
 
+export function requirePushInstallationIndex(configured, deployed) {
+  const signature = indexSignature('pushInstallations', { queryScope: 'COLLECTION',
+    fields: ['uid', 'notificationsEnabled', 'expiresAt'].map(fieldPath => ({ fieldPath, order: 'ASCENDING' })) });
+  if (!configured.some(index => indexSignature(index.collectionGroup, index) === signature))
+    throw new Error('Firestore index definition is missing: pushInstallations uid, notificationsEnabled, expiresAt');
+  if (!deployed.some(index => index.state === 'READY' && indexSignature(index.name.split('/').at(-3), index) === signature))
+    throw new Error('Firestore pushInstallations index is missing or building');
+}
+
 export function requireNotificationCompositeIndexes(indexes, deployed) {
   const signature = index => indexSignature(index.collectionGroup, index);
   const describe = index => `${index.collectionGroup} ${index.queryScope} ${index.fields.map(field => field.fieldPath).join(', ')}`;
   const configured = new Set(indexes.map(signature));
-  const exact = [membershipBaselineIndex, ...invitationSweepIndexes,
+  const recoveryQueries = [
+    ['inboxNotices', 'key', 'taskId'],
+    ['inboxJobs', 'state', 'recoveryAt'], ['inboxReadBatches', 'state', 'recoveryAt'],
+    ['replyRounds', 'state', 'deadlineAt'], ['replyRounds', 'state', 'startBy']
+  ].map(([collectionGroup, ...paths]) => ({ collectionGroup, queryScope: 'COLLECTION_GROUP',
+    fields: paths.map(fieldPath => ({ fieldPath, order: 'ASCENDING' })) }));
+  const exact = [membershipBaselineIndex, ...invitationSweepIndexes, ...recoveryQueries,
     ...['retainUntil', 'lastActivityAt'].map(fieldPath => ({ collectionGroup: 'inboxNotices', queryScope: 'COLLECTION', fields: [
       { fieldPath: 'notificationVersion', order: 'ASCENDING' }, { fieldPath, order: 'ASCENDING' }
     ] }))];
@@ -59,7 +78,8 @@ export function requireNotificationCompositeIndexes(indexes, deployed) {
 export function requireNotificationFunctions(functions, cutover) {
   const active = new Map(functions.filter(fn => fn.state === 'ACTIVE').map(fn => [lastComponent(fn.name), fn]));
   const inboxFunctions = [
-    'inboxApi', 'teamsApi', 'inboxWork', 'inboxUnreadBackfill', 'pruneNotifications', 'prunePushRegistrations',
+    'inboxApi', 'teamsApi', 'inboxWork', 'inboxUnreadBackfill', 'inboxMaintenance',
+    'pruneNotifications', 'prunePushRegistrations', 'pruneTeamUploads', 'sweepInboxWork',
     'onNotificationOfferRemoved', 'onInboxNotice', 'onInboxReadBatch', 'onInboxBootstrap', 'onInboxSourceBinding',
     'onInboxAssistantConsent',
     ...['Team', 'Service'].flatMap(scope => ['Conversation', 'Read', 'Member', 'Task', 'Policy', 'BotPolicy']
@@ -90,7 +110,7 @@ async function checkCutover() {
     if (error.code !== 'ENOENT') throw error;
     return '';
   });
-  const cutover = parseEnv(dotenv).NOTIFICATIONS_START_AT;
+  const cutover = parseEnv(dotenv).NOTIFICATIONS_START_AT ?? process.env.NOTIFICATIONS_START_AT;
   const start = notificationStartTime(cutover);
   if (!Number.isFinite(start))
     throw new Error(`Set NOTIFICATIONS_START_AT in ${source}/.env.${project} before enabling Notifications`);
@@ -118,24 +138,32 @@ async function checkCutover() {
   const { indexes, fieldOverrides } = await loadJSON(database.indexes);
   const deployed = await gcloudJSON('firestore', 'indexes', 'composite', 'list', '--database', '(default)');
   requireNotificationCompositeIndexes(indexes, deployed);
-  const fields = await Promise.all(['inboxNotices', 'teamOffers'].map(group =>
+  const fields = await Promise.all(requiredFields.map(([group]) =>
     gcloudJSON('firestore', 'indexes', 'fields', 'list', '--collection-group', group, '--database', '(default)')));
   requireNotificationFieldIndexes(fieldOverrides, fields.flat());
+  const push = config.firestore.find(db => db.database === 'push-notifications');
+  const [pushConfig, pushDeployed] = await Promise.all([loadJSON(push.indexes),
+    gcloudJSON('firestore', 'indexes', 'composite', 'list', '--database', push.database)]);
+  requirePushInstallationIndex(pushConfig.indexes, pushDeployed);
   console.log('Released Firestore rules and required composite and single-field indexes are ready');
   if (phase === 'before-functions') return;
 
   const functions = await gcloudJSON('functions', 'list', '--v2', '--regions', region);
   requireNotificationFunctions(functions, cutover);
 
-  for (const [name, concurrency, rate] of [['inboxWork', 16], ['inboxUnreadBackfill', 2, 2]]) {
+  for (const [name, concurrency, rate] of [['inboxWork', 16], ['inboxUnreadBackfill', 2, 2], ['inboxMaintenance', 4, 4]]) {
     const queue = await gcloudJSON('tasks', 'queues', 'describe', name, '--location', region);
     if (queue.state !== 'RUNNING' || queue.rateLimits.maxConcurrentDispatches !== concurrency ||
         (rate !== undefined && queue.rateLimits.maxDispatchesPerSecond !== rate))
       throw new Error(`Queue ${name} is paused or has an unexpected rate limit`);
   }
-  const schedule = await gcloudJSON('scheduler', 'jobs', 'describe', `firebase-schedule-pruneNotifications-${region}`,
-    '--location', region);
-  if (schedule.state !== 'ENABLED') throw new Error('Notification sweep schedule is disabled');
+  for (const name of ['pruneNotifications', 'pruneTeamUploads', 'sweepInboxWork']) {
+    const schedule = await gcloudJSON('scheduler', 'jobs', 'describe', `firebase-schedule-${name}-${region}`,
+      '--location', region);
+    if (schedule.state !== 'ENABLED') throw new Error(name + ' schedule is disabled');
+    if (name === 'sweepInboxWork' && schedule.schedule !== '* * * * *')
+      throw new Error(name + ' must run every minute');
+  }
   console.log('Notification functions, queues and sweep schedule are ready');
 }
 

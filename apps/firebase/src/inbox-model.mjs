@@ -4,6 +4,7 @@ import { PAIR_CONVERSATION_ID } from './team-conversations.mjs';
 import { messageMentionRecipients } from './team-mentions.mjs';
 export const DAY = 86400000;
 export const messageUnreadJobID = 'privateChatUnread';
+export const inboxRecoveryDelayMs = 10 * 60_000;
 export const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const cursor = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const generation = cursor.positive();

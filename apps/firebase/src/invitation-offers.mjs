@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { digest, millis } from './inbox-model.mjs';
 import { invitationId, markNotificationSeen, notifications, runNotificationTransaction } from './notifications.mjs';
+import { batchDocumentReads } from './firestore-document-reads.mjs';
 
 import { hasTeamDuty } from './team-duties.mjs';
 export const pairKey = (a, b) => createHash('sha256').update((a < b ? [a, b] : [b, a]).join('|')).digest('hex');
@@ -27,9 +28,9 @@ export async function pendingInvitationOffer(tx, db, uid, event, now) {
   return await offerHasAuthority(tx, db, uid, event.offerId, offer) ? offer : null;
 }
 
-export async function prepareOfferResolution(tx, offer, now, result) {
+export async function prepareOfferResolution(tx, offer, now, result, reader = tx) {
   const account = offer.ref.parent.parent, version = offer.data()?.version;
-  const notice = version ? await tx.get(notifications(account).doc(invitationId(account, offer.id, version))) : null;
+  const notice = version ? await reader.get(notifications(account).doc(invitationId(account, offer.id, version))) : null;
   return () => {
     if (notice?.data()?.result === 'pending') markNotificationSeen(tx, account, notice, now, result);
     if (offer.exists) tx.delete(offer.ref);
@@ -64,13 +65,16 @@ export async function reconcileInvitationOfferPage(db, enqueue, sweep, now) {
   if (sweep.senderUid) query = query.where('fromUid', '==', sweep.senderUid);
   query = query.orderBy('__name__');
   if (sweep.after) query = query.startAfter(db.doc(sweep.after));
-  const page = await query.limit(offerSweepPageSize).select().get();
-  await Promise.all(page.docs.map(doc => runNotificationTransaction(db, async tx => {
-    const current = await tx.get(doc.ref), offer = current.data();
-    if (offer?.teamId !== sweep.teamId || (sweep.senderUid && offer.fromUid !== sweep.senderUid)) return;
-    if (await offerHasAuthority(tx, db, current.ref.parent.parent.id, current.id, offer)) return;
-    const resolve = await prepareOfferResolution(tx, current, now, 'unavailable');
-    resolve();
-  })));
+  const page = await runNotificationTransaction(db, async tx => {
+    const page = await tx.get(query.limit(offerSweepPageSize));
+    const reader = batchDocumentReads(tx);
+    const resolutions = await Promise.all(page.docs.map(async current => {
+      const offer = current.data();
+      if (await offerHasAuthority(reader, db, current.ref.parent.parent.id, current.id, offer)) return null;
+      return prepareOfferResolution(tx, current, now, 'unavailable', reader);
+    }));
+    for (const resolve of resolutions) resolve?.();
+    return page;
+  });
   if (page.size === offerSweepPageSize) await enqueueInvitationSweep(enqueue, { ...sweep, after: page.docs.at(-1).ref.path });
 }

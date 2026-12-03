@@ -452,6 +452,46 @@
       "collectionGroup": "inboxNotices",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
+        { "fieldPath": "key", "order": "ASCENDING" },
+        { "fieldPath": "taskId", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxJobs",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "state", "order": "ASCENDING" },
+        { "fieldPath": "recoveryAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxReadBatches",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "state", "order": "ASCENDING" },
+        { "fieldPath": "recoveryAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "replyRounds",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "state", "order": "ASCENDING" },
+        { "fieldPath": "deadlineAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "replyRounds",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "state", "order": "ASCENDING" },
+        { "fieldPath": "startBy", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
         { "fieldPath": "notificationVersion", "order": "ASCENDING" },
         { "fieldPath": "result", "order": "ASCENDING" },
         { "fieldPath": "actionUntil", "order": "ASCENDING" }
@@ -910,6 +950,24 @@
       "indexes": []
     },
     {
+      "collectionGroup": "heldReplies",
+      "fieldPath": "expiresAt",
+      "indexes": [
+        { "order": "ASCENDING", "queryScope": "COLLECTION" },
+        { "order": "DESCENDING", "queryScope": "COLLECTION" },
+        { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+      ]
+    },
+    {
+      "collectionGroup": "changes",
+      "fieldPath": "at",
+      "indexes": [
+        { "order": "ASCENDING", "queryScope": "COLLECTION" },
+        { "order": "DESCENDING", "queryScope": "COLLECTION" },
+        { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+      ]
+    },
+    {
       "collectionGroup": "executionReceipts",
       "fieldPath": "response",
       "indexes": []
@@ -1020,6 +1078,16 @@
       "indexes": []
     },
     {
+      "collectionGroup": "inboxFoldJobs",
+      "fieldPath": "expiresAt",
+      "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION" }]
+    },
+    {
+      "collectionGroup": "inboxJobs",
+      "fieldPath": "state",
+      "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }]
+    },
+    {
       "collectionGroup": "inboxSignals",
       "fieldPath": "*",
       "indexes": []
@@ -1096,6 +1164,11 @@
       "fieldPath": "expiresAt",
       "ttl": true,
       "indexes": []
+    },
+    {
+      "collectionGroup": "inboxReadBatches",
+      "fieldPath": "state",
+      "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }]
     },
     {
       "collectionGroup": "datasetAgentTurns",

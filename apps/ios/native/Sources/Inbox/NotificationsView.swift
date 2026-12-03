@@ -37,6 +37,7 @@ struct NotificationsView: View {
             }
             .listStyle(.plain)
             .navigationTitle("notifications_title")
+            .mainDrawerToolbar()
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("settings_title_main", systemImage: "gearshape") {
@@ -49,7 +50,7 @@ struct NotificationsView: View {
             .refreshable { notifications.changed() }
             .accessibilityIdentifier("notifications.list")
         }
-        .onAppear { notifications.show(true) }
+        .onChange(of: navigation.selectedTab, initial: true) { _, tab in notifications.show(tab == .notifications) }
         .onDisappear { notifications.show(false) }
     }
 

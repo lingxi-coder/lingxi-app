@@ -922,104 +922,15 @@ final class LingxiCodeUITests: XCTestCase {
         app.buttons["composer.stop"].tap()
     }
 
-    /// The drawer supports edge opening while leaving the chat visible.
-    func testEdgeSwipeOpensTheSidebar() {
-        XCTAssertTrue(chatSurface.waitForExistence(timeout: 8), app.debugDescription)
-
-        let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
-        let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
-        origin.press(forDuration: 0.05, thenDragTo: target)
-
-        XCTAssertTrue(
-            app.buttons["drawer.entry.projects"].waitForExistence(timeout: 8),
-            app.debugDescription
-        )
-
-        app.buttons["drawer.close"].tap()
-        XCTAssertTrue(chatSurface.waitForExistence(timeout: 10), app.debugDescription)
-    }
-
-    func testCompactSidebarLeavesContentVisibleAndDismissesBySwipeAndBackdrop() {
+    func testWorkspaceSearchReturnsToTheConversationWithNativeBack() {
         openDrawer()
         let search = app.textFields["drawer.search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertLessThan(search.frame.maxX, app.frame.maxX - 44)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "iPhone-SwiftUI-drawer-open"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-
-        let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
-        let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5))
-        origin.press(forDuration: 0.05, thenDragTo: target)
-        XCTAssertTrue(waitUntilGone(app.buttons["drawer.close"], timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.buttons["drawer.open"].isHittable)
-
-        openDrawer()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
-        XCTAssertTrue(waitUntilGone(app.buttons["drawer.close"], timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.buttons["drawer.open"].isHittable)
-    }
-
-    func testCompactSidebarVerticalScrollDoesNotDismiss() {
-        openDrawer()
-        let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
-        let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-        origin.press(forDuration: 0.05, thenDragTo: target)
-        XCTAssertTrue(app.buttons["drawer.close"].isHittable, app.debugDescription)
-    }
-
-    func testCompactSidebarIgnoresSwipesStartingInsideTheConversation() {
-        let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
-        let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
-        origin.press(forDuration: 0.05, thenDragTo: target)
-        XCTAssertFalse(app.buttons["drawer.close"].exists, app.debugDescription)
-        XCTAssertTrue(app.buttons["drawer.open"].isHittable)
-    }
-
-    func testCompactSidebarShortDragSettlesBackOpen() {
-        openDrawer()
-        let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
-        let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5))
-        origin.press(forDuration: 0.05, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.4)
-        XCTAssertTrue(app.buttons["drawer.close"].isHittable, app.debugDescription)
-        app.buttons["drawer.close"].tap()
-        XCTAssertTrue(waitUntilGone(app.buttons["drawer.close"], timeout: 5))
-    }
-
-    func testCompactSidebarClosingDismissesSearchKeyboard() {
-        openDrawer()
-        let search = app.textFields["drawer.search"]
         search.tap()
-        search.typeText("drawer search")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        app.buttons["drawer.close"].tap()
-        XCTAssertTrue(waitUntilGone(app.keyboards.firstMatch, timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.buttons["drawer.open"].isHittable)
-    }
-
-    func testCompactSidebarAdaptsToRotationWhileOpen() {
-        openDrawer()
-        defer { XCUIDevice.shared.orientation = .portrait }
-        XCUIDevice.shared.orientation = .landscapeLeft
-        let search = app.textFields["drawer.search"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertLessThan(search.frame.maxX, app.frame.maxX - 44)
-        XCTAssertTrue(app.buttons["drawer.close"].isHittable)
-        app.buttons["drawer.close"].tap()
-        XCTAssertTrue(waitUntilGone(app.buttons["drawer.close"], timeout: 5))
-    }
-
-    func testCompactSidebarHasAnExplicitCloseControl() {
-        openDrawer()
-
-        let close = app.buttons["drawer.close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(close.label, "关闭侧栏")
-        close.tap()
-
-        XCTAssertTrue(chatSurface.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(waitUntilGone(close, timeout: 5), app.debugDescription)
+        search.typeText("workspace search")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(chatSurface.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(waitUntilGone(app.keyboards.firstMatch, timeout: 5))
     }
 
     /// Closing the container and navigating in the same update must retain
@@ -1029,7 +940,7 @@ final class LingxiCodeUITests: XCTestCase {
         app.openSettingsTab()
         XCTAssertTrue(app.staticTexts["设置"].waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(app.buttons["settings.close"].exists)
-        app.tabButton(.chats).tap()
+        app.buttons["settings.done"].tap()
         XCTAssertTrue(chatSurface.waitForExistence(timeout: 10), app.debugDescription)
 
         // Terminal — a push onto the detail column's stack, i.e. the one route
@@ -1040,7 +951,9 @@ final class LingxiCodeUITests: XCTestCase {
             app.descendants(matching: .any)["terminal.root"].waitForExistence(timeout: 15),
             app.debugDescription
         )
-        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["drawer.terminal"].waitForExistence(timeout: 10), app.debugDescription)
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(chatSurface.waitForExistence(timeout: 10), app.debugDescription)
     }
 
@@ -1125,8 +1038,7 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(settingsBack.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(waitUntilHittable(settingsBack, timeout: 5), app.debugDescription)
         settingsBack.tap()
-        XCTAssertFalse(app.buttons["settings.close"].exists)
-        app.tabButton(.chats).tap()
+        XCTAssertTrue(chatSurface.waitForExistence(timeout: 10), app.debugDescription)
         openDrawer()
         // Scheduled tasks are an unconditional sidebar entry, so what this leg
         // can honestly pin is that the provider round-trip leaves the sidebar

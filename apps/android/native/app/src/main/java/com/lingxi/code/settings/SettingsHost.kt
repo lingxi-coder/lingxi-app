@@ -598,7 +598,8 @@ private fun SettingsTopBar(title: String, showBack: Boolean, onBack: () -> Unit)
         title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         modifier = Modifier.testTag(SettingsTags.TOP_BAR),
         navigationIcon = {
-            if (showBack) androidx.compose.material3.IconButton(onClick = onBack, modifier = Modifier.testTag(SettingsTags.BACK)) {
+            if (!showBack) com.lingxi.code.tabs.MainDrawerButton()
+            else androidx.compose.material3.IconButton(onClick = onBack, modifier = Modifier.testTag(SettingsTags.BACK)) {
                 androidx.compose.material3.Icon(
                     androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.onboarding_back))

@@ -3785,4 +3785,8 @@
     <string name="teams_settings_open_channel">チャンネルを開く</string>
     <string name="teams_settings_request_channel">参加を申請</string>
     <string name="teams_settings_leave_channel">チャンネルから退出</string>
+    <string name="drawer_teams_home">チームホーム</string>
+    <string name="drawer_remote_controllers">リモートコントローラー</string>
+    <string name="drawer_cron">定期タスク</string>
+    <string name="drawer_notification">通知</string>
 </resources>

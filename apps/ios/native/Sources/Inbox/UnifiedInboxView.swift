@@ -4,8 +4,9 @@ struct UnifiedInboxView: View {
     @Environment(InboxStore.self) private var inbox
     @Environment(TeamsWorkspace.self) private var teams
     let open: (InboxRow) -> Void
-    let openProjects: () -> Void
-    var openSettings: (() -> Void)? = nil
+    let openWorkspace: () -> Void
+    let newConversation: () -> Void
+    let openTeams: () -> Void
 
     @State private var selection: Set<String> = []
     @State private var selecting = false
@@ -81,11 +82,13 @@ struct UnifiedInboxView: View {
                         Text("inbox_attention").tag(InboxFilter.attention)
                     }
                     .accessibilityIdentifier("inbox.filter")
-                    Button("drawer_entry_projects", systemImage: "folder") {
+                    Button("chat_new_conversation", systemImage: "square.and.pencil", action: newConversation)
+                        .accessibilityIdentifier("inbox.new-conversation")
+                    Button("session_details_workspace", systemImage: "folder") {
                         closeSearch()
-                        openProjects()
+                        openWorkspace()
                     }
-                    .accessibilityIdentifier("inbox.open-projects")
+                    .accessibilityIdentifier("inbox.workspace")
                     Button(selecting ? "inbox_select_done" : "inbox_select") {
                         selecting.toggle()
                         selection = []
@@ -100,10 +103,14 @@ struct UnifiedInboxView: View {
                     if inbox.uid != nil { Button("inbox_settings", systemImage: "gearshape") { options = true } }
                 }
                 .accessibilityIdentifier("inbox.options")
-                if let openSettings {
-                    Button("settings_title_main", systemImage: "gearshape", action: openSettings)
-                        .labelStyle(.iconOnly).accessibilityIdentifier("settings.gear")
+                Button(action: openTeams) {
+                    HStack(spacing: 4) {
+                        Text("teams_title")
+                        if let count = TabLogic.tabBadgeText(teams.totalUnread.count) { Text(count).font(.caption) }
+                        else if teams.totalUnread.manual { Image(systemName: "circle.fill").font(.caption2) }
+                    }
                 }
+                .accessibilityIdentifier("inbox.teams")
                 Button {
                     if searchOpen { closeSearch() }
                     else { searchOpen = true }

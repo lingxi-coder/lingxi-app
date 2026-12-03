@@ -44,6 +44,17 @@ final class TranscriptInteractionUITests: XCTestCase {
         XCTAssertFalse(jump.exists, file: file, line: line)
     }
 
+    func testStreamingConversationKeepsAdvancingAcrossSettings() {
+        startStreaming()
+        let before = tail.label
+        XCTAssertTrue(app.buttons["composer.stop"].exists)
+        app.buttons["settings.gear"].tap()
+        let done = app.buttons["settings.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        done.tap()
+        XCTAssertTrue(waitUntil { self.tail.exists && self.tail.label != before }, app.debugDescription)
+    }
+
     func testStreamingReplyFollowsThroughKeyboardOpenAndCloseWithoutStealingDraft() {
         startStreaming()
         assertTailVisible()

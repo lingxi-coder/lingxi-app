@@ -92,6 +92,8 @@ fun CronScreen(
     projectStore: com.lingxi.code.project.ProjectStore? = null,
     onOpenSession: (CronRunRecord) -> Unit = {},
     vm: CronManagementViewModel = viewModel(),
+    onDetailChanged: (Boolean) -> Unit = {},
+    draftDirty: androidx.compose.runtime.MutableState<Boolean>? = null,
 ) {
     val state by vm.state.collectAsState()
     val modelState = engineSource?.modelState?.collectAsState()?.value
@@ -113,9 +115,11 @@ fun CronScreen(
     var formMode by rememberSaveable { mutableStateOf<String?>(null) }
     var owners by remember { mutableStateOf<Map<String, com.lingxi.code.project.ScopeStateStore.SessionOwner>>(emptyMap()) }
     val automation = CronAutomation(metadata)
-    var dirty by rememberSaveable { mutableStateOf(false) }
+    val dirtyState: androidx.compose.runtime.MutableState<Boolean> = draftDirty ?: rememberSaveable { mutableStateOf(false) }
+    var dirty by dirtyState
     var discardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var selectedRunId by rememberSaveable(initialRunId) { mutableStateOf(initialRunId) }
+    LaunchedEffect(detail, selectedRunId) { onDetailChanged(detail || selectedRunId != null) }
     var formError by remember { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
     var appliedInitialTask by rememberSaveable(initialTaskKey) { mutableStateOf(false) }
@@ -187,18 +191,16 @@ fun CronScreen(
         }
     }
     discardAction?.let { action ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { discardAction = null },
-            title = { Text(stringResource(R.string.cron_discard_title)) },
-            text = { Text(stringResource(R.string.cron_discard_body)) },
-            confirmButton = { Button(onClick = { discardAction = null; dirty = false; action() }) { Text(stringResource(R.string.cron_discard)) } },
-            dismissButton = { OutlinedButton(onClick = { discardAction = null }) { Text(stringResource(R.string.cron_keep_editing)) } },
+        ConfirmDiscardCronChanges(
+            onDiscard = { discardAction = null; dirty = false; action() },
+            onKeepEditing = { discardAction = null },
         )
     }
     // The settings host renders this page inside a scrolling Box, which
     // STACKS its children — without an explicit Column the run history,
     // divider, banners and notices draw on top of the task list.
     Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
+        androidx.activity.compose.BackHandler(enabled = !detail && selectedRunId != null) { selectedRunId = null }
         androidx.activity.compose.BackHandler(enabled = detail) { navigate { detail = false } }
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
             val wide = maxWidth >= 760.dp
@@ -669,4 +671,15 @@ private fun cronReasoningLabel(value: String): String {
         else -> "automatic"
     }
     return com.lingxi.code.conversation.effortLabel(id)
+}
+
+@Composable
+internal fun ConfirmDiscardCronChanges(onDiscard: () -> Unit, onKeepEditing: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onKeepEditing,
+        title = { Text(stringResource(R.string.cron_discard_title)) },
+        text = { Text(stringResource(R.string.cron_discard_body)) },
+        confirmButton = { Button(onClick = onDiscard) { Text(stringResource(R.string.cron_discard)) } },
+        dismissButton = { OutlinedButton(onClick = onKeepEditing) { Text(stringResource(R.string.cron_keep_editing)) } },
+    )
 }

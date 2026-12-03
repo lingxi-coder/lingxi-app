@@ -45,6 +45,7 @@ internal fun NotificationsScreen(
     Surface(modifier.fillMaxSize().testTag("notifications.root")) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                com.lingxi.code.tabs.MainDrawerButton()
                 Text(stringResource(R.string.notifications_title), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 NotificationsSettingsButton(onSettings)
             }

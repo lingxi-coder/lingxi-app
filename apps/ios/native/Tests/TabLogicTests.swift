@@ -2,40 +2,17 @@ import XCTest
 
 @testable import LingxiCode
 
-/// Spec §8.6 shell logic against the shared vectors (`mobile.tabBarVisible`, `.tabForLink`,
+/// Spec §8.6 shell logic against the shared vectors (`mobile.drawerAvailable`, `.tabForLink`,
 /// `.tabBadgeText`, `.botsBadgeCount`, `.settingsJump`, and `links.tabForLink` of the Friends vectors).
 /// Android runs the same rows in `TabLogicTest`.
 final class TabLogicTests: XCTestCase {
-    func testTabBarVisibleMatchesTheSharedRows() throws {
-        let rows = try MobileVectors.rows("mobile", "tabBarVisible")
-        XCTAssertEqual(rows.count, 8)
-        for row in rows {
-            let tab = try XCTUnwrap(AppTab(rawValue: row["selectedTab"] as? String ?? ""))
-            let visible = TabLogic.tabBarVisible(
-                wide: try XCTUnwrap(row["wide"] as? Bool),
-                depth: try XCTUnwrap(row["depth"] as? Int),
-                keyboardVisible: try XCTUnwrap(row["keyboardVisible"] as? Bool),
-                drawerOpen: try XCTUnwrap(row["drawerOpen"] as? Bool),
-                selectedTab: tab,
-                overlayOpen: try XCTUnwrap(row["overlayOpen"] as? Bool)
-            )
-            XCTAssertEqual(visible, row["expect"] as? Bool, "\(row)")
+    func testOnlyPrimaryRootsOfferTheCompactDrawer() throws {
+        for row in try MobileVectors.rows("mobile", "drawerAvailable") {
+            let tab = try XCTUnwrap(AppTab(rawValue: row["tab"] as? String ?? ""))
+            let result = TabLogic.drawerAvailable(tab: tab, depth: try XCTUnwrap(row["depth"] as? Int),
+                messagesRoot: try XCTUnwrap(row["messagesRoot"] as? Bool), covered: try XCTUnwrap(row["covered"] as? Bool))
+            XCTAssertEqual(result, row["expect"] as? Bool, "\(row)")
         }
-    }
-
-    func testTheDrawerRuleOnlyAppliesToTheChatsTab() {
-        for tab in AppTab.allCases {
-            let visible = TabLogic.tabBarVisible(
-                wide: false, depth: 0, keyboardVisible: false, drawerOpen: true, selectedTab: tab, overlayOpen: false
-            )
-            XCTAssertEqual(visible, tab != .chats, "\(tab)")
-        }
-    }
-
-    func testAnOverlayHidesTheBarEvenOnWideLayouts() {
-        XCTAssertFalse(TabLogic.tabBarVisible(
-            wide: true, depth: 0, keyboardVisible: false, drawerOpen: false, selectedTab: .chats, overlayOpen: true
-        ))
     }
 
     func testTabForLinkMatchesTheSharedRows() throws {
@@ -57,8 +34,9 @@ final class TabLogicTests: XCTestCase {
         }
     }
 
-    func testThePrimaryTabsPlaceNotificationsAfterChats() {
-        XCTAssertEqual(AppTab.destinations, [.chats, .notifications, .bots, .teams, .friends])
+    func testDrawerOrderAndLegacySelection() {
+        XCTAssertEqual(AppTab.destinations, [.chats, .projects, .teams, .friends, .bots, .cron, .notifications, .settings])
+        XCTAssertEqual(AppTab(rawValue: "teams"), .teams)
     }
 
     func testLinkTargetsMapToTabs() {
@@ -76,15 +54,15 @@ final class TabLogicTests: XCTestCase {
         let urls: [(String, LinkTarget)] = [
             ("lingxi://session/abc?mode=code", .chats),
             ("lingxi://new", .chats),
-            ("lingxi://project/p1", .chats),
+            ("lingxi://project/p1", .projects),
             ("lingxi://settings/account", .settings),
             ("lingxi://provider/p1", .settings),
             ("lingxi://extensions/mcp/x", .settings),
             ("lingxi://terminal/interactive", .chats),
             ("lingxi://apps/a1", .chats),
             ("lingxi://market/m1", .chats),
-            ("lingxi://cron/job/j1", .chats),
-            ("lingxi://cron/run/r1", .chats),
+            ("lingxi://cron/job/j1", .cron),
+            ("lingxi://cron/run/r1", .cron),
             ("lingxi://runtime/agent/r1", .chats),
             ("lingxi://remote/host1/session1", .bots),
             ("lingxi://team/inbox", .teams),

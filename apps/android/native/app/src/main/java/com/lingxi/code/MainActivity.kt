@@ -293,10 +293,28 @@ class MainActivity : ComponentActivity() {
             // stay overlays above it.
             val tabState = rememberTabShellState()
             var inboxOpen by rememberSaveable { mutableStateOf(true) }
-            var inboxProjectsRequest by rememberSaveable { mutableIntStateOf(0) }
+            var workspaceRequest by rememberSaveable { mutableIntStateOf(0) }
+            var conversationOrigin by rememberSaveable { mutableStateOf<String?>(null) }
+            fun showMessages() {
+                conversationOrigin = null
+                inboxOpen = true
+                tabState.onTabClick(AppTab.Chats)
+            }
+            fun leaveConversation() {
+                val origin = AppTab.fromKey(conversationOrigin)
+                conversationOrigin = null
+                inboxOpen = true
+                tabState.select(origin ?: AppTab.Chats)
+            }
             val requestedInboxLaunch by pendingInboxLaunch.collectAsState()
             val inboxAlert by inbox.alert.collectAsState()
             val inboxAccount by inbox.state.collectAsState()
+            // A new owner must be admitted before the composer becomes reachable.
+            val newChatAccount = inboxAccount.uid
+            var pendingNewChat by remember(newChatAccount, tabState.selected, inboxOpen) { mutableStateOf<Long?>(null) }
+            fun canOpenNewChat(revision: Long) = pendingNewChat == revision && inboxOpen &&
+                tabState.selected == AppTab.Chats && tabState.selectionRevision == revision &&
+                inbox.state.value.uid == newChatAccount
             val queueInboxLaunch: (String) -> Unit = { id -> pendingInboxLaunch.value = NotificationLaunch.Request(id, inboxAccount.uid) }
             val notificationCount by inbox.notifications.count.collectAsState()
             val notificationPreviewLease by inbox.notifications.previewLease.collectAsState()
@@ -366,7 +384,7 @@ class MainActivity : ComponentActivity() {
                         if (entry.result == "pending") tabState.requestFriends(com.lingxi.code.friends.FriendLink.Offer(entry.offerId))
                         else if (entry.result == "accepted") {
                             com.lingxi.code.teams.TeamsWorkspace.get(applicationContext).selectTeam(entry.offerId)
-                            tabState.select(AppTab.Teams)
+                            tabState.selectTeamRoute()
                         }
                         return@LaunchedEffect
                     }
@@ -518,6 +536,7 @@ class MainActivity : ComponentActivity() {
             }
             LaunchedEffect(requestedConversationLaunch) {
                 if (requestedConversationLaunch != null) {
+                    conversationOrigin = null
                     inboxOpen = false
                     tabState.select(AppTab.Chats)
                     terminalOpen = false
@@ -583,7 +602,7 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(requestedFeatureLink, pendingProjectSwitch) {
-                if (requestedFeatureLink != null || pendingProjectSwitch != null) inboxOpen = false
+                if (requestedFeatureLink?.let { TabLogic.tabForLink(it.route).tab == AppTab.Chats } == true || pendingProjectSwitch != null) inboxOpen = false
             }
             LaunchedEffect(inboxOpen) {
                 if (inboxOpen) tabState.reportChatsChrome(0, drawerOpen = false, fullScreenOverlay = false)
@@ -604,6 +623,8 @@ class MainActivity : ComponentActivity() {
                     ) {
                     MainTabShell(
                         state = tabState,
+                        messagesAtRoot = inboxOpen,
+                        onMessages = ::showMessages,
                         chatsBadge = inbox.badge,
                         notificationCount = notificationCount,
                         notifications = { body ->
@@ -615,7 +636,7 @@ class MainActivity : ComponentActivity() {
                         // Full-screen overlays drawn above the shell cover its bar (and rail).
                         overlayOpen = !prefs.setupDone || terminalOpen || pendingImport != null || botMarketHandoff != null,
                         chats = {
-                            com.lingxi.code.tabs.ChatsHost(active = !inboxOpen) {
+                            com.lingxi.code.tabs.ChatsHost(active = !inboxOpen || tabState.selected == AppTab.Projects || tabState.selected == AppTab.Cron) {
                             RootScreen(
                                 isDark = darkTheme,
                                 tabState = tabState,
@@ -649,11 +670,29 @@ class MainActivity : ComponentActivity() {
                                 onOpenTerminal = openTerminal,
                                 onOpenBotsTab = { tabState.select(AppTab.Bots) },
                                 onOpenScheduledSession = openScheduledSession,
-                                onChromeChanged = { pages, drawer, overlay -> if (!inboxOpen) tabState.reportChatsChrome(pages, drawer, overlay) },
+                                onChromeChanged = { pages, drawer, overlay -> if (!inboxOpen && tabState.selected == AppTab.Chats) tabState.reportChatsChrome(pages, drawer, overlay) },
                                 inbox = inbox,
                                 inboxOpen = inboxOpen || terminalOpen || !prefs.setupDone || pendingImport != null || botMarketHandoff != null,
-                                inboxProjectsRequest = inboxProjectsRequest,
-                                onOpenInbox = { inboxOpen = true },
+                                workspaceRequest = workspaceRequest,
+                                onOpenInbox = ::leaveConversation,
+                                newChatRequest = pendingNewChat,
+                                canOpenNewChat = ::canOpenNewChat,
+                                onNewChatResult = { revision, opened ->
+                                    if (canOpenNewChat(revision)) {
+                                        if (opened) {
+                                            conversationOrigin = null
+                                            inboxOpen = false
+                                        } else {
+                                            android.widget.Toast.makeText(applicationContext, R.string.chat_new_session_failed, android.widget.Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                    if (pendingNewChat == revision) pendingNewChat = null
+                                },
+                                onShowProjectConversation = {
+                                    conversationOrigin = AppTab.Projects.key
+                                    inboxOpen = false
+                                    tabState.select(AppTab.Chats)
+                                },
                                 onOpenInboxAlert = queueInboxLaunch,
                                 modelSetupRequired = settingsState.needsLlmSetup,
                                 assistantName = prefs.assistantName,
@@ -680,13 +719,19 @@ class MainActivity : ComponentActivity() {
                                 onConversationLaunchHandled = { pendingConversationLaunch.value = null },
                             )
                             }
-                            val canCloseThread = !inboxOpen && tabState.depthOf(AppTab.Chats) == 0 && !tabState.chatsDrawerOpen &&
+                            val canCloseThread = tabState.selected == AppTab.Chats && !inboxOpen && tabState.depthOf(AppTab.Chats) == 0 && !tabState.chatsDrawerOpen &&
                                 !tabState.chatsFullScreenOverlay && !terminalOpen && prefs.setupDone && !deepLinkBlocked
-                            androidx.activity.compose.BackHandler(enabled = canCloseThread) { inboxOpen = true }
-                            if (inboxOpen) InboxScreen(inbox, openInboxRow, onOpenProjects = {
-                                inboxOpen = false
-                                inboxProjectsRequest++
-                            }, onOpenSettings = { tabState.openSettings(SettingsRoutes.MAIN, AppTab.Chats) })
+                            androidx.activity.compose.BackHandler(enabled = canCloseThread) { leaveConversation() }
+                            com.lingxi.code.inbox.AccountInboxViewState(
+                                uid = inboxAccount.uid, visible = inboxOpen && tabState.selected == AppTab.Chats,
+                            ) {
+                                InboxScreen(inbox, openInboxRow,
+                                    onOpenWorkspace = { inboxOpen = false; workspaceRequest++ },
+                                    onNewChat = { if (pendingNewChat == null) pendingNewChat = tabState.selectionRevision },
+                                    newChatEnabled = pendingNewChat == null,
+                                    onTeams = { tabState.openTeamsHome(fromMessages = true) },
+                                )
+                            }
                         },
                         settings = { body ->
                             SettingsTab(

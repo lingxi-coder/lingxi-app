@@ -8,6 +8,7 @@ import SwiftUI
 /// Over a workspace pinned to a friendship (`workspace.pair`, docs/FRIENDS-CLIENTS.md D9) it is a friend's chat: the
 /// header is the friend, and the details button and the platform notice are left out. Everything else is the same.
 struct TeamConversationView: View {
+    @Environment(\.mainSectionIsActive) private var sectionActive
     @Environment(TeamsWorkspace.self) private var workspace
     @Environment(InboxStore.self) private var inbox
     @Environment(\.scenePhase) private var scenePhase
@@ -99,11 +100,15 @@ struct TeamConversationView: View {
         }
         .environment(\.inboxSourceCoverage, sourceCoverage)
         .navigationBarTitleDisplayMode(.inline)
-        .hidesTabBarWhenPushed(in: workspace.pair == nil ? .teams : .friends)
+
         // The model is replaced when the team or its membership generation changes; the new one must open this thread.
         .task(id: ThreadVisibility(model: workspace.messaging.map(ObjectIdentifier.init), visible: selectedTabIsVisible)) {
             if selectedTabIsVisible { workspace.openConversation(conversationID) }
             else if workspace.messaging?.selected == conversationID { workspace.openConversation("") }
+        }
+        .onMainSectionHidden {
+            voice?.close()
+            composerFocused = false
         }
         .onAppear {
             if !draftLoaded || ownedDraftKey != workspace.draftKey(conversationID) { loadDraft() }
@@ -160,7 +165,7 @@ struct TeamConversationView: View {
         let visible: Bool
     }
 
-    private var selectedTabIsVisible: Bool { navigation.tabs.selected == (workspace.pair == nil ? .teams : .friends) }
+    private var selectedTabIsVisible: Bool { sectionActive && navigation.tabs.selected == (workspace.pair == nil ? .teams : .friends) }
 
     private var activeInboxRef: InboxRef? {
         guard selectedTabIsVisible, !sourceCovered, !sourceCoverage.isCovered,
@@ -269,7 +274,9 @@ struct TeamConversationView: View {
                 postsMode: conversation.kind == "channel" && conversation.channelPosting.mode == "posts",
                 postReply: openPostID != nil,
                 files: carrying ? workspace.files(for: conversationID) : [], refusals: carrying ? workspace.refusals(for: conversationID) : [],
-                onChooseFiles: carrying ? { workspace.addFiles($0, to: conversationID) } : nil,
+                onChooseFiles: carrying ? { files in
+                    if selectedTabIsVisible { workspace.addFiles(files, to: conversationID) }
+                } : nil,
                 onRemoveFile: { workspace.removeFile($0, from: conversationID) },
                 onRetryFile: { workspace.retryFile($0, in: conversationID) }, onDismissRefusals: { workspace.dismissRefusals(for: conversationID) },
                 onAddData: canShareResources ? { showDataset = true } : nil,
@@ -896,6 +903,7 @@ struct TeamConversationView: View {
     /// box of the conversation they were spoken in, for the viewer to read, change and send; they are never sent
     /// from here, and ones that arrive after the account, the team or the membership changed are dropped.
     private func toggleVoice() {
+        guard selectedTabIsVisible else { return }
         let controller = voice ?? VoiceInteractionController()
         voice = controller
         switch controller.capturePhase {
@@ -903,7 +911,7 @@ struct TeamConversationView: View {
             let key = workspace.draftKey(conversationID)
             composerFocused = false
             controller.startDictation { heard in
-                guard workspace.draftKey(conversationID) == key else { return }
+                guard selectedTabIsVisible, workspace.draftKey(conversationID) == key else { return }
                 let next = TeamsComposeLogic.appendingTranscript(heard, to: draft.text)
                 // Dictation appends to this draft, so any existing ranges stay at their offsets.
                 draft.text = next

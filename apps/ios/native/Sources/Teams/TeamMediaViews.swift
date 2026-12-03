@@ -159,6 +159,7 @@ final class TeamVoiceCapture {
 }
 
 struct TeamVoiceButton: View {
+    @Environment(\.mainSectionIsActive) private var sectionActive
     @Environment(\.scenePhase) private var scene
     @Environment(\.theme) private var theme
     let disabled: Bool
@@ -191,6 +192,7 @@ struct TeamVoiceButton: View {
             .accessibilityIdentifier("teams.composer.voice-message")
             if let problem { Text(LocalizedStringKey(problem)).font(.caption2).foregroundStyle(.orange) }
         }
+        .onMainSectionHidden(perform: cancel)
         .onDisappear(perform: cancel)
         .onChange(of: scene) { _, phase in if phase == .background { cancel() } }
     }
@@ -201,7 +203,7 @@ struct TeamVoiceButton: View {
             Task { await capture.stop() }
             return
         }
-        guard capture == nil else { return }
+        guard sectionActive, capture == nil else { return }
         problem = nil
         let selected = TeamVoiceCapture()
         capture = selected
@@ -216,7 +218,7 @@ struct TeamVoiceButton: View {
                 }
             }
             do {
-                let wav = try await selected.record { began = Date() }
+                let wav = try await selected.record { if capture === selected { began = Date() } }
                 guard capture === selected, !Task.isCancelled else { return }
                 onFile(TeamChosenFile(name: String(localized: "teams_media_voice") + " \(UUID().uuidString.prefix(8)).wav", type: "audio/wav", data: wav))
             } catch AudioServiceFailure.permissionDenied {

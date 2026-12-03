@@ -21,6 +21,21 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TabShellStateTest {
+    @Test fun drawerTeamsResetsPendingTargetsAndPreservesTheMessagesShortcut() {
+        val state = TabShellState()
+        state.requestTeams("INVITE")
+        state.openTeamsHome()
+        assertEquals(AppTab.Teams, state.selected)
+        assertNull(state.teamsJoinCode)
+        assertTrue(state.teamsHomeRequested)
+        assertFalse(state.teamsFromMessages)
+        state.openTeamsHome(fromMessages = true)
+        assertTrue(state.teamsFromMessages)
+        state.openTeamLink(com.lingxi.code.teams.TeamShareLinks.Request.Conversation("team", "conversation"))
+        assertFalse(state.teamsHomeRequested)
+        assertFalse(state.teamsFromMessages)
+    }
+
     @Test
     fun everySelectionRouteInvalidatesThePreviousPresentation() {
         val state = TabShellState()
@@ -254,7 +269,7 @@ class TabShellStateTest {
         val state = TabShellState()
         state.requestFriends(FriendLink.Add("aB0_aB0_aB0_aB0_aB0_aB0_aB0_aB0-"))
 
-        // Only the selected tab and the Settings origin are saved (D8: a pending friend link lives in memory only).
+        // Only tab navigation is saved (D8: a pending friend link lives in memory only).
         val saved = with(TabShellState.Saver) { SaverScope { true }.save(state) }.toString()
         assertEquals("[friends, ]", saved)
         assertFalse(saved.contains("aB0_"))

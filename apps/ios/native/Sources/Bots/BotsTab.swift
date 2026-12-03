@@ -9,11 +9,11 @@ struct BotsTab: View {
         #if canImport(harness_runtimeFFI)
         RemoteControlView(openAccount: { navigation.showSettings(.account, origin: .bots) })
         #else
-        ContentUnavailableView {
-            Label("remote_bots", systemImage: "cpu")
+        NavigationStack { ContentUnavailableView {
+            Label("drawer_remote_controllers", systemImage: "desktopcomputer")
         } description: {
             Text("chat_engine_unavailable")
-        }
+        }.mainDrawerToolbar() }
         #endif
     }
 }

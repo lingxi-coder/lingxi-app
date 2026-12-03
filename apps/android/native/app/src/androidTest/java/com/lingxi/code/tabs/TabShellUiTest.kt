@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -90,6 +91,11 @@ class TabShellUiTest {
     private val botsBadge = MutableStateFlow(0)
     private val teamsBadge = MutableStateFlow(ConversationUnread(0))
     private val friendsBadge = MutableStateFlow(0)
+    private val firstTeam = com.lingxi.code.teams.TeamSummary("alpha", "Alpha", 3, "member", 1)
+    private val secondTeam = com.lingxi.code.teams.TeamSummary("beta", "Beta", 2, "member", 2)
+    private var directory by mutableStateOf(com.lingxi.code.teams.TeamsState(
+        uid = "test-user", teams = listOf(firstTeam, secondTeam), selectedId = firstTeam.id, loaded = true,
+    ))
     private var widthDp by mutableStateOf(PHONE_WIDTH)
     private var overlayOpen by mutableStateOf(false)
 
@@ -114,15 +120,24 @@ class TabShellUiTest {
                             overlayOpen = overlayOpen,
                             chats = {
                                 Column {
+                                    MainDrawerButton()
+                                    Button(onClick = { shell.select(AppTab.Teams) }, modifier = Modifier.testTag("inbox.teams")) { Text("Teams") }
                                     com.lingxi.code.inbox.NotificationsSettingsButton {
                                         shell.openSettings(SettingsRoutes.MAIN, AppTab.Chats)
                                     }
                                     StandInChats(shell, log)
                                 }
                             },
+                            notifications = { StandInTab(AppTab.Notifications, it, log) },
                             settings = { StandInTab(AppTab.Settings, it, log) },
                             bots = { StandInTab(AppTab.Bots, it, log) },
                             teams = { StandInTab(AppTab.Teams, it, log) },
+                            drawerTeams = { active, openHome ->
+                                DrawerTeamRows(directory, emptyMap(), active, openHome) { team ->
+                                    directory = directory.copy(selectedId = team.id)
+                                    openHome()
+                                }
+                            },
                             friends = { StandInTab(AppTab.Friends, it, log) },
                             botsBadge = botsBadge,
                             teamsBadge = teamsBadge,
@@ -141,7 +156,15 @@ class TabShellUiTest {
     }
 
     private fun tap(tab: AppTab) {
-        rule.onNodeWithTag(UiTags.tab(tab.key)).performClick()
+        if (widthDp < WideBreakpoint) rule.onNodeWithTag("navigation.open").performClick()
+        if (tab == AppTab.Teams) {
+            if (rule.onAllNodesWithTag("navigation.teams.home").fetchSemanticsNodes().isEmpty()) {
+                rule.onNodeWithTag(UiTags.tab("teams")).performClick()
+            }
+            rule.onNodeWithTag("navigation.teams.home").performClick()
+        } else {
+            rule.onNodeWithTag(UiTags.tab(tab.key)).performClick()
+        }
         rule.waitForIdle()
     }
 
@@ -151,186 +174,58 @@ class TabShellUiTest {
         rule.waitForIdle()
     }
 
-    private fun bounds(tag: String) = rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
-
-    private fun navigationBarInsetPx(): Int = rule.runOnUiThread {
-        ViewCompat.getRootWindowInsets(rule.activity.window.decorView)
-            ?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
-    }
-
-    private fun imeVisible(): Boolean = rule.runOnUiThread {
-        ViewCompat.getRootWindowInsets(rule.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
-    }
-
-    private fun setIme(visible: Boolean) = rule.runOnUiThread {
-        val controller = WindowCompat.getInsetsController(rule.activity.window, rule.activity.window.decorView)
-        if (visible) controller.show(WindowInsetsCompat.Type.ime()) else controller.hide(WindowInsetsCompat.Type.ime())
-    }
-
     private fun assertBarShown() {
-        rule.onNodeWithTag(UiTags.TABS_BAR).assertIsDisplayed()
-        rule.onNodeWithTag(UiTags.TABS_RAIL).assertDoesNotExist()
+        rule.onNodeWithTag(if (widthDp < WideBreakpoint) "navigation.open" else "navigation.drawer").assertIsDisplayed()
     }
 
     private fun assertNoBar() {
-        rule.onNodeWithTag(UiTags.TABS_BAR).assertDoesNotExist()
+        rule.onNodeWithTag("navigation.open").assertDoesNotExist()
     }
 
     private fun assertSelected(tab: AppTab) {
-        assertEquals(tab, rule.runOnUiThread { state.selected })
-        rule.onNodeWithTag(UiTags.tab(tab.key)).assertIsSelected()
+        assertEquals(tab, rule.runOnIdle { state.selected })
+        if (widthDp >= WideBreakpoint) rule.onNodeWithTag(UiTags.tab(tab.key)).assertIsSelected()
     }
 
-    // --- the bar ----------------------------------------------------------------------------
-
-    @Test
-    fun phone_showsTheBarWithFiveTabsAndSwitchesBetweenThem() {
+    @Test fun compactDrawerOffersEightSectionsAndBackDismissesIt() {
         launch()
-
-        assertBarShown()
-        assertEquals(listOf("chats", "notifications", "bots", "teams", "friends"), AppTab.destinations.map { it.key })
+        rule.onNodeWithTag("navigation.open").performClick()
         AppTab.destinations.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
-        rule.onNodeWithTag(UiTags.tab("friends")).assertTextContains(rule.activity.getString(R.string.friends_title))
+        rule.onNodeWithTag("navigation.team.alpha").assertDoesNotExist()
+        pressBack()
         assertSelected(AppTab.Chats)
-
-        for (tab in listOf(AppTab.Bots, AppTab.Teams, AppTab.Friends, AppTab.Settings, AppTab.Chats)) {
-            tap(tab)
-            assertSelected(tab)
+        for (destination in AppTab.destinations) {
+            tap(destination)
+            assertSelected(destination)
             assertBarShown()
         }
     }
 
-    @Test
-    fun phone_hidesTheBarOnAPushedScreenAndBackBringsItBack() {
-        launch()
-        tap(AppTab.Bots)
-
-        rule.onNodeWithTag("bots.push").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("bots.depth").assertTextEquals("depth=1")
-        assertNoBar()
-
-        pressBack()
-        rule.onNodeWithTag("bots.depth").assertTextEquals("depth=0")
-        assertBarShown()
-        assertSelected(AppTab.Bots)
+    @Test fun drawerTeamListExpandsSwitchesTeamsAndFollowsMembershipChanges() {
+        launch(WIDE_WIDTH)
+        val header = rule.onNodeWithTag(UiTags.tab("teams"))
+        header.performClick()
+        rule.onNodeWithTag("navigation.team.alpha").assertIsDisplayed()
+        rule.onNodeWithTag("navigation.team.beta").performClick()
+        assertSelected(AppTab.Teams)
+        rule.onNodeWithTag("navigation.team.beta").assertIsSelected()
+        header.performClick()
+        rule.onNodeWithTag("navigation.team.beta").assertDoesNotExist()
+        header.performClick()
+        rule.runOnIdle { directory = directory.copy(teams = listOf(firstTeam)) }
+        rule.onNodeWithTag("navigation.team.beta").assertDoesNotExist()
+        rule.runOnIdle { directory = directory.copy(uid = null) }
+        rule.onNodeWithTag("navigation.team.alpha").assertDoesNotExist()
+        rule.onNodeWithTag("navigation.teams.home").assertIsDisplayed()
     }
 
-    @Test
-    fun phone_hidesTheBarWhileTheChatsDrawerIsOpenButOnlyOnChats() {
-        launch()
-
-        rule.onNodeWithTag("chats.drawer").performClick()
-        rule.waitForIdle()
-        assertNoBar()
-        rule.onNodeWithTag("chats.drawer").performClick()
-        rule.waitForIdle()
-        assertBarShown()
-
-        // A drawer left open behind another tab says nothing about that tab.
-        rule.runOnUiThread { state.reportChatsChrome(pushedPages = 0, drawerOpen = true, fullScreenOverlay = false) }
-        rule.runOnUiThread { state.select(AppTab.Bots) }
-        rule.waitForIdle()
+    @Test fun fullScreenOverlaysHideGlobalNavigation() {
+        launch(WIDE_WIDTH)
+        rule.runOnIdle { overlayOpen = true }
+        rule.onNodeWithTag("navigation.drawer").assertDoesNotExist()
+        rule.runOnIdle { overlayOpen = false }
         assertBarShown()
     }
-
-    @Test
-    fun fullScreenOverlaysHideTheBar() {
-        launch()
-
-        // One drawn above the shell (onboarding, the terminal, the import preview).
-        rule.runOnUiThread { overlayOpen = true }
-        rule.waitForIdle()
-        assertNoBar()
-        rule.runOnUiThread { overlayOpen = false }
-        rule.waitForIdle()
-        assertBarShown()
-
-        // One owned by Chats (a running app, the voice flow) covers the bar while Chats is showing.
-        rule.onNodeWithTag("chats.overlay").performClick()
-        rule.waitForIdle()
-        assertNoBar()
-        rule.runOnUiThread { state.select(AppTab.Teams) }
-        rule.waitForIdle()
-        assertBarShown()
-    }
-
-    @Test
-    fun badgesCountWaitingBotsAndUnreadTeamsAndFriendsCappedAt99() {
-        launch()
-        val bots = rule.activity.getString(R.string.remote_bot_waiting_fmt, 3)
-        val teams = rule.activity.getString(R.string.tabs_badge_unread_fmt, 120)
-        val friends = rule.activity.getString(R.string.tabs_badge_unread_fmt, 7)
-
-        rule.runOnUiThread { botsBadge.value = 3; teamsBadge.value = ConversationUnread(120); friendsBadge.value = 7 }
-        rule.waitForIdle()
-        rule.onNodeWithTag(UiTags.tab("bots")).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, bots))
-        rule.onNodeWithTag(UiTags.tab("teams")).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, teams))
-        // The Friends tab announces requests plus unread (D14); the other two counts do not leak into it.
-        rule.onNodeWithTag(UiTags.tab("friends")).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, friends))
-        // Chats and Settings never badge.
-        rule.onNodeWithTag(UiTags.tab("chats")).assert(!SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription))
-        rule.onNodeWithTag(UiTags.tab("settings")).assertDoesNotExist()
-
-        // The full count is announced, so a count past the cap is not cut to "99+" for the screen reader.
-        rule.runOnUiThread { friendsBadge.value = 105 }
-        rule.waitForIdle()
-        rule.onNodeWithTag(UiTags.tab("friends")).assert(
-            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, rule.activity.getString(R.string.tabs_badge_unread_fmt, 105)),
-        )
-
-        rule.runOnUiThread { teamsBadge.value = ConversationUnread(0, manual = true) }
-        rule.waitForIdle()
-        rule.onNodeWithTag(UiTags.tab("teams")).assert(
-            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, rule.activity.getString(R.string.inbox_unread)),
-        )
-        rule.onNodeWithText("1").assertDoesNotExist()
-
-        rule.runOnUiThread { botsBadge.value = 0; teamsBadge.value = ConversationUnread(0); friendsBadge.value = 0 }
-        rule.waitForIdle()
-        for (key in listOf("bots", "teams", "friends")) {
-            rule.onNodeWithTag(UiTags.tab(key)).assert(!SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription))
-        }
-    }
-
-    @Test
-    fun phone_hidesTheBarWhileTheKeyboardIsUp() {
-        launch(edgeToEdge = true)
-        assertBarShown()
-
-        rule.onNodeWithTag("chats.input").performClick()
-        setIme(visible = true)
-        val shown = runCatching { rule.waitUntil(5_000) { imeVisible() } }.isSuccess
-        assumeTrue("needs a soft keyboard on this device", shown)
-        rule.waitForIdle()
-        assertNoBar()
-
-        setIme(visible = false)
-        rule.waitUntil(5_000) { !imeVisible() }
-        // WindowInsetsCompat's visibility flag changes before the OEM hide animation's
-        // final zero inset reaches Compose. Wait for the resulting bar, not just the flag.
-        rule.waitUntil(5_000) { rule.onNodeWithTag(UiTags.TABS_BAR).isDisplayed() }
-        assertBarShown()
-    }
-
-    @Test
-    fun phone_theBarPadsTheNavigationBarInsetSoTheContentDoesNotPadItAgain() {
-        launch(edgeToEdge = true)
-        val inset = navigationBarInsetPx()
-        assumeTrue("needs a navigation-bar inset to tell the two cases apart", inset > 0)
-
-        // Bar shown: the probe sits flush on the bottom edge of the content, and that edge is the bar's top.
-        assertEquals(bounds("chats.root").bottom, bounds("chats.probe").bottom, 1f)
-        assertEquals(bounds("chats.root").bottom, bounds(UiTags.TABS_BAR).top, 1f)
-
-        // Bar hidden (a pushed page): the content pads the inset itself again.
-        rule.onNodeWithTag("chats.push").performClick()
-        rule.waitForIdle()
-        assertNoBar()
-        assertEquals(bounds("chats.root").bottom - inset, bounds("chats.probe").bottom, 1f)
-    }
-
-    // --- tab state --------------------------------------------------------------------------
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Test
@@ -350,16 +245,16 @@ class TabShellUiTest {
         }
         rule.onNodeWithText("visible teams").assertIsDisplayed()
         assertEquals("A cold hidden chat must not measure its title", 0, measures.get())
-        tap(AppTab.Chats)
+        rule.runOnIdle { state.select(AppTab.Chats) }
         rule.onNodeWithText("first chat title").assertIsDisplayed()
         assertTrue(measures.get() > 0)
-        tap(AppTab.Teams)
+        rule.runOnIdle { state.select(AppTab.Teams) }
         val before = measures.get()
         rule.runOnIdle { title = "Streaming changed this title while Teams is selected" }
         rule.waitForIdle()
         assertEquals("Hidden updates must stay out of layout", before, measures.get())
         rule.onNodeWithText("visible teams").assertIsDisplayed()
-        tap(AppTab.Chats)
+        rule.runOnIdle { state.select(AppTab.Chats) }
         rule.onNodeWithText("Streaming changed this title while Teams is selected").assertIsDisplayed()
     }
 
@@ -556,7 +451,7 @@ class TabShellUiTest {
         // Another tab selected by a link (the bar is hidden on a pushed screen), then back to Friends.
         rule.runOnUiThread { state.select(AppTab.Teams) }
         rule.waitForIdle()
-        assertBarShown()
+        pressBack()
         tap(AppTab.Friends)
         rule.onNodeWithTag("friends.depth").assertTextEquals("depth=1")
 
@@ -574,34 +469,13 @@ class TabShellUiTest {
 
     // --- the wide layout --------------------------------------------------------------------
 
-    @Test
-    fun wide_showsTheRailInsteadOfTheBar() {
-        launch(width = WIDE_WIDTH)
-
-        rule.onNodeWithTag(UiTags.TABS_RAIL).assertIsDisplayed()
-        rule.onNodeWithTag(UiTags.TABS_BAR).assertDoesNotExist()
-        AppTab.destinations.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
+    @Test fun wideSidebarRemainsAvailableInDetails() {
+        launch(WIDE_WIDTH)
         tap(AppTab.Bots)
-        assertSelected(AppTab.Bots)
-        rule.onNodeWithTag("bots.wide").assertTextEquals("wide=true")
+        rule.onNodeWithTag("bots.push").performClick()
+        assertBarShown()
         tap(AppTab.Friends)
         assertSelected(AppTab.Friends)
-        rule.onNodeWithTag("friends.wide").assertTextEquals("wide=true")
-    }
-
-    @Test
-    fun wide_keepsTheRailOnPushedScreensAndHidesItUnderOverlays() {
-        launch(width = WIDE_WIDTH)
-        tap(AppTab.Bots)
-
-        rule.onNodeWithTag("bots.push").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("bots.depth").assertTextEquals("depth=1")
-        rule.onNodeWithTag(UiTags.TABS_RAIL).assertIsDisplayed()
-
-        rule.runOnUiThread { overlayOpen = true }
-        rule.waitForIdle()
-        rule.onNodeWithTag(UiTags.TABS_RAIL).assertDoesNotExist()
     }
 
     @Test
@@ -623,43 +497,21 @@ class TabShellUiTest {
         rule.onNodeWithTag("chats.push").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("chats.pages").assertTextEquals("pages=1")
-        rule.onNodeWithTag(UiTags.TABS_RAIL).assertIsDisplayed()
+        rule.onNodeWithTag("navigation.drawer").assertIsDisplayed()
 
         tap(AppTab.Chats)
 
         rule.onNodeWithTag("chats.pages").assertTextEquals("pages=0")
     }
 
-    @Test
-    fun breakpointIs840dp() {
-        // The density is 0.5, so only even dp values are whole pixels: 838 is the last width below 840.
-        launch(width = 838.dp)
-        assertBarShown()
-        rule.onNodeWithTag("chats.wide").assertTextEquals("wide=false")
-
-        rule.runOnUiThread { widthDp = 840.dp }
-        rule.waitForIdle()
-        rule.onNodeWithTag(UiTags.TABS_RAIL).assertIsDisplayed()
-        rule.onNodeWithTag(UiTags.TABS_BAR).assertDoesNotExist()
-        rule.onNodeWithTag("chats.wide").assertTextEquals("wide=true")
-    }
-
-    @Test
-    fun crossingTheBreakpointKeepsChatsAndTheSelectedTab() {
-        launch()
+    @Test fun resizingPreservesTheDestinationAndTheLiveConversation() {
+        launch(838.dp)
         rule.onNodeWithTag("chats.draft").performClick()
         tap(AppTab.Notifications)
-
-        rule.runOnUiThread { widthDp = WIDE_WIDTH }
-        rule.waitForIdle()
-        rule.onNodeWithTag(UiTags.TABS_RAIL).assertIsDisplayed()
-        assertSelected(AppTab.Notifications)
-
-        rule.runOnUiThread { widthDp = PHONE_WIDTH }
-        rule.waitForIdle()
+        rule.runOnIdle { widthDp = 840.dp }
         assertBarShown()
         assertSelected(AppTab.Notifications)
-
+        rule.runOnIdle { widthDp = PHONE_WIDTH }
         tap(AppTab.Chats)
         rule.onNodeWithTag("chats.drafts").assertTextEquals("drafts=1")
     }
@@ -729,6 +581,7 @@ private fun StandInTab(tab: AppTab, modifier: Modifier, log: MutableList<String>
         }
     }
     Column(modifier.testTag("body.${tab.key}")) {
+        MainDrawerButton()
         Text("depth=$depth", Modifier.testTag("${tab.key}.depth"))
         Text("wide=${LocalWideLayout.current}", Modifier.testTag("${tab.key}.wide"))
         Button(onClick = { depth += 1 }, Modifier.testTag("${tab.key}.push")) { Text("push") }

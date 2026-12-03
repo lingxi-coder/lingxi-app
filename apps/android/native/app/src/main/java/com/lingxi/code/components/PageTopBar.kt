@@ -32,14 +32,15 @@ import com.lingxi.code.theme.LingXiTheme
 @Composable
 fun PageTopBar(
     title: String,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     androidx.compose.material3.TopAppBar(
         title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         navigationIcon = {
-            androidx.compose.material3.IconButton(onClick = onBack) {
+            if (onBack == null) com.lingxi.code.tabs.MainDrawerButton()
+            else androidx.compose.material3.IconButton(onClick = onBack) {
                 androidx.compose.material3.Icon(
                     androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.onboarding_back))

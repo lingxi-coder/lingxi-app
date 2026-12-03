@@ -28,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
@@ -57,10 +58,10 @@ class MobileAcceptanceUiTest {
 
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private data class Case(val locale: String, val fontScale: Float, val width: Int, val dark: Boolean)
-    private val labels = listOf(R.string.session_details_messages, R.string.notifications_title, R.string.remote_bots,
-        R.string.teams_title, R.string.friends_title)
+    private val labels = listOf(R.string.session_details_messages, R.string.drawer_entry_projects, R.string.teams_title, R.string.friends_title,
+        R.string.drawer_remote_controllers, R.string.drawer_cron, R.string.drawer_notification, R.string.settings_title_main)
 
-    @Test fun fiveLocalesKeepAllTabLabelsReadableAtDefaultAndLargestText() {
+    @Test fun fiveLocalesKeepAllDrawerLabelsReadableAtDefaultAndLargestText() {
         var current by mutableStateOf(Case("en", 1f, 320, false))
         val base = rule.activity
         rule.setContent {
@@ -76,8 +77,8 @@ class MobileAcceptanceUiTest {
                     key(current) {
                         Box(Modifier.requiredSize(current.width.dp, 900.dp)) {
                             MainTabShell(rememberTabShellState(), false,
-                                chats = { Text("fixture") }, settings = { Text("fixture") },
-                                bots = { Text("fixture") }, teams = { Text("fixture") },
+                                chats = { MainDrawerButton() }, settings = { Text("fixture") },
+                                bots = { MainDrawerButton() }, teams = { Text("fixture") },
                                 botsBadge = MutableStateFlow(0), teamsBadge = MutableStateFlow(ConversationUnread(0)))
                         }
                     }
@@ -92,6 +93,7 @@ class MobileAcceptanceUiTest {
             for (scale in listOf(1f, 2f)) for (width in listOf(320, 900)) for (dark in listOf(false, true)) {
                 val sample = Case(locale, scale, width, dark)
                 rule.runOnIdle { current = sample }
+                if (width < 840) rule.onNodeWithTag("navigation.open").performClick()
                 val config = Configuration(base.resources.configuration).apply { setLocale(Locale.forLanguageTag(locale)) }
                 val context = base.createConfigurationContext(config)
                 val overflows = mutableListOf<String>()
@@ -135,15 +137,20 @@ class MobileAcceptanceUiTest {
         rule.setContent {
             LingXiTheme {
                 MainTabShell(rememberTabShellState(), false,
-                    chats = { Text("fixture") }, settings = { Text("fixture") },
-                    bots = { Text("fixture") }, teams = { Text("fixture") },
+                    chats = { MainDrawerButton() }, settings = { Text("fixture") },
+                    bots = { MainDrawerButton() }, teams = { Text("fixture") },
                     botsBadge = MutableStateFlow(125), teamsBadge = MutableStateFlow(ConversationUnread(3)))
             }
         }
+        val open = rule.onNodeWithTag("navigation.open")
+        if (rule.onAllNodesWithTag("navigation.open").fetchSemanticsNodes().isNotEmpty()) open.performClick()
         rule.onNodeWithContentDescription(rule.activity.getString(R.string.tabs_navigation_a11y)).assertExists()
         rule.onNodeWithTag(UiTags.tab("chats")).assertIsSelected()
-        rule.onNodeWithTag(UiTags.tab("bots")).performClick().assertIsSelected()
+        rule.onNodeWithTag(UiTags.tab("bots")).performClick()
+        if (rule.onAllNodesWithTag("navigation.open").fetchSemanticsNodes().isNotEmpty()) open.performClick()
+        rule.onNodeWithTag(UiTags.tab("bots")).assertIsSelected()
         rule.onNodeWithTag(UiTags.tab("bots")).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, rule.activity.getString(R.string.remote_bot_waiting_fmt, 125)))
-        rule.onNodeWithTag(UiTags.tab("teams")).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, rule.activity.getString(R.string.tabs_badge_unread_fmt, 3)))
+        rule.onNodeWithTag(UiTags.tab("teams")).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,
+            rule.activity.getString(R.string.teams_section_collapsed) + ", " + rule.activity.getString(R.string.tabs_badge_unread_fmt, 3)))
     }
 }

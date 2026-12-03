@@ -55,7 +55,8 @@ class ProviderAccountsAppUiTest {
             compose.onAllNodesWithTag(UiTags.OPEN_DRAWER).fetchSemanticsNodes().isNotEmpty()
         }
         // Settings is a tab of the bottom bar now (the drawer's gear is gone).
-        compose.onNodeWithTag(UiTags.TAB_SETTINGS).performClick()
+        if (compose.onAllNodesWithTag("navigation.open").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("navigation.open").performClick()
+        compose.onNodeWithTag(UiTags.tab("settings")).performClick()
         compose.onNodeWithTag(UiTags.settingsGroup("models")).performScrollTo().performClick()
         compose.onNodeWithTag("provider.list.advanced").performScrollTo().performClick()
         compose.onNodeWithTag(UiTags.settingsPage(SettingsRoutes.PROVIDER_ACCOUNTS)).performScrollTo().performClick()

@@ -9,28 +9,26 @@ import com.lingxi.code.settings.SettingsRoutes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
-/*
- * The contracts every slice of the Bot / Team redesign compiles against
- * (SPEC-mobile-team-bot-ui.md section 9.2). The shell slice owns this file; a
- * slice that needs more asks for it here instead of editing the shell.
- */
-
-/** The five top-level destinations of the app shell. [key] is stable: it names the saved state and the test tags. */
+/** Stable keys for saved navigation state and routes. */
 enum class AppTab(val key: String) {
     Chats("chats"),
+    Projects("projects"),
+    Cron("cron"),
     Notifications("notifications"),
     Bots("bots"),
     Teams("teams"),
     Friends("friends"),
     Settings("settings");
 
+    val usesLocalHost get() = this == Chats || this == Projects || this == Cron
+
     companion object {
-        val destinations = entries.filterNot { it == Settings }
+        val destinations = listOf(Chats, Projects, Teams, Friends, Bots, Cron, Notifications, Settings)
         fun fromKey(key: String?): AppTab? = entries.firstOrNull { it.key == key }
     }
 }
 
-/** True at >= 840 dp. Measured once, by [MainTabShell] (decision D3); nobody else measures the window for this. */
+/** Content has room for the feature’s own list/detail panes. */
 val LocalWideLayout = staticCompositionLocalOf { false }
 
 /** What a screen can ask of the shell; implemented by [TabShellState], read through [LocalTabHost]. */

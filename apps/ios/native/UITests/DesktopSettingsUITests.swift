@@ -5,6 +5,7 @@ final class DesktopSettingsUITests: XCTestCase {
     private func launch(theme: String = "dark", largeText: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
+        app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-theme", theme]
         if largeText { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         if UIDevice.current.userInterfaceIdiom == .pad {
@@ -177,8 +178,7 @@ final class DesktopSettingsUITests: XCTestCase {
             let submit = app.buttons["account.submit"]
             XCTAssertTrue(submit.isEnabled)
             attach("Account-keyboard-\(theme)-\(largeText ? "large" : "standard")")
-            app.navigationBars.buttons.element(boundBy: 0).tap()
-            app.tabButton(.chats).tap()
+            app.settingsPageBackButton().tap()
             XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 8))
             app.terminate()
         }
@@ -188,7 +188,7 @@ final class DesktopSettingsUITests: XCTestCase {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         for theme in ["light", "dark"] {
             let app = launch(theme: theme)
-            app.tabButton(.chats).tap()
+            app.buttons["settings.done"].tap()
             let transcript = app.scrollViews["conversation.message-list"]
             XCTAssertTrue(transcript.waitForExistence(timeout: 5), app.debugDescription)
             app.buttons["conversation.project-context"].tap()

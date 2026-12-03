@@ -45,7 +45,7 @@ struct MyFriendCardView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("friends_my_card")
         .navigationBarTitleDisplayMode(.inline)
-        .hidesTabBarWhenPushed(in: .friends)
+
         .task(id: friends.uid) { await friends.loadProfile() }
         .onChange(of: friends.profile?.friendCode) { _, _ in copied = false }
         .confirmationDialog(

@@ -2026,78 +2026,69 @@
         "h2"
       ]
     },
-    "tabBarVisible": [
+    "drawerAvailable": [
       {
-        "wide": false,
+        "tab": "chats",
         "depth": 0,
-        "keyboardVisible": false,
-        "drawerOpen": false,
-        "selectedTab": "chats",
-        "overlayOpen": false,
+        "messagesRoot": true,
+        "covered": false,
         "expect": true
       },
       {
-        "wide": false,
+        "tab": "chats",
+        "depth": 0,
+        "messagesRoot": false,
+        "covered": false,
+        "expect": false
+      },
+      {
+        "tab": "projects",
+        "depth": 0,
+        "messagesRoot": true,
+        "covered": false,
+        "expect": true
+      },
+      {
+        "tab": "projects",
         "depth": 1,
-        "keyboardVisible": false,
-        "drawerOpen": false,
-        "selectedTab": "teams",
-        "overlayOpen": false,
+        "messagesRoot": true,
+        "covered": false,
         "expect": false
       },
       {
-        "wide": false,
-        "depth": 0,
-        "keyboardVisible": true,
-        "drawerOpen": false,
-        "selectedTab": "chats",
-        "overlayOpen": false,
+        "tab": "cron",
+        "depth": 1,
+        "messagesRoot": true,
+        "covered": false,
         "expect": false
       },
       {
-        "wide": false,
+        "tab": "teams",
         "depth": 0,
-        "keyboardVisible": false,
-        "drawerOpen": true,
-        "selectedTab": "chats",
-        "overlayOpen": false,
-        "expect": false
-      },
-      {
-        "wide": false,
-        "depth": 0,
-        "keyboardVisible": false,
-        "drawerOpen": true,
-        "selectedTab": "bots",
-        "overlayOpen": false,
+        "messagesRoot": true,
+        "covered": false,
         "expect": true
       },
       {
-        "wide": false,
-        "depth": 0,
-        "keyboardVisible": false,
-        "drawerOpen": false,
-        "selectedTab": "settings",
-        "overlayOpen": true,
+        "tab": "teams",
+        "depth": 1,
+        "messagesRoot": true,
+        "covered": false,
         "expect": false
       },
       {
-        "wide": true,
-        "depth": 3,
-        "keyboardVisible": true,
-        "drawerOpen": true,
-        "selectedTab": "settings",
-        "overlayOpen": false,
+        "tab": "settings",
+        "depth": 0,
+        "messagesRoot": true,
+        "covered": true,
+        "expect": false
+      },
+      {
+        "tab": "notifications",
+        "depth": 0,
+        "messagesRoot": true,
+        "covered": false,
         "expect": true
-      },
-      {
-        "wide": true,
-        "depth": 0,
-        "keyboardVisible": false,
-        "drawerOpen": false,
-        "selectedTab": "chats",
-        "overlayOpen": true,
-        "expect": false
       }
     ],
     "tabForLink": [
@@ -2111,7 +2102,7 @@
       },
       {
         "route": "project/p",
-        "expect": "chats"
+        "expect": "projects"
       },
       {
         "route": "apps/a",
@@ -2131,11 +2122,11 @@
       },
       {
         "route": "cron/run/r1",
-        "expect": "chats"
+        "expect": "cron"
       },
       {
         "route": "cron/job/j1",
-        "expect": "chats"
+        "expect": "cron"
       },
       {
         "route": "remote/h1/s1",

@@ -181,18 +181,6 @@ object UiTags {
     fun settingsGroup(groupKey: String): String = SETTINGS_GROUP_PREFIX + groupKey
     fun settingsPage(route: String): String = SETTINGS_PAGE_PREFIX + route
 
-    /**
-     * The main tab shell (SPEC-mobile-team-bot-ui section 2 / 9.2). The four tab
-     * buttons are shared by the bottom bar and the wide rail, so the same tag
-     * finds a tab in either layout; the container tags tell the two apart.
-     */
-    const val TAB_CHATS = "tab.chats"
-    const val TAB_BOTS = "tab.bots"
-    const val TAB_TEAMS = "tab.teams"
-    const val TAB_SETTINGS = "tab.settings"
-    const val TABS_BAR = "tabs.bar"
-    const val TABS_RAIL = "tabs.rail"
-
-    /** The tab button for an [com.lingxi.code.tabs.AppTab.key]. */
+    /** A primary section in the compact drawer or the persistent sidebar. */
     fun tab(key: String): String = "tab.$key"
 }

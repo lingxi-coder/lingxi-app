@@ -3785,4 +3785,8 @@
     <string name="teams_settings_open_channel">채널 열기</string>
     <string name="teams_settings_request_channel">가입 요청</string>
     <string name="teams_settings_leave_channel">채널 나가기</string>
+    <string name="drawer_teams_home">팀 홈</string>
+    <string name="drawer_remote_controllers">원격 컨트롤러</string>
+    <string name="drawer_cron">예약 작업</string>
+    <string name="drawer_notification">알림</string>
 </resources>

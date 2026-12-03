@@ -284,7 +284,9 @@ struct SettingsHost: View {
             .navigationTitle(title(of: page))
             .navigationBarTitleDisplayMode(page == .main ? .large : .inline)
             .toolbar {
-                if page == .main {
+                if page == .main && navigation.settingsOrigin == nil {
+                    ToolbarItem(placement: .topBarLeading) { MainDrawerButton() }
+                } else if page == .main {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("settings_done", action: navigation.closeSettings)
                             .accessibilityIdentifier("settings.done")
@@ -303,7 +305,6 @@ struct SettingsHost: View {
                     }
                 }
             }
-            .toolbar(page == .main || wide ? .automatic : .hidden, for: .tabBar)
     }
 
     private func pageKey(for page: SettingsPage) -> String {

@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import FirebaseAuth
+import FirebaseCore
 
 struct BotInstallReceipt: Decodable, Sendable {
     let id: String
@@ -35,7 +36,10 @@ struct BotMarketHandoff: Codable, Equatable {
         parts.queryItems = query.isEmpty ? nil : query
         return parts.url
     }
-    static func key() -> String { "bot-market-handoff:" + (Auth.auth().currentUser?.uid ?? "anonymous") }
+    fileprivate static var currentUser: FirebaseAuth.User? {
+        FirebaseApp.app().flatMap { Auth.auth(app: $0).currentUser }
+    }
+    static func key() -> String { "bot-market-handoff:" + (BotMarketHandoff.currentUser?.uid ?? "anonymous") }
     func save() { if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: Self.key()) } }
     static func pending() -> Self? {
         guard let data = UserDefaults.standard.data(forKey: key()), let value = try? JSONDecoder().decode(Self.self, from: data), value.desktopURL != nil else { return nil }
@@ -45,10 +49,10 @@ struct BotMarketHandoff: Codable, Equatable {
         guard let botAPIURL, let endpoint = Self.validatedAPIRoot(botAPIURL.absoluteString) else { throw MarketFailure("MARKET_NOT_CONFIGURED") }
         let api = try MarketAPI(baseURL: endpoint, followsRedirects: false)
         if intentID == nil && !create { return self }
-        guard let user = Auth.auth().currentUser else { throw MarketFailure("SIGN_IN_REQUIRED", String(localized: "bot_market_sign_in_required")) }
+        guard let user = BotMarketHandoff.currentUser else { throw MarketFailure("SIGN_IN_REQUIRED", String(localized: "bot_market_sign_in_required")) }
         let owner = user.uid
         let token = try await user.getIDToken()
-        guard Auth.auth().currentUser?.uid == owner else { throw MarketFailure("ACCOUNT_CHANGED") }
+        guard BotMarketHandoff.currentUser?.uid == owner else { throw MarketFailure("ACCOUNT_CHANGED") }
         var captured = Self.pending().flatMap { $0.requestID == requestID ? $0 : nil } ?? self
         let receipt: BotInstallReceipt
         if let intentID = captured.intentID {
@@ -60,11 +64,11 @@ struct BotMarketHandoff: Codable, Equatable {
                 captured.versionID = detail.currentVersion?.id
             }
             guard let versionID = captured.versionID, Self.validID(versionID) else { throw MarketFailure("NO_RELEASE") }
-            guard Auth.auth().currentUser?.uid == owner else { throw MarketFailure("ACCOUNT_CHANGED") }
+            guard BotMarketHandoff.currentUser?.uid == owner else { throw MarketFailure("ACCOUNT_CHANGED") }
             captured.save() // Freeze command identity and release before POST, including ACK loss.
             receipt = try await api.authenticatedValue("bot-install-intents", bearer: token, body: ["listingId": .string(listingID), "versionId": .string(versionID)], idempotencyKey: captured.requestID)
         }
-        guard Auth.auth().currentUser?.uid == owner else { throw MarketFailure("ACCOUNT_CHANGED") }
+        guard BotMarketHandoff.currentUser?.uid == owner else { throw MarketFailure("ACCOUNT_CHANGED") }
         guard receipt.listingId == listingID, captured.versionID == nil || captured.versionID == receipt.versionId,
               Self.validID(receipt.id), Self.validID(receipt.versionId) else { throw MarketFailure("HANDOFF_CHANGED") }
         guard captured.intentID == nil || captured.intentID == receipt.id,

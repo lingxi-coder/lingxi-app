@@ -6,17 +6,14 @@ struct TeamInboxRoute: Equatable {
     let verifiedMessageID: String?
 }
 
-/// The five tabs of the app shell (spec D1; Friends: docs/FRIENDS-CLIENTS.md D1): Chats is the chat-first screen
-/// with its drawer, unchanged inside; Bots, Teams, Friends and Settings own one `NavigationStack` each.
+/// Stable restoration and route keys.
 enum AppTab: String, CaseIterable, Hashable, Sendable {
-    case chats, notifications, bots, teams, friends, settings
-    static let destinations: [AppTab] = [.chats, .notifications, .bots, .teams, .friends]
+    case chats, projects, friends, bots, cron, notifications, settings, teams
+    static let destinations: [AppTab] = [.chats, .projects, .teams, .friends, .bots, .cron, .notifications, .settings]
 }
 
 extension EnvironmentValues {
-    /// `true` at >= 840 pt (`TabLogic.wideBreakpoint`), measured once by `TabShell` on the window (D3).
-    /// Panes inside the tabs (Bots / Teams / Friends / Settings two-pane) read this instead of measuring themselves.
-    /// The shell draws a rail at this breakpoint and hides the native TabView bar.
+    /// Available content width after reserving the persistent main sidebar.
     @Entry var isWideLayout = false
 }
 
@@ -48,8 +45,9 @@ final class TabCoordinator {
     var depth: [AppTab: Int] = [:]
     /// Set by deep links and push routes; `BotsTab` consumes it and sets it back to nil.
     var botsRequest: BotsRequest?
-    /// The invite code of a `team/join` link; `TeamsTab` consumes it and sets it back to nil. It only
-    /// fills the join form: a link never joins by itself.
+    var teamsFromMessages = false
+    var teamsHomeRequested = false
+    /// A join link prefills the form. Joining still requires confirmation.
     var teamsJoinCode: String?
     var channelInvite: ChannelInviteIntent?
     var teamInboxRequest: TeamInboxRoute?
@@ -70,6 +68,12 @@ final class TabCoordinator {
     func select(_ tab: AppTab) {
         guard selected != tab else { return }
         selected = tab
+    }
+
+    func selectTeamRoute(fromMessages: Bool = false) {
+        teamsHomeRequested = false
+        teamsFromMessages = fromMessages
+        select(.teams)
     }
 
     func reportDepth(_ tab: AppTab, _ depth: Int) {

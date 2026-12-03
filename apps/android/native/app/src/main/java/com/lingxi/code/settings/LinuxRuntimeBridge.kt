@@ -37,8 +37,10 @@ object LinuxRuntimeBridge {
     @Volatile
     private var cachedBundledIdentity: Pair<String, RootfsArtifactIdentity>? = null
 
+    // Android can expose the same private files directory as /data/user/0 or /data/data.
+    // Canonicalize the system-owned prefix so the native workspace mount matches its host path.
     fun managedRoot(context: Context): String =
-        File(context.applicationContext.filesDir, "mobile-linux/android-proot").absolutePath
+        File(appSandboxRoot(context), "mobile-linux/android-proot").path
 
     private fun appSandboxRoot(context: Context): String =
         context.applicationContext.filesDir.canonicalFile.absolutePath

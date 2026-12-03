@@ -94,7 +94,7 @@ struct FriendProfileView: View {
                     .accessibilityIdentifier("friends.profile.save")
             }
         }
-        .hidesTabBarWhenPushed(in: .friends)
+
         .task(id: friends.uid) { await friends.loadProfile() }
         // The first profile fills the form; a later one (this screen's own save) re-bases it. Typing is never overwritten by a refetch.
         .onChange(of: friends.profile, initial: true) { _, profile in

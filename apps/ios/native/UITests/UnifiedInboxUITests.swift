@@ -46,18 +46,14 @@ final class UnifiedInboxUITests: XCTestCase {
         search.typeText("Example")
         searchToggle.tap()
         XCTAssertFalse(search.exists)
-        let projects = app.buttons["inbox.open-projects"]
+        let workspace = app.buttons["inbox.workspace"]
         XCTAssertTrue(options.exists)
         XCTAssertFalse(app.textViews["composer.input"].exists)
         options.tap()
-        XCTAssertTrue(projects.waitForExistence(timeout: 5))
-        projects.tap()
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        workspace.tap()
         XCTAssertTrue(app.buttons["drawer.entry.projects"].waitForExistence(timeout: 10))
-        let close = app.buttons["drawer.close"]
-        if close.isHittable { close.tap() }
-        let back = app.buttons["inbox.back"]
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
-        back.tap()
+        app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(options.waitForExistence(timeout: 5))
         XCTAssertFalse(search.exists)
     }

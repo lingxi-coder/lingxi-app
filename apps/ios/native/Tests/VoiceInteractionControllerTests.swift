@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import LingxiCode
 
@@ -657,6 +658,37 @@ final class VoiceInteractionControllerTests: XCTestCase {
         XCTAssertEqual(controller.phase, .listening)
         XCTAssertEqual(session.transcribeCalls, 1)
         controller.close()
+    }
+
+    func testHidingAMountedSectionStopsDictationWithoutDeliveringTheRecording() async throws {
+        let capture = ControllerVoiceSession(transcript: "discard this")
+        let controller = makeController(sessions: [capture])
+        let hidden = expectation(description: "section lost focus")
+        var draft = ""
+        func section(active: Bool) -> some View {
+            Color.clear.onMainSectionHidden {
+                controller.close()
+                hidden.fulfill()
+            }.environment(\.mainSectionIsActive, active)
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: section(active: true))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        controller.startDictation { draft = $0 }
+        await settle()
+        XCTAssertEqual(capture.transcribeCalls, 1)
+        host.rootView = section(active: false)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        await fulfillment(of: [hidden], timeout: 3)
+        await settle()
+        XCTAssertEqual(controller.capturePhase, .idle)
+        XCTAssertEqual(capture.cancelCalls, 1)
+        XCTAssertEqual(draft, "")
     }
 
     func testNavigationDuringDictationPermissionDeliversToOriginalDraft() async throws {

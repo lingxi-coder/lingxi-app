@@ -64,16 +64,27 @@ import com.lingxi.code.teams.rememberNowState
 import com.lingxi.code.theme.PersonAvatar
 import com.lingxi.code.theme.lingxiOutlinedColors
 
+/** Keep each account's search when switching sections. Replacing the account drops its holder. */
+@Composable
+internal fun AccountInboxViewState(uid: String?, visible: Boolean, content: @Composable () -> Unit) {
+    androidx.compose.runtime.key(uid) {
+        val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+        if (visible) holder.SaveableStateProvider(uid?.let { "user:" + it } ?: "signed-out", content)
+    }
+}
+
 @Composable
 internal fun InboxScreen(
     controller: InboxController,
     onOpen: (InboxItem) -> Unit,
-    onOpenProjects: () -> Unit,
+    onOpenWorkspace: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenSettings: (() -> Unit)? = null,
+    onNewChat: () -> Unit = {},
+    onTeams: () -> Unit = {},
+    newChatEnabled: Boolean = true,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    InboxScreenContent(state, controller, onOpen, onOpenProjects, modifier, onOpenSettings)
+    InboxScreenContent(state, controller, onOpen, onOpenWorkspace, modifier, onNewChat, onTeams, newChatEnabled)
 }
 
 @Composable
@@ -81,9 +92,11 @@ internal fun InboxScreenContent(
     state: InboxState,
     controller: InboxController,
     onOpen: (InboxItem) -> Unit,
-    onOpenProjects: () -> Unit,
+    onOpenWorkspace: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenSettings: (() -> Unit)? = null,
+    onNewChat: () -> Unit = {},
+    onTeams: () -> Unit = {},
+    newChatEnabled: Boolean = true,
 ) {
     var filter by rememberSaveable(state.uid) { mutableStateOf(InboxFilter.All) }
     var search by rememberSaveable(state.uid) { mutableStateOf("") }
@@ -105,10 +118,15 @@ internal fun InboxScreenContent(
     }
     val query = InboxQuery(filter, category = "messages", search = search)
     val listState = rememberLazyListState()
+    var lastQuery by rememberSaveable(state.uid) { mutableStateOf("") }
     LaunchedEffect(controller, filter, query.searchPrefix) {
         if (query.searchPrefix.isNotEmpty()) kotlinx.coroutines.delay(250)
         controller.show(query)
-        listState.scrollToItem(0)
+        val key = filter.name + ":" + query.searchPrefix
+        if (lastQuery != key) {
+            listState.scrollToItem(0)
+            lastQuery = key
+        }
     }
     val rows = remember(state.rows, query) {
         val matching = state.rows.filter { it.matches(query) }
@@ -118,8 +136,15 @@ internal fun InboxScreenContent(
     Surface(modifier.fillMaxSize().testTag("inbox.root")) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                com.lingxi.code.tabs.MainDrawerButton()
                 Text(stringResource(R.string.session_details_messages), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                if (onOpenSettings != null) NotificationsSettingsButton(onOpenSettings)
+                val teamsUnread by com.lingxi.code.teams.TeamsBadge.unread.collectAsStateWithLifecycle()
+                androidx.compose.material3.TextButton(onClick = onTeams, modifier = Modifier.testTag("inbox.teams")) {
+                    Text(stringResource(R.string.teams_title))
+                    if (teamsUnread.active) androidx.compose.material3.Badge {
+                        com.lingxi.code.tabs.TabLogic.tabBadgeText(teamsUnread.count)?.let { Text(it) }
+                    }
+                }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.inbox_options)) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -134,9 +159,13 @@ internal fun InboxScreenContent(
                             )
                         }
                         HorizontalDivider()
-                        DropdownMenuItem(text = { Text(stringResource(R.string.drawer_entry_projects)) }, onClick = {
+                        DropdownMenuItem(enabled = newChatEnabled, text = { Text(stringResource(R.string.chat_new_conversation)) }, onClick = {
                             menu = false
-                            onOpenProjects()
+                            onNewChat()
+                        })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.session_details_workspace)) }, onClick = {
+                            menu = false
+                            onOpenWorkspace()
                         })
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.inbox_mark_all_read)) },

@@ -35,7 +35,7 @@ struct AddFriendView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("friends_add")
         .navigationBarTitleDisplayMode(.inline)
-        .hidesTabBarWhenPushed(in: .friends)
+
         .onChange(of: proof, initial: true) { _, next in
             searchTask?.cancel()
             lookup.clear()

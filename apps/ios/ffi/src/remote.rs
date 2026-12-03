@@ -136,6 +136,14 @@ pub async fn build_ios_remote_control_client(
 
 #[uniffi::export(async_runtime = "tokio")]
 impl IosRemoteControlClient {
+    pub async fn decision_settings(
+        &self,
+        request_json: String,
+        credential: Option<String>,
+    ) -> Result<String, RemoteFfiError> {
+        self.inner.decision_settings(request_json, credential).await
+    }
+
     /// Dedicated account management on the connected, authenticated Host.
     pub async fn provider_account_command(
         &self,

@@ -155,6 +155,9 @@ struct RemoteHostView: View {
                 repair: { Task { try? await manager.repair(hostID) } })
             if let error { Text(error).foregroundStyle(.red) }
             if manager.connection?.phase == .ready, manager.connection?.hostId == hostID {
+                NavigationLink("Decision") {
+                    RemoteDecisionSettings(manager: manager, hostID: hostID)
+                }
                 RemoteAppsSection(manager: manager, hostID: hostID,
                     browserGeneration: { appBrowser.generation },
                     presentBrowser: { url, generation in appBrowser.present(url, generation: generation) },

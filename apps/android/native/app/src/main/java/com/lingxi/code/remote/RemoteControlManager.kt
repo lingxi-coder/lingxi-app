@@ -145,6 +145,8 @@ interface RemoteClientPort {
     suspend fun setPermissionMode(sessionId: String, mode: com.lingxi.code.bindings.android.RemotePermissionModeFfi)
     suspend fun providerAccountCommand(requestJson: String, credential: String?): String =
         error("remote host account management unavailable")
+    suspend fun decisionSettings(requestJson: String, credential: String?): String =
+        error("remote Decision settings unavailable")
     suspend fun listApps(): List<RemoteLocalAppFfi> = throw UnsupportedOperationException()
     suspend fun openApp(appId: String): RemoteLocalAppOpenFfi = throw UnsupportedOperationException()
     suspend fun listModels(): com.lingxi.code.bindings.android.RemoteModelsFfi
@@ -733,6 +735,9 @@ class RemoteControlManager(
         return result
     }
 
+    suspend fun decisionSettings(hostId: String, requestJson: String, credential: String?): String =
+        appRequest(hostId) { it.decisionSettings(requestJson, credential) }
+
     suspend fun listApps(hostId: String): List<RemoteLocalAppFfi> = appRequest(hostId) { it.listApps() }
 
     suspend fun openApp(hostId: String, appId: String, revision: ULong): String = appRequest(hostId) { client ->
@@ -1000,6 +1005,9 @@ private object AppRemoteMediaConfigProvider : AndroidRemoteMediaConfigProvider {
 
 /** [RemoteClientPort] over the generated [AndroidRemoteControlClient]. */
 internal class FfiRemoteClientPort(private val client: AndroidRemoteControlClient) : RemoteClientPort {
+    override suspend fun decisionSettings(requestJson: String, credential: String?): String =
+        client.decisionSettings(requestJson, credential)
+
     override suspend fun providerAccountCommand(requestJson: String, credential: String?): String =
         client.providerAccountCommand(requestJson, credential)
 

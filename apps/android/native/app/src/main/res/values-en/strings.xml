@@ -3789,4 +3789,24 @@
     <string name="drawer_remote_controllers">Remote Controllers</string>
     <string name="drawer_cron">Cron</string>
     <string name="drawer_notification">Notification</string>
+    <string name="remote_decision_account">Account</string>
+    <string name="remote_decision_account_unavailable">Saved account unavailable</string>
+    <string name="remote_decision_activate">Set active</string>
+    <string name="remote_decision_active">Active</string>
+    <string name="remote_decision_add">Add provider</string>
+    <string name="remote_decision_clear_key">Remove saved API key</string>
+    <string name="remote_decision_custom">Self-hosted service</string>
+    <string name="remote_decision_disable">Disable</string>
+    <string name="remote_decision_endpoint">Full API endpoint</string>
+    <string name="remote_decision_error">Could not load or save Decision settings. Check the connection and configuration, then refresh.</string>
+    <string name="remote_decision_model">Model</string>
+    <string name="remote_decision_name">Service name</string>
+    <string name="remote_decision_protocol">Protocol</string>
+    <string name="remote_decision_providers">Providers</string>
+    <string name="remote_decision_refresh">Refresh</string>
+    <string name="remote_decision_remove">Remove provider</string>
+    <string name="remote_decision_remove_help">Remove this provider and its separate API key?</string>
+    <string name="remote_decision_save">Save</string>
+    <string name="remote_decision_separate_key">Use a separate API key</string>
+    <string name="remote_decision_service">Service</string>
 </resources>

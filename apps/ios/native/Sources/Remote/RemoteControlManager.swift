@@ -302,6 +302,13 @@ final class RemoteControlManager {
               connection?.hostId == hostID, connection?.phase == .ready else { throw CancellationError() }
     }
 
+    func decisionSettings(hostID: String, request: String, credential: String?) async throws -> String {
+        let (client, generation, epoch) = try appRequestContext(hostID: hostID)
+        let response = try await client.decisionSettings(requestJson: request, credential: credential)
+        try checkAppRequest(hostID: hostID, generation: generation, epoch: epoch)
+        return response
+    }
+
     func listApps(hostID: String) async throws -> [RemoteLocalAppFfi] {
         let (client, generation, epoch) = try appRequestContext(hostID: hostID)
         let apps = try await client.listApps()

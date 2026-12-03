@@ -311,6 +311,8 @@ private fun RemoteAppsSessionList(
     val t = LingXiTheme.palette
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var showDecision by remember(hostId, attempt) { mutableStateOf(false) }
+    if (showDecision) RemoteDecisionSettings(manager, hostId) { showDecision = false }
     var apps by remember(hostId, attempt) { mutableStateOf<List<RemoteLocalAppFfi>?>(null) }
     var appError by remember(hostId, attempt) { mutableStateOf(false) }
     var busy by remember(hostId, attempt) { mutableStateOf(false) }
@@ -335,6 +337,11 @@ private fun RemoteAppsSessionList(
         transport, sessions, onOpenSession,
         sessionsTitle = stringResource(R.string.remote_sessions_title),
         localApps = {
+            item(key = "decision") {
+                OutlinedButton(onClick = { showDecision = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Decision")
+                }
+            }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

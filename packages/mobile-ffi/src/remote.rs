@@ -2934,6 +2934,23 @@ impl RemoteControlCore {
         })
     }
 
+    /// Manage Decision settings on the authenticated Desktop.
+    pub async fn decision_settings(
+        &self,
+        request_json: String,
+        credential: Option<String>,
+    ) -> Result<String, RemoteFfiError> {
+        if request_json.len() > 16 * 1024
+            || credential.as_ref().is_some_and(|key| key.len() > 65_536)
+        {
+            return Err(RemoteFfiError::InvalidArgument {
+                message: "Decision settings request is too large".into(),
+            });
+        }
+        self.host_settings_request("decision.settings", request_json, credential)
+            .await
+    }
+
     /// Manage accounts on the authenticated execution Host. This dedicated
     /// RPC cannot submit arbitrary engine commands or inject runtime secrets.
     pub async fn provider_account_command(
@@ -2950,6 +2967,16 @@ impl RemoteControlCore {
                 message: "account credential is too large".into(),
             });
         }
+        self.host_settings_request("provider.accounts", request_json, credential)
+            .await
+    }
+
+    async fn host_settings_request(
+        &self,
+        method: &'static str,
+        request_json: String,
+        credential: Option<String>,
+    ) -> Result<String, RemoteFfiError> {
         let (connection, generation) = {
             let active = self.core.active.lock().expect("active");
             let active = active.as_ref().ok_or(RemoteFfiError::NotConnected)?;
@@ -2963,7 +2990,7 @@ impl RemoteControlCore {
             params["credential"] = serde_json::Value::String(credential);
         }
         let response = connection
-            .request("provider.accounts", Some(params), None)
+            .request(method, Some(params), None)
             .await
             .map_err(rpc_error)?;
         if generation != self.core.current.load(Ordering::SeqCst)
@@ -2977,7 +3004,7 @@ impl RemoteControlCore {
             .map(str::to_owned)
             .ok_or_else(|| RemoteFfiError::Rpc {
                 code: "invalid_params".into(),
-                detail: "invalid account response".into(),
+                detail: "invalid host settings response".into(),
             })
     }
 

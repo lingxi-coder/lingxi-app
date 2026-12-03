@@ -966,11 +966,12 @@ impl EngineCommandRouter {
         } else {
             injected
         };
-        let report = SessionUsage::read_with_eligibility(
+        let report = SessionUsage::read_from_cost(
             self.handle.as_ref(),
             directory.as_deref(),
             route.as_ref(),
             self.usage_session.as_ref(),
+            self.handle.snapshot_cost().await,
             native_store.map(|store| Box::pin(async { store.snapshot().await.ok() }) as _),
         )
         .await;

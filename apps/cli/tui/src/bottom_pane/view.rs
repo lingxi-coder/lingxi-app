@@ -9,7 +9,7 @@
 //! pass.
 
 use std::any::Any;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossterm::event::KeyEvent;
 use permission::gate::PermissionResponse;
@@ -432,8 +432,8 @@ pub trait BottomPaneView: Renderable {
         false
     }
 
-    /// An optional shorter input wait for the next tick. A hint alone causes no paint.
-    fn take_poll_hint(&self) -> Option<std::time::Duration> {
+    /// A bounded wait for a foreground result. The owner checks terminal input first.
+    fn pending_wake(&self, _now: Instant) -> Option<(&dyn ViewWake, Duration)> {
         None
     }
 
@@ -469,6 +469,11 @@ pub trait BottomPaneView: Renderable {
     /// Downcasting support (MSRV 1.82 has no `dyn` trait upcasting):
     /// implementations return `self`.
     fn as_any(&self) -> &dyn Any;
+}
+
+/// Waits until the view has a result to apply, or until keyboard input needs checking again.
+pub trait ViewWake {
+    fn wait(&self, timeout: Duration);
 }
 
 #[cfg(test)]

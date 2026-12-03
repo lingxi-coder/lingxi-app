@@ -370,10 +370,8 @@ impl ScreenView {
                 Line::from(""),
             ]);
         }
+        usage.extend(Self::session_token_lines(report.input, report.output));
         usage.extend([
-            header("Session token usage"),
-            row("Input tokens", &group_digits(report.input)),
-            row("Output tokens", &group_digits(report.output)),
             row("Cache read", &group_digits(report.cache_read)),
             row("Cache write", &group_digits(report.cache_write)),
         ]);
@@ -448,6 +446,14 @@ impl ScreenView {
             ("Context".into(), context),
             ("Usage".into(), usage),
             ("Session info".into(), info),
+        ]
+    }
+
+    fn session_token_lines(input: u64, output: u64) -> Vec<Line<'static>> {
+        vec![
+            header("Session token usage"),
+            row("Input tokens", &group_digits(input)),
+            row("Output tokens", &group_digits(output)),
         ]
     }
 
@@ -767,8 +773,11 @@ impl BottomPaneView for ScreenView {
         }
     }
 
-    fn take_poll_hint(&self) -> Option<std::time::Duration> {
-        self.session_usage.as_ref()?.next_summary_poll()
+    fn pending_wake(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<(&dyn super::view::ViewWake, std::time::Duration)> {
+        self.session_usage.as_ref()?.summary_wake(now)
     }
 
     /// Route a key: scroll keys move the window, `Esc`/bare `q` close.

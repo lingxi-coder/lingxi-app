@@ -699,11 +699,11 @@ impl<'cb> RataApp<'cb> {
                 self.render_tick(terminal)?;
                 need_draw = false;
             }
-            let poll_timeout = self
-                .chat_widget
-                .bottom_pane()
-                .next_input_poll_timeout(self.redraw_interval);
-            if event_driver.poll(poll_timeout)? {
+            if self.chat_widget.bottom_pane().poll_input(
+                std::time::Instant::now(),
+                self.redraw_interval,
+                |timeout| event_driver.poll(timeout),
+            )? {
                 need_draw = true;
                 let outcome = match event_driver.read()? {
                     Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key),

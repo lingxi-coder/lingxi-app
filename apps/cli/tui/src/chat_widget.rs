@@ -9933,22 +9933,31 @@ mod tests {
         );
         assert!(!widget.needs_animated_redraw());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !widget.pump_view_timeout() {
+        let mut paints = 0;
+        loop {
             assert!(
                 std::time::Instant::now() < deadline,
                 "usage completion must request a paint"
             );
+            if widget.pump_view_timeout() {
+                paints += 1;
+                let body = widget
+                    .bottom_pane()
+                    .view_stack()
+                    .active()
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<ScreenView>()
+                    .unwrap()
+                    .body_text();
+                assert!(body.contains("Session token usage"), "{body}");
+                if body.contains("Model calls") {
+                    break;
+                }
+            }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        let view = widget
-            .bottom_pane()
-            .view_stack()
-            .active()
-            .unwrap()
-            .as_any()
-            .downcast_ref::<ScreenView>()
-            .unwrap();
-        assert!(view.body_text().contains("Session token usage"));
+        assert!((1..=2).contains(&paints));
         assert!(!widget.pump_view_timeout());
     }
 

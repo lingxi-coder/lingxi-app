@@ -611,6 +611,13 @@ async fn session_account(
         .cloned()
 }
 
+/// Normalized input in the cost ledger excludes cache reads and writes.
+pub fn inclusive_input(cost: &CostSnapshot) -> u64 {
+    cost.input_tokens
+        .saturating_add(cost.cache_read_tokens)
+        .saturating_add(cost.cache_creation_tokens)
+}
+
 impl SessionUsage {
     pub async fn read(
         handle: &dyn OrchestratorHandle,
@@ -618,17 +625,18 @@ impl SessionUsage {
         route: Option<&RecentRoute>,
         live: Option<&LiveSession>,
     ) -> Result<(Self, CostSnapshot), &'static str> {
-        Self::read_with_eligibility(handle, directory, route, live, None).await
+        let cost = handle.snapshot_cost().await;
+        Self::read_from_cost(handle, directory, route, live, cost, None).await
     }
 
-    pub async fn read_with_eligibility(
+    pub async fn read_from_cost(
         handle: &dyn OrchestratorHandle,
         directory: Option<&AccountSnapshot>,
         route: Option<&RecentRoute>,
         live: Option<&LiveSession>,
+        cost: CostSnapshot,
         eligibility: Option<EligibilitySnapshot<'_>>,
     ) -> Result<(Self, CostSnapshot), &'static str> {
-        let cost = handle.snapshot_cost().await;
         let (status, turns, context_revision) = if let Some(live) = live {
             let state = live.state.lock().await;
             if state.session_id != cost.session_id {
@@ -698,10 +706,7 @@ impl SessionUsage {
             messages: status.n_messages,
             turns,
             backend,
-            input: cost
-                .input_tokens
-                .saturating_add(cost.cache_read_tokens)
-                .saturating_add(cost.cache_creation_tokens),
+            input: inclusive_input(&cost),
             output: cost.output_tokens,
             cache_read: cost.cache_read_tokens,
             cache_write: cost.cache_creation_tokens,

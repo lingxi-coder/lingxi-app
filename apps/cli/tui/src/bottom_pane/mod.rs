@@ -939,16 +939,29 @@ impl BottomPane {
             .is_some_and(|view| view.needs_redraw())
     }
 
-    pub(crate) fn next_input_poll_timeout(&self, normal: Duration) -> Duration {
+    pub(crate) fn poll_input(
+        &self,
+        now: Instant,
+        normal: Duration,
+        mut poll: impl FnMut(Duration) -> std::io::Result<bool>,
+    ) -> std::io::Result<bool> {
         let timeout = if self.paste_burst_pending() {
             normal.min(Duration::from_millis(10))
         } else {
             normal
         };
-        self.view_stack
+        if let Some((wake, slice)) = self
+            .view_stack
             .active()
-            .and_then(|view| view.take_poll_hint())
-            .map_or(timeout, |hint| hint.min(timeout))
+            .and_then(|view| view.pending_wake(now))
+        {
+            if poll(Duration::ZERO)? {
+                return Ok(true);
+            }
+            wake.wait(slice.min(timeout));
+            return poll(Duration::ZERO);
+        }
+        poll(timeout)
     }
 
     /// Toggle the non-bracketed paste-burst heuristic (codex

@@ -12,7 +12,7 @@ import { BotRoutinesController, routineScopeOf } from '../bridge/botRoutines';
 import { BotSkillsController } from '../bridge/botSkills';
 import { BotTasksController, type BotTasksState } from '../bridge/botTasks';
 import { requestsOfBot, type BotWorkspaceRequestsController } from '../bridge/botWorkspaceRequests';
-import { relativeActivity, removeBot, startBotChat, type BotActivity } from '../bridge/botSession';
+import { removeBot, startBotChat, type BotActivity } from '../bridge/botSession';
 import { botRemoteAvailability, useRemoteControl } from '../bridge/remoteControl';
 import { sandboxOf, type BotsController } from '../bridge/botsStore';
 import type { UseBridge } from '../bridge/bridgeTypes';
@@ -203,8 +203,6 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   useEffect(() => { guard.hold(dirty); }, [guard, dirty]);
   useEffect(() => () => guard.hold(false), [guard]);
   const problems = botDraftProblems(state.draft, peers);
-  // The list is read again whenever the page comes back, so it knows more recent activity than the copy opened here.
-  const lastActive = listed?.lastActivityAt ?? state.bot?.lastActivityAt;
   // The Bot's sandbox is on and this device has none to give it: its chats cannot start until the owner turns the sandbox off.
   const sandbox = sandboxOf(known.availability);
   const unisolated = sandbox?.available === false && (state.bot ?? listed)?.sandbox.enabled === true;
@@ -251,10 +249,6 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
         <span className="bots-avatar" aria-hidden="true"><AgentAvatar agentId={botId} size={40} /></span>
         <div className="bots-detail-title">
           <h1>{name}</h1>
-          <div className="bots-detail-meta">
-            <BotStateChip activity={activity} />
-            <span className="bots-muted">{lastActive !== undefined ? tr('bots_last_active', relativeActivity(lastActive)) : tr('bots_no_chats_yet')}</span>
-          </div>
         </div>
       </div>
       <div className="bots-detail-actions">

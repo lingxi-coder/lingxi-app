@@ -148,8 +148,12 @@ try {
   await wait(`!document.querySelector('.desktop-navigation')?.hasAttribute('data-collapsed')`);
   result.viewMenu = true;
 
+  const toolbarHeight = () => run("document.querySelector('.desktop-window-toolbar').getBoundingClientRect().height");
+  const chatToolbarHeight = await toolbarHeight();
   await click('[aria-label="Open Bot"]');
   await wait(`document.querySelector('.desktop-window-toolbar .bots-detail-header h1')?.textContent === 'Alpha'`);
+  assert.equal(await toolbarHeight(), chatToolbarHeight, 'opening Bot settings keeps the desktop toolbar height');
+  assert.doesNotMatch(await run("document.querySelector('.bots-detail-header').textContent"), /Idle|Working|Needs you|No chats yet|Last active/);
   assert.deepEqual(await marked(), ['Bots']);
   const expectedTabs = ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Package & Market'];
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.bots-tabs button')).map(button => button.textContent.trim())`), expectedTabs);

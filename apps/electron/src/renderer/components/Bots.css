@@ -59,30 +59,24 @@
 .bots-detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }
 .bots-detail-identity { min-width: 0; display: flex; align-items: flex-start; gap: 14px; }
 .bots-detail-identity .bots-avatar { margin-bottom: 0; }
-.bots-detail-title { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.bots-detail-title { min-width: 0; }
 .bots-detail-title h1 { margin: 0; }
-.bots-detail-title p { font-size: 13px; }
-.bots-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .bots-detail-actions { display: flex; flex: 0 0 auto; gap: 8px; }
 .bots-create-header { justify-content: flex-start; }
 .bots-detail-header .bots-detail-actions { margin-inline-start: auto; }
 .desktop-chat-topbar-slot :is(.bots-header, .bots-detail-header) {
   --bots-muted: var(--tw-muted);
-  --bots-ok: var(--tw-online);
-  --bots-warn: var(--tw-accent-text);
   display: flex; flex-direction: row; align-items: center; height: 100%; gap: 8px; margin: 0; padding-inline: 8px;
 }
-.desktop-chat-topbar-slot :is(.bots-header, .bots-detail-title) > div { min-width: 0; }
+.desktop-chat-topbar-slot .bots-header > div { min-width: 0; }
 .desktop-chat-topbar-slot :is(.bots-header, .bots-detail-header) h1 { margin: 0; font-size: 13px; font-weight: 600; }
-.desktop-chat-topbar-slot :is(.bots-header h1, .bots-header p, .bots-detail-title h1, .bots-detail-meta .bots-muted) {
+.desktop-chat-topbar-slot :is(.bots-header h1, .bots-header p, .bots-detail-title h1) {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .desktop-chat-topbar-slot .bots-header p { font-size: 11px; }
 .desktop-chat-topbar-slot .bots-detail-identity { align-items: center; gap: 8px; }
-.desktop-chat-topbar-slot .bots-avatar img { width: 30px; height: 30px; }
-.desktop-chat-topbar-slot .bots-detail-title { gap: 0; }
-.desktop-chat-topbar-slot .bots-detail-meta { flex-wrap: nowrap; gap: 6px; }
-.desktop-chat-topbar-slot .bots-detail-meta .bots-muted { font-size: 11px; }
+.desktop-chat-topbar-slot .bots-detail-identity .bots-avatar { inline-size: 30px; block-size: 30px; box-sizing: border-box; border: 0; }
+.desktop-chat-topbar-slot .bots-detail-identity .bots-avatar img { inline-size: 30px; block-size: 30px; }
 .desktop-chat-topbar-slot button.bots-back { min-width: 32px; display: inline-grid; place-items: center; padding: 0; border-color: transparent; }
 .desktop-chat-topbar-slot button[data-variant='primary'] { color: var(--tw-fg); background: transparent; border-color: color-mix(in srgb, var(--tw-fg) 18%, transparent); }
 .desktop-chat-topbar-slot button[data-variant='primary']:hover:enabled { background: color-mix(in srgb, currentColor 8%, transparent); }

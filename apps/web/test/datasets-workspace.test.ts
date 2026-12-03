@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import type { TeamsApi } from '../../../packages/teams/index';
+import type { TeamConversation } from '../../../packages/teams/messages';
 import { loadTeamsModule } from './support/loadTeamsModule';
 import { classes, mount, scenario, textOf, withDom } from './support/workspacePage';
 
 // The Datasets workspace on Dataset v2: the provider list, the records of the selected dataset, and creating one.
 const { DatasetsWorkspace } = loadTeamsModule<typeof import('../../../packages/teams/DatasetsWorkspace')>('DatasetsWorkspace');
+const { DatasetShareForm } = loadTeamsModule<typeof import('../../../packages/teams/DatasetConversation')>('DatasetConversation');
 
 const still = { subscribe: () => () => {}, getSnapshot: () => 0 };
 type Req = { protocol: number; dataset: string; operation?: string; command: Record<string, any> };
@@ -42,6 +44,34 @@ function fake() {
 }
 const workspace = (api: TeamsApi) => () => createElement(DatasetsWorkspace, { api, uid: 'u1', teams: [], locale: 'en' });
 const forms = (page: Awaited<ReturnType<typeof mount>>, name: string) => page.find(node => node.type === 'form' && classes(node).includes(name));
+
+scenario('continuing a Dataset share retains the Channel mode and admission confirmed by the sender', async context => {
+  withDom(context);
+  const submissions: Record<string, unknown>[] = [];
+  const api = { datasets: async (body: Record<string, any>) => {
+    if (body.command?.action === 'describe') return described('orders');
+    if (body.command?.action === 'audience') return { audience: { u1: 1 }, audienceDigest: 'original' };
+    assert.equal(body.action, 'share');
+    submissions.push(body);
+    return { status: 'building' };
+  } } as unknown as TeamsApi;
+  const resource = { reference: { kind: 'dataset' as const, dataset: 'orders' }, access: 'edit' as const, canShare: true };
+  const destination = { team: 'team', conversation: 'channel' };
+  let room: TeamConversation = { id: 'channel', kind: 'channel', title: 'Reports', participants: ['user:u1'],
+    lastSeq: 0, lastChangeSeq: 0, lastReadSeq: 0, channelMemberGenerations: { 'user:u1': 1 } };
+  let notify: () => void = () => {};
+  const store = { getSnapshot: () => room, subscribe: (listener: () => void) => { notify = listener; return () => {}; } };
+  const page = await mount(store, conversation => createElement(DatasetShareForm, {
+    api, resource, destination, generation: 7, channel: { uid: 'u1', conversation }, locale: 'en', participantName: uid => uid, onPublished() {},
+  }));
+  await page.submit();
+  assert.deepEqual([submissions[0]?.channelMode, submissions[0]?.channelGeneration], ['chat', 1]);
+  room = { ...room, posting: { mode: 'posts', senders: 'all', selected: [], replies: 'all' }, channelMemberGenerations: { 'user:u1': 3 } };
+  await page.during(notify);
+  await page.submit();
+  assert.deepEqual(submissions[1], submissions[0]);
+  await page.unmount();
+});
 
 scenario('the workspace lists LingXi Cloud datasets by title and opens the first one', async context => {
   withDom(context);

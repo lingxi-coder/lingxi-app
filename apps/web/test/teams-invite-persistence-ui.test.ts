@@ -29,7 +29,7 @@ function pageFixture(workspaceUnavailable = false) {
   const source = new URL('../src/pages/TeamsPage.tsx', import.meta.url);
   const require = createRequire(source);
   const compiled = transpileModule(readFileSync(source, 'utf8'), { fileName: source.pathname, compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2020, jsx: JsxEmit.ReactJSX, esModuleInterop: true } });
-  const auth = { app: {} }, module = { exports: {} as { default: typeof TeamsPageType } };
+  const auth = { app: { options: { projectId: 'lingxi-5e4b2' } } }, module = { exports: {} as { default: typeof TeamsPageType } };
   const mocks: Record<string, unknown> = {
     'firebase/auth': { onAuthStateChanged(_auth: unknown, next: (user: User | null) => void) { listeners.add(next); next(null); return () => { listeners.delete(next); }; } },
     '../app/firebase': { auth }, '../teams/firestore': { teamsDatabase: () => ({}) }, '../teams/invite-intent': intent,

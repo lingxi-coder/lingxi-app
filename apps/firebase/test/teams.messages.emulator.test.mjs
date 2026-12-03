@@ -7,6 +7,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-testing';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { TeamsStore, createTeamsHandler } from '../src/teams.mjs';
+import { teamDirectId } from '../src/team-conversations.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { createTeamVisualizations } from '../src/team-visualizations.mjs';
 import { reservationMs } from '../src/team-visualization-storage.mjs';
@@ -15,9 +16,11 @@ import { markupPackage, putFixtureParts } from './visualization-fixture.mjs';
 import { InboxStore } from '../src/inbox-store.mjs';
 import { createDatasetPages } from '../src/dataset-pages.mjs';
 import { deliverDatasetTaskOutput } from '../src/dataset-task-delivery.mjs';
+import { createDatasetGateway } from '../src/dataset-product.mjs';
+import { DATA_CONTRACT_SHA256, DATA_PROTOCOL_VERSION } from '../src/dataset-resource.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
-const projectId = 'demo-lingxi-teams-t0', teamId = 'messages-team', conversationId = 'messages-chat';
+const projectId = 'demo-lingxi-teams-t0', teamId = 'messages-team', conversationId = teamDirectId(teamId, 'owner', 'alice');
 const owner = { uid: 'owner', name: 'Owner' }, alice = { uid: 'alice', name: 'Alice' }, hidden = { uid: 'hidden', name: 'Hidden' };
 let app, db, environment, teams, messages, now;
 const scope = { teamId, generation: 1, conversationId };
@@ -43,6 +46,28 @@ beforeEach(async () => {
   await execute({ action: 'create', ...scope, kind: 'dm', title: 'Owner and Alice', participantUids: ['owner', 'alice'] });
 });
 after(async () => { await environment?.cleanup(); await db?.terminate(); if (app) await deleteApp(app); });
+
+test('simultaneous first DMs share one history even with different proposed IDs and titles', options, async () => {
+  const open = (actor, peer, proposed) => execute({ action: 'create', ...scope, kind: 'dm',
+    conversationId: proposed, title: peer.name, participantUids: [actor.uid, peer.uid] }, actor);
+  const [left, right] = await Promise.all([open(alice, hidden, 'proposed-left'), open(hidden, alice, 'proposed-right')]);
+  const id = teamDirectId(teamId, alice.uid, hidden.uid);
+  assert.equal(left.conversationId, id);
+  assert.equal(right.conversationId, id);
+  const rooms = db.collection(`teams/${teamId}/conversations`);
+  assert.equal((await rooms.where('memberUids', '==', [alice.uid, hidden.uid]).get()).size, 1);
+  await execute(command({ conversationId: id, text: 'From Alice' }), alice);
+  await execute(command({ conversationId: id, messageId: 'message02', changeId: 'change002', text: 'From Hidden' }), hidden);
+  for (const actor of [alice, hidden]) {
+    const result = await execute({ action: 'history', ...scope, conversationId: id }, actor);
+    assert.deepEqual(result.messages.map(row => row.text).sort(), ['From Alice', 'From Hidden']);
+  }
+  assert.deepEqual(await open(hidden, alice, 'proposed-retry'), { conversationId: id, lastSeq: 2 });
+  assert.notEqual(id, teamDirectId('other-team', alice.uid, hidden.uid));
+  assert.notEqual(id, conversationId);
+  const reserved = { action: 'create', ...scope, conversationId: id, kind: 'channel', title: 'Other room', participantUids: [alice.uid, hidden.uid] };
+  await assert.rejects(execute(reserved, alice), { status: 400 });
+});
 
 test('directory readStates batches only current member conversations and falls back to this generation’s read mark', options, async () => {
   const key = 'team:' + teamId + ':' + conversationId;
@@ -133,6 +158,13 @@ test('channel visualization publishes once with all grants, isolates viewer stat
   assert.equal((await db.collection(path + '/messages').get()).size, 0);
   assert.equal(blobs.size, 0);
   missing = false;
+  const datasetTeam = db.collection('teams').doc('visualization-data-owner');
+  const datasetMember = datasetTeam.collection('members').doc(owner.uid);
+  await datasetTeam.set({ state: 'active', kind: 'ordinary' });
+  await orders.update({ owner: { kind: 'team', id: datasetTeam.id } });
+  await datasetMember.set({ role: 'admin', generation: 1, duties: ['manageInvites'] });
+  await assert.rejects(publish(publication), { code: 'DATA_SHARE_CHANGED' });
+  await datasetMember.update({ role: 'owner' });
   const [delivered, duplicate] = await Promise.all([publish(publication), publish(publication)]);
   assert.deepEqual(duplicate, delivered);
   assert.deepEqual(await publish(publication), delivered);
@@ -546,9 +578,9 @@ test('channel duties delegate only held business duties with no team-wide access
   await assert.rejects(call('duties', allow(hidden, ['approveMembers'], false, 1), alice), { code: 'CHANNEL_ADMIN_REQUIRED' });
   await assert.rejects(call('duties', allow(hidden, ['manageInvites'], true, 1), alice), { code: 'CHANNEL_ADMIN_REQUIRED' });
   await call('duties', allow(hidden, ['manageInvites'], false, 1), alice);
-  await call('profile', { title: 'Morning Meeting', description: 'Agenda and notes' }, alice);
-  await call('createInvite', { name: 'Weekly', ttlSeconds: 3600, maxUses: 2, requestId: 'first-link' }, hidden);
-  await assert.rejects(call('profile', { title: 'Hidden update', description: '' }, hidden), { code: 'CHANNEL_ADMIN_REQUIRED' });
+  await call('profile', { actorChannelGeneration: 1, title: 'Morning Meeting', description: 'Agenda and notes' }, alice);
+  await call('createInvite', { actorChannelGeneration: 1, name: 'Weekly', ttlSeconds: 3600, maxUses: 2, requestId: 'first-link' }, hidden);
+  await assert.rejects(call('profile', { actorChannelGeneration: 1, title: 'Hidden update', description: '' }, hidden), { code: 'CHANNEL_ADMIN_REQUIRED' });
   await call('duties', allow(alice, ['editProfile', 'manageInvites'], false, 0, 1));
   await assert.rejects(call('duties', allow(hidden, ['manageInvites', 'editProfile'], false, 1, 1), alice), { code: 'CHANNEL_ADMIN_REQUIRED' });
   await assert.rejects(execute({ action: 'history', ...room }), { code: 'CONVERSATION_REQUIRED' });
@@ -603,7 +635,7 @@ test('channel invite history reads 50 links and checks cursor scope and current 
   assert.equal(first.nextInviteId, ids[49]);
   await assert.rejects(call(alice, 'listInvites', { afterInviteId: foreignId }), { status: 404, code: 'CHANNEL_INVITE_INVALID' });
 
-  await call(alice, 'revokeInvite', { inviteId: first.nextInviteId });
+  await call(alice, 'revokeInvite', { actorChannelGeneration: 1, inviteId: first.nextInviteId });
   const next = { op: 'listInvites', conversationId: room.conversationId, afterInviteId: first.nextInviteId };
   const { response: last, documents, queries: lastQueries } = await observeChannelRead(alice, next);
   assert.deepEqual(documents, [channel.path, invites.doc(first.nextInviteId).path]);
@@ -621,7 +653,7 @@ test('channel directory reads only discoverable channels and keeps the administr
     await execute({ action: 'create', ...scope, conversationId, kind: 'channel', title: conversationId, participantUids: [owner.uid, alice.uid] });
   }
   await execute({ action: 'channelSettings', teamId, generation: 1,
-    request: { op: 'access', conversationId: 'directory-room', visibility: 'directory', admission: 'direct' } });
+    request: { op: 'access', actorChannelGeneration: 1, conversationId: 'directory-room', visibility: 'directory', admission: 'direct' } });
   const directory = await observeChannelRead(alice, { op: 'directory' });
   assert.deepEqual(directory.queries, [[`${path}/directory-room`]]);
   assert.deepEqual(directory.response.channels, [{ id: 'directory-room', title: 'directory-room', description: '',
@@ -653,12 +685,12 @@ test('channel directory joins and archives operate on stable pages and leave his
   const room = { conversationId: 'orphan-room' };
   await execute({ action: 'create', ...scope, ...room, kind: 'channel', title: 'Private room', participantUids: [alice.uid, hidden.uid] }, alice);
   await execute(command({ ...room, channelGeneration: 1 }), alice);
-  await assert.rejects(call(owner, { op: 'archive', ...room }), { code: 'CHANNEL_ARCHIVE_REQUIRES_ORPHAN' });
+  await assert.rejects(call(owner, { op: 'archive', actorChannelGeneration: 0, ...room }), { code: 'CHANNEL_ARCHIVE_REQUIRES_ORPHAN' });
   await call(alice, { op: 'leave', ...room, channelGeneration: 1 });
   await call(hidden, { op: 'leave', ...room, channelGeneration: 1 });
   assert.equal((await call(owner, { op: 'get', ...room })).canArchive, true);
-  await assert.rejects(call(alice, { op: 'archive', ...room }), { code: 'CHANNEL_ADMIN_REQUIRED' });
-  await call(owner, { op: 'archive', ...room });
+  await assert.rejects(call(alice, { op: 'archive', actorChannelGeneration: 0, ...room }), { code: 'CHANNEL_ADMIN_REQUIRED' });
+  await call(owner, { op: 'archive', actorChannelGeneration: 0, ...room });
   await assert.rejects(call(owner, { op: 'get', ...room }), { code: 'CHANNEL_UNAVAILABLE' });
   await assert.rejects(execute({ action: 'history', ...scope, ...room }), { code: 'CONVERSATION_REQUIRED' });
   assert.equal((await refs.doc(room.conversationId).collection('messages').get()).size, 1);
@@ -669,7 +701,7 @@ test('channel generations separate intentional rejoining from prior admissions a
   await execute({ action: 'create', ...scope, ...room, kind: 'channel', title: 'Review', participantUids: [owner.uid, alice.uid] });
   const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
     request: { op, ...room, ...fields } }, actor);
-  const { code } = await call(owner, 'createInvite', { requestId: 'channel-link', name: 'Review', maxUses: 2, ttlSeconds: 3600 });
+  const { code } = await call(owner, 'createInvite', { actorChannelGeneration: 1, requestId: 'channel-link', name: 'Review', maxUses: 2, ttlSeconds: 3600 });
   assert.equal((await call(owner, 'get')).inviteRevision, 1);
   const join = (requestId, channelGeneration) => call(hidden, 'join', { code, requestId, channelGeneration });
   const first = await join('initial-join', 0);
@@ -695,7 +727,7 @@ test('channel generations separate intentional rejoining from prior admissions a
   assert.equal(current.channelMemberGenerations['user:hidden'], second.channelGeneration);
   assert.equal(current.invites[0].uses, 2);
   assert.equal(current.inviteRevision, 3);
-  await call(owner, 'revokeInvite', { inviteId: current.invites[0].id });
+  await call(owner, 'revokeInvite', { actorChannelGeneration: 1, inviteId: current.invites[0].id });
   assert.equal((await call(owner, 'get')).inviteRevision, 4);
 });
 
@@ -752,7 +784,7 @@ for (const visibility of ['directory', 'invite']) for (const admission of ['dire
       request: { op, ...(['directory', 'myApplications'].includes(op) ? {} : { conversationId: room.conversationId }), ...fields } }, actor);
     await execute({ action: 'create', ...room, kind: 'channel', title: 'Review', participantUids: [owner.uid, alice.uid] });
     await execute(command({ ...room, channelGeneration: 1, channelMode: 'chat' }), owner);
-    await call(owner, 'access', { visibility, admission });
+    await call(owner, 'access', { actorChannelGeneration: 1, visibility, admission });
     assert.deepEqual((await call(hidden, 'directory')).channels.map(row => row.id), visibility === 'directory' ? [room.conversationId] : []);
     await assert.rejects(execute({ action: 'history', ...room }, hidden), { code: 'CONVERSATION_REQUIRED' });
     const client = environment.authenticatedContext(hidden.uid).firestore();
@@ -760,7 +792,7 @@ for (const visibility of ['directory', 'invite']) for (const admission of ['dire
     await assertFails(getDoc(messageRef));
     const requestId = 'join-request';
     if (visibility === 'invite') await assert.rejects(call(hidden, 'join', { requestId, channelGeneration: 0 }), { code: 'CHANNEL_UNAVAILABLE' });
-    const link = visibility === 'invite' ? await call(owner, 'createInvite', { name: 'Review', requestId: 'create-link', maxUses: 5, ttlSeconds: 3600 }) : null;
+    const link = visibility === 'invite' ? await call(owner, 'createInvite', { actorChannelGeneration: 1, name: 'Review', requestId: 'create-link', maxUses: 5, ttlSeconds: 3600 }) : null;
     if (link) await assert.rejects(call({ uid: 'outsider' }, 'join', { requestId, code: link.code, channelGeneration: 0 }), { code: 'CHANNEL_TEAM_REQUIRED' });
     const result = await call(hidden, 'join', { requestId, channelGeneration: 0, ...link });
     assert.equal(result.status, admission === 'direct' ? 'joined' : 'pending');
@@ -786,9 +818,9 @@ test('independent edits preserve the other fields changed by another channel man
   await call(owner, 'duties', { uid: alice.uid, memberGeneration: 1, channelGeneration: 1, actorChannelGeneration: 1, expectedDutyRevision: 0,
     duties: ['editProfile', 'manageAccess', 'managePosting'], delegate: false });
 
-  await Promise.all([call(owner, 'access', { admission: 'approval' }), call(alice, 'access', { visibility: 'directory' })]);
-  await Promise.all([call(owner, 'profile', { title: 'New title' }), call(alice, 'profile', { description: 'Independently edited' })]);
-  await Promise.all([call(owner, 'posting', { posting: { mode: 'posts' } }), call(alice, 'posting', { posting: { replies: 'none' } })]);
+  await Promise.all([call(owner, 'access', { actorChannelGeneration: 1, admission: 'approval' }), call(alice, 'access', { actorChannelGeneration: 1, visibility: 'directory' })]);
+  await Promise.all([call(owner, 'profile', { actorChannelGeneration: 1, title: 'New title' }), call(alice, 'profile', { actorChannelGeneration: 1, description: 'Independently edited' })]);
+  await Promise.all([call(owner, 'posting', { actorChannelGeneration: 1, posting: { mode: 'posts' } }), call(alice, 'posting', { actorChannelGeneration: 1, posting: { replies: 'none' } })]);
 
   const { channel } = await call(owner, 'get');
   assert.equal(channel.admission, 'approval');
@@ -798,14 +830,72 @@ test('independent edits preserve the other fields changed by another channel man
   assert.deepEqual(channel.posting, { mode: 'posts', senders: 'all', selected: [], replies: 'none' });
 });
 
+test('hiding a channel permanently retires only its directory applications', options, async () => {
+  const room = 'directory-epoch-room', byLink = { uid: 'link-applicant', name: 'Link applicant' };
+  const admin = { actorChannelGeneration: 1 };
+  const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
+    request: { op, ...(op === 'myApplications' ? {} : { conversationId: room }), ...fields } }, actor);
+  const teamLink = await teams.execute(owner, { action: 'invite', teamId, name: 'Team fixture',
+    requestId: 'extra-team-member', role: 'member', maxUses: 1, ttlSeconds: 3600 });
+  await teams.execute(byLink, { action: 'join', code: teamLink.code, requestId: 'extra-member-join' });
+  await execute({ action: 'create', ...scope, conversationId: room, kind: 'channel',
+    title: 'Review', participantUids: [owner.uid, alice.uid] });
+  await call(owner, 'access', { ...admin, visibility: 'directory', admission: 'approval' });
+  const { code } = await call(owner, 'createInvite', { ...admin, name: 'Link', requestId: 'epoch-invite', maxUses: 2, ttlSeconds: 3600 });
+  const request = { channelGeneration: 0, requestId: 'directory-request' };
+  await call(hidden, 'join', request);
+  await call(byLink, 'join', { ...request, code });
+  const applications = (await call(owner, 'applications')).applications;
+  const decide = row => call(owner, 'decide', { ...admin, uid: row.uid, applicationId: row.id, approve: true });
+  for (const visibility of ['invite', 'directory']) {
+    await call(owner, 'access', { ...admin, visibility });
+    assert.equal((await call(hidden, 'myApplications')).applications[0].status, 'invalid');
+    assert.deepEqual((await call(owner, 'applications')).applications.map(row => row.uid), [byLink.uid]);
+  }
+  await assert.rejects(decide(applications.find(row => row.uid === hidden.uid)), { code: 'CHANNEL_APPLICATION_INVALID' });
+  assert.equal((await call(hidden, 'join', request)).status, 'invalid');
+  await decide(applications.find(row => row.uid === byLink.uid));
+  assert.equal((await call(hidden, 'join', { ...request, requestId: 'fresh-directory-request' })).status, 'pending');
+});
+
+test('manager writes reject a previous channel admission after the same duties are reassigned', options, async () => {
+  const room = 'channel-manager-epoch';
+  const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
+    request: { op, conversationId: room, ...fields } }, actor);
+  await execute({ action: 'create', ...scope, conversationId: room, kind: 'channel',
+    title: 'Original', participantUids: [owner.uid, alice.uid] });
+  const grant = channelGeneration => call(owner, 'duties', { uid: alice.uid, memberGeneration: 1, channelGeneration,
+    actorChannelGeneration: 1, expectedDutyRevision: 0, duties: ['editProfile', 'manageAccess', 'managePosting', 'manageInvites', 'manageBots'], delegate: false });
+  await grant(1);
+  const linkOptions = { name: 'Link', requestId: 'manager-invite', maxUses: 2, ttlSeconds: 3600 };
+  await call(owner, 'access', { visibility: 'directory', actorChannelGeneration: 1 });
+  await call(alice, 'createInvite', { ...linkOptions, actorChannelGeneration: 1 });
+  const inviteId = (await call(alice, 'get')).invites[0].id;
+  await assert.rejects(call(alice, 'profile', { title: 'Missing admission' }), { name: 'ZodError' });
+  await call(alice, 'leave', { channelGeneration: 1 });
+  const joined = await call(alice, 'join', { requestId: 'manager-new-entry', channelGeneration: 2 });
+  await grant(joined.channelGeneration);
+  for (const [op, fields] of [
+    ['profile', { title: 'Stale title' }], ['posting', { posting: { mode: 'posts' } }],
+    ['access', { visibility: 'invite' }], ['createInvite', linkOptions], ['revokeInvite', { inviteId }],
+    ['detachBot', { botId: 'absent-bot' }],
+  ]) {
+    await assert.rejects(call(alice, op, { ...fields, actorChannelGeneration: 1 }), { code: 'STALE_CHANNEL_MEMBERSHIP' });
+  }
+  assert.equal((await call(alice, 'get')).channel.title, 'Original');
+  assert.equal((await call(alice, 'get')).invites[0].revoked, false);
+  await call(alice, 'profile', { title: 'Fresh title', actorChannelGeneration: joined.channelGeneration });
+  assert.equal((await call(alice, 'get')).channel.title, 'Fresh title');
+});
+
 test('switching to direct admission retires prior approval state without consuming its link', options, async () => {
   const room = { conversationId: 'admission-transition' };
   await execute({ action: 'create', ...scope, ...room, kind: 'channel', title: 'Review', participantUids: [owner.uid, alice.uid] });
   const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
     request: { op, ...(op === 'myApplications' ? {} : room), ...fields } }, actor);
-  const configure = admission => call(owner, 'access', { admission, visibility: 'directory' });
+  const configure = admission => call(owner, 'access', { actorChannelGeneration: 1, admission, visibility: 'directory' });
   await configure('approval');
-  const { code } = await call(owner, 'createInvite', { requestId: 'link-review', name: 'Review', maxUses: 3, ttlSeconds: 3600 });
+  const { code } = await call(owner, 'createInvite', { actorChannelGeneration: 1, requestId: 'link-review', name: 'Review', maxUses: 3, ttlSeconds: 3600 });
   const join = requestId => call(hidden, 'join', { code, channelGeneration: 0, requestId });
   const before = (await call(owner, 'get')).applicationRevision;
   assert.equal((await join('first-application')).status, 'pending');
@@ -842,10 +932,10 @@ for (const invalidation of ['revoke', 'expire']) {
     const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
       request: { op, ...(op === 'myApplications' ? {} : { conversationId: room.conversationId }), ...fields } }, actor);
     await execute({ action: 'create', ...room, kind: 'channel', title: 'Budget', participantUids: [owner.uid, alice.uid] });
-    await call(owner, 'access', { visibility: 'invite', admission: 'approval' });
+    await call(owner, 'access', { actorChannelGeneration: 1, visibility: 'invite', admission: 'approval' });
     const [a, b] = await Promise.all([
-      call(owner, 'createInvite', { requestId: 'link-aaa', name: 'One', maxUses: 1, ttlSeconds: 3600 }),
-      call(owner, 'createInvite', { requestId: 'link-bbb', name: 'Two', maxUses: 1, ttlSeconds: 86400 }),
+      call(owner, 'createInvite', { actorChannelGeneration: 1, requestId: 'link-aaa', name: 'One', maxUses: 1, ttlSeconds: 3600 }),
+      call(owner, 'createInvite', { actorChannelGeneration: 1, requestId: 'link-bbb', name: 'Two', maxUses: 1, ttlSeconds: 86400 }),
     ]);
     assert.notEqual(a.code, b.code);
     const requestId = 'same-id-on-retry';
@@ -853,7 +943,7 @@ for (const invalidation of ['revoke', 'expire']) {
     const [original] = (await call(owner, 'applications')).applications;
     if (invalidation === 'revoke') {
       const link = (await call(owner, 'get')).invites.find(row => row.code === a.code);
-      await call(owner, 'revokeInvite', { inviteId: link.id });
+      await call(owner, 'revokeInvite', { actorChannelGeneration: 1, inviteId: link.id });
     } else now += 3600000;
     await assert.rejects(call(hidden, 'preview', { code: a.code }), {
       code: invalidation === 'revoke' ? 'CHANNEL_INVITE_REVOKED' : 'CHANNEL_INVITE_EXPIRED',
@@ -883,8 +973,8 @@ test('two different approvals compete for the last spot on a named link', option
   await execute({ action: 'create', ...room, kind: 'channel', title: 'Review', participantUids: [owner.uid, alice.uid] });
   const call = (actor, op, fields = {}) => execute({ action: 'channelSettings', teamId, generation: 1,
     request: { op, conversationId: room.conversationId, ...fields } }, actor);
-  await call(owner, 'access', { visibility: 'invite', admission: 'approval' });
-  const { code } = await call(owner, 'createInvite', { requestId: 'last-room-spot', name: 'Last spot', maxUses: 1, ttlSeconds: 3600 });
+  await call(owner, 'access', { actorChannelGeneration: 1, visibility: 'invite', admission: 'approval' });
+  const { code } = await call(owner, 'createInvite', { actorChannelGeneration: 1, requestId: 'last-room-spot', name: 'Last spot', maxUses: 1, ttlSeconds: 3600 });
   await Promise.all([call(hidden, 'join', { code, requestId: 'hidden-request', channelGeneration: 0 }),
     call(other, 'join', { code, requestId: 'other-request', channelGeneration: 0 })]);
   const details = await observeChannelRead(owner, { op: 'get', conversationId: room.conversationId });
@@ -909,7 +999,7 @@ test('Channel sends and retries retain the admission recorded by the committed r
   const settings = (request, actor = owner) => execute({ action: 'channelSettings', teamId, generation: 1,
     request: { ...request, conversationId: room.conversationId } }, actor);
   await execute({ action: 'create', ...room, kind: 'channel', title: 'Channel', participantUids: [owner.uid, alice.uid] });
-  await settings({ op: 'access', visibility: 'directory', admission: 'direct' });
+  await settings({ op: 'access', actorChannelGeneration: 1, visibility: 'directory', admission: 'direct' });
   const first = command({ ...room, channelGeneration: 1, channelMode: 'chat' });
   const committed = await execute(first, alice);
   await settings({ op: 'leave', channelGeneration: 1 }, alice);
@@ -930,7 +1020,7 @@ test('posts keep history and enforce separate sender and reply rules at commit',
   const room = { ...scope, conversationId: 'posting-room' };
   await execute({ action: 'create', ...room, kind: 'channel', title: 'Channel', participantUids: [owner.uid, alice.uid] });
   const config = (mode, senders, replies) => execute({ action: 'channelSettings', teamId, generation: 1, request: {
-    op: 'posting', conversationId: room.conversationId, posting: { mode, senders, selected: senders === 'selected' ? ['user:owner'] : [], replies }
+    op: 'posting', actorChannelGeneration: 1, conversationId: room.conversationId, posting: { mode, senders, selected: senders === 'selected' ? ['user:owner'] : [], replies }
   } });
   const send = (id, actor, channelMode, replyTo, formats) => execute(command({ ...room, messageId: `message-${id}`, changeId: `change-${id}`, channelGeneration: 1, channelMode, replyTo, formats }), actor);
   await send('old', alice, 'chat');
@@ -972,7 +1062,7 @@ test('bot dependency blocks removal until resolved and Bot identities use the sa
   await db.doc(`teams/${teamId}/sharedBots/${botId}`).set({ name: 'Minutes Bot', identity: { maintainer: { uid: alice.uid, generation: 1 } } });
   const call = (request, actor = owner) => execute({ action: 'channelSettings', teamId, generation: 1, request: { ...request, conversationId: room.conversationId } }, actor);
   const { mayPost } = await import('../src/channel-settings.mjs');
-  await call({ op: 'posting', posting: { mode: 'posts', senders: 'selected', selected: [principal], replies: 'none' } });
+  await call({ op: 'posting', actorChannelGeneration: 1, posting: { mode: 'posts', senders: 'selected', selected: [principal], replies: 'none' } });
   const c = (await ref.get()).data();
   assert.equal(mayPost(c, principal), true);
   assert.equal(mayPost(c, principal, true), false);
@@ -980,7 +1070,7 @@ test('bot dependency blocks removal until resolved and Bot identities use the sa
   const remove = { op: 'remove', uid: alice.uid, channelGeneration: 1, actorChannelGeneration: 1 };
   assert.deepEqual(await call(remove), { blockedBy: [{ id: botId, name: 'Minutes Bot' }] });
   assert.ok((await ref.get()).data().memberUids.includes(alice.uid));
-  await call({ op: 'detachBot', botId }, alice);
+  await call({ op: 'detachBot', actorChannelGeneration: 1, botId }, alice);
   await call(remove);
   assert.ok(!(await ref.get()).data().memberUids.includes(alice.uid));
 });
@@ -988,7 +1078,7 @@ test('bot dependency blocks removal until resolved and Bot identities use the sa
 test('post likes are reversible and views unique across retries, members and older posts', options, async () => {
   const room = { ...scope, conversationId: 'post-metrics' }, postId = 'original-post';
   await execute({ action: 'create', ...room, kind: 'channel', title: 'Updates', participantUids: [owner.uid, alice.uid] });
-  await execute({ action: 'channelSettings', teamId, generation: room.generation, request: { op: 'posting',
+  await execute({ action: 'channelSettings', teamId, generation: room.generation, request: { op: 'posting', actorChannelGeneration: 1,
     conversationId: room.conversationId, posting: { mode: 'posts', senders: 'selected', selected: ['user:owner'], replies: 'all' } } });
   const post = fields => command({ ...room, channelGeneration: 1, channelMode: 'posts', ...fields });
   await execute(post({ messageId: postId, changeId: 'publish-post' }));
@@ -1024,6 +1114,50 @@ test('post likes are reversible and views unique across retries, members and old
   assert.equal((await root.get()).data().postStats.replies, 1);
 });
 
+test('ordinary Dataset share freezes Channel admission and mode across builds and delivery', options, async () => {
+  const cid = 'dataset-channel', destination = { team: teamId, conversation: cid };
+  const thread = db.doc(`teams/${teamId}/conversations/${cid}`);
+  await execute({ action: 'create', ...scope, conversationId: cid, kind: 'channel', title: 'Reports', participantUids: [owner.uid, alice.uid] });
+  const dataset = 'test-orders', reference = { kind: 'snapshot', dataset, snapshot: 'fixed' };
+  let ready = false, changeDuringPrepare = false;
+  const setMode = mode => thread.update({ posting: { mode, senders: 'all', selected: [], replies: 'all' } });
+  const gateway = createDatasetGateway('https://core.test', async (url, init) => {
+    if (url.pathname === '/v2/contract') return Response.json({ protocol: DATA_PROTOCOL_VERSION, contractSha256: DATA_CONTRACT_SHA256 });
+    const { command, operation } = JSON.parse(init.body);
+    if (['startSnapshot', 'advanceSnapshot'].includes(command.action)) return Response.json({ reference, ready });
+    if (command.action === 'prepareShare') {
+      const grant = 'grant_' + operation, messageId = 'share_' + grant;
+      await db.doc(`datasetV2/${dataset}/grants/${grant}`).set({ status: 'pending', issuer: owner.uid, destination,
+        textDigest: command.share.textDigest, message: messageId, audience: { [owner.uid]: 1, [alice.uid]: 1 } });
+      if (changeDuringPrepare) await setMode('chat');
+      return Response.json({ reference, grant, messageId });
+    }
+    assert.equal(command.action, 'activateShare');
+    return Response.json({ grant: command.grant });
+  });
+  const send = (fields = {}) => gateway.datasets(db, owner, 'fixture-token', { action: 'share', dataset, destination, generation: 1,
+    channelMode: 'chat', channelGeneration: 1, operation: 'original', audienceDigest: 'audience', text: 'Report', ...fields });
+  await assert.rejects(send({ channelMode: undefined, channelGeneration: undefined }), { code: 'STALE_CHANNEL_MEMBERSHIP' });
+  assert.equal((await send()).status, 'building');
+  await setMode('posts');
+  await assert.rejects(send(), { code: 'CHANNEL_MODE_CHANGED' });
+  await assert.rejects(send({ channelMode: 'posts' }), { code: 'DATA_SHARE_CHANGED' });
+  await thread.update({ channelMemberGenerations: { ['user:' + owner.uid]: 3, ['user:' + alice.uid]: 1 } });
+  await assert.rejects(send(), { code: 'STALE_CHANNEL_MEMBERSHIP' });
+  await assert.rejects(send({ channelGeneration: 3, channelMode: 'posts' }), { code: 'DATA_SHARE_CHANGED' });
+
+  const fresh = { operation: 'confirmed', channelMode: 'posts', channelGeneration: 3 };
+  ready = true;
+  assert.equal((await send(fresh)).status, 'published');
+  assert.equal((await send(fresh)).status, 'published');
+  assert.equal((await thread.collection('messages').doc('share_grant_confirmed').get()).get('channelPost'), true);
+  changeDuringPrepare = true;
+  await assert.rejects(send(fresh), { code: 'CHANNEL_MODE_CHANGED' });
+  await setMode('posts');
+  await assert.rejects(send({ ...fresh, operation: 'racing' }), { code: 'CHANNEL_MODE_CHANGED' });
+  assert.equal((await thread.get()).get('lastSeq'), 1);
+});
+
 test('scheduled Dataset delivery preserves its captured channel mode and publishes canonical post metadata', options, async () => {
   const room = { ...scope, conversationId: 'scheduled-posts' };
   await execute({ action: 'create', ...room, kind: 'channel', title: 'Scheduled reports', participantUids: [owner.uid, alice.uid] });
@@ -1054,7 +1188,7 @@ test('scheduled Dataset delivery preserves its captured channel mode and publish
   };
   const stale = await seedDelivery('chat-intent', 'chat');
   await execute({ action: 'channelSettings', teamId, generation: 1, request: {
-    op: 'posting', conversationId: room.conversationId,
+    op: 'posting', actorChannelGeneration: 1, conversationId: room.conversationId,
     posting: { mode: 'posts', senders: 'selected', selected: ['user:owner'], replies: 'all' },
   } });
   assert.equal(await deliverDatasetTaskOutput(db, 'chat-intent', () => now), 'approvalChanged');
@@ -1066,6 +1200,14 @@ test('scheduled Dataset delivery preserves its captured channel mode and publish
   assert.equal(await deliverDatasetTaskOutput(db, 'stale-channel-admission', () => now), 'approvalChanged');
   assert.equal((await legacy.get()).exists, false);
   assert.equal((await previousAdmission.get()).exists, false);
+
+  const dataTeam = db.collection('teams').doc('scheduled-data-owner');
+  await dataTeam.set({ state: 'active', kind: 'ordinary' });
+  await dataTeam.collection('members').doc(owner.uid).set({ role: 'admin', generation: 1, duties: ['manageInvites'] });
+  const unauthorized = await seedDelivery('dataset-owner-changed', 'posts');
+  await db.doc(`datasetV2/${dataset}`).update({ owner: { kind: 'team', id: dataTeam.id } });
+  assert.equal(await deliverDatasetTaskOutput(db, 'dataset-owner-changed', () => now), 'approvalChanged');
+  assert.equal((await unauthorized.get()).exists, false);
 
   const post = await seedDelivery('posts-intent', 'posts');
   assert.equal(await deliverDatasetTaskOutput(db, 'posts-intent', () => now), 'delivered');
@@ -1084,7 +1226,7 @@ test('staged Visualization and Dataset Page publications keep the Channel mode o
   await execute({ action: 'create', ...room, kind: 'channel', title: 'Publications', participantUids: [owner.uid, alice.uid] });
   const thread = db.doc(`teams/${teamId}/conversations/${room.conversationId}`);
   const posting = mode => execute({ action: 'channelSettings', teamId, generation: 1, request: {
-    op: 'posting', conversationId: room.conversationId, posting: { mode, senders: 'all', selected: [], replies: 'all' },
+    op: 'posting', actorChannelGeneration: 1, conversationId: room.conversationId, posting: { mode, senders: 'all', selected: [], replies: 'all' },
   } });
   const dataset = 'orders', via = 'share-orders', source = 'original-share';
   const reference = { kind: 'dataset', dataset };

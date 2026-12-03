@@ -69,6 +69,7 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
     watchFirestoreMessages(firestore, db, user.uid, scope, id, next, () => !closed && currentUid() === user.uid, postId),
     (scope, conversationIds) => checked('/messages', { ...scope, action: 'readStates', conversationIds }));
   const api: TeamsApi & { close(): void } = {
+    inviteProjectId: db.app?.options?.projectId,
     channelNotification: (scope, id, mode) => channelNotification(inboxRequest, scope, id, mode),
     async openBotMarket() {
       if (closed || currentUid() !== user.uid) throw new Error('INVALID_SESSION');

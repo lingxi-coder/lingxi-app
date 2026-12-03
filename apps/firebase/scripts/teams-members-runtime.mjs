@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -36,7 +37,16 @@ try {
   const { build } = await import(pathToFileURL(join(root, 'apps/electron/node_modules/esbuild/lib/main.js')).href);
   const rendererProbe = join(scratch, 'messages-renderer.js');
   const messagesPhase = process.env.TEAM_RUNTIME_PHASE === 'messages';
-  if (messagesPhase) await build({ entryPoints: [join(root, 'apps/electron/test/fixtures/teams-messages-renderer.ts')], outfile: rendererProbe, bundle: true, platform: 'browser', format: 'iife', logLevel: 'error' });
+  if (messagesPhase) {
+    const desktop = join(root, 'apps/electron');
+    await Promise.all([
+      build({ entryPoints: [join(desktop, 'test/fixtures/teams-messages-renderer.ts')], outfile: rendererProbe, bundle: true, platform: 'browser', format: 'iife', logLevel: 'error' }),
+      build({ entryPoints: [join(desktop, 'src/preload/teamsData.ts')], outfile: join(scratch, 'out/preload/teamsData.cjs'), bundle: true, platform: 'node', format: 'cjs', external: ['electron'] }),
+      build({ entryPoints: [join(desktop, 'src/renderer/teams-data.ts')], outfile: join(scratch, 'out/renderer/teams-data.js'), bundle: true, platform: 'browser', format: 'esm' }),
+    ]);
+    const html = await readFile(join(desktop, 'src/renderer/teams-data.html'), 'utf8');
+    await writeFile(join(scratch, 'out/renderer/teams-data.html'), html.replace('./teams-data.ts', './teams-data.js'));
+  }
   const main = join(scratch, 'main.cjs'), preload = join(scratch, 'preload.cjs');
   await build({ entryPoints: [join(root, messagesPhase ? 'apps/electron/test/fixtures/teams-messages-main.ts' : 'apps/electron/test/fixtures/teams-members-main.ts')], outfile: main, bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'error' });
   await build({ entryPoints: [join(root, 'apps/electron/src/preload/index.ts')], outfile: preload, bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'error' });

@@ -124857,31 +124857,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "职责已变更。请重新打开编辑器，查看最新权限。"
+            "value": "职责已变更，请核对最新权限后再保存。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "職責已變更。請重新開啟編輯器，查看最新權限。"
+            "value": "職責已變更，請核對最新權限後再儲存。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "These duties have changed. Reopen the editor to review the latest permissions."
+            "value": "These duties have changed. Review the latest permissions before saving."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "権限設定が変更されました。編集画面を開き直して最新の権限を確認してください。"
+            "value": "権限設定が変更されました。最新の権限を確認してから保存してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "역할 권한이 변경되었습니다. 편집기를 다시 열어 최신 권한을 확인하세요."
+            "value": "역할 권한이 변경되었습니다. 최신 권한을 확인한 후 저장하세요."
           }
         }
       }

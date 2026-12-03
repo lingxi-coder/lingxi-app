@@ -24,6 +24,8 @@ extension EnvironmentValues {
 struct FriendsInboxRoute: Equatable {
     let ref: InboxRef
     let peer: String
+    var verifiedMessageID: String?
+    let request = UUID()
 }
 
 struct BotsRequest: Equatable {

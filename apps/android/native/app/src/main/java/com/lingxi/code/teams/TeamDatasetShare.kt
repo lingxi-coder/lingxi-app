@@ -100,6 +100,12 @@ internal fun TeamDatasetShareDialog(
             .put("destination", destination).put("generation", generation).put("audienceDigest", selected.digest)
             .put("operation", UUID.randomUUID().toString()).put("text", selected.title).put("mode", mode)
             .put("projection", JSONObject().put("fields", JSONArray(fields.sorted()))).apply {
+                if (conversation.kind == "channel") {
+                    val admission = conversation.channelGeneration("user:${model.uid}")
+                    if (admission <= 0) throw TeamMessageFailure("STALE_CHANNEL_MEMBERSHIP")
+                    put("channelGeneration", admission)
+                    put("channelMode", conversation.channelPosting.mode)
+                }
                 if (conversation.kind == "bot_dm") put("sharedBot", conversation.sharedBotId ?: throw TeamMessageFailure("INVALID_DATA"))
             }.also { submission = it }
         if (model.dataset(thread, body).getString("status") == "published") close()

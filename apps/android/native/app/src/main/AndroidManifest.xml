@@ -155,6 +155,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="lingxios.net" android:pathPrefix="/open/" />
             </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${teamsInviteHost}" android:path="/open/team/join" />
+                <data android:path="/open/team/join-channel" />
+            </intent-filter>
         </activity>
 
         <!-- Device-share layer: exposes JPEG bytes (written under

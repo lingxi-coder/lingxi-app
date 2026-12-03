@@ -73,6 +73,8 @@ internal fun FriendChatScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     initialConversation: String? = null,
+    notificationMessage: String? = null,
+    onNotificationHandled: () -> Unit = {},
 ) {
     val card = state.friendCard(friendUid)
     val pair = card?.pair
@@ -86,7 +88,7 @@ internal fun FriendChatScreen(
         )
         !state.cardsLoaded -> Box(modifier.fillMaxSize().testTag(FriendsTags.LOADING), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         card == null || pair == null -> ChatUnavailable(showBack, onBack, modifier)
-        else -> FriendChat(workspace, state, uid, card, pair, showBack, onBack, modifier, initialConversation)
+        else -> FriendChat(workspace, state, uid, card, pair, showBack, onBack, modifier, initialConversation, notificationMessage, onNotificationHandled)
     }
 }
 
@@ -101,6 +103,7 @@ private class PinnedChat(val workspace: TeamsWorkspace) : RememberObserver {
 private fun FriendChat(
     workspace: FriendsWorkspace, state: FriendsState, uid: String, card: FriendCard, pair: PairRef, showBack: Boolean, onBack: () -> Unit, modifier: Modifier,
     initialConversation: String?,
+    notificationMessage: String?, onNotificationHandled: () -> Unit,
 ) {
     val context = LocalContext.current
     val friendUid = card.uid
@@ -157,11 +160,13 @@ private fun FriendChat(
         view.startsWith("dm:") -> TeamConversationScreen(
             workspace = chat, uid = uid, team = summary, teams = teams, messaging = messaging,
             conversationId = view.removePrefix("dm:"), showBack = true, onBack = { if (initialConversation != null) onBack() else view = "" }, modifier = modifier,
+            notificationMessage = notificationMessage.takeIf { view == "dm:$initialConversation" }, onNotificationMessageHandled = onNotificationHandled,
         )
         else -> Box(modifier.fillMaxSize().testTag(FriendsTags.CHAT)) {
             TeamConversationScreen(
                 workspace = chat, uid = uid, team = summary, teams = teams, messaging = messaging,
                 conversationId = FriendsLogic.CHAT_CONVERSATION_ID, showBack = showBack, onBack = onBack,
+                notificationMessage = notificationMessage.takeIf { initialConversation == null }, onNotificationMessageHandled = onNotificationHandled,
                 friend = FriendChatHeader(friendUid, card.displayName, card.handle, onOpenProfile = { dialog = "profile" }) {
                     IconButton(onClick = { view = "bots" }, modifier = Modifier.testTag(FriendsTags.BOTS)) {
                         Icon(LXIconName.Bot.materialIcon, stringResource(R.string.friends_bots_title))

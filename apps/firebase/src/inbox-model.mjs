@@ -97,6 +97,7 @@ export const command = z.discriminatedUnion('action', [
     .object({
       action: z.literal('preferences'),
       ...target,
+      operationId: id.optional(),
       expectedPreferencesRevision: cursor.optional(),
       patch: preferences
     })

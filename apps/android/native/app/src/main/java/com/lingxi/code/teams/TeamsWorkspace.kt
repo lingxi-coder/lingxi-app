@@ -401,7 +401,7 @@ internal class TeamsWorkspace(
         @Volatile private var instance: TeamsWorkspace? = null
         @Volatile private var deliveryInstance: TeamMessagingDelivery? = null
 
-        fun wakeDelivery() { deliveryInstance?.wake() }
+        fun wakeDelivery(context: Context) { teamDelivery(context.applicationContext).wake() }
 
         private fun teamDelivery(context: Context): TeamMessagingDelivery = deliveryInstance ?: synchronized(this) {
             deliveryInstance ?: TeamMessagingDelivery(
@@ -438,10 +438,14 @@ internal class TeamMessagingDelivery(
     private val auth: FirebaseAuth,
     private val db: FirebaseFirestore,
     private val inbox: InboxController,
+    private val apiRoot: String = TEAMS_API_ROOT,
 ) {
     private data class Key(val uid: String, val teamId: String, val generation: Long)
     private data class Entry(val model: TeamMessagingModel, var views: Int)
     private val entries = mutableMapOf<Key, Entry>()
+    private val journal = TeamCommandStorage(storage)
+    private var scannedUid: String? = null
+    private var scan: Job? = null
 
     init {
         auth.addAuthStateListener { credentials ->
@@ -449,6 +453,37 @@ internal class TeamMessagingDelivery(
             val expired = entries.filterKeys { it.uid != active }.values.toList()
             entries.keys.removeAll { it.uid != active }
             expired.forEach { it.model.endAccountDelivery() }
+            discover(active)
+        }
+    }
+
+    private fun discover(uid: String?) {
+        if (uid == scannedUid) return
+        scan?.cancel()
+        scannedUid = uid
+        if (uid == null) return
+        scan = scope.launch {
+            val pending = try {
+                kotlinx.coroutines.withContext(Dispatchers.IO) { journal.pendingScopes(uid) }
+            } catch (_: java.io.IOException) {
+                scannedUid = null
+                return@launch
+            }
+            if (auth.currentUser?.uid != uid) return@launch
+            for (item in pending) {
+                val key = Key(uid, item.teamId, item.generation)
+                if (key in entries) continue
+                val entry = Entry(TeamMessagingModel(scope, storage, apiRoot, auth, db, inbox), 0)
+                entries[key] = entry
+                entry.model.startDelivery(uid, item.teamId, item.generation) { retire(key, entry) }
+            }
+        }
+    }
+
+    private fun retire(key: Key, entry: Entry) {
+        if (entries[key] === entry && entry.views == 0) {
+            entries.remove(key)
+            entry.model.reset()
         }
     }
 
@@ -459,7 +494,7 @@ internal class TeamMessagingDelivery(
             if (existing.views++ == 0) existing.model.reattachView(uid, team)
             return existing.model
         }
-        val model = TeamMessagingModel(scope, storage, TEAMS_API_ROOT, auth, db, inbox)
+        val model = TeamMessagingModel(scope, storage, apiRoot, auth, db, inbox)
         entries[key] = Entry(model, 1)
         model.start(uid, team)
         return model
@@ -468,13 +503,11 @@ internal class TeamMessagingDelivery(
     fun release(model: TeamMessagingModel) {
         val (key, entry) = entries.entries.firstOrNull { it.value.model === model } ?: return
         if (--entry.views != 0) return
-        model.detachView {
-            if (entries[key] === entry && entry.views == 0) {
-                entries.remove(key)
-                model.reset()
-            }
-        }
+        model.detachView { retire(key, entry) }
     }
 
-    fun wake() = entries.values.toList().forEach { it.model.refresh() }
+    fun wake() {
+        discover(auth.currentUser?.uid)
+        entries.values.toList().forEach { it.model.refresh() }
+    }
 }

@@ -11,10 +11,18 @@ interface DialogProps { workspace: TeamsWorkspace; snapshot: TeamsSnapshot; loca
 export function CreateTeamDialog({ workspace, snapshot, locale, onClose }: DialogProps): ReactElement {
   const t = useTeamsText(locale);
   const [name, setName] = useState(''), [tried, setTried] = useState(false);
+  const attempt = useRef<{ uid: string; name: string; teamId: string }>();
+  const submitting = useRef(false);
   const submit = async () => {
-    if (!name.trim() || snapshot.busy) return;
+    const trimmed = name.trim();
+    if (!trimmed || snapshot.busy || submitting.current) return;
+    if (attempt.current?.uid !== snapshot.uid || attempt.current.name !== trimmed)
+      attempt.current = { uid: snapshot.uid, name: trimmed, teamId: crypto.randomUUID() };
+    submitting.current = true;
     setTried(true);
-    if (await workspace.execute({ action: 'create', teamId: crypto.randomUUID(), name: name.trim() })) onClose();
+    try {
+      if (await workspace.execute({ action: 'create', teamId: attempt.current.teamId, name: trimmed })) onClose();
+    } finally { submitting.current = false; }
   };
   return <Dialog title={t('tw_sidebar_create_team')} onClose={onClose}>
     <form className="tw-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
@@ -44,14 +52,15 @@ export function JoinTeamFields({ workspace, snapshot, locale, initialCode = '', 
 }) {
   const t = useTeamsText(locale);
   const [code, setCode] = useState(initialCode), [error, setError] = useState('');
-  const attempt = useRef<{ code: string; id: string }>();
+  const attempt = useRef<{ uid: string; code: string; id: string }>();
   const submitting = useRef(false);
-  const parsed = inviteCode(code);
+  const parsed = inviteCode(code, workspace.api.inviteProjectId);
   const submit = async () => {
     if (!parsed || snapshot.busy || submitting.current || isCurrent?.() === false) return;
     submitting.current = true;
     setError('');
-    if (attempt.current?.code !== parsed) attempt.current = { code: parsed, id: crypto.randomUUID() };
+    if (attempt.current?.uid !== snapshot.uid || attempt.current.code !== parsed)
+      attempt.current = { uid: snapshot.uid, code: parsed, id: crypto.randomUUID() };
     try {
       const success = await workspace.execute({ action: 'join', code: parsed, requestId: attempt.current.id,
         ...(expectedTeamId ? { expectedTeamId } : {}) });

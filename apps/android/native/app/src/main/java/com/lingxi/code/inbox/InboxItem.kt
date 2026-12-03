@@ -195,19 +195,21 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
                     body.nullableLong("observedPendingActionRevision") != new.body.nullableLong("observedPendingActionRevision") ||
                     body.nullableLong("observedFailureRevision") != new.body.nullableLong("observedFailureRevision")
                 )) return null
-        if (action == "preferences" &&
-            body.nullableLong("expectedPreferencesRevision") != new.body.nullableLong("expectedPreferencesRevision")) return null
         return when (action) {
             "markRead" -> new.copy(body = JSONObject(new.body.toString())
                 .put("through", maxOf(body.getLong("through"), new.body.getLong("through"))))
-            "preferences" -> new.copy(body = JSONObject(new.body.toString()).put("patch",
-                JSONObject(body.getJSONObject("patch").toString()).apply {
-                    val patch = new.body.getJSONObject("patch")
-                    for (key in patch.keys()) put(key, patch.get(key))
-                }))
             "markUnread" -> new.takeIf { body.getString("operationId") == new.body.getString("operationId") }
             else -> null
         }
+    }
+
+    /** Keep a separate immutable operation for every preference edit, with its true observation as the base. */
+    fun queuedPreference(observed: Long, previous: InboxOperation?, previousBase: Long?): Pair<InboxOperation, String?> {
+        val expected = body.getLong("expectedPreferencesRevision")
+        if (previous == null) return this to null
+        val prior = previous.body.getLong("expectedPreferencesRevision")
+        if (observed > (previousBase ?: prior)) return this to null
+        return copy(body = JSONObject(body.toString()).put("expectedPreferencesRevision", maxOf(expected, prior + 1))) to previous.admission
     }
 
     fun apply(item: InboxItem): InboxItem {
@@ -271,7 +273,7 @@ internal data class InboxOperation(val ref: InboxRef, val body: JSONObject, val 
             put("expectedManualUnreadRevision", item.manualUnreadRevision)
         }
         fun preferences(item: InboxItem, patch: JSONObject): InboxOperation = forRef(item.ref, "preferences") {
-            put("patch", patch).put("expectedPreferencesRevision", item.preferencesRevision)
+            put("patch", patch).put("expectedPreferencesRevision", item.preferencesRevision).put("operationId", UUID.randomUUID().toString())
         }
 
         private fun forRef(ref: InboxRef, action: String, fields: JSONObject.() -> Unit): InboxOperation =

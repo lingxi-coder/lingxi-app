@@ -41,6 +41,9 @@ test('ordinary team cutover removes physical descendants and derived records, pr
     'teams/cutover-tombstone/uploads/orphan-upload/parts/0': { data: 'retired bytes' },
     'teams/cutover-orphan/uploads/orphan-upload/parts/0': { data: 'orphan bytes' },
     [`users/${uid}/teams/${ordinary}`]: { role: 'owner' },
+    [`users/${uid}/inbox/team:${ordinary}:removed-room/metadata/checkpoint`]: { generation: 1 },
+    [`users/${uid}/inbox/team:${ordinary}:marked-room/epochs/1/inboxTaskMarks/task-01`]: { revision: 1 },
+    [`users/${uid}/inboxTombstones/team:${ordinary}:deleted-room`]: { generation: 1 },
     [`users/${uid}/teamJoinRequests/receipt1`]: { teamId: ordinary },
     [`users/${uid}/teamOffers/${ordinary}`]: { teamId: ordinary },
     [`users/${uid}/teamOffers/${ordinary}/states/obsolete`]: { state: 'obsolete' },
@@ -58,6 +61,10 @@ test('ordinary team cutover removes physical descendants and derived records, pr
   };
   const keepPaths = {
     [`users/${uid}`]: { name: 'Account' },
+    [`users/${uid}/inbox/team:${pair}:friend_chat/metadata/checkpoint`]: { generation: 4 },
+    [`users/${uid}/inboxTombstones/team:${pair}:friend_chat`]: { generation: 4 },
+    [`users/${uid}/inbox/service:${service}:normal-chat/metadata/checkpoint`]: { generation: 3 },
+    [`users/${uid}/inboxTombstones/service:${service}:normal-chat`]: { generation: 3 },
     [`users/${uid}/friendRequests/friendship-receipt`]: { otherUid: 'friend', teamId: ordinary },
     [`users/${uid}/friendRequests/other-offer-receipt`]: { offerId: pair },
     [`teams/${pair}`]: { kind: 'pair', state: 'active' },
@@ -162,6 +169,8 @@ test('cutover resumes retired inbox descendants and badge history from the same 
   await assert.rejects(applyTeamsSettingsCutover(interrupted, manifest, { writersStopped: true }), /INTERRUPTED_AFTER_INBOX_RETIREMENT/);
   for (const removed of [inbox, notice, receipt]) assert.equal((await removed.get()).exists, false, removed.path);
   assert.equal((await checkpoint.get()).exists, true);
+  const tombstone = account.collection('inboxTombstones').doc(key);
+  assert.equal((await tombstone.get()).exists, true);
   assert.deepEqual((await notificationBadge.get()).data().changes, [friendChange, { id: notice.id, state: 'removed' }]);
 
   await notice.set(friendNotification);
@@ -171,6 +180,7 @@ test('cutover resumes retired inbox descendants and badge history from the same 
 
   await applyTeamsSettingsCutover(db, manifest, { writersStopped: true });
   assert.equal((await checkpoint.get()).exists, false);
+  assert.equal((await tombstone.get()).exists, false);
   assert.deepEqual((await notificationBadge.get()).data(), { count: 1, revision: 10, changes: [friendChange] });
   assert.deepEqual((await inboxBadge.get()).data(), { count: 1, messageUnreadCount: 3 });
   assert.deepEqual((await inboxSignal.get()).data(), {

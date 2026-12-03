@@ -3,6 +3,29 @@ import Foundation
 // The value types of the Teams HTTP API (`GET /v1/teams`, `GET /v1/teams/{id}`). Foundation only, so the
 // pure Teams logic (labels, previews) and its macOS tests can use them without the Firebase-bound workspace.
 
+/// Keeps an ambiguous submission bound to the account and exact normalized input that started it.
+struct TeamSubmissionAttempt {
+    private var account: Data?
+    private var payload: Data?
+    private var id = UUID()
+
+    mutating func identifier(uid: String, value: String) -> String {
+        let owner = Data(uid.utf8), input = Data(value.utf8)
+        if account != owner || payload != input {
+            account = owner
+            payload = input
+            id = UUID()
+        }
+        return id.uuidString
+    }
+
+    mutating func completed(_ request: String, success: Bool, error: String) {
+        if request == id.uuidString, success || (!error.isEmpty && error != "SERVICE_UNAVAILABLE") {
+            self = Self()
+        }
+    }
+}
+
 struct TeamSummary: Decodable, Identifiable, Equatable, Sendable {
     let id: String
     let name: String
@@ -13,6 +36,7 @@ struct TeamSummary: Decodable, Identifiable, Equatable, Sendable {
 }
 
 struct TeamMember: Decodable, Identifiable, Equatable, Sendable {
+    var uidBytes: Data { Data(uid.utf8) }
     let uid: String
     let displayName: String
     let role: String

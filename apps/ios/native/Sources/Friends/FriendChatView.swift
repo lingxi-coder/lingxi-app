@@ -8,6 +8,7 @@ struct FriendChatView: View {
     @Environment(FriendsWorkspace.self) private var friends
     @Environment(\.scenePhase) private var scenePhase
     let uid: String
+    var notification: FriendsInboxRoute?
     /// Back to the list: after Remove or Block, and from the unavailable state.
     let onClose: () -> Void
     /// The Bots button: the Bots of this friendship (D21).
@@ -78,7 +79,7 @@ struct FriendChatView: View {
     private var content: some View {
         switch phase {
         case let .chat(friend, chat):
-            TeamConversationView(conversationID: FriendsLogic.chatConversationID, onGone: { gone = true }, onShowProfile: { viewing = true }, sourceCovered: !sourceVisible)
+            TeamConversationView(conversationID: FriendsLogic.chatConversationID, onGone: { gone = true }, onShowProfile: { viewing = true }, sourceCovered: !sourceVisible, verifiedMessageID: notification?.verifiedMessageID, notificationRequest: notification?.request)
                 .environment(chat.workspace)
                 .id(chat.teamID + ":" + String(chat.generation))
                 .toolbar { toolbar(friend) }

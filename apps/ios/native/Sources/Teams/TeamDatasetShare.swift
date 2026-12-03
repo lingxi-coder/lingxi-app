@@ -1,5 +1,16 @@
 import SwiftUI
 
+struct TeamDatasetShareIntent {
+    let id = UUID().uuidString.lowercased()
+    let channelMode: String?
+    let channelGeneration: Int?
+
+    init(conversation: TeamMessageConversation, uid: String) {
+        channelMode = conversation.kind == "channel" ? conversation.channelPosting.mode : nil
+        channelGeneration = conversation.kind == "channel" ? conversation.channelGeneration(for: uid) : nil
+    }
+}
+
 struct TeamDatasetShareSheet: View {
     private enum Mode: String, CaseIterable {
         case pinned, live, edit
@@ -31,7 +42,7 @@ struct TeamDatasetShareSheet: View {
     @State private var choice: Choice?
     @State private var fields: Set<String> = []
     @State private var mode = Mode.pinned
-    @State private var operation: String?
+    @State private var operation: TeamDatasetShareIntent?
     @State private var busy = false
     @State private var failed = false
 
@@ -149,11 +160,15 @@ struct TeamDatasetShareSheet: View {
 
     private func publish(_ choice: Choice) async {
         await handling {
-            let key = operation ?? UUID().uuidString.lowercased()
-            operation = key
-            var request: [String: Any] = ["action": "share", "dataset": choice.dataset, "operation": key, "destination": destination,
+            let intent = operation ?? TeamDatasetShareIntent(conversation: context.conversation, uid: context.uid)
+            operation = intent
+            var request: [String: Any] = ["action": "share", "dataset": choice.dataset, "operation": intent.id, "destination": destination,
                 "generation": context.team.generation, "audienceDigest": choice.digest, "text": choice.title,
                 "mode": mode.rawValue, "projection": ["fields": fields.sorted()]]
+            if let mode = intent.channelMode, let generation = intent.channelGeneration {
+                request["channelMode"] = mode
+                request["channelGeneration"] = generation
+            }
             if context.conversation.kind == "bot_dm" {
                 guard let bot = context.conversation.effectiveSharedBotId else { throw invalid }
                 request["sharedBot"] = bot

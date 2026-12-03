@@ -890,6 +890,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
 
     {datasetPickerOpen && <DatasetConversationPicker
       api={workspace.api} destination={{ team: team.id, conversation: conversation.id }} generation={team.generation}
+      channel={channel ? { conversation, uid: snapshot.uid } : undefined}
       sharedBot={conversationBot} onClose={() => setDatasetPickerOpen(false)}
       locale={locale} participantName={uid => snapshot.directory.find(member => member.uid === uid)?.displayName
         || (uid === snapshot.uid ? t('teams_you') : uid)} />}

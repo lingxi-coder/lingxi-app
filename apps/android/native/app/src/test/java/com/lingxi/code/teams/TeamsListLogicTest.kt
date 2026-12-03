@@ -10,6 +10,13 @@ import java.io.File
 
 /** Every table of SPEC-mobile-team-bot-ui section 8.1, run on the vectors the Desktop's `workspace.ts` produced. */
 class TeamsListLogicTest {
+    @Test fun directIdIsIndependentOfTheOpener() {
+        val expected = "dm_Vc-4RqJ5i3wnEVtrAQXNAPAMAtgS2q9moMd720t3iC8"
+        assertEquals(expected, TeamsListLogic.directId("team-test", "alice", "bob"))
+        assertEquals(expected, TeamsListLogic.directId("team-test", "bob", "alice"))
+        assertEquals("dm_Co1ZoKYt-s7z5uMGhVP16MzgwGS5iYPG-hhZzn9cva8", TeamsListLogic.directId("team-test", "😀", "\uE000"))
+    }
+
     private val root get() = TeamsVectors.root
     private val members = TeamsVectors.members()
     private val bots = TeamsVectors.bots()

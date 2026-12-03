@@ -1532,7 +1532,7 @@ final class InboxStore {
                     let manualConflict = operation.action == .markUnread &&
                         ["MANUAL_REVISION_REQUIRED", "MANUAL_REVISION_CONFLICT"].contains(failure.code ?? "")
                     let preferenceConflict = operation.action == .preferences &&
-                        ["PREFERENCE_REVISION_REQUIRED", "PREFERENCE_REVISION_CONFLICT"].contains(failure.code ?? "")
+                        ["PREFERENCE_REVISION_REQUIRED", "PREFERENCE_REVISION_CONFLICT", "OPERATION_CONFLICT"].contains(failure.code ?? "")
                     let consentConflict = [.assistantSummary, .assistantRemove, .assistantSync].contains(operation.action) &&
                         ["STALE_CONVERSATION_CONSENT", "STALE_SOURCE_REVISION", "CONSENT_REVISION_CONFLICT", "CONSENT_REVISION_REQUIRED"]
                             .contains(failure.code ?? "")

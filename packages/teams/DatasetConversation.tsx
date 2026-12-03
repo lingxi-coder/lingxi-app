@@ -8,6 +8,7 @@ import { DatasetActivity } from './DatasetActivity.js';
 import { LiveRecords } from './LiveDataset.js';
 import { dataText } from './data-text.js';
 import { partitionsOffered, shareModes } from './provider-model.js';
+import { channelWriteScope, type TeamConversation } from './messages.js';
 
 type Mode = 'pinned' | 'live' | 'edit';
 export type Destination = { team: string; conversation: string };
@@ -32,6 +33,7 @@ type ReportPage = {
 };
 type ShareIntent = {
   action: 'share'; dataset: string; via?: string | null; operation: string; destination: Destination; generation: number;
+  channelGeneration?: number; channelMode?: 'chat' | 'posts';
   mode: Mode; sharedBot?: string; projection: { fields: string[]; partitions?: string[] }; reference?: DataRef; text: string; audienceDigest: string;
 };
 
@@ -40,6 +42,7 @@ function request(dataset: string, action: string, fields: Record<string, unknown
 }
 
 function codeOf(error: unknown): string {
+  if (error instanceof Error && error.message === 'STALE_CHANNEL_MEMBERSHIP') return error.message;
   return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : 'DATA_UNAVAILABLE';
 }
 
@@ -93,10 +96,12 @@ export function PersonalDatasetPicker({ api, locale, disabled, onPick }: {
   </>;
 }
 
+type ChannelSource = { conversation: TeamConversation; uid: string };
+
 /** The sharing form of one dataset (or fixed record) into a conversation: audience, access, fields and partitions. */
-export function DatasetShareForm({ api, resource, destination, generation, locale, participantName, sharedBot, onBusy, onPublished }: {
+export function DatasetShareForm({ api, resource, destination, generation, channel, locale, participantName, sharedBot, onBusy, onPublished }: {
   api: TeamsApi; resource: Resource; destination: Destination; generation: number; locale: string; participantName(uid: string): string;
-  sharedBot?: string; onBusy?(busy: boolean): void; onPublished(): void;
+  channel?: ChannelSource; sharedBot?: string; onBusy?(busy: boolean): void; onPublished(): void;
 }) {
   const t = useTeamsText(locale), d = dataText(locale);
   const [choice, setChoice] = useState<{ fields: string[]; text: string; audience: string[]; digest: string; live: boolean; partitions: boolean }>();
@@ -134,14 +139,16 @@ export function DatasetShareForm({ api, resource, destination, generation, local
     event.preventDefault();
     if (!choice || !fields.length || busy) return;
     const pickedPartitions = [...new Set(partitions.split(',').map(partition => partition.trim()).filter(Boolean))];
-    const next = intent ?? {
-      action: 'share', dataset: reference.dataset, ...(via ? { via } : {}), operation: crypto.randomUUID(), destination: { team, conversation }, generation,
-      mode, ...(sharedBot ? { sharedBot } : {}), projection: { fields, ...(pickedPartitions.length ? { partitions: pickedPartitions } : {}) },
-      ...(reference.kind !== 'dataset' ? { reference } : {}), text: choice.text, audienceDigest: choice.digest,
-    };
     const current = ++sequence.current;
-    setIntent(next); setError(''); setBusy(true);
+    setError(''); setBusy(true);
     try {
+      const next: ShareIntent = intent ?? {
+        action: 'share', dataset: reference.dataset, ...(via ? { via } : {}), operation: crypto.randomUUID(), destination: { team, conversation }, generation,
+        ...(channel ? { ...channelWriteScope(channel.conversation, channel.uid), channelMode: channel.conversation.posting?.mode ?? 'chat' } : {}),
+        mode, ...(sharedBot ? { sharedBot } : {}), projection: { fields, ...(pickedPartitions.length ? { partitions: pickedPartitions } : {}) },
+        ...(reference.kind !== 'dataset' ? { reference } : {}), text: choice.text, audienceDigest: choice.digest,
+      };
+      setIntent(next);
       const result = await api.datasets!<{ status: 'published' | 'building' }>({ ...next });
       if (current !== sequence.current) return;
       if (result.status === 'published') { setIntent(undefined); onPublished(); }
@@ -175,8 +182,8 @@ export function DatasetShareForm({ api, resource, destination, generation, local
   </>;
 }
 
-export function DatasetConversationPicker({ api, destination, generation, locale, participantName, sharedBot, onClose }: {
-  api: TeamsApi; destination: Destination; generation: number; locale: string; participantName(uid: string): string; sharedBot?: string; onClose(): void;
+export function DatasetConversationPicker({ api, destination, generation, channel, locale, participantName, sharedBot, onClose }: {
+  api: TeamsApi; destination: Destination; generation: number; locale: string; participantName(uid: string): string; channel?: ChannelSource; sharedBot?: string; onClose(): void;
 }) {
   const t = useTeamsText(locale);
   const dialog = useRef<HTMLDialogElement>(null), heading = useId();
@@ -239,7 +246,7 @@ export function DatasetConversationPicker({ api, destination, generation, locale
         {!busy && !error && !items.length && <p>{t('tw_dataset_empty')}</p>}
         {error && <p role="alert">{messageErrorText(error, locale)}</p>}
         {choice && <DatasetShareForm key={JSON.stringify([choice.reference, choice.via ?? null])} api={api} resource={choice}
-          destination={destination} generation={generation} locale={locale} participantName={participantName} sharedBot={sharedBot}
+          destination={destination} generation={generation} channel={channel} locale={locale} participantName={participantName} sharedBot={sharedBot}
           onBusy={setSharing} onPublished={() => dialog.current?.close()} />}
         <form method="dialog"><button type="submit" className="tw-btn" disabled={locked}>{t('common_close')}</button></form>
       </div>

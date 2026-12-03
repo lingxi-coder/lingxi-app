@@ -10,6 +10,29 @@ import androidx.lifecycle.SavedStateHandle
 
 class TeamInvitationTest {
     private val code = "AbCdEfGhIjKlMnOpQrStUvWxYz_12345"
+    @Test fun nativeInvitationsStayOnTheConfiguredEnvironment() {
+        val stage = "https://lxi-data-https-stg-261119-e3d7.web.app"
+        val prod = "https://lingxios.net"
+        val team = TeamInvitation.link(code, stage)
+        val channel = "$stage/open/team/join-channel?team=team_test&conversation=channel_test&code=$code"
+        assertEquals(code, TeamInvitation.code(team, stage))
+        assertNull(TeamInvitation.code(team, prod))
+        assertEquals("team/join", DeepLink.parse(team, stage)?.route)
+        assertEquals("team/join-channel", DeepLink.parse(channel, stage)?.route)
+        for (link in listOf(team, channel)) {
+            assertNull(DeepLink.parse(link, prod))
+            assertNull(DeepLink.parse(link.replace(stage, prod), stage))
+        }
+        assertNull(DeepLink.parse("$stage/open/settings/account", stage))
+        assertNull(DeepLink.parse(team.replace(".app/", ".app:444/"), stage))
+        assertNull(TeamInvitation.code(team.replace(".app/", ".app:444/"), stage))
+    }
+
+    @Test fun avatarReadAcceptsTheLimitAndRejectsTheFirstExtraByte() {
+        val bytes = ByteArray(9_000) { it.toByte() }
+        assertTrue(bytes.contentEquals(readTeamAvatar(bytes.inputStream(), bytes.size)))
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { readTeamAvatar(bytes.inputStream(), bytes.size - 1) }
+    }
     @Test fun invitationPreservesIdentityAcrossSchemeAndHttps() {
         for (raw in listOf(TeamInvitation.link(code), "lingxi://team/join?code=$code")) {
             assertEquals(code, TeamInvitation.code(raw))

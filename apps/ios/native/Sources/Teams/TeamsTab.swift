@@ -36,11 +36,13 @@ struct TeamsTab: View {
     @State private var joinPrefill = ""
     @State private var channelInvite: ChannelInvitePresentation?
     @State private var channelInviteTeamCode = ""
+    @State private var pastedChannel: ChannelInvitePresentation?
     @State private var navigationRevision = 0
     @State private var scrollToTop = 0
     /// Wide layout: the conversation in the middle pane, and whether the details pane is open.
     @State private var paneConversation = ""
     @State private var noticeMessageID: String?
+    @State private var noticeRequest: UUID?
     @State private var paneDetails: PaneDetails?
 
     private enum PaneDetails: Equatable {
@@ -91,7 +93,12 @@ struct TeamsTab: View {
                 if channelInvite?.uid != uid { channelInvite = nil }
                 if uid != nil { consumeChannelInvite() }
             }
-            .sheet(item: $sheet) { sheetContent($0) }
+            .sheet(item: $sheet, onDismiss: {
+                if let pending = pastedChannel, workspace.uid == pending.uid {
+                    channelInviteTeamCode = ""; channelInvite = pending
+                }
+                pastedChannel = nil
+            }) { sheetContent($0) }
             .alert(Text("teams_link_unavailable"), isPresented: $linkUnavailable) { Button("common_ok", role: .cancel) {} }
             .sheet(item: $inboxService) { ref in HostedServicesView(inboxDestination: ref) }
             .onChange(of: tabs.teamInboxRequest, initial: true) { _, _ in consumeInbox() }
@@ -198,7 +205,7 @@ struct TeamsTab: View {
                     TeamConversationView(
                         conversationID: paneConversation, onGone: { paneConversation = "" },
                         onShowDetails: { paneDetails = .conversation(paneConversation) },
-                        sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID)
+                        sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID, notificationRequest: noticeRequest)
                         .id(team.id + ":" + paneConversation)
                 }
             }
@@ -232,7 +239,7 @@ struct TeamsTab: View {
     private func destination(_ route: TeamsRoute) -> some View {
         switch route {
         case let .conversation(id):
-            TeamConversationView(conversationID: id, sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID).id(id)
+            TeamConversationView(conversationID: id, sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID, notificationRequest: noticeRequest).id(id)
         case .details:
             TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { path = [] }, navigationRevision: activeNavigationRevision)
         case let .botDetails(id):
@@ -332,7 +339,10 @@ struct TeamsTab: View {
         case .createTeam:
             CreateTeamSheet { self.sheet = nil }
         case .joinTeam:
-            JoinTeamSheet(prefill: joinPrefill) { self.sheet = nil }
+            JoinTeamSheet(prefill: joinPrefill, onChannel: { invite in
+                if let uid = workspace.uid { pastedChannel = ChannelInvitePresentation(uid: uid, invite: invite) }
+                self.sheet = nil
+            }) { self.sheet = nil }
         case .services:
             HostedServicesView()
         case .newMessage, .newChannel, .newBot:
@@ -397,6 +407,7 @@ struct TeamsTab: View {
 
     private func open(_ id: String, verifiedMessageID: String? = nil) {
         noticeMessageID = verifiedMessageID
+        noticeRequest = verifiedMessageID.map { _ in UUID() }
         channelInvite = nil
         if wide { paneConversation = id } else { path = [.conversation(id)] }
     }

@@ -5,6 +5,16 @@ import { sharedBotPermits } from './team-execution-contract.mjs';
 
 const segment = z.string().min(1).max(128).regex(/^[^/\u0000-\u001f\u007f]+$/u);
 const id = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
+// Team paths and UIDs exclude NUL. All clients sort raw UID strings by UTF-16 code units.
+export function teamDirectId(teamId, firstUid, secondUid) {
+  const pair = [firstUid, secondUid].sort();
+  return 'dm_' + createHash('sha256').update([teamId, ...pair].join('\0')).digest('base64url');
+}
+
+function requireUnreservedId(conversationId) {
+  if (conversationId.startsWith('dm_')) throw new TeamConversationError(400, 'Reserved direct conversation ID');
+}
+
 const inputSchema = z.object({
   teamId: segment, conversationId: id, callerUid: segment, callerGeneration: z.number().int().positive(),
   kind: z.enum(['channel', 'group', 'dm']),
@@ -15,6 +25,7 @@ const inputSchema = z.object({
  * and membership ACL as human Chats. The caller owns the transaction/receipt. */
 export async function prepareSharedConversation(transaction, team, identity, input) {
   const { conversationId, kind, title, participantUids, sharedBotIds } = input;
+  requireUnreservedId(conversationId);
   if (!participantUids.includes(identity.uid)
     || (kind === 'bot_dm' && (participantUids.length !== 1 || sharedBotIds.length !== 1))) {
     throw new TeamConversationError(400, 'Invalid conversation participants');
@@ -80,7 +91,9 @@ export async function createTeamConversation(db, input) {
   const { memberUids, requestDigest, record } = conversationRecord({ kind: args.kind, title: args.title,
     participants: args.participants, callerUid: args.callerUid });
   const team = db.doc(`teams/${args.teamId}`);
-  const conversation = team.collection('conversations').doc(args.conversationId);
+  if (args.kind !== 'dm') requireUnreservedId(args.conversationId);
+  const conversationId = args.kind === 'dm' ? teamDirectId(team.id, memberUids[0], memberUids[1]) : args.conversationId;
+  const conversation = team.collection('conversations').doc(conversationId);
   return db.runTransaction(async transaction => {
     const [teamSnapshot, existing, ...snapshots] = await transaction.getAll(team, conversation,
       ...memberUids.map(uid => team.collection('members').doc(uid)));
@@ -95,13 +108,17 @@ export async function createTeamConversation(db, input) {
     }
     if (existing.exists) {
       const previous = existing.data();
-      if (previous.kind === archivedChannelKind || previous.requestDigest !== requestDigest)
+      const matches = args.kind === 'dm'
+        ? previous.kind === 'dm' && Array.isArray(previous.participants) && previous.participants.length === 2
+          && record.participants.every(person => previous.participants.includes(person))
+        : previous.kind !== archivedChannelKind && previous.requestDigest === requestDigest;
+      if (!matches)
         throw new TeamConversationError(409, 'Conversation identity conflict');
-      return previous;
+      return { conversationId, record: previous };
     }
     Object.assign(record, initialChannelSettings(args.kind, args.callerUid, args.callerGeneration, memberUids));
     transaction.create(conversation, record);
-    return record;
+    return { conversationId, record };
   });
 }
 

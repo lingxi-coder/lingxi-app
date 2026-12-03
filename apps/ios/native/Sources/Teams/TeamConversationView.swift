@@ -25,6 +25,7 @@ struct TeamConversationView: View {
     var onShowProfile: (() -> Void)?
     var sourceCovered = false
     var verifiedMessageID: String?
+    var notificationRequest: UUID?
 
     /// `lastReadSeq` as it was when the conversation opened: the "new messages" divider stays where it was
     /// even though reading moves the mark. `Int.max` = no divider (the mark never arrived).
@@ -66,6 +67,10 @@ struct TeamConversationView: View {
     @State private var postError = false
     @State private var postRequest: UUID?
     @State private var focusMessageID: String?
+    @State private var notificationWindow: TeamNotificationWindow?
+    @State private var windowFirst: Int?
+    @State private var notificationFailed = false
+    @State private var resolvedNotification: UUID?
     /// The replies of this Chat's Bots that wait for the viewer, when they maintain one of them (Bot v3 B6).
     @State private var held = TeamHeldKeeper()
 
@@ -117,6 +122,7 @@ struct TeamConversationView: View {
         .onChange(of: inboxRef) { _, _ in viewedNotificationMessages.removeAll() }
         .onChange(of: workspace.messaging?.mayDisplayConversation(conversationID)) { _, allowed in
             guard allowed != true else { return }
+            resolvedNotification = nil
             showPost(nil)
             showDetails = false; showDataset = false; showVisualization = false
             recalling = nil; editing = nil
@@ -131,6 +137,7 @@ struct TeamConversationView: View {
         .onChange(of: workspace.draftKey(conversationID)) { _, _ in
             voice?.close()
             editing = nil; savedText = nil; savedMentions = nil; savedFormats = nil
+            resolvedNotification = nil
             showPost(nil)
             loadDraft()
         }
@@ -212,7 +219,9 @@ struct TeamConversationView: View {
         let conversation = context.conversation
         let unread = model.unread(of: conversation)
         let transcript = model.transcriptIndex(conversation.id)
-        let visibleTranscript = conversation.kind == "channel" ? TeamTranscriptIndex(discussionMessages(transcript.messages)) : transcript
+        let source = windowFirst == nil ? transcript.messages : notificationWindow?.messages ?? []
+        let visibleTranscript = conversation.kind == "channel" ? TeamTranscriptIndex(discussionMessages(source))
+            : windowFirst == nil ? transcript : TeamTranscriptIndex(source)
         let messages = visibleTranscript.messages
         let selectedReadReady = model.selected == conversation.id && model.readsReady
         let sourceRow = model.inboxRow(for: conversation)
@@ -252,7 +261,7 @@ struct TeamConversationView: View {
                     }
                 }.padding(.horizontal)
             }
-            stream(context, transcript: visibleTranscript, sourceMessages: transcript.messages, readRef: readRef, observationRef: observationRef)
+            stream(context, transcript: visibleTranscript, sourceMessages: source, readRef: readRef, observationRef: observationRef)
             voicePanel
             if channelCanCompose || editing != nil || conversation.kind != "channel" {
                 TeamComposerView(
@@ -283,10 +292,30 @@ struct TeamConversationView: View {
         .task(id: "\(openPostID ?? ""):\(conversation.lastChangeSeq):\(model.offline)") {
             if openPostID != nil, !model.offline { await loadPost(context) }
         }
-        .task(id: "\(verifiedMessageID ?? ""):\(model.selected):\(model.directoryFromServer)") {
+        .task(id: "\(verifiedMessageID ?? ""):\(notificationRequest?.uuidString ?? ""):\(model.selected):\(model.directoryFromServer)") {
             guard let verifiedMessageID, model.directoryFromServer, model.selected == conversationID,
-                  conversation.kind == "channel" else { return }
-            await showNotifiedPost(verifiedMessageID, context: context)
+                  notificationRequest == nil || resolvedNotification != notificationRequest else { return }
+            await showNotifiedMessage(verifiedMessageID, context: context)
+            if !Task.isCancelled && !notificationFailed { resolvedNotification = notificationRequest }
+        }
+        .task(id: "\(windowFirst ?? 0):\(model.selected):\(model.offline)") {
+            guard let first = windowFirst, !model.offline, model.selected == conversationID else { return }
+            do {
+                try await model.observeNotificationWindow(in: conversationID, first: first) { page in
+                    guard windowFirst == first else { return }
+                    let previous = notificationWindow?.first
+                    notificationWindow = page
+                    notificationFailed = false
+                    if let previous, previous != first {
+                        let visible = context.conversation.kind == "channel" ? page.messages.filter { $0.postId == nil } : page.messages
+                        focusMessageID = first > previous ? visible.first?.id : visible.last?.id
+                    } else if previous == nil, let target = focusMessageID,
+                              !page.messages.contains(where: { $0.id == target && $0.recalled != true }) {
+                        focusMessageID = nil
+                        notificationFailed = true
+                    }
+                }
+            } catch is CancellationError {} catch { if windowFirst == first { notificationFailed = true } }
         }
         .sheet(isPresented: $showDataset) { TeamDatasetShareSheet(context: context) }
         .task(id: "\(conversation.id):\(model.directoryReady):\(model.offline)") {
@@ -469,7 +498,7 @@ struct TeamConversationView: View {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let streamMessages = transcript.streamMessages
         let anchor = anchorSeq ?? Int.max
-        let start = openPostID == nil ? TeamsStreamLogic.visibleStart(streamMessages, startId: startID, lastReadSeq: anchor, uid: context.uid) : 0
+        let start = openPostID == nil && windowFirst == nil ? TeamsStreamLogic.visibleStart(streamMessages, startId: startID, lastReadSeq: anchor, uid: context.uid) : 0
         let rows = TeamsStreamLogic.buildStreamRows(Array(streamMessages[start...]), lastReadSeq: anchor, uid: context.uid, nowMs: nowMs, zone: .current)
         let byID = transcript.messagesByID
         let thread = context.model.cache?.threads[conversation.id]
@@ -500,6 +529,19 @@ struct TeamConversationView: View {
         let heldRows = TeamHeldRules.place(heldList.rows, listed: Set(context.model.tasks.map(\.taskId))).orphans
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                if notificationFailed {
+                    Text("inbox_notice_unavailable").foregroundStyle(.secondary)
+                }
+                if let first = windowFirst {
+                    if notificationWindow == nil, !notificationFailed { ProgressView("teams_loading_messages") }
+                    if first > 1 {
+                        Button("teams_messages_earlier") { windowFirst = max(1, first - TeamNotificationWindow.width) }
+                    }
+                    Button("teams_jump_latest") {
+                        windowFirst = nil; notificationWindow = nil; startID = nil
+                        Task { await Task.yield(); position.scrollTo(edge: .bottom) }
+                    }
+                }
                 if showNotice {
                     TeamsNote(text: "teams_disclosure", systemImage: "lock.shield")
                         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -508,7 +550,7 @@ struct TeamConversationView: View {
                     Button("teams_messages_earlier") { Task { await loadPost(context, before: cursor) } }
                         .disabled(loadingPost)
                 }
-                if openPostID == nil, start > 0 || context.model.hasOlderMessages {
+                if windowFirst == nil, openPostID == nil, start > 0 || context.model.hasOlderMessages {
                     Button {
                         if start > 0 {
                             showEarlier(messages: messages, start: start, rows: rows)
@@ -528,7 +570,7 @@ struct TeamConversationView: View {
                 ForEach(earlierPosts, id: \.self) { id in
                     Button("teams_settings_channel_open_thread") { showPost(id) }
                 }
-                if messages.isEmpty && outbox.isEmpty {
+                if messages.isEmpty && outbox.isEmpty && windowFirst == nil {
                     if thread == nil && conversation.lastSeq > 0 {
                         Text("teams_loading_messages")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -592,6 +634,9 @@ struct TeamConversationView: View {
                         }
                     }
                 }
+                if let first = windowFirst, first + TeamNotificationWindow.width <= conversation.lastSeq {
+                    Button("teams_live_load_more") { windowFirst = first + TeamNotificationWindow.width }
+                }
                 ForEach(heldRows) { row in
                     TeamHeldCell(row: row, now: heldList.now, context: context, keeper: held)
                 }
@@ -621,7 +666,7 @@ struct TeamConversationView: View {
         }
         .onChange(of: messages.last?.id) { _, _ in
             guard placed else { return }
-            if atBottom || (messages.last.map(context.isMine) ?? false) {
+            if windowFirst == nil, focusMessageID == nil, atBottom || (messages.last.map(context.isMine) ?? false) {
                 position.scrollTo(edge: .bottom)
                 seenSeq = newest
             }
@@ -631,6 +676,7 @@ struct TeamConversationView: View {
                   context.model.mayDisplayConversation(conversationID) else { return }
             await Task.yield()
             guard !Task.isCancelled else { return }
+            placed = true
             position.scrollTo(id: "message:" + target, anchor: .center)
             focusMessageID = nil
         }
@@ -655,6 +701,7 @@ struct TeamConversationView: View {
         .task(id: PlaceKey(anchored: anchorSeq != nil, loaded: thread != nil)) {
             guard !placed, anchorSeq != nil, thread != nil else { return }
             await Task.yield()
+            guard !placed, focusMessageID == nil else { return }
             if let divider = rows.firstIndex(of: .unread) {
                 var index = divider, seen = 0
                 while index > 0, seen < TeamsStreamLogic.unreadContext {
@@ -734,7 +781,7 @@ struct TeamConversationView: View {
 
     private func showPost(_ id: String?) {
         openPostID = id; postRoot = nil; postReplies = []; nextPostReply = nil; postError = false; loadingPost = false
-        postRequest = nil; focusMessageID = nil
+        postRequest = nil; focusMessageID = nil; windowFirst = nil; notificationWindow = nil; notificationFailed = false
         draft.replyToID = nil; startID = nil
     }
 
@@ -744,17 +791,26 @@ struct TeamConversationView: View {
         return TeamMessage.mergeVersions(fetched + live.filter { $0.discussionRoot == openPostID })
     }
 
-    private func showNotifiedPost(_ target: String, context: TeamConversationContext) async {
+    private func showNotifiedMessage(_ target: String, context: TeamConversationContext) async {
+        showPost(nil)
         do {
             guard let message = try await context.model.verifiedMessages([target], in: conversationID).first,
-                  message.recalled != true, let root = message.discussionRoot, !Task.isCancelled else { return }
-            showPost(root)
-            if message.postId != nil {
-                // Keep the authorized target even when it is older than the first reply page.
-                postReplies = [message]
+                  let destination = TeamNotificationDestination(message: message, kind: context.conversation.kind,
+                      alreadyLoaded: context.model.transcriptIndex(conversationID).messagesByID[target] != nil) else {
+                if !Task.isCancelled { notificationFailed = true }
+                return
+            }
+            try Task.checkCancellation()
+            switch destination {
+            case let .post(root):
+                showPost(root)
+                if message.postId != nil { postReplies = [message] }
+            case let .timeline(first):
+                windowFirst = first
+                startID = target
             }
             focusMessageID = target
-        } catch { }
+        } catch is CancellationError {} catch { if !Task.isCancelled { notificationFailed = true } }
     }
 
     private func loadPost(_ context: TeamConversationContext, before: Int? = nil) async {
@@ -768,10 +824,10 @@ struct TeamConversationView: View {
             let loaded = before == nil ? try await context.model.verifiedMessages(postReplies.map(\.id), in: conversationID) : postReplies
             try Task.checkCancellation()
             guard openPostID == id, postRequest == request, context.model.mayDisplayConversation(conversationID) else { return }
-            let firstLoad = postRoot == nil
+            let previousIDs = postRoot == nil ? Set<String>() : Set(postReplies.map(\.id))
+            nextPostReply = page.continuation(previousIDs: previousIDs, previousNext: nextPostReply, loadingOlder: before != nil)
             postRoot = postRoot?.newerVersion(page.root) ?? page.root
             postReplies = TeamMessage.mergeVersions(loaded + page.replies)
-            if before != nil || firstLoad { nextPostReply = page.next }
             postError = false
         } catch is CancellationError {
         } catch { if openPostID == id && postRequest == request { postError = true } }

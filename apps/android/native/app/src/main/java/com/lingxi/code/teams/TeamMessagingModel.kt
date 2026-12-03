@@ -196,13 +196,16 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     /** The tasks whose reason was already looked for, found or not: a task is looked for once. */
     private val triageLooked = mutableSetOf<String>()
     private val authListener = FirebaseAuth.AuthStateListener { if (active && it.currentUser?.uid != uid) invalidate() }
-    fun start(uid: String, team: TeamSummary) {
-        stop(); active = true; viewAttached = true; lifecycle++; this.uid = uid; teamId = team.id; generation = team.generation
+    fun start(uid: String, team: TeamSummary) = startDelivery(uid, team.id, team.generation, null)
+
+    fun startDelivery(uid: String, teamId: String, generation: Long, whenIdle: (() -> Unit)?) {
+        stop(); active = true; viewAttached = whenIdle == null; lifecycle++; this.uid = uid; this.teamId = teamId; this.generation = generation
+        onDeliveryIdle = whenIdle
         botsDirty = true; directoryCached = true; messagesCached = true; triageLooked.clear()
         mutable.value = TeamMessagingState()
-        auth.addAuthStateListener(authListener)
+        if (viewAttached) auth.addAuthStateListener(authListener)
         val life = lifecycle
-        mutable.update { it.copy(cache = TeamMessageCache(uid, team.id, generation)) }
+        mutable.update { it.copy(cache = TeamMessageCache(uid, teamId, generation)) }
         listenMember(life)
         scope.launch { try { reload(life); refresh() } catch (error: Exception) { if (active && lifecycle == life) mutable.update { it.copy(error = "STORAGE_FAILED") } } }
     }
@@ -248,9 +251,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         if (active && !viewAttached && !running && pendingOperations == 0 && !hasPendingDelivery()) onDeliveryIdle?.invoke()
     }
 
-    private fun hasPendingDelivery(): Boolean = mutable.value.cache?.let { cache ->
-        (cache.outbox + cache.commands + listOfNotNull(cache.creation)).any { !it.has("error") }
-    } == true
+    private fun hasPendingDelivery(): Boolean = mutable.value.cache?.hasPendingDelivery() == true
 
     private fun listenMember(life: Long) {
         if (!viewAttached) return
@@ -667,10 +668,43 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val selection = selectionEpoch
         if (!selectionCurrent(life, selection, conversationId)) return null
         if (!Regex("^[A-Za-z0-9_-]{1,128}$").matches(messageId)) return null
-        val document = db.collection("teams").document(teamId).collection("conversations").document(conversationId)
-            .collection("messages").document(messageId).get(Source.SERVER).await()
-        if (!selectionCurrent(life, selection, conversationId) || !document.exists()) return null
-        return parseMessage(document)
+        val opening = mutable.value.cache?.conversations?.firstOrNull { it.id == conversationId } ?: return null
+        val admission = opening.channelGeneration("user:$uid")
+        fun stillAdmitted() = selectionCurrent(life, selection, conversationId) &&
+            mutable.value.cache?.conversations?.firstOrNull { it.id == conversationId }?.channelGeneration("user:$uid") == admission
+        val collection = db.collection("teams").document(teamId).collection("conversations").document(conversationId).collection("messages")
+        val document = collection.document(messageId).get(Source.SERVER).await()
+        if (!stillAdmitted() || !document.exists()) return null
+        val target = parseMessage(document)
+        if (target.postId != null || target.channelPost) return target
+        // Finish the opening page before replacing it with the source notification's historical window.
+        // A cache-only open can chain a second, server-backed page in its completion callback.
+        while (true) {
+            val pending = historyJob ?: break
+            pending.join()
+            if (!stillAdmitted()) return null
+            if (historyJob === pending) break
+        }
+        val current = mutable.value.cache ?: return null
+        if (current.threads[conversationId]?.messages?.any { it.id == messageId } == true) return target
+        val conversation = current.conversations.firstOrNull { it.id == conversationId } ?: return null
+        val page = collection.orderBy("seq").startAt((target.seq - 24).coerceAtLeast(1)).limit(50).get(Source.SERVER).await()
+        if (!stillAdmitted()) return null
+        val rows = page.documents.map(::parseMessage)
+        if (rows.none { it.id == messageId }) return null
+        val latest = mutable.value.cache?.conversations?.firstOrNull { it.id == conversationId } ?: return null
+        val interval = rows.first().seq..rows.last().seq
+        messagesCached = false
+        needsAuthoritativeHistory = false
+        lastChange = maxOf(lastChange, conversation.lastChangeSeq)
+        mutable.update { state ->
+            val cache = state.cache ?: return@update state
+            val updates = cache.threads[conversationId]?.messages.orEmpty().filter { it.seq in interval }
+            val window = TeamMessageThread(mergeTeamHistory(rows, updates), interval.first > 1, interval.last < latest.lastSeq)
+            state.copy(cache = cache.copy(threads = mapOf(conversationId to window)), offline = sdkOffline())
+        }
+        syncChanges()
+        return target
     }
 
     private fun parseMessage(doc: DocumentSnapshot): TeamMessage {
@@ -751,7 +785,10 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                 if (mutable.value.cache?.creation != null) commit(life) { old -> val creation = old.creation; if (creation != null && !creation.has("error") && creation.optLong("leaseUntil") <= System.currentTimeMillis()) old.copy(creation = JSONObject(creation.toString()).put("leaseUntil", creationLease).put("attempted", true)) else old }
                 mutable.value.cache?.creation?.takeIf { it.optLong("leaseUntil") == creationLease }?.let { creation ->
                     try {
-                        val body = JSONObject(creation.toString()).also { it.remove("error"); it.remove("leaseUntil"); it.remove("attempted") }; call(body, life)
+                        val body = JSONObject(creation.toString()).also { it.remove("error"); it.remove("leaseUntil"); it.remove("attempted") }
+                        val ack = call(body, life)
+                        if (body.optString("kind") == "dm" && ack.optString("conversationId") != body.getString("conversationId"))
+                            throw TeamMessageFailure("CONVERSATION_REJECTED")
                         commit(life) { it.copy(creation = null) }
                         if (viewAttached && mutable.value.selected.isEmpty()) select(creation.optJSONObject("payload")?.getString("conversationId") ?: creation.getString("conversationId"))
                     } catch (error: CancellationException) { throw error }
@@ -1006,17 +1043,21 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     /** Runs a caller's request where the model's own work runs, so it sees the same account, team and generation checks. */
     private suspend fun <T> onModel(block: suspend () -> T): T =
         kotlinx.coroutines.withContext(scope.coroutineContext[kotlin.coroutines.ContinuationInterceptor] ?: kotlin.coroutines.EmptyCoroutineContext) { block() }
-    fun create(kind: String, title: String, parties: List<String>, id: String, sharedBotIds: List<String> = emptyList(), shouldOpen: () -> Boolean = { true }, onSuccess: () -> Unit) {
+    fun create(kind: String, title: String, parties: List<String>, id: String? = null, sharedBotIds: List<String> = emptyList(), shouldOpen: () -> Boolean = { true }, onSuccess: (String) -> Unit) {
         val life = lifecycle
         launchOperation {
             if (!active || life != lifecycle || auth.currentUser?.uid != uid) throw CancellationException()
             requireTeamBotSelections(sharedBotIds, mutable.value.bots)
             if ((kind == "bot_dm" && sharedBotIds.size != 1) || (kind == "dm" && sharedBotIds.isNotEmpty())) throw TeamMessageFailure("BOT_SELECTION_STALE")
-            val payload = JSONObject().put("conversationId", id).put("kind", kind).put("title", title).put("participantUids", JSONArray(if (kind == "bot_dm") listOf(uid) else (listOf(uid) + parties).distinct()))
-            val intent = if (sharedBotIds.isNotEmpty()) executionCommand("createConversation", payload.put("sharedBotIds", JSONArray(sharedBotIds)), id)
+            val conversationId = if (kind == "dm") {
+                val peer = parties.singleOrNull()?.takeUnless { it == uid } ?: throw TeamMessageFailure("INVALID_INPUT")
+                TeamsListLogic.directId(teamId, uid, peer)
+            } else id ?: UUID.randomUUID().toString()
+            val payload = JSONObject().put("conversationId", conversationId).put("kind", kind).put("title", title).put("participantUids", JSONArray(if (kind == "bot_dm") listOf(uid) else (listOf(uid) + parties).distinct()))
+            val intent = if (sharedBotIds.isNotEmpty()) executionCommand("createConversation", payload.put("sharedBotIds", JSONArray(sharedBotIds)), conversationId)
                 else payload.put("action", "create").put("teamId", teamId).put("generation", generation)
             commit(life) { if (it.creation != null) throw TeamMessageFailure("CREATION_PENDING"); it.copy(creation = intent) }
-            if (shouldOpen()) { select(id); onSuccess() }
+            if (shouldOpen()) { select(conversationId); onSuccess(conversationId) }
         }
     }
     /**

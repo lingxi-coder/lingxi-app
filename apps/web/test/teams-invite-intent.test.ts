@@ -13,6 +13,15 @@ test('invite intent survives URL stripping, auth interruption and refresh until 
   assert.equal(readInviteIntent('https://lingxios.net/teams/join', store, 2000), code);
   clearInviteIntent(store, code); assert.equal(readInviteIntent('https://lingxios.net/teams/join', store, 3000), '');
 });
+test('a Stage Web invitation can continue after sign-in only on its own Hosting origin', () => {
+  const project = 'lxi-data-https-stg-261119-e3d7', staged = `https://${project}.web.app/teams/join`;
+  const store = storage();
+  assert.equal(readInviteIntent(staged + '?code=' + code, store, 1000), '');
+  assert.equal(readInviteIntent(url, store, 1000, project), '');
+  assert.equal(readInviteIntent(staged + '?code=' + code, store, 1000, project), code);
+  retainInviteIntent(code, store, 1000);
+  assert.equal(readInviteIntent(staged, store, 2000, project), code);
+});
 test('new valid invitation replaces the previous one, and refresh cannot extend its lifetime', () => {
   const store = storage(); retainInviteIntent(code, store, 1000); const original = [...store.values.values()][0];
   retainInviteIntent(code, store, 2000); assert.equal([...store.values.values()][0], original);

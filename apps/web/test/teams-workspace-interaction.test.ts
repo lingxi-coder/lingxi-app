@@ -17,6 +17,7 @@ const { TeamSettingsSurface, useTeamsPanel } = loadTeamsModule<typeof import('..
 const { TeamSettingsPage } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsPage')>('TeamSettingsPage');
 const { TeamSidebar } = loadTeamsModule<typeof import('../../../packages/teams/TeamSidebar')>('TeamSidebar');
 const { InvitationList } = loadTeamsModule<typeof import('../../../packages/teams/ManagementFields')>('ManagementFields');
+const { CreateTeamDialog } = loadTeamsModule<typeof import('../../../packages/teams/team-dialogs')>('team-dialogs');
 const { useTeamsWorkspace } = loadTeamsModule<typeof import('../../../packages/teams/useTeamsWorkspace')>('useTeamsWorkspace');
 const { useFriendsWorkspace } = loadTeamsModule<typeof import('../../../packages/teams/useFriendsWorkspace')>('useFriendsWorkspace');
 
@@ -715,6 +716,27 @@ scenario('sidebar: arrow keys move between rows; the + buttons open dialogs that
   assert.deepEqual([dm.kind, dm.participantUids], ['dm', ['alice', 'owner']]);
 });
 
+scenario('retrying Team creation after a lost response reuses the ID until the confirmed name changes', async context => {
+  const { fake, workspace } = await open(context);
+  const attempts: Array<{ teamId: string; name: string }> = [];
+  fake.execute = async command => {
+    assert.equal(command.action, 'create');
+    if (command.action !== 'create') throw new Error('Expected team creation');
+    attempts.push(command);
+    throw new Error('Lost response');
+  };
+  const page = await mount(workspace, snapshot => createElement(CreateTeamDialog, { workspace, snapshot, locale: 'en', onClose() {} }));
+  context.after(() => page.unmount());
+  const field = () => page.find(node => node.type === 'input')[0];
+  for (const name of ['New team', ' New team ', 'Another team']) {
+    await page.type(field(), name);
+    await page.submit();
+  }
+  assert.deepEqual(attempts.map(command => command.name), ['New team', 'New team', 'Another team']);
+  assert.equal(attempts[0]!.teamId, attempts[1]!.teamId);
+  assert.notEqual(attempts[1]!.teamId, attempts[2]!.teamId);
+});
+
 scenario('sidebar: an invitation link opens the join dialog without joining; a bad code cannot be confirmed', async context => {
   const { fake, workspace, snapshot } = await open(context);
   let handled = 0;
@@ -1327,7 +1349,33 @@ scenario('channel access keeps edited admission across a failed refresh and save
   assert.equal(page.button('Save').props.disabled, false);
   await page.submit(page.find(node => node.type === 'form')[0]);
   const saved = fake.commands.find(command => command.action === 'channelSettings' && command.request.op === 'access');
-  assert.deepEqual(saved && 'request' in saved ? saved.request : null, { op: 'access', conversationId: 'chan-general', admission: 'approval' });
+  assert.deepEqual(saved && 'request' in saved ? saved.request : null, { op: 'access', conversationId: 'chan-general', actorChannelGeneration: 1, admission: 'approval' });
   await page.click(page.button('Back to profile'));
   assert.equal(focus.at(-1), 'Manage channel');
+});
+
+scenario('a fresh channel admission closes the former management draft', async context => {
+  const { fake, workspace, snapshot } = await open(context, setup => {
+    const original = setup.messages;
+    setup.messages = async <T>(command: MessageCommand) => command.action === 'channelSettings' && command.request.op === 'get'
+      ? verifiedChannel(setup.conversations.get('team-aaaa')![0]!) as T : original<T>(command);
+  });
+  workspace.selectConversation('chan-general');
+  await until(() => !!snapshot().conversation && !snapshot().offline, 'the channel');
+  const page = await mount(workspace, view => createElement(ChannelPanelContent, { workspace, snapshot: view, conversation: view.conversation!, locale: 'en' }));
+  try {
+    await page.click(page.button('Manage channel'));
+    await page.click(page.button('Visibility and join requests'));
+    await page.check(page.find(node => node.type === 'input' && node.props.name === 'admission' && node.props.value === 'approval')[0]);
+    assert.equal(page.button('Save').props.disabled, false);
+    await page.during(() => {
+      fake.conversations.get('team-aaaa')![0]!.channelMemberGenerations = { 'user:alice': 3, 'user:bob': 1 };
+      for (const watch of fake.open('team-aaaa')) fake.deliver(watch);
+    });
+    await until(() => page.has('Manage channel'), 'profile for the new admission');
+    await page.click(page.button('Manage channel'));
+    await page.click(page.button('Visibility and join requests'));
+    assert.equal(page.button('Save').props.disabled, true);
+    assert.equal(fake.commands.some(command => command.action === 'channelSettings' && command.request.op === 'access'), false);
+  } finally { await page.unmount(); }
 });

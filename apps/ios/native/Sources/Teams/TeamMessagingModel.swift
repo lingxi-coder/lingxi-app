@@ -17,7 +17,34 @@ struct TeamPostPage: Decodable, Sendable {
     let root: TeamMessage
     let replies: [TeamMessage]
     let next: Int?
+
+    /// A refreshed first page may be disjoint from previously loaded replies after a reconnect.
+    func continuation(previousIDs: Set<String>, previousNext: Int?, loadingOlder: Bool) -> Int? {
+        guard let next else { return nil }
+        if loadingOlder || previousIDs.isDisjoint(with: replies.map(\.id)) { return next }
+        return previousNext
+    }
 }
+
+enum TeamNotificationDestination: Equatable {
+    case post(String)
+    case timeline(first: Int?)
+
+    init?(message: TeamMessage, kind: String, alreadyLoaded: Bool) {
+        guard message.recalled != true else { return nil }
+        if kind == "channel", let root = message.discussionRoot { self = .post(root) }
+        else { self = .timeline(first: alreadyLoaded ? nil : TeamNotificationWindow.firstSequence(around: message.seq)) }
+    }
+}
+
+struct TeamNotificationWindow: Equatable {
+    static let width = 50
+    let first: Int
+    let messages: [TeamMessage]
+
+    static func firstSequence(around seq: Int) -> Int { max(1, seq - width / 2) }
+}
+
 final class TeamMessageRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
@@ -33,7 +60,7 @@ struct TeamMessageEchoes {
 
     mutating func accept(_ intent: TeamMessageIntent, messages: [TeamMessage], uid: String) {
         guard intent.operation == "create",
-              !messages.contains(where: { $0.id == intent.messageId && $0.author.kind == "user" && $0.author.uid == uid }) else { return }
+              !messages.contains(where: { $0.id == intent.messageId && $0.author.isUser(uid) }) else { return }
         byConversation[intent.conversationId, default: []].append(intent)
     }
 
@@ -61,20 +88,20 @@ struct TeamMessageEchoes {
     }
 
     private static func ownIDs(_ messages: [TeamMessage], uid: String) -> Set<String> {
-        Set(messages.lazy.filter { $0.author.kind == "user" && $0.author.uid == uid }.map(\.id))
+        Set(messages.lazy.filter { $0.author.isUser(uid) }.map(\.id))
     }
 }
 
 struct TeamDirectoryIndex {
     let members: [TeamMember]
     let bots: [TeamBotCard]
-    let memberNames: [String: String]
+    let memberNames: [Data: String]
     let botsByID: [String: TeamBotCard]
 
     init(members: [TeamMember], bots: [TeamBotCard]) {
         self.members = members
         self.bots = bots
-        memberNames = Dictionary(members.lazy.map { ($0.uid, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+        memberNames = Dictionary(members.lazy.map { ($0.uidBytes, $0.displayName) }, uniquingKeysWith: { first, _ in first })
         botsByID = Dictionary(bots.lazy.map { ($0.sharedBotId, $0) }, uniquingKeysWith: { first, _ in first })
     }
 }
@@ -776,7 +803,10 @@ final class TeamMessagingModel {
         if cache?.creation != nil { try await commit { value in if value.creation?.error == nil, (value.creation?.leaseUntil ?? 0) <= Date().timeIntervalSince1970 * 1000 { value.creation?.leaseUntil = creationLease; value.creation?.attempted = true } } }
         if let creation = cache?.creation, creation.leaseUntil == creationLease {
             do {
-                let _: TeamMessageAck = try await call(creation.body, life: life)
+                let ack: TeamMessageAck = try await call(creation.body, life: life)
+                if creation.kind == "dm", ack.conversationId != creation.conversationId {
+                    throw TeamMessageFailure(code: "CONVERSATION_REJECTED")
+                }
                 try await commit { $0.creation = nil }
                 if viewing && selected.isEmpty { select(creation.conversationId) }
                 onConversationCreated?(creation.conversationId)
@@ -1007,12 +1037,25 @@ final class TeamMessagingModel {
         let _: TeamSharedListWritten = try await execute("writeList", payload: ["sharedBotId": sharedBotId, "operationId": operationId,
                                                                              "expectedDataRevision": expectedDataRevision, "changes": changes.map(\.payload)], life: lifecycle)
     }
-    func create(kind: String, title: String, uids: [String], sharedBotIds: [String] = [], id: String) async throws {
-        guard active, !revoked else { return }
+    @discardableResult
+    func create(kind: String, title: String, uids: [String], sharedBotIds: [String] = [], id requestedID: String? = nil) async throws -> String {
+        guard active, !revoked else { throw TeamMessageFailure(code: "INVALID_SESSION") }
         guard TeamBotSelection.unavailable(Set(sharedBotIds), cards: bots).isEmpty else { throw TeamMessageFailure(code: "BOT_USE_REQUIRED") }
-        let intent = TeamMessageCreation(teamId: teamId, generation: generation, conversationId: id, kind: kind, title: title, participantUids: Array(Set([uid] + uids)).sorted(), sharedBotIds: sharedBotIds.isEmpty ? nil : sharedBotIds.sorted())
+        let id: String, participants: [String]
+        if kind == "dm" {
+            guard uids.count == 1, let peer = uids.first, !uid.utf8.elementsEqual(peer.utf8), sharedBotIds.isEmpty else {
+                throw TeamMessageFailure(code: "INVALID_INPUT")
+            }
+            id = TeamsListLogic.directID(team: teamId, uid, peer)
+            participants = [uid, peer]
+        } else {
+            id = requestedID ?? UUID().uuidString
+            participants = Array(Set([uid] + uids)).sorted()
+        }
+        let intent = TeamMessageCreation(teamId: teamId, generation: generation, conversationId: id, kind: kind, title: title, participantUids: participants, sharedBotIds: sharedBotIds.isEmpty ? nil : sharedBotIds.sorted())
         try await commit { value in guard value.creation == nil else { throw TeamMessageFailure(code: "CREATION_PENDING") }; value.creation = intent }
         select(id)
+        return id
     }
     /// `waitId` makes a new message the answer to a Bot's question: it asks no Bot and starts no task.
     /// `files`: checked uploads of this conversation that a new message carries; it may then have no text.
@@ -1082,6 +1125,33 @@ final class TeamMessagingModel {
             throw error
         }
         return verified
+    }
+
+    /// Keep the bounded notice context live without refetching it for changes elsewhere in the conversation.
+    func observeNotificationWindow(in conversationId: String, first: Int, apply: (TeamNotificationWindow) -> Void) async throws {
+        let revision = selectedRevision
+        guard first > 0, first <= Int.max - TeamNotificationWindow.width,
+              admitsThread(conversationId, revision: revision) else { throw CancellationError() }
+        let query = selectedThread(conversationId).collection("messages")
+            .whereField("seq", isGreaterThanOrEqualTo: first)
+            .whereField("seq", isLessThan: first + TeamNotificationWindow.width).order(by: "seq")
+        let (pages, events) = AsyncThrowingStream<QuerySnapshot, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let listener = query.addSnapshotListener(includeMetadataChanges: true) { snapshot, error in
+            if let error { events.finish(throwing: error) }
+            else if let snapshot, !snapshot.metadata.isFromCache { events.yield(snapshot) }
+        }
+        defer { listener.remove(); events.finish() }
+        do {
+            for try await page in pages {
+                try Task.checkCancellation()
+                guard admitsThread(conversationId, revision: revision) else { throw CancellationError() }
+                apply(try TeamNotificationWindow(first: first, messages: page.documents.map(decodeMessage)))
+            }
+        } catch {
+            if admitsThread(conversationId, revision: revision),
+               (error as NSError).code == FirestoreErrorCode.permissionDenied.rawValue { denyThread(conversationId) }
+            throw error
+        }
     }
 
     func postHistory(_ postId: String, before: Int? = nil) async throws -> TeamPostPage {

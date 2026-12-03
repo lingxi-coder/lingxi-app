@@ -556,6 +556,7 @@ const api: LingxiApi = {
   },
   inbox: inboxApi,
   teams: {
+    inviteProjectId: process.argv.find(arg => arg.startsWith('--lingxi-teams-project='))?.slice('--lingxi-teams-project='.length),
     openBotMarket: () => ipcRenderer.invoke(CH_BOTS_MARKET, {action: 'browse'}),
     localBots: uid => teamsRequest({ type: 'localBots', uid }),
     publishLocalBot: (uid, input) => teamsRequest({ type: 'publishLocalBot', uid, input }),

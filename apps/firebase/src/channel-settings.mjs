@@ -18,6 +18,7 @@ const posting = z.object({
 const scope = { conversationId: segment };
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const channelGeneration = revision.positive();
+const memberWrite = { ...scope, actorChannelGeneration: channelGeneration };
 const directoryPage = { afterChannelId: segment.optional() };
 const applicationPage = { cursor: z.string().regex(/^[A-Za-z0-9_-]{1,512}$/u).optional() };
 const access = {
@@ -26,18 +27,18 @@ const access = {
 };
 const actions = {
   list: directoryPage, directory: directoryPage, myApplications: applicationPage, get: scope,
-  profile: { ...scope, title: z.string().trim().min(1).max(120).optional(), description: z.string().trim().max(1000).optional() },
-  posting: { ...scope, posting },
-  access: { ...scope, ...access },
+  profile: { ...memberWrite, title: z.string().trim().min(1).max(120).optional(), description: z.string().trim().max(1000).optional() },
+  posting: { ...memberWrite, posting },
+  access: { ...memberWrite, ...access },
   duties: { ...scope, uid, memberGeneration: channelGeneration, channelGeneration, actorChannelGeneration: revision,
     expectedDutyRevision: revision, duties: dutyList(channelDuties), delegate: z.boolean() },
   remove: { ...scope, uid, channelGeneration, actorChannelGeneration: channelGeneration },
   leave: { ...scope, channelGeneration },
-  archive: scope,
-  detachBot: { ...scope, botId: segment },
-  createInvite: { ...scope, requestId: segment, ...inviteOptions },
+  archive: { ...scope, actorChannelGeneration: revision },
+  detachBot: { ...scope, actorChannelGeneration: revision, botId: segment },
+  createInvite: { ...memberWrite, requestId: segment, ...inviteOptions },
   listInvites: { ...scope, afterInviteId: inviteId },
-  revokeInvite: { ...scope, inviteId },
+  revokeInvite: { ...memberWrite, inviteId },
   preview: { ...scope, code: inviteCode },
   join: { ...scope, code: inviteCode.optional(), requestId: segment, channelGeneration: revision },
   applications: { ...scope, ...applicationPage },
@@ -183,7 +184,9 @@ async function admitChannel(tx, team, ref, channel, uid, generation, previousAdm
 function invalidApplication(channel, application, member, link, now) {
   if (!member || member.generation !== application.generation || channel?.kind !== 'channel' || channel.admission !== 'approval'
       || (channel.approvalRevision ?? 0) !== (application.approvalRevision ?? 0)) return true;
-  return application.inviteId ? !availableInvite(link?.data(), now) : channel.visibility !== 'directory';
+  if (application.inviteId) return !availableInvite(link?.data(), now);
+  // Hiding the directory closes the previous public application period, even if it is later reopened.
+  return channel.visibility !== 'directory' || (channel.directoryRevision ?? 0) !== (application.directoryRevision ?? 0);
 }
 
 function applicationStatus(channel, application, member, link, now) {
@@ -306,7 +309,8 @@ async function enterChannel(tx, teamValue, ref, channel, user, generation, reque
         return result('pending');
       }
     }
-    tx.set(applicationRef, { ...application, status: 'pending', approvalRevision: channel.approvalRevision ?? 0 });
+    tx.set(applicationRef, { ...application, status: 'pending', approvalRevision: channel.approvalRevision ?? 0,
+      ...(!link ? { directoryRevision: channel.directoryRevision ?? 0 } : {}) });
     tx.update(ref, { applicationRevision: FieldValue.increment(1) });
     saveReceipt('pending', { applicationId });
     return result('pending');
@@ -342,7 +346,7 @@ export async function executeChannelCommand(db, user, command, clock = Date.now)
         return { application, channel, invite };
       });
       const documents = await readApplicationDependencies(tx, rows.flatMap(({ channel, invite }) => [channel, invite]),
-        ['kind', 'visibility', 'admission', 'approvalRevision', 'applicationRevision', ...inviteStateFields]);
+        ['kind', 'visibility', 'admission', 'approvalRevision', 'directoryRevision', 'applicationRevision', ...inviteStateFields]);
       const now = clock();
       let refreshAt = Infinity;
       const projected = rows.map(({ application, channel, invite }) => {
@@ -362,16 +366,21 @@ export async function executeChannelCommand(db, user, command, clock = Date.now)
     const ref = channels.doc(request.conversationId), invites = ref.collection('invites');
     const c = (await tx.get(ref)).data();
     const viaEntry = request.op === 'join' || request.op === 'preview';
-    if (request.op === 'archive' && self.role === 'owner' && c?.kind === archivedChannelKind) return { ok: true };
+    if (request.op === 'archive' && self.role === 'owner' && c?.kind === archivedChannelKind && request.actorChannelGeneration === 0) return { ok: true };
     if (c?.kind !== 'channel') fail(404, viaEntry && request.code ? 'CHANNEL_INVITE_INVALID' : 'CHANNEL_UNAVAILABLE');
     const participants = c.participants, reads = c.memberUids.includes(user.uid);
     const current = channelGrant(c, user.uid, self);
     const now = clock();
 
     if (viaEntry) return enterChannel(tx, teamValue, ref, c, user, generation, request, clock);
-    const humanMembers = () => participants.filter(id => id.startsWith('user:')).map(id => members.doc(id.slice(5)));
     if (request.op === 'archive') {
       if (self.role !== 'owner') fail(403, 'CHANNEL_ADMIN_REQUIRED');
+    } else if (!reads && !(appoint && ['get', 'duties'].includes(request.op))) fail(404, 'CHANNEL_UNAVAILABLE');
+    if (request.actorChannelGeneration !== undefined && activeChannelGeneration(c, user.uid) !== request.actorChannelGeneration)
+      fail(409, 'STALE_CHANNEL_MEMBERSHIP');
+
+    const humanMembers = () => participants.filter(id => id.startsWith('user:')).map(id => members.doc(id.slice(5)));
+    if (request.op === 'archive') {
       const humans = humanMembers();
       const currentMembers = humans.length ? await tx.getAll(...humans, { fieldMask: ['generation'] }) : [];
       if (currentMembers.some(member => member.exists)) fail(409, 'CHANNEL_ARCHIVE_REQUIRES_ORPHAN');
@@ -379,8 +388,6 @@ export async function executeChannelCommand(db, user, command, clock = Date.now)
         channelMemberGenerations: {}, channelGrants: {}, inviteRevision: FieldValue.increment(1) });
       return { ok: true };
     }
-    if (!reads && !(appoint && ['get', 'duties'].includes(request.op))) fail(404, 'CHANNEL_UNAVAILABLE');
-
     if (request.op === 'get') {
       if (!current.duties.length && !current.delegate && !appoint) fail(403, 'CHANNEL_ADMIN_REQUIRED');
       const humans = humanMembers();
@@ -405,8 +412,7 @@ export async function executeChannelCommand(db, user, command, clock = Date.now)
       const target = `user:${request.uid}`, member = (await tx.get(members.doc(request.uid))).data();
       if (!member || !participants.includes(target)) fail(409, 'CHANNEL_MEMBER_REQUIRED');
       if (member.generation !== request.memberGeneration) fail(409, 'STALE_MEMBERSHIP');
-      if (activeChannelGeneration(c, user.uid) !== request.actorChannelGeneration
-          || activeChannelGeneration(c, request.uid) !== request.channelGeneration) fail(409, 'STALE_CHANNEL_MEMBERSHIP');
+      if (activeChannelGeneration(c, request.uid) !== request.channelGeneration) fail(409, 'STALE_CHANNEL_MEMBERSHIP');
       if (member.role === 'owner' || request.uid === user.uid && !appoint) fail(403, 'CHANNEL_MEMBER_PROTECTED');
       const old = channelGrant(c, request.uid, member);
       const oldRevision = old.revision ?? 0;
@@ -449,7 +455,6 @@ export async function executeChannelCommand(db, user, command, clock = Date.now)
       return { applications: valid, ...continuation, ...expiryHint(refreshAt) };
     }
     if (request.op === 'decide') {
-      if (activeChannelGeneration(c, user.uid) !== request.actorChannelGeneration) fail(409, 'STALE_CHANNEL_MEMBERSHIP');
       const application = await tx.get(channelApplicationsRef(team, ref, request.uid));
       const a = application.data();
       if (!a || a.id !== request.applicationId) fail(409, 'CHANNEL_APPLICATION_INVALID');
@@ -468,10 +473,11 @@ export async function executeChannelCommand(db, user, command, clock = Date.now)
       return { ok: true };
     }
     if (request.op === 'profile' || request.op === 'access') {
-      const { op, conversationId, ...changes } = request;
+      const { op, conversationId, actorChannelGeneration, ...changes } = request;
       const admissionChanged = changes.admission !== undefined && changes.admission !== (c.admission ?? 'direct');
       const visibilityChanged = changes.visibility !== undefined && changes.visibility !== (c.visibility ?? 'invite');
       tx.update(ref, { ...changes, ...(admissionChanged ? { approvalRevision: FieldValue.increment(1) } : {}),
+        ...(visibilityChanged && changes.visibility === 'invite' ? { directoryRevision: FieldValue.increment(1) } : {}),
         ...(admissionChanged || visibilityChanged ? { applicationRevision: FieldValue.increment(1) } : {}) });
     } else if (request.op === 'posting') {
       const next = { ...defaultChannelPosting, ...c.posting, ...request.posting };
@@ -516,8 +522,7 @@ async function removeChannelParticipant(tx, ref, c, user, self, current, request
   const uid = request.op === 'leave' ? user.uid : request.uid;
   const target = detach ? `shared_bot:${request.botId}` : `user:${uid}`;
   const targetGeneration = detach ? 0 : activeChannelGeneration(c, uid);
-  if (!detach && (targetGeneration !== request.channelGeneration ||
-      (request.op === 'remove' && activeChannelGeneration(c, user.uid) !== request.actorChannelGeneration)))
+  if (!detach && targetGeneration !== request.channelGeneration)
     fail(409, 'STALE_CHANNEL_MEMBERSHIP');
   if (!participants.includes(target)) return { ok: true };
   const bots = participants.filter(id => id.startsWith('shared_bot:')).map(id => id.slice(11));

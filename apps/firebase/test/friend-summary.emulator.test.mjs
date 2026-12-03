@@ -225,7 +225,7 @@ test('non-pair data is ignored: an ordinary Team\'s friend_chat, other conversat
   await teams.execute(alice, { action: 'create', teamId: 'plain-team', name: 'Plain' });
   const { code } = await teams.execute(alice, { action: 'invite', name: 'Fixture invitation', teamId: 'plain-team', requestId: 'invite01', role: 'member', maxUses: 1, ttlSeconds: 3600 });
   await teams.execute(bob, { action: 'join', code, requestId: 'join-bob' });
-  await messages.execute(alice, { action: 'create', teamId: 'plain-team', generation: 1, conversationId: PAIR_CONVERSATION_ID, kind: 'dm', title: 'Plain', participantUids: ['alice', 'bob'] });
+  await messages.execute(alice, { action: 'create', teamId: 'plain-team', generation: 1, conversationId: PAIR_CONVERSATION_ID, kind: 'group', title: 'Plain', participantUids: ['alice', 'bob'] });
   await messages.execute(alice, { action: 'mutate', ...thread('plain-team'), messageId: 'plain-01', changeId: 'plain-change-01', operation: 'create', text: 'Team text' });
   await chat('plain-team', await data(chatPath('plain-team')));
   await read('plain-team', 'bob', await mark('plain-team', bob, 1));

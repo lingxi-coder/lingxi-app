@@ -1,7 +1,8 @@
+import CryptoKit
 import Foundation
 
 // The conversation list rules of the Teams tab (spec §8.1; mirrors `packages/teams/workspace.ts`).
-// Pure: Foundation only, no UI, no Firebase, no clock, no locale of its own, so the same file runs in the
+// Pure: no UI, Firebase, clock or implicit locale, so the same file runs in the
 // macOS XCTest harness against `mobile-team-bot-vectors.json` (`sort`, `group`, `labels`, `participants`,
 // `finds`, `previews`, `search`, `unreadCount`, `defaultConversationTitle`). Android has the identical
 // contract in `teams/TeamsListLogic.kt`.
@@ -61,6 +62,14 @@ struct ConversationPreview {
 }
 
 enum TeamsListLogic {
+    static func directID(team: String, _ first: String, _ second: String) -> String {
+        let pair = [first, second].sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }
+        let bytes = Data(([team] + pair).joined(separator: "\0").utf8)
+        let hash = Data(SHA256.hash(data: bytes)).base64EncodedString()
+        return "dm_" + hash.replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
     /// `max(0, lastSeq - lastReadSeq)`; edits and recalls never advance `lastSeq`.
     static func unreadCount(_ conversation: TeamMessageConversation) -> Int {
         max(0, conversation.lastSeq - conversation.lastReadSeq)
@@ -112,9 +121,9 @@ enum TeamsListLogic {
     static func conversationLabels(_ conversations: [TeamMessageConversation], members: [TeamMember], uid: String,
                                    bots: [TeamBotCard], strings: TeamsListStrings) -> [String: String] {
         guard !conversations.isEmpty else { return [:] }
-        let memberNames = Dictionary(members.map { ($0.uid, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+        let memberNames = Dictionary(members.map { ($0.uidBytes, $0.displayName) }, uniquingKeysWith: { first, _ in first })
         let botNames = Dictionary(bots.map { ($0.sharedBotId, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let nameOf: (String) -> String = { displayName(memberNames[$0], id: $0, uid: uid, strings: strings) }
+        let nameOf: (String) -> String = { displayName(memberNames[Data($0.utf8)], id: $0, uid: uid, strings: strings) }
         let botNameOf: (String?) -> String? = { $0.flatMap { botNames[$0] } }
         return Dictionary(conversations.map { conversation in
             (conversation.id, conversationLabel(conversation, uid: uid, strings: strings, nameOf: nameOf, botNameOf: botNameOf))
@@ -134,7 +143,7 @@ enum TeamsListLogic {
         }
         let names = people.map(nameOf)
         if !title.isEmpty, !isGeneratedTitle(title, names) { return title }
-        let others = zip(people, names).compactMap { id, name in id == uid ? nil : name }.joined(separator: strings.listSeparator)
+        let others = zip(people, names).compactMap { id, name in id.utf8.elementsEqual(uid.utf8) ? nil : name }.joined(separator: strings.listSeparator)
         if !others.isEmpty { return others }
         if !title.isEmpty { return title }
         return conversation.kind == "dm" ? strings.directMessage : strings.group
@@ -143,7 +152,7 @@ enum TeamsListLogic {
     /// Everyone in a conversation as avatar identities: other people, then Bots, then the viewer.
     static func conversationParticipants(_ conversation: TeamMessageConversation, members: [TeamMember], bots: [TeamBotCard], uid: String, strings: TeamsListStrings) -> [TeamIdentity] {
         let people = userIds(conversation).map {
-            TeamIdentity(kind: .user, id: $0, name: memberName($0, members, uid, strings), isSelf: $0 == uid)
+            TeamIdentity(kind: .user, id: $0, name: memberName($0, members, uid, strings), isSelf: $0.utf8.elementsEqual(uid.utf8))
         }
         let robots = conversation.participants.filter { $0.hasPrefix("shared_bot:") }.map { key -> TeamIdentity in
             let card = cardFor(String(key.dropFirst(11)), bots)
@@ -172,8 +181,11 @@ enum TeamsListLogic {
 
     /// The viewer's existing two-person DM with someone.
     static func findDm(_ conversations: [TeamMessageConversation], uid: String, peerUid: String) -> TeamMessageConversation? {
-        conversations.first {
-            $0.kind == "dm" && $0.participants.count == 2 && $0.participants.contains("user:\(uid)") && $0.participants.contains("user:\(peerUid)")
+        guard !uid.utf8.elementsEqual(peerUid.utf8) else { return nil }
+        return conversations.first { conversation in
+            conversation.kind == "dm" && conversation.participants.count == 2
+                && conversation.participants.contains { $0.utf8.elementsEqual("user:\(uid)".utf8) }
+                && conversation.participants.contains { $0.utf8.elementsEqual("user:\(peerUid)".utf8) }
         }
     }
 
@@ -181,7 +193,7 @@ enum TeamsListLogic {
     /// `conversationLabel` recognises it and shows only the other people. Always English (", ", "You",
     /// "Member"), because it is stored; cut at `limit` characters (code points).
     static func defaultConversationTitle(_ uids: [String], members: [TeamMember], uid: String, limit: Int = 120) -> String {
-        let names = ([uid] + uids.filter { $0 != uid }).map { memberName($0, members, uid, .en) }
+        let names = ([uid] + uids.filter { !$0.utf8.elementsEqual(uid.utf8) }).map { memberName($0, members, uid, .en) }
         var title = ""
         for name in names {
             let next = title.isEmpty ? name : title + ", " + name
@@ -243,12 +255,12 @@ enum TeamsListLogic {
 
     /// A person's display name, falling back to "You" / "Member" for people the directory does not list.
     private static func memberName(_ id: String, _ members: [TeamMember], _ uid: String, _ strings: TeamsListStrings) -> String {
-        displayName(members.first(where: { $0.uid == id })?.displayName, id: id, uid: uid, strings: strings)
+        displayName(members.first(where: { $0.uid.utf8.elementsEqual(id.utf8) })?.displayName, id: id, uid: uid, strings: strings)
     }
 
     private static func displayName(_ name: String?, id: String, uid: String, strings: TeamsListStrings) -> String {
         if let name, !name.isEmpty { return name }
-        return id == uid ? strings.you : strings.member
+        return id.utf8.elementsEqual(uid.utf8) ? strings.you : strings.member
     }
 
     /// Titles made of the participants' own names are generated defaults, not names a person chose.

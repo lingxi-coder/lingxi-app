@@ -106,3 +106,15 @@ test('service commands go to /v1/services with the account token', async () => {
   assert.equal((sent[0]!.init.headers as Record<string, string>).Authorization, 'Bearer token');
   await assert.rejects(services({ action: 'withdrawService', serviceId }), { code: 'PUBLISHER_REQUIRED', status: 403 });
 });
+
+test('hosted Bot catch-up pages return changes to earlier messages independently of appends', async () => {
+  const s = session(), reader = createServiceChatReader(s.call);
+  const id = s.say('original'); s.say('another');
+  s.edit(id, 'edited'); s.say('after edit');
+  const input = { ...scope, mode:'changes' as const, throughMessageSeq:2, editsOnly:true };
+  assert.deepEqual((await reader.read({ ...input, afterChangeSeq:0, throughChangeSeq:2 })).messages, []);
+  const page = await reader.read({ ...input, afterChangeSeq:2, throughChangeSeq:3 });
+  assert.deepEqual(page.messages.map(row => [row.seq,row.text]), [[1,'edited']]);
+  assert.equal(page.hasMore, true);
+  assert.equal((await reader.read({ ...input, afterChangeSeq:3, throughChangeSeq:4 })).hasMore, false);
+});

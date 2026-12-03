@@ -114,8 +114,9 @@ internal fun TeamSwitcherSheet(
 
 /** Create a team (mirrors the Desktop `CreateTeamDialog`): a name of at most 80 characters and the disclosure. */
 @Composable
-internal fun CreateTeamSheet(busy: Boolean, error: String?, onSubmit: (String) -> Unit, onDismiss: () -> Unit) {
-    var name by rememberSaveable { mutableStateOf("") }
+internal fun CreateTeamSheet(uid: String, busy: Boolean, error: String?, onSubmit: (String, String) -> Unit, onDismiss: () -> Unit) {
+    var name by rememberSaveable(uid) { mutableStateOf("") }
+    val teamId = rememberSaveable(uid, name.trim()) { java.util.UUID.randomUUID().toString() }
     TeamsSheet(stringResource(R.string.teams_create), onDismiss) {
         OutlinedTextField(
             value = name, onValueChange = { if (it.length <= 80) name = it }, singleLine = true, enabled = !busy,
@@ -124,7 +125,7 @@ internal fun CreateTeamSheet(busy: Boolean, error: String?, onSubmit: (String) -
         )
         Text(stringResource(R.string.teams_disclosure), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (error != null) Text(stringResource(teamsErrorRes(error)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        Button(onClick = { onSubmit(name) }, enabled = !busy && name.isNotBlank()) {
+        Button(onClick = { onSubmit(name.trim(), teamId) }, enabled = !busy && name.isNotBlank()) {
             if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text(stringResource(R.string.teams_create))
         }
     }
@@ -135,9 +136,10 @@ internal fun CreateTeamSheet(busy: Boolean, error: String?, onSubmit: (String) -
  * joining always takes this button.
  */
 @Composable
-internal fun JoinTeamSheet(prefill: String, busy: Boolean, error: String?, onSubmit: (String) -> Unit, onDismiss: () -> Unit) {
-    var text by rememberSaveable(prefill) { mutableStateOf(prefill) }
+internal fun JoinTeamSheet(uid: String, prefill: String, busy: Boolean, error: String?, onSubmit: (String, String) -> Unit, onDismiss: () -> Unit) {
+    var text by rememberSaveable(uid, prefill) { mutableStateOf(prefill) }
     val code = TeamInvitation.code(text)
+    val requestId = rememberSaveable(uid, code) { java.util.UUID.randomUUID().toString() }
     TeamsSheet(stringResource(R.string.teams_join), onDismiss) {
         OutlinedTextField(
             value = text, onValueChange = { if (it.length <= 200) text = it }, singleLine = true, enabled = !busy,
@@ -147,7 +149,7 @@ internal fun JoinTeamSheet(prefill: String, busy: Boolean, error: String?, onSub
         if (text.isNotBlank() && code == null) Text(stringResource(R.string.teams_invite_invalid), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         Text(stringResource(R.string.teams_join_disclosure), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (error != null) Text(stringResource(teamsErrorRes(error)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        Button(onClick = { code?.let(onSubmit) }, enabled = !busy && code != null) {
+        Button(onClick = { code?.let { onSubmit(it, requestId) } }, enabled = !busy && code != null) {
             if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text(stringResource(R.string.teams_join_confirm))
         }
     }

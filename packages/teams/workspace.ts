@@ -742,7 +742,7 @@ export class TeamsWorkspace {
       }
       if (command.action === 'delete' || command.action === 'leave') { this.setSelection(''); this.closeMessaging(); }
       if (authorized !== this.authority) { await this.refresh(); return false; }
-      if (result.code) this.link = inviteLink(result.code);
+      if (result.code) this.link = inviteLink(result.code, this.api.inviteProjectId);
       if (result.teamId && command.action === 'create') this.setSelection(result.teamId);
       await this.refresh();
       return true;

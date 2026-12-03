@@ -891,10 +891,10 @@ struct RootView: View {
             Button("common_close", role: .cancel) {}
         }
         .sheet(item: $inboxNoticeSheet, onDismiss: { inbox.dismissNotificationPreview() }) { preview in
-            InboxNoticePreviewView(preview: preview, loadAssistant: { await localAssistantPreviewText(preview) }) {
+            InboxNoticePreviewView(preview: preview, loadAssistant: { await localAssistantPreviewText(preview) }) { messageID in
                 inboxNoticeSheet = nil
                 inbox.dismissNotificationPreview()
-                navigateToInboxRow(preview.row, verifiedMessageID: preview.target.messageId)
+                navigateToInboxRow(preview.row, verifiedMessageID: messageID)
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -1088,7 +1088,7 @@ struct RootView: View {
                     externalLinkError = String(localized: "friends_chat_unavailable")
                     return
                 }
-                navigation.tabs.friendsInboxRequest = FriendsInboxRoute(ref: row.ref, peer: peer)
+                navigation.tabs.friendsInboxRequest = FriendsInboxRoute(ref: row.ref, peer: peer, verifiedMessageID: verifiedMessageID)
                 navigation.tabs.select(.friends)
             } else {
                 navigation.tabs.teamInboxRequest = TeamInboxRoute(ref: row.ref, verifiedMessageID: verifiedMessageID)

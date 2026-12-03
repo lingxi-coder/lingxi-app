@@ -482,7 +482,7 @@ struct RemoteSessionView: View {
             get: { inbox.assistantPreview(activeRef) },
             set: { if $0 == nil { inbox.dismissNotificationPreview() } }
         )) { preview in
-            InboxNoticePreviewView(preview: preview, loadAssistant: { await remoteAssistantPreviewText(preview) }) {
+            InboxNoticePreviewView(preview: preview, loadAssistant: { await remoteAssistantPreviewText(preview) }) { _ in
                 inbox.dismissNotificationPreview()
             }
         }

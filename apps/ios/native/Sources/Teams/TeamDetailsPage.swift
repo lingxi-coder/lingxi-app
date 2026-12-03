@@ -131,6 +131,9 @@ struct TeamDetailsPage: View {
             confirmation = nil; stopping = nil; listOf = nil; triageOf = nil; triageDenied = []
             resetInvitePages()
         }
+        .onChange(of: workspace.uid) { _, _ in editingDuties = nil }
+        .onChange(of: workspace.selectedTeamID) { _, _ in editingDuties = nil }
+        .onChange(of: workspace.team?.role) { _, role in if role != "owner" { editingDuties = nil } }
         .onChange(of: workspace.invitationLink) { _, _ in copied = false }
         .onChange(of: workspace.detail?.inviteRevision) { _, _ in resetInvitePages(); inviteShared = nil }
         .onChange(of: workspace.confirmedInviteRevision) { _, _ in inviteShared = nil }
@@ -636,23 +639,49 @@ private struct TeamDutyEditor: View {
     let team: TeamSummary
     let member: TeamMember
     @State private var duties: [String] = []
+    @State private var baseline: TeamMember?
+    @State private var feedback: String?
+    @State private var reloading = false
+
+    private func reload() async {
+        guard !reloading else { return }
+        reloading = true
+        defer { reloading = false }
+        do {
+            let current = try await workspace.currentDutyMember(in: team, member: member)
+            try Task.checkCancellation()
+            baseline = current
+            duties = current.duties ?? []
+            feedback = "DUTIES_CHANGED"
+        } catch is CancellationError {} catch {
+            feedback = (error as? TeamMessageFailure)?.code ?? "SERVICE_UNAVAILABLE"
+        }
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                if !workspace.error.isEmpty { Text(LocalizedStringKey(TeamsErrors.key(workspace.error))).foregroundStyle(.red) }
-                Section("teams_settings_edit_duties") { NativeDutyChoices(options: NativeDuties.team, duties: $duties) }
-                Button("common_save") {
-                    Task {
-                        if await workspace.execute(["action": "role", "teamId": team.id, "uid": member.uid,
-                            "generation": member.generation, "expectedDutyRevision": member.dutyRevision ?? 0,
-                            "role": duties.isEmpty ? "member" : "admin", "duties": duties]) { dismiss() }
-                        else if workspace.error == "DUTIES_CHANGED" { await workspace.refresh() }
-                    }
-                }.disabled(workspace.busy)
+                if let feedback { Text(LocalizedStringKey(TeamsErrors.key(feedback))).foregroundStyle(.red) }
+                if let baseline {
+                    Section("teams_settings_edit_duties") { NativeDutyChoices(options: NativeDuties.team, duties: $duties) }
+                    Button("common_save") {
+                        Task {
+                            if await workspace.execute(["action": "role", "teamId": team.id, "uid": member.uid,
+                                "generation": baseline.generation, "expectedDutyRevision": baseline.dutyRevision ?? 0,
+                                "role": duties.isEmpty ? "member" : "admin", "duties": duties]) { dismiss() }
+                            else if workspace.error == "DUTIES_CHANGED" {
+                                self.baseline = nil
+                                await reload()
+                            } else { feedback = workspace.error }
+                        }
+                    }.disabled(workspace.busy || Set(duties) == Set(baseline.duties ?? []))
+                } else if reloading { ProgressView() }
+                else { Button("common_retry") { Task { await reload() } } }
             }.navigationTitle(member.displayName)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("common_cancel") { dismiss() } } }
-        }.onAppear { duties = member.duties ?? []; workspace.clearError() }
+        }.onAppear {
+            if baseline == nil, feedback == nil { baseline = member; duties = member.duties ?? []; workspace.clearError() }
+        }
     }
 }
 

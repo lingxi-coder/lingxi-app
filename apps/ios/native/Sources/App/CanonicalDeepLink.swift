@@ -30,17 +30,21 @@ struct CanonicalDeepLink: Codable, Equatable, Sendable, Identifiable {
     }
 
     static func parse(_ url: URL) -> Self? {
+        parse(url, teamOrigin: TeamsApiOrigin.url, teamScheme: TeamInvitation.nativeScheme)
+    }
+
+    static func parse(_ url: URL, teamOrigin: URL, teamScheme: String) -> Self? {
         let raw = url.absoluteString
         guard raw.utf8.count <= 32768,
               !raw.unicodeScalars.contains(where: { $0.value <= 32 || $0.value == 127 }),
               raw.range(of: "%(?![0-9a-fA-F]{2})", options: .regularExpression) == nil,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.user == nil, components.password == nil, components.port == nil else { return nil }
-        let encoded: String
-        if components.scheme?.lowercased() == "lingxi" {
-            encoded = (components.host ?? "") + components.percentEncodedPath
-        } else if components.scheme?.lowercased() == "https", components.host?.lowercased() == "lingxios.net", components.percentEncodedPath.hasPrefix("/open/") {
+              components.user == nil, components.password == nil else { return nil }
+        let scheme = components.scheme?.lowercased(), encoded: String
+        if scheme == "https", components.percentEncodedPath.hasPrefix("/open/") {
             encoded = String(components.percentEncodedPath.dropFirst(6))
+        } else if components.port == nil, scheme == "lingxi" || scheme == teamScheme {
+            encoded = (components.host ?? "") + components.percentEncodedPath
         } else { return nil }
         let segments = encoded.split(separator: "/", omittingEmptySubsequences: false).map { String($0).removingPercentEncoding }
         guard segments.allSatisfy({ value in
@@ -48,6 +52,14 @@ struct CanonicalDeepLink: Codable, Equatable, Sendable, Identifiable {
             return !value.isEmpty && value != "." && value != ".." && !value.contains("/") && !value.contains("\\") && !value.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 })
         }) else { return nil }
         let parts = segments.compactMap { $0 }
+        let teamInvite = parts == ["team", "join"] || parts == ["team", "join-channel"]
+        if scheme == "https" {
+            if teamInvite {
+                guard TeamInvitation.matches(components, origin: teamOrigin) else { return nil }
+            } else {
+                guard components.host?.lowercased() == "lingxios.net", components.port == nil else { return nil }
+            }
+        } else if scheme != (teamInvite ? teamScheme : "lingxi") { return nil }
         let simple: Set<String> = ["session", "project", "settings", "provider", "terminal", "apps", "market"]
         let friendRoute = parts.count == 2 && parts[0] == "friend" && ["add", "requests", "chat"].contains(parts[1])
         let valid = (parts.count == 3 && parts[0] == "market" && parts[1] == "bot") || parts == ["new"] || parts == ["team", "join"] || parts == ["team", "join-channel"] || parts == ["team", "inbox"] || parts == ["team", "chat"] || parts == ["team", "bot"] || friendRoute || (parts.count == 2 && simple.contains(parts[0]))

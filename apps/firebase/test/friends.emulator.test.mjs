@@ -610,7 +610,7 @@ test('accept: creates the pair team, its single dm, both cards and the friendshi
   await teams.execute(alice, { action: 'create', teamId: 'plain-team', name: 'Plain' });
   const { code } = await teams.execute(alice, { action: 'invite', name: 'Fixture invitation', teamId: 'plain-team', requestId: 'invite01', role: 'member', maxUses: 1, ttlSeconds: 3600 });
   await teams.execute(bob, { action: 'join', code, requestId: 'join-bob' });
-  const plain = await createTeamConversation(db, { teamId: 'plain-team', conversationId: 'plain-chat', callerUid: 'alice', callerGeneration: 1, kind: 'dm', title: 'Friends', participants: ['user:alice', 'user:bob'] });
+  const { record: plain } = await createTeamConversation(db, { teamId: 'plain-team', conversationId: 'plain-chat', callerUid: 'alice', callerGeneration: 1, kind: 'dm', title: 'Friends', participants: ['user:alice', 'user:bob'] });
   assert.deepEqual(conversation, plain);
   for (const [owner, peer, name] of [['alice', 'bob', 'Bob'], ['bob', 'alice', 'Alice']]) {
     const card = await data(`users/${owner}/friends/${peer}`);

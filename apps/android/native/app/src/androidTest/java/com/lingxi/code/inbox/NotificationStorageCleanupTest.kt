@@ -11,6 +11,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NotificationStorageCleanupTest {
+    @Test fun preferenceConflictPreservesAnotherRowsPatchAndFreshServerObservations() {
+        val app = InstrumentationRegistry.getInstrumentation().context
+        val directory = app.cacheDir.resolve("preference-retry-${UUID.randomUUID()}").apply { mkdirs() }
+        val context = object : ContextWrapper(app) { override fun getNoBackupFilesDir(): File = directory }
+        val team = InboxRef("team", "team_one", "channel_one", 1)
+        fun edit(ref: InboxRef, revision: Long) = InboxOperation.preferences(
+            InboxItem(ref, "team", "Channel", preferencesRevision = revision), org.json.JSONObject().put("archived", true))
+        val first = edit(team, 4)
+        val second = edit(team, 5)
+        val independent = edit(team, 8)
+        val other = edit(team.copy(conversationId = "other_channel"), 4)
+        try {
+            InboxStorage(context).use { db ->
+                for ((op, seen) in listOf(first to 4L, second to 4L, independent to 8L, other to 4L))
+                    assertTrue(db.enqueue("test", op, seen))
+            }
+            InboxStorage(context).use { reopened ->
+                assertEquals(first.body.getString("operationId"), reopened.pending("test").first().body.getString("operationId"))
+                reopened.reject("test", first, "PREFERENCE_REVISION_CONFLICT")
+                assertEquals(listOf(independent.admission, other.admission), reopened.pending("test").map { it.admission })
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun originObservationsExpireAndAreCappedWithoutEvictingExplicitOpens() {
         val app = InstrumentationRegistry.getInstrumentation().context
         val directory = app.cacheDir.resolve("notification-observations-${UUID.randomUUID()}").apply { mkdirs() }

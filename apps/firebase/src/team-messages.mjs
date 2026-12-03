@@ -129,7 +129,7 @@ export class TeamMessagesStore {
       const value = await createTeamConversation(this.db, { teamId: input.teamId, conversationId: input.conversationId,
         callerUid: user.uid, callerGeneration: input.generation, kind: input.kind, title: input.title,
         participants: input.participantUids.map(uid => `user:${uid}`) });
-      return { conversationId: input.conversationId, lastSeq: value.lastSeq };
+      return { conversationId: value.conversationId, lastSeq: value.record.lastSeq };
     }
     return this.db.runTransaction(async tx => {
       const teamRef = service ? serviceScope.root(this.db, serviceId) : this.db.doc(`teams/${input.teamId}`);

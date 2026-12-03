@@ -131,7 +131,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         com.lingxi.code.remote.RemoteControl.foreground()
         InboxController.cached()?.setForeground(true)
-        com.lingxi.code.teams.TeamsWorkspace.wakeDelivery()
+        com.lingxi.code.teams.TeamsWorkspace.wakeDelivery(applicationContext)
         com.lingxi.code.push.PushRegistration.enqueue(applicationContext)
     }
 
@@ -313,7 +313,7 @@ class MainActivity : ComponentActivity() {
                     "friend" -> {
                         val peer = row.peerUid ?: com.lingxi.code.friends.FriendsWorkspace.get(applicationContext).state.value.cards
                             .firstOrNull { it.pair?.teamId == row.ref.sourceId && it.pair?.generation == row.ref.generation }?.uid
-                        if (peer != null) tabState.requestFriends(com.lingxi.code.friends.FriendLink.Chat(peer, row.ref.sourceId, row.ref.generation, row.ref.conversationId))
+                        if (peer != null) tabState.requestFriends(com.lingxi.code.friends.FriendLink.Chat(peer, row.ref.sourceId, row.ref.generation, row.ref.conversationId, messageId))
                         else android.widget.Toast.makeText(applicationContext, getString(R.string.inbox_source_unavailable), android.widget.Toast.LENGTH_LONG).show()
                     }
                     "assistant" -> {

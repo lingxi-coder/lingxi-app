@@ -316,6 +316,15 @@ struct InboxOperation: Codable, Equatable, Identifiable, Sendable {
         self.enabled = enabled
     }
 
+    func preferenceRequest() throws -> [String: Any] {
+        var body: [String: Any] = ["action": action.rawValue, "key": key, "generation": generation, "operationId": id]
+        body["expectedPreferencesRevision"] = expectedPreferencesRevision
+        if let preferences {
+            body["patch"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(preferences))
+        }
+        return body
+    }
+
     /// A reminder and a read are ordering barriers, even when other threads are interleaved.
     func coalescing(_ newer: Self) -> Self? {
         guard key == newer.key, generation == newer.generation, action == newer.action else { return nil }

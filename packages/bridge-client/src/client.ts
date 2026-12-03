@@ -82,6 +82,7 @@ import {
   type Lockfile,
 } from './lockfile.js';
 import { versionCompatible } from './version.js';
+import { isSessionUsageContext, type SessionUsageContext, type SessionUsageRevision } from './sessionUsage.js';
 import {
   validateSessionWorkspaceState,
   validateSetWorkingDirectoryResult,
@@ -604,6 +605,12 @@ export class BridgeClient extends EventEmitter {
 
   async getWorkspaceState(): Promise<SessionWorkspaceState> {
     return validateSessionWorkspaceState(await this.request('workspace_state', {}));
+  }
+
+  async getSessionUsageContext(revision: SessionUsageRevision): Promise<SessionUsageContext> {
+    const value = await this.request('session_usage_context', revision);
+    if (!isSessionUsageContext(value)) throw new Error('Invalid session context report');
+    return value;
   }
 
   /** Bind metadata work to this socket, never to a later reconnection. */

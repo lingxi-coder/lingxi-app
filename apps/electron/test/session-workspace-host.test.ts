@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { SessionWorkspaceState, SetWorkingDirectoryRequest, SetWorkingDirectoryResult } from '@lingxi/bridge-client';
 
-import { CH_BOOTSTRAP, CH_SESSION_OPEN, HostController, resolveSavedConversationTranscript, type WorkspaceDialogs } from '../src/main/host';
+import { CH_BOOTSTRAP, CH_SESSION_OPEN, CH_SESSION_USAGE_CONTEXT, HostController, resolveSavedConversationTranscript, type WorkspaceDialogs } from '../src/main/host';
 import { SessionRuntime } from '../src/main/bridge';
 import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager';
 import { DiagnosticBuffer } from '../src/main/host-utils';
@@ -280,6 +280,33 @@ for (const switchSession of [false, true]) test(`startup preview is available to
   assert.equal((await snapshot()).startupSessionRestore, undefined);
   assert.equal(f.settings.getPublic().activeSession?.sessionId, switchSession ? otherId : sessionId);
   assert.ok(notifications.includes(CH_STARTUP_RESTORE_CHANGED));
+});
+
+test('usage details go to the active session and a late reply cannot reach its replacement', async t => {
+  const f = await hostFixture(t);
+  const frame = { url: 'http://127.0.0.1:4242' };
+  const sender = { id: 1, mainFrame: frame, isDestroyed: () => false, once() {}, send() {} };
+  f.host.registerWindow(sender as any, frame.url);
+  f.host.registerIpc();
+  const read = f.handlers.get(CH_SESSION_USAGE_CONTEXT)!, event = { sender, senderFrame: frame };
+  const revision = { sessionId, model: 'test', profile: null, contentRevision: 'r1' };
+  const context = { used: 31, capacity: 200, categories: [{ kind: 'messages', tokens: 31 }] };
+  let reads = 0;
+  Object.assign(f.original, { getSessionUsageContext: async (expected: unknown) => {
+    reads++;
+    assert.deepEqual(expected, revision);
+    return context;
+  } });
+  assert.deepEqual(await read(event, revision), context);
+  await assert.rejects(read(event, { ...revision, sessionId: otherId }), /no longer active/);
+  await assert.rejects(read(event, { ...revision, contentRevision: 12 }), /Invalid session usage revision/);
+  assert.equal(reads, 1);
+  const pending = Promise.withResolvers<typeof context>();
+  Object.assign(f.original, { getSessionUsageContext: () => pending.promise });
+  const result = read(event, revision);
+  f.settings.setActiveSession({ projectPath: f.source, sessionId: otherId });
+  pending.resolve(context);
+  await assert.rejects(result, /no longer active/);
 });
 
 test('history reads the active runtime exact source while work continues and fences late pages', async t => {

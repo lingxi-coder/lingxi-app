@@ -4868,8 +4868,10 @@ fn cli_usage_accounts(
 ) -> tui::session::UsageAccounts {
     let credentials = engine.credentials.clone();
     let services = engine.audio_provider_services().0;
+    let cwd = engine.session_cwd.clone();
     let live = tui_core::session_usage::LiveSession {
         state: engine.orchestrator.session(),
+        cwd: Box::new(move || cwd.cwd()),
         backend: Box::new(move |profile| {
             services
                 .profile_is_current(profile)
@@ -4894,15 +4896,35 @@ fn cli_usage_accounts(
             let directory = read_directory.clone();
             let (mut send, receive) = tokio::sync::oneshot::channel();
             runtime.spawn(async move {
-            let read = async {
-                let request = Selection { account_id: key.id, identity_generation: key.generation, store_scope: key.scope };
-                let account = selected(&directory()?, &request).ok()?;
-                let limits = read_limits(&account, &credentials).await.ok()?;
-                selected(&directory()?, &request).ok()?;
-                serde_json::from_value(limits.get("week")?.clone()).ok()
-            };
-            tokio::select! { _ = send.closed() => {}, week = read => { let _ = send.send(week); } }
-        });
+                use tui::session::WeekReading;
+                let request = Selection {
+                    account_id: key.id,
+                    identity_generation: key.generation,
+                    store_scope: key.scope,
+                };
+                let selected_account = || {
+                    let directory = directory.clone();
+                    let request = request.clone();
+                    tokio::task::spawn_blocking(move || selected(&directory()?, &request).ok())
+                };
+                let read = async {
+                    let account = selected_account().await.ok()??;
+                    let limits = read_limits(&account, &credentials).await.ok()?;
+                    selected_account().await.ok()??;
+                    if limits.get("status").and_then(serde_json::Value::as_str)
+                        == Some("needs_auth")
+                    {
+                        return Some(WeekReading::NeedsAuth);
+                    }
+                    serde_json::from_value(limits.get("week")?.clone())
+                        .ok()
+                        .map(WeekReading::Available)
+                };
+                tokio::select! {
+                    _ = send.closed() => {},
+                    week = read => { let _ = send.send(week.unwrap_or(WeekReading::Unavailable)); }
+                }
+            });
             receive
         }),
     }

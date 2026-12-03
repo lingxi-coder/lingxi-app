@@ -699,14 +699,10 @@ impl<'cb> RataApp<'cb> {
                 self.render_tick(terminal)?;
                 need_draw = false;
             }
-            // While burst state is pending (a held first char, an unflushed
-            // buffer) the 8ms flush deadline must not wait out the full
-            // redraw interval — a keystroke would echo up to ~50ms late.
-            let poll_timeout = if self.chat_widget.paste_burst_pending() {
-                Duration::from_millis(10)
-            } else {
-                self.redraw_interval
-            };
+            let poll_timeout = self
+                .chat_widget
+                .bottom_pane()
+                .next_input_poll_timeout(self.redraw_interval);
             if event_driver.poll(poll_timeout)? {
                 need_draw = true;
                 let outcome = match event_driver.read()? {
@@ -1186,7 +1182,7 @@ pub fn run_app(
         .set_emoji_completion_enabled(emoji_completion_enabled);
     app.chat_widget
         .set_startup_view_mode(startup_view_mode.as_deref());
-    app.chat_widget.usage_accounts = usage_accounts;
+    app.chat_widget.usage_accounts = usage_accounts.map(std::sync::Arc::new);
     if let Some(slot) = subscription {
         app.chat_widget.set_subscription(slot);
     }

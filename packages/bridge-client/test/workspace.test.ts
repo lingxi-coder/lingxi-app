@@ -36,6 +36,16 @@ test('set_cwd preserves canonical trust echo and validates the native result uni
   }
 });
 
+test('usage context uses a private correlated response for the original revision', async () => {
+  const revision = { sessionId: '11111111-2222-4333-8444-555555555555', model: 'test', profile: null, contentRevision: 'r1' };
+  const value = { used: 31, capacity: 200, categories: [{ kind: 'messages', tokens: 31 }] };
+  const fixture = wire(value);
+  assert.deepEqual(await fixture.client.getSessionUsageContext(revision), value);
+  assert.equal(fixture.sent()?.payload.method, 'session_usage_context');
+  assert.deepEqual(fixture.sent()?.payload.params, revision);
+  await assert.rejects(wire({ ...value, categories: [{ kind: 'messages', tokens: -1 }] }).client.getSessionUsageContext(revision), /Invalid session context/);
+});
+
 test('workspace reads and directory additions use correlated private controls', async () => {
   const state = { cwd: '/project', additional_directories: ['/other', '/空间'],
     has_conversation: false, prompt_directories: ['/project/skills-only'] };

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import type { SessionUsageContext, SessionUsageRevision } from '@lingxi/bridge-client';
 import { CommandResultPanel } from '../../src/renderer/components/CommandResultPanel';
 import { Theme } from '../../src/renderer/theme/ThemeContext';
 import { tokens } from '../../src/renderer/theme/tokens';
@@ -8,16 +9,36 @@ import '../../src/renderer/components/CommandResultPanel.css';
 import '../../src/renderer/components/SlashCommandMenu.css';
 const credential = new URLSearchParams(location.search).get('session');
 const sessionId = '3e2a5b80-2281-43f1-8209-01c40d348611';
+const model = 'example-model', profile = 'example';
+const revision: SessionUsageRevision = { sessionId, model, profile, contentRevision: 'fixture-v2' };
+const context: SessionUsageContext = {
+  used: 650, capacity: 1000,
+  categories: [{ kind: 'system_prompt', tokens: 250 }, { kind: 'messages', tokens: 400 }, { kind: 'free_space', tokens: 350 }],
+};
 const sample = JSON.stringify({
-  schema: 'lingxi.session-usage.v1', sessionId, cwd: '/work/lingxi', model: 'example-model', profile: 'example', messages: 14, turns: 5, backend: 'Responses',
+  schema: 'lingxi.session-usage.v1', sessionId, cwd: '/work/lingxi', model, profile, messages: 14, turns: 5, backend: 'Responses',
   input: 1500, output: 120, cacheRead: 1000, cacheWrite: 80, reasoning: 30, calls: 4, apiSeconds: 1.25, costUsd: 0.0173, incompletePricing: false,
   account: { id: 'only-this-account', generation: 2, scope: 'fixture', name: 'Work account', authKind: credential },
-  context: { used: 650, capacity: 1000, categories: [{ kind: 'system_prompt', tokens: 250 }, { kind: 'messages', tokens: 400 }, { kind: 'free_space', tokens: 350 }] },
+  ...(credential === 'oauth' ? { contextRevision: revision } : { context }),
 });
-const usageSource = { sessionId, title: 'Session report', version: '1.0.0', accountWeek: async (key: {id: string}) => {
-  document.body.dataset.queried = key.id;
-  return { usedPercent: 42, resetsAt: Date.now() + 86400000 };
-} };
+let contextRequests = 0;
+let weekRequests = 0;
+const usageSource = {
+  sessionId, title: 'Session report', version: '1.0.0',
+  accountWeek: async (key: { id: string }) => {
+    document.body.dataset.queried = key.id;
+    document.body.dataset.weekRequests = String(++weekRequests);
+    if (weekRequests > 1) return { status: 'needs_auth' } as const;
+    return { usedPercent: 42, resetsAt: Date.now() + 60_000 };
+  },
+  loadContext: (requested: SessionUsageRevision) => {
+    document.body.dataset.contextRequests = String(++contextRequests);
+    document.body.dataset.contextRevision = JSON.stringify(requested);
+    return new Promise<SessionUsageContext>(resolve => {
+      document.addEventListener('fixture-context-ready', () => resolve(context), { once: true });
+    });
+  },
+};
 function Fixture() {
   const [open, setOpen] = useState(false);
   const palette = tokens(new URLSearchParams(location.search).get('theme') === 'dark');

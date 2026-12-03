@@ -3,9 +3,9 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DesktopProviderUsage } from '../src/main/provider-usage.ts';
+import { DesktopProviderUsage, type AccountLimitsReply } from '../src/main/provider-usage.ts';
 import type { ProviderAccountSnapshot } from '../src/shared/providerAccounts.ts';
-import type { ProviderHistory, ReportQuery } from '../../../packages/usage/model.ts';
+import type { ProviderHistory, ReportQuery, UsageAccountKey } from '../../../packages/usage/model.ts';
 
 const directory: ProviderAccountSnapshot = {
   storeScope: 'engine:fixture',
@@ -122,23 +122,32 @@ test('OAuth limits survive unreadable API provider settings and an OAuth-only di
   assert.equal(mixed.providersUnavailable, true);
 });
 
-test('a chat requests only its selected OAuth generation and discards a replacement during the read', async () => {
-  const oauth = { ...directory.accounts[0]!, authKind: 'oauth' as const, executionBindingId: 'openai-chatgpt' };
-  let current = { ...directory, accounts: [oauth, { ...oauth, accountId: 'two' }] };
-  const queried: string[] = [];
-  let rotate = false;
+test('concurrent weekly reads share only an identical selection and skip the full directory', async () => {
+  const key = { id: 'one', scope: directory.storeScope, generation: 1 };
+  const queried: UsageAccountKey[] = [];
+  const release = Promise.withResolvers<void>();
+  let reply: AccountLimitsReply = { week: { usedPercent: 0, resetsAt: null }, month: null };
   const service = new DesktopProviderUsage({
-    directory: async () => current,
-    limits: async account => {
-      queried.push(account.accountId);
-      if (rotate) current = { ...current, accounts: [{ ...oauth, identityGeneration: 2 }] };
-      return { week: { usedPercent: 0, resetsAt: null }, month: null };
+    directory: async () => assert.fail('unexpected directory read'),
+    limits: async selected => {
+      queried.push(selected);
+      await release.promise;
+      return reply;
     },
   });
-  const key = { id: oauth.accountId, generation: 1, scope: directory.storeScope };
-  assert.equal((await service.accountWeek(key))?.usedPercent, 0);
-  await assert.rejects(service.accountWeek({ ...key, scope: 'elsewhere' }));
-  rotate = true;
-  await assert.rejects(service.accountWeek(key));
-  assert.deepEqual(queried, ['one', 'one']);
+  const selections = [key, { ...key, id: 'two' }, { ...key, scope: 'other' }, { ...key, generation: 2 }];
+  const reads = selections.map(selection => service.accountWeek(selection));
+  const duplicate = service.accountWeek({ ...key });
+  assert.deepEqual(queried, selections);
+  release.resolve();
+  assert.deepEqual(await Promise.all(reads), selections.map(() => ({ usedPercent: 0, resetsAt: null })));
+  assert.deepEqual(await duplicate, { usedPercent: 0, resetsAt: null });
+
+  reply = { week: { usedPercent: 68, resetsAt: Date.now() }, month: null };
+  assert.deepEqual(await service.accountWeek(key), { status: 'expired' });
+  reply = { status: 'needs_auth' };
+  assert.deepEqual(await service.accountWeek(key), { status: 'needs_auth' });
+  reply = { week: { usedPercent: 101, resetsAt: null }, month: null };
+  assert.equal(await service.accountWeek(key), null);
+  await assert.rejects(service.accountWeek({ ...key, generation: 0 }));
 });

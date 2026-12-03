@@ -14,7 +14,7 @@ import type { BotsApi } from '../../shared/bots';
 import type { VisualizationGuestEvent, VisualizationMount, VisualizationReference, VisualizationStateWrite, VisualizationTheme } from '../../shared/visualization';
 import type { GitApi } from '../../shared/git.js';
 import type { TerminalApi } from '../../shared/terminal.js';
-import type { CronJobDto } from '@lingxi/bridge-client';
+import type { CronJobDto, SessionUsageContext, SessionUsageRevision } from '@lingxi/bridge-client';
 import type {
   AskUserQuestionRequestDto,
   AudioOperationDto,
@@ -232,6 +232,7 @@ export interface LingxiApi {
   setSessionPinned(session: SessionPinInput, pinned: boolean): Promise<PublicSettings>;
   searchWorkspaceFiles(query: string): Promise<WorkspaceFileSearchResult>;
   previewWorkspaceFile(sessionId: string, path: string): Promise<WorkspaceFilePreview>;
+  getSessionUsageContext(revision: SessionUsageRevision): Promise<SessionUsageContext>;
   providerAccounts: ProviderAccountsApi;
   providerVault?: import('../../shared/providerVault.js').ProviderVaultApi;
   providerSettings(patch?: Record<string, unknown>, expected?: Record<string, unknown>): Promise<import('../../shared/providerAccounts.js').HostProviderSettings>;

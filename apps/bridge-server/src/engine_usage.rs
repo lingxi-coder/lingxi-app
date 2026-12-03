@@ -2,7 +2,7 @@
 use harness_runtime::provider_accounts::{
     account_store_scope, load_account_snapshot, AccountOAuthCoordinator, ProviderAccountStore,
 };
-use provider_usage::native_accounts::{read_limits, selected, Selection};
+use provider_usage::native_accounts::{read_limits_with_transport, selected, Selection};
 use std::{io::Read, path::Path, sync::Arc};
 
 pub async fn run(
@@ -48,13 +48,12 @@ pub async fn run(
         scope.clone(),
         credentials.clone(),
     ));
-    let oauth = llm_runtime::auth::openai::AccountOAuthClient::new(
-        Default::default(),
-        Arc::new(http_client::provider_transport().map_err(|_| "Transport unavailable")?),
-    );
-    let authority = Arc::new(AccountOAuthCoordinator::new(store.clone(), Arc::new(oauth)));
+    let http = Arc::new(http_client::provider_transport().map_err(|_| "Transport unavailable")?);
+    let oauth =
+        llm_runtime::auth::openai::AccountOAuthClient::new(Default::default(), http.clone());
+    let authority = Arc::new(AccountOAuthCoordinator::new(store, Arc::new(oauth)));
     credentials.set_account_credential_refresher(authority);
-    let report = read_limits(&account, &credentials).await?;
+    let report = read_limits_with_transport(&account, &credentials, http).await?;
     selected(&directory()?, &request)?;
     Ok(report)
 }

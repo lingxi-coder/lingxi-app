@@ -3163,6 +3163,7 @@ export function useBridge(): UseBridge {
     setRuntimeInspectorOpen: setRuntimeInspectorOpenAction,
     toggleRuntimeCenterSection: toggleRuntimeCenterSectionAction,
     previewWorkspaceFile,
+    getSessionUsageContext: host?.getSessionUsageContext,
     taskOutput,
     stopTask,
     refreshSettingsSnapshot,

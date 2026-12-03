@@ -1,11 +1,16 @@
 //! Bind the SDK's Codex account source to the current Desktop OAuth grant.
-use super::*;
 use async_trait::async_trait;
 use lingxi_llm_client::{
-    providers::openai::account_local::CodexAccountSource, AccountRpc, HttpExecutor, HttpRequest,
-    HttpTransport, Transport,
+    builtin_catalog,
+    protocol::{ProtocolFamily, Region},
+    providers::openai::account_local::CodexAccountSource,
+    AccountFailure, AccountIdentity, AccountMetric, AccountQuery, AccountRpc, HttpExecutor,
+    HttpRequest, HttpTransport, LlmClientBuilder, Transport,
 };
+use serde::Deserialize;
+use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
+use tokio::sync::OnceCell;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -16,6 +21,12 @@ pub struct Grant {
 }
 
 struct CodexHost(Value);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LimitsError {
+    Unauthorized,
+    Unavailable(&'static str),
+}
 
 async fn fetch(grant: Grant, http: &dyn Transport) -> Result<Value, AccountFailure> {
     let mut headers = vec![
@@ -45,6 +56,9 @@ async fn fetch(grant: Grant, http: &dyn Transport) -> Result<Value, AccountFailu
         )
         .await
         .map_err(|_| AccountFailure::Transport)?;
+    if response.status == 401 {
+        return Err(AccountFailure::Unauthorized);
+    }
     if !(200..300).contains(&response.status) {
         return Err(AccountFailure::ProviderError);
     }
@@ -81,36 +95,41 @@ impl AccountRpc for CodexHost {
     }
 }
 
-pub(super) async fn limits(grant: Grant, http: Arc<dyn Transport>) -> Result<Value, &'static str> {
+pub(super) async fn limits(grant: Grant, http: Arc<dyn Transport>) -> Result<Value, LimitsError> {
     let raw = fetch(grant, http.as_ref())
         .await
-        .map_err(|_| "Limits unavailable")?;
+        .map_err(|error| match error {
+            AccountFailure::Unauthorized => LimitsError::Unauthorized,
+            _ => LimitsError::Unavailable("Limits unavailable"),
+        })?;
     let monthly_credits = raw.pointer("/spend_control/individual_limit").and_then(|w| {
         let used = w["used_percent"].as_f64().filter(|p| (0.0..=100.0).contains(p))?;
         Some(json!({"unit":"credits","usedPercent":used,"resetsAt":reset_millis(w["reset_at"].as_u64())}))
     });
-    let profile = builtin_providers()
-        .map_err(|_| "Profile unavailable")?
-        .into_iter()
+    let profile = builtin_catalog()
+        .map_err(|_| LimitsError::Unavailable("Profile unavailable"))?
+        .iter()
         .find(|p| {
             p.provider_id.as_str() == "openai" && p.protocol == ProtocolFamily::OpenAiResponses
         })
-        .ok_or("Profile unavailable")?;
-    let name = profile.profile_name.clone();
-    let mut builder = LlmClientBuilder::with_transport(http.clone(), &[profile])
+        .ok_or(LimitsError::Unavailable("Profile unavailable"))?;
+    let name = &profile.profile_name;
+    let mut builder = LlmClientBuilder::with_transport(http, std::slice::from_ref(profile))
         .with_region(Region::International);
     builder.register_profile_account_source(
-        &name,
+        name,
         AccountIdentity::AuthUser,
         Arc::new(CodexAccountSource::new(Arc::new(CodexHost(raw)))),
     );
-    let client = builder.build().map_err(|_| "Profile unavailable")?;
+    let client = builder
+        .build()
+        .map_err(|_| LimitsError::Unavailable("Profile unavailable"))?;
     let report = client
-        .account_usage(&name, &AccountQuery::new(AccountIdentity::AuthUser))
+        .account_usage(name, &AccountQuery::new(AccountIdentity::AuthUser))
         .await
-        .map_err(|_| "Limits unavailable")?;
+        .map_err(|_| LimitsError::Unavailable("Limits unavailable"))?;
     let AccountMetric::Available { value, .. } = report.quota_windows else {
-        return Err("Limits unavailable");
+        return Err(LimitsError::Unavailable("Limits unavailable"));
     };
     let mut result = json!({"week":null, "month":null});
     for window in value {
@@ -140,12 +159,24 @@ fn reset_millis(seconds: Option<u64>) -> Option<u64> {
         .map(|n| n * 1000)
 }
 
+pub(super) async fn transport() -> Result<Arc<dyn Transport>, &'static str> {
+    static HTTP: OnceCell<Arc<dyn Transport>> = OnceCell::const_new();
+    let http = HTTP
+        .get_or_try_init(|| async {
+            Ok::<Arc<dyn Transport>, &'static str>(Arc::new(
+                HttpTransport::new().map_err(|_| "Transport unavailable")?,
+            ))
+        })
+        .await?;
+    Ok(Arc::clone(http))
+}
+
 pub async fn read_limits(grant: Grant) -> Result<Value, &'static str> {
-    limits(
-        grant,
-        Arc::new(HttpTransport::new().map_err(|_| "Transport unavailable")?),
-    )
-    .await
+    match limits(grant, transport().await?).await {
+        Ok(windows) => Ok(windows),
+        Err(LimitsError::Unauthorized) => Ok(json!({ "status": "unauthorized" })),
+        Err(LimitsError::Unavailable(error)) => Err(error),
+    }
 }
 
 /// OAuth credentials are accepted only by the Desktop bridge's private stdin command.

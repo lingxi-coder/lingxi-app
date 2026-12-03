@@ -1,6 +1,6 @@
 import { providerById, type ProviderDefinition } from '../shared/providers.js';
-import type { AccountLimitWindows, ProviderHistory, ReportQuery, UsageReport } from '../../../../packages/usage/model.js';
-import { DesktopProviderUsage } from './provider-usage.js';
+import type { ProviderHistory, ReportQuery, UsageAccountKey, UsageReport } from '../../../../packages/usage/model.js';
+import { DesktopProviderUsage, type AccountLimitsReply, type ProviderLimitsReply } from './provider-usage.js';
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import type { ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSn
 import { logicalProviderId, type ProviderAccountRouting } from '../shared/providerAccounts.js';
 import type { ProviderCredentialBroker } from './credential-broker.js';
 import { CODEX_PROVIDER_ID, type CodexOAuthSession, parseCodexSession } from './codex-auth.js';
-import { codexAccessToken, type CodexSessionStore, type CodexTokenManager } from './codex-tokens.js';
+import { CODEX_SESSION_EXPIRED, codexAccessToken, type CodexSessionStore, type CodexTokenManager } from './codex-tokens.js';
 
 export type ProviderAccountRenewFailure = 'account_missing' | 'identity_changed' | 'storage_pending' | 'credential_missing' | 'api_key_rejected' | 'revision_changed' | 'snapshot_failed' | 'lock_failed' | 'pending_check_failed' | 'broker_read_failed' | 'decode_failed' | 'token_refresh_failed' | 'authority_unavailable';
 
@@ -27,6 +27,13 @@ export interface ProviderAccountCredentialVersion {
   accountId: string;
   identityGeneration: number;
   credentialRevision: number;
+}
+
+function selectedQuotaAccount(snapshot: ProviderAccountSnapshot | undefined, key: UsageAccountKey) {
+  if (snapshot?.storeScope !== key.scope) return undefined;
+  return snapshot.accounts.find(account => account.accountId === key.id && account.identityGeneration === key.generation
+    && account.enabled && account.authKind === 'oauth' && account.executionBindingId === CODEX_PROVIDER_ID
+    && account.credentialRef.storeScope === key.scope);
 }
 
 export interface ProviderAccountCredential {
@@ -252,7 +259,7 @@ export class DesktopProviderAccounts {
     accountHome?: () => Promise<string>;
     customProfiles?: () => Promise<unknown>;
     queryHistory?: (query: ReportQuery) => Promise<ProviderHistory>;
-    queryLimits?: (grant: { accessToken: string; organizationId?: string; fedramp: boolean }) => Promise<AccountLimitWindows>;
+    queryLimits?: (grant: { accessToken: string; organizationId?: string; fedramp: boolean }) => Promise<ProviderLimitsReply>;
     withAccountMutationLock?: <T>(reference: string, operation: () => Promise<T>) => Promise<T>;
     registry: (request: ProviderAccountCommand, credentialPresence?: string[]) => Promise<ProviderAccountSnapshot>;
     broker: ProviderCredentialBroker;
@@ -265,7 +272,7 @@ export class DesktopProviderAccounts {
   }) {
     this.usage = new DesktopProviderUsage({
       directory: () => this.snapshot(), customProfiles: options.customProfiles, accountHome: options.accountHome,
-      definition: options.providerDefinition, history: options.queryHistory, limits: account => this.readLimits(account),
+      definition: options.providerDefinition, history: options.queryHistory, limits: key => this.track(this.readAccountLimits(key)),
     });
   }
   private readonly usage: DesktopProviderUsage;
@@ -508,17 +515,74 @@ export class DesktopProviderAccounts {
     return this.usage.usageAccounts();
   }
 
-  accountWeek(key: import('../../../../packages/usage/model.js').UsageAccountKey) { return this.usage.accountWeek(key); }
+  accountWeek(key: UsageAccountKey) { return this.usage.accountWeek(key); }
 
   queryUsage(query: ReportQuery): Promise<ProviderHistory> { return this.usage.queryUsage(query); }
 
-  private async readLimits(account: ProviderAccountMetadata) {
-    if (this.closing || account.executionBindingId !== CODEX_PROVIDER_ID || !this.options.queryLimits) throw new Error('Limits unavailable.');
-    const launch = await this.track(this.loadForRuntime(account));
-    const credential = launch.providerAccountCredentials[account.accountId];
-    if (credential?.kind.kind !== 'oauth' || credential.identity_generation !== account.identityGeneration) throw new Error('Account changed.');
-    const { access_token, organization_id, fedramp } = credential.kind;
-    return this.options.queryLimits({ accessToken: access_token, organizationId: organization_id ?? undefined, fedramp: Boolean(fedramp) });
+  private async readAccountLimits(key: UsageAccountKey): Promise<AccountLimitsReply> {
+    const { registry, broker, tokens, queryLimits, withAccountMutationLock } = this.options;
+    if (this.closing || !queryLimits) throw new Error('Limits unavailable.');
+    const directory = () => registry({ action: 'list', expectedRevision: 0 });
+    // A previous snapshot supplies only the lock name. Check the current selection inside that lock.
+    const hint = selectedQuotaAccount(this.latestSnapshot, key) ?? selectedQuotaAccount(await directory(), key);
+    if (!hint) throw new Error('Account changed.');
+    const reference = hint.credentialRef.secretRef;
+    const locked = <T>(action: () => Promise<T>) => withAccountMutationLock ? withAccountMutationLock(reference, action) : action();
+    const validate = async () => {
+      const snapshot = await directory();
+      if (selectedQuotaAccount(snapshot, key)?.credentialRef.secretRef !== reference) throw new Error('Account changed.');
+      const pending = snapshot.health.some(row => row.accountId === key.id && row.identityGeneration === key.generation
+        && (row.reason === 'credential_commit_pending' || row.reason === 'credential_update_pending'));
+      if (pending || await broker.resolve(`${reference}.mutation`) || await tokens.hasPendingCommit(reference)) {
+        throw new Error('Account update pending.');
+      }
+    };
+    const readGrant = (rejectedRevision?: number) => locked(async () => {
+      await validate();
+      return this.quotaGrant(reference, key.generation, rejectedRevision);
+    });
+    const first = await readGrant();
+    let reply: ProviderLimitsReply | undefined;
+    if (first) {
+      reply = await queryLimits(first.grant);
+      if ('status' in reply) {
+        const next = await readGrant(first.revision);
+        reply = next ? await queryLimits(next.grant) : undefined;
+      }
+    }
+    await locked(validate);
+    return !reply || 'status' in reply ? { status: 'needs_auth' } : reply;
+  }
+
+  private async quotaGrant(reference: string, generation: number, rejectedRevision?: number) {
+    const { broker, tokens, withAccountMutationLock } = this.options;
+    const read = async () => {
+      const raw = await broker.resolve(reference);
+      if (!raw) return undefined;
+      const stored = parseStoredCredential(raw);
+      if (stored.identity_generation !== generation || stored.kind.kind !== 'oauth') throw new Error('Account changed.');
+      return { revision: stored.credential_revision, session: stored.kind };
+    };
+    let record = await read();
+    if (!record) return undefined;
+    if (rejectedRevision !== undefined && record.revision < rejectedRevision) throw new Error('Account changed.');
+    const rejected = record.revision === rejectedRevision;
+    if (rejected && !record.session.refresh_token) return undefined;
+    if (rejected || tokens.needsRefresh(record.session)) {
+      const lockHeld = Boolean(withAccountMutationLock);
+      try {
+        const renewed = rejected ? await tokens.renew(reference, record.session.access_token, lockHeld) : await tokens.current(reference, lockHeld);
+        if (!renewed) return undefined;
+      } catch (error) {
+        if (error instanceof Error && error.message === CODEX_SESSION_EXPIRED) return undefined;
+        throw new Error('Limits unavailable.');
+      }
+      // The rotation authority persists and publishes before returning. Take the committed revision for 401 recovery.
+      record = await read();
+      if (!record) return undefined;
+    }
+    const { access_token, account_id, fedramp } = record.session;
+    return { revision: record.revision, grant: { accessToken: access_token, organizationId: account_id, fedramp } };
   }
 
   private async loadForRuntime(selected?: Pick<ProviderAccountMetadata, 'accountId' | 'providerId' | 'executionBindingId' | 'authKind'>): Promise<ProviderAccountLaunch> {

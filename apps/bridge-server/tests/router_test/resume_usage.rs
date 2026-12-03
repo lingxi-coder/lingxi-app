@@ -126,9 +126,9 @@ async fn resume_usage_snapshot_crosses_idle_websocket_and_late_usage_stays_filte
 async fn slash_usage_returns_the_active_sessions_provider_counters() {
     use lingxi_core::host::{CostSnapshot, SlashDispatchResult, StatusSnapshot};
     let handle = Arc::new(MockOrchestratorHandle::new());
-    let session_id = uuid::Uuid::new_v4().to_string();
+    let session_id = handle.current_session_id().await;
     handle.set_status_snapshot(StatusSnapshot {
-        session_id: session_id.clone(),
+        session_id: session_id.to_string(),
         model: "shared-model".into(),
         cwd: "/project".into(),
         ..Default::default()
@@ -153,10 +153,118 @@ async fn slash_usage_returns_the_active_sessions_provider_counters() {
         panic!("usage must not start a model turn")
     };
     let report: serde_json::Value = serde_json::from_str(display.string_at("").unwrap()).unwrap();
-    assert_eq!(report["sessionId"], session_id);
+    assert_eq!(report["sessionId"], session_id.as_uuid().to_string());
     assert_eq!(report["input"], 270);
     assert_eq!(report["output"], 34);
     assert_eq!(report["cacheRead"], 200);
     assert_eq!(report["calls"], 2);
     assert!(report["account"].is_null());
+    assert!(report["context"].is_null());
+    assert!(result.authority_events.is_empty());
+}
+
+#[tokio::test]
+async fn usage_summary_fast_path_respects_a_project_command_named_usage() {
+    use command_api::model::{CommandSource, SlashCommand};
+    let mut registry = command_api::registry::CommandRegistry::new();
+    registry.register_command(SlashCommand {
+        name: "usage".into(),
+        source: CommandSource::Settings(lingxi_core::types::SettingsScope::Project),
+        ..Default::default()
+    });
+    let registry = Arc::new(tokio::sync::RwLock::new(registry));
+    let handle = Arc::new(ResumingHandle::new());
+    let router = EngineCommandRouter::new(
+        handle.clone(),
+        Arc::new(MockTaskRegistry { rows: vec![] }),
+        Some(Arc::new(MutatingDispatcher {
+            registry: registry.clone(),
+        })),
+        Some(registry),
+    );
+    let result = router
+        .dispatch_slash("/usage --json".into(), Default::default())
+        .await
+        .unwrap();
+    assert!(
+        matches!(result.result, SlashDispatchResult::Handled { display } if display.string_at("") == Some("/usage --json"))
+    );
+    assert_eq!(*handle.usage_reads.lock().await, ["status", "status"]);
+}
+
+#[tokio::test]
+async fn usage_context_is_read_on_demand_and_rejects_an_obsolete_revision() {
+    let handle = Arc::new(ResumingHandle::new());
+    let state = Arc::new(Mutex::new(lingxi_core::SessionState::empty(
+        handle.session_id,
+        "test".into(),
+    )));
+    let router = Arc::new(
+        EngineCommandRouter::new(
+            handle.clone(),
+            Arc::new(MockTaskRegistry { rows: vec![] }),
+            None,
+            None,
+        )
+        .with_usage_session(tui_core::session_usage::LiveSession {
+            state: state.clone(),
+            cwd: Box::new(|| "/project".into()),
+            backend: Box::new(|_| None),
+        }),
+    );
+    let summary = router
+        .dispatch_slash("/usage --json".into(), Default::default())
+        .await
+        .unwrap();
+    let SlashDispatchResult::Handled { display } = summary.result else {
+        panic!("expected summary")
+    };
+    let report: serde_json::Value = serde_json::from_str(display.string_at("").unwrap()).unwrap();
+    assert!(report["context"].is_null());
+    assert_eq!(*handle.usage_reads.lock().await, ["cost"]);
+    let revision = &report["contextRevision"];
+    assert_eq!(report["sessionId"], handle.session_id.as_uuid().to_string());
+    assert_eq!(revision["sessionId"], report["sessionId"]);
+
+    let connection = BridgeConnection::new().bind_router(router.clone());
+    let endpoint = McpEndpoint::start_on_ephemeral_port_with_pump(Arc::new(connection))
+        .await
+        .unwrap();
+    endpoint.set_auth_token(E2E_TOKEN.to_string());
+    let mut ws = connect(endpoint.port()).await;
+    send_hello(&mut ws).await;
+    for id in [2, 3] {
+        if id == 3 {
+            state.lock().await.model = "other".into();
+        }
+        let request = Frame::Request(BridgeRequest {
+            id,
+            method: "session_usage_context".into(),
+            params: bridge_source(revision),
+            trace_context: None,
+        });
+        ws.send(Message::Text(serde_json::to_string(&request).unwrap()))
+            .await
+            .unwrap();
+        let Frame::Response(reply) = next_frame(&mut ws).await else {
+            panic!("expected private reply")
+        };
+        assert_eq!(reply.id, id);
+        if id == 2 {
+            assert_eq!(reply.result.unwrap().number_at("/used"), Some(31.0));
+        } else {
+            assert!(reply.error.is_some());
+        }
+    }
+    assert_eq!(*handle.usage_reads.lock().await, ["cost", "context"]);
+    state.lock().await.session_id = lingxi_core::types::SessionId::new();
+    let changed = router
+        .dispatch_slash("/usage --json".into(), Default::default())
+        .await
+        .unwrap();
+    let SlashDispatchResult::Failed { diagnostic } = changed.result else {
+        panic!("expected failed command")
+    };
+    assert!(diagnostic.string_at("/message").unwrap().contains("/usage"));
+    endpoint.shutdown().await;
 }

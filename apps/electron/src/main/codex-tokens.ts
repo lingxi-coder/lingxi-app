@@ -15,6 +15,8 @@ const RECENT_REFRESH_MS = 30_000;
 const RETRY_AFTER_FAILURE_MS = 60_000;
 const REFRESH_TIMEOUT_MS = 30_000;
 
+const dueSoon = (session: CodexOAuthSession, now: number) => session.expires_at - now / 1000 < REFRESH_LEAD_SECONDS;
+
 /** Token endpoint answers that end the session; anything else may be retried. */
 const TERMINAL_REFRESH_ERRORS = new Set([
   'invalid_grant', 'invalid_token', 'invalid_refresh_token',
@@ -92,7 +94,7 @@ class AccountTokenAuthority {
   }
 
   private dueSoon(session: CodexOAuthSession): boolean {
-    return session.expires_at - this.now() / 1000 < REFRESH_LEAD_SECONDS;
+    return dueSoon(session, this.now());
   }
 
   private async read(): Promise<CodexOAuthSession | undefined> {
@@ -344,6 +346,7 @@ export class CodexTokenManager {
     return () => { this.listeners.delete(listener); };
   }
   current(accountId: string, lockHeld = false): Promise<CodexOAuthSession | undefined> { return this.authority(accountId).current(lockHeld); }
+  needsRefresh(session: CodexOAuthSession): boolean { return !!session.refresh_token && dueSoon(session, (this.opts.now ?? Date.now)()); }
   renew(accountId: string, rejectedAccessToken?: string, lockHeld = false): Promise<CodexOAuthSession | undefined> { return this.authority(accountId).renew(rejectedAccessToken, lockHeld); }
   signIn(session: CodexOAuthSession, accountId: string, identityGeneration?: number, lockHeld = false, commit?: () => Promise<void>): Promise<void> { return this.authority(accountId).signIn(session, identityGeneration, lockHeld, commit); }
   async hasPendingCommit(accountId: string): Promise<boolean> { return Boolean(await this.opts.store.resolve(`${accountId}.intent`)); }

@@ -808,7 +808,7 @@ impl BottomPane {
     /// Advance the active modal's time-based state. This is separate from
     /// input routing so an idle questionnaire can auto-continue when its
     /// countdown expires.
-    pub fn handle_view_tick(&mut self, now: Instant) -> BottomPaneOutcome {
+    pub fn handle_view_tick(&mut self, now: Instant) -> (BottomPaneOutcome, bool) {
         if self
             .mod_toast
             .as_ref()
@@ -816,9 +816,12 @@ impl BottomPane {
         {
             self.mod_toast = None;
         }
-        self.view_stack
-            .route_tick(now)
-            .map_or(BottomPaneOutcome::Consumed, Self::map_view_outcome)
+        let outcome = self.view_stack.route_tick(now);
+        let updated = matches!(outcome, Some(ViewOutcome::Updated));
+        (
+            outcome.map_or(BottomPaneOutcome::Consumed, Self::map_view_outcome),
+            updated,
+        )
     }
 
     /// The next `[Pasted Content N chars]` placeholder: the first paste of a
@@ -905,6 +908,11 @@ impl BottomPane {
             .apply_owner_update(OwnerViewUpdate::Agents(snapshot));
     }
 
+    pub(crate) fn invalidate_session_usage(&mut self) {
+        self.view_stack
+            .apply_owner_update(OwnerViewUpdate::SessionUsageChanged);
+    }
+
     #[must_use]
     pub fn dismiss_active_focus_view(&mut self) -> bool {
         self.view_stack.pop_if_active::<focus_view::FocusView>()
@@ -929,6 +937,18 @@ impl BottomPane {
         self.view_stack
             .active()
             .is_some_and(|view| view.needs_redraw())
+    }
+
+    pub(crate) fn next_input_poll_timeout(&self, normal: Duration) -> Duration {
+        let timeout = if self.paste_burst_pending() {
+            normal.min(Duration::from_millis(10))
+        } else {
+            normal
+        };
+        self.view_stack
+            .active()
+            .and_then(|view| view.take_poll_hint())
+            .map_or(timeout, |hint| hint.min(timeout))
     }
 
     /// Toggle the non-bracketed paste-burst heuristic (codex
@@ -1763,6 +1783,7 @@ impl BottomPane {
             // the other variants carry no app-level effect (a resolved
             // permission has already answered through its one-shot channel).
             ViewOutcome::Pending
+            | ViewOutcome::Updated
             | ViewOutcome::Cancelled
             | ViewOutcome::Accepted(_)
             | ViewOutcome::PermissionResponse(_)
@@ -2860,7 +2881,7 @@ impl ViewStack {
     /// and return the outcome the owner still has to act on.
     fn apply(&mut self, outcome: ViewOutcome) -> ViewOutcome {
         match outcome {
-            ViewOutcome::Pending => ViewOutcome::Pending,
+            ViewOutcome::Pending | ViewOutcome::Updated => outcome,
             // A `/connect` effect CLOSES the whole flow: the
             // picker → method-choice → key-entry chain is fully dismissed.
             // When another parent surface launched the

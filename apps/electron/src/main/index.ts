@@ -804,7 +804,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     directory: () => sessionCatalog.engineUsageDirectory(),
     accountHome: () => sessionCatalog.productPaths().then(paths => paths.brandHome),
     customProfiles: () => sessionCatalog.providerSettings().then(value => value.effective.providers),
-    limits: account => sessionCatalog.engineAccountLimits(account),
+    limits: key => sessionCatalog.engineAccountLimits(key),
     history: query => sessionCatalog.providerUsage(query),
   }));
   host.attachLocalAppAuthoring((appId, ref, version) => {

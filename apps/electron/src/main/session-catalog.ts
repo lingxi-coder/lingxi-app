@@ -1,5 +1,5 @@
-import type { AccountLimitWindows, ProviderHistory, ReportQuery } from '../../../../packages/usage/model.js';
-import type { ProviderAccountMetadata } from '../shared/providerAccounts.js';
+import type { ProviderHistory, ReportQuery, UsageAccountKey } from '../../../../packages/usage/model.js';
+import type { AccountLimitsReply, ProviderLimitsReply } from './provider-usage.js';
 import type { ProjectSettingsCommand } from '../shared/projectSettings.js';
 import type { ProviderAccountCredentialVersion } from './provider-accounts.js';
 import type { HostProviderSettings, ProviderAccountCommand, ProviderAccountSnapshot } from '../shared/providerAccounts.js';
@@ -587,9 +587,11 @@ export class ProjectSessionCatalog {
     return JSON.parse(boundedOutput(output));
   }
 
-  async providerLimits(grant: { accessToken: string; organizationId?: string; fedramp: boolean }): Promise<AccountLimitWindows> {
+  async providerLimits(grant: { accessToken: string; organizationId?: string; fedramp: boolean }): Promise<ProviderLimitsReply> {
     const output = await this.runOutput(homedir(), ['--provider-limits'], JSON.stringify(grant), 'default', 20_000, reportingChildren);
-    return JSON.parse(boundedOutput(output));
+    const reply: ProviderLimitsReply = JSON.parse(boundedOutput(output));
+    if (!reply || typeof reply !== 'object' || ('status' in reply && reply.status !== 'unauthorized')) throw new Error('Invalid quota response.');
+    return reply;
   }
 
   private engineUsageArgs(command: string): string[] {
@@ -601,9 +603,10 @@ export class ProjectSessionCatalog {
     return JSON.parse(boundedOutput(output));
   }
 
-  async engineAccountLimits(account: ProviderAccountMetadata): Promise<AccountLimitWindows> {
-    const input = { accountId: account.accountId, identityGeneration: account.identityGeneration, storeScope: account.credentialRef.storeScope };
-    const output = await this.runOutput(homedir(), this.engineUsageArgs('--engine-account-limits'), JSON.stringify(input), 'default', 45_000, reportingChildren);
+  async engineAccountLimits(key: UsageAccountKey): Promise<AccountLimitsReply> {
+    const input = { accountId: key.id, identityGeneration: key.generation, storeScope: key.scope };
+    // An expiring token can rotate before the first query and again after an explicit rejection.
+    const output = await this.runOutput(homedir(), this.engineUsageArgs('--engine-account-limits'), JSON.stringify(input), 'default', 60_000, reportingChildren);
     return JSON.parse(boundedOutput(output));
   }
 

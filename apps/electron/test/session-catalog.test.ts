@@ -2,7 +2,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -466,6 +466,26 @@ test('account helper uses Host settings and sends secret input only on stdin', a
   assert.equal(envelope.credential, undefined);
   await assert.rejects(catalog.providerAccountCommand({ action: 'add', expectedRevision: 2 }, credential), /do not accept credentials/);
   await assert.rejects(catalog.providerAccountCommand({ action: 'enable', expectedRevision: 2 }, undefined, []), /only available for account listing/);
+});
+
+test('packaged native weekly limits use a single helper with the scoped account key', async t => {
+  const resourcesPath = mkdtempSync(join(tmpdir(), 'lingxi-weekly-resources-'));
+  t.after(() => rmSync(resourcesPath, { recursive: true, force: true }));
+  mkdirSync(join(resourcesPath, 'bin'));
+  writeFileSync(join(resourcesPath, 'bin', process.platform === 'win32' ? 'bridge-server.exe' : 'bridge-server'), '');
+  const calls: string[][] = [];
+  let request: unknown;
+  const catalog = new ProjectSessionCatalog({ isPackaged: true, resourcesPath,
+    spawnProcess: ((_bin: string, args: readonly string[]) => {
+      calls.push([...args]);
+      const child = Object.assign(fakeChild(JSON.stringify({ status: 'needs_auth' })), { stdin: new PassThrough() });
+      child.stdin.on('data', bytes => { request = JSON.parse(bytes.toString()); });
+      return child;
+    }) as typeof import('node:child_process').spawn });
+  const result = await catalog.engineAccountLimits({ id: 'selected', scope: 'native-store', generation: 4 });
+  assert.deepEqual(result, { status: 'needs_auth' });
+  assert.deepEqual(request, { accountId: 'selected', storeScope: 'native-store', identityGeneration: 4 });
+  assert.deepEqual(calls, [['--engine-account-limits', '--packaged-credential-stdin-only']]);
 });
 
 test('account helper ignores an unavailable runtime and uses the persisted Host home', async () => {

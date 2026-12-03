@@ -23,6 +23,8 @@ import type {
   PluginAdminCommandDto,
   ReasoningSelectionDto,
   SkillAdminCommandDto,
+  SessionUsageContext,
+  SessionUsageRevision,
   WritableScopeDto,
 } from '@lingxi/bridge-client';
 import type { AudioConfigurationV4 } from '../../shared/generatedAudioConfiguration.js';
@@ -389,6 +391,7 @@ export interface UseBridge {
   setRuntimeInspectorOpen(open: boolean): void;
   toggleRuntimeCenterSection(section: RuntimeCenterSection): void;
   previewWorkspaceFile(path: string): Promise<WorkspaceFilePreview>;
+  getSessionUsageContext?: (revision: SessionUsageRevision) => Promise<SessionUsageContext>;
   taskOutput(taskId: string): Promise<void>;
   stopTask(taskId: string): Promise<void>;
   refreshSettingsSnapshot(): Promise<void>;

@@ -60,6 +60,7 @@ import type {
   VisualizationStateWriteDto,
   VisualizationThemeDto,
   SessionWorkspaceState,
+  SessionUsageRevision,
   SetWorkingDirectoryRequest,
   SetWorkingDirectoryResult,
 } from '@lingxi/bridge-client';
@@ -1024,6 +1025,17 @@ export class SessionRuntime {
 
   getWorkspaceState(): Promise<SessionWorkspaceState> {
     return this.requireClient().getWorkspaceState();
+  }
+
+  async getSessionUsageContext(revision: SessionUsageRevision) {
+    const client = this.requireClient();
+    const generation = this.generation;
+    if (revision.sessionId !== this.sessionId) throw new Error('Session changed');
+    const context = await client.getSessionUsageContext(revision);
+    if (generation !== this.generation || this.client !== client || revision.sessionId !== this.sessionId) {
+      throw new Error('Session changed');
+    }
+    return context;
   }
 
   completeWorkspaceRemount(): void { this.remountControls = undefined; }

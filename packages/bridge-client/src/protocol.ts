@@ -33,6 +33,7 @@ import type { MediaSessionModeDto } from './mediaProtocol.js';
 import type { ClientEvent } from './protocol.generated.js';
 
 export type { ClientCommand, ClientEvent, TaskRowDto } from './protocol.generated.js';
+export * from './sessionUsage.js';
 
 export {
   MAX_MEDIA_AUDIO_SETTINGS_JSON_BYTES,

@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import type { SessionUsageContext, SessionUsageRevision } from '@lingxi/bridge-client';
+import { isSessionUsageContext, isSessionUsageRevision } from '@lingxi/bridge-client/protocol';
 import type { ProviderAccountsApi } from '../../shared/providerAccounts';
-import type { QuotaWindow, UsageAccountKey } from '../../../../../packages/usage/model';
+import type { AccountWeekResult, UsageAccountKey } from '../../../../../packages/usage/model';
 import { usageCopy } from '../../../../../packages/usage/strings';
 import { useI18n } from '../i18n/useI18n';
 
-type Context = { used: number; capacity: number; categories: { kind: string; tokens: number }[] };
 interface Report {
   schema: 'lingxi.session-usage.v1';
   sessionId: string;
@@ -23,13 +24,13 @@ interface Report {
   apiSeconds: number;
   costUsd: number;
   incompletePricing: boolean;
-  context: Context | null;
+  context?: SessionUsageContext | null;
+  contextRevision?: SessionUsageRevision | null;
   account: (UsageAccountKey & { name: string; authKind: 'oauth' | 'api_key' }) | null;
 }
 
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 export function parseSessionUsage(output: string): Report | null {
-  if (!output.startsWith('{')) return null;
   try {
     const data = JSON.parse(output);
     if (
@@ -51,18 +52,15 @@ export function parseSessionUsage(output: string): Report | null {
       ![data.costUsd, data.apiSeconds].every((v) => Number.isFinite(v) && v >= 0)
     )
       return null;
-    const ctx = data.context,
-      account = data.account;
-    if (
-      ctx !== null &&
-      (!count(ctx.used) ||
-        !count(ctx.capacity) ||
-        !Array.isArray(ctx.categories) ||
-        !ctx.categories.every(
-          (row: Context['categories'][number]) => typeof row?.kind === 'string' && count(row.tokens),
-        ))
-    )
-      return null;
+    const { context, contextRevision, account } = data;
+    // Older bridges used the runtime's prefixed display ID for inline reports.
+    if (contextRevision == null) data.sessionId = data.sessionId.replace(/^sess:/, '');
+    if (context != null && !isSessionUsageContext(context)) return null;
+    if (contextRevision != null && (
+      !isSessionUsageRevision(contextRevision) ||
+      contextRevision.sessionId !== data.sessionId || contextRevision.model !== data.model ||
+      contextRevision.profile !== data.profile
+    )) return null;
     if (
       account !== null &&
       (!['api_key', 'oauth'].includes(account.authKind) ||
@@ -78,6 +76,54 @@ export function parseSessionUsage(output: string): Report | null {
 
 const tabs = ['context', 'usage', 'info'] as const;
 type Tab = (typeof tabs)[number];
+
+export interface UsagePanelSource {
+  sessionId: string;
+  title?: string;
+  version?: string;
+  accountWeek?: ProviderAccountsApi['accountWeek'];
+  loadContext?: (revision: SessionUsageRevision) => Promise<SessionUsageContext | null>;
+}
+type ContextResult = Promise<SessionUsageContext | null>;
+
+// Each command result captures its own tool, skill and instruction-file counts on first visit.
+export function createUsageContextReader(
+  report: Pick<Report, 'sessionId' | 'contextRevision'>, sessionId: string | undefined,
+  load: UsagePanelSource['loadContext'],
+) {
+  const revision = report.contextRevision;
+  let request: ContextResult | undefined;
+  return (tab: Tab): ContextResult | undefined => {
+    if (tab !== 'context' || !load || !revision || report.sessionId !== sessionId || revision.sessionId !== sessionId) return;
+    if (request) return request;
+    request = Promise.resolve().then(() => load(revision))
+      .then(value => isSessionUsageContext(value) ? value : null, () => null);
+    void request.then(value => { if (value === null) request = undefined; });
+    return request;
+  };
+}
+
+function createFormatters(locale: string) {
+  return {
+    count: new Intl.NumberFormat(locale).format,
+    percent: new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }).format,
+    seconds: new Intl.NumberFormat(locale, { style: 'unit', unit: 'second', maximumFractionDigits: 1 }).format,
+    cost: new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }).format,
+    reset: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format,
+  };
+}
+type Formatters = ReturnType<typeof createFormatters>;
+
+export function scheduleQuotaExpiry(resetsAt: number, expire: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout>;
+  function check() {
+    const remaining = resetsAt - Date.now();
+    if (remaining <= 0) expire();
+    else timer = setTimeout(check, Math.min(remaining, 2_147_483_647));
+  }
+  check();
+  return () => clearTimeout(timer);
+}
 const categoryKeys = [
   'system_prompt',
   'system_tools',
@@ -105,27 +151,27 @@ function Rows({ values }: { values: [string, ReactNode][] }) {
 function Weekly({
   account,
   load,
+  format,
 }: {
   account: NonNullable<Report['account']>;
   load?: ProviderAccountsApi['accountWeek'];
+  format: Formatters;
 }) {
   const { locale, tr } = useI18n(),
     copy = usageCopy(locale);
-  const [result, setResult] = useState<QuotaWindow | null | undefined>();
+  const [result, setResult] = useState<AccountWeekResult>();
   const [attempt, setAttempt] = useState(0);
   const { id, generation, scope } = account;
   useEffect(() => {
     let current = true;
     setResult(undefined);
-    const read = load ? load({ id, generation, scope }) : Promise.resolve(null);
-    void read.then(
-      (value) => {
-        if (current)
-          setResult(
-            value && Number.isFinite(value.usedPercent) && value.usedPercent >= 0 && value.usedPercent <= 100
-              ? value
-              : null,
-          );
+    void Promise.resolve().then(() => load?.({ id, generation, scope }) ?? null).then(
+      value => {
+        if (!current) return;
+        if (!value || 'status' in value) return setResult(value);
+        if (!Number.isFinite(value.usedPercent) || value.usedPercent < 0 || value.usedPercent > 100 ||
+          (value.resetsAt != null && !Number.isFinite(new Date(value.resetsAt).getTime()))) return setResult(null);
+        setResult(value.resetsAt != null && value.resetsAt <= Date.now() ? { status: 'expired' } : value);
       },
       () => {
         if (current) setResult(null);
@@ -135,36 +181,36 @@ function Weekly({
       current = false;
     };
   }, [load, id, generation, scope, attempt]);
-  const stale = result?.resetsAt != null && result.resetsAt <= Date.now();
-  const percent =
-    result &&
-    new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }).format(
-      result.usedPercent / 100,
-    );
+  const quota = result && !('status' in result) ? result : null;
+  const status = result && 'status' in result ? result.status : null;
+  useEffect(() => {
+    if (quota?.resetsAt == null) return;
+    return scheduleQuotaExpiry(quota.resetsAt, () =>
+      setResult(current => current === quota ? { status: 'expired' } : current));
+  }, [quota]);
   return (
     <section className="session-usage-week">
       <h3>
         {copy.week}
         <span>{account.name}</span>
       </h3>
-      {result && !stale ? (
+      {quota ? (
         <>
           <div className="session-usage-meter">
-            <meter min={0} max={100} value={result.usedPercent} aria-label={copy.week} />
-            <strong>{copy.used.replace('{value}', percent ?? '')}</strong>
+            <meter min={0} max={100} value={quota.usedPercent} aria-label={copy.week} />
+            <strong>{copy.used.replace('{value}', format.percent(quota.usedPercent / 100))}</strong>
           </div>
-          {result.resetsAt != null && (
+          {quota.resetsAt != null && (
             <small>
               {copy.reset}{' '}
-              {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
-                result.resetsAt,
-              )}
+              {format.reset(quota.resetsAt)}
             </small>
           )}
         </>
       ) : (
         <div role="status" className="session-usage-week-status">
-          {result === undefined ? copy.loading : stale ? copy.expired : tr('su_week_unavailable')}
+          {result === undefined ? copy.loading : status === 'expired' ? copy.expired :
+            status === 'needs_auth' ? tr('provider_accounts_health_needs_auth') : tr('su_week_unavailable')}
           {result !== undefined && load && (
             <button type="button" onClick={() => setAttempt((n) => n + 1)}>
               {copy.retry}
@@ -176,25 +222,31 @@ function Weekly({
   );
 }
 
-export interface UsagePanelSource {
-  sessionId: string;
-  title?: string;
-  version?: string;
-  accountWeek?: ProviderAccountsApi['accountWeek'];
-}
 export function SessionUsage({ report, source }: { report: Report; source?: UsagePanelSource }) {
   const { locale, tr } = useI18n(),
     copy = usageCopy(locale);
+  const format = useMemo(() => createFormatters(locale), [locale]);
   const [tab, setTab] = useState<Tab>('usage');
+  const revision = report.contextRevision;
+  const load = source?.loadContext;
+  const sessionId = source?.sessionId;
+  const readContext = useMemo(() => createUsageContextReader(report, sessionId, load), [report, sessionId, load]);
+  const [contextAttempt, setContextAttempt] = useState(0);
+  const [loaded, setLoaded] = useState<{
+    reader: typeof readContext; value: SessionUsageContext | null;
+  }>();
+  useEffect(() => {
+    const request = readContext(tab);
+    if (!request) return;
+    let current = true;
+    void request.then(value => { if (current) setLoaded({ reader: readContext, value }); });
+    return () => { current = false; };
+  }, [tab, readContext, contextAttempt]);
   const uid = useId(),
     strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
     strip.current?.querySelector<HTMLButtonElement>('[aria-selected=true]')?.focus({ preventScroll: true });
   }, []);
-  const number = new Intl.NumberFormat(locale);
-  const format = (n: number) => number.format(n);
-  const percent = (ratio: number) =>
-    new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }).format(ratio);
   function keys(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const next = { ArrowRight: (index + 1) % 3, ArrowLeft: (index + 2) % 3, Home: 0, End: 2 }[event.key];
     if (next === undefined) return;
@@ -203,43 +255,39 @@ export function SessionUsage({ report, source }: { report: Report; source?: Usag
     strip.current?.querySelectorAll('button')[next]?.focus();
   }
   if (source && source.sessionId !== report.sessionId) return <p role="status">{tr('su_session_changed')}</p>;
-  const ctx = report.context;
-  const info: [string, ReactNode][] = [];
-  if (source?.title) info.push([tr('su_title'), source.title]);
-  if (source?.version) info.push([tr('su_version'), source.version]);
-  info.push(
-    [tr('su_id'), report.sessionId],
-    [tr('desktop_settings_3db7b06b5f'), report.cwd],
-    [tr('su_model'), report.model],
-  );
-  if (report.profile) info.push([tr('su_profile'), report.profile]);
-  if (report.account) info.push([tr('su_account'), report.account.name]);
-  if (report.backend) info.push([tr('su_backend'), report.backend]);
-  if (report.turns != null) info.push([tr('su_turns'), format(report.turns)]);
-  info.push([tr('su_messages'), format(report.messages)]);
-  if (ctx?.capacity) info.push([tr('su_context'), format(ctx.used) + ' / ' + format(ctx.capacity)]);
-  const values: [string, ReactNode][] = [
-    [copy.read, format(report.cacheRead)],
-    [copy.write, format(report.cacheWrite)],
-  ];
-  if (report.reasoning) values.push([tr('su_reasoning'), format(report.reasoning)]);
-  values.push(
-    [tr('su_total'), format(report.input + report.output)],
-    [tr('su_calls'), format(report.calls)],
-    [
-      tr('su_api_time'),
-      new Intl.NumberFormat(locale, { style: 'unit', unit: 'second', maximumFractionDigits: 1 }).format(
-        report.apiSeconds,
-      ),
-    ],
-    [
-      tr(report.incompletePricing ? 'su_estimated' : 'su_cost'),
-      new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }).format(
-        report.costUsd,
-      ),
-    ],
-  );
-  const categories = ctx?.categories ?? [];
+  const capturedContext = loaded?.reader === readContext ? loaded.value : undefined;
+  const ctx = revision ? (load ? capturedContext : null) : report.context ?? null;
+  function infoRows(): [string, ReactNode][] {
+    const info: [string, ReactNode][] = [];
+    if (source?.title) info.push([tr('su_title'), source.title]);
+    if (source?.version) info.push([tr('su_version'), source.version]);
+    info.push(
+      [tr('su_id'), report.sessionId],
+      [tr('desktop_settings_3db7b06b5f'), report.cwd],
+      [tr('su_model'), report.model],
+    );
+    if (report.profile) info.push([tr('su_profile'), report.profile]);
+    if (report.account) info.push([tr('su_account'), report.account.name]);
+    if (report.backend) info.push([tr('su_backend'), report.backend]);
+    if (report.turns != null) info.push([tr('su_turns'), format.count(report.turns)]);
+    info.push([tr('su_messages'), format.count(report.messages)]);
+    if (ctx?.capacity) info.push([tr('su_context'), format.count(ctx.used) + ' / ' + format.count(ctx.capacity)]);
+    return info;
+  }
+  function usageRows(): [string, ReactNode][] {
+    const values: [string, ReactNode][] = [
+      [copy.read, format.count(report.cacheRead)],
+      [copy.write, format.count(report.cacheWrite)],
+    ];
+    if (report.reasoning) values.push([tr('su_reasoning'), format.count(report.reasoning)]);
+    values.push(
+      [tr('su_total'), format.count(report.input + report.output)],
+      [tr('su_calls'), format.count(report.calls)],
+      [tr('su_api_time'), format.seconds(report.apiSeconds)],
+      [tr(report.incompletePricing ? 'su_estimated' : 'su_cost'), format.cost(report.costUsd)],
+    );
+    return values;
+  }
   const tabLabel = (t: Tab) => ({ usage: copy.title, context: tr('su_context'), info: tr('su_info') })[t];
   return (
     <div className="session-usage">
@@ -260,12 +308,13 @@ export function SessionUsage({ report, source }: { report: Report; source?: Usag
           </button>
         ))}
       </div>
-      <section role="tabpanel" aria-labelledby={uid + 'usage'} hidden={tab !== 'usage'} tabIndex={0}>
+      <section role="tabpanel" aria-labelledby={uid + 'usage'} hidden={tab !== 'usage'} tabIndex={tab === 'usage' ? 0 : undefined}>
         {report.account?.authKind === 'oauth' && (
           <Weekly
             key={JSON.stringify([report.account.scope, report.account.id, report.account.generation])}
             account={report.account}
             load={source?.accountWeek}
+            format={format}
           />
         )}
         {!report.account && report.profile === 'openai-chatgpt' && (
@@ -274,31 +323,33 @@ export function SessionUsage({ report, source }: { report: Report; source?: Usag
             <small>{tr('su_week_unavailable')}</small>
           </section>
         )}
-        <div className="session-usage-tokens">
-          {[
-            [tr('su_input'), format(report.input)],
-            [tr('su_output'), format(report.output)],
-          ].map(([label, value]) => (
-            <div key={label}>
-              <span>{label}</span>
-              <strong>{value}</strong>
-            </div>
-          ))}
-        </div>
-        <Rows values={values} />
+        {tab === 'usage' && <>
+          <div className="session-usage-tokens">
+            {[
+              [tr('su_input'), format.count(report.input)],
+              [tr('su_output'), format.count(report.output)],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <span>{label}</span>
+                <strong>{value}</strong>
+              </div>
+            ))}
+          </div>
+          <Rows values={usageRows()} />
+        </>}
       </section>
-      <section role="tabpanel" aria-labelledby={uid + 'context'} hidden={tab !== 'context'} tabIndex={0}>
-        {ctx?.capacity ? (
+      <section role="tabpanel" aria-labelledby={uid + 'context'} hidden={tab !== 'context'} tabIndex={tab === 'context' ? 0 : undefined}>
+        {tab === 'context' && (ctx?.capacity ? (
           <>
             <div className="session-usage-context-summary">
-              <strong>{percent(ctx.used / ctx.capacity)}</strong>
+              <strong>{format.percent(ctx.used / ctx.capacity)}</strong>
               <span>
-                {format(ctx.used)} / {format(ctx.capacity)} {copy.tokens}
+                {format.count(ctx.used)} / {format.count(ctx.capacity)} {copy.tokens}
               </span>
             </div>
             <div className="session-usage-context-bar" aria-hidden="true">
-              {categories.length ? (
-                categories.map((row, i) => (
+              {ctx.categories.length ? (
+                ctx.categories.map((row, i) => (
                   <i key={i} data-category={row.kind} style={{ flexGrow: row.tokens }} />
                 ))
               ) : (
@@ -306,18 +357,24 @@ export function SessionUsage({ report, source }: { report: Report; source?: Usag
               )}
             </div>
             <Rows
-              values={categories.map((row) => [
+              values={ctx.categories.map((row) => [
                 categoryKeys.includes(row.kind) ? tr('su_' + row.kind) : row.kind,
-                format(row.tokens) + ' · ' + percent(row.tokens / ctx.capacity),
+                format.count(row.tokens) + ' · ' + format.percent(row.tokens / ctx.capacity),
               ])}
             />
           </>
         ) : (
-          <p>{tr('su_context_unavailable')}</p>
-        )}
+          <p role="status" className="session-usage-week-status">
+            {ctx === undefined ? tr('desktop_shell_reading') : tr('su_context_unavailable')}
+            {ctx === null && revision && load && <button type="button" onClick={() => {
+              setLoaded(undefined);
+              setContextAttempt(n => n + 1);
+            }}>{copy.retry}</button>}
+          </p>
+        ))}
       </section>
-      <section role="tabpanel" aria-labelledby={uid + 'info'} hidden={tab !== 'info'} tabIndex={0}>
-        <Rows values={info} />
+      <section role="tabpanel" aria-labelledby={uid + 'info'} hidden={tab !== 'info'} tabIndex={tab === 'info' ? 0 : undefined}>
+        {tab === 'info' && <Rows values={infoRows()} />}
       </section>
     </div>
   );

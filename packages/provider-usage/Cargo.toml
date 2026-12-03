@@ -6,7 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[[bin]]
+name = "provider-usage"
+path = "src/main.rs"
+required-features = ["daily-reports"]
+
 [features]
+default = ["daily-reports"]
+daily-reports = ["dep:chrono", "dep:lingxi-provider-reports", "dep:url"]
 native-accounts = ["dep:core", "dep:secret"]
 
 [dependencies]
@@ -17,6 +24,6 @@ lingxi-llm-client.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-url = "2"
-lingxi-provider-reports = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "f990d302873f7aec4ef55f161a5ad7c844594301" }
+chrono = { version = "0.4", optional = true, default-features = false, features = ["std"] }
+url = { version = "2", optional = true }
+lingxi-provider-reports = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "f990d302873f7aec4ef55f161a5ad7c844594301", optional = true }

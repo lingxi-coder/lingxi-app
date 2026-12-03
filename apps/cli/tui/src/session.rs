@@ -581,6 +581,14 @@ mod tests {
     }
 }
 
+/// Result of reading the selected account's official weekly quota.
+#[derive(Debug)]
+pub enum WeekReading {
+    Available(tui_core::session_usage::Week),
+    NeedsAuth,
+    Unavailable,
+}
+
 /// Native CLI hosts supply the account directory and run the official quota read off the UI thread.
 pub struct UsageAccounts {
     pub live: tui_core::session_usage::LiveSession,
@@ -590,7 +598,7 @@ pub struct UsageAccounts {
     pub week: Box<
         dyn Fn(
                 tui_core::session_usage::AccountSelection,
-            ) -> tokio::sync::oneshot::Receiver<Option<tui_core::session_usage::Week>>
+            ) -> tokio::sync::oneshot::Receiver<WeekReading>
             + Send
             + Sync,
     >,

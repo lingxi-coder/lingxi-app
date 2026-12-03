@@ -46,6 +46,7 @@ export interface QuotaWindow {
   usedPercent: number;
   resetsAt: number | null;
 }
+export type AccountWeekResult = QuotaWindow | null | { status: 'needs_auth' | 'expired' };
 export interface AccountLimitWindows {
   week: QuotaWindow | null;
   month: QuotaWindow | null;

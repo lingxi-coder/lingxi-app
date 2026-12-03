@@ -5803,6 +5803,33 @@ impl FramePump for BridgeConnection {
                     });
                     return;
                 }
+                if method == "session_usage_context" {
+                    let router = self.router.clone();
+                    // The read can rebuild tool definitions. Keep the connection free for input
+                    // and deliver the answer only to the socket that requested this revision.
+                    tokio::spawn(async move {
+                        let result = async {
+                            let revision = deserialize_source(&params)
+                                .map_err(|_| "Invalid session usage revision".to_owned())?;
+                            let context = router
+                                .ok_or("Session context is unavailable")?
+                                .session_usage_context(revision)
+                                .await?;
+                            serialize_source(&context)
+                        }
+                        .await;
+                        let response = match result {
+                            Ok(value) => Frame::Response(BridgeResponse {
+                                id,
+                                result: Some(value),
+                                error: None,
+                            }),
+                            Err(message) => Self::error_response(id, message),
+                        };
+                        let _ = out.send(response);
+                    });
+                    return;
+                }
                 if method == "workspace_state" {
                     let result = match &self.router {
                         Some(router) => router.workspace_state().await,

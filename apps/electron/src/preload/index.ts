@@ -77,7 +77,7 @@ import { CH_GIT_REQUEST, CH_GIT_EVENT } from '../shared/git.js';
 import type { GitApi } from '../shared/git.js';
 import { CH_TERMINAL_REQUEST, CH_TERMINAL_EVENT } from '../shared/terminal.js';
 import type { TerminalApi } from '../shared/terminal.js';
-import type { CronJobDto } from '@lingxi/bridge-client';
+import type { CronJobDto, SessionUsageContext, SessionUsageRevision } from '@lingxi/bridge-client';
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
 import type {
   AskUserQuestionRequestDto,
@@ -180,6 +180,7 @@ const CH_SESSION_RENAME = 'lingxi:session:rename';
 const CH_SESSION_METADATA_CAPTURE = 'lingxi:session:metadata-capture';
 const CH_SESSION_METADATA_RELEASE = 'lingxi:session:metadata-release';
 const CH_WORKSPACE_FILE_PREVIEW = 'lingxi:workspace-file:preview';
+const CH_SESSION_USAGE_CONTEXT = 'lingxi:session:usage-context';
 
 export type ConnectionState =
   | { status: 'idle' }
@@ -327,6 +328,7 @@ export interface LingxiApi {
   setSessionPinned(session: SessionPinInput, pinned: boolean): Promise<PublicSettings>;
   searchWorkspaceFiles(query: string): Promise<WorkspaceFileSearchResult>;
   previewWorkspaceFile(sessionId: string, path: string): Promise<WorkspaceFilePreview>;
+  getSessionUsageContext(revision: SessionUsageRevision): Promise<SessionUsageContext>;
   decision: DecisionApi;
   providerAccounts: ProviderAccountsApi;
   providerSettings(patch?: Record<string, unknown>, expected?: Record<string, unknown>): Promise<import('../shared/providerAccounts.js').HostProviderSettings>;
@@ -699,6 +701,7 @@ const api: LingxiApi = {
   setSessionPinned: (session, pinned) => ipcRenderer.invoke(CH_SESSION_PIN_SET, session, pinned) as Promise<PublicSettings>,
   searchWorkspaceFiles: (query) => ipcRenderer.invoke(CH_WORKSPACE_FILES_SEARCH, query) as Promise<WorkspaceFileSearchResult>,
   previewWorkspaceFile: (sessionId, path) => ipcRenderer.invoke(CH_WORKSPACE_FILE_PREVIEW, sessionId, path) as Promise<WorkspaceFilePreview>,
+  getSessionUsageContext: revision => ipcRenderer.invoke(CH_SESSION_USAGE_CONTEXT, revision),
   providerAccounts: {
     accountWeek: key => ipcRenderer.invoke('lingxi:usage:account-week', key),
     usage: () => ipcRenderer.invoke('lingxi:usage:report'),

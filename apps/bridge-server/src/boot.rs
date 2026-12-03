@@ -2839,8 +2839,10 @@ pub async fn assemble_with_account_credentials(
     .with_session_cron(runtime.session_lifecycle.cron_scheduler.clone())
     .with_usage_session({
         let services = runtime.audio_provider_services().0;
+        let cwd = runtime.session_cwd.clone();
         tui_core::session_usage::LiveSession {
             state: runtime.orchestrator.session(),
+            cwd: Box::new(move || cwd.cwd()),
             backend: Box::new(move |profile| {
                 services
                     .profile_is_current(profile)

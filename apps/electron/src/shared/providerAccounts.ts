@@ -99,7 +99,7 @@ export const CH_USAGE_WEEK = 'lingxi:usage:account-week';
 export const CH_USAGE_QUERY = 'lingxi:usage:query';
 export const CH_USAGE_SYNC = 'lingxi:usage:sync';
 export interface ProviderAccountsApi {
-  accountWeek?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').QuotaWindow | null>;
+  accountWeek?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').AccountWeekResult>;
   usage?(): Promise<import('../../../../packages/usage/model.js').UsageReport>;
   queryUsage?(query: import('../../../../packages/usage/model.js').ReportQuery): Promise<import('../../../../packages/usage/model.js').ProviderHistory>;
   syncUsage?(expectedUid: string): Promise<void>;

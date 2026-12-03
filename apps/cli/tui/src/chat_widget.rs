@@ -590,7 +590,7 @@ pub struct ChatWidget {
     /// backend's `state.last_rate_limit_text` dedupe slot; reset by `/clear`
     /// with the scrollback).
     last_rate_limit_text: Option<String>,
-    pub(crate) usage_accounts: Option<crate::session::UsageAccounts>,
+    pub(crate) usage_accounts: Option<std::sync::Arc<crate::session::UsageAccounts>>,
     usage_route: Option<tui_core::session_usage::RecentRoute>,
     /// One-shot guard for the overage-transition notice
     /// (`useRateLimitWarningNotification.tsx` `hasShownOverageNotification`):
@@ -666,7 +666,7 @@ pub struct ChatWidget {
     plugin_snapshot:
         Option<std::sync::Arc<std::sync::Mutex<crate::bottom_pane::plugins_view::PluginsSnapshot>>>,
     /// `/resume` rows and the cwd of their completed asynchronous scan.
-    resume_rows: Vec<crate::resume::ResumeRow>,
+    resume_rows: std::sync::Arc<[crate::resume::ResumeRow]>,
     resume_rows_cwd: Option<std::path::PathBuf>,
     /// A resumed session cannot admit new work before deferred replay settles.
     startup_recovery: Option<std::sync::Arc<std::sync::atomic::AtomicU8>>,
@@ -834,7 +834,7 @@ impl ChatWidget {
             fusion_settings: None,
             permission_snapshot: None,
             plugin_snapshot: None,
-            resume_rows: Vec::new(),
+            resume_rows: std::sync::Arc::default(),
             resume_rows_cwd: None,
             startup_recovery: None,
             connect_auth_methods: std::collections::BTreeMap::new(),
@@ -1397,14 +1397,14 @@ impl ChatWidget {
     pub fn pump_view_timeout(&mut self) -> bool {
         let had_prompt = self.has_open_interactive_prompt();
         let agents_changed = self.refresh_agents_view();
-        let outcome = self.bottom_pane.handle_view_tick(Instant::now());
+        let (outcome, view_updated) = self.bottom_pane.handle_view_tick(Instant::now());
         let chat_outcome = self.on_pane_outcome(outcome);
         debug_assert!(matches!(chat_outcome, ChatOutcome::Continue));
         self.open_next_queued_prompt();
         self.pump_held_peer();
         // If a modal was open this tick, redraw even if it just popped
         // (otherwise the expired view stays on screen until the next key).
-        had_prompt || agents_changed
+        had_prompt || agents_changed || view_updated
     }
 
     fn pump_held_peer(&mut self) {
@@ -2416,6 +2416,7 @@ impl ChatWidget {
                 // otherwise). Provider-scoped so a wire id shared across
                 // providers only dots the switched-to provider's row.
                 self.usage_route = None;
+                self.bottom_pane.invalidate_session_usage();
                 self.set_current_model(&request_model, profile.as_deref());
                 // Refresh the statusline model + re-arm the pump so the command
                 // reports the new model (claude-code re-runs on model change).
@@ -2826,7 +2827,7 @@ impl ChatWidget {
     /// startup, before the blocking loop). [`Self::cmd_resume`] clones these
     /// into the picker.
     pub fn set_resume_rows(&mut self, rows: Vec<crate::resume::ResumeRow>) {
-        self.resume_rows = rows;
+        self.resume_rows = rows.into();
         self.resume_rows_cwd = self
             .hyperlink_cwd_provider
             .as_ref()
@@ -2839,7 +2840,7 @@ impl ChatWidget {
         cwd: std::path::PathBuf,
         rows: Vec<crate::resume::ResumeRow>,
     ) {
-        self.resume_rows = rows;
+        self.resume_rows = rows.into();
         self.resume_rows_cwd = Some(cwd);
     }
 
@@ -4471,7 +4472,7 @@ impl ChatWidget {
             return ChatOutcome::Continue;
         }
         self.bottom_pane
-            .show_resume_picker(self.resume_rows.clone(), args.trim());
+            .show_resume_picker(self.resume_rows.to_vec(), args.trim());
         ChatOutcome::Continue
     }
 
@@ -4985,6 +4986,7 @@ impl ChatWidget {
         self.transcript.clear();
         self.last_rate_limit_text = None;
         self.usage_route = None;
+        self.bottom_pane.invalidate_session_usage();
         // (review M1) Reset per-turn side-tables so `/clear` starts clean.
         self.tool_inputs.clear();
         self.current_todo = None;
@@ -5637,75 +5639,36 @@ impl ChatWidget {
         ChatOutcome::RenameSession(name.to_string())
     }
 
-    /// `/usage`: show the session cost/token usage summary (read-only).
-    /// `/usage` (aliases `/cost`, `/stats`): open the interactive Usage/Stats
-    /// screen (claude-code 2.1.205's tabbed `oje` dialog) over a live cost
-    /// snapshot. `/stats` opens on the Stats tab; `/usage` and `/cost` open on
-    /// Usage (the reference's `defaultTab` rule). The snapshot is read with a
-    /// throwaway current-thread runtime — the same proven-safe `block_on` idiom
-    /// as `/tasks` (an in-memory read; the sync render loop is not blocked on a
-    /// network call).
+    /// Open the selected usage screen. The session report owns its background reads.
     pub(crate) fn cmd_usage(&mut self, _args: &str) -> ChatOutcome {
         use crate::bottom_pane::screen_view::UsageTab;
         let Some(handle) = self.orchestrator.clone() else {
             return self.show_system_text("/usage is unavailable (no engine handle wired)", true);
         };
-        let default_tab = if self.invoked_slash == "/stats" {
-            UsageTab::Stats
-        } else {
-            UsageTab::Usage
-        };
-        let runtime = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(runtime) => runtime,
-            Err(err) => return self.show_system_text(&format!("/usage failed: {err}"), true),
-        };
-        if matches!(self.invoked_slash.as_str(), "/cost" | "/stats") {
-            let cost = runtime.block_on(handle.snapshot_cost());
-            self.bottom_pane
-                .show_view(Box::new(ScreenView::usage(&cost, default_tab)));
-        } else {
-            let directory = self
-                .usage_accounts
-                .as_ref()
-                .and_then(|source| (source.directory)());
-            let result = runtime.block_on(tui_core::session_usage::SessionUsage::read(
-                handle.as_ref(),
-                directory.as_ref(),
-                self.usage_route.as_ref(),
-                self.usage_accounts.as_ref().map(|s| &s.live),
-            ));
-            let (report, cost) = match result {
-                Ok(report) => report,
-                Err(message) => return self.show_system_text(message, true),
+        let view = if matches!(self.invoked_slash.as_str(), "/cost" | "/stats") {
+            let tab = if self.invoked_slash == "/stats" {
+                UsageTab::Stats
+            } else {
+                UsageTab::Usage
             };
-            let title = self
-                .resume_rows
-                .iter()
-                .find(|row| row.uuid.to_string() == report.session_id)
-                .map(|row| row.title.as_str());
-            let week = report
-                .account
-                .as_ref()
-                .filter(|a| {
-                    a.auth_kind == lingxi_core::host::provider_accounts::AccountAuthKind::OAuth
-                })
-                .and_then(|a| {
-                    self.usage_accounts
-                        .as_ref()
-                        .map(|source| (source.week)(a.clone()))
-                });
-            self.bottom_pane
-                .show_view(Box::new(ScreenView::session_usage(
-                    &report,
-                    &cost,
-                    title,
-                    &self.session.doctor.cli_version,
-                    week,
-                )));
-        }
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(err) => return self.show_system_text(&format!("/usage failed: {err}"), true),
+            };
+            ScreenView::usage(&runtime.block_on(handle.snapshot_cost()), tab)
+        } else {
+            ScreenView::open_session_usage(
+                handle,
+                self.usage_accounts.clone(),
+                self.usage_route.clone(),
+                self.resume_rows.clone(),
+                self.session.doctor.cli_version.clone(),
+            )
+        };
+        self.bottom_pane.show_view(Box::new(view));
         ChatOutcome::Continue
     }
 
@@ -9944,8 +9907,7 @@ mod tests {
             "/context grid rendered: {ctx_body}"
         );
 
-        // /usage now opens the interactive Usage/Stats screen (claude-code
-        // 2.1.205's tabbed dialog), not a transcript cell.
+        // The screen opens before any background usage read is applied.
         let (mut widget, _mock) = widget_with_orchestrator();
         assert!(matches!(widget.cmd_usage(""), ChatOutcome::Continue));
         assert!(
@@ -9966,9 +9928,28 @@ mod tests {
             .expect("usage screen")
             .body_text();
         assert!(
-            body.contains("Session token usage"),
+            body.contains("Loading session usage…"),
             "Usage tab shown: {body}"
         );
+        assert!(!widget.needs_animated_redraw());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !widget.pump_view_timeout() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "usage completion must request a paint"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let view = widget
+            .bottom_pane()
+            .view_stack()
+            .active()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<ScreenView>()
+            .unwrap();
+        assert!(view.body_text().contains("Session token usage"));
+        assert!(!widget.pump_view_timeout());
     }
 
     /// The `/stats` alias opens the Usage screen on its Stats tab (claude-code

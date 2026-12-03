@@ -506,6 +506,13 @@ pub trait CommandRouter: Send + Sync + 'static {
         Err("workspace state is unavailable".into())
     }
 
+    async fn session_usage_context(
+        &self,
+        _revision: tui_core::session_usage::UsageRevision,
+    ) -> Result<tui_core::session_usage::Context, String> {
+        Err("Session context is unavailable".into())
+    }
+
     /// Update metadata on the active transcript through its writer authority.
     async fn session_metadata(
         &self,
@@ -794,7 +801,7 @@ pub struct EngineCommandRouter {
     usage_session: Option<tui_core::session_usage::LiveSession>,
     provider_account_store: Option<Arc<harness_runtime::provider_accounts::ProviderAccountStore>>,
     provider_account_update_lock:
-        tokio::sync::Mutex<Option<lingxi_core::host::provider_accounts::AccountSnapshot>>,
+        tokio::sync::Mutex<Option<Arc<lingxi_core::host::provider_accounts::AccountSnapshot>>>,
     realtime_audio: Option<Arc<crate::realtime_audio::RealtimeAudioController>>,
     media_cloud_audio: Option<Arc<AudioProviderCloudRegistry>>,
     media_cloud_attachment_slot: Option<Arc<std::sync::RwLock<Option<MediaAttachmentHandle>>>>,
@@ -911,40 +918,84 @@ impl EngineCommandRouter {
         (!problems.is_empty()).then(|| format!("session switched, but {}", problems.join("; ")))
     }
 
+    async fn dispatch_usage_summary(
+        &self,
+        raw: &Utf16JsonProjection,
+    ) -> Option<lingxi_core::host::SlashDispatchResult> {
+        use lingxi_core::host::SlashDispatchResult;
+        use tui_core::session_usage::SessionUsage;
+
+        let parsed = parse_slash_command(raw)?;
+        if !source_text_eq_ascii(&parsed.name, "usage") {
+            return None;
+        }
+        let args = parsed.raw_args.string_at("")?.trim();
+        let route = match args.strip_prefix("--json")? {
+            "" => None,
+            args => Some(serde_json::from_str(args.strip_prefix(' ')?).ok()?),
+        };
+        if let Some(registry) = &self.slash_registry {
+            if registry
+                .read()
+                .await
+                .resolve(&parsed.name)
+                .is_some_and(|command| {
+                    command.source != CommandSource::Builtin
+                        || !source_text_eq_ascii(&command.name, "usage")
+                })
+            {
+                return None;
+            }
+        }
+        let injected = self.provider_account_update_lock.lock().await.clone();
+        let native_store = self
+            .provider_account_store
+            .as_ref()
+            .filter(|_| injected.is_none());
+        let directory = if let Some(store) = native_store.cloned() {
+            tokio::task::spawn_blocking(move || {
+                harness_runtime::provider_accounts::load_account_snapshot(
+                    store.data_dir(),
+                    store.store_scope(),
+                )
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(Arc::new)
+        } else {
+            injected
+        };
+        let report = SessionUsage::read_with_eligibility(
+            self.handle.as_ref(),
+            directory.as_deref(),
+            route.as_ref(),
+            self.usage_session.as_ref(),
+            native_store.map(|store| Box::pin(async { store.snapshot().await.ok() }) as _),
+        )
+        .await;
+        Some(
+            match report.and_then(|(report, _)| {
+                serde_json::to_string(&report).map_err(|_| "Session usage could not be encoded.")
+            }) {
+                Ok(json) => SlashDispatchResult::Handled {
+                    display: json.into(),
+                },
+                Err(message) => SlashDispatchResult::Failed {
+                    diagnostic: Utf16JsonProjection::from_serde_value(&serde_json::json!({
+                        "kind": "session_usage", "message": message
+                    }))
+                    .expect("usage diagnostics are JSON objects"),
+                },
+            },
+        )
+    }
+
     async fn dispatch_desktop_slash(
         &self,
         raw: &Utf16JsonProjection,
     ) -> Option<lingxi_core::host::SlashDispatchResult> {
         let parsed = parse_slash_command(raw)?;
-        if source_text_eq_ascii(&parsed.name, "usage") {
-            let args = parsed.raw_args.string_at("")?.trim();
-            if args == "--json" || args.starts_with("--json ") {
-                let route = args
-                    .strip_prefix("--json ")
-                    .and_then(|s| serde_json::from_str(s).ok());
-                let injected = self.provider_account_update_lock.lock().await.clone();
-                let directory = match (injected, &self.provider_account_store) {
-                    (Some(snapshot), _) => Some(snapshot),
-                    (None, Some(store)) => store.snapshot().await.ok(),
-                    _ => None,
-                };
-                let report = tui_core::session_usage::SessionUsage::read(
-                    self.handle.as_ref(),
-                    directory.as_ref(),
-                    route.as_ref(),
-                    self.usage_session.as_ref(),
-                )
-                .await;
-                let display = match report {
-                    Ok((report, _)) => serde_json::to_string(&report)
-                        .unwrap_or_else(|_| "Session usage unavailable".into()),
-                    Err(message) => message.to_owned(),
-                };
-                return Some(lingxi_core::host::SlashDispatchResult::Handled {
-                    display: display.into(),
-                });
-            }
-        }
         if source_text_eq_ascii(&parsed.name, "diff") {
             let focus = parsed.raw_args;
             let prompt: Utf16JsonProjection = if source_text_is_empty(&focus) {
@@ -1751,7 +1802,7 @@ impl EngineCommandRouter {
         store: Arc<harness_runtime::provider_accounts::ProviderAccountStore>,
         snapshot: Option<lingxi_core::host::provider_accounts::AccountSnapshot>,
     ) -> Self {
-        self.provider_account_update_lock = tokio::sync::Mutex::new(snapshot);
+        self.provider_account_update_lock = tokio::sync::Mutex::new(snapshot.map(Arc::new));
         self.provider_account_store = Some(store);
         self
     }
@@ -2216,6 +2267,18 @@ impl CommandRouter for EngineCommandRouter {
             .state()
             .await
     }
+    async fn session_usage_context(
+        &self,
+        revision: tui_core::session_usage::UsageRevision,
+    ) -> Result<tui_core::session_usage::Context, String> {
+        tui_core::session_usage::read_context(
+            self.handle.as_ref(),
+            self.usage_session.as_ref(),
+            &revision,
+        )
+        .await
+        .map_err(str::to_owned)
+    }
     async fn session_metadata(
         &self,
         request: Utf16JsonProjection,
@@ -2579,6 +2642,12 @@ impl CommandRouter for EngineCommandRouter {
         raw: Utf16JsonProjection,
         cancellation: CancellationToken,
     ) -> Option<SlashDispatchOutcome> {
+        if let Some(result) = self.dispatch_usage_summary(&raw).await {
+            return Some(SlashDispatchOutcome {
+                result,
+                authority_events: Vec::new(),
+            });
+        }
         let before = self.capture_slash_authority().await;
         let is_cd = parse_slash_command(&raw)
             .is_some_and(|parsed| source_text_eq_ascii(&parsed.name, "cd"));
@@ -3090,9 +3159,10 @@ impl CommandRouter for EngineCommandRouter {
                         }
                         self.catalog_registry
                             .refresh_provider_accounts(snapshot.clone())?;
-                        *current = Some(snapshot.clone());
-                        return serde_json::to_string(&snapshot)
-                            .map_err(|_| "account snapshot encoding failed".to_string());
+                        let json = serde_json::to_string(&snapshot)
+                            .map_err(|_| "account snapshot encoding failed".to_string())?;
+                        *current = Some(Arc::new(snapshot));
+                        return Ok(json);
                     }
                     let request: lingxi_core::host::provider_accounts::ProviderAccountCommand =
                         serde_json::from_str(&request_json)

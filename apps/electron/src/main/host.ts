@@ -62,6 +62,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import type { AskUserQuestionRequestDto, CronJobDto, SessionRowDto } from '@lingxi/bridge-client';
+import { isSessionUsageRevision } from '@lingxi/bridge-client/protocol';
 import type {
   BridgeRuntimeVersions,
   ConnectionState,
@@ -158,6 +159,7 @@ export const CH_SESSION_RENAME = 'lingxi:session:rename';
 export const CH_SESSION_METADATA_CAPTURE = 'lingxi:session:metadata-capture';
 export const CH_SESSION_METADATA_RELEASE = 'lingxi:session:metadata-release';
 export const CH_WORKSPACE_FILE_PREVIEW = 'lingxi:workspace-file:preview';
+export const CH_SESSION_USAGE_CONTEXT = 'lingxi:session:usage-context';
 
 export interface WorkspaceFilePreview {
   kind: 'text' | 'binary';
@@ -1447,6 +1449,22 @@ export class HostController {
           throw error;
         }
       });
+    });
+    this.ipc.handle(CH_SESSION_USAGE_CONTEXT, async (event: IpcMainInvokeEvent, revision: unknown) => {
+      this.assertSender(event);
+      if (!isSessionUsageRevision(revision) || !isSessionId(revision.sessionId)) throw new Error('Invalid session usage revision');
+      const sessionId = revision.sessionId;
+      const active = this.settings.getPublic().activeSession;
+      const runtime = this.bridge.get(sessionId);
+      if (!active || active.sessionId !== sessionId || !runtime || runtime.projectPath !== active.projectPath) {
+        throw new Error('This chat is no longer active');
+      }
+      const context = await runtime.getSessionUsageContext(revision);
+      this.assertSender(event);
+      if (this.settings.getPublic().activeSession?.sessionId !== sessionId || this.bridge.get(sessionId) !== runtime) {
+        throw new Error('This chat is no longer active');
+      }
+      return context;
     });
     this.ipc.handle(CH_SESSION_HISTORY, async (event: IpcMainInvokeEvent, sessionId: unknown, before: unknown) => {
       this.assertSender(event);

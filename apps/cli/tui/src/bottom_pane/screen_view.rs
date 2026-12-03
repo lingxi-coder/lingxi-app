@@ -15,8 +15,10 @@
 //! derives from the single [`crate::command::BUILTIN`] registry (plan
 //! Phase 8), so `/help` can never advertise a dead chord or command.
 
+mod session_usage;
+
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell, RefMut};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::buffer::Buffer;
@@ -46,10 +48,19 @@ pub enum UsageTab {
 /// Column width the shortcut/command key is padded to (iocraft `help::KEY_WIDTH`).
 const KEY_WIDTH: usize = 16;
 
+#[derive(Default)]
+struct ScreenLayout {
+    paragraph: RefCell<Option<Paragraph<'static>>>,
+    wrapped_rows: Cell<Option<(u16, usize)>>,
+    #[cfg(test)]
+    measurements: Cell<usize>,
+}
+
 /// A scrollable, read-only full-frame screen.
 pub struct ScreenView {
     title: String,
     lines: Vec<Line<'static>>,
+    layout: ScreenLayout,
     footer: String,
     /// Lines scrolled down from the top (`0` = top).
     scroll: u16,
@@ -69,7 +80,7 @@ pub struct ScreenView {
     /// Index into [`Self::tabs`] of the active tab (`0` when untabbed).
     active_tab: usize,
     is_help: bool,
-    pending_week: Option<tokio::sync::oneshot::Receiver<Option<tui_core::session_usage::Week>>>,
+    session_usage: Option<Box<session_usage::UsageState>>,
 }
 
 impl ScreenView {
@@ -83,6 +94,7 @@ impl ScreenView {
         Self {
             title: title.into(),
             lines,
+            layout: ScreenLayout::default(),
             footer: footer.into(),
             scroll: 0,
             focusable: false,
@@ -92,7 +104,7 @@ impl ScreenView {
             tabs: Vec::new(),
             active_tab: 0,
             is_help: false,
-            pending_week: None,
+            session_usage: None,
         }
     }
 
@@ -111,6 +123,7 @@ impl ScreenView {
         let mut view = Self {
             title: title.into(),
             lines: Vec::new(),
+            layout: ScreenLayout::default(),
             footer: footer.into(),
             scroll: 0,
             focusable: false,
@@ -120,7 +133,7 @@ impl ScreenView {
             tabs,
             active_tab,
             is_help: false,
-            pending_week: None,
+            session_usage: None,
         };
         view.rebuild_tab_lines();
         view
@@ -152,7 +165,7 @@ impl ScreenView {
         }
         let mut lines = vec![Line::from(strip), Line::from("")];
         lines.extend(self.tabs[self.active_tab].1.iter().cloned());
-        self.lines = lines;
+        self.replace_lines(lines);
         self.scroll = 0;
     }
 
@@ -331,19 +344,18 @@ impl ScreenView {
         Self::tabbed("Usage", tabs, default, "tab to switch · esc to close")
     }
 
-    /// Current-session report. The quota request belongs to this view and is discarded on close.
-    pub fn session_usage(
+    fn session_usage_tabs(
         report: &tui_core::session_usage::SessionUsage,
         cost: &CostSnapshot,
         title: Option<&str>,
         version: &str,
-        week: Option<tokio::sync::oneshot::Receiver<Option<tui_core::session_usage::Week>>>,
-    ) -> Self {
+        loading_week: bool,
+    ) -> Vec<(String, Vec<Line<'static>>)> {
         let mut usage = Vec::new();
         if let Some(account) = &report.account {
             if account.auth_kind == lingxi_core::host::provider_accounts::AccountAuthKind::OAuth {
                 usage.push(header(&format!("Weekly limit · {}", account.name)));
-                usage.push(Line::from(if week.is_some() {
+                usage.push(Line::from(if loading_week {
                     "Loading weekly limit…"
                 } else {
                     "Weekly limit unavailable"
@@ -392,25 +404,11 @@ impl ScreenView {
         if !cost.loops.is_empty() {
             usage.extend(Self::loops_section_lines(&cost.loops));
         }
-        let context = report
-            .context
-            .as_ref()
-            .filter(|c| c.capacity > 0)
-            .map_or_else(
-                || vec![Line::from("Context window unavailable")],
-                |c| {
-                    Self::context(
-                        &report.model,
-                        &lingxi_core::host::ContextUsageSnapshot {
-                            live_context_tokens: c.used,
-                            max_context_tokens: c.capacity,
-                            breakdown: c.categories.clone(),
-                            ..Default::default()
-                        },
-                    )
-                    .lines
-                },
-            );
+        let context = if report.context_revision.is_some() {
+            vec![Line::from("Loading context…")]
+        } else {
+            Self::session_context_lines(&report.model, report.context.as_ref())
+        };
         let mut info = Vec::new();
         if let Some(title) = title {
             info.push(row("Title", title));
@@ -446,19 +444,30 @@ impl ScreenView {
                 ));
             }
         }
-        let mut view = Self::tabbed(
-            "Usage",
-            vec![
-                ("Context".into(), context),
-                ("Usage".into(), usage),
-                ("Session info".into(), info),
-            ],
-            1,
-            "←/→ switch · ↑/↓ scroll · esc to close",
-        );
-        view.wrap_width.set(Some(80));
-        view.pending_week = week;
-        view
+        vec![
+            ("Context".into(), context),
+            ("Usage".into(), usage),
+            ("Session info".into(), info),
+        ]
+    }
+
+    fn session_context_lines(
+        model: &str,
+        context: Option<&tui_core::session_usage::Context>,
+    ) -> Vec<Line<'static>> {
+        let Some(context) = context.filter(|c| c.capacity > 0) else {
+            return vec![Line::from("Context window unavailable")];
+        };
+        Self::context(
+            model,
+            &lingxi_core::host::ContextUsageSnapshot {
+                live_context_tokens: context.used,
+                max_context_tokens: context.capacity,
+                breakdown: context.categories.clone(),
+                ..Default::default()
+            },
+        )
+        .lines
     }
 
     /// Oracle `gl()`: Loops is a Usage *section*, hidden when there are no
@@ -627,13 +636,49 @@ impl ScreenView {
             .join("\n")
     }
 
-    fn paragraph(&self) -> Paragraph<'static> {
-        let lines = Paragraph::new(self.lines.clone());
-        if self.wrap_width.get().is_some() {
-            lines.wrap(ratatui::widgets::Wrap { trim: false })
-        } else {
-            lines
+    fn replace_lines(&mut self, lines: Vec<Line<'static>>) {
+        self.lines = lines;
+        *self.layout.paragraph.get_mut() = None;
+        self.layout.wrapped_rows.set(None);
+    }
+
+    fn paragraph(&self) -> RefMut<'_, Paragraph<'static>> {
+        RefMut::map(self.layout.paragraph.borrow_mut(), |prepared| {
+            prepared.get_or_insert_with(|| {
+                let paragraph = Paragraph::new(self.lines.clone());
+                if self.wrap_width.get().is_some() {
+                    paragraph.wrap(ratatui::widgets::Wrap { trim: false })
+                } else {
+                    paragraph
+                }
+            })
+        })
+    }
+
+    fn visual_rows(&self, width: u16) -> usize {
+        if self.wrap_width.get().is_none() {
+            return self.lines.len();
         }
+        if let Some((measured_width, count)) = self.layout.wrapped_rows.get() {
+            if measured_width == width {
+                return count;
+            }
+        }
+        let count = self.paragraph().line_count(width);
+        self.layout.wrapped_rows.set(Some((width, count)));
+        #[cfg(test)]
+        self.layout
+            .measurements
+            .set(self.layout.measurements.get() + 1);
+        count
+    }
+
+    fn max_scroll(&self) -> u16 {
+        let rows = self
+            .wrap_width
+            .get()
+            .map_or(self.lines.len(), |width| self.visual_rows(width));
+        u16::try_from(rows.saturating_sub(1)).unwrap_or(u16::MAX)
     }
 
     fn reveal_selection(&mut self) {
@@ -666,14 +711,16 @@ impl Renderable for ScreenView {
         if self.wrap_width.get().is_some() {
             self.wrap_width.set(Some(inner.width.max(1)));
         }
-        self.paragraph().scroll((self.scroll, 0)).render(inner, buf);
+        // Paragraph::scroll takes ownership. Move the prepared widget through it so
+        // scrolling and repeated paints borrow the same text allocation.
+        let mut paragraph = self.paragraph();
+        *paragraph = std::mem::take(&mut *paragraph).scroll((self.scroll, 0));
+        Widget::render(&*paragraph, inner, buf);
     }
 
     /// Include wrapped rows so a long session ID or working directory remains readable.
     fn desired_height(&self, width: u16) -> u16 {
-        let rows = self.wrap_width.get().map_or(self.lines.len(), |_| {
-            self.paragraph().line_count(width.saturating_sub(2).max(1))
-        });
+        let rows = self.visual_rows(width.saturating_sub(2).max(1));
         u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2)
     }
 
@@ -698,87 +745,50 @@ impl Renderable for ScreenView {
 
 impl BottomPaneView for ScreenView {
     fn refresh_from_owner(&mut self, update: OwnerViewUpdate) {
-        if let OwnerViewUpdate::Commands(commands) = update {
-            if self.is_help {
-                self.lines = help_lines_with_commands(&commands);
+        match update {
+            OwnerViewUpdate::Commands(commands) if self.is_help => {
+                self.replace_lines(help_lines_with_commands(&commands));
                 self.scroll = self
                     .scroll
                     .min(u16::try_from(self.lines.len().saturating_sub(1)).unwrap_or(u16::MAX));
             }
+            OwnerViewUpdate::SessionUsageChanged if self.session_usage.is_some() => {
+                self.show_usage_error("The active session or model changed. Run /usage again.");
+            }
+            _ => {}
         }
-    }
-    fn needs_redraw(&self) -> bool {
-        self.pending_week.is_some()
     }
 
     fn handle_tick(&mut self, _now: std::time::Instant) -> ViewOutcome {
-        if let Some(receiver) = self.pending_week.as_mut() {
-            use tokio::sync::oneshot::error::TryRecvError;
-            let result = match receiver.try_recv() {
-                Err(TryRecvError::Empty) => return ViewOutcome::Pending,
-                Ok(value) => value,
-                Err(TryRecvError::Closed) => None,
-            };
-            self.pending_week = None;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis();
-            let text = result
-                .filter(|week| {
-                    (0.0..=100.0).contains(&week.used_percent)
-                        && week
-                            .resets_at
-                            .is_none_or(|ms| u128::try_from(ms).is_ok_and(|reset| reset > now))
-                })
-                .map_or_else(
-                    || "Weekly limit unavailable".to_string(),
-                    |week| {
-                        let count = (week.used_percent / 5.0).round() as usize;
-                        let reset = llm_runtime::model::rate_limit::format_reset_time(
-                            week.resets_at.map(|ms| ms / 1000),
-                            true,
-                            true,
-                        );
-                        format!(
-                            "{}{}  {}% used{}",
-                            "━".repeat(count),
-                            "─".repeat(20 - count),
-                            week.used_percent,
-                            reset.map_or_else(String::new, |time| format!(" · resets {time}"))
-                        )
-                    },
-                );
-            self.tabs[1].1[1] = Line::from(text);
-            if self.active_tab == 1 {
-                let scroll = self.scroll;
-                self.rebuild_tab_lines();
-                self.scroll = scroll;
-            }
+        if self.session_usage.is_some() && self.poll_session_usage(std::time::SystemTime::now()) {
+            ViewOutcome::Updated
+        } else {
+            ViewOutcome::Pending
         }
-        ViewOutcome::Pending
+    }
+
+    fn take_poll_hint(&self) -> Option<std::time::Duration> {
+        self.session_usage.as_ref()?.next_summary_poll()
     }
 
     /// Route a key: scroll keys move the window, `Esc`/bare `q` close.
     fn handle_key(&mut self, key: KeyEvent) -> ViewOutcome {
-        let visual_rows = self
-            .wrap_width
-            .get()
-            .map_or(self.lines.len(), |width| self.paragraph().line_count(width));
-        let max = u16::try_from(visual_rows.saturating_sub(1)).unwrap_or(u16::MAX);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => ViewOutcome::Cancelled,
+            KeyCode::Char('r') if self.active_tab == 1 && self.retry_week() => ViewOutcome::Pending,
             // Tab / ←/→ cycle the active tab on a tabbed screen (the `/usage`
             // Usage/Stats dialog). No-op (falls through to scroll for `←`/`→`,
             // which scroll nothing) on single-body screens.
             KeyCode::Tab | KeyCode::Right if !self.tabs.is_empty() => {
                 self.active_tab = (self.active_tab + 1) % self.tabs.len();
                 self.rebuild_tab_lines();
+                self.load_selected_usage_context();
                 ViewOutcome::Pending
             }
             KeyCode::BackTab | KeyCode::Left if !self.tabs.is_empty() => {
                 self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
                 self.rebuild_tab_lines();
+                self.load_selected_usage_context();
                 ViewOutcome::Pending
             }
             KeyCode::Up => {
@@ -791,6 +801,7 @@ impl BottomPaneView for ScreenView {
                 ViewOutcome::Pending
             }
             KeyCode::Down => {
+                let max = self.max_scroll();
                 if self.focusable {
                     self.selected = self.selected.saturating_add(1).min(max);
                     self.reveal_selection();
@@ -809,6 +820,7 @@ impl BottomPaneView for ScreenView {
                 ViewOutcome::Pending
             }
             KeyCode::PageDown => {
+                let max = self.max_scroll();
                 if self.focusable {
                     self.selected = self.selected.saturating_add(10).min(max);
                     self.reveal_selection();
@@ -823,6 +835,7 @@ impl BottomPaneView for ScreenView {
                 ViewOutcome::Pending
             }
             KeyCode::End => {
+                let max = self.max_scroll();
                 if self.focusable {
                     self.selected = max;
                     self.reveal_selection();
@@ -1557,6 +1570,58 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_usage_layout_reuses_text_and_height_until_width_or_content_changes() {
+        let mut screen = ScreenView::tabbed(
+            "Usage",
+            vec![
+                ("Usage".into(), vec![Line::from("size ".repeat(25))]),
+                ("Context".into(), vec![Line::from("short")]),
+            ],
+            0,
+            "esc",
+        );
+        screen.wrap_width.set(Some(14));
+        assert!(matches!(
+            screen.handle_key(press(KeyCode::Esc)),
+            ViewOutcome::Cancelled
+        ));
+        screen.handle_key(press(KeyCode::Char('x')));
+        assert!(screen.layout.paragraph.borrow().is_none());
+        assert_eq!(screen.layout.measurements.get(), 0);
+
+        let wide = Rect::new(0, 0, 16, 5);
+        let wide_height = screen.desired_height(wide.width);
+        assert!(screen.layout.paragraph.borrow().is_some());
+        let mut wide_buffer = Buffer::empty(wide);
+        screen.render(wide, &mut wide_buffer);
+        screen.handle_key(press(KeyCode::Down));
+        screen.render(wide, &mut wide_buffer);
+        assert_eq!(screen.desired_height(wide.width), wide_height);
+        assert_eq!(screen.layout.measurements.get(), 1);
+
+        let narrow = Rect::new(0, 0, 9, 5);
+        let narrow_height = screen.desired_height(narrow.width);
+        assert!(narrow_height > wide_height);
+        screen.render(narrow, &mut Buffer::empty(narrow));
+        screen.handle_key(press(KeyCode::End));
+        assert_eq!(screen.scroll(), narrow_height - 3);
+        assert_eq!(screen.layout.measurements.get(), 2);
+
+        screen.handle_key(press(KeyCode::Right));
+        assert!(screen.layout.paragraph.borrow().is_none());
+        assert!(screen.layout.wrapped_rows.get().is_none());
+        assert!(screen.desired_height(narrow.width) < narrow_height);
+        assert_eq!(screen.layout.measurements.get(), 3);
+        screen.tabs[screen.active_tab]
+            .1
+            .push(Line::from("more ".repeat(25)));
+        screen.rebuild_tab_lines();
+        assert!(screen.layout.paragraph.borrow().is_none());
+        assert!(screen.desired_height(narrow.width) > 10);
+        assert_eq!(screen.layout.measurements.get(), 4);
+    }
+
+    #[test]
     fn full_frame_contract_suppresses_status_line() {
         let s = ScreenView::help();
         assert!(!s.wants_status_line());
@@ -1636,71 +1701,6 @@ mod tests {
         assert!(text.contains("Total code changes:"), "{text}");
         assert!(text.contains("Usage by model:"), "{text}");
         assert!(text.contains("claude-opus-4-8:"), "{text}");
-    }
-
-    #[test]
-    fn current_session_usage_changes_tabs_while_its_official_week_loads() {
-        use lingxi_core::host::provider_accounts::AccountAuthKind;
-        use tui_core::session_usage::{AccountSelection, Context, SessionUsage, Week};
-        let report = SessionUsage {
-            schema: "lingxi.session-usage.v1",
-            session_id: "this-session".into(),
-            cwd: "/work".into(),
-            model: "example".into(),
-            profile: Some("openai-chatgpt".into()),
-            messages: 4,
-            turns: Some(2),
-            backend: Some("Responses".into()),
-            input: 1500,
-            output: 100,
-            cache_read: 1000,
-            cache_write: 5,
-            reasoning: 10,
-            calls: 2,
-            api_seconds: 1.2,
-            cost_usd: 0.3,
-            incomplete_pricing: false,
-            context: Some(Context {
-                used: 300,
-                capacity: 1000,
-                categories: vec![],
-            }),
-            account: Some(AccountSelection {
-                id: "account".into(),
-                generation: 2,
-                scope: "test".into(),
-                name: "Work".into(),
-                auth_kind: AccountAuthKind::OAuth,
-            }),
-        };
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let mut view = ScreenView::session_usage(
-            &report,
-            &CostSnapshot::default(),
-            Some("Example"),
-            "1.0",
-            Some(receive),
-        );
-        assert!(view.body_text().contains("Weekly limit · Work"));
-        assert!(view.body_text().contains("1,500"));
-        view.handle_key(KeyEvent::from(KeyCode::Left));
-        assert!(view.body_text().contains("30%"));
-        send.send(Some(Week {
-            used_percent: 42.0,
-            resets_at: None,
-        }))
-        .unwrap();
-        view.handle_tick(std::time::Instant::now());
-        assert!(view.body_text().contains("30%"));
-        view.handle_key(KeyEvent::from(KeyCode::Right));
-        assert!(view.body_text().contains("42% used"));
-        view.handle_key(KeyEvent::from(KeyCode::Right));
-        assert!(view.body_text().contains("this-session") && view.body_text().contains("/work"));
-        let mut api = report;
-        api.account.as_mut().unwrap().auth_kind = AccountAuthKind::ApiKey;
-        let view = ScreenView::session_usage(&api, &CostSnapshot::default(), None, "1.0", None);
-        assert!(!view.body_text().contains("Weekly limit"));
-        assert!(view.body_text().contains("Output tokens"));
     }
 
     #[test]

@@ -151,6 +151,7 @@ struct ResumingHandle {
     permission_mode: Mutex<Option<String>>,
     plan_mode: Mutex<bool>,
     operation_log: Mutex<Vec<String>>,
+    usage_reads: Mutex<Vec<&'static str>>,
     session_mode: Mutex<lingxi_core::host::session_context::SessionModeSnapshot>,
     resume_error: Mutex<Option<String>>,
     permission_mode_error: Mutex<Option<String>>,
@@ -166,6 +167,7 @@ impl ResumingHandle {
             permission_mode: Mutex::new(Some("default".to_string())),
             plan_mode: Mutex::new(false),
             operation_log: Mutex::new(Vec::new()),
+            usage_reads: Mutex::new(Vec::new()),
             session_mode: Mutex::new(
                 lingxi_core::host::session_context::SessionModeSnapshot::default(),
             ),
@@ -223,7 +225,25 @@ impl lingxi_core::host::OrchestratorHandle for ResumingHandle {
         Ok(CompactionSummary::default())
     }
     async fn snapshot_cost(&self) -> CostSnapshot {
-        CostSnapshot::default()
+        self.usage_reads.lock().await.push("cost");
+        CostSnapshot {
+            session_id: self.session_id,
+            ..Default::default()
+        }
+    }
+    async fn context_usage_snapshot(
+        &self,
+    ) -> Result<lingxi_core::host::ContextUsageSnapshot, lingxi_core::settings::SettingsError> {
+        self.usage_reads.lock().await.push("context");
+        Ok(lingxi_core::host::ContextUsageSnapshot {
+            live_context_tokens: 31,
+            max_context_tokens: 200,
+            cumulative_cost: CostSnapshot {
+                session_id: self.session_id,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
     }
     async fn switch_model(&self, _model: &str, _profile: Option<&str>) -> Result<(), HandleError> {
         Ok(())
@@ -263,6 +283,7 @@ impl lingxi_core::host::OrchestratorHandle for ResumingHandle {
         DoctorReport::default()
     }
     async fn get_status_snapshot(&self) -> StatusSnapshot {
+        self.usage_reads.lock().await.push("status");
         let resumed = self.resumed.lock().await;
         let Some((_, _, _, _, runtime)) = resumed.as_ref() else {
             return StatusSnapshot::default();

@@ -3,21 +3,24 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { reportingProvider } from '../../../firebase/src/usage-providers.mjs';
 import type {
-  AccountLimitWindows, UsageAccountKey,
+  AccountLimitWindows, AccountWeekResult, UsageAccountKey,
   ProviderHistory,
   ReportQuery,
   UsageProvider,
   UsageReport,
 } from '../../../../packages/usage/model.js';
 import { providerById, type ProviderDefinition } from '../shared/providers.js';
-import type { ProviderAccountMetadata, ProviderAccountSnapshot } from '../shared/providerAccounts.js';
+import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
+
+export type ProviderLimitsReply = AccountLimitWindows | { status: 'unauthorized' };
+export type AccountLimitsReply = AccountLimitWindows | { status: 'needs_auth' };
 
 type Options = {
   directory(): Promise<ProviderAccountSnapshot>;
   customProfiles?(): Promise<unknown>;
   definition?(id: string): ProviderDefinition | undefined;
   accountHome?(): Promise<string>;
-  limits(account: ProviderAccountMetadata): Promise<AccountLimitWindows>;
+  limits(key: UsageAccountKey): Promise<AccountLimitsReply>;
   history?(query: ReportQuery): Promise<ProviderHistory>;
 };
 
@@ -42,6 +45,7 @@ function profileService(profile: unknown) {
 
 export class DesktopProviderUsage {
   private readonly queries = new Map<string, { id: symbol; done: Promise<unknown> }>();
+  private readonly limitReads = new Map<string, Promise<AccountLimitsReply>>();
   constructor(private readonly options: Options) {}
 
   private async groups(snapshot: ProviderAccountSnapshot) {
@@ -102,17 +106,30 @@ export class DesktopProviderUsage {
     }));
   }
 
-  async accountWeek(key: UsageAccountKey) {
-    const select = (directory: ProviderAccountSnapshot) => {
-      const account = directory.accounts.find(a => a.accountId === key?.id && a.identityGeneration === key.generation
-        && a.enabled && a.authKind === 'oauth' && a.credentialRef.storeScope === key.scope);
-      if (!account || directory.storeScope !== key.scope) throw new Error('Account changed.');
-      return account;
-    };
-    const account = select(await this.options.directory());
-    const result = await this.options.limits(account);
-    select(await this.options.directory());
-    return result.week;
+  private accountLimits(key: UsageAccountKey): Promise<AccountLimitsReply> {
+    if (!key || typeof key.id !== 'string' || !key.id || typeof key.scope !== 'string' || !key.scope
+      || !Number.isSafeInteger(key.generation) || key.generation < 1) return Promise.reject(new Error('Invalid quota selection.'));
+    const { id, scope, generation } = key;
+    const identity = JSON.stringify([scope, id, generation]);
+    const pending = this.limitReads.get(identity);
+    if (pending) return pending;
+    const result = this.options.limits({ id, scope, generation }).finally(() => this.limitReads.delete(identity));
+    this.limitReads.set(identity, result);
+    return result;
+  }
+
+  accountWeek(key: UsageAccountKey): Promise<AccountWeekResult> {
+    return this.accountLimits(key).then((reply): AccountWeekResult => {
+      if (!reply || typeof reply !== 'object') return null;
+      if ('status' in reply) return reply.status === 'needs_auth' ? { status: 'needs_auth' } : null;
+      const week = reply.week;
+      if (!week || !Number.isFinite(week.usedPercent) || week.usedPercent < 0 || week.usedPercent > 100) return null;
+      if (week.resetsAt !== null) {
+        if (!Number.isFinite(week.resetsAt)) return null;
+        if (week.resetsAt <= Date.now()) return { status: 'expired' };
+      }
+      return { usedPercent: week.usedPercent, resetsAt: week.resetsAt, ...(week.unit === 'credits' ? { unit: week.unit } : {}) };
+    });
   }
 
   async usageAccounts(): Promise<Pick<UsageReport, 'accounts' | 'providers' | 'providersUnavailable'>> {
@@ -132,7 +149,8 @@ export class DesktopProviderUsage {
         };
         if (!account.enabled) return { ...base, state: 'disabled' as const };
         try {
-          return { ...base, ...(await this.options.limits(account)), state: 'ready' as const };
+          const limits = await this.accountLimits({ id: account.accountId, generation: account.identityGeneration, scope: directory.storeScope });
+          return 'status' in limits ? { ...base, state: 'unavailable' as const } : { ...base, ...limits, state: 'ready' as const };
         } catch {
           return { ...base, state: 'unavailable' as const };
         }

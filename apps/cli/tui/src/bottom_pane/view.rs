@@ -25,6 +25,8 @@ pub enum OwnerViewUpdate {
     Agents(AgentsSnapshot),
     RunningAgents(Vec<RunningAgentStatus>),
     Commands(Vec<super::completion_view::RegistrySlashRow>),
+    /// A new session or model invalidated a mounted usage report.
+    SessionUsageChanged,
 }
 
 /// Owner-computed `/focus` transcript + activity projection.
@@ -71,6 +73,8 @@ pub struct AgentSessionTarget {
 pub enum ViewOutcome {
     /// The view consumed the input and stays open.
     Pending,
+    /// An asynchronous result or deadline changed the visible view on this tick.
+    Updated,
     /// The view dismissed itself without an app-level effect (`Esc`).
     Cancelled,
     /// The view completed with a view-level action for its owner.
@@ -426,6 +430,11 @@ pub trait BottomPaneView: Renderable {
     /// `/diff`) use this to refresh external state such as git changes.
     fn needs_redraw(&self) -> bool {
         false
+    }
+
+    /// An optional shorter input wait for the next tick. A hint alone causes no paint.
+    fn take_poll_hint(&self) -> Option<std::time::Duration> {
+        None
     }
 
     /// Whether this view is one step in the `/connect` flow. When a terminal

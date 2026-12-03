@@ -77,6 +77,134 @@ test('usage reads only enabled OAuth limits and keeps inference and reporting cr
   assert.doesNotMatch(JSON.stringify(loaded), /access-a|key-a|refresh-a/);
 });
 
+test('chat weekly limits share one selected credential read under the mutation lock', async t => {
+  const lockRoot = await mkdtemp(join(tmpdir(), 'weekly-account-lock-'));
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const queryLimits = t.mock.fn(async (grant: { accessToken: string; organizationId?: string }) => {
+    assert.deepEqual(grant, { accessToken: 'access-a', organizationId: 'upstream-a', fedramp: false });
+    started.resolve();
+    await release.promise;
+    return { week: { usedPercent: 0, resetsAt: null }, month: null };
+  });
+  const f = fixture(lockRoot, undefined, { queryLimits });
+  t.after(async () => { release.resolve(); await f.service.dispose(); await rm(lockRoot, { recursive: true, force: true }); });
+  await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai', executionBindingId: 'openai', authKind: 'api_key' }, 'other-key');
+  const snapshot = await f.service.command({ action: 'add', expectedRevision: 1, providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth' });
+  const account = snapshot.accounts.find(a => a.authKind === 'oauth')!;
+  const key = { id: account.accountId, scope: snapshot.storeScope, generation: account.identityGeneration };
+  const reference = account.credentialRef.secretRef;
+  await f.tokens.current(reference);
+  t.mock.method(f.service, 'snapshot', () => assert.fail('unexpected projected directory'));
+  t.mock.method(f.storage, 'listStatus', () => assert.fail('unexpected broker listing'));
+  const reads = t.mock.method(f.storage, 'resolve');
+  const pending = t.mock.method(f.tokens, 'hasPendingCommit');
+  f.publish = async () => assert.fail('fresh quota read published a credential revision');
+
+  await assert.rejects(f.service.accountWeek({ ...key, scope: 'another-store' }));
+  const first = f.service.accountWeek(key);
+  const second = f.service.accountWeek({ ...key });
+  await started.promise;
+  release.resolve();
+  assert.deepEqual(await Promise.all([first, second]), [0, 0].map(usedPercent => ({ usedPercent, resetsAt: null })));
+  assert.equal(queryLimits.mock.callCount(), 1);
+  const refs = reads.mock.calls.map(call => call.arguments[0]);
+  assert.equal(refs.filter(ref => ref === reference).length, 1);
+  assert.ok(refs.every(ref => [reference, `${reference}.mutation`, `${reference}.intent`].includes(ref)));
+  assert.deepEqual(pending.mock.calls.map(call => call.arguments[0]), [reference, reference]);
+});
+
+test('Settings and chat share one 401 rotation while Settings retains every quota window', async t => {
+  const firstQuery = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const windows = {
+    week: { usedPercent: 48, resetsAt: null },
+    month: { usedPercent: 32, resetsAt: null },
+    monthlyCredits: { usedPercent: 12, resetsAt: null, unit: 'credits' as const },
+  };
+  const refresh = t.mock.fn(async () => Response.json({ access_token: 'rotated-access', refresh_token: 'rotated-refresh', expires_in: 3600 }));
+  const queried: string[] = [];
+  const f = fixture(undefined, refresh, { queryLimits: async grant => {
+    queried.push(grant.accessToken);
+    if (grant.accessToken === 'access-a') {
+      firstQuery.resolve();
+      await release.promise;
+      return { status: 'unauthorized' };
+    }
+    return windows;
+  } });
+  t.after(async () => { release.resolve(); await f.service.dispose(); });
+  const snapshot = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth' });
+  const account = snapshot.accounts[0];
+  const dashboard = f.service.usageAccounts();
+  await firstQuery.promise;
+  const weekly = f.service.accountWeek({ id: account.accountId, scope: snapshot.storeScope, generation: account.identityGeneration });
+  release.resolve();
+  const [report, week] = await Promise.all([dashboard, weekly]);
+  assert.equal(report.accounts[0].state, 'ready');
+  assert.deepEqual(report.accounts[0].week, windows.week);
+  assert.deepEqual(report.accounts[0].month, windows.month);
+  assert.deepEqual(report.accounts[0].monthlyCredits, windows.monthlyCredits);
+  assert.deepEqual(week, windows.week);
+  assert.deepEqual(queried, ['access-a', 'rotated-access']);
+  assert.equal(refresh.mock.callCount(), 1);
+});
+
+test('chat discards a provider reply when its account changes or begins a credential update', async t => {
+  for (const change of ['disabled', 'generation', 'pending'] as const) {
+    await t.test(change, async t => {
+      let mutate = async () => {};
+      const f = fixture(undefined, undefined, { queryLimits: async () => {
+        await mutate();
+        return { week: { usedPercent: 60, resetsAt: null }, month: null };
+      } });
+      t.after(() => f.service.dispose());
+      const snapshot = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth' });
+      const account = snapshot.accounts[0];
+      mutate = async () => {
+        if (change === 'pending') f.storage.values.set(`${account.credentialRef.secretRef}.mutation`, '{}');
+        else await f.registry({ action: change === 'generation' ? 'set_credential' : 'enable', accountId: account.accountId, expectedRevision: snapshot.configRevision, enabled: false });
+      };
+      await assert.rejects(f.service.accountWeek({ id: account.accountId, scope: snapshot.storeScope, generation: account.identityGeneration }));
+    });
+  }
+});
+
+test('a rejected weekly quota token retries once against the current credential revision', async t => {
+  for (const scenario of ['recovered', 'rejected again', 'already rotated', 'refresh rejected', 'service error'] as const) {
+    await t.test(scenario, async t => {
+      const refresh = t.mock.fn(async () => scenario === 'refresh rejected'
+        ? Response.json({ error: 'invalid_grant' }, { status: 400 })
+        : Response.json({ access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 }));
+      let rotateElsewhere = () => {};
+      const queried: string[] = [];
+      const f = fixture(undefined, refresh, { queryLimits: async grant => {
+        queried.push(grant.accessToken);
+        if (scenario === 'service error') throw new Error('Quota service unavailable.');
+        if (queried.length === 1) {
+          if (scenario === 'already rotated') rotateElsewhere();
+          return { status: 'unauthorized' };
+        }
+        if (scenario === 'rejected again') return { status: 'unauthorized' };
+        return { week: { usedPercent: 40, resetsAt: null }, month: null };
+      } });
+      t.after(() => f.service.dispose());
+      const snapshot = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth' });
+      const account = snapshot.accounts[0], reference = account.credentialRef.secretRef;
+      rotateElsewhere = () => {
+        const record = JSON.parse(f.storage.values.get(reference)!);
+        record.credential_revision++;
+        record.kind.access_token = 'new-access';
+        f.storage.values.set(reference, JSON.stringify(record));
+      };
+      const result = f.service.accountWeek({ id: account.accountId, scope: snapshot.storeScope, generation: account.identityGeneration });
+      if (scenario === 'service error') await assert.rejects(result);
+      else if (scenario === 'rejected again' || scenario === 'refresh rejected') assert.deepEqual(await result, { status: 'needs_auth' });
+      else assert.deepEqual(await result, { usedPercent: 40, resetsAt: null });
+      assert.deepEqual(queried, scenario === 'refresh rejected' || scenario === 'service error' ? ['access-a'] : ['access-a', 'new-access']);
+      assert.equal(refresh.mock.callCount(), scenario === 'already rotated' || scenario === 'service error' ? 0 : 1);
+    });
+  }
+});
+
 test('an official history is cached for the same account binding without its management key', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'provider-usage-'));
   const queryHistory = t.mock.fn(async (query: { managementCredential: string }) => {

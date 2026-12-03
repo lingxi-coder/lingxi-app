@@ -1823,7 +1823,19 @@ button.tw-lookup-who { text-align: start; }
   border-block-start: 1px solid var(--tw-line);
 }
 .tw-settings-dialog-pane { display: grid; flex: 1; min-inline-size: 0; min-block-size: 0; }
-.tw-settings-dialog-pane > .tw-panel-settings { display: flex; flex-direction: column; min-block-size: 0; }
+.tw-settings-dialog-pane > .tw-panel-settings,
+.tw-settings-dialog-pane > .tw-team-management,
+.tw-settings-dialog-pane .tw-team-management > .tw-panel-settings {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+.tw-settings-dialog-pane .tw-profile-content {
+  align-content: start;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 .tw-settings-dialog .tw-panel-settings > .tw-settings-layout {
   grid-template-columns: 13.75rem minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);

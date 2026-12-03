@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { type TestContext } from 'node:test';
-import { createElement, useState } from 'react';
+import { createElement, Fragment, useState } from 'react';
 import { CHANNEL_DUTIES, DEFAULT_POSTING } from '../../../packages/teams/channel-settings';
 import type { MessageCommand, MessageMutation, TeamConversation } from '../../../packages/teams/messages';
 import { TeamsWorkspace, type TeamsSnapshot } from '../../../packages/teams/workspace';
@@ -15,6 +15,7 @@ const { TeamDetailsDrawer } = loadTeamsModule<typeof import('../../../packages/t
 const { ChannelDirectory, ChannelPanelContent, TeamChannelAdmins } = loadTeamsModule<typeof import('../../../packages/teams/ChannelManagement')>('ChannelManagement');
 const { TeamSettingsSurface, useTeamsPanel } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsSurface')>('TeamSettingsSurface');
 const { TeamSettingsPage } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsPage')>('TeamSettingsPage');
+const { TeamSettingsDialog } = loadTeamsModule<typeof import('../../../packages/teams/TeamSettingsDialog')>('TeamSettingsDialog');
 const { TeamSidebar } = loadTeamsModule<typeof import('../../../packages/teams/TeamSidebar')>('TeamSidebar');
 const { InvitationList } = loadTeamsModule<typeof import('../../../packages/teams/ManagementFields')>('ManagementFields');
 const { CreateTeamDialog } = loadTeamsModule<typeof import('../../../packages/teams/team-dialogs')>('team-dialogs');
@@ -1448,6 +1449,45 @@ scenario('channel access keeps edited admission across a failed refresh and save
   assert.deepEqual(saved && 'request' in saved ? saved.request : null, { op: 'access', conversationId: 'chan-general', actorChannelGeneration: 1, admission: 'approval' });
   await page.click(page.button('Back to profile'));
   assert.equal(focus.at(-1), 'Manage channel');
+});
+
+scenario('desktop dialogs show Team and Channel profiles before management', async context => {
+  const { workspace, snapshot } = await open(context, fake => {
+    const original = fake.messages;
+    fake.messages = async <T>(command: MessageCommand) => command.action === 'channelSettings' && command.request.op === 'get'
+      ? verifiedChannel(fake.conversations.get('team-aaaa')![0]!) as T : original<T>(command);
+  });
+  function DesktopSettings({ current }: { current: TeamsSnapshot }) {
+    const controller = useTeamsPanel(current, { presentation: 'dialog' });
+    return createElement(Fragment, null,
+      createElement('button', { onClick: () => controller.show({ scope: 'team', teamId: 'team-aaaa' }) }, 'Open Team profile'),
+      createElement('button', { onClick: () => controller.show({
+        scope: 'conversation', teamId: 'team-aaaa', conversationId: 'chan-general',
+      }) }, 'Open Channel profile'),
+      controller.open ? createElement(TeamSettingsDialog, {
+        controller, workspace, snapshot: current, locale: 'en', onNavigate: controller.finishNavigation,
+      }) : null);
+  }
+  const page = await mount(workspace, current => createElement(DesktopSettings, { current }));
+  context.after(() => page.unmount());
+  await page.click(page.button('Open Team profile'));
+  assert.ok(page.has('Manage team'));
+  assert.equal(page.has('Members & roles'), false);
+  await page.click(page.button('Manage team'));
+  assert.ok(page.has('Members & roles'));
+  await page.click(page.button('Back to profile'));
+  assert.ok(page.has('Manage team'));
+  await page.click(page.oneByLabel('Close'));
+
+  workspace.selectConversation('chan-general');
+  await until(() => snapshot().conversation?.id === 'chan-general', 'the selected channel');
+  await page.click(page.button('Open Channel profile'));
+  assert.ok(page.has('Manage channel'));
+  assert.equal(page.has('Visibility and join requests'), false);
+  await page.click(page.button('Manage channel'));
+  assert.ok(page.has('Visibility and join requests'));
+  await page.click(page.button('Back to profile'));
+  assert.ok(page.has('Manage channel'));
 });
 
 scenario('a fresh channel admission closes the former management draft', async context => {

@@ -64,11 +64,23 @@ const teamSettings = `${settingsPane} [aria-label="Team settings"].tw-panel-sett
 const channelSettings = `${settingsPane} [aria-label="Channel settings"].tw-panel-settings:has(.tw-settings-nav)`;
 const closeSettings = `${settingsDialog} > .tw-dialog-panel > .tw-dialog-heading button[aria-label="Close"]`;
 const settingsSections = page => run(`Array.from(document.querySelectorAll(${JSON.stringify(page + ' .tw-settings-nav button')}), button => button.textContent.trim())`);
-async function openTeamSettings() {
+const profile = `${settingsPane} .tw-profile-content`;
+const manageButton = `${profile} > button.tw-primary`;
+async function enterManagement(page, label) {
+  await wait(`document.querySelector(${JSON.stringify(manageButton)})?.textContent.trim() === ${JSON.stringify(label)}`);
+  assert.equal(await shown(page), false);
+  await click(manageButton);
+  await wait(`document.querySelector(${JSON.stringify(page)})`);
+}
+async function openTeamProfile() {
   await click(`${sidebar} .tw-switcher`);
   await wait(`document.querySelector('${sidebar} [role="menu"]')`);
   await run(`Array.from(document.querySelectorAll('${sidebar} [role="menuitem"]')).find(item => item.textContent.trim() === 'Team members & settings').click()`);
-  await wait(`document.querySelector(${JSON.stringify(teamSettings)})`);
+  await wait(`document.querySelector(${JSON.stringify(profile)})`);
+}
+async function openTeamSettings() {
+  await openTeamProfile();
+  await enterManagement(teamSettings, 'Manage team');
 }
 // The marked buttons of the rail; the Teams button is named with its unread count, which these checks are not about.
 const marked = () => run(`Array.from(document.querySelectorAll('.desktop-nav-rail button[data-active]')).map(button => button.getAttribute('aria-label').replace(/^Teams, \\d+ unread$/, 'Teams'))`);
@@ -179,7 +191,8 @@ try {
     await press(homeGear);
     await wait(`document.querySelector(${JSON.stringify(settingsDialog)})?.matches(':modal')`);
     await assertDialogCentered(settingsDialog);
-    assert.deepEqual(await settingsSections(teamSettings), ['General', 'Members & roles', 'Team channel directory', 'Invites', 'Assign channel duties', 'Bots']);
+    await enterManagement(teamSettings, 'Manage team');
+    assert.deepEqual(await settingsSections(teamSettings), ['General', 'Members & roles', 'Invites', 'Assign channel duties', 'Bots']);
     assert.equal(await sidebarWidth(), initialWidth);
     const columns = () => run(`getComputedStyle(document.querySelector('${layout}')).gridTemplateColumns.split(' ').length`);
     assert.equal(await columns(), 2);
@@ -210,8 +223,7 @@ try {
     await click(closeSettings);
     await wait(`document.activeElement === document.querySelector('${homeGear}')`);
     await press(homeGear);
-    await pickSettingsSection(teamSettings, 'Team channel directory');
-    const openChannel = `${teamSettings} button[aria-label="Open channel · general"]`;
+    const openChannel = `${profile} button[aria-label="Open channel · general"]`;
     await wait(`document.querySelector(${JSON.stringify(openChannel)})`);
     await click(openChannel);
     await wait(`!document.querySelector('${settingsDialog}') && document.activeElement?.matches('${editor}')`);
@@ -236,6 +248,7 @@ try {
     assert.equal(await run(`document.querySelector('${editor}').textContent`), 'Draft from Electron');
     await press(channelSettingsButton);
     await assertDialogCentered(settingsDialog);
+    await enterManagement(channelSettings, 'Manage channel');
     assert.deepEqual(await settingsSections(channelSettings), ['General', 'Members', 'Edit duties', 'Visibility and join requests', 'Invite links', 'Posting', 'Bots']);
     assert.equal(await shown(teamSettings), false);
     assert.equal(await run(`document.querySelector(${JSON.stringify(channelSettings + ' h2')}).textContent`), 'General');
@@ -269,18 +282,17 @@ try {
     await wait(`document.querySelector(${JSON.stringify(channelSettingsButton)})`);
     await press(channelSettingsButton);
     await assertDialogCentered(settingsDialog);
-    assert.deepEqual(await settingsSections(channelSettings), ['General', 'Members', 'Posting', 'Bots']);
-    const notifications = `${channelSettings} .tw-channel-field select`;
+    const notifications = `${profile} .tw-channel-field select`;
     await wait(`document.querySelector(${JSON.stringify(notifications)})?.value === 'all'`);
     await run(`(() => {
       const select = document.querySelector(${JSON.stringify(notifications)});
       select.value = 'none'; select.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
     await wait(`window.fixtureCalls.some(([type, command]) => type === 'inbox' && command.action === 'preferences' && command.patch.notificationMode === 'none')`);
-    assert.match(await run(`document.querySelector(${JSON.stringify(channelSettings)}).innerText`), /Leave channel/);
-    await pickSettingsSection(channelSettings, 'Members');
-    await wait(`document.querySelector(${JSON.stringify(channelSettings + ' .tw-channel-roster')})?.textContent.includes('Channel admin')`);
-    assert.equal(await shown(`${channelSettings} [aria-label^="Edit duties"]`), false);
+    assert.match(await run(`document.querySelector(${JSON.stringify(profile)}).innerText`), /Leave channel/);
+    await wait(`document.querySelector(${JSON.stringify(profile + ' .tw-channel-roster')})?.textContent.includes('Channel admin')`);
+    await enterManagement(channelSettings, 'Manage channel');
+    assert.deepEqual(await settingsSections(channelSettings), ['Posting']);
     await pickSettingsSection(channelSettings, 'Posting');
     const postingFields = `document.querySelector(${JSON.stringify(channelSettings + ' fieldset')})`;
     await wait(`${postingFields}?.disabled === false`);
@@ -316,9 +328,11 @@ try {
       document.querySelector(${JSON.stringify(nav + ' [aria-current=page]')})?.textContent === 'Bots'`);
     await menuAction('team-details');
     assert.equal(await shown(teamSettings), true, 'the details shortcut leaves the team settings window open');
+    assert.deepEqual(await settingsSections(teamSettings), ['Bots']);
     await click(closeSettings);
-    await openTeamSettings();
-    assert.deepEqual(await settingsSections(teamSettings), ['General', 'Members & roles', 'Team channel directory', 'Bots']);
+    await openTeamProfile();
+    assert.equal(await shown(manageButton), false);
+    assert.deepEqual(await settingsSections(teamSettings), []);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ teamSettings: true }));
     win.destroy(); app.exit(0);
@@ -695,7 +709,8 @@ try {
   assert.equal(await run(`document.querySelector('${settingsDialog} .tw-dialog-heading-text p').textContent`), '#general');
   assert.equal(await run(`document.querySelector('.teams-conversation').clientWidth`), dockedWidth);
   assert.doesNotMatch(await run(`document.querySelector('.desktop-window-toolbar .tw-conv-head').innerText`), /Add data|Platform readable/);
-  assert.equal(await shown(channelSettings), true);
+  assert.equal(await shown(profile), true);
+  assert.equal(await shown(channelSettings), false);
   assert.equal(await shown(teamSettings), false);
   assert.equal(await shown(`${settingsDialog} [role="tablist"]`), false);
   await click(closeSettings);

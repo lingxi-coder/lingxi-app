@@ -12,7 +12,7 @@ import org.junit.Test
 
 class NotificationStorageCleanupTest {
     @Test fun preferenceConflictPreservesAnotherRowsPatchAndFreshServerObservations() {
-        val app = InstrumentationRegistry.getInstrumentation().context
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = app.cacheDir.resolve("preference-retry-${UUID.randomUUID()}").apply { mkdirs() }
         val context = object : ContextWrapper(app) { override fun getNoBackupFilesDir(): File = directory }
         val team = InboxRef("team", "team_one", "channel_one", 1)
@@ -36,7 +36,7 @@ class NotificationStorageCleanupTest {
     }
 
     @Test fun originObservationsExpireAndAreCappedWithoutEvictingExplicitOpens() {
-        val app = InstrumentationRegistry.getInstrumentation().context
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = app.cacheDir.resolve("notification-observations-${UUID.randomUUID()}").apply { mkdirs() }
         val context = object : ContextWrapper(app) {
             override fun getNoBackupFilesDir(): File = directory
@@ -67,7 +67,7 @@ class NotificationStorageCleanupTest {
     }
 
     @Test fun onlyRecordedDeliveriesDeduplicateWithinTheAccount() {
-        val app = InstrumentationRegistry.getInstrumentation().context
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = app.cacheDir.resolve("notification-delivery-${UUID.randomUUID()}").apply { mkdirs() }
         val context = object : ContextWrapper(app) {
             override fun getNoBackupFilesDir(): File = directory
@@ -87,7 +87,7 @@ class NotificationStorageCleanupTest {
     }
 
     @Test fun oldNotificationPreferencesAreDeletedWithoutImportingTheirContents() {
-        val app = InstrumentationRegistry.getInstrumentation().context
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
         val prefix = "notification-cleanup-${UUID.randomUUID()}-"
         val old = "notification_center"
         val oldSettings = "notification_settings"

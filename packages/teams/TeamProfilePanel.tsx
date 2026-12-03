@@ -18,10 +18,11 @@ interface TeamProfilePanelProps {
   status?: ReactNode;
   onAddFriend?(member: TeamMember): void;
   onInviteFriends?(): void;
+  onNavigate?(conversationId: string): void;
 }
 
 export function TeamProfilePanel({ controller, workspace, snapshot, locale, inDialog, vertical,
-  renderAvatar, status, onAddFriend, onInviteFriends }: TeamProfilePanelProps) {
+  renderAvatar, status, onAddFriend, onInviteFriends, onNavigate = controller.finishNavigation }: TeamProfilePanelProps) {
   const t = useTeamsText(locale);
   const { team, uid, directory } = snapshot;
   const { section, revision } = controller.teamRequest ?? {};
@@ -50,12 +51,12 @@ export function TeamProfilePanel({ controller, workspace, snapshot, locale, inDi
   }
 
   if (!team) return null;
-  if (showManagement) return <div ref={panel}>
+  if (showManagement) return <div ref={panel} className="tw-team-management">
     <button ref={backButton} type="button" className="tw-link tw-settings-back" onClick={() => setManaging(false)}>{t('tw_back_profile')}</button>
     <TeamSettingsPage embedded inDialog={inDialog} visible={visible} workspace={workspace} snapshot={snapshot} locale={locale}
       initialSection={section} sectionRequest={revision} vertical={vertical} renderAvatar={renderAvatar}
       status={status} botsOnly={!canManage} onClose={() => setManaging(false)}
-      onOpenChat={() => controller.finishNavigation(workspace.getSnapshot().selectedConversationId)}
+      onOpenChat={() => onNavigate(workspace.getSnapshot().selectedConversationId)}
       onAddFriend={onAddFriend} onInviteFriends={onInviteFriends} />
   </div>;
 
@@ -68,7 +69,7 @@ export function TeamProfilePanel({ controller, workspace, snapshot, locale, inDi
       <ChannelDirectory workspace={workspace} snapshot={snapshot} locale={locale} navigationRevision={controller.revision}
         onOpen={(id, channelGeneration) => {
           workspace.openConversation(team.id, id, { joined: true, channelGeneration });
-          controller.finishNavigation(id);
+          onNavigate(id);
         }} />
       <h3>{t('teams_members')}</h3>
       <ul className="tw-channel-roster">{directory.map(member => <li key={member.uid}>

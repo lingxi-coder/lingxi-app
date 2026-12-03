@@ -69,8 +69,8 @@ class InboxSearchUiTest {
         val activity = compose.activity
         val controller = InboxController.get(activity)
         val state = InboxState(rows = listOf(
-            InboxItem(InboxRef("team", "qa", "alpha", 1), category = "team", title = "Alpha review"),
-            InboxItem(InboxRef("team", "qa", "beta", 1), category = "team", title = "Beta planning"),
+            InboxItem(InboxRef("team", "alpha", "friend_chat", 1), category = "friend", title = "Alpha review"),
+            InboxItem(InboxRef("team", "beta", "friend_chat", 1), category = "friend", title = "Beta planning"),
         ))
         compose.setContent {
             LingXiTheme(darkTheme = false) {

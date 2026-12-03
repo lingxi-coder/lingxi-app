@@ -4,9 +4,10 @@ export type InboxKind = 'assistant' | 'team' | 'service';
 export type InboxCategory = InboxKind | 'friend';
 export type InboxQueryCategory = InboxCategory | 'messages';
 
-export function matchesInboxCategory(category: InboxCategory, query?: InboxQueryCategory): boolean {
-  if (query === 'messages') return category !== 'assistant';
-  return !query || category === query;
+export function matchesInboxCategory(row: Pick<InboxItem, 'category' | 'ref' | 'conversationKind'>, query?: InboxQueryCategory): boolean {
+  if (query === 'messages') return row.category === 'friend' && row.ref.kind === 'team' && row.ref.conversationId === 'friend_chat'
+    && (row.conversationKind === undefined || row.conversationKind === 'dm');
+  return !query || row.category === query;
 }
 export type NotificationMode = 'all' | 'mentions' | 'none';
 export interface InboxRef {

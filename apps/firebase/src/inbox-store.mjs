@@ -5,7 +5,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { isDeepStrictEqual } from 'node:util';
 import { serviceScope } from './hosted-bot-service.mjs';
 import { authorizedTargets, inspectNotice } from './inbox-delivery.mjs';
-import { PAIR_CONVERSATION_ID } from './teams.mjs';
+import { PAIR_CONVERSATION_ID } from './team-conversations.mjs';
 import { messagePreview } from './team-message-preview.mjs';
 import {
   runNotificationTransaction, isNotification, markNotificationSeen, notificationCount, notificationId, notifications,
@@ -18,7 +18,7 @@ import {
   attention,
   unread,
   badge,
-  messageCategories,
+  isPrivateChatRow,
   messageUnreadJobID,
   shard,
   deny,
@@ -156,12 +156,19 @@ function publicRow(row) {
     assistantPendingActionsSourceRevision,
     countProjectionVersion,
     messageUnreadContribution,
+    privateChatUnreadContribution,
     ...result
   } = row;
   return result;
 }
-const messageUnread = row =>
-  row && !row.archived && messageCategories.includes(row.category) ? row.unreadCount ?? 0 : 0;
+function isFriendConversation(acl) {
+  if (acl?.scope?.kind !== 'pair' || acl.thread?.id !== PAIR_CONVERSATION_ID || acl.chat?.kind !== 'dm') return false;
+  const { memberUids, participants } = acl.chat;
+  return memberUids?.length === 2 && memberUids[0] !== memberUids[1] && participants?.length === 2 &&
+    memberUids.every(uid => participants.includes('user:' + uid));
+}
+const visibleUnread = row => row && !row.archived ? row.unreadCount ?? 0 : 0;
+const messageUnread = row => isPrivateChatRow(row) ? visibleUnread(row) : 0;
 const unreadBackfill = account => account.collection('inboxJobs').doc(messageUnreadJobID);
 
 // Each shard retains the most recent write for up to sixteen distinct keys.
@@ -176,12 +183,12 @@ export async function prepareInboxRow(tx, account, doc, before, next, now) {
       needsAttention: attention(next)
     };
   const contribution = messageUnread(next);
-  if (contribution) next.messageUnreadContribution = contribution;
-  else if (next) delete next.messageUnreadContribution;
+  if (contribution) next.privateChatUnreadContribution = contribution;
+  else if (next) delete next.privateChatUnreadContribution;
   if ((!before && !next) || isDeepStrictEqual(before, next)) return () => null;
   const index = shard(doc.id),
     change = Number(badge(next)) - Number(badge(before)),
-    messageChange = contribution - (before?.messageUnreadContribution ?? 0);
+    messageChange = contribution - (before?.privateChatUnreadContribution ?? 0);
   const signal = account.collection('inboxSignals').doc(index);
   const previous = (await tx.get(signal)).data();
   const priorRevision = previous?.revision ?? 0;
@@ -192,14 +199,14 @@ export async function prepareInboxRow(tx, account, doc, before, next, now) {
   const teamBefore = before?.category === 'team' ? before : null;
   const teamAfter = next?.category === 'team' ? next : null;
   const teamChanged = teamBefore?.ref.generation !== teamAfter?.ref.generation ||
-    messageUnread(teamBefore) !== messageUnread(teamAfter) ||
+    visibleUnread(teamBefore) !== visibleUnread(teamAfter) ||
     Boolean(teamBefore && !teamBefore.archived && teamBefore.manualUnread) !==
       Boolean(teamAfter && !teamAfter.archived && teamAfter.manualUnread);
   return () => {
     if (change || messageChange)
       tx.set(account.collection('inboxBadges').doc(index), {
         ...(change ? { count: FieldValue.increment(change) } : {}),
-        ...(messageChange ? { messageUnreadCount: FieldValue.increment(messageChange) } : {})
+        ...(messageChange ? { privateChatUnreadCount: FieldValue.increment(messageChange) } : {})
       }, { merge: true });
     tx.set(signal, {
       revision, changes,
@@ -820,12 +827,12 @@ export class InboxStore {
       if (!progress || progress.state === 'done') return false;
       // Live writes can add a contribution ahead of, or behind, this cursor.
       // The marker, shard increment and cursor are committed together.
-      let query = account.collection('inbox').orderBy('__name__').limit(limit);
+      let query = account.collection('inbox').where('category', '==', 'friend').orderBy('__name__').limit(limit);
       if (progress.after) query = query.startAfter(progress.after);
       const { docs } = await tx.get(query);
       const entries = docs.flatMap(doc => {
         const row = doc.data(), count = messageUnread(row), ref = row.ref;
-        if (!count || row.messageUnreadContribution !== undefined || !ref || ref.kind === 'assistant') return [];
+        if (!count || row.privateChatUnreadContribution !== undefined || !ref || ref.kind === 'assistant') return [];
         const root = source(this.db, uid, ref);
         return [{ doc, count, ref, root, member: root.collection('members').doc(uid),
           thread: root.collection('conversations').doc(ref.conversationId) }];
@@ -838,18 +845,18 @@ export class InboxStore {
       const deltas = new Map();
       for (const { doc, count, ref, root, member, thread } of entries) {
         const acl = chatAccess(root, thread, uid, ref.kind, byPath.get(root.path), byPath.get(member.path), byPath.get(thread.path));
-        if (acl?.generation !== ref.generation) continue;
+        if (acl?.generation !== ref.generation || !isFriendConversation(acl)) continue;
         const index = shard(doc.id);
         deltas.set(index, (deltas.get(index) ?? 0) + count);
-        tx.update(doc.ref, { messageUnreadContribution: count });
+        tx.update(doc.ref, { privateChatUnreadContribution: count });
       }
       const more = docs.length === limit;
       for (const [index, delta] of deltas)
         tx.set(badges.doc(index), {
-          messageUnreadCount: FieldValue.increment(delta),
-          ...(!more && index === '0' ? { messageUnreadReady: true } : {})
+          privateChatUnreadCount: FieldValue.increment(delta),
+          ...(!more && index === '0' ? { privateChatUnreadReady: true } : {})
         }, { merge: true });
-      if (!more && !deltas.has('0')) tx.set(badges.doc('0'), { messageUnreadReady: true }, { merge: true });
+      if (!more && !deltas.has('0')) tx.set(badges.doc('0'), { privateChatUnreadReady: true }, { merge: true });
       tx.set(job, more ? { state: 'queued', after: docs.at(-1).id } : { state: 'done' });
       return more;
     });
@@ -878,11 +885,11 @@ export class InboxStore {
     }, { readOnly: true });
   }
 
-  async inboxItem(reader, uid, doc) {
+  async inboxItem(reader, uid, doc, privateOnly = false) {
     const row = doc.data();
-    if (!row) return null;
+    if (!row || privateOnly && !isPrivateChatRow(row)) return null;
     const acl = await access(reader, this.db, uid, row.ref);
-    return acl?.generation === row.ref.generation ? publicRow(row) : null;
+    return acl?.generation === row.ref.generation && (!privateOnly || isFriendConversation(acl)) ? publicRow(row) : null;
   }
 
   async list(uid, p) {
@@ -896,7 +903,7 @@ export class InboxStore {
         if (candidates) q = q.where('seenAt', '==', null).where('lastActivityAt', '>=', this.clock() - 3600_000);
         const prefix = searchTitle(p.searchPrefix ?? '');
         if (!notices) {
-          if (p.category === 'messages') q = q.where('category', 'in', messageCategories);
+          if (p.category === 'messages') q = q.where('category', '==', 'friend');
           else if (p.category) q = q.where('category', '==', p.category);
           if (p.filter === 'unread') q = q.where('isUnread', '==', true);
           if (p.filter === 'attention') q = q.where('needsAttention', '==', true);
@@ -934,7 +941,7 @@ export class InboxStore {
         const docs = page.docs, slice = docs.slice(0, 50), reader = batchDocumentReads(tx);
         const items = await Promise.all(slice.map(doc => notices
           ? this.noticeItem(reader, uid, doc, candidates, p.deviceId)
-          : this.inboxItem(reader, uid, doc)));
+          : this.inboxItem(reader, uid, doc, p.category === 'messages')));
         return {
           items: items.filter(item => item && (!candidates || item.deliverable)),
           ...(p.includeVersions && !notices ? { versions: rowVersions(slice, items) } : {}),
@@ -1075,13 +1082,7 @@ export class InboxStore {
     }, p.action === 'get' || readReceipt ? { readOnly: true } : undefined);
   }
   async receipt(tx, uid, acl) {
-    if (
-      !acl.chat ||
-      acl.chat.kind !== 'dm' ||
-      acl.chat.memberUids.length !== 2 ||
-      acl.chat.participants?.some(p => !p.startsWith('user:'))
-    )
-      return { readThrough: null };
+    if (!isFriendConversation(acl)) return { readThrough: null };
     const peer = acl.chat.memberUids.find(u => u !== uid);
     if (!peer) return { readThrough: null };
     const [a, b, m, r] = await tx.getAll(

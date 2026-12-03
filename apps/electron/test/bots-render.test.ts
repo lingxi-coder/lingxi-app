@@ -722,20 +722,20 @@ test('the sidebar offers Bots only where the host said they can be used, and onl
   assert.ok(!offered.includes('<span>Apps</span>') && !offered.includes('<span>Scheduled</span>'), 'Home does not repeat Apps or Scheduled from the rail');
 });
 
-test('the rail has Messages, Projects, Bots, Teams, Friends and Apps, then a divider, then the pages', () => {
+test('the rail has Private chats, Projects, Bots, Teams, Friends and Apps, then a divider, then the pages', () => {
   const rail = railOf(render(React.createElement(BetaSidebar, { bridge: sidebarBridge(), onOpenSettings: noop, botsAvailable: true })));
   const divider = rail.indexOf('desktop-rail-divider');
   assert.ok(divider > 0);
-  assert.deepEqual(buttonLabels(rail.slice(0, divider)), ['Messages', 'Projects', 'Bots', 'Teams', 'Friends', 'Apps']);
+  assert.deepEqual(buttonLabels(rail.slice(0, divider)), ['Private chats', 'Projects', 'Bots', 'Teams', 'Friends', 'Apps']);
   assert.deepEqual(buttonLabels(rail.slice(divider)), ['Scheduled tasks', 'Review changes', 'Settings']);
 
   const noBots = railOf(render(React.createElement(BetaSidebar, { bridge: sidebarBridge(), onOpenSettings: noop })));
-  assert.deepEqual(buttonLabels(noBots.slice(0, noBots.indexOf('desktop-rail-divider'))), ['Messages', 'Projects', 'Teams', 'Friends', 'Apps']);
+  assert.deepEqual(buttonLabels(noBots.slice(0, noBots.indexOf('desktop-rail-divider'))), ['Private chats', 'Projects', 'Teams', 'Friends', 'Apps']);
 });
 
 test('the rail marks the selected workspace or the scheduled tasks page', () => {
   const sidebar = (props: Record<string, unknown> = {}) => render(React.createElement(BetaSidebar, { bridge: sidebarBridge(), onOpenSettings: noop, botsAvailable: true, ...props }));
-  assert.deepEqual(markedLabels(sidebar()), ['Messages']);
+  assert.deepEqual(markedLabels(sidebar()), ['Private chats']);
   assert.deepEqual(markedLabels(sidebar({ sidebarMode: 'home', homeView: 'projects' })), ['Projects']);
   assert.deepEqual(markedLabels(sidebar({ sidebarMode: 'bots' })), ['Bots']);
   assert.deepEqual(markedLabels(sidebar({ sidebarMode: 'teams' })), ['Teams']);
@@ -743,7 +743,7 @@ test('the rail marks the selected workspace or the scheduled tasks page', () => 
 
   assert.deepEqual(markedLabels(sidebar({ sidebarMode: 'bots', apps: true })), ['Bots', 'Apps']);
   assert.deepEqual(markedLabels(sidebar({ sidebarMode: 'teams', scheduled: true })), ['Scheduled tasks'], 'Cron owns its sidebar, so the mode is not marked behind it');
-  assert.deepEqual(markedLabels(sidebar({ sidebarMode: 'home', apps: true })), ['Messages', 'Apps']);
+  assert.deepEqual(markedLabels(sidebar({ sidebarMode: 'home', apps: true })), ['Private chats', 'Apps']);
 });
 
 test('the rail tells assistive technology which page it is on with aria-current, for exactly the buttons it draws marked', () => {

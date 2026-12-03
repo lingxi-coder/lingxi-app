@@ -77,6 +77,11 @@ struct InboxUnread: Equatable, Sendable {
 }
 
 struct InboxRow: Codable, Equatable, Identifiable, Sendable {
+    var isPrivateChat: Bool {
+        category == .friend && ref.kind == .team && ref.conversationId == FriendsLogic.chatConversationID &&
+            (conversationKind == nil || conversationKind == "dm")
+    }
+
     var schemaVersion = 1
     var key: String
     var ref: InboxRef
@@ -87,6 +92,7 @@ struct InboxRow: Codable, Equatable, Identifiable, Sendable {
     var context: String?
     var sourceLabel: String?
     var peerUid: String?
+    var conversationKind: String?
     var remoteHostId: String?
     var lastActivityAt: Int64 = 0
     var sourceCursor = 0

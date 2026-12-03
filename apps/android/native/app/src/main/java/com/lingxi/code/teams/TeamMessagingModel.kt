@@ -307,7 +307,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                                 else TeamMessageConversation.fromDocument(doc.id, doc.data.orEmpty(), 0, ::firestoreMillis).merging(old)
                             }
                         }
-                    }
+                    }.filter { it.kind != "dm" || teamId.startsWith("f_") && it.id == com.lingxi.code.friends.FriendsLogic.CHAT_CONVERSATION_ID }
                 } catch (_: TeamMessageFailure) {
                     // One bad conversation document stops this team's listeners; a half-parsed list is never shown.
                     invalidData(); return@attachWatch
@@ -1047,12 +1047,10 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val life = lifecycle
         launchOperation {
             if (!active || life != lifecycle || auth.currentUser?.uid != uid) throw CancellationException()
+            if (kind == "dm") throw TeamMessageFailure("FRIEND_REQUIRED")
             requireTeamBotSelections(sharedBotIds, mutable.value.bots)
-            if ((kind == "bot_dm" && sharedBotIds.size != 1) || (kind == "dm" && sharedBotIds.isNotEmpty())) throw TeamMessageFailure("BOT_SELECTION_STALE")
-            val conversationId = if (kind == "dm") {
-                val peer = parties.singleOrNull()?.takeUnless { it == uid } ?: throw TeamMessageFailure("INVALID_INPUT")
-                TeamsListLogic.directId(teamId, uid, peer)
-            } else id ?: UUID.randomUUID().toString()
+            if (kind == "bot_dm" && sharedBotIds.size != 1) throw TeamMessageFailure("BOT_SELECTION_STALE")
+            val conversationId = id ?: UUID.randomUUID().toString()
             val payload = JSONObject().put("conversationId", conversationId).put("kind", kind).put("title", title).put("participantUids", JSONArray(if (kind == "bot_dm") listOf(uid) else (listOf(uid) + parties).distinct()))
             val intent = if (sharedBotIds.isNotEmpty()) executionCommand("createConversation", payload.put("sharedBotIds", JSONArray(sharedBotIds)), conversationId)
                 else payload.put("action", "create").put("teamId", teamId).put("generation", generation)

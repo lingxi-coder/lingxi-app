@@ -25,7 +25,7 @@ const mainAdmin = getFirestore(mainAdminApp);
 try {
   await mainAdmin.doc('teams/electron-spike').set({ name: 'Synthetic runtime probe', state: 'active' });
   await mainAdmin.doc('teams/electron-spike/members/alice').set({ role: 'member', generation: 1 });
-  await mainAdmin.doc('teams/electron-spike/conversations/sdk-chat').set({ kind: 'dm', participants: ['user:alice'], memberUids: ['alice'], lastSeq: 0, lastChangeSeq: 0 });
+  await mainAdmin.doc('teams/electron-spike/conversations/sdk-chat').set({ kind: 'group', participants: ['user:alice', 'user:bob'], memberUids: ['alice', 'bob'], lastSeq: 0, lastChangeSeq: 0 });
   const [host, firestorePort] = process.env.FIRESTORE_EMULATOR_HOST.split(':');
   const [, authPort] = process.env.FIREBASE_AUTH_EMULATOR_HOST.split(':');
   assert.ok(['127.0.0.1', 'localhost'].includes(host));
@@ -58,7 +58,7 @@ let server;
 try {
   await admin.doc('teams/browser-spike').set({ name: 'Synthetic browser runtime', state: 'active' });
   await admin.doc('teams/browser-spike/members/alice').set({ role: 'member', generation: 1 });
-  await admin.doc('teams/browser-spike/conversations/sdk-chat').set({ kind: 'dm', participants: ['user:alice'], memberUids: ['alice'], lastSeq: 1, lastChangeSeq: 2 });
+  await admin.doc('teams/browser-spike/conversations/sdk-chat').set({ kind: 'group', participants: ['user:alice', 'user:bob'], memberUids: ['alice', 'bob'], lastSeq: 1, lastChangeSeq: 2 });
   await admin.doc('teams/browser-spike/conversations/sdk-chat/changes/change002').set({ seq: 2, messageId: 'message01', operation: 'recall', actorUid: 'alice', at: new Date() });
   const [host, firestorePort] = process.env.FIRESTORE_EMULATOR_HOST.split(':');
   assert.ok(['127.0.0.1', 'localhost'].includes(host));

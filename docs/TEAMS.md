@@ -168,6 +168,8 @@ the local conversation and do not need its engine; a pending invite survives the
 login page. The Web removes the code from its address bar after capturing it and
 uses `no-referrer` on invitation/Teams pages.
 
+Private chats are one-to-one conversations between accepted friends. The same friendship opens the same chat from any shared team and stays accessible when a person leaves the team. The Private chats list, unread badge and bulk read action use only that friendship conversation. Team members can open a member profile to chat with a friend or send a friend request.
+
 Web and Desktop show `packages/teams` as three workspace views, `TeamSidebar`,
 `TeamConversationView` and `TeamDetailsDrawer`, all reading one `TeamsWorkspace` that the
 page or window opens for the signed-in account (`useTeamsWorkspace`). The Web page
@@ -210,12 +212,12 @@ expected generation are read in the same trusted transaction. RC is unchanged.
 | Action | Additional fields / result |
 | --- | --- |
 | `list` (Bot context) | Optional `after` conversation ID; returns up to 100 authorized conversations, read watermarks and `next` |
-| `create` | Stable `conversationId`, human `participantUids`, `kind: dm|group|channel`, nonempty `title`; caller must participate and every participant must be a current member |
+| `create` | Stable `conversationId`, human `participantUids`, `kind: group|channel`, nonempty `title`; caller must participate and every participant must be a current member |
 | `sync` (Bot context) | `after` change sequence; returns up to 100 contiguous immutable changes, the latest referenced messages, current conversation/read watermarks and `hasMore` in one consistent transaction |
 | `mutate` | Stable `messageId`, `changeId`, `operation: create|edit|recall`, `text`, optional create-only `replyTo`; returns the acknowledged change identity |
 | `read` | `lastReadSeq`; returns the monotonic confirmed watermark |
 
-For an ordinary Team DM, both members open the same conversation across devices. Sort the two raw UIDs by UTF-16 code unit, join the team ID and the ordered UIDs with NUL separators, and encode the result as UTF-8. The conversation ID is `dm_` followed by the full unpadded base64url SHA-256 digest. The server derives the ID and returns it after a transaction checks current membership. Reopening the DM preserves its original history and title. The `dm_` namespace is reserved for these conversations.
+An accepted friendship gives both participants access to the same private conversation, `friend_chat`. Opening it from another shared Team or device preserves its history. Team conversation creation rejects direct chats and reserves the legacy `dm_` ID prefix.
 
 T2 writes human text messages. Bot DM execution and authenticated Bot triggers
 are covered by T3. Only the author may edit/recall a message. Replies reference an existing

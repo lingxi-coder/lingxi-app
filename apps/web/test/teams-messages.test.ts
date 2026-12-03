@@ -4,7 +4,7 @@ import { TeamMessaging, applyMessageSnapshot, emptyProjection, pendingCommands, 
 import { AccountTeamOutbox } from '../../../packages/teams/account-outbox.js';
 import { teamDirectId } from '../../../packages/teams/dm-id.js';
 
-test('ordinary DM identities are stable across clients, member order and display names', async () => {
+test('legacy team DM identities are stable across clients, member order and display names', async () => {
   const expected = 'dm_Vc-4RqJ5i3wnEVtrAQXNAPAMAtgS2q9moMd720t3iC8';
   assert.equal(await teamDirectId('team-test', 'alice', 'bob'), expected);
   assert.equal(await teamDirectId('team-test', 'bob', 'alice'), expected);
@@ -28,6 +28,14 @@ function fixture(write: MessageApi['messages'] = async () => { throw new Error('
   } };
   return { api, listeners, emit(value: MessageSnapshot) { for (const next of listeners) next(value); } };
 }
+
+test('a team cannot queue a private chat offline', async context => {
+  const storage = memoryStorage();
+  const model = new TeamMessaging(fixture().api, storage, uid, scope);
+  context.after(() => model.close());
+  await assert.rejects(model.create('dm', 'Alice', [uid, 'alice']), /FRIEND_REQUIRED/);
+  assert.equal(storage.records.size, 0);
+});
 
 test('SDK deltas preserve unchanged rows and apply old edits, recalls, and removals', () => {
   const second = { ...message, id: 'message02', seq: 2, text: 'Second' };

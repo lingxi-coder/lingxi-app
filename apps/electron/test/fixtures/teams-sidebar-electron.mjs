@@ -105,7 +105,7 @@ try {
     const home = '.desktop-rail-chats';
     const invite = 'dialog.tw-dialog[open]';
     const inboxRow = '[data-row-key="team:team-aaaa:chan-general"]';
-    await wait(`window.deliverLink && document.querySelector('${inboxRow}') && !document.querySelector('.friends-sidebar')`);
+    await wait(`window.deliverLink && document.querySelector('.desktop-inbox-panel') && !document.querySelector('.friends-sidebar')`);
     await run(`window.deliverLink('friend/add', { code: ${JSON.stringify('a'.repeat(32))} })`);
     await wait(`document.querySelector('.friends-sidebar ${invite}')?.textContent.includes('Morgan')`);
     await click(`${invite} [data-autofocus]`);
@@ -116,19 +116,9 @@ try {
     await wait(`document.querySelector('.friends-sidebar [aria-labelledby="tw-friends-requests"]')?.textContent.includes('Casey')`);
 
     await click(home);
-    await wait(`document.querySelector('${inboxRow}')?.getClientRects().length`);
-    await click('[data-row-key="team:team-retired:chan-general"]');
-    await wait(`Array.from(document.querySelectorAll('[role="alert"]')).some(alert => alert.textContent.includes('no longer has access'))`);
-    assert.equal(await shown('.teams-page'), false, 'a stale Inbox row does not select the remembered Team');
-    await run('window.pauseNextTeamList()');
-    await click(inboxRow);
-    await wait(`Boolean(window.resumeTeamList)`);
-    await click('.desktop-rail-friends');
-    await wait(`document.querySelector('.friends-page')`);
-    await run('window.resumeTeamList()');
-    await delay(100);
-    assert.equal(await shown('.friends-page'), true, 'the delayed Inbox selection does not override a later action');
-
+    await wait("document.querySelector('.desktop-inbox-panel')");
+    assert.equal(await shown(inboxRow), false, 'a Team channel stays out of Private chats');
+    assert.equal(await shown('[data-row-key="team:team-retired:chan-general"]'), false);
     await click(railTeams);
     await wait(`document.querySelector('${row('chan-general')}')`);
     await click(row('chan-general'));
@@ -445,22 +435,22 @@ try {
         writeFileSync(join(screenshots, name), (await win.webContents.capturePage()).toPNG());
       }
     };
-    const dmRow = row('dm-bob');
-    await wait(`document.querySelector(${JSON.stringify(dmRow)})`);
-    await run(`(() => { const row = document.querySelector(${JSON.stringify(dmRow)}); row.focus(); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); })()`);
+    const groupRow = row('lunch-group');
+    await wait(`document.querySelector(${JSON.stringify(groupRow)})`);
+    await run(`(() => { const row = document.querySelector(${JSON.stringify(groupRow)}); row.focus(); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); })()`);
     await wait(`document.querySelector('${sidebar} [role="menuitem"]')`);
     assert.equal(await run(`document.querySelector('${sidebar} [role="menuitem"]').textContent.trim()`), 'Conversation settings');
     await click(`${sidebar} [role="menuitem"]`);
-    await capture('team-dm-settings-dark.png', settingsDialog);
-    assert.equal(await run(`document.querySelector('${settingsDialog} .tw-dialog-heading-text p').textContent`), 'Bob');
+    await capture('team-group-settings-dark.png', settingsDialog);
+    assert.equal(await run(`document.querySelector('${settingsDialog} .tw-dialog-heading-text p').textContent`), 'Lunch group');
     assert.match(await run(`document.querySelector('${settingsDialog} .tw-people').textContent`), /Bob/);
     assert.equal(await shown(teamSettings), false);
     assert.equal(await shown(`${settingsDialog} [role="tablist"]`), false);
     await click(closeSettings);
-    await wait(`document.activeElement?.matches(${JSON.stringify(dmRow)})`);
+    await wait(`document.activeElement?.matches(${JSON.stringify(groupRow)})`);
     await openTeamSettings();
     assert.equal(await run(`document.querySelector('${settingsDialog} .tw-dialog-title').textContent`), 'Team settings');
-    assert.equal(await shown(`${settingsDialog} [role="tablist"]`), false, 'the Team dialog stays scoped when a DM is selected');
+    assert.equal(await shown(`${settingsDialog} [role="tablist"]`), false, 'the Team dialog stays scoped when a group is selected');
     assert.equal(await shown(`${settingsDialog} .tw-settings-dialog-members`), false);
     await click(closeSettings);
 
@@ -531,7 +521,7 @@ try {
   assert.equal(await run(`document.querySelector('${railTeams} .desktop-rail-count').getAttribute('aria-hidden')`), 'true', 'the digits are not read out as well');
   assert.equal(await run(`document.querySelector('${railTeams}').title`), 'Teams, 4 unread');
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
-    ['Messages', 'Projects', 'Bots', 'Teams, 4 unread', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
+    ['Private chats', 'Projects', 'Bots', 'Teams, 4 unread', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-window-toolbar button'))
     .map(button => button.textContent.trim()).filter(label => label === 'Datasets' || label === 'Data sources')`), []);
   result.railBadge = true;
@@ -542,8 +532,8 @@ try {
   await wait(`document.querySelector('.teams-page .tw-member-home')`);
   assert.deepEqual(await marked(), ['Teams']);
   assert.equal(await run(`document.querySelector('${sidebar} .tw-switcher-name').textContent`), 'Acme');
-  assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} h3')).map(heading => heading.textContent)`), ['Channels', 'Direct messages', 'Bot chats']);
-  assert.deepEqual(await rows(), ['chan-general', 'chan-design', 'dm-bob', 'bot-chat']);
+  assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} h3')).map(heading => heading.textContent)`), ['Channels', 'Group chats', 'Bot chats']);
+  assert.deepEqual(await rows(), ['chan-general', 'chan-design', 'lunch-group', 'bot-chat']);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} .tw-row-excerpt'), excerpt =>
     [excerpt.querySelector('.tw-row-byline')?.textContent, excerpt.querySelector('.tw-row-preview').textContent])`),
     [['Bob', 'Ship it'], ['Bob', 'Mockups are in the folder'], ['You', 'Lunch?'], [undefined, 'Done: the summary is ready']]);
@@ -575,7 +565,7 @@ try {
   await wait(`document.querySelector('.sidebar-search input')`);
   await setValue('.sidebar-search input', 'lunch');
   await wait(`document.querySelectorAll('${sidebar} [data-row]').length === 1`);
-  assert.deepEqual(await rows(), ['dm-bob']);
+  assert.deepEqual(await rows(), ['lunch-group']);
   await setValue('.sidebar-search input', 'nothing says this');
   await wait(`document.querySelector('${sidebar} .tw-empty-line')?.textContent === 'No matching conversations.'`);
   await setValue('.sidebar-search input', '');
@@ -646,8 +636,8 @@ try {
     await wait(`(() => { const stream = document.querySelector('.teams-conversation .tw-stream'); return stream.scrollHeight > stream.clientHeight; })()`);
     if (screenshots) writeFileSync(join(screenshots, 'channel-settings-short-window.png'), (await win.webContents.capturePage()).toPNG());
     await click(closeSettings);
-    await click(row('dm-bob'));
-    await wait(`document.querySelector('${row('dm-bob')}[aria-current="page"]')`);
+    await click(row('lunch-group'));
+    await wait(`document.querySelector('${row('lunch-group')}[aria-current="page"]')`);
     assert.doesNotMatch(await run(`document.querySelector('.desktop-window-toolbar .tw-conv-head').innerText`), /Add data|Platform readable/);
     await openComposerDialog('Add data');
     await wait(`window.fixtureCalls.some(([method, request]) => method === 'datasets' && request.command?.action === 'discover')`);
@@ -740,13 +730,13 @@ try {
   await click(closeSettings);
   await wait(`!document.querySelector(${JSON.stringify(teamSettings)})`);
   // Off the Teams page the menu item does nothing: it must not have opened the panel behind the chat.
-  await click(rail('Messages'));
+  await click(rail('Private chats'));
   await wait(`!document.querySelector('${sidebar}') && document.querySelector('.sidebar-new-chat')`);
   await menuAction('team-details');
   await delay(150);
   await click(railTeams);
   await wait(`document.querySelector('.teams-conversation .tw-msg')`);
-  assert.equal(await shown(drawer), false, 'the item was ignored on Messages');
+  assert.equal(await shown(drawer), false, 'the item was ignored on Private chats');
   result.settingsMenu = true;
 
   // Apps owns a separate workspace; Teams restores the selected conversation.
@@ -765,7 +755,7 @@ try {
   assert.equal(await shown(sidebar), false);
   assert.equal(await shown('.teams-page'), false);
   await click(railTeams);
-  await wait(`document.querySelector('${row('dm-bob')}') && document.querySelector('.teams-page')?.getClientRects().length > 0`);
+  await wait(`document.querySelector('${row('lunch-group')}') && document.querySelector('.teams-page')?.getClientRects().length > 0`);
   assert.deepEqual(await marked(), ['Teams']);
   assert.equal(await run(`Boolean(document.querySelector('.desktop-sidebar .scheduled-master'))`), false);
   result.pageForward = true;
@@ -780,12 +770,12 @@ try {
   result.badgeFollowsReading = true;
 
   // The View menu's Teams (the key ⌘3) takes the keyboard to the open conversation in the sidebar, and leaves it where it is when it is in Teams already.
-  await click(row('dm-bob'));
-  await wait(`document.querySelector('${row('dm-bob')}[aria-current="page"]')`);
+  await click(row('lunch-group'));
+  await wait(`document.querySelector('${row('lunch-group')}[aria-current="page"]')`);
   await menuAction('home');
   await wait(`!document.querySelector('${sidebar}') && document.querySelector('.sidebar-new-chat')`);
   await menuAction('teams');
-  await wait(`document.activeElement === document.querySelector('${row('dm-bob')}')`);
+  await wait(`document.activeElement === document.querySelector('${row('lunch-group')}')`);
   await run(`document.querySelector('.teams-conversation .tw-message-editor').focus()`);
   await menuAction('teams');
   await delay(300);

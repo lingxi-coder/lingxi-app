@@ -20,7 +20,7 @@ import { createDatasetGateway } from '../src/dataset-product.mjs';
 import { DATA_CONTRACT_SHA256, DATA_PROTOCOL_VERSION } from '../src/dataset-resource.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
-const projectId = 'demo-lingxi-teams-t0', teamId = 'messages-team', conversationId = teamDirectId(teamId, 'owner', 'alice');
+const projectId = 'demo-lingxi-teams-t0', teamId = 'messages-team', conversationId = 'messages-chat';
 const owner = { uid: 'owner', name: 'Owner' }, alice = { uid: 'alice', name: 'Alice' }, hidden = { uid: 'hidden', name: 'Hidden' };
 let app, db, environment, teams, messages, now;
 const scope = { teamId, generation: 1, conversationId };
@@ -43,28 +43,20 @@ beforeEach(async () => {
   await teams.execute(owner, { action: 'create', teamId, name: 'Synthetic message team' });
   const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invitation', teamId, requestId: 'invite001', role: 'member', maxUses: 10, ttlSeconds: 3600 });
   for (const user of [alice, hidden]) await teams.execute(user, { action: 'join', code, requestId: `join-${user.uid}` });
-  await execute({ action: 'create', ...scope, kind: 'dm', title: 'Owner and Alice', participantUids: ['owner', 'alice'] });
+  await execute({ action: 'create', ...scope, kind: 'group', title: 'Owner and Alice', participantUids: ['owner', 'alice'] });
 });
 after(async () => { await environment?.cleanup(); await db?.terminate(); if (app) await deleteApp(app); });
 
-test('simultaneous first DMs share one history even with different proposed IDs and titles', options, async () => {
+test('neither participant can create a private chat in an ordinary team', options, async () => {
   const open = (actor, peer, proposed) => execute({ action: 'create', ...scope, kind: 'dm',
     conversationId: proposed, title: peer.name, participantUids: [actor.uid, peer.uid] }, actor);
-  const [left, right] = await Promise.all([open(alice, hidden, 'proposed-left'), open(hidden, alice, 'proposed-right')]);
-  const id = teamDirectId(teamId, alice.uid, hidden.uid);
-  assert.equal(left.conversationId, id);
-  assert.equal(right.conversationId, id);
+  await Promise.all([
+    assert.rejects(open(alice, hidden, 'proposed-left'), { status: 403, code: 'FRIEND_REQUIRED' }),
+    assert.rejects(open(hidden, alice, 'proposed-right'), { status: 403, code: 'FRIEND_REQUIRED' }),
+  ]);
   const rooms = db.collection(`teams/${teamId}/conversations`);
-  assert.equal((await rooms.where('memberUids', '==', [alice.uid, hidden.uid]).get()).size, 1);
-  await execute(command({ conversationId: id, text: 'From Alice' }), alice);
-  await execute(command({ conversationId: id, messageId: 'message02', changeId: 'change002', text: 'From Hidden' }), hidden);
-  for (const actor of [alice, hidden]) {
-    const result = await execute({ action: 'history', ...scope, conversationId: id }, actor);
-    assert.deepEqual(result.messages.map(row => row.text).sort(), ['From Alice', 'From Hidden']);
-  }
-  assert.deepEqual(await open(hidden, alice, 'proposed-retry'), { conversationId: id, lastSeq: 2 });
-  assert.notEqual(id, teamDirectId('other-team', alice.uid, hidden.uid));
-  assert.notEqual(id, conversationId);
+  assert.equal((await rooms.where('kind', '==', 'dm').get()).size, 0);
+  const id = teamDirectId(teamId, alice.uid, hidden.uid);
   const reserved = { action: 'create', ...scope, conversationId: id, kind: 'channel', title: 'Other room', participantUids: [alice.uid, hidden.uid] };
   await assert.rejects(execute(reserved, alice), { status: 400 });
 });

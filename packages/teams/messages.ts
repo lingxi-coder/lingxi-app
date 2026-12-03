@@ -1,5 +1,4 @@
 import type { ChannelCommand, ChannelPosting } from './channel-settings.js';
-import { teamDirectId } from './dm-id.js';
 import type { MentionEntity } from './mentions.js';
 import type { ResourceRef } from './dataset-resource.js';
 import type { TeamVisualization } from './visualization.js';
@@ -734,15 +733,11 @@ export class TeamMessaging {
   }
   async create(kind: TeamConversation['kind'], title: string, participantUids: string[], sharedBotIds: string[] = []) {
     if (this.closed) throw new Error('INVALID_SESSION');
-    if (sharedBotIds.length > 8 || new Set(sharedBotIds).size !== sharedBotIds.length || (kind === 'dm' && sharedBotIds.length)
+    if (kind === 'dm') throw new Error('FRIEND_REQUIRED');
+    if (sharedBotIds.length > 8 || new Set(sharedBotIds).size !== sharedBotIds.length
       || (kind === 'bot_dm' && (sharedBotIds.length !== 1 || participantUids.length !== 1))) throw new Error('INVALID_BOT_TARGET');
-    if (kind === 'dm' && (participantUids.length !== 2 || new Set(participantUids).size !== 2 || !participantUids.includes(this.uid)))
-      throw new Error('INVALID_INPUT');
-    const conversationId = kind === 'dm'
-      ? await teamDirectId(this.scope.teamId, participantUids[0]!, participantUids[1]!)
-      : crypto.randomUUID();
-    if (this.closed) throw new Error('INVALID_SESSION');
-    const command: CreationCommand = sharedBotIds.length && kind !== 'dm'
+    const conversationId = crypto.randomUUID();
+    const command: CreationCommand = sharedBotIds.length
       ? executionCommand(this.scope, 'createConversation', { conversationId, kind, title, participantUids: [...participantUids], sharedBotIds: [...sharedBotIds] })
       : { action: 'create', ...this.scope, conversationId, kind, title, participantUids: [...participantUids] };
     await this.commit(old => { if (old.creation) throw new Error('CREATION_PENDING'); return { ...old, creation: { command } }; });

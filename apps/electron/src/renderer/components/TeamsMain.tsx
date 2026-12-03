@@ -32,12 +32,13 @@ const ChannelJoinDialog = lazy(() => import('../../../../../packages/teams/Chann
  */
 export function TeamsMain({ teams, friends, locale, settings, details, drawer, services, inboxTarget, notificationTarget, sharedPost, onExitPost,
   channelInvite, channelInviteVisible, channelTeamCode, isCurrentChannelInvite, onChannelInviteHandled, onChannelInviteDismissed,
-  onChannelTeamCodeUsed, onResumeChannelInvite, onCloseServices, onVisibleService }: { teams: UseTeams; friends: UseFriends; locale: string;
+  onChannelTeamCodeUsed, onResumeChannelInvite, onCloseServices, onVisibleService, onOpenFriendChat }: { teams: UseTeams; friends: UseFriends; locale: string;
   settings: TeamsPanel;
   details: TeamsPanel;
   drawer: TeamsDrawer;
   inboxTarget?: { serviceId: string; sessionId: string };
   onVisibleService?: HostedServicesProps['onVisibleSession'];
+  onOpenFriendChat?(): void;
   notificationTarget?: InboxNoticeTarget;
   sharedPost?: ChannelPostTarget; onExitPost?(): void;
   channelInvite?: ChannelInvite; channelInviteVisible?: boolean; channelTeamCode?: string; isCurrentChannelInvite?(invite: ChannelInvite): boolean;
@@ -128,7 +129,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
           isCurrent={isCurrentChannelInvite ? () => isCurrentChannelInvite(currentChannelInvite) : undefined}
           onClose={dismissChannelInvite} onJoined={onChannelInviteHandled} />
       </Suspense> : null}
-      {addingCurrent && friends.workspace && snapshot.team ? <MemberFriendDialog key={memberScope} workspace={friends.workspace} locale={locale} teamId={snapshot.team.id} member={addingCurrent.member}
+      {addingCurrent && friends.workspace && snapshot.team ? <MemberFriendDialog key={memberScope} workspace={friends.workspace} locale={locale} teamId={snapshot.team.id} member={addingCurrent.member} onOpenChat={onOpenFriendChat}
         renderAvatar={renderTeamAvatar} onClose={() => setAdding(current => current === addingCurrent ? undefined : current)} /> : null}
       {currentInvite && friends.workspace && snapshot.team ? <InviteFriendsDialog key={memberScope} workspace={friends.workspace} locale={locale} team={snapshot.team} members={snapshot.directory}
         renderAvatar={renderTeamAvatar} refreshMembers={() => void workspace.refresh()} onClose={names => { setInviting(undefined); setInvited(names.length ? { scope: memberScope, names } : undefined); }} /> : null}

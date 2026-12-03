@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { PAIR_CONVERSATION_ID } from './team-conversations.mjs';
 import { messageMentionRecipients } from './team-mentions.mjs';
 export const DAY = 86400000;
-export const messageUnreadJobID = 'messageUnread';
+export const messageUnreadJobID = 'privateChatUnread';
 export const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const cursor = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const generation = cursor.positive();
@@ -190,7 +191,8 @@ export const capped = n => Math.min(100, Math.max(0, n));
 export const attention = r => !!r && (!!r.attentionKind || r.mentionCount > 0 || r.pendingActionCount > 0);
 export const unread = r => !!r && (r.manualUnread || r.unreadCount > 0);
 export const badge = r => Boolean(r && !r.archived && (unread(r) || attention(r)));
-export const messageCategories = ['friend', 'team', 'service'];
+export const isPrivateChatRow = row => row?.category === 'friend' && row.ref?.kind === 'team' &&
+  row.ref.conversationId === PAIR_CONVERSATION_ID && (row.conversationKind === undefined || row.conversationKind === 'dm');
 export const shard = key => String(parseInt(digest(key).slice(0, 2), 16) % 16);
 export const deny = (status, code) => {
   throw Object.assign(new Error(code), { status, code });

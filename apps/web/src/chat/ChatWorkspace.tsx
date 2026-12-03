@@ -176,7 +176,7 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
 
   let pane: ReactNode;
   if (target.kind === 'messages') pane = apis
-    ? <SignedInInbox key={user.uid} shared={apis.messages} user={user} locale={locale} title={zh ? '消息' : 'Messages'} projects={false} />
+    ? <SignedInInbox key={user.uid} shared={apis.messages} user={user} locale={locale} title={zh ? '私聊' : 'Private chats'} projects={false} />
     : null;
   else if (target.kind === 'notifications') pane = notifications
     ? <NotificationCenter controller={notifications} locale={locale} onOpen={openNotice}

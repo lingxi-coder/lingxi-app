@@ -2726,7 +2726,7 @@
     <string name="mobile_bots_chats_failed">チャットを読み込めませんでした。もう一度お試しください。</string>
     <string name="mobile_bots_chats_loading">チャットを読み込んでいます…</string>
     <string name="teams_group_channels">チャンネル</string>
-    <string name="teams_group_direct">ダイレクトメッセージ</string>
+    <string name="teams_group_direct">グループチャット</string>
     <string name="teams_group_bot_chats">Bot とのチャット</string>
     <string name="teams_section_expand">展開</string>
     <string name="teams_section_collapse">折りたたむ</string>
@@ -2828,7 +2828,7 @@
     <string name="teams_clip_message">LingXi チームのメッセージ</string>
     <string name="teams_invite_role">参加時のロール</string>
     <string name="teams_invite_invalid">LingXi の招待リンクまたは 32 文字のコードを貼り付けてください。</string>
-    <string name="teams_new_message_title">新しいメッセージ</string>
+    <string name="teams_new_message_title">新しいグループ</string>
     <string name="teams_new_channel_title">新しいチャンネル</string>
     <string name="teams_new_bot_title">Bot とチャット</string>
     <string name="teams_new_channel_name">チャンネル名</string>
@@ -3332,7 +3332,7 @@
     <string name="notifications_unavailable">無効</string>
     <string name="notifications_unseen">未確認</string>
     <string name="notifications_unseen_count">未確認 %1$d 件</string>
-    <string name="inbox_title">メッセージ</string>
+    <string name="inbox_title">個人チャット</string>
     <string name="inbox_badge_one_fmt">%1$d 件の会話に対応が必要です</string>
     <string name="inbox_badge_other_fmt">%1$d 件の会話に対応が必要です</string>
     <string name="inbox_assistant">アシスタント</string>

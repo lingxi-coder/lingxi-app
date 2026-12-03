@@ -29696,6 +29696,40 @@
         }
       }
     },
+    "drawer_cron": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排程任務"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cron"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定期タスク"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "예약 작업"
+          }
+        }
+      }
+    },
     "drawer_cron_new_results %lld": {
       "localizations": {
         "zh-Hans": {
@@ -29930,146 +29964,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "아직 실제 프로젝트 작업 공간이 없습니다"
-          }
-        }
-      }
-    },
-    "drawer_teams_home": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "团队主页"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Teams home"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "團隊主頁"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "チームホーム"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "팀 홈"
-          }
-        }
-      }
-    },
-    "drawer_remote_controllers": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "远程控制器"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote Controllers"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "遠端控制器"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "リモートコントローラー"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "원격 컨트롤러"
-          }
-        }
-      }
-    },
-    "drawer_cron": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "定时任务"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cron"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "排程任務"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "定期タスク"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "예약 작업"
-          }
-        }
-      }
-    },
-    "drawer_notification": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通知"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Notification"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通知"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通知"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "알림"
           }
         }
       }
@@ -30652,6 +30546,40 @@
         }
       }
     },
+    "drawer_notification": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notification"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "알림"
+          }
+        }
+      }
+    },
     "drawer_open_sidebar_a11y": {
       "localizations": {
         "zh-Hans": {
@@ -31090,6 +31018,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "다시 가져오기"
+          }
+        }
+      }
+    },
+    "drawer_remote_controllers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程控制器"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遠端控制器"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Controllers"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リモートコントローラー"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원격 컨트롤러"
           }
         }
       }
@@ -31736,6 +31698,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Code"
+          }
+        }
+      }
+    },
+    "drawer_teams_home": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队主页"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "團隊主頁"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teams home"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チームホーム"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팀 홈"
           }
         }
       }
@@ -42047,31 +42043,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "消息"
+            "value": "私聊"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "訊息"
+            "value": "私聊"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Messages"
+            "value": "Private chats"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "メッセージ"
+            "value": "個人チャット"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "메시지"
+            "value": "개인 채팅"
           }
         }
       }
@@ -115873,31 +115869,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "私信"
+            "value": "群聊"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "私訊"
+            "value": "群聊"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Direct messages"
+            "value": "Group chats"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ダイレクトメッセージ"
+            "value": "グループチャット"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "개인 메시지"
+            "value": "그룹 채팅"
           }
         }
       }
@@ -120679,31 +120675,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "新建私信"
+            "value": "新建群聊"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "新增私訊"
+            "value": "建立群聊"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "New message"
+            "value": "New group"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "新しいメッセージ"
+            "value": "新しいグループ"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "새 메시지"
+            "value": "새 그룹"
           }
         }
       }
@@ -124997,31 +124993,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "职责已变更，请核对最新权限后再保存。"
+            "value": "职责已变更。请重新打开编辑器，查看最新权限。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "職責已變更，請核對最新權限後再儲存。"
+            "value": "職責已變更。請重新開啟編輯器，查看最新權限。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "These duties have changed. Review the latest permissions before saving."
+            "value": "These duties have changed. Reopen the editor to review the latest permissions."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "権限設定が変更されました。最新の権限を確認してから保存してください。"
+            "value": "権限設定が変更されました。編集画面を開き直して最新の権限を確認してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "역할 권한이 변경되었습니다. 최신 권한을 확인한 후 저장하세요."
+            "value": "역할 권한이 변경되었습니다. 편집기를 다시 열어 최신 권한을 확인하세요."
           }
         }
       }

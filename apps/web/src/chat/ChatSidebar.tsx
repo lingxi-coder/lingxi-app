@@ -131,9 +131,9 @@ export function ChatSidebar(props: ChatSidebarProps) {
     <button type="button" className="chat-side-new" onClick={props.onNewChat}><IconChat width={18} height={18} />{t('New chat', '开启新对话')}</button>
     <div className="chat-side-destinations">
       <button type="button" className="chat-side-row" aria-current={target.kind === 'messages' ? 'page' : undefined}
-        aria-label={messageBadge > 0 ? t(`Messages, ${messageBadge} unread`, `消息，${messageBadge} 条未读`) : undefined}
+        aria-label={messageBadge > 0 ? t(`Private chats, ${messageBadge} unread`, `私聊，${messageBadge} 条未读`) : undefined}
         onClick={() => props.onOpen('/inbox')}>
-        {t('Messages', '消息')}
+        {t('Private chats', '私聊')}
         {messageBadge > 0 ? <span className="chat-side-unread" aria-hidden="true">{messageBadge}</span> : null}
       </button>
       <button type="button" className="chat-side-row" aria-current={target.kind === 'notifications' ? 'page' : undefined} onClick={() => props.onOpen('/notifications')}>

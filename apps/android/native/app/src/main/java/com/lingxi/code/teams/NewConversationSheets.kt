@@ -35,9 +35,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -156,7 +153,7 @@ internal fun JoinTeamSheet(uid: String, prefill: String, busy: Boolean, error: S
 }
 
 /**
- * New message (dm or group), new channel and message a Bot, with the rules of the Desktop `NewConversationDialog`.
+ * New group, new channel and message a Bot, with the rules of the Desktop `NewConversationDialog`.
  * [mode] is `newMessage`, `newChannel` or `newBot`. Everything is disabled offline.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -169,8 +166,6 @@ internal fun NewConversationSheet(
     val others = members.filter { it.uid != uid }
     val conversations = messaging.cache?.conversations.orEmpty()
     val usableBots = messaging.bots.filter { it.selectable }
-    var group by rememberSaveable { mutableStateOf(false) }
-    var peer by rememberSaveable { mutableStateOf("") }
     var people by rememberSaveable { mutableStateOf(setOf<String>()) }
     var sharedBotIds by rememberSaveable { mutableStateOf(setOf<String>()) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -184,17 +179,11 @@ internal fun NewConversationSheet(
             }
             else -> {
                 val channel = mode == "newChannel"
-                if (!channel) {
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        SegmentedButton(selected = !group, onClick = { group = false }, shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text(stringResource(R.string.teams_conversation_dm)) }
-                        SegmentedButton(selected = group, onClick = { group = true }, shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text(stringResource(R.string.teams_conversation_group)) }
-                    }
-                }
                 if (channel) OutlinedTextField(value = name, onValueChange = { if (it.length <= 120) name = it }, singleLine = true, label = { Text(stringResource(R.string.teams_new_channel_name)) }, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
-                if (!channel && group) OutlinedTextField(value = name, onValueChange = { if (it.length <= 120) name = it }, singleLine = true, label = { Text(stringResource(R.string.teams_new_group_name_optional)) }, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
+                else OutlinedTextField(value = name, onValueChange = { if (it.length <= 120) name = it }, singleLine = true, label = { Text(stringResource(R.string.teams_new_group_name_optional)) }, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
                 if (others.isEmpty()) Text(stringResource(R.string.teams_new_no_members), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(stringResource(if (!channel && !group) R.string.teams_new_to else R.string.teams_members), Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge)
-                // A picker row is one element with the control's role and state (radio for one person, checkbox for several); the control inside is only its picture.
+                Text(stringResource(R.string.teams_members), Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge)
+                // Expose a single checkbox to accessibility for each person.
                 others.forEach { member ->
                     val memberName = member.displayName.ifEmpty { stringResource(R.string.teams_member) }
                     val chooseMember: (Boolean) -> Unit = { people = if (it) people + member.uid else people - member.uid }
@@ -204,67 +193,52 @@ internal fun NewConversationSheet(
                         }
                         return@forEach
                     }
-                    val single = !group
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp).then(
-                            if (single) Modifier.selectable(selected = peer == member.uid, role = Role.RadioButton, onClick = { peer = member.uid })
-                            else Modifier.toggleable(value = member.uid in people, role = Role.Checkbox, onValueChange = chooseMember),
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                            value = member.uid in people, role = Role.Checkbox, onValueChange = chooseMember,
                         ),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (single) RadioButton(selected = peer == member.uid, onClick = null)
-                        else Checkbox(checked = member.uid in people, onCheckedChange = null)
+                        Checkbox(checked = member.uid in people, onCheckedChange = null)
                         PersonAvatar(member.uid, member.displayName, 24.dp)
                         Text(memberName, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (channel || group) {
-                    if (usableBots.isNotEmpty()) {
-                        Text(stringResource(R.string.teams_new_participating_bots), Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge)
-                        usableBots.forEach { bot ->
-                            val chosen = bot.sharedBotId in sharedBotIds
-                            val pickable = chosen || sharedBotIds.size < TeamsComposeLogic.MAX_TARGETS
-                            val chooseBot: (Boolean) -> Unit = { sharedBotIds = if (it) sharedBotIds + bot.sharedBotId else sharedBotIds - bot.sharedBotId }
-                            if (channel) {
-                                ChannelParticipantRow(bot.name, chosen, pickable, chooseBot) {
-                                    BotAvatar(bot.avatarId, 24.dp)
-                                }
-                                return@forEach
-                            }
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
-                                    value = chosen, enabled = pickable, role = Role.Checkbox,
-                                    onValueChange = chooseBot,
-                                ),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Checkbox(checked = chosen, enabled = pickable, onCheckedChange = null)
+                if (usableBots.isNotEmpty()) {
+                    Text(stringResource(R.string.teams_new_participating_bots), Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge)
+                    usableBots.forEach { bot ->
+                        val chosen = bot.sharedBotId in sharedBotIds
+                        val pickable = chosen || sharedBotIds.size < TeamsComposeLogic.MAX_TARGETS
+                        val chooseBot: (Boolean) -> Unit = { sharedBotIds = if (it) sharedBotIds + bot.sharedBotId else sharedBotIds - bot.sharedBotId }
+                        if (channel) {
+                            ChannelParticipantRow(bot.name, chosen, pickable, chooseBot) {
                                 BotAvatar(bot.avatarId, 24.dp)
-                                Text(bot.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                            return@forEach
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                                value = chosen, enabled = pickable, role = Role.Checkbox,
+                                onValueChange = chooseBot,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Checkbox(checked = chosen, enabled = pickable, onCheckedChange = null)
+                            BotAvatar(bot.avatarId, 24.dp)
+                            Text(bot.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    if (sharedBotIds.isNotEmpty()) Text(stringResource(R.string.teams_new_bot_owner_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (sharedBotIds.isNotEmpty()) Text(stringResource(R.string.teams_new_bot_owner_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val chosenSharedBotIds = sharedBotIds.sorted()
-                val valid = when {
-                    channel -> name.isNotBlank() && people.size + sharedBotIds.size >= 1
-                    group -> people.size + sharedBotIds.size >= 1 && (people.isNotEmpty() || name.isNotBlank())
-                    else -> peer.isNotEmpty()
-                }
+                val valid = people.size + sharedBotIds.size > 0 && (name.isNotBlank() || !channel && people.isNotEmpty())
                 Button(
                     enabled = online && valid,
                     onClick = {
-                        when {
-                            channel -> onCreate("channel", name.trim(), people.sorted(), chosenSharedBotIds)
-                            group -> onCreate("group", name.trim().ifEmpty { TeamsListLogic.defaultConversationTitle(people.sorted(), members, uid) }, people.sorted(), chosenSharedBotIds)
-                            else -> {
-                                val existing = TeamsListLogic.findDm(conversations, uid, peer)
-                                if (existing != null) onOpen(existing.id) else onCreate("dm", TeamsListLogic.defaultConversationTitle(listOf(peer), members, uid), listOf(peer), emptyList())
-                            }
-                        }
+                        val groupName = name.trim().ifEmpty { TeamsListLogic.defaultConversationTitle(people.sorted(), members, uid) }
+                        onCreate(if (channel) "channel" else "group", groupName, people.sorted(), chosenSharedBotIds)
                     },
-                ) { Text(stringResource(when { channel -> R.string.teams_new_create_channel; group -> R.string.teams_new_create_group; else -> R.string.teams_new_open_dm })) }
+                ) { Text(stringResource(if (channel) R.string.teams_new_create_channel else R.string.teams_new_create_group)) }
             }
         }
     }

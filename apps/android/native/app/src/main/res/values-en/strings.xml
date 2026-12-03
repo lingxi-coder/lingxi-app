@@ -2726,7 +2726,7 @@
     <string name="mobile_bots_chats_failed">Couldn’t load the chats. Try again.</string>
     <string name="mobile_bots_chats_loading">Loading chats…</string>
     <string name="teams_group_channels">Channels</string>
-    <string name="teams_group_direct">Direct messages</string>
+    <string name="teams_group_direct">Group chats</string>
     <string name="teams_group_bot_chats">Bot chats</string>
     <string name="teams_section_expand">Expand</string>
     <string name="teams_section_collapse">Collapse</string>
@@ -2828,7 +2828,7 @@
     <string name="teams_clip_message">LingXi team message</string>
     <string name="teams_invite_role">Role when joining</string>
     <string name="teams_invite_invalid">Paste a LingXi invite link or the 32-character code.</string>
-    <string name="teams_new_message_title">New message</string>
+    <string name="teams_new_message_title">New group</string>
     <string name="teams_new_channel_title">New channel</string>
     <string name="teams_new_bot_title">Message a Bot</string>
     <string name="teams_new_channel_name">Channel name</string>
@@ -3332,7 +3332,7 @@
     <string name="notifications_unavailable">Unavailable</string>
     <string name="notifications_unseen">Unseen</string>
     <string name="notifications_unseen_count">%1$d unseen</string>
-    <string name="inbox_title">Messages</string>
+    <string name="inbox_title">Private chats</string>
     <string name="inbox_badge_one_fmt">%1$d conversation needs attention</string>
     <string name="inbox_badge_other_fmt">%1$d conversations need attention</string>
     <string name="inbox_assistant">Assistant</string>

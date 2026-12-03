@@ -205,7 +205,7 @@ struct TeamsTab: View {
     @ToolbarContentBuilder private var teamsNavigationButton: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             if tabs.teamsFromMessages {
-                Button("session_details_messages", systemImage: "chevron.backward") { navigation.userSelectedTab(.chats) }
+                Button("inbox_title", systemImage: "chevron.backward") { navigation.userSelectedTab(.chats) }
                     .accessibilityIdentifier("teams.back.messages")
             } else {
                 MainDrawerButton()

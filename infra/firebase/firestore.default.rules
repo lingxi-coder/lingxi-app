@@ -25,7 +25,9 @@ service cloud.firestore {
         && exists(memberPath(tid, request.auth.uid));
     }
     function inConversation(tid, cid) {
-      return isMember(tid) && request.auth.uid in get(convPath(tid, cid)).data.memberUids;
+      let chat = get(convPath(tid, cid)).data;
+      return isMember(tid) && request.auth.uid in chat.memberUids
+        && (chat.kind != 'dm' || (cid == 'friend_chat' && get(teamPath(tid)).data.kind == 'pair'));
     }
     function maySpeak(tid, cid) {
       let c = get(convPath(tid, cid)).data;

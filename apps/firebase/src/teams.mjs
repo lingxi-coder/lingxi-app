@@ -3,7 +3,7 @@ import { retireTeamVisualizations } from './team-visualization-storage.mjs';
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { TeamConversationError, conversationRecord } from './team-conversations.mjs';
+import { PAIR_CONVERSATION_ID, TeamConversationError, conversationRecord } from './team-conversations.mjs';
 import { ChannelError, retireChannelGeneration } from './channel-settings.mjs';
 import { TeamMessagesStore, TeamMessageError } from './team-messages.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
@@ -145,7 +145,7 @@ export async function reconcileTeamMembershipCleanups(db, limit = cleanupReconci
 }
 /** A friendship is a hidden two-person `kind: 'pair'` team (docs/FRIENDS.md). Its id space is reserved, so no client can occupy one. */
 export const PAIR_PREFIX = 'f_';
-export const PAIR_CONVERSATION_ID = 'friend_chat';
+export { PAIR_CONVERSATION_ID };
 const PAIR_NAME = 'Friends';
 export function displayName(user) {
   return typeof user.name === 'string' && user.name.trim() ? user.name.trim().slice(0, 80) : 'Member';

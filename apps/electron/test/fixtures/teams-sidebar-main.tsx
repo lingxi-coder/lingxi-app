@@ -45,7 +45,7 @@ const lastMessage = (id: string, seq: number, minutes: number, preview: string, 
 fake.conversations.set('team-aaaa', [
   conversation('chan-general', { title: 'general', participants: ['user:alice', 'user:bob', sharedBotIdentity], lastSeq: 7, lastReadSeq: 3, lastMessage: lastMessage('message-7', 7, 20, 'Ship it', 'bob') }),
   conversation('chan-design', { title: 'design', participants: ['user:alice', 'user:bob'], lastSeq: 2, lastReadSeq: 2, lastMessage: lastMessage('d-2', 2, 300, 'Mockups are in the folder', 'bob') }),
-  conversation('dm-bob', { kind: 'dm', title: 'Alice, Bob', participants: ['user:alice', 'user:bob'], lastSeq: 1, lastReadSeq: 1, lastMessage: lastMessage('dm-1', 1, 10, 'Lunch?', 'alice') }),
+  conversation('lunch-group', { kind: 'group', title: 'Lunch group', participants: ['user:alice', 'user:bob'], lastSeq: 1, lastReadSeq: 1, lastMessage: lastMessage('dm-1', 1, 10, 'Lunch?', 'alice') }),
   conversation('bot-chat', { kind: 'bot_dm', title: 'Fixture Bot', participants: ['user:alice', sharedBotIdentity], lastSeq: 2, lastReadSeq: 2,
     lastMessage: { id: 'b-2', seq: 2, at: ago(90), preview: 'Done: the summary is ready', author: { kind: 'shared_bot', sharedBotId: ownerBot.sharedBotId, displayName: ownerBot.name } } }),
 ]);
@@ -79,7 +79,7 @@ fake.threads.set('chan-general', [
   message(6, { text: 'Summary: three items are open and one is blocked.', author: { kind: 'shared_bot', sharedBotId: ownerBot.sharedBotId, displayName: ownerBot.name }, createdAt: ago(25) }),
   message(7, { text: 'Ship it', createdAt: ago(20) }),
 ]);
-fake.threads.set('dm-bob', [message(1, { id: 'dm-1', text: 'Lunch?', author: { kind: 'user', uid: 'alice' }, createdAt: ago(10) })]);
+fake.threads.set('lunch-group', [message(1, { id: 'dm-1', text: 'Lunch?', author: { kind: 'user', uid: 'alice' }, createdAt: ago(10) })]);
 
 const calls: unknown[][] = [];
 const friends = new FakeFriends();
@@ -162,8 +162,6 @@ fake.execute = async command => {
   return baseExecute(command);
 };
 
-let pauseNextTeamList = false;
-if (collaborationRouting) (window as any).pauseNextTeamList = () => { pauseNextTeamList = true; };
 const desktopTeams = {
   localBots: async () => [],
   selectSharedFiles: async () => [],
@@ -175,10 +173,6 @@ const desktopTeams = {
     keepAwake: false, onBattery: false, decisionConfigured: false, isolationAvailable: true,
   }),
   list: async () => {
-    if (pauseNextTeamList) {
-      pauseNextTeamList = false;
-      await new Promise<void>(resolve => { (window as any).resumeTeamList = resolve; });
-    }
     return fake.api.list();
   },
   detail: async (_uid: string, teamId: string) => fake.api.detail(teamId),

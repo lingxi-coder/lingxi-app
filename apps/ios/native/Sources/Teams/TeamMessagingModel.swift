@@ -319,7 +319,7 @@ final class TeamMessagingModel {
                             let data = doc.data().filter { Self.conversationFields.contains($0.key) }
                             return try TeamsPointerParser.parseConversation(id: doc.documentID, data: data, lastReadSeq: 0, millis: Self.milliseconds)
                                 .merging(previous[doc.documentID])
-                        }
+                        }.filter { $0.kind != "dm" || self.teamId.hasPrefix("f_") && $0.id == FriendsLogic.chatConversationID }
                     } catch {
                         // A conversation that breaks the stored contract is never shown half-parsed: the team's
                         // listeners stop with INVALID_DATA, as on Desktop.
@@ -1040,18 +1040,10 @@ final class TeamMessagingModel {
     @discardableResult
     func create(kind: String, title: String, uids: [String], sharedBotIds: [String] = [], id requestedID: String? = nil) async throws -> String {
         guard active, !revoked else { throw TeamMessageFailure(code: "INVALID_SESSION") }
+        guard kind != "dm" else { throw TeamMessageFailure(code: "FRIEND_REQUIRED") }
         guard TeamBotSelection.unavailable(Set(sharedBotIds), cards: bots).isEmpty else { throw TeamMessageFailure(code: "BOT_USE_REQUIRED") }
-        let id: String, participants: [String]
-        if kind == "dm" {
-            guard uids.count == 1, let peer = uids.first, !uid.utf8.elementsEqual(peer.utf8), sharedBotIds.isEmpty else {
-                throw TeamMessageFailure(code: "INVALID_INPUT")
-            }
-            id = TeamsListLogic.directID(team: teamId, uid, peer)
-            participants = [uid, peer]
-        } else {
-            id = requestedID ?? UUID().uuidString
-            participants = Array(Set([uid] + uids)).sorted()
-        }
+        let id = requestedID ?? UUID().uuidString
+        let participants = Array(Set([uid] + uids)).sorted()
         let intent = TeamMessageCreation(teamId: teamId, generation: generation, conversationId: id, kind: kind, title: title, participantUids: participants, sharedBotIds: sharedBotIds.isEmpty ? nil : sharedBotIds.sorted())
         try await commit { value in guard value.creation == nil else { throw TeamMessageFailure(code: "CREATION_PENDING") }; value.creation = intent }
         select(id)

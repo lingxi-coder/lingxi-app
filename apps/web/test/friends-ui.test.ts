@@ -767,13 +767,13 @@ scenario('a Team member can be added as a friend from their row, with the proof 
   const added: TeamMember[] = [];
   const page = await mount(workspace, snapshot => createElement(TeamSettingsPage as never, { workspace, snapshot, locale: 'en', initialSection: 'members', onClose() {}, onOpenChat() {}, onAddFriend: (member: TeamMember) => added.push(member) } as never));
   context.after(() => page.unmount());
-  const buttons = page.find(node => node.type === 'button' && textOf(node) === 'Add friend');
+  const buttons = page.find(node => node.type === 'button' && textOf(node) === 'View profile');
   assert.equal(buttons.length, 2, 'every member but me');
   await page.click(buttons[0]!);
   assert.deepEqual(added.map(member => member.uid), ['bob']);
   const without = await mount(workspace, snapshot => createElement(TeamSettingsPage as never, { workspace, snapshot, locale: 'en', initialSection: 'members', onClose() {}, onOpenChat() {} } as never));
   context.after(() => without.unmount());
-  assert.equal(without.find(node => node.type === 'button' && textOf(node) === 'Add friend').length, 0, 'a host that has no Friends offers nothing');
+  assert.equal(without.find(node => node.type === 'button' && textOf(node) === 'View profile').length, 0, 'a host that has no Friends offers nothing');
 });
 
 scenario('the member dialog looks the member up by team and uid and requests through the team; a member who is a friend says so', async context => {
@@ -793,9 +793,12 @@ scenario('the member dialog looks the member up by team and uid and requests thr
   await page.click(page.button('Close')); assert.equal(closed, 1);
 
   fake.lookup({ uid: 'bob', relation: 'friends' });
-  const known = await mount(workspace, view(workspace, MemberFriendDialog, { teamId: 'team-aaaa', member: { uid: 'bob', displayName: 'Bob' }, onClose: () => undefined })); context.after(() => known.unmount());
+  let opened = '';
+  const known = await mount(workspace, view(workspace, MemberFriendDialog, { teamId: 'team-aaaa', member: { uid: 'bob', displayName: 'Bob' }, onOpenChat: (uid: string) => { opened = uid; }, onClose: () => undefined })); context.after(() => known.unmount());
   await until(() => fake.commands.filter(command => command.action === 'lookup').length === 2, 'the second lookup'); await known.during(() => undefined);
   assert.ok(known.text().includes('Already friends'));
+  await known.click(known.button('Open chat'));
+  assert.equal(opened, 'bob');
 });
 
 // ── Team invitations (D27, D30) ──

@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { archivedChannelKind, channelDuties } from './team-duties.mjs';
 import { sharedBotPermits } from './team-execution-contract.mjs';
 
+export const PAIR_CONVERSATION_ID = 'friend_chat';
+
 const segment = z.string().min(1).max(128).regex(/^[^/\u0000-\u001f\u007f]+$/u);
 const id = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
 // Team paths and UIDs exclude NUL. All clients sort raw UID strings by UTF-16 code units.
@@ -91,8 +93,8 @@ export async function createTeamConversation(db, input) {
   const { memberUids, requestDigest, record } = conversationRecord({ kind: args.kind, title: args.title,
     participants: args.participants, callerUid: args.callerUid });
   const team = db.doc(`teams/${args.teamId}`);
-  if (args.kind !== 'dm') requireUnreservedId(args.conversationId);
-  const conversationId = args.kind === 'dm' ? teamDirectId(team.id, memberUids[0], memberUids[1]) : args.conversationId;
+  const conversationId = args.conversationId;
+  if (args.kind !== 'dm') requireUnreservedId(conversationId);
   const conversation = team.collection('conversations').doc(conversationId);
   return db.runTransaction(async transaction => {
     const [teamSnapshot, existing, ...snapshots] = await transaction.getAll(team, conversation,
@@ -106,13 +108,10 @@ export async function createTeamConversation(db, input) {
     if (snapshots[memberUids.indexOf(args.callerUid)].data().generation !== args.callerGeneration) {
       throw new TeamConversationError(409, 'Stale membership', 'STALE_MEMBERSHIP');
     }
+    if (args.kind === 'dm') throw new TeamConversationError(403, 'Open the private chat through an accepted friendship', 'FRIEND_REQUIRED');
     if (existing.exists) {
       const previous = existing.data();
-      const matches = args.kind === 'dm'
-        ? previous.kind === 'dm' && Array.isArray(previous.participants) && previous.participants.length === 2
-          && record.participants.every(person => previous.participants.includes(person))
-        : previous.kind !== archivedChannelKind && previous.requestDigest === requestDigest;
-      if (!matches)
+      if (previous.kind === archivedChannelKind || previous.requestDigest !== requestDigest)
         throw new TeamConversationError(409, 'Conversation identity conflict');
       return { conversationId, record: previous };
     }

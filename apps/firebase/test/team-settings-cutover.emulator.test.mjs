@@ -148,10 +148,10 @@ test('cutover resumes retired inbox descendants and badge history from the same 
   await Promise.all([
     root.set({ kind: 'ordinary', state: 'active' }),
     account.set({ displayName: 'Keep account' }),
-    inbox.set({ ...emptyRow(ref), unreadCount: 2, messageUnreadContribution: 2 }),
+    inbox.set({ ...emptyRow(ref), unreadCount: 2 }),
     notice.set(teamNotification), friendNotice.set(friendNotification), receipt.set({ delivered: true }),
     notificationBadge.set({ count: 2, revision: 7, changes: [friendChange, teamChange] }),
-    inboxBadge.set({ count: 2, messageUnreadCount: 5 }),
+    inboxBadge.set({ count: 2, privateChatUnreadCount: 3 }),
     inboxSignal.set({ revision: 4, changes: [friendSignal] }),
   ]);
 
@@ -182,7 +182,7 @@ test('cutover resumes retired inbox descendants and badge history from the same 
   assert.equal((await checkpoint.get()).exists, false);
   assert.equal((await tombstone.get()).exists, false);
   assert.deepEqual((await notificationBadge.get()).data(), { count: 1, revision: 10, changes: [friendChange] });
-  assert.deepEqual((await inboxBadge.get()).data(), { count: 1, messageUnreadCount: 3 });
+  assert.deepEqual((await inboxBadge.get()).data(), { count: 1, privateChatUnreadCount: 3 });
   assert.deepEqual((await inboxSignal.get()).data(), {
     revision: 6, historyFloor: 6, teamUnreadRevision: 3, changes: [friendSignal],
   });

@@ -46,7 +46,7 @@ try {
   await win.loadURL(url);
   await wait(`document.querySelector('${rail('Bots')}')`);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
-    ['Messages', 'Projects', 'Bots', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
+    ['Private chats', 'Projects', 'Bots', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
   assert.equal(await run(`document.querySelector('.desktop-rail-divider').previousElementSibling.getAttribute('aria-label')`), 'Datasets');
   assert.deepEqual(await marked(), ['Projects']);
   assert.equal(await shown('.sidebar-new-chat'), true);
@@ -425,7 +425,7 @@ try {
   await wait(`document.querySelector('${rail('Projects')}[aria-current=page]') && document.querySelector('.sidebar-new-chat')`);
   await delay(150);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
-    ['Messages', 'Projects', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
+    ['Private chats', 'Projects', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
   assert.equal(await shown('.bots-page'), false);
   assert.equal((await calls()).filter(call => call[0] === 'updateSettings').length, 0);
   await menuAction('bots');

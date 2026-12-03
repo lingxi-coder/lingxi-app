@@ -118,6 +118,7 @@ scenario('Teams page: a Bot DM and the Bot\'s messages wear the Bot\'s avatar, a
     conversation('dm-bob', { kind: 'dm', title: '', participants: ['user:alice', 'user:bob'], lastSeq: 1, lastReadSeq: 1, lastMessage: { id: 'message-1', seq: 1, at: at(2), preview: 'Hi', author: { kind: 'user', uid: 'bob' } } }),
     conversation('bot-chat', { kind: 'bot_dm', title: 'Fixture Bot', participants: ['user:alice', 'shared_bot:assistant-fixture'], lastSeq: 2, lastReadSeq: 2, lastMessage: { id: 'message-2', seq: 2, at: at(3), preview: 'Hello Alice', author: helper } }),
   ]);
+  fake.threads.set('chan-general', [message(1, { text: 'One', author: { kind: 'user', uid: 'bob' } })]);
   fake.threads.set('bot-chat', [message(1, { text: 'Hi there', createdAt: at(2), author: { kind: 'user', uid: 'alice' } }), message(2, { text: 'Hello Alice', createdAt: at(3), author: helper })]);
   const workspace = new TeamsWorkspace(fake.api, uid, { storage: memoryStorage, environment: new EventTarget(), refreshDelay: 5 });
   context.after(() => workspace.close());
@@ -126,13 +127,10 @@ scenario('Teams page: a Bot DM and the Bot\'s messages wear the Bot\'s avatar, a
   const page = await mount(workspace, current => createElement(TeamsWorkspaceLayout, { teams: { workspace, snapshot: current, signedIn: true }, locale: 'en' } as never)); context.after(() => page.unmount());
   const index = String(agentAvatarIndex('assistant-fixture'));
 
-  // The sidebar: the Bot DM leads with the Bot, the direct message with the person.
+  // The Team sidebar displays its shared Bot conversation.
   let drawn = avatars(page);
   assert.ok(drawn.bots.length >= 1, 'the Bot DM row');
-  assert.ok(drawn.people.length >= 1, 'the direct message row');
   assert.ok(drawn.bots.every(node => classes(node).includes('tw-avatar-custom')), 'a Bot\'s box holds its art');
-  assert.ok(drawn.people.every(node => !classes(node).includes('tw-avatar-custom')), 'a person\'s holds their initials');
-  assert.ok(drawn.people.some(node => textOf(node) === 'B'), 'Bob: the first letter of the name');
   assert.deepEqual([...new Set(drawn.art.map(node => node.props['data-agent-avatar']))].map(String), [index], 'the art of the Bot\'s id');
   assert.equal(drawn.art.length, drawn.bots.length * 2, 'both variants of it, in every Bot\'s box');
   assert.deepEqual([...new Set(drawn.art.map(node => node.props['data-art']))].sort(), ['dark', 'light']);
@@ -147,6 +145,11 @@ scenario('Teams page: a Bot DM and the Bot\'s messages wear the Bot\'s avatar, a
   assert.equal(drawn.art.length, drawn.bots.length * 2);
   assert.ok(drawn.art.every(node => node.props.src === AGENT_AVATARS[Number(index)][node.props['data-art'] as 'light' | 'dark']));
   assert.ok(drawn.art.every(node => node.props.alt === '' && node.props.draggable === false));
+  workspace.selectConversation('chan-general');
+  await until(() => snapshot().messages[0]?.text === 'One', 'the channel message'); await page.during(() => undefined);
+  const people = avatars(page).people;
+  assert.ok(people.some(node => textOf(node) === 'B'), 'the channel message shows Bob’s initial');
+  assert.ok(people.every(node => !classes(node).includes('tw-avatar-custom')));
 });
 
 scenario('Friends page: a Bot in a friend\'s chat wears the Bot\'s avatar, the friend and their requests stay initials', async context => {

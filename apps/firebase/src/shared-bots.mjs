@@ -10,7 +10,7 @@ import { confirmVisualizationDelivery, fail as visualizationError, visualization
 import { isMediaType } from './team-media-format.mjs';
 import { contentPreview, messagePreview } from './team-message-preview.mjs';
 import { channelMessageFields, countPostReply, liveChannelPostRoot, mayPost } from './channel-settings.mjs';
-import { prepareSharedConversation } from './team-conversations.mjs';
+import { PAIR_CONVERSATION_ID, prepareSharedConversation } from './team-conversations.mjs';
 import { effectiveScope, emptyScope, scopeSize, withinPublished } from './bot-scope.mjs';
 import { attachable, cancelUpload, createUpload, finalizeUpload, putUploadParts, readAttachmentParts, revokeAttachment, taskFiles } from './team-attachments.mjs';
 import { approvalMs, approvalOutcome, approveReply, endSuperseded, listHeldReplies, rejectReply, supersedable } from './held-replies.mjs';
@@ -582,6 +582,8 @@ export class SharedBotsStore {
   async conversation(tx, team, id, identity, mustParticipate = false) {
     const ref = team.collection('conversations').doc(id), doc = await tx.get(ref), value = doc.data();
     if (!value?.memberUids?.includes(identity.uid) || (mustParticipate && !value.participants.includes(`user:${identity.uid}`))) deny(403, 'CONVERSATION_REQUIRED');
+    if (team.parent.id === 'teams' && value.kind === 'dm' &&
+      (id !== PAIR_CONVERSATION_ID || (await tx.get(team)).get('kind') !== 'pair')) deny(403, 'FRIEND_REQUIRED');
     return { ref, value };
   }
   async publishChannelMessage({ tx, team, identity, command: { commandId, payload: p }, now, service }) {

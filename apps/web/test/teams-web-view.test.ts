@@ -163,9 +163,9 @@ scenario('useTeamsWorkspace opens a workspace for an account and releases it whe
 const catalog = (locale: string) => JSON.parse(readFileSync(new URL(`../../../resources/translations/${locale}.json`, import.meta.url), 'utf8')) as Record<string, string>;
 /** What a person on each language reads in the layout and on the sign-in card: literal words, so a catalog and a view that share one mistake still fail here. */
 const OWN_WORDS = {
-  'zh-Hant': { home: '團隊 Bot', back: '‹ 會話列表', direct: '私訊', botChats: 'Bot 對話', menu: '團隊成員與設定', loading: '正在載入…', signIn: '登入靈犀團隊', google: '透過 Google 登入', email: '電子郵件' },
-  ja: { home: 'チームの Bot', back: '‹ 会話一覧', direct: 'ダイレクトメッセージ', botChats: 'Bot とのチャット', menu: 'チームのメンバーと設定', loading: '読み込み中…', signIn: 'LingXi チームにサインイン', google: 'Google で続行', email: 'メールアドレス' },
-  ko: { home: '팀 Bot', back: '‹ 대화 목록', direct: '개인 메시지', botChats: 'Bot 대화', menu: '팀 멤버 및 설정', loading: '불러오는 중…', signIn: 'LingXi 팀에 로그인', google: 'Google로 계속하기', email: '이메일' },
+  'zh-Hant': { home: '團隊 Bot', back: '‹ 會話列表', direct: '群聊', botChats: 'Bot 對話', menu: '團隊成員與設定', loading: '正在載入…', signIn: '登入靈犀團隊', google: '透過 Google 登入', email: '電子郵件' },
+  ja: { home: 'チームの Bot', back: '‹ 会話一覧', direct: 'グループチャット', botChats: 'Bot とのチャット', menu: 'チームのメンバーと設定', loading: '読み込み中…', signIn: 'LingXi チームにサインイン', google: 'Google で続行', email: 'メールアドレス' },
+  ko: { home: '팀 Bot', back: '‹ 대화 목록', direct: '그룹 채팅', botChats: 'Bot 대화', menu: '팀 멤버 및 설정', loading: '불러오는 중…', signIn: 'LingXi 팀에 로그인', google: 'Google로 계속하기', email: '이메일' },
 } as const;
 
 for (const [locale, words] of Object.entries(OWN_WORDS)) {

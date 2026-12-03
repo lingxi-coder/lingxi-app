@@ -206,7 +206,7 @@ test('SDK stream: cached metadata, reconnect, old edits/recalls, read marks, gen
   function latestMessages(): Extract<MessageSnapshot, { kind: 'messages' }> | undefined { const last = snapshots.filter((value): value is Extract<MessageSnapshot, { kind: 'messages' }> => value.kind === 'messages').at(-1); return last ? { ...last, messages: view.threads[conversationId]?.messages ?? [] } : undefined; }
   try {
     await root.set({ state: 'active' }); await root.collection('members').doc(uid).set({ generation: 1, role: 'member' });
-    await conversation.set({ kind: 'dm', title: 'Stream fixture', participants: [`user:${uid}`], memberUids: [uid], lastSeq: 125, lastChangeSeq: 125,
+    await conversation.set({ kind: 'group', title: 'Stream fixture', participants: [`user:${uid}`], memberUids: [uid], lastSeq: 125, lastChangeSeq: 125,
       lastMessage: { id: 'message-125', seq: 125, at: new Date('2026-11-02T10:00:00Z'), author: { kind: 'user', uid }, preview: 'Body 125' } });
     const batch = admin.batch();
     for (let i = 1; i <= 125; i++) {

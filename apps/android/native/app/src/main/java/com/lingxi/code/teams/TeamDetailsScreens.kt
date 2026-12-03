@@ -228,8 +228,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.membersSection(
                 Text(teamRoleLabel(member.role), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 // Add friend (docs/FRIENDS-CLIENTS.md D15): every other person; Bots are not members here.
                 if (member.uid != uid) {
-                    if (member.uid in friendUids) Text(stringResource(R.string.friends_relation_friends), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else TextButton(onClick = { onAddFriend(member) }, modifier = Modifier.testTag(TeamsTags.addFriend(member.uid))) { Text(stringResource(R.string.friends_add)) }
+                    TextButton(onClick = { onAddFriend(member) }, modifier = Modifier.testTag(TeamsTags.addFriend(member.uid))) {
+                        Text(stringResource(if (member.uid in friendUids) R.string.friends_open_chat else R.string.friends_add))
+                    }
                 }
             }
             if (managing && member.uid != uid && member.role != "owner" && (team.role == "owner" || team.hasDuty("manageMembers") && member.role == "member")) {

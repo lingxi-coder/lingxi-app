@@ -3,11 +3,14 @@ import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
+import { FRIEND_CHAT } from '../../../../packages/teams/friends';
+import { FriendsService } from '../../src/main/teams/friends';
+import { installFriendsIpc } from '../../src/main/teams/friendsIpc';
 import { TeamsService } from '../../src/main/teams/service';
 import { installTeamsIpc } from '../../src/main/teams/ipc';
 
 const teamId = 'electron-messages', peerUid = 'teams-member', room = 'electron-channel';
-type Method = 'list' | 'detail' | 'execute' | 'messages' | 'historyPage' | 'exchange';
+type Method = 'list' | 'detail' | 'execute' | 'messages' | 'historyPage' | 'exchange' | 'friendProfile' | 'friendAction';
 type Call = (method: Method, ...args: unknown[]) => Promise<any>;
 const replyPrefix = 'DESKTOP_PEER_REPLY ';
 
@@ -107,11 +110,14 @@ async function main() {
   const service = new TeamsService(account, input.config, input.base, input.emulator);
   const window = new BrowserWindow({ show: false, webPreferences: { preload: input.preload, contextIsolation: true, sandbox: true, nodeIntegration: false } });
   const close = installTeamsIpc(service, () => [window]);
+  const closeFriends = installFriendsIpc(new FriendsService(account, service, input.base), () => [window]);
   try {
     await window.loadURL(`${input.base}/probe`);
     await window.webContents.executeJavaScript(readFileSync(input.rendererProbe, 'utf8'));
     const javascript = (name: string, args: unknown[]) => window.webContents.executeJavaScript(`${name}(...${JSON.stringify(args)})`);
     const call: Call = (method, ...args) => {
+      if (method === 'friendProfile') return javascript('window.lingxi.friends.profile', [input.uid]);
+      if (method === 'friendAction') return javascript('window.lingxi.friends.execute', [input.uid, ...args]);
       if (method === 'exchange') return javascript('window.checkTeamExchange', [input.uid, ...args]);
       assert.ok(['list', 'detail', 'execute', 'messages', 'historyPage'].includes(method));
       return javascript(`window.lingxi.teams[${JSON.stringify(method)}]`, [input.uid, ...args]);
@@ -120,25 +126,26 @@ async function main() {
     const peer = openPeer(input);
     try {
       await verifyManagement(call, peer.call, input.uid);
-      const start = { action: 'create', teamId, generation: 1, kind: 'dm' };
-      const [owner, member] = await Promise.all([
-        call('messages', { ...start, conversationId: 'owner-proposed', title: 'Member', participantUids: [input.uid, peerUid] }),
-        peer.call('messages', { ...start, conversationId: 'member-proposed', title: 'Owner', participantUids: [peerUid, input.uid] }),
-      ]);
-      const { conversationId } = owner;
-      assert.equal(conversationId, member.conversationId);
+      await assert.rejects(call('messages', { action: 'create', teamId, generation: 1, kind: 'dm',
+        conversationId: 'owner-proposed', title: 'Member', participantUids: [input.uid, peerUid] }), /FRIEND_REQUIRED/);
+      await Promise.all([call('friendProfile'), peer.call('friendProfile')]);
+      await call('friendAction', { action: 'request', via: 'team', teamId, uid: peerUid, requestId: 'ipc-friend-request' });
+      const accepted = await peer.call('friendAction', { action: 'accept', otherUid: input.uid });
+      assert.equal(accepted.state, 'friends');
+      const pairTeamId: string = accepted.teamId;
+      assert.ok(pairTeamId && pairTeamId !== teamId);
       await assert.rejects(javascript('window.lingxi.teams.messages', ['wrong-account', { action: 'list', teamId, generation: 1 }]));
-      const result = await javascript('window.runTeamMessageProbe', [input.uid, conversationId]);
+      const result = await javascript('window.runTeamMessageProbe', [input.uid, pairTeamId, FRIEND_CHAT]);
       assert.deepEqual(result, { cursor: 3, messageCount: 1, recalled: true, unread: 0, durableRestart: true });
-      for (const [id, label] of [[room, 'channel'], [conversationId, 'direct']]) {
+      for (const [source, id, label] of [[teamId, room, 'channel'], [pairTeamId, FRIEND_CHAT, 'private chat']]) {
         const outbound = 'Owner desktop ' + label, inbound = 'Member desktop ' + label;
-        await call('exchange', teamId, id, null, outbound);
-        await peer.call('exchange', teamId, id, outbound, inbound);
-        await call('exchange', teamId, id, inbound, null);
+        await call('exchange', source, id, null, outbound);
+        await peer.call('exchange', source, id, outbound, inbound);
+        await call('exchange', source, id, inbound, null);
       }
-      console.log('TEAMS_MESSAGES_ELECTRON_PASS: sandboxed production preload/IPC/main, bidirectional Channel and canonical Team DM, renderer IndexedDB restart, send/edit/recall/read and UID binding');
+      console.log('TEAMS_MESSAGES_ELECTRON_PASS: sandboxed production preload/IPC/main, friend request and acceptance, bidirectional Channel and independent private chat, renderer IndexedDB restart, send/edit/recall/read and UID binding');
       await call('execute', { action: 'delete', teamId });
     } finally { await peer.close(); }
-  } finally { close(); window.destroy(); }
+  } finally { closeFriends(); close(); window.destroy(); }
 }
 void main().then(() => app.exit(0), error => { console.error(error); app.exit(1); });

@@ -203,7 +203,7 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
 extension AppTab {
     var menuTitle: LocalizedStringKey {
         switch self {
-        case .chats: "session_details_messages"
+        case .chats: "inbox_title"
         case .projects: "drawer_entry_projects"
         case .friends: "friends_title"
         case .bots: "drawer_remote_controllers"

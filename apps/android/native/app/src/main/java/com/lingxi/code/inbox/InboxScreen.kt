@@ -137,7 +137,7 @@ internal fun InboxScreenContent(
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 com.lingxi.code.tabs.MainDrawerButton()
-                Text(stringResource(R.string.session_details_messages), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                Text(stringResource(R.string.inbox_title), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 val teamsUnread by com.lingxi.code.teams.TeamsBadge.unread.collectAsStateWithLifecycle()
                 androidx.compose.material3.TextButton(onClick = onTeams, modifier = Modifier.testTag("inbox.teams")) {
                     Text(stringResource(R.string.teams_title))

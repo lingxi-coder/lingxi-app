@@ -6,7 +6,7 @@ import { emptyProjection, mergeConversation, mergeDirectory, type MessageSnapsho
 
 type Last = NonNullable<TeamConversation['lastMessage']>;
 const scope = { teamId: 'test-team', generation: 1 }, uid = 'alice';
-const base: TeamConversation = { id: 'test-chat', kind: 'dm', title: 'Fixture', participants: ['user:alice', 'user:bob'], lastSeq: 2, lastChangeSeq: 2, lastReadSeq: 0 };
+const base: TeamConversation = { id: 'test-chat', kind: 'group', title: 'Fixture', participants: ['user:alice', 'user:bob'], lastSeq: 2, lastChangeSeq: 2, lastReadSeq: 0 };
 const at = '2026-11-02T10:00:00.000Z';
 const last = (seq: number, more: Partial<Last> = {}): Last => ({ id: `message-${seq}`, seq, at, preview: `Body ${seq}`, author: { kind: 'user', uid: 'bob' }, ...more });
 const withLast = (value: Last | undefined, more: Partial<TeamConversation> = {}): TeamConversation => ({ ...base, ...more, ...(value ? { lastMessage: value } : {}) });
@@ -132,7 +132,7 @@ function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknow
   const on = (path: string) => listeners.find(value => value.path === path)!;
   const confirm = () => on('doc:teams/test-team/members/alice').next({ data: () => ({ generation: 1 }), metadata: { fromCache: false } });
   if (authorize) confirm();
-  const document = (id: string, value: Record<string, unknown>) => ({ id, data: () => ({ kind: 'dm', title: id, participants: ['user:alice'], lastSeq: 2, lastChangeSeq: 2, lastMessage: null, ...value }) });
+  const document = (id: string, value: Record<string, unknown>) => ({ id, data: () => ({ kind: 'group', title: id, participants: ['user:alice'], lastSeq: 2, lastChangeSeq: 2, lastMessage: null, ...value }) });
   const directory = (docs: unknown[]) => on('query:teams/test-team/conversations').next({ metadata: { fromCache: false }, docChanges: () => [], docs });
   const indexBuilding = () => on('query:teams/test-team/conversations/recent').fail({ code:'failed-precondition' });
   return { received, directory, document, confirm, stop, stopped: () => stopped, indexBuilding };

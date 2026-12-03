@@ -332,7 +332,7 @@ private fun TabIcon(tab: AppTab, badge: ConversationUnread) {
 }
 
 private fun AppTab.labelRes(): Int = when (this) {
-    AppTab.Chats -> R.string.session_details_messages
+    AppTab.Chats -> R.string.inbox_title
     AppTab.Projects -> R.string.drawer_entry_projects
     AppTab.Cron -> R.string.drawer_cron
     AppTab.Notifications -> R.string.drawer_notification

@@ -136,7 +136,7 @@ let conversationSummarySync = true;
 function refresh() {
   for (const listener of watch) {
     listener.badge(listener.uid ? items.filter(row => !row.archived && (isUnread(row) || needsAttention(row))).length : 0);
-    listener.messageBadge?.(listener.uid ? items.filter(row => !row.archived && matchesInboxCategory(row.category, 'messages'))
+    listener.messageBadge?.(listener.uid ? items.filter(row => !row.archived && matchesInboxCategory(row, 'messages'))
       .reduce((total, row) => total + row.unreadCount, 0) : 0);
     listener.dirty();
   }
@@ -155,7 +155,7 @@ function resumeAssistant() {
 function serve(uid: string | null, command: InboxCommand): unknown {
   requests.push({ uid, command: structuredClone(command), at: Date.now() });
   if (command.action === 'list') return { items: uid === 'alice' ? items.filter(row =>
-    row.archived === Boolean(command.archived) && matchesInboxCategory(row.category, command.category) &&
+    row.archived === Boolean(command.archived) && matchesInboxCategory(row, command.category) &&
     (command.filter !== 'unread' || isUnread(row)) && (command.filter !== 'attention' || needsAttention(row)) &&
     (!command.searchPrefix || row.title.toLowerCase().startsWith(command.searchPrefix))).sort(orderItems) : [] };
   if (!uid) throw new Error('SIGN_IN_REQUIRED');

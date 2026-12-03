@@ -397,7 +397,7 @@ export class InboxController {
     archived = false,
     searchPrefix = this.state.searchPrefix,
   ) {
-    if (this.scope === 'assistant' || (this.scope === 'messages' && category === 'assistant')) category = undefined;
+    if (this.scope) category = undefined;
     searchPrefix = searchPrefix?.trim().normalize('NFKC').toLowerCase() || undefined;
     if (
       filter === this.state.filter &&
@@ -468,7 +468,7 @@ export class InboxController {
           for (const item of page.items) this.partialLocal.add(item.key);
         }
         for (const item of page.items) {
-          if (matchesInboxCategory(item.category, this.scope)) rows.set(item.key, item);
+          if (matchesInboxCategory(item, this.scope)) rows.set(item.key, item);
         }
         cursor = page.next ?? null;
         if (!cursor) break;

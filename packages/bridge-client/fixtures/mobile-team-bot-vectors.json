@@ -237,8 +237,7 @@
         "a"
       ],
       "direct": [
-        "grp",
-        "dm1"
+        "grp"
       ],
       "botDirect": [
         "bd1",

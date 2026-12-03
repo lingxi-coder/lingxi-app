@@ -8,6 +8,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
+import { FriendsStore } from '../src/friends.mjs';
 import { TeamsStore, createTeamsHandler } from '../src/teams.mjs';
 
 if (!process.env.FIRESTORE_EMULATOR_HOST?.startsWith('127.0.0.1:') || !process.env.FIREBASE_AUTH_EMULATOR_HOST?.startsWith('127.0.0.1:')) throw new Error('Local emulators required');
@@ -15,7 +16,7 @@ const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const scratch = mkdtempSync(join(tmpdir(), 'lingxi-teams-members-runtime-'));
 const projectId = 'demo-lingxi-teams-t0', app = initializeApp({ projectId }, 'teams-members-runtime');
 const auth = getAuth(app), db = getFirestore(app), origins = [];
-const handler = createTeamsHandler({ store: new TeamsStore(db), verifyToken: token => auth.verifyIdToken(token, true), createCustomToken: uid => auth.createCustomToken(uid), origins });
+const handler = createTeamsHandler({ store: new TeamsStore(db), friends: new FriendsStore(db, Date.now, { auth }), verifyToken: token => auth.verifyIdToken(token, true), createCustomToken: uid => auth.createCustomToken(uid), origins });
 const server = createServer(async (req, res) => {
   try {
     if (req.url === '/probe') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<title>Teams IPC probe</title>'); return; }

@@ -291,7 +291,10 @@ struct TeamDetailsPage: View {
                     Spacer(minLength: 8)
                     if member.uid != workspace.uid, friends.uid != nil {
                         if friends.friend(member.uid) != nil {
-                            Text("friends_relation_friends").font(.caption).foregroundStyle(.secondary)
+                            Button("friends_open_chat") {
+                                tabs.friendsRequest = .chat(uid: member.uid)
+                                tabs.select(.friends)
+                            }.buttonStyle(.bordered)
                         } else {
                             Button { befriending = member } label: { Text("friends_add").minimumHitTarget(minWidth: 0) }
                                 .buttonStyle(.bordered)

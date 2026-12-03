@@ -3,12 +3,11 @@ import { indexedDbCommandStorage } from '../../../../packages/teams/command-stor
 
 declare global {
   interface Window {
-    runTeamMessageProbe(uid: string, conversationId: string): Promise<unknown>;
+    runTeamMessageProbe(uid: string, teamId: string, conversationId: string): Promise<unknown>;
     checkTeamExchange(uid: string, teamId: string, conversationId: string, incoming: string | null, outgoing: string | null): Promise<void>;
   }
 }
 
-const teamId = 'electron-messages';
 async function until(condition: () => boolean) {
   const deadline = Date.now() + 15000;
   while (!condition()) {
@@ -25,13 +24,12 @@ function messaging(uid: string, team: string) {
   };
   return new TeamMessaging(api, indexedDbCommandStorage(), uid, { teamId: team, generation: 1 });
 }
-window.runTeamMessageProbe = async (uid, conversationId) => {
+window.runTeamMessageProbe = async (uid, teamId, conversationId) => {
   const first = messaging(uid, teamId);
   try {
     await first.start(); await until(() => !first.offline);
-    const opened = await first.create('dm', 'Member', [uid, 'teams-member']);
-    if (opened !== conversationId) throw new Error('Desktop opened a different DM');
-    await until(() => first.state.conversations.some(row => row.id === opened));
+    await until(() => first.state.conversations.some(row => row.id === conversationId));
+    first.select(conversationId);
     await first.queue('create', 'Synthetic Electron message');
     await until(() => first.state.outbox.length === 0 && first.state.threads[conversationId]?.messages.length === 1);
   } finally { first.close(); }

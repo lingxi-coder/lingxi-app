@@ -19,7 +19,7 @@ before(async () => {
   admin = getFirestore(app);
   await admin.doc('teams/main-spike').set({ name: 'Synthetic main spike', state: 'active' });
   await admin.doc('teams/main-spike/members/alice').set({ role: 'member', generation: 1 });
-  await admin.doc('teams/main-spike/conversations/sdk-chat').set({ kind: 'dm', participants: ['user:alice'], memberUids: ['alice'], lastSeq: 0, lastMessage: null, lastChangeSeq: 0, lastChange: null });
+  await admin.doc('teams/main-spike/conversations/sdk-chat').set({ kind: 'group', participants: ['user:alice', 'user:bob'], memberUids: ['alice', 'bob'], lastSeq: 0, lastMessage: null, lastChangeSeq: 0, lastChange: null });
 });
 after(async () => { await admin?.terminate(); if (app) await deleteApp(app); });
 async function options(uid = 'alice'): Promise<TeamsFirestoreOptions> {

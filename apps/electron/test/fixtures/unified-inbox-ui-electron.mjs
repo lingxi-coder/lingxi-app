@@ -64,7 +64,7 @@ async function main() {
     assert.equal(await run(`Boolean(${projectsBadge})`), false);
     await clickRail('chats');
     await waitChats();
-    await wait(rowCount(2));
+    await wait(rowCount(1));
     await wait(`${messagesBadge}?.textContent === '4'`);
     assert.equal(await run("Boolean(document.querySelector('.desktop-stage')?.offsetHeight)"), false);
     if (process.argv.includes('--inbox-toast')) {
@@ -155,7 +155,7 @@ async function main() {
       return;
     }
     console.error('Checking filters and row actions');
-    assert.equal(await run("document.querySelector('.lx-inbox-heading h2')?.textContent"), 'Messages');
+    assert.equal(await run("document.querySelector('.lx-inbox-heading h2')?.textContent"), 'Private chats');
     assert.equal(await run("document.querySelector('.lx-inbox-tools select') === null"), true);
     const searchToggle = "document.querySelector('.lx-inbox-search-toggle')";
     const search = "document.querySelector('.lx-inbox-search input')";
@@ -165,13 +165,13 @@ async function main() {
     await contents.insertText('Bob');
     await wait(`${rowCount(1)} && ${row('friend')}`);
     await run(`${search}.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))`);
-    await wait(`!${search} && document.activeElement === ${searchToggle} && ${rowCount(2)}`);
+    await wait(`!${search} && document.activeElement === ${searchToggle} && ${rowCount(1)}`);
     assert.deepEqual(await run("[...document.querySelectorAll('.lx-inbox-row strong')].map(node => node.textContent)"),
-      ['Bob', 'general']);
+      ['Bob']);
     assert.deepEqual(await run(`[...document.querySelectorAll('.lx-inbox-row')].map(row => ({
       height: row.offsetHeight,
       avatar: row.querySelector('.tw-row-lead').offsetWidth,
-    }))`), [{ height: 58, avatar: 36 }, { height: 58, avatar: 36 }]);
+    }))`), [{ height: 58, avatar: 36 }]);
     // Larger type moves time below the title; the virtualizer must measure this taller layout too.
     await run("document.documentElement.style.fontSize = '32px'");
     await wait(`(() => {
@@ -197,14 +197,14 @@ async function main() {
     await selectFilter('Unread');
     await wait(`${rowCount(1)} && ${row('friend')}`);
     await selectFilter('All');
-    await wait(`${rowCount(2)} && ${row('friend')} && ${row('channel')}`);
+    await wait(`${rowCount(1)} && ${row('friend')} && !${row('channel')}`);
 
     await run("document.querySelector('button[aria-label=\"Actions for Bob\"]').click()");
     await clickButton('Pin');
     await wait(`${request('preferences', 'friend', 'typeof command.patch.pinOrder === "number"')} &&
       document.querySelector('.lx-inbox-row').dataset.rowKey === window.inboxFixture.friend`);
     await clickButton('Archive');
-    await wait(`${rowCount(1)} && !${row('friend')}`);
+    await wait(`${rowCount(0)} && !${row('friend')}`);
     await openMore();
     await clickButton('Archived');
     await wait(`${rowCount(1)} && ${row('friend')}`);
@@ -213,14 +213,14 @@ async function main() {
     await wait(rowCount(0));
     await openMore();
     await clickButton('Archived');
-    await wait(rowCount(2));
+    await wait(rowCount(1));
 
     console.error('Checking independent Messages and Projects subviews');
     await selectFilter('Unread');
     await wait(rowCount(1));
     assert.equal(await run(`${messagesBadge}?.textContent`), '4');
     assert.equal(await run("Boolean(document.querySelector('.desktop-nav-rail [title=Home], .desktop-home-tabs'))"), false, 'Messages and Projects replace Home in the main rail');
-    assert.deepEqual(await run("[...document.querySelectorAll('.desktop-nav-rail button')].slice(0, 3).map(button => button.title)"), ['Messages', 'Notifications', 'Projects']);
+    assert.deepEqual(await run("[...document.querySelectorAll('.desktop-nav-rail button')].slice(0, 3).map(button => button.title)"), ['Private chats', 'Notifications', 'Projects']);
     await clickRail('projects');
     await wait(`${selectedView('projects')} && document.querySelector('.projects-sidebar-section')?.getBoundingClientRect().height > 0`);
     assert.equal(await run("document.querySelector('.desktop-inbox-panel').offsetHeight"), 0);
@@ -248,20 +248,20 @@ async function main() {
     assert.equal(await run("document.querySelector('.lx-inbox-views button[aria-pressed=true]').textContent.trim()"), 'Unread');
     assert.equal(await run("window.inboxFixture.opens.length"), 0, 'changing subviews does not open a conversation');
     assert.equal(await run("window.inboxFixture.requests.filter(({command}) => command.action === 'markRead').length"), 0);
-    await run("(() => { const list = document.querySelector('.lx-inbox-scroll'); list.style.maxHeight = '30px'; list.style.minHeight = '0'; list.scrollTop = 30; list.dispatchEvent(new Event('scroll')); })()");
-    await wait("document.querySelector('.lx-inbox-scroll').scrollTop === 30");
+    await run("(() => { const list = document.querySelector('.lx-inbox-scroll'); list.style.maxHeight = '30px'; list.style.minHeight = '0'; list.scrollTop = 10; list.dispatchEvent(new Event('scroll')); })()");
+    await wait("document.querySelector('.lx-inbox-scroll').scrollTop === 10");
     await clickRail('projects');
     await wait(selectedView('projects'));
     await run("document.querySelector('.projects-sidebar-actions button[aria-haspopup=menu]').click()");
     await wait("document.querySelector('.projects-sidebar-menu-layer')");
     await clickRail('chats');
     await wait("!document.querySelector('.projects-sidebar-menu-layer')");
-    await wait(`${selectedView('chats')} && document.querySelector('.lx-inbox-scroll').scrollTop === 30`);
+    await wait(`${selectedView('chats')} && document.querySelector('.lx-inbox-scroll').scrollTop === 10`);
     await run("(() => { const list = document.querySelector('.lx-inbox-scroll'); list.style.maxHeight = ''; list.style.minHeight = ''; })()");
     await selectFilter('All');
-    await wait(rowCount(2));
+    await wait(rowCount(1));
 
-    console.error('Checking Friends and Teams routes');
+    console.error('Checking the private chat route');
     await clickRow('friend');
     await wait(`${hasMainText('The design is ready for your review.')} && document.querySelector('.desktop-inbox-panel')`);
     await waitChats();
@@ -270,28 +270,13 @@ async function main() {
     await wait(request('markRead', 'friend', 'command.through === 4 && command.generation === 1'));
     await wait(`!${row('friend')}.querySelector('b[aria-label]') && !${messagesBadge}`);
 
-    await clickRow('channel');
-    await wait(`${hasMainText('Build 42 passed the smoke checks.')} && document.querySelector('.desktop-inbox-panel')`);
-    await waitChats();
-    await wait(`${visible('channel', 3)} && ${current('channel')}`);
-    assert.equal(await run(`document.activeElement === ${row('channel')}`), true);
     await screenshot();
-
     await run('window.inboxFixture.showService()');
-    await wait(row('service'));
-    await clickRow('service');
-    await wait(visible('service', 4));
-    await run(`(() => {
-      const select = document.querySelector('select[aria-label=Session]');
-      select.value = 'second';
-      select.dispatchEvent(new Event('change', {bubbles: true}));
-    })()`);
-    const secondService = "window.inboxFixture.visible.at(-1)?.key === 'service:s_inbox_fixture:second' && window.inboxFixture.visible.at(-1)?.generation === 4";
-    await wait(secondService);
+    await wait(`${rowCount(1)} && ${row('friend')} && !${row('assistant')} && !${row('channel')} && !${row('service')}`);
     await run("(() => { const dialog = document.createElement('dialog'); dialog.id = 'presence-modal'; document.body.append(dialog); dialog.showModal(); })()");
     await wait("window.inboxFixture.visible.at(-1)?.key === null");
     await run("document.querySelector('#presence-modal').close(); document.querySelector('#presence-modal').remove()");
-    await wait(secondService);
+    await wait(visible('friend', 1));
 
     // Notification activation can show a committed result but is a preview.
     console.error('Checking Assistant route and reading');

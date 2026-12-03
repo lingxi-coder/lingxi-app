@@ -58,7 +58,7 @@ class MobileAcceptanceUiTest {
 
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private data class Case(val locale: String, val fontScale: Float, val width: Int, val dark: Boolean)
-    private val labels = listOf(R.string.session_details_messages, R.string.drawer_entry_projects, R.string.teams_title, R.string.friends_title,
+    private val labels = listOf(R.string.inbox_title, R.string.drawer_entry_projects, R.string.teams_title, R.string.friends_title,
         R.string.drawer_remote_controllers, R.string.drawer_cron, R.string.drawer_notification, R.string.settings_title_main)
 
     @Test fun fiveLocalesKeepAllDrawerLabelsReadableAtDefaultAndLargestText() {

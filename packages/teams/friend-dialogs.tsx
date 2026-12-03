@@ -74,8 +74,8 @@ export function FriendLinkDialog({ workspace, locale, code, onClose }: { workspa
 }
 
 /** D15: Add friend on a Team member. The result card is the one of the Add friend page; a member who is already a friend says so. */
-export function MemberFriendDialog({ workspace, locale, teamId, member, renderAvatar, onClose }: {
-  workspace: FriendsWorkspace; locale: string; teamId: string; member: Pick<TeamMember, 'uid' | 'displayName'>; renderAvatar?: RenderAvatar; onClose(): void;
+export function MemberFriendDialog({ workspace, locale, teamId, member, renderAvatar, onOpenChat, onClose }: {
+  workspace: FriendsWorkspace; locale: string; teamId: string; member: Pick<TeamMember, 'uid' | 'displayName'>; renderAvatar?: RenderAvatar; onOpenChat?(uid: string): void; onClose(): void;
 }): ReactElement {
   const t = useTeamsText(locale);
   const proof: Proof = { kind: 'team', teamId, uid: member.uid };
@@ -84,14 +84,17 @@ export function MemberFriendDialog({ workspace, locale, teamId, member, renderAv
   const close = () => { activity.active = false; onClose(); };
   const found = useLookup(workspace, proof);
   const [done, setDone] = useState('');
-  return <Dialog className="tw-friend-dialog" title={t('friends_add')} closeLabel={t('common_close')} onClose={close}
+  return <Dialog className="tw-friend-dialog" title={member.displayName} closeLabel={t('common_close')} onClose={close}
     icon={<span className="tw-dialog-icon"><Icon name="person" size={19} /></span>}>
     <div className="tw-form">
       {done ? <p role="status">{done}</p>
         : !found ? <p className="tw-hint" role="status">{t('teams_loading')}</p>
         : 'error' in found ? <p role="alert" className="tw-error">{friendsErrorText(found.error, locale)}</p>
         : <LookupCard key={key} workspace={workspace} locale={locale} proof={proof} result={found.result} renderAvatar={renderAvatar} stillActive={() => activity.active}
-          onDone={outcome => outcome ? setDone(outcome.done === 'sent' ? requestSentTo(outcome.name, locale) : nowFriends(outcome.name, locale)) : close()} />}
+          onDone={outcome => {
+            if (outcome) setDone(outcome.done === 'sent' ? requestSentTo(outcome.name, locale) : nowFriends(outcome.name, locale));
+            else { onOpenChat?.(member.uid); close(); }
+          }} />}
       <div className="tw-dialog-actions"><button type="button" data-autofocus={done ? '' : undefined} onClick={close}>{done ? t('common_close') : t('common_cancel')}</button></div>
     </div>
   </Dialog>;

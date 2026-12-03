@@ -73,6 +73,7 @@ internal data class InboxItem(
     val baselineCursor: Long = 0,
     val previewRecalled: Boolean = false,
     val notificationModeBeforeMute: String? = null,
+    val conversationKind: String? = null,
 ) {
     val key get() = ref.key
     val restoredNotificationMode get() = notificationModeBeforeMute ?: "mentions"
@@ -95,7 +96,8 @@ internal data class InboxItem(
     val needsBadge get() = !archived && (attention || unread)
 
     fun matches(query: InboxQuery): Boolean {
-        if (query.category == "messages" && category == "assistant") return false
+        if (query.category == "messages" && (category != "friend" || ref.kind != "team" || ref.conversationId != "friend_chat" ||
+                conversationKind != null && conversationKind != "dm")) return false
         if (query.category != null && query.category != "messages" && query.category != category) return false
         val matchesFilter = when (query.filter) {
             InboxFilter.All -> !archived
@@ -124,7 +126,7 @@ internal data class InboxItem(
         .put("stateRevision", stateRevision).put("preferencesRevision", preferencesRevision).put("pinOrder", pinOrder ?: JSONObject.NULL)
         .put("notificationMode", notificationMode).putOpt("notificationModeBeforeMute", notificationModeBeforeMute)
         .put("archived", archived).put("offline", offline)
-        .put("peerUid", peerUid ?: JSONObject.NULL).put("remoteHostId", remoteHostId ?: JSONObject.NULL).put("localOnly", localOnly).put("context", context).put("baselineCursor", baselineCursor)
+        .put("conversationKind", conversationKind ?: JSONObject.NULL).put("peerUid", peerUid ?: JSONObject.NULL).put("remoteHostId", remoteHostId ?: JSONObject.NULL).put("localOnly", localOnly).put("context", context).put("baselineCursor", baselineCursor)
 
     companion object {
         val ordering = compareBy<InboxItem> { it.pinOrder ?: Long.MAX_VALUE }
@@ -154,7 +156,7 @@ internal data class InboxItem(
                 notificationMode = json.optString("notificationMode", "mentions"), archived = json.optBoolean("archived"),
                 notificationModeBeforeMute = json.nullableString("notificationModeBeforeMute")?.takeIf { it == "all" || it == "mentions" },
                 offline = json.optBoolean("offline"), localOnly = json.optBoolean("localOnly"), context = json.optString("context").ifBlank { json.optString("sourceLabel") },
-                baselineCursor = json.optLong("baselineCursor"), peerUid = json.nullableString("peerUid"), remoteHostId = json.nullableString("remoteHostId"),
+                baselineCursor = json.optLong("baselineCursor"), peerUid = json.nullableString("peerUid"), conversationKind = json.nullableString("conversationKind"), remoteHostId = json.nullableString("remoteHostId"),
             )
         }
     }

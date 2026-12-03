@@ -3,7 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
-import { buildPushMessage, createPushHandler, PushStore, REGISTRATION_TTL_MS, sendUserPush } from '../src/push.mjs';
+import { buildPushMessage, createPushHandler, PushStore, REGISTRATION_TTL_MS, SELF_PUSH_WINDOW_MS, sendUserPush } from '../src/push.mjs';
 
 const input = (revision = 1, extra = {}) => ({ installationSecret: 'a'.repeat(64), revision,
   fcmInstallationId: 'caaaaaaaaaaaaaaaaaaaaa', platform: 'android', appId: 'com.lingxi.code.debug',
@@ -51,6 +51,41 @@ test('message expiry is explicit on Android and APNs and bounded by the registra
   assert.equal(message.token, undefined, 'send through the current FID API');
   assert.equal(message.android.restrictedPackageName, 'com.lingxi.code');
   assert.equal(message.notification, undefined, 'Android must not display messages before account validation');
+});
+
+test('pruning an expired self-Push quota preserves a concurrent renewal', { skip: !process.env.FIRESTORE_EMULATOR_HOST }, async () => {
+  const app = initializeApp({ projectId: 'demo-lingxi-backend' }, randomUUID());
+  const db = getFirestore(app, 'push-quota-' + randomUUID());
+  let now = 1_800_000_000_000, renewed = false;
+  const quotas = new PushStore(db, () => now);
+  const worker = new PushStore({
+    bulkWriter: () => db.bulkWriter(),
+    collection(name) {
+      const collection = db.collection(name);
+      if (name !== 'pushSelfLimits') return collection;
+      return { where: (...predicate) => ({ limit: count => ({
+        async get() {
+          const page = await collection.where(...predicate).limit(count).get();
+          if (!renewed) {
+            assert.equal(page.size, 1);
+            renewed = true;
+            await quotas.takeSelfQuota('guest');
+          }
+          return page;
+        }
+      }) }) };
+    }
+  }, () => now);
+  try {
+    await quotas.takeSelfQuota('guest');
+    now += SELF_PUSH_WINDOW_MS;
+    await worker.prune();
+    assert.equal(renewed, true);
+    assert.deepEqual((await quotas.limit('guest').get()).data().sentAt, [now]);
+  } finally {
+    await db.terminate();
+    await deleteApp(app);
+  }
 });
 
 test('sending skips expired/rebound devices and only invalidates definite registration failures', async () => {

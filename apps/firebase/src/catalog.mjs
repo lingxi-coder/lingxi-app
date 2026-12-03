@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { ApiError } from './http-error.mjs';
+export { ApiError } from './http-error.mjs';
 
 export const platforms = ['desktop', 'android', 'ios', 'cli'];
 const text = (max) => z.string().trim().min(1).max(max);
@@ -38,10 +40,6 @@ const model = z.object({
   pricing: price.nullable(),
 }).strict();
 export const catalogSchema = z.object({ schemaVersion: z.literal(2), providers: z.array(provider).max(100), models: z.array(model).max(5000) }).strict();
-export class ApiError extends Error {
-  constructor(status, code, message = code) { super(message); this.status = status; this.code = code; }
-}
-
 export function compareVersions(a, b) {
   function split(s) {
     version.parse(s);

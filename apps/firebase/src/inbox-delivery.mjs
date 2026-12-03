@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { DAY, deliveryTime, alertEnabled, digest, emptyRow, millis, splitKey } from './inbox-model.mjs';
 import { taskAllowed, taskFailureVersion } from './inbox-tasks.mjs';
 import { buildPushMessage } from './push.mjs';
-import { access, captureTiming, noticeAdmissionMatches, owner, pooled } from './inbox-store.mjs';
+import { access, captureTiming, noticeAdmissionMatches, owner } from './inbox-store.mjs';
+import { pooled } from './async-work.mjs';
 import { runNotificationTransaction, isNotification, notificationChanged, notificationCount, notifications, notificationVersion, retireNotification } from './notifications.mjs';
 import { heldReplyAllowed } from './held-reply-jobs.mjs';
 import { pendingInvitationOffer } from './invitation-offers.mjs';
@@ -151,8 +152,8 @@ export function notificationPushMessage(device, id, event, now, count) {
 }
 
 export class InboxDelivery {
-  constructor({ db, pushStore, messaging, enqueue, clock = Date.now }) {
-    Object.assign(this, { db, pushStore, messaging, enqueue, clock });
+  constructor({ db, pushStore, messaging, enqueue, clock = Date.now, observeUnknown = () => {} }) {
+    Object.assign(this, { db, pushStore, messaging, enqueue, clock, observeUnknown });
   }
   async onNotice(uid, id) {
     const account = owner(this.db, uid),
@@ -229,6 +230,11 @@ export class InboxDelivery {
         account.collection('inboxPresence').doc(deviceId)
       );
       const previous = record.data();
+      if (previous?.state === 'sending') {
+        if (previous.leaseUntil > now) return { deferredUntil: previous.leaseUntil };
+        tx.update(attempt, { state: 'unknown' });
+        return { unknown: true };
+      }
       if (previous && previous.state !== 'retry' && !(previous.state === 'claimed' && previous.claimId))
         return null;
       if (!(await inspectNotice(tx, this.db, uid, e.data(), now))) return null;
@@ -243,6 +249,10 @@ export class InboxDelivery {
       return v;
     });
     if (!event) return;
+    if (event.unknown) {
+      this.observeUnknown({ attempt: attempt.id });
+      return;
+    }
     const defer = due => this.enqueue(
       { type: 'notificationDeliver', uid, id, deviceId, revision },
       digest('deferred', id, deviceId, due),
@@ -250,10 +260,10 @@ export class InboxDelivery {
     );
     if (event.deferredUntil) return defer(event.deferredUntil);
     const registration = this.pushStore.device(deviceId);
-    let device, dispatch;
+    let device, message, sendUntil;
     try {
       device = (await registration.get()).data();
-      dispatch = await this.db.runTransaction(async tx => {
+      const dispatch = await this.db.runTransaction(async tx => {
         const [claimDoc, liveDoc, current] = await tx.getAll(attempt, account.collection('inboxPresence').doc(deviceId), notice);
         const claim = claimDoc.data(), latest = current.data();
         const time = this.clock();
@@ -270,16 +280,27 @@ export class InboxDelivery {
           return { deferredUntil };
         }
         const count = device.platform === 'android' ? undefined : await notificationCount(tx, account);
-        // Only the pre-send claim can be renewed after a worker crash. Once
-        // dispatch starts, an unknown FCM outcome must not send twice.
-        tx.update(attempt, { state: 'sending' });
-        return { count, event: latest };
+        return { count, event: latest, leaseUntil: claim.leaseUntil, updateTime: claimDoc.updateTime };
       });
-      if (dispatch?.event) {
-        // The registration lives in a separate Firestore database. Re-read it
-        // after the notice transaction before calling the provider.
-        device = (await registration.get()).data();
+      if (!dispatch) return;
+      if (dispatch.deferredUntil) return defer(dispatch.deferredUntil);
+
+      // Keep the claim recoverable across the last cross-database read and
+      // message preparation. The version check fences any newer claimant.
+      device = (await registration.get()).data();
+      const time = this.clock();
+      if (dispatch.leaseUntil <= time) throw new Error('DELIVERY_LEASE_EXPIRED');
+      const ifClaimStillOwned = { lastUpdateTime: dispatch.updateTime };
+      sendUntil = Math.min(millis(dispatch.event.deliverUntil), millis(dispatch.event.retainUntil), millis(device?.expiresAt));
+      if (!eligibleDevice(device, uid, revision, dispatch.event.kind, time) || sendUntil <= time) {
+        await attempt.update({ state: 'skipped' }, ifClaimStillOwned);
+        return;
       }
+      message = notificationPushMessage(device, id, dispatch.event, time,
+        device.platform === 'android' ? undefined : dispatch.count);
+      // After this write the provider outcome may be unknown. Call FCM
+      // immediately so every earlier interruption can reclaim the lease.
+      await attempt.update({ state: 'sending' }, ifClaimStillOwned);
     } catch (error) {
       try {
         await this.db.runTransaction(async tx => {
@@ -288,21 +309,15 @@ export class InboxDelivery {
             tx.update(attempt, { state: 'retry' });
         });
       } catch {
-        // The lease still allows a retry if this cleanup also fails.
+        // A claim remains recoverable. An unacknowledged send fence is ambiguous.
       }
       throw error;
     }
-    if (dispatch === null) return;
-    if (dispatch.deferredUntil) return defer(dispatch.deferredUntil);
-    const time = this.clock();
-    if (!eligibleDevice(device, uid, revision, dispatch.event.kind, time) ||
-        millis(dispatch.event.deliverUntil) <= time || millis(dispatch.event.retainUntil) <= time) {
+    if (sendUntil <= this.clock()) {
       await attempt.update({ state: 'skipped' });
       return;
     }
     try {
-      const count = device.platform === 'android' ? undefined : dispatch.count;
-      const message = notificationPushMessage(device, id, dispatch.event, time, count);
       await this.messaging.send(message);
     } catch (error) {
       if (
@@ -319,7 +334,7 @@ export class InboxDelivery {
         let rotated;
         try {
           const latest = (await registration.get()).data();
-          rotated = eligibleDevice(latest, uid, revision, dispatch.event.kind, this.clock()) &&
+          rotated = eligibleDevice(latest, uid, revision, message.data.eventKind, this.clock()) &&
             latest.fcmInstallationId !== device.fcmInstallationId;
           if (!rotated) await this.pushStore.invalidate({ id: deviceId, ...device });
         } catch (registrationError) {

@@ -1,23 +1,22 @@
 import { hasTeamDuty } from './team-duties.mjs';
-import { createDatasetRender } from './dataset-render.mjs';
-import { getStorage } from 'firebase-admin/storage';
-import { createDatasetPages } from './dataset-pages.mjs';
-import { createTeamVisualizations } from './team-visualizations.mjs';
-import { createDatasetBrowserHttp } from './dataset-browser-bridge.mjs';
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
+import { setGlobalOptions } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onDocumentCreated, onDocumentUpdated, onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { getFunctions } from 'firebase-admin/functions';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
-import { info } from 'firebase-functions/logger';
+import { info, warn } from 'firebase-functions/logger';
 import { InboxStore } from './inbox-store.mjs';
 import { InboxDelivery } from './inbox-delivery.mjs';
-import { InboxJobs, inboxBootstrapID } from './inbox-jobs.mjs';
-import { digest, messageUnreadJobID } from './inbox-model.mjs';
+import { InboxJobs, inboxBootstrapTask, inboxTaskQueue } from './inbox-jobs.mjs';
+import { digest } from './inbox-model.mjs';
+import { recoverInboxWork, scheduleInboxRecovery } from './inbox-recovery.mjs';
+import { waitForWork } from './async-work.mjs';
+import { inboxStageProject, inboxStageServiceAccount } from './inbox-stage-config.mjs';
 import { enqueueInvitationSweep, reconcileInvitationOfferPage, retireRemovedInvitation } from './invitation-offers.mjs';
 import { notificationStartTime } from './notification-cutover.mjs';
 import { HeldReplyJobs, becameHeld } from './held-reply-jobs.mjs';
@@ -25,60 +24,57 @@ import { ReplyRoundJobs, becameCandidate, becameWinner } from './reply-round-job
 import { mirrorFriendChat, mirrorFriendRead } from './friend-summary.mjs';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret } from 'firebase-functions/params';
-import { createMarketGateway } from './market-gateway.mjs';
-import { createHandler } from './catalog.mjs';
-import { CatalogStore } from './store.mjs';
 import { createPushHandler, PushStore } from './push.mjs';
 import { PAIR_CONVERSATION_ID, cleanTeamMembershipPage, createTeamsHandler, datasetBodyLimit, reconcileTeamMembershipCleanups, teamProfileBodyLimit, teamsHttpRequest, TeamsStore } from './teams.mjs';
 import { FriendsStore, friendNotifier } from './friends.mjs';
 import { sweepUploads } from './team-attachments.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
-import { OAuth2Client } from 'google-auth-library';
-import { deliverDatasetTaskOutput } from './dataset-task-delivery.mjs';
-import { createPrivateDatasetFetch } from './dataset-cloud-run.mjs';
-import { createDatasetAgentTurn, firestoreDatasetTurns } from './dataset-agent-turn.mjs';
-import { createDatasetGateway } from './dataset-product.mjs';
-import { createBotReportData } from './bot-report-data.mjs';
-import { createTeamMarketEligibilityHandler, TeamMarketEligibilityStore } from './team-market-eligibility.mjs';
-import { LlmUsageStore } from './llm-usage.mjs';
-import { createLlmHandler } from './llm-api.mjs';
-import { VaultStore, parseKeyring } from './llm-vault.mjs';
-import { serveStreaming } from './llm-http.mjs';
-import { createChat } from './llm-chat.mjs';
-import { upstreamTransport } from './llm-egress.mjs';
 
 const app = initializeApp();
 const productionProject = 'lingxi-5e4b2';
 const firebaseProject = app.options.projectId ?? process.env.GCLOUD_PROJECT ?? productionProject;
+const inboxStaging = firebaseProject === inboxStageProject;
+if (inboxStaging) setGlobalOptions({ cpu: 'gcf_gen1', concurrency: 1 });
 const datasetStaging = /^lingxi-dataset-v2-stg-[a-z0-9]+$/u.test(firebaseProject);
 const browserOrigins = [
   ...(firebaseProject === productionProject ? ['https://lingxios.net'] : []),
   `https://${firebaseProject}.web.app`, `https://${firebaseProject}.firebaseapp.com`,
   'http://localhost:5173', 'http://127.0.0.1:5173',
 ];
-const seed = JSON.parse(readFileSync(new URL('./seed.json', import.meta.url), 'utf8'));
-const handle = createHandler(new CatalogStore(getFirestore(app, 'model-catalog'), seed),
-  (token) => getAuth(app).verifyIdToken(token, true),
-  ['https://lingxios.net', 'https://lingxi-5e4b2.web.app', 'https://lingxi-5e4b2.firebaseapp.com', 'http://localhost:5173', 'http://127.0.0.1:5173']);
+let catalogHandler;
+async function loadCatalog() {
+  const [{ createHandler }, { CatalogStore }, seed] = await Promise.all([
+    import('./catalog.mjs'), import('./store.mjs'), readFile(new URL('./seed.json', import.meta.url), 'utf8')
+  ]);
+  return createHandler(new CatalogStore(getFirestore(app, 'model-catalog'), JSON.parse(seed)),
+    token => getAuth(app).verifyIdToken(token, true),
+    ['https://lingxios.net', 'https://lingxi-5e4b2.web.app', 'https://lingxi-5e4b2.firebaseapp.com', 'http://localhost:5173', 'http://127.0.0.1:5173']);
+}
 
 export const catalogApi = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '512MiB', timeoutSeconds: 60, invoker: 'public', serviceAccount: 'catalog-api@lingxi-5e4b2.iam.gserviceaccount.com' }, async (req, res) => {
   const url = new URL(req.url, 'https://catalog.internal');
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
   const input = new Request(url, { method: req.method, headers, ...(!['GET', 'HEAD'].includes(req.method) ? { body: req.rawBody } : {}) });
+  const handle = await (catalogHandler ??= loadCatalog());
   const output = await handle(input);
   output.headers.forEach((value, key) => res.set(key, value));
   res.status(output.status).send(Buffer.from(await output.arrayBuffer()));
 });
 
-const marketProxySecret = defineSecret('market-proxy-secret');
-export const marketGateway = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, concurrency: 4, memory: '512MiB', timeoutSeconds: 60, invoker: 'public', serviceAccount: 'market-api@lingxi-5e4b2.iam.gserviceaccount.com', secrets: [marketProxySecret] }, createMarketGateway({ origin: 'https://market-api-55470483519.us-central1.run.app', secret: () => marketProxySecret.value() }));
+const marketProxySecret = inboxStaging ? undefined : defineSecret('market-proxy-secret');
+let marketHandler;
+export const marketGateway = marketProxySecret && onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, concurrency: 4, memory: '512MiB', timeoutSeconds: 60, invoker: 'public', serviceAccount: 'market-api@lingxi-5e4b2.iam.gserviceaccount.com', secrets: [marketProxySecret] }, async (req, res) => {
+  const handle = await (marketHandler ??= import('./market-gateway.mjs').then(({ createMarketGateway }) =>
+    createMarketGateway({ origin: 'https://market-api-55470483519.us-central1.run.app', secret: () => marketProxySecret.value() })));
+  return handle(req, res);
+});
 
 const pushStore = new PushStore(getFirestore(app, 'push-notifications'));
 const pushHandler = createPushHandler({ store: pushStore, messaging: getMessaging(app),
   verifyToken: (token) => getAuth(app).verifyIdToken(token, true),
   origins: [...(firebaseProject === productionProject ? ['https://lingxios.net'] : []), `https://${firebaseProject}.web.app`] });
-const pushServiceAccount = `push-api@${firebaseProject}.iam.gserviceaccount.com`;
+const pushServiceAccount = inboxStaging ? inboxStageServiceAccount : 'push-api@' + firebaseProject + '.iam.gserviceaccount.com';
 
 export const pushApi = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
   timeoutSeconds: 60, invoker: 'public', serviceAccount: pushServiceAccount }, async (req, res) => {
@@ -99,46 +95,26 @@ const friendsStore = new FriendsStore(teamsDb, Date.now, { auth: getAuth(app),
 
 export const prunePushRegistrations = onSchedule({ schedule: 'every 24 hours', timeZone: 'Etc/UTC',
   region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1,
-  serviceAccount: pushServiceAccount }, async () => { await pushStore.prune(); await friendsStore.prune(); });
+  serviceAccount: pushServiceAccount, retryCount: 3 }, () => waitForWork([pushStore.prune(), friendsStore.prune()]));
 
 export const pruneTeamUploads = onSchedule({ schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
-  region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1,
-  serviceAccount: pushServiceAccount }, async () => { await sweepUploads(teamsDb); });
+  region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1, concurrency: 1,
+  serviceAccount: pushServiceAccount, retryCount: 3 }, async () => { await sweepUploads(teamsDb); });
 
-const datasetOrigin = process.env.LINGXI_DATASET_ORIGIN;
-const datasetGateway = createDatasetGateway(datasetOrigin,
-  datasetOrigin && process.env.LINGXI_DATASET_PRIVATE_RUN === '1' ? createPrivateDatasetFetch(datasetOrigin) : fetch,
-  token => getAuth(app).verifyIdToken(token, true));
-const botReportData = datasetGateway ? createBotReportData({ db: teamsDb, core: datasetGateway.command }) : undefined;
-const datasetBrowserHandler = createDatasetBrowserHttp({
-  origin: process.env.LINGXI_DATASET_BROWSER_ORIGIN,
-  call: datasetGateway?.browser,
-});
-const datasetPages = process.env.LINGXI_DATASET_PAGES_BUCKET ? createDatasetPages({
-  db: teamsDb, bucket: getStorage(app).bucket(process.env.LINGXI_DATASET_PAGES_BUCKET), datasets: datasetGateway?.datasets,
-}) : undefined;
-const teamVisualizations = createTeamVisualizations({
-  db: teamsDb, bucket: process.env.LINGXI_DATASET_PAGES_BUCKET ? getStorage(app).bucket(process.env.LINGXI_DATASET_PAGES_BUCKET) : undefined,
-  core: datasetGateway?.command, channels: process.env.LINGXI_TEAM_VISUALIZATION_CHANNELS,
-});
-export const pruneTeamVisualizations = onSchedule({ schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
-  region: 'us-central1', memory: '256MiB', timeoutSeconds: 240, maxInstances: 1,
-  serviceAccount: pushServiceAccount }, async () => { await teamVisualizations?.sweep(); });
 const renderOrigin = process.env.LINGXI_DATASET_RENDER_ORIGIN;
 const useRenderSecret = datasetStaging || !!renderOrigin;
 // Declared only where it is used: firebase-tools requires every declared secret to exist, and production has no render service.
 const renderKey = useRenderSecret ? defineSecret('LINGXI_DATASET_RENDER_KEY') : undefined;
-let renderDataset;
-const teamsHandler = createTeamsHandler({ store: new TeamsStore(teamsDb), friends: friendsStore,
-  datasets: datasetGateway?.datasets, datasetCommand: datasetGateway?.command, datasetRuns: datasetGateway?.run, datasetPages: datasetPages?.execute,
-  visualizations: teamVisualizations,
-  datasetRender: renderKey && renderOrigin && datasetPages ? (...args) => (renderDataset ??= createDatasetRender({
-    origin: renderOrigin, secret: renderKey.value(), pages: datasetPages, db: teamsDb,
-  }))(...args) : undefined,
-  botData: botReportData,
-  verifyToken: token => getAuth(app).verifyIdToken(token, true),
-  createCustomToken: uid => getAuth(app).createCustomToken(uid),
-  origins: browserOrigins });
+const verifyToken = token => getAuth(app).verifyIdToken(token, true);
+let teamDataset, teamsHandler;
+function loadTeamDataset() {
+  return teamDataset ??= import('./team-dataset-runtime.mjs').then(({ createTeamDatasetRuntime }) =>
+    createTeamDatasetRuntime({ app, db: teamsDb, verifyToken, renderOrigin,
+      renderSecret: renderKey && (() => renderKey.value()) }));
+}
+export const pruneTeamVisualizations = onSchedule({ schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
+  region: 'us-central1', memory: '256MiB', timeoutSeconds: 240, maxInstances: 1,
+  serviceAccount: pushServiceAccount }, async () => { await (await loadTeamDataset()).visualizations?.sweep(); });
 // Reuses an existing service identity. Default-database IAM and token-signing
 // permission require a deployment preflight; no resource is provisioned here.
 export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
@@ -154,7 +130,10 @@ export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxI
     return;
   }
   const request = teamsHttpRequest(url, req.method, headers, req.rawBody);
-  const output = await datasetBrowserHandler?.(request) ?? await teamsHandler(request);
+  const dataset = await loadTeamDataset();
+  teamsHandler ??= createTeamsHandler({ store: new TeamsStore(teamsDb), friends: friendsStore,
+    ...dataset.teams, verifyToken, createCustomToken: uid => getAuth(app).createCustomToken(uid), origins: browserOrigins });
+  const output = await dataset.browser?.(request) ?? await teamsHandler(request);
   output.headers.forEach((value, key) => res.set(key, value));
   res.status(output.status).send(Buffer.from(await output.arrayBuffer()));
 });
@@ -162,7 +141,7 @@ export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxI
 // The source change receipts are committed with the conversation transaction by
 // both SDK and HTTP writers. Eventarc and Cloud Tasks use the same ordered fold.
 const enqueue = async (payload, id, delay = 0) => {
-  const worker = payload.type === 'messageUnreadBackfill' ? 'inboxUnreadBackfill' : 'inboxWork';
+  const worker = inboxTaskQueue(payload.type);
   const opts = { scheduleDelaySeconds: delay, dispatchDeadlineSeconds: 540, ...(id ? { id } : {}) };
   try {
     await getFunctions(app).taskQueue(`locations/us-central1/functions/${worker}`).enqueue(payload, opts);
@@ -171,7 +150,8 @@ const enqueue = async (payload, id, delay = 0) => {
   }
 };
 const inbox = new InboxStore(teamsDb,Date.now,enqueue,cost=>info('inbox.fanout',cost),notificationsStartAt);
-const delivery = new InboxDelivery({ db: teamsDb, pushStore, messaging: getMessaging(app), enqueue });
+const delivery = new InboxDelivery({ db: teamsDb, pushStore, messaging: getMessaging(app), enqueue,
+  observeUnknown: data => warn('inbox.pushOutcomeUnknown', data) });
 const heldReplies = new HeldReplyJobs({ db: teamsDb, enqueue, notificationsStartAt });
 const replyRounds = new ReplyRoundJobs({ db: teamsDb, enqueue });
 const jobs = new InboxJobs(inbox, delivery, enqueue, heldReplies, replyRounds);
@@ -200,13 +180,8 @@ function recordInboxDispatch({ data, scheduledTime, retryCount, queueName }) {
 }
 export const inboxWork = onTaskDispatched({ ...inboxWorkerOpts, rateLimits: { maxConcurrentDispatches: 16 } }, async req => {
   recordInboxDispatch(req);
-  // Move already queued Messages pages across when the worker is updated.
-  if (req.data.type === 'messageUnreadBackfill') return enqueue(req.data, req.id);
-  if (req.data.type === 'invitationAuthoritySweep') return reconcileInvitationOfferPage(teamsDb, enqueue, req.data, Date.now());
-  if (req.data.type === 'notificationSweep') {
-    info('inbox.notificationSweep', await jobs.notificationSweep(req.data));
-    return;
-  }
+  // Allow tasks scheduled by the previous revision to drain through the new queues.
+  if (inboxTaskQueue(req.data.type) !== 'inboxWork') return enqueue(req.data, req.id);
   return jobs.run(req.data);
 });
 export const inboxUnreadBackfill = onTaskDispatched({ ...inboxWorkerOpts,
@@ -214,6 +189,20 @@ export const inboxUnreadBackfill = onTaskDispatched({ ...inboxWorkerOpts,
 }, req => {
   recordInboxDispatch(req);
   if (req.data.type === 'messageUnreadBackfill') return jobs.run(req.data);
+});
+export const inboxMaintenance = onTaskDispatched({ ...inboxWorkerOpts,
+  rateLimits: { maxConcurrentDispatches: 4, maxDispatchesPerSecond: 4 }
+}, async req => {
+  recordInboxDispatch(req);
+  if (req.data.type === 'invitationAuthoritySweep') return reconcileInvitationOfferPage(teamsDb, enqueue, req.data, Date.now());
+  if (req.data.type === 'notificationSweep') {
+    info('inbox.notificationSweep', await jobs.notificationSweep(req.data));
+  } else if (req.data.type === 'inboxRecovery') {
+    const result = await recoverInboxWork(jobs, req.data);
+    if (result.scanned) info('inbox.recovery', result);
+  } else if (inboxTaskQueue(req.data.type) === 'inboxMaintenance') {
+    await jobs.run(req.data);
+  }
 });
 const inboxHandler = createTeamsHandler({
   inbox: {
@@ -252,12 +241,12 @@ const refOf = (kind, { sourceId, conversationId }) => ({
 });
 export const onDatasetTaskDelivery = onDocumentCreated(
   { ...triggerOpts, document: 'datasetV2Deliveries/{deliveryId}', retry: true },
-  event => deliverDatasetTaskOutput(teamsDb, event.params.deliveryId));
+  async event => (await import('./dataset-task-delivery.mjs')).deliverDatasetTaskOutput(teamsDb, event.params.deliveryId));
 
 // Both SDK rules and server writers advance the conversation ledger with each message commit.
 const conversationTrigger = (collection, kind) =>
   onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}' }, e => {
-    return jobs.conversation(refOf(kind, e.params), e.data.before.data(), e.data.after.data(), e.data.after.updateTime);
+    return jobs.conversation(refOf(kind, e.params), e.data.before.data(), e.data.after.data(), e.data.after.updateTime, e.id);
   });
 export const onInboxTeamConversation = conversationTrigger('teams', 'team');
 export const onInboxServiceConversation = conversationTrigger('services', 'service');
@@ -267,8 +256,7 @@ const readTrigger = (collection, kind) =>
     async e => {
       const ref = refOf(kind, e.params),
         uid = e.params.uid;
-      if (await inbox.fold(uid, ref)) await jobs.wake(ref);
-
+      if (await inbox.foldRead(uid, ref, e.data.after.data())) await jobs.wake(ref);
     }
   );
 export const onInboxTeamRead = readTrigger('teams', 'team');
@@ -282,10 +270,12 @@ const membershipTrigger = (collection, kind) =>
     if (kind === 'team' && hasTeamDuty(before, 'manageInvites') && (!hasTeamDuty(after, 'manageInvites') || generationChanged))
       work.push(enqueueInvitationSweep(enqueue, { teamId: sourceId, senderUid: uid, eventId: e.id }));
     if (generationChanged) {
-      work.push(enqueue({type:'reconcile',uid,kind,sourceId}));
-      if (e.data.after.exists) work.push(enqueue({type:'scanConversations',uid,kind,sourceId}));
+      const eventId = e.id;
+      work.push(enqueue({ type: 'reconcile', uid, kind, sourceId, eventId }, digest('reconcile', kind, sourceId, uid, eventId)));
+      if (e.data.after.exists)
+        work.push(enqueue({ type: 'scanConversations', uid, kind, sourceId, eventId }, digest('scanConversations', kind, sourceId, uid, eventId)));
     }
-    await Promise.all(work);
+    await waitForWork(work);
   });
 export const onInboxTeamMember = membershipTrigger('teams', 'team');
 export const onInboxServiceMember = membershipTrigger('services', 'service');
@@ -320,8 +310,7 @@ const taskTrigger = (collection, kind) =>
     // A task that opens a reply round, and one that wins it: the round's two timers (`reply-round-jobs.mjs`). Only a Team has rounds.
     if (kind === 'team' && becameCandidate(e.data.before.data(), e.data.after.data())) work.push(replyRounds.candidate(e.params.sourceId, e.params.taskId));
     if (kind === 'team' && becameWinner(e.data.before.data(), e.data.after.data())) work.push(replyRounds.winner(e.params.sourceId, e.params.taskId));
-    const results = await Promise.allSettled(work), failure = results.find(r => r.status === 'rejected');
-    if (failure) throw failure.reason;
+    await waitForWork(work);
   });
 export const onInboxTeamTask = taskTrigger('teams', 'team');
 export const onInboxServiceTask = taskTrigger('services', 'service');
@@ -349,16 +338,21 @@ export const pruneNotifications = onSchedule({
   memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3
 }, async e => {
   const cutoff = Date.parse(e.scheduleTime);
-  await Promise.all(['history', 'pending'].map(sweep => jobs.queueNotificationSweep(sweep, cutoff)));
+  await waitForWork(['history', 'pending'].map(sweep => jobs.queueNotificationSweep(sweep, cutoff)));
 });
-export const onInboxReadBatch = onDocumentCreated({...triggerOpts,document:'users/{uid}/inboxReadBatches/{id}'},
-  e=>enqueue({type:'readBatch',uid:e.params.uid,id:e.params.id}));
+export const sweepInboxWork = onSchedule({
+  schedule: '* * * * *', timeZone: 'Etc/UTC', region: 'us-central1',
+  memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3
+}, e => scheduleInboxRecovery(enqueue, Date.parse(e.scheduleTime)));
+
+export const onInboxReadBatch = onDocumentCreated({ ...triggerOpts, document: 'users/{uid}/inboxReadBatches/{id}' },
+  ({ params: { uid, id } }) => enqueue({ type: 'readBatch', uid, id }, digest('readBatch', uid, id)));
 export const onInboxBootstrap = onDocumentCreated(
   { ...triggerOpts, document: 'users/{uid}/inboxJobs/{jobId}' },
   e => {
     const { uid, jobId } = e.params;
-    if (jobId === messageUnreadJobID) return enqueue({ type: 'messageUnreadBackfill', uid });
-    if (['bootstrap', inboxBootstrapID].includes(jobId)) return enqueue({ type: 'bootstrap', uid, jobId });
+    const payload = inboxBootstrapTask(uid, jobId);
+    if (payload) return enqueue(payload, digest('inboxBootstrap', e.id));
   }
 );
 export const onInboxSourceBinding = onDocumentWritten(
@@ -366,7 +360,7 @@ export const onInboxSourceBinding = onDocumentWritten(
   e => {
     const before = e.data.before.data(), after = e.data.after.data();
     if (!after?.enabled && (before?.enabled !== false || !after))
-      return enqueue({ type: 'reconcile', uid: e.params.uid, kind: 'assistant', sourceId: e.params.sourceId },
+      return enqueue({ type: 'reconcile', uid: e.params.uid, kind: 'assistant', sourceId: e.params.sourceId, eventId: e.id },
         digest('assistantSourceReconcile', e.id));
   }
 );
@@ -377,9 +371,11 @@ export const onInboxAssistantConsent = onDocumentWritten({
   const revision = after?.notificationPruneConsentRevision;
   if (revision === undefined || (before?.generation === after.generation &&
       before?.notificationPruneConsentRevision === revision)) return;
-  return inbox.pruneAssistantConsent(e.params.uid, {
+  const ref = {
     ...refOf('assistant', e.params), generation: after.generation
-  }, revision);
+  };
+  return enqueue({ type: 'assistantConsentPrune', uid: e.params.uid, ref, revision, eventId: e.id },
+    digest('assistantConsentPrune', e.id));
 });
 const scopePolicyTrigger = (collection, kind) =>
   onDocumentUpdated(
@@ -392,10 +388,11 @@ const scopePolicyTrigger = (collection, kind) =>
         after = e.data.after.data();
       if (before.state === after.state && JSON.stringify(before.audience) === JSON.stringify(after.audience)) return;
       const sourceId = e.params.sourceId;
-      const work = [enqueue({type:'scanMembers',kind,sourceId})];
+      const eventId = e.id;
+      const work = [enqueue({ type: 'scanMembers', kind, sourceId, eventId }, digest('scanMembers', kind, sourceId, eventId))];
       if (kind === 'team' && before.state === 'active' && after.state !== 'active' && before.kind !== 'pair')
         work.push(enqueueInvitationSweep(enqueue, { teamId: sourceId, eventId: e.id }));
-      await Promise.all(work);
+      await waitForWork(work);
     }
   );
 export const onInboxServicePolicy = scopePolicyTrigger('services', 'service');
@@ -411,19 +408,26 @@ export const onFriendChatUpdated = onDocumentUpdated({ document: friendChat, ...
 export const onFriendChatRead = onDocumentWritten({ document: `${friendChat}/reads/{uid}`, ...friendTrigger },
   event => mirrorFriendRead({ db: getFirestore(app), teamId: event.params.teamId, conversationId: PAIR_CONVERSATION_ID, uid: event.params.uid, after: event.data?.after.data() }));
 
-const marketServiceVerifier = new OAuth2Client();
-const eligibilityHandler = createTeamMarketEligibilityHandler({ store: new TeamMarketEligibilityStore(getFirestore(app)),
-  verifyServiceToken: async (token, audience) => (await marketServiceVerifier.verifyIdToken({ idToken: token, audience })).getPayload(),
-  config: () => ({ serviceEmail: process.env.TEAMS_MARKET_SERVICE_EMAIL, serviceSubject: process.env.TEAMS_MARKET_SERVICE_SUBJECT,
-    serviceAudience: process.env.TEAMS_MARKET_ELIGIBILITY_AUDIENCE, projectId: app.options.projectId ?? process.env.GCLOUD_PROJECT,
-    tenantId: process.env.TEAMS_AUTH_TENANT_ID || null }) });
+let eligibilityHandler;
+async function loadMarketEligibility() {
+  const [{ OAuth2Client }, { createTeamMarketEligibilityHandler, TeamMarketEligibilityStore }] = await Promise.all([
+    import('google-auth-library'), import('./team-market-eligibility.mjs')
+  ]);
+  const verifier = new OAuth2Client();
+  return createTeamMarketEligibilityHandler({ store: new TeamMarketEligibilityStore(teamsDb),
+    verifyServiceToken: async (token, audience) => (await verifier.verifyIdToken({ idToken: token, audience })).getPayload(),
+    config: () => ({ serviceEmail: process.env.TEAMS_MARKET_SERVICE_EMAIL, serviceSubject: process.env.TEAMS_MARKET_SERVICE_SUBJECT,
+      serviceAudience: process.env.TEAMS_MARKET_ELIGIBILITY_AUDIENCE, projectId: app.options.projectId ?? process.env.GCLOUD_PROJECT,
+      tenantId: process.env.TEAMS_AUTH_TENANT_ID || null }) });
+}
 // IAM and exact OIDC claims both apply. Production allowlist configuration is
 // required; an absent configuration stays closed instead of trusting a viewer.
 export const marketTeamEligibility = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
   timeoutSeconds: 30, invoker: 'private', serviceAccount: pushServiceAccount }, async (req, res) => {
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
-  const output = await eligibilityHandler(new Request(new URL(req.url, 'https://teams.internal'), { method: req.method, headers,
+  const handle = await (eligibilityHandler ??= loadMarketEligibility());
+  const output = await handle(new Request(new URL(req.url, 'https://teams.internal'), { method: req.method, headers,
     ...(!['GET', 'HEAD'].includes(req.method) ? { body: req.rawBody } : {}) }));
   output.headers.forEach((value, key) => res.set(key, value));
   res.status(output.status).send(Buffer.from(await output.arrayBuffer()));
@@ -432,22 +436,17 @@ export const marketTeamEligibility = onRequest({ region: 'us-central1', minInsta
 // Model-provider key vault and proxy. Keys are sealed under the `provider-vault-key` keyring (Secret Manager) and the
 // function runs as its own identity, which alone may read that secret. The Web calls the function URL directly
 // (Hosting rewrites cap at 60 s and may buffer a stream); `/v1/llm` on Hosting serves the rest.
-const vaultKey = defineSecret('provider-vault-key');
-let vaultKeyring;
-const vault = new VaultStore(teamsDb, () => (vaultKeyring ??= parseKeyring(vaultKey.value())));
-const llmUsage = new LlmUsageStore(teamsDb);
-const llmChat = createChat({ vault, transport: upstreamTransport() });
-const datasetTurn = datasetGateway && process.env.LINGXI_DATASET_WEB_AGENT === '1' ? createDatasetAgentTurn({
-  turns: firestoreDatasetTurns(teamsDb),
-  model: llmChat.start,
-  data: (uid, token, body, signal) => datasetGateway.datasets(teamsDb, { uid }, token, body, signal),
-}) : undefined;
-const llmHandler = createLlmHandler({
-  vault, chat: llmChat.chat, test: llmChat.test, datasetTurn, usage: llmUsage,
-  verifyToken: token => getAuth(app).verifyIdToken(token, true),
-  origins: browserOrigins,
-  observe: entry => info('llm.request', entry),
-});
-export const llmApi = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 4, memory: '256MiB', timeoutSeconds: 300,
-  invoker: 'public', serviceAccount: `llm-proxy@${firebaseProject}.iam.gserviceaccount.com`, secrets: [vaultKey] },
-(req, res) => serveStreaming(llmHandler, req, res, 'https://llm.internal'));
+function modelProxy() {
+  const vaultKey = defineSecret('provider-vault-key');
+  let handler;
+  return onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 4, memory: '256MiB', timeoutSeconds: 300,
+    invoker: 'public', serviceAccount: `llm-proxy@${firebaseProject}.iam.gserviceaccount.com`, secrets: [vaultKey] },
+  async (req, res) => {
+    const handle = await (handler ??= Promise.all([import('./llm-runtime.mjs'),
+      process.env.LINGXI_DATASET_WEB_AGENT === '1' ? loadTeamDataset() : undefined])
+      .then(([{ createModelProxyHandler }, dataset]) =>
+        createModelProxyHandler({ db: teamsDb, vaultKey, verifyToken, origins: browserOrigins, datasetGateway: dataset?.gateway })));
+    return handle(req, res);
+  });
+}
+export const llmApi = inboxStaging ? undefined : modelProxy();

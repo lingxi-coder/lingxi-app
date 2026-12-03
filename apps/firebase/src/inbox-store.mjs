@@ -2,6 +2,7 @@ import { messageMentionRecipients } from './team-mentions.mjs';
 import { membershipReadBaseline } from './inbox-membership-baseline.mjs';
 import { startReadBatch, readBatchStatus } from './inbox-batch.mjs';
 import { batchDocumentReads } from './firestore-document-reads.mjs';
+import { pooled } from './async-work.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 import { isDeepStrictEqual } from 'node:util';
 import { serviceScope } from './hosted-bot-service.mjs';
@@ -21,6 +22,7 @@ import {
   badge,
   isPrivateChatRow,
   messageUnreadJobID,
+  inboxRecoveryDelayMs,
   shard,
   deny,
   digest,
@@ -321,6 +323,7 @@ function writeFriendCount(tx, card, row) {
 }
 const sourcePageSize = 40;
 const sourceWindowSize = 2 * sourcePageSize;
+const notificationPrunePageSize = 100;
 
 async function readSourceEntries(tx, thread, after, through, limit) {
   const changes = await tx.get(
@@ -558,7 +561,7 @@ export class InboxStore {
       now = this.clock();
     if (p.action === 'bootstrapMessageUnread') {
       try {
-        await unreadBackfill(account).create({ state: 'queued' });
+        await unreadBackfill(account).create({ state: 'queued', recoveryAt: now + inboxRecoveryDelayMs });
       } catch (error) {
         if (error.code !== 6 && error.code !== 'already-exists') throw error;
       }
@@ -827,7 +830,8 @@ export class InboxStore {
           ...(!more && index === '0' ? { privateChatUnreadReady: true } : {})
         }, { merge: true });
       if (!more && !deltas.has('0')) tx.set(badges.doc('0'), { privateChatUnreadReady: true }, { merge: true });
-      tx.set(job, more ? { state: 'queued', after: docs.at(-1).id } : { state: 'done' });
+      tx.set(job, more ? { state: 'queued', after: docs.at(-1).id, recoveryAt: this.clock() + inboxRecoveryDelayMs }
+        : { state: 'done' });
       return more;
     });
   }
@@ -1332,6 +1336,9 @@ export class InboxStore {
   }
   async pruneAssistantConsent(uid, ref, consentRevision) {
     await this.pruneNotificationSource(uid, ref);
+    await this.finishAssistantConsentPrune(uid, ref, consentRevision);
+  }
+  async finishAssistantConsentPrune(uid, ref, consentRevision) {
     const watermark = source(this.db, uid, ref).collection('checkpoints').doc(ref.conversationId);
     await this.db.runTransaction(async tx => {
       const state = (await tx.get(watermark)).data();
@@ -1343,32 +1350,91 @@ export class InboxStore {
     const account = owner(this.db, uid);
     await this.pruneNotificationQuery(uid, account, notifications(account).where('key', '==', makeKey(ref)));
   }
+  async pruneNotificationSourcePage(uid, ref, after) {
+    const account = owner(this.db, uid);
+    const query = notifications(account).where('key', '==', makeKey(ref));
+    const page = await this.notificationPrunePage(uid, account, query, after);
+    return page.length === notificationPrunePageSize ? page.at(-1).id : null;
+  }
   async pruneNotificationScope(uid, kind, sourceId) {
     const account = owner(this.db, uid), start = kind + ':' + sourceId + ':';
     const query = notifications(account)
       .where('key', '>=', start).where('key', '<', prefixEnd(start)).orderBy('key');
     await this.pruneNotificationQuery(uid, account, query);
   }
+  async pruneBotNotificationPage({ kind, sourceId, botId, noticeAfter }) {
+    const root = source(this.db, '_', { kind, sourceId }), start = kind + ':' + sourceId + ':';
+    const pageSize = 32;
+    // A second orderBy limits the scan to actual task notices, including
+    // history created before this worker was introduced.
+    let query = this.db.collectionGroup('inboxNotices').where('key', '>=', start).where('key', '<', prefixEnd(start))
+      .orderBy('key').orderBy('taskId').orderBy('__name__').limit(pageSize);
+    if (noticeAfter) query = query.startAfter(noticeAfter.key, noticeAfter.taskId, this.db.doc(noticeAfter.path));
+    const page = await runNotificationTransaction(this.db, async tx => {
+      const docs = (await tx.get(query)).docs, reader = batchDocumentReads(tx);
+      const removals = await Promise.all(docs.map(async doc => {
+        const account = doc.ref.parent.parent, event = doc.data();
+        if (account?.parent.path !== 'users' || !isNotification(event) ||
+            typeof event.taskId !== 'string' || !event.taskId || event.taskId.includes('/')) return null;
+        const task = (await reader.get(root.collection('tasks').doc(event.taskId))).data();
+        if (task && task.sharedBotId !== botId) return null;
+        return await this.notificationAccess(reader, account.id, doc, true) ? null : account;
+      }));
+      docs.forEach((doc, index) => {
+        if (removals[index]) retireNotification(tx, removals[index], doc);
+      });
+      return docs;
+    });
+    if (page.length !== pageSize) return null;
+    const last = page.at(-1);
+    return { key: last.get('key'), taskId: last.get('taskId'), path: last.ref.path };
+  }
+  async removeRevokedConversation(uid, ref) {
+    const account = owner(this.db, uid), doc = account.collection('inbox').doc(makeKey(ref));
+    await this.db.runTransaction(async tx => {
+      const [acl, snapshot] = await Promise.all([access(tx, this.db, uid, ref), tx.get(doc)]);
+      const row = snapshot.data();
+      if (!row || row.ref.generation === acl?.generation) return;
+      const remove = await prepareInboxRow(tx, account, doc, row, null, this.clock());
+      remove();
+    });
+  }
   async pruneNotificationQuery(uid, account, selection) {
-    const query = selection.orderBy('__name__').limit(100);
     let after;
     for (;;) {
-      const docs = await runNotificationTransaction(this.db, async tx => {
-        const page = (await tx.get(after ? query.startAfter(after) : query)).docs;
-        const reader = batchDocumentReads(tx);
-        const allowed = await Promise.all(page.map(doc => this.notificationAccess(reader, uid, doc, true)));
-        page.forEach((doc, i) => {
-          if (!allowed[i]) retireNotification(tx, account, doc);
-        });
-        return page;
-      });
-      if (docs.length < 100) return;
+      const docs = await this.notificationPrunePage(uid, account, selection, after);
+      if (docs.length < notificationPrunePageSize) return;
       after = docs.at(-1);
     }
   }
+  async notificationPrunePage(uid, account, selection, after) {
+    const query = selection.orderBy('__name__').limit(notificationPrunePageSize);
+    return runNotificationTransaction(this.db, async tx => {
+      const page = (await tx.get(after ? query.startAfter(after) : query)).docs;
+      const reader = batchDocumentReads(tx);
+      const allowed = await Promise.all(page.map(doc => this.notificationAccess(reader, uid, doc, true)));
+      page.forEach((doc, i) => {
+        if (!allowed[i]) retireNotification(tx, account, doc);
+      });
+      return page;
+    });
+  }
+  async foldRead(uid, ref, mark) {
+    if (Number.isSafeInteger(mark?.lastReadSeq) && Number.isSafeInteger(mark.generation)) {
+      const item = owner(this.db, uid).collection('inbox').doc(makeKey(ref));
+      const conversation = source(this.db, uid, ref).collection('conversations').doc(ref.conversationId);
+      const [projection, head] = await this.db.getAll(item, conversation, {
+        fieldMask: ['ref.generation', 'sourceRevision', 'readThrough', 'lastChangeSeq']
+      });
+      const row = projection.data(), lastChangeSeq = head.data()?.lastChangeSeq;
+      if (lastChangeSeq !== undefined && row?.ref?.generation === mark.generation &&
+          row.readThrough >= mark.lastReadSeq && row.sourceRevision >= lastChangeSeq) return false;
+    }
+    return this.fold(uid, ref);
+  }
   // Consume the immutable source change log in sequence. Eventarc is only the wake-up:
   // concurrent folds serialize on the recipient row, and a redelivery resumes at its watermark.
-  async fold(uid, ref, prepared, stats, forcePrune = false) {
+  async fold(uid, ref, prepared, stats) {
     const account = owner(this.db, uid),
       doc = account.collection('inbox').doc(makeKey(ref)),
       now = this.clock();
@@ -1541,11 +1607,11 @@ export class InboxStore {
       Object.assign(cost, write());
       return !caughtUp;
     }, undefined, metrics => Object.assign(cost, metrics));
-    if (revoke || forcePrune) await this.pruneNotificationSource(uid, ref);
+    if (revoke) await this.pruneNotificationSource(uid, ref);
     if (stats) for (const k of Object.keys(cost)) stats[k] += cost[k];
     return result;
   }
-  async reconcileOwner(uid, kind, sourceId, after) {
+  async reconcileOwner(uid, kind, sourceId, after, eventId) {
     const q = owner(this.db, uid).collection('inbox').where('ref.sourceId', '==', sourceId).orderBy('__name__');
     const page = await (after ? q.startAfter(after) : q).limit(64).get();
     await pooled(
@@ -1560,7 +1626,8 @@ export class InboxStore {
     if (!after) await this.pruneNotificationScope(uid, kind, sourceId);
     if (page.size === 64) {
       const next = page.docs.at(-1).id;
-      if (this.enqueue) await this.enqueue({ type: 'reconcile', uid, kind, sourceId, after: next });
+      if (this.enqueue) await this.enqueue({ type: 'reconcile', uid, kind, sourceId, after: next, ...(eventId ? { eventId } : {}) },
+        eventId ? digest('reconcile', kind, sourceId, uid, eventId, next) : undefined);
       else await this.reconcileOwner(uid, kind, sourceId, next);
     }
   }
@@ -1637,14 +1704,4 @@ export class InboxStore {
       ...(sourceCommitAt === undefined ? {} : { sourceAgeMs: Math.max(0, Date.now() - sourceCommitAt) }) });
     return more;
   }
-}
-export async function pooled(items, fn) {
-  let i = 0;
-  const result = await Promise.allSettled(
-    Array.from({ length: Math.min(8, items.length) }, async () => {
-      while (i < items.length) await fn(items[i++]);
-    })
-  );
-  const failure = result.find(r => r.status === 'rejected');
-  if (failure) throw failure.reason;
 }

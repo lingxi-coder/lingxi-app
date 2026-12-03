@@ -185,8 +185,12 @@ export async function settleReplyRound(db, clock, { teamId, roundId, phase }) {
       resolveRound(tx, team, round, await tasksOf(tx, team, [round]), now);
       return { settled: true };
     }
-    if (round.state !== 'resolved' || round.promoted) return { settled: false };
+    if (round.state !== 'resolved' || !Number.isFinite(round.startBy)) return { settled: false };
     if (round.startBy > now) throw new Error('REPLY_ROUND_NOT_DUE');
+    if (round.promoted) {
+      tx.update(roundRef(team, roundId), { startBy: FieldValue.delete() });
+      return { settled: false };
+    }
     return { settled: true, promoted: await promote(tx, team, round, now) };
   }, { maxAttempts: 20 });
 }
@@ -214,7 +218,7 @@ async function promote(tx, team, round, now) {
     tx.update(taskRef(team, taskId), { state: 'queued', declineReason: FieldValue.delete(), finishedAt: FieldValue.delete(), round: { ...task.round, outcome: 'promoted' } });
     wake(tx, team, task.sharedBotId, now);
   }
-  tx.update(roundRef(team, round.roundId), { promoted: chosen, promotedAt: now });
+  tx.update(roundRef(team, round.roundId), { promoted: chosen, promotedAt: now, startBy: FieldValue.delete() });
   return chosen;
 }
 /** Where a round task stands for its host: `open` until the round has said, then `won` or `promoted`. A task outside any round has none. */

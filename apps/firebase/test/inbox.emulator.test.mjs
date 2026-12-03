@@ -11,6 +11,7 @@ import { InboxStore } from '../src/inbox-store.mjs';
 import { InboxDelivery } from '../src/inbox-delivery.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { InboxJobs, inboxBootstrapID } from '../src/inbox-jobs.mjs';
+import { recoverInboxWork } from '../src/inbox-recovery.mjs';
 import { shard } from '../src/inbox-model.mjs';
 import { notificationExpiry, notificationId } from '../src/notifications.mjs';
 import { purgeLegacyNotifications } from '../scripts/purge-legacy-notifications.mjs';
@@ -115,6 +116,128 @@ const candidates = async (deviceId = 'phone') =>
 const unseen = async () => (await store.execute('me', { action: 'notificationCount' })).count;
 const observed = (...messageIds) => ({ action: 'notificationObserved', key, generation: 1, messageIds });
 const assistantActionNoticeId = (key, id) => notificationId(db.doc('users/me'), key, 1, 0, 'action:' + id);
+
+test('recovery restarts expired fold leases and missed bootstrap events without admitting old notices', options, async () => {
+  const cutoff = now;
+  store = new InboxStore(db, () => now, undefined, undefined, cutoff);
+  await seed(4, false, () => ({ createdAt: new Date(cutoff - 1) }));
+  const tasks = new Map();
+  const jobs = new InboxJobs(store, null, async (payload, id) => { if (!tasks.has(id)) tasks.set(id, payload); });
+  await jobs.bootstrap('me');
+  await jobs.wake(ref);
+  const expired = [...tasks.values()][0];
+  tasks.clear();
+  const lease = jobs.foldLease(ref);
+  await lease.update({ ref: FieldValue.delete() });
+  now += 11 * 60_000;
+
+  assert.deepEqual(await recoverInboxWork(jobs, { work: 'fold', cutoff: now }), { work: 'fold', scanned: 1, resumed: 0 });
+  const legacy = [...tasks.values()][0];
+  assert.equal(legacy.work, 'legacyFold');
+  tasks.clear();
+  assert.deepEqual(await recoverInboxWork(jobs, legacy), { work: 'legacyFold', scanned: 1, resumed: 1 });
+  const recovered = [...tasks.values()][0];
+  assert.notEqual(recovered.ticket, expired.ticket);
+  assert.deepEqual((await lease.get()).data().ref, ref);
+  await jobs.run(expired);
+  assert.equal((await db.doc('users/me/inbox/' + key).get()).exists, false);
+  await jobs.run(recovered);
+  assert.equal((await get()).unreadCount, 4);
+
+  tasks.clear();
+  assert.deepEqual(await recoverInboxWork(jobs, { work: 'bootstrap', cutoff: now }),
+    { work: 'bootstrap', scanned: 1, resumed: 1 });
+  for (const task of tasks.values()) await jobs.run(task);
+  assert.deepEqual((await db.doc('users/me/inboxJobs/' + inboxBootstrapID).get()).data(), { state: 'done' });
+  assert.equal((await get()).unreadCount, 4);
+  assert.equal((await db.collection('users/me/inboxNotices').get()).size, 0);
+  assert.equal((await db.collection('users/me/notificationReceipts').get()).size, 0);
+  assert.equal((await db.collection('users/me/inboxDeliveryKeys').get()).size, 0);
+});
+
+test('source recovery discovers both old heads and new receipts without a trigger or fold lease', options, async () => {
+  const notificationsStartAt = now;
+  store = new InboxStore(db, () => now, undefined, undefined, notificationsStartAt);
+  await seed(4, false, () => ({ createdAt: new Date(notificationsStartAt - 1) }));
+  const queue = [];
+  const jobs = new InboxJobs(store, null, async task => queue.push(task));
+  assert.equal((await jobs.foldLease(ref).get()).exists, false);
+  assert.deepEqual(await recoverInboxWork(jobs, { work: 'source', cutoff: now }), { work: 'source', scanned: 1, resumed: 1 });
+  await jobs.run(queue.shift());
+  assert.equal((await get()).unreadCount, 4);
+  for (const collection of ['inboxNotices', 'notificationReceipts', 'inboxDeliveryKeys'])
+    assert.equal((await db.collection('users/me/' + collection).get()).size, 0);
+
+  const at = new Date(now + 10_000), messageId = 'message_0005', changeId = 'change_0005';
+  const batch = db.batch();
+  batch.create(db.doc(thread + '/changes/' + changeId), { at, seq: 5, operation: 'create', actorUid: 'peer', generation: 1, messageId });
+  batch.create(db.doc(thread + '/messages/' + messageId), {
+    seq: 5, changeId, createdAt: at, author: { kind: 'user', uid: 'peer' }, kind: 'text', text: 'Only a new receipt'
+  });
+  batch.update(db.doc(thread), { lastSeq: 5, lastChangeSeq: 5, lastChange: { id: changeId, seq: 5 },
+    lastMessage: { id: messageId, seq: 5, at, preview: 'Only a new receipt' } });
+  await batch.commit();
+  now += 71_000;
+  assert.deepEqual(await recoverInboxWork(jobs, { work: 'source', cutoff: now }), { work: 'source', scanned: 1, resumed: 1 });
+  await jobs.run(queue.shift());
+  assert.equal((await get()).unreadCount, 5);
+  assert.deepEqual((await notices()).map(item => item.messageId), [messageId]);
+  assert.deepEqual(await recoverInboxWork(jobs, { work: 'source', cutoff: now }), { work: 'source', scanned: 0, resumed: 0 });
+});
+
+test('Inbox recovery indexes legacy jobs once and skips 1,000 fresh jobs in steady state', options, async () => {
+  const queue = [];
+  const jobs = new InboxJobs(store, null, async task => queue.push(task));
+  const legacy = db.doc('users/me/inboxJobs/bootstrap');
+  await legacy.create({ state: 'queued' });
+  now += 12 * 60_000;
+  assert.deepEqual(await recoverInboxWork(jobs, { work: 'bootstrap', cutoff: now }), { work: 'bootstrap', scanned: 0, resumed: 0 });
+  await recoverInboxWork(jobs, queue.shift());
+  assert.deepEqual(queue.splice(0), [{ type: 'bootstrap', uid: 'me', jobId: 'bootstrap' }]);
+  assert.ok((await legacy.get()).data().recoveryAt < now);
+  await legacy.update({ state: 'done' });
+  for (let start = 0; start < 1000; start += 400) {
+    const writes = db.batch();
+    for (let i = start; i < Math.min(start + 400, 1000); i++) {
+      const job = db.doc('users/fresh-' + i + '/inboxJobs/' + inboxBootstrapID);
+      writes.create(job, { state: 'queued', recoveryAt: now + 1 });
+    }
+    await writes.commit();
+  }
+  await db.doc('users/peer/inboxJobs/' + inboxBootstrapID).create({ state: 'queued', recoveryAt: now - 1 });
+  assert.deepEqual(await recoverInboxWork(jobs, { work: 'bootstrap', cutoff: now }), { work: 'bootstrap', scanned: 1, resumed: 1 });
+  assert.deepEqual(queue, [{ type: 'bootstrap', uid: 'peer', jobId: inboxBootstrapID }]);
+});
+
+test('an overdue read batch is recovered without its create event', options, async () => {
+  await seed(1);
+  const id = 'read_batch_recovery';
+  await store.execute('me', { action: 'markAllReadSnapshot', operationId: id, requestedAt: now });
+  const queue = [];
+  const jobs = new InboxJobs(store, null, async task => queue.push(task));
+  now += 11 * 60_000;
+  assert.deepEqual(await recoverInboxWork(jobs, { work: 'readBatch', cutoff: now }), { work: 'readBatch', scanned: 1, resumed: 1 });
+  const task = queue.find(item => item.type === 'readBatch');
+  assert.deepEqual(task, { type: 'readBatch', uid: 'me', id });
+  await jobs.run(task);
+  assert.equal((await get()).unreadCount, 0);
+  assert.equal((await db.doc('users/me/inboxReadBatches/' + id).get()).get('state'), 'complete');
+});
+
+test('an already projected read takes the fast path and a changed source or generation still folds', options, async () => {
+  await seed(1);
+  await store.execute('me', read(1));
+  const mark = (await db.doc(thread + '/reads/me').get()).data();
+  let folds = 0;
+  store.fold = async () => { folds++; return true; };
+  assert.equal(await store.foldRead('me', ref, mark), false);
+  assert.equal(folds, 0);
+  assert.equal(await store.foldRead('me', ref, { ...mark, generation: mark.generation + 1 }), true);
+  assert.equal(await store.foldRead('me', ref), true);
+  await seed(2, false);
+  assert.equal(await store.foldRead('me', ref, mark), true);
+  assert.equal(folds, 3);
+});
 
 test('fanout shares bounded change windows and preserves exact pages for separated watermarks', options, async () => {
   await seed(180, false, seq => [2, 42].includes(seq) ? { replyTo: 'message_0110' } : {});
@@ -418,8 +541,10 @@ test('rapid channel rejoin fences history, direct lookup, and old exact observat
   const [fresh] = await inspected();
   assert.equal(fresh.messageId, 'message_0002');
   assert.equal(fresh.deliverable, true);
-  const runner = new InboxJobs(store, null, async () => {});
-  await runner.conversation(ref, previousChannel, removedChannel);
+  const maintenance = [];
+  const runner = new InboxJobs(store, null, async task => maintenance.push(task));
+  await runner.conversation(ref, previousChannel, removedChannel, undefined, 'delayed-channel-removal');
+  for (const task of maintenance) await runner.run(task);
   assert.deepEqual((await notices()).map(item => item.id), [fresh.id]);
   assert.equal(await unseen(), 1);
 });
@@ -441,7 +566,10 @@ test('exact Bot message observations are durable before projection and leave the
   const wait = db.doc(team + '/waits/' + waitId);
   await wait.set({ taskId, conversationId: cid, recipient: requester, kind: 'tool_approval',
     state: 'pending', messageId: 'message_0002', createdAt: now });
-  const runner = new InboxJobs(store, null, async () => {});
+  const maintenance = new Map();
+  const runner = new InboxJobs(store, null, async (payload, id) => {
+    if (payload.type === 'notificationSourcePrune' && !maintenance.has(id)) maintenance.set(id, payload);
+  });
   const job = { type: 'task', uid: 'me', ref: { ...ref, generation: 1 }, taskId };
   assert.deepEqual((await store.execute('me', observed('message_0003'))).seen, []);
   const [confirmed] = (await store.execute('me', observed('message_0002'))).seen;
@@ -471,7 +599,8 @@ test('exact Bot message observations are durable before projection and leave the
   assert.equal(await unseen(), 1);
   await bot.update({ 'identity.state': 'paused', 'identity.revision': 2 });
   assert.deepEqual(await notices(), []);
-  await runner.run({ type: 'botNotificationPolicy', kind: 'team', sourceId: tid, botId });
+  await runner.run({ type: 'botNotificationPolicy', kind: 'team', sourceId: tid, botId, eventId: 'pause-bot' });
+  for (const task of maintenance.values()) await runner.run(task);
   assert.equal(await unseen(), 0);
 });
 

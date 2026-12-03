@@ -152,9 +152,13 @@ export async function expireHeldReply(db, clock, { teamId, taskId }) {
     const now = clock();
     const [taskDoc, draftDoc] = await tx.getAll(team.collection('tasks').doc(taskId), team.collection('heldReplies').doc(taskId));
     const task = taskDoc.data(), draft = draftDoc.data();
-    if (task?.state !== 'awaiting_approval' || !draft) return { ended: false };
+    if (!draft) return { ended: false };
     // Cloud Tasks tries again a little later.
     if (draft.expiresAt > now) throw new Error('HELD_REPLY_NOT_DUE');
+    if (task?.state !== 'awaiting_approval') {
+      tx.delete(draftDoc.ref);
+      return { ended: false };
+    }
     const waiting = await handBackOf(tx, team, task);
     endHeld(tx, team, task, now, 'approval_timeout');
     if (waiting) handBack(tx, team, waiting, now, 'withheld', '');

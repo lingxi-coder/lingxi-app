@@ -12,6 +12,7 @@ import { admissionId, replyRoundId } from '../src/team-execution-contract.mjs';
 import { ReplyRoundJobs } from '../src/reply-round-jobs.mjs';
 import { InboxJobs } from '../src/inbox-jobs.mjs';
 import { settleReplyRound } from '../src/reply-rounds.mjs';
+import { recoverInboxWork } from '../src/inbox-recovery.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
 const projectId = 'demo-lingxi-reply-rounds', teamId = 'team_rounds_01', trip = 'chat_rounds_trip', dm = 'chat_rounds_dm';
@@ -130,10 +131,13 @@ test('equal bids are ordered by a hash of the task id, the same way every time',
 test('a Desktop that never answers abstains at the deadline: the job settles once, early it asks to be tried again, and a late bid is told what became of the task', options, async () => {
   await say(member, 1);
   await bid(alpha, 1, 'run', 0.7);
+  const rounds = new ReplyRoundJobs({ db, clock: () => now });
+  const recovery = { store: { db }, rounds };
   now += 14999;
   await assert.rejects(jobs('bids', 1), /REPLY_ROUND_NOT_DUE/u);
   now += 1;
-  assert.deepEqual(await jobs('bids', 1), { settled: true });
+  assert.deepEqual(await recoverInboxWork(recovery, { work: 'replyBids', cutoff: now }),
+    { work: 'replyBids', scanned: 1, resumed: 1 });
   assert.deepEqual(await states(1), { 'Alpha bot': ['queued', undefined, 'won'], 'Beta bot': ['declined', 'coordination', 'abstained'], 'Gamma bot': ['declined', 'coordination', 'abstained'] });
   assert.equal((await taskData(taskOf(1, beta))).round.tier, undefined, 'it said nothing, so there is no bid to show');
   const before = (await roundData(1)).resolvedAt;
@@ -184,7 +188,13 @@ test('a winner that does not start in time gives its seat to the next bidder, on
   now += 19999;
   await assert.rejects(jobs('start', 1), /REPLY_ROUND_NOT_DUE/u);
   now += 1;
-  assert.deepEqual(await jobs('start', 1), { settled: true, promoted: [taskOf(1)] });
+  const rounds = new ReplyRoundJobs({ db, clock: () => now });
+  const recovery = { store: { db }, rounds };
+  assert.deepEqual(await recoverInboxWork(recovery, { work: 'replyStart', cutoff: now }),
+    { work: 'replyStart', scanned: 1, resumed: 1 });
+  assert.deepEqual((await roundData(1)).promoted, [taskOf(1)]);
+  assert.deepEqual(await recoverInboxWork(recovery, { work: 'replyStart', cutoff: now }),
+    { work: 'replyStart', scanned: 0, resumed: 0 });
   assert.deepEqual(await states(1), { 'Alpha bot': ['queued', undefined, 'promoted'], 'Beta bot': ['declined', 'coordination', 'lost'], 'Gamma bot': ['declined', 'coordination', 'lost'] });
   const promoted = await taskData(taskOf(1));
   assert.deepEqual([promoted.declineReason, promoted.finishedAt, promoted.round], [undefined, undefined, { outcome: 'promoted', tier: 'run' }]);

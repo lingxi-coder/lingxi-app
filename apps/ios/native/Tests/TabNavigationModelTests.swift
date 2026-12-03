@@ -229,18 +229,64 @@ final class TabNavigationModelTests: XCTestCase {
         nav.messagePathChanged(from: [.conversation], to: [])
         XCTAssertEqual(nav.selectedTab, .projects)
         XCTAssertEqual(nav.projectPath, [.project(id: "p1")])
-        nav.openCronRun("r1")
+        nav.requestCron(.cronRun(runID: "r1"), hasUnsavedChanges: false)
         XCTAssertEqual(nav.selectedTab, .cron)
         XCTAssertEqual(nav.cronEntry, .cronRun(runID: "r1"))
     }
 
-    func testTheTerminalRouteIsTheOnlyOverlayRoute() {
-        let navigation = AppNavigationModel()
-        navigation.openProjects()
-        XCTAssertEqual(navigation.selectedTab, .projects)
-        XCTAssertFalse(AppRoute.projects.isTerminal)
-        navigation.openTerminal()
-        XCTAssertTrue(navigation.path.last?.isTerminal ?? false)
+    func testProjectTerminalReturnsToItsProjectAndLeavesMessagesAlone() {
+        let nav = AppNavigationModel()
+        nav.path = [.workspace]
+        nav.openProject("p1")
+        nav.openTerminal(projectID: "p1")
+        XCTAssertTrue(nav.terminalPresented)
+        XCTAssertEqual(nav.selectedTab, .projects)
+        nav.dismissTerminal()
+        XCTAssertFalse(nav.terminalPresented)
+        XCTAssertEqual(nav.projectPath, [.project(id: "p1")])
+        XCTAssertEqual(nav.path, [.workspace])
+    }
+
+    func testSettingsEditorSurvivesADrawerRoundTrip() {
+        let nav = AppNavigationModel()
+        nav.userSelectedTab(.settings)
+        nav.pushSettings(.hooks)
+        nav.userSelectedTab(.projects)
+        nav.userSelectedTab(.settings)
+        XCTAssertEqual(nav.settingsPath, [.hooks])
+    }
+
+    func testCronShortcutRequiresConsentBeforeReplacingADraft() {
+        let nav = AppNavigationModel()
+        let original = AppRoute.cronNew(prompt: "original")
+        let target = AppRoute.cronRun(runID: "run2")
+        nav.requestCron(original, hasUnsavedChanges: false)
+        let revision = nav.cronEntryRevision
+        nav.userSelectedTab(.projects)
+        nav.requestCron(target, hasUnsavedChanges: true)
+        XCTAssertEqual(nav.pendingCronEntry, target)
+        XCTAssertEqual(nav.cronEntryRevision, revision)
+        XCTAssertEqual(nav.selectedTab, .projects)
+        nav.pendingCronEntry = nil
+        nav.userSelectedTab(.cron)
+        XCTAssertEqual(nav.cronEntry, original)
+        nav.requestCron(target, hasUnsavedChanges: false)
+        XCTAssertEqual(nav.cronEntry, target)
+        XCTAssertGreaterThan(nav.cronEntryRevision, revision)
+    }
+
+    func testRestoredTeamsRetainsItsOriginUnlessAnotherRouteAlreadyOpened() {
+        for fromMessages in [true, false] {
+            let nav = AppNavigationModel()
+            nav.restoreSection(.teams, teamsFromMessages: fromMessages)
+            XCTAssertEqual(nav.selectedTab, .teams)
+            XCTAssertEqual(nav.tabs.teamsFromMessages, fromMessages)
+        }
+        let nav = AppNavigationModel()
+        nav.openProject("linked")
+        nav.restoreSection(.teams, teamsFromMessages: true)
+        XCTAssertEqual(nav.selectedTab, .projects)
+        XCTAssertFalse(nav.tabs.teamsFromMessages)
     }
 
     func testTheDrawerIsOpenWhileRevealedOrSelected() {

@@ -64,6 +64,15 @@ import com.lingxi.code.teams.rememberNowState
 import com.lingxi.code.theme.PersonAvatar
 import com.lingxi.code.theme.lingxiOutlinedColors
 
+/** Keep each account's search when switching sections. Replacing the account drops its holder. */
+@Composable
+internal fun AccountInboxViewState(uid: String?, visible: Boolean, content: @Composable () -> Unit) {
+    androidx.compose.runtime.key(uid) {
+        val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+        if (visible) holder.SaveableStateProvider(uid?.let { "user:" + it } ?: "signed-out", content)
+    }
+}
+
 @Composable
 internal fun InboxScreen(
     controller: InboxController,
@@ -72,9 +81,10 @@ internal fun InboxScreen(
     modifier: Modifier = Modifier,
     onNewChat: () -> Unit = {},
     onTeams: () -> Unit = {},
+    newChatEnabled: Boolean = true,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    InboxScreenContent(state, controller, onOpen, onOpenWorkspace, modifier, onNewChat, onTeams)
+    InboxScreenContent(state, controller, onOpen, onOpenWorkspace, modifier, onNewChat, onTeams, newChatEnabled)
 }
 
 @Composable
@@ -86,6 +96,7 @@ internal fun InboxScreenContent(
     modifier: Modifier = Modifier,
     onNewChat: () -> Unit = {},
     onTeams: () -> Unit = {},
+    newChatEnabled: Boolean = true,
 ) {
     var filter by rememberSaveable(state.uid) { mutableStateOf(InboxFilter.All) }
     var search by rememberSaveable(state.uid) { mutableStateOf("") }
@@ -148,7 +159,7 @@ internal fun InboxScreenContent(
                             )
                         }
                         HorizontalDivider()
-                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_new_conversation)) }, onClick = {
+                        DropdownMenuItem(enabled = newChatEnabled, text = { Text(stringResource(R.string.chat_new_conversation)) }, onClick = {
                             menu = false
                             onNewChat()
                         })

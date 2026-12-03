@@ -332,7 +332,9 @@ internal fun RootScreen(
     inbox: com.lingxi.code.inbox.InboxController? = null,
     inboxOpen: Boolean = false,
     workspaceRequest: Int = 0,
-    newChatRequest: Int = 0,
+    newChatRequest: Long? = null,
+    canOpenNewChat: (Long) -> Boolean = { false },
+    onNewChatResult: (Long, Boolean) -> Unit = { _, _ -> },
     onShowProjectConversation: () -> Unit = {},
     onOpenInbox: (() -> Unit)? = null,
     onOpenInboxAlert: (String) -> Unit = {},
@@ -399,6 +401,15 @@ internal fun RootScreen(
         } catch (failure: Exception) {
             projectStore.reportOwnerStateFailure(failure, "conversation-recovery")
             false
+        }
+    }
+    if (newChatRequest != null && (projectState.storageUnavailable || scopeStateValid == false)) {
+        LaunchedEffect(newChatRequest) {
+            if (canOpenNewChat(newChatRequest)) {
+                onNewChatResult(newChatRequest, false)
+                scopeStateValidationRetry++
+                projectStore.reload()
+            }
         }
     }
     if (com.lingxi.code.conversation.shouldBlockForUnavailableStorage(
@@ -2350,6 +2361,24 @@ internal fun RootScreen(
     var appsPageOpen by rememberSaveable { mutableStateOf(false) }
     // 定时任务 is a page of the chat (decision D14), not a Settings page.
     var cronPage by rememberSaveable(stateSaver = CronPageRoute.Saver) { mutableStateOf<CronPageRoute?>(null) }
+    var cronEntryRevision by rememberSaveable { mutableLongStateOf(0L) }
+    val cronDraftDirty = rememberSaveable { mutableStateOf(false) }
+    var pendingCronPage by rememberSaveable(stateSaver = CronPageRoute.Saver) { mutableStateOf<CronPageRoute?>(null) }
+    fun applyCronPage(route: CronPageRoute) {
+        pendingCronPage = null
+        cronDraftDirty.value = false
+        cronPage = route
+        cronEntryRevision++
+    }
+    fun openCronPage(route: CronPageRoute) {
+        if (cronDraftDirty.value) pendingCronPage = route else applyCronPage(route)
+    }
+    pendingCronPage?.let { route ->
+        com.lingxi.code.cron.ConfirmDiscardCronChanges(
+            onDiscard = { applyCronPage(route) },
+            onKeepEditing = { pendingCronPage = null },
+        )
+    }
     var marketInstallId by rememberSaveable { mutableStateOf<String?>(null) }
     var localAppDetailsId by rememberSaveable { mutableStateOf<String?>(null) }
     var runtimeAppId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -2447,11 +2476,11 @@ internal fun RootScreen(
                     when (parts.first()) {
                         "settings", "provider", "extensions", "terminal" -> onDeepLinkNativeReady(link, currentEngineSource)
                         "cron" -> {
-                            cronPage = if (parts[1] == "run") CronPageRoute.Run(id) else {
+                            openCronPage(if (parts[1] == "run") CronPageRoute.Run(id) else {
                                 val scopeId = link.params["scope"] ?: (sourceScope as? ConversationScope.Project)?.projectId
                                     ?: com.lingxi.code.cron.GLOBAL_CRON_SCOPE_ID
                                 CronPageRoute.Task("$scopeId:$id")
-                            }
+                            })
                         }
                         "session" -> {
                             val targetScope = resolveScope() ?: error(resources.getString(R.string.deep_link_conversation_ambiguous))
@@ -2518,7 +2547,8 @@ internal fun RootScreen(
                         }
                         "market" -> {
                             appPageSequence.incrementAndGet()
-                            projectsPageOpen = false; projectPageId = null; sessionPanelOpen = false
+                            if (tabState == null) { projectsPageOpen = false; projectPageId = null }
+                            sessionPanelOpen = false
                             appsPageOpen = true; runtimeAppId = null; localAppDetailsId = null; marketInstallId = id
                         }
                         "apps" -> {
@@ -2591,8 +2621,8 @@ internal fun RootScreen(
     // Leaves the projects pages, e.g. once a project was created or imported from
     // them and the conversation has moved into it.
     fun closeProjectPages() {
-        if (tabState?.selected == AppTab.Projects) {
-            onShowProjectConversation()
+        if (tabState != null) {
+            if (tabState.selected == AppTab.Projects) onShowProjectConversation()
             return
         }
         projectPageId = null
@@ -2735,12 +2765,18 @@ internal fun RootScreen(
         }
     }
 
-    var handledNewChat by rememberSaveable { mutableIntStateOf(0) }
+    val currentNewChatGuard by rememberUpdatedState(canOpenNewChat)
+    val currentNewChatResult by rememberUpdatedState(onNewChatResult)
     LaunchedEffect(newChatRequest) {
-        if (newChatRequest != handledNewChat) {
-            handledNewChat = newChatRequest
-            startNewSessionIn(ConversationScope.Global, activeSessionMode)
-        }
+        val revision = newChatRequest ?: return@LaunchedEffect
+        if (!currentNewChatGuard(revision)) return@LaunchedEffect
+        val intent = nextNavigationIntent()
+        queueCurrentDraft()
+        val opened = switchEngineScope(ConversationScope.Global, null, null, newSession = true,
+            sessionModeOverride = activeSessionMode, navigationIntent = intent,
+            presentationIsCurrent = { currentNewChatGuard(revision) })
+        if (opened && currentNewChatGuard(revision)) closeDrawer()
+        currentNewChatResult(revision, opened && intent == navigationSequence.get())
     }
     var handledWorkspaceRequest by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(workspaceRequest) {
@@ -2787,7 +2823,8 @@ internal fun RootScreen(
     fun openAppAuthoring(appId: String?, name: String, createdDirectory: com.lingxi.code.apps.AuthoringDirectory?,
         recoverySelection: com.lingxi.code.apps.AuthoringIntent? = null,
         recoveryRequest: com.lingxi.code.apps.AuthoringRequest? = null,
-        sourceOperation: String? = null, sourceRevision: Long? = null) {
+        sourceOperation: String? = null, sourceRevision: Long? = null,
+        recoveryOriginIsCurrent: (() -> Boolean)? = null) {
         val entryMode = authoringEntryMode() ?: run {
             chatViewModel.reportHostError(resources.getString(R.string.local_app_development_requires_code))
             return
@@ -2795,7 +2832,8 @@ internal fun RootScreen(
         val intent = nextNavigationIntent()
         val tabRevision = tabState?.selectionRevision
         fun presentationIsCurrent() = intent == navigationSequence.get() &&
-            (tabState == null || (tabState.selected == com.lingxi.code.tabs.AppTab.Chats && tabRevision == tabState.selectionRevision))
+            (recoveryOriginIsCurrent?.invoke() ?: (tabState == null ||
+                (tabState.selected == AppTab.Chats && tabRevision == tabState.selectionRevision)))
         scope.launch {
             var activatedOwner: ChatViewModel? = null
             var activatedRetained = false
@@ -3066,6 +3104,10 @@ internal fun RootScreen(
             return
         }
         val recoveryNavigation = nextNavigationIntent()
+        val origin = tabState?.selected
+        val revision = tabState?.selectionRevision
+        fun originIsCurrent() = (tabState == null || (tabState.selected == origin && tabState.selectionRevision == revision)) &&
+            (origin == null || origin == AppTab.Chats || (origin == AppTab.Projects && projectPageId == projectId))
         scope.launch {
             try {
                 fun currentProject() = projectStore.state.value.projects.singleOrNull {
@@ -3076,8 +3118,9 @@ internal fun RootScreen(
                 val selection = intents.readSelection(selectionId)
                 if (selection == null) {
                     val request = checkNotNull(intents.readRequest(selectionId)) { "应用源码请求不可用。" }
-                    check(request.projectId == projectId && recoveryNavigation == navigationSequence.get())
-                    openAppAuthoring(request.appId, request.name, null, recoveryRequest = request)
+                    if (!originIsCurrent() || recoveryNavigation != navigationSequence.get()) return@launch
+                    check(request.projectId == projectId)
+                    openAppAuthoring(request.appId, request.name, null, recoveryRequest = request, recoveryOriginIsCurrent = ::originIsCurrent)
                     return@launch
                 }
                 check(selection.projectId == projectId)
@@ -3090,11 +3133,12 @@ internal fun RootScreen(
                         it.mode == SessionMode.Code && it.transcriptPath == selection.transcriptPath }) { "应用源码会话不可用。" }
                 }
                 val proof = localApps.prepareAuthoringSource(selection.sourceId, selection.sourceDirectory, selection.sourceRequestId, entryMode)
-                check(currentProject() != null && recoveryNavigation == navigationSequence.get() &&
+                if (!originIsCurrent() || recoveryNavigation != navigationSequence.get()) return@launch
+                check(currentProject() != null &&
                     proof.path == selection.sourceDirectory && proof.sourceId == selection.sourceId &&
                     proof.requestId == selection.sourceRequestId &&
                     proof.sourcePath == localApps.hostFile(selection.sourceDirectory).absolutePath) { "应用源码身份已变化。" }
-                openAppAuthoring(selection.appId, project.record.name, proof, recoverySelection = selection)
+                openAppAuthoring(selection.appId, project.record.name, proof, recoverySelection = selection, recoveryOriginIsCurrent = ::originIsCurrent)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { chatViewModel.reportHostError(if (com.lingxi.code.apps.isAppDevelopmentCodeRequired(failure))
                 resources.getString(R.string.local_app_development_requires_code) else failure.message ?: "无法恢复应用源码。") }
@@ -3116,7 +3160,13 @@ internal fun RootScreen(
         if (inProjects) tabState?.reportDepth(AppTab.Projects, if (openedProject == null) 0 else 1)
     }
     LaunchedEffect(inCron) { if (inCron) markCronResultsSeen() }
-    OnTabReselected(AppTab.Projects) { projectPageId = null }
+    fun selectProjectPage(id: String?) {
+        if (projectPageId != id) {
+            nextNavigationIntent()
+            projectPageId = id
+        }
+    }
+    OnTabReselected(AppTab.Projects) { selectProjectPage(null) }
     val pushedPages = listOf(
         showWorkspace, appsPageOpen, marketInstallId != null, localAppDetailsId != null, runtimeAppId != null,
     ).count { it }
@@ -3206,13 +3256,13 @@ internal fun RootScreen(
                     markCronResultsSeen()
                     closeDrawer()
                     tabState?.select(AppTab.Cron)
-                    cronPage = CronPageRoute.task(taskKey)
+                    openCronPage(CronPageRoute.task(taskKey))
                 },
                 onOpenCronList = {
                     markCronResultsSeen()
                     closeDrawer()
                     tabState?.select(AppTab.Cron)
-                    cronPage = CronPageRoute.Tasks
+                    openCronPage(CronPageRoute.Tasks)
                 },
                 onOpenProjects = {
                     closeDrawer()
@@ -3548,7 +3598,7 @@ internal fun RootScreen(
                         .mapKeys { it.key.removePrefix("${activeSessionMode.wireValue}:") },
                     statusMessage = drawerProductionData.projectStatusMessage,
                     onBack = if (inProjects) null else ({ projectsPageOpen = false }),
-                    onOpenProject = { projectPageId = it },
+                    onOpenProject = ::selectProjectPage,
                     onTogglePinned = { projectId ->
                         val key = "project.$projectId"
                         drawerUi.toggleWorkspacePinned(activeSessionMode, key)
@@ -3570,12 +3620,12 @@ internal fun RootScreen(
         ) {
             val shown = openedProject ?: lastOpenedProject
             if (shown != null) {
-                BackHandler { projectPageId = null }
+                BackHandler { selectProjectPage(null) }
                 ProjectPage(
                     project = shown,
                     crons = drawerProductionData.crons.orEmpty().filter { it.id.startsWith("${shown.id}:") },
                     activeSession = drawerUi.activeSession,
-                    onBack = { projectPageId = null },
+                    onBack = { selectProjectPage(null) },
                     onNewSession = { mode ->
                         if (mode != null) {
                             rememberModeSelection(mode)
@@ -3586,7 +3636,7 @@ internal fun RootScreen(
                     onOpenCron = { taskKey ->
                         markCronResultsSeen()
                         tabState?.select(AppTab.Cron)
-                        cronPage = CronPageRoute.task(taskKey)
+                        openCronPage(CronPageRoute.task(taskKey))
                     },
                     onReimport = { runProjectSync(shown.id) { projectStore.reimport(shown.id) } },
                     onExport = { runProjectSync(shown.id) { projectStore.export(shown.id) } },
@@ -3709,13 +3759,14 @@ internal fun RootScreen(
             val shown = cronPage ?: if (inCron) CronPageRoute.Tasks else lastCronPage
             if (shown != null) {
                 sectionState.SaveableStateProvider("cron") {
-                    androidx.compose.runtime.key(shown) {
+                    androidx.compose.runtime.key(shown, cronEntryRevision) {
                         CronPage(
                             route = shown,
                             engineSource = currentEngineSource,
                             projectStore = projectStore,
                             onOpenSession = { run -> cronPage = null; onOpenScheduledSession(run) },
                             drawerRoot = inCron,
+                            draftDirty = cronDraftDirty,
                             onDepthChanged = { if (inCron) tabState?.reportDepth(AppTab.Cron, it) },
                             onClose = { cronPage = null; if (inCron) onOpenInbox?.invoke() },
                         )
@@ -3785,10 +3836,10 @@ internal fun RootScreen(
                 onMakeScheduled = {
                     sessionPanelOpen = false
                     tabState?.select(AppTab.Cron)
-                    cronPage = CronPageRoute.new(
+                    openCronPage(CronPageRoute.new(
                         state.messages.firstOrNull { it.role == com.lingxi.code.model.Role.User }
                             ?.text.orEmpty().take(500),
-                    )
+                    ))
                 },
                 onOpenTerminal = {
                     sessionPanelOpen = false

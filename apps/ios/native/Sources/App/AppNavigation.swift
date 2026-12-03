@@ -108,6 +108,7 @@ final class AppNavigationModel {
     var mainDrawerOpen = false
     var projectPath: [AppRoute] = []
     var cronEntry: AppRoute = .cron(scopeID: nil, taskID: nil)
+    var pendingCronEntry: AppRoute?
     private(set) var cronEntryRevision = 0
     private(set) var conversationOrigin: AppTab?
     /// The shell's tab state. The model owns it so every navigation entry point below can select a tab;
@@ -251,6 +252,12 @@ final class AppNavigationModel {
 
     // MARK: Tab taps
 
+    func restoreSection(_ tab: AppTab, teamsFromMessages: Bool) {
+        guard tabs.selectionRevision == 0, path.isEmpty else { return }
+        tabs.teamsFromMessages = tab == .teams && teamsFromMessages
+        tabs.select(tab)
+    }
+
     func openTeamsHome(fromMessages: Bool = false) {
         tabs.teamsFromMessages = fromMessages
         tabs.channelInvite = nil
@@ -269,7 +276,6 @@ final class AppNavigationModel {
         conversationOrigin = nil
         adopt(settingsJump.reduced(by: .userSelectedTab).state)
         if tab == .chats { path = [] }
-        if tab == .settings && tabs.selected != .settings { resetSettings() }
         if tab == tabs.selected {
             reselect(tab)
         } else {
@@ -297,15 +303,28 @@ final class AppNavigationModel {
         requestedCwd: TerminalRouteCwd? = nil
     ) {
         closeSidebar()
-        tabs.select(.chats)
-        path.append(
-            .terminal(
-                sessionID: sessionID,
-                initialCommand: initialCommand,
-                projectID: projectID,
-                requestedCwd: requestedCwd
-            )
-        )
+        let route = AppRoute.terminal(sessionID: sessionID, initialCommand: initialCommand,
+                                      projectID: projectID, requestedCwd: requestedCwd)
+        if selectedTab == .projects {
+            projectPath.append(route)
+        } else {
+            tabs.select(.chats)
+            path.append(route)
+        }
+    }
+
+    var terminalPresented: Bool {
+        switch selectedTab {
+        case .projects: projectPath.last?.isTerminal == true
+        case .chats: path.last?.isTerminal == true
+        default: false
+        }
+    }
+
+    func dismissTerminal() {
+        guard terminalPresented else { return }
+        if selectedTab == .projects { projectPath.removeLast() }
+        else { path.removeLast() }
     }
 
     func openTerminal(
@@ -321,19 +340,17 @@ final class AppNavigationModel {
         )
     }
 
-    private func showCron(_ entry: AppRoute) {
+    func requestCron(_ entry: AppRoute, hasUnsavedChanges: Bool) {
+        if hasUnsavedChanges {
+            pendingCronEntry = entry
+            return
+        }
+        pendingCronEntry = nil
         closeSidebar()
         cronEntry = entry
         cronEntryRevision += 1
         tabs.select(.cron)
     }
-
-    func openCron(scopeID: String? = nil, taskID: String? = nil) {
-        showCron(.cron(scopeID: scopeID, taskID: taskID))
-    }
-
-    func openCronRun(_ runID: String) { showCron(.cronRun(runID: runID)) }
-    func openCronCreate(prompt: String) { showCron(.cronNew(prompt: prompt)) }
 
     func openProjects() {
         closeSidebar()

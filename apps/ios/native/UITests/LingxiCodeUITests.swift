@@ -951,7 +951,9 @@ final class LingxiCodeUITests: XCTestCase {
             app.descendants(matching: .any)["terminal.root"].waitForExistence(timeout: 15),
             app.debugDescription
         )
-        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["drawer.terminal"].waitForExistence(timeout: 10), app.debugDescription)
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(chatSurface.waitForExistence(timeout: 10), app.debugDescription)
     }
 
@@ -1036,8 +1038,7 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(settingsBack.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(waitUntilHittable(settingsBack, timeout: 5), app.debugDescription)
         settingsBack.tap()
-        XCTAssertFalse(app.buttons["settings.close"].exists)
-        app.selectTab(.chats)
+        XCTAssertTrue(chatSurface.waitForExistence(timeout: 10), app.debugDescription)
         openDrawer()
         // Scheduled tasks are an unconditional sidebar entry, so what this leg
         // can honestly pin is that the provider round-trip leaves the sidebar

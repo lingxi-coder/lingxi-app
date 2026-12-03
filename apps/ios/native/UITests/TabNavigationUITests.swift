@@ -29,6 +29,11 @@ extension XCUIApplication {
         else { selectTab(.settings, timeout: timeout, file: file, line: line) }
     }
 
+    func settingsPageBackButton() -> XCUIElement {
+        let wideBack = buttons["settings.back"].firstMatch
+        return wideBack.exists ? wideBack : navigationBars.buttons["BackButton"].firstMatch
+    }
+
     func openBotsTab(timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
         if !buttons["navigation.open"].firstMatch.isHittable && !buttons["tab.bots"].firstMatch.isHittable {
             navigationBars.buttons.firstMatch.tap()
@@ -73,6 +78,10 @@ final class TabNavigationUITests: XCTestCase {
         alert.buttons["创建"].tap()
         let newChat = app.buttons["project.new-session"].firstMatch
         XCTAssertTrue(newChat.waitForExistence(timeout: 15), app.debugDescription)
+        app.buttons["project.terminal"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["terminal.root"].firstMatch.waitForExistence(timeout: 12))
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(newChat.waitForExistence(timeout: 10))
         newChat.tap()
         XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 15), app.debugDescription)
         app.navigationBars.buttons.firstMatch.tap()
@@ -145,6 +154,47 @@ final class TabNavigationUITests: XCTestCase {
         app.buttons["settings.gear"].tap()
         app.buttons["settings.done"].tap()
         XCTAssertEqual(input.value as? String, "drawer draft")
+    }
+
+    func testSettingsAccountDraftSurvivesSidebarNavigation() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        app.selectTab(.settings)
+        let account = app.buttons["settings.page.account"].firstMatch
+        XCTAssertTrue(account.waitForExistence(timeout: 8))
+        account.tap()
+        let email = app.textFields["account.email"]
+        XCTAssertTrue(email.waitForExistence(timeout: 8))
+        email.tap()
+        email.typeText("drawer@example.test")
+        app.selectTab(.projects)
+        app.selectTab(.settings)
+        XCTAssertTrue(email.waitForExistence(timeout: 8))
+        XCTAssertEqual(email.value as? String, "drawer@example.test")
+    }
+
+    func testCronShortcutKeepsTheEditedTaskUntilDiscardIsConfirmed() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let name = app.textFields["任务名称"]
+        app.selectTab(.cron)
+        app.buttons["cron.add"].tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        name.tap()
+        name.typeText("Drawer draft")
+        func openWorkspaceShortcut() {
+            app.selectTab(.chats)
+            app.buttons["inbox.options"].tap()
+            app.buttons["inbox.workspace"].tap()
+            app.buttons["drawer.entry.cron"].tap()
+            XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 8))
+        }
+        openWorkspaceShortcut()
+        app.alerts.buttons["继续编辑"].tap()
+        app.selectTab(.cron)
+        XCTAssertEqual(name.value as? String, "Drawer draft")
+        openWorkspaceShortcut()
+        app.alerts.buttons["放弃"].tap()
+        XCTAssertTrue(app.buttons["cron.add"].waitForExistence(timeout: 10))
+        XCTAssertFalse(name.exists)
     }
 
     func testNotificationSettingsReturnToTheirSource() {

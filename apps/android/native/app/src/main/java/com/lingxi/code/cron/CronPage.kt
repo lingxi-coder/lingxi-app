@@ -97,6 +97,7 @@ fun CronPage(
     onClose: () -> Unit,
     drawerRoot: Boolean = false,
     onDepthChanged: (Int) -> Unit = {},
+    draftDirty: androidx.compose.runtime.MutableState<Boolean>? = null,
 ) {
     // Registered before the screen's own handler (which closes its form first), so this one only
     // runs when the screen has nothing left to close.
@@ -133,6 +134,7 @@ fun CronPage(
                 projectStore = projectStore,
                 onOpenSession = onOpenSession,
                 onDetailChanged = { detail = it; onDepthChanged(if (it) 1 else 0) },
+                draftDirty = draftDirty,
             )
         }
     }

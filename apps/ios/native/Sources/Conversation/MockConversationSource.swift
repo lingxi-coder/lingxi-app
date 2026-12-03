@@ -477,6 +477,14 @@ final class MockConversationSource: ConversationSource {
             }
         }
 
+        #if DEBUG
+        func providerAccountsSnapshot() async throws -> String {
+            guard ProcessInfo.processInfo.environment["LINGXI_UI_TESTING"] == "1" else { throw ProviderAccountError.unavailable }
+            let snapshot = ProviderAccountSnapshot(storeScope: "ui-test", configRevision: 1, accounts: [], health: [])
+            return String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        }
+        #endif
+
         func providerCatalog() async throws -> [ProviderCatalogEntry] {
             mockProviderCatalog
         }

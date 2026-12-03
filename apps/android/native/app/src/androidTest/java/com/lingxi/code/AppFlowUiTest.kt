@@ -137,6 +137,103 @@ class AppFlowUiTest {
         rule.onNodeWithTag("inbox.root").assertIsDisplayed()
     }
 
+    private fun projectStore() = androidx.lifecycle.ViewModelProvider(rule.activity,
+        com.lingxi.code.project.ProjectStore.factory(rule.activity.applicationContext))["projects", com.lingxi.code.project.ProjectStore::class.java]
+
+    @Test fun recoverPendingAuthoringFromItsProject(): Unit = runBlocking {
+        val projects = rule.runOnUiThread { projectStore() }
+        val context = rule.activity.applicationContext
+        rule.onNodeWithContentDescription(context.getString(R.string.inbox_options)).performClick()
+        rule.onNodeWithText(context.getString(R.string.chat_new_conversation)).performClick()
+        awaitPage(UiTags.OPEN_DRAWER, 20_000)
+        rule.onNodeWithTag(UiTags.newChatMode("code")).performClick()
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        awaitPage("inbox.root")
+        val projectID = java.util.UUID.randomUUID().toString()
+        val request = com.lingxi.code.apps.AuthoringRequest(java.util.UUID.randomUUID().toString(), "create",
+            "Recovery " + projectID.take(8), projectID, java.util.UUID.randomUUID().toString())
+        com.lingxi.code.apps.AuthoringIntentStore(context).saveRequest(request, com.lingxi.code.model.SessionMode.Code)
+        projects.createAuthoringPlaceholder(request.name, com.lingxi.code.model.SessionMode.Code, projectID, request.selectionId)
+        chooseSection("projects")
+        rule.onNodeWithText(request.name).performScrollTo().performClick()
+        rule.onNodeWithText(context.getString(R.string.local_app_authoring_recover)).performScrollTo().performClick()
+        awaitPage(UiTags.OPEN_DRAWER, 45_000)
+        org.junit.Assert.assertEquals(projectID, projects.state.value.activeProjectId)
+        val recovered = projects.state.value.projects.single { it.record.id == projectID }
+        org.junit.Assert.assertTrue(recovered.sessions.any { it.mode == com.lingxi.code.model.SessionMode.Code && !it.transcriptPath.isNullOrBlank() })
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        awaitPage(UiTags.PROJECT_PAGE)
+    }
+
+    @Test fun refusedNewConversationKeepsTheInboxUntilRetrySucceeds() {
+        val projects = rule.runOnUiThread { projectStore() }
+        rule.waitUntil(15_000) { !projects.state.value.loading }
+        rule.runOnUiThread { projects.reportOwnerStateFailure(IllegalStateException("test admission failure")) }
+        fun requestNewChat() {
+            rule.onNodeWithContentDescription(rule.activity.getString(R.string.inbox_options)).performClick()
+            rule.onNodeWithText(rule.activity.getString(R.string.chat_new_conversation)).performClick()
+        }
+        requestNewChat()
+        rule.waitUntil(15_000) { !projects.state.value.loading && !projects.state.value.storageUnavailable }
+        rule.onNodeWithTag("inbox.root").assertIsDisplayed()
+        rule.onNodeWithTag(UiTags.COMPOSER_SEND).assertDoesNotExist()
+        requestNewChat()
+        awaitPage(UiTags.OPEN_DRAWER, 20_000)
+        rule.onNodeWithTag("inbox.root").assertDoesNotExist()
+    }
+
+    @Test fun sameCronShortcutReopensTheEditorAfterReturningToTheList(): Unit = runBlocking {
+        val activity = rule.activity
+        val launcherIntent = activity.intent
+        val context = activity.applicationContext
+        val store = com.lingxi.code.bindings.android.buildAndroidCronStore(context.filesDir.path,
+            com.lingxi.code.settings.LinuxRuntimeBridge.managedRoot(context), null)
+        val task = store.createConfigured("0 9 * * *", "Drawer regression", true,
+            com.lingxi.code.cron.CronAutomation.defaults("provider/model").change("name", "Drawer task").change("status", "paused")
+                .change("sessionMode", "code").change("sessionScopeKey", "scheduled").json)
+        try {
+            com.lingxi.code.cron.AndroidCronRepository.get(context).refresh()
+            val url = com.lingxi.code.navigation.DeepLink.build("cron/job/" + task.id, mapOf("scope" to com.lingxi.code.cron.GLOBAL_CRON_SCOPE_ID))
+            val name = androidx.compose.ui.test.hasText(context.getString(R.string.cron_task_name)) and androidx.compose.ui.test.hasSetTextAction()
+            fun openTask() = rule.runOnUiThread {
+                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url), activity, MainActivity::class.java)
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(activity, intent)
+            }
+            val savedTask = name and androidx.compose.ui.test.hasText("Drawer task")
+            fun waitForDiscardChoice() {
+                rule.waitUntil(10_000) {
+                    rule.onAllNodesWithText(context.getString(R.string.cron_keep_editing)).fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+            repeat(2) { visit ->
+                openTask()
+                rule.waitUntil(20_000) { rule.onAllNodes(savedTask).fetchSemanticsNodes().isNotEmpty() }
+                rule.onNode(name).assertIsDisplayed()
+                if (visit == 0) {
+                    rule.onNode(name).performTextInput(" pending edit")
+                    androidx.test.espresso.Espresso.closeSoftKeyboard()
+                    openTask()
+                    waitForDiscardChoice()
+                    rule.onNodeWithText(context.getString(R.string.cron_keep_editing)).performClick()
+                    rule.onNode(name and androidx.compose.ui.test.hasText("pending edit", substring = true)).assertExists()
+                    openTask()
+                    waitForDiscardChoice()
+                    rule.onNodeWithText(context.getString(R.string.cron_discard)).performClick()
+                    rule.waitUntil(10_000) { rule.onAllNodes(savedTask).fetchSemanticsNodes().isNotEmpty() }
+                }
+                rule.runOnUiThread { activity.onBackPressedDispatcher.onBackPressed() }
+                rule.waitUntil(10_000) { rule.onAllNodes(name).fetchSemanticsNodes().isEmpty() }
+                chooseSection("projects")
+            }
+        } finally {
+            // ActivityScenario matches the original launcher intent when it observes destruction.
+            rule.runOnUiThread { activity.intent = launcherIntent }
+            store.delete(task.id)
+            store.destroy()
+            com.lingxi.code.cron.AndroidCronRepository.get(context).refresh()
+        }
+    }
+
     @Test fun projectConversationReturnsToItsProject() {
         chooseSection("projects")
         rule.onNodeWithTag(UiTags.PROJECTS_CREATE).performClick()
@@ -145,6 +242,10 @@ class AppFlowUiTest {
         rule.waitUntil(15_000) { rule.onAllNodesWithTag(UiTags.PROJECT_NEW_SESSION).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag(UiTags.PROJECT_NEW_SESSION).performClick()
         awaitPage(UiTags.OPEN_DRAWER, 20_000)
+        val projects = rule.runOnUiThread { projectStore() }
+        org.junit.Assert.assertNotNull(projects.state.value.activeProjectId)
+        rule.onNodeWithContentDescription(rule.activity.getString(R.string.chat_new_chat)).performClick()
+        rule.waitUntil(20_000) { projects.state.value.activeProjectId == null }
         rule.waitForIdle()
         rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
         rule.waitUntil(10_000) { rule.onAllNodesWithTag(UiTags.PROJECT_PAGE).fetchSemanticsNodes().isNotEmpty() }

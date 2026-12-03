@@ -1262,8 +1262,9 @@ struct RootView: View {
             .onChange(of: externalEngineReady) { _, ready in if ready { retryDeferredAppActions() } }
             .onChange(of: app.setupDone) { _, ready in if ready { retryDeferredAppActions() } }
             // "Settings dismissed" no longer exists: the Settings tab is left, or its Voice page popped.
-            .onChange(of: navigation.tabs.selected) { old, new in
+            .onChange(of: navigation.tabs.selected, initial: true) { old, new in
                 if old == .settings, new != .settings { handleSettingsDismissed() }
+                if new == .cron { markCronResultsSeen() }
             }
             .onChange(of: navigation.settingsPath) { old, new in
                 let wasVoice = old.contains(.voice) || old.contains(.group(.voice))
@@ -1279,12 +1280,11 @@ struct RootView: View {
 
         let notificationLifecycle = presentationLifecycle
             .onReceive(NotificationCenter.default.publisher(for: .lingxiCronNotificationOpened)) { note in
-                cronRepository.handleNotificationUserInfo(note.userInfo ?? [:])
                 if note.userInfo?["lingxi.route"] as? String == "cron.task" {
-                    navigation.openCron(scopeID: note.userInfo?["lingxi.cron.scope_id"] as? String,
-                                        taskID: note.userInfo?["lingxi.cron.task_id"] as? String)
+                    requestCron(.cron(scopeID: note.userInfo?["lingxi.cron.scope_id"] as? String,
+                                      taskID: note.userInfo?["lingxi.cron.task_id"] as? String))
                 } else if let runID = note.userInfo?["lingxi.cron.run_id"] as? String {
-                    navigation.openCronRun(runID)
+                    requestCron(.cronRun(runID: runID))
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .lingxiAppActionPending)) { _ in
@@ -1520,6 +1520,16 @@ struct RootView: View {
             .sheet(item: $externalImport, onDismiss: retryDeferredAppActions) { target in
                 DeepLinkImportPreview(target: target)
             }
+            .alert(String(localized: "cron_discard_title"), isPresented: Binding(
+                get: { navigation.pendingCronEntry != nil },
+                set: { if !$0 { navigation.pendingCronEntry = nil } }
+            ), presenting: navigation.pendingCronEntry) { entry in
+                Button(String(localized: "cron_discard"), role: .destructive) {
+                    cronRepository.discardDraft()
+                    navigation.requestCron(entry, hasUnsavedChanges: false)
+                }
+                Button(String(localized: "cron_keep_editing"), role: .cancel) { navigation.pendingCronEntry = nil }
+            }
             .alert(String(localized: "deep_link_open_title"), isPresented: Binding(
                 get: { externalActionApproval != nil },
                 set: { if !$0 { externalActionApproval = nil } }
@@ -1644,7 +1654,7 @@ struct RootView: View {
             account: account,
             openAccount: { navigation.showSettings(.account, origin: .chats) },
             openTerminal: openCurrentWorkspaceTerminal,
-            openCron: { scopeID, taskID in navigation.openCron(scopeID: scopeID, taskID: taskID) },
+            openCron: { scopeID, taskID in requestCron(.cron(scopeID: scopeID, taskID: taskID)) },
             openProjects: { navigation.openProjects() },
             openProject: { navigation.openProject($0) },
             onOpenSession: openRecentSession,
@@ -2177,7 +2187,7 @@ struct RootView: View {
     /// becomes the new task's instructions.
     private func scheduleCurrentSession() {
         let first = source.model.messages.first { $0.role == .user }?.text ?? ""
-        navigation.openCronCreate(prompt: String(first.prefix(500)))
+        requestCron(.cronNew(prompt: String(first.prefix(500))))
     }
 
     private func archiveCurrentSession() {
@@ -2228,8 +2238,12 @@ struct RootView: View {
             )
             TerminalView(
                 descriptor: descriptor,
-                onDismiss: { popRoute() },
-                onOpenRuntimeSettings: { popRoute(); navigation.showSettings(.linuxRuntime, origin: .chats) },
+                onDismiss: navigation.dismissTerminal,
+                onOpenRuntimeSettings: {
+                    let origin = navigation.selectedTab
+                    navigation.dismissTerminal()
+                    navigation.showSettings(.linuxRuntime, origin: origin)
+                },
                 onDraftChanged: { hasUnsavedTerminalInput = $0 }
             )
         case .cron(let scopeID, let taskID):
@@ -2283,7 +2297,7 @@ struct RootView: View {
                     openRecentSession(scope: .project(projectID), mode: mode, sessionID: sessionID,
                                       transcriptPath: transcriptPath)
                 },
-                onOpenCron: { scopeID, taskID in navigation.openCron(scopeID: scopeID, taskID: taskID) },
+                onOpenCron: { scopeID, taskID in requestCron(.cron(scopeID: scopeID, taskID: taskID)) },
                 onOpenTerminal: {
                     navigation.openTerminal(
                         projectID: projectID,
@@ -2339,17 +2353,16 @@ struct RootView: View {
 
     private func cronPage(initial: CronRoute?, prompt: String? = nil) -> some View {
         CronRootView(repository: cronRepository, initialRoute: initial, initialPrompt: prompt,
-            onDismiss: { navigation.openCron() })
-            .onAppear { configureCronEditor(); markCronResultsSeen() }
+            onDismiss: { requestCron(.cron(scopeID: nil, taskID: nil)) })
+            .onAppear { configureCronEditor() }
             .onChange(of: cronRepository.state.generatedSessions) { _, _ in configureCronEditor() }
             .onChange(of: cronRepository.routePath.count, initial: true) { _, count in
                 navigation.tabs.reportDepth(.cron, count)
             }
     }
 
-    private func popRoute() {
-        guard !navigation.path.isEmpty else { return }
-        navigation.path.removeLast()
+    private func requestCron(_ entry: AppRoute) {
+        navigation.requestCron(entry, hasUnsavedChanges: cronRepository.hasUnsavedChanges)
     }
 
     private func terminalProject(for requestedProjectID: String?) -> ProjectSnapshot? {
@@ -3870,7 +3883,7 @@ struct RootView: View {
         // Settings is a tab, not a blocking surface: its own unsaved edits are guarded by the pages.
         guard app.setupDone, externalEngineReady, !projectSwitching, !source.model.sessionTransitionPending,
               externalImport == nil, externalActionApproval == nil else { return false }
-        if !approvedDraftChange && !approvedExternalActions.contains(action) && (!draft.isEmpty || hasUnsavedConversationMedia || (hasUnsavedTerminalInput && navigation.path.contains(where: { if case .terminal = $0 { return true }; return false })) || cronRepository.hasUnsavedChanges) {
+        if !approvedDraftChange && !approvedExternalActions.contains(action) && (!draft.isEmpty || hasUnsavedConversationMedia || (hasUnsavedTerminalInput && (navigation.path.contains(where: \.isTerminal) || navigation.projectPath.contains(where: \.isTerminal))) || cronRepository.hasUnsavedChanges) {
             externalActionApproval = action
             return true
         }
@@ -4030,8 +4043,8 @@ struct RootView: View {
                 navigation.showSettings(.linkedMcp(id, scope: target.params["scope"]))
             } else { navigation.showSettings(.linkedSkill(id, scope: target.params["scope"])) }
         case "cron":
-            if parts[1] == "run" { navigation.openCronRun(id) }
-            else { navigation.openCron(scopeID: target.params["scope"] ?? activeScope.projectID ?? globalCronScopeID, taskID: id) }
+            if parts[1] == "run" { requestCron(.cronRun(runID: id)) }
+            else { requestCron(.cron(scopeID: target.params["scope"] ?? activeScope.projectID ?? globalCronScopeID, taskID: id)) }
         case "terminal":
             navigation.openTerminal(sessionID: id, initialCommand: target.payload["command"] as? String, projectID: activeScope.projectID)
         case "team":

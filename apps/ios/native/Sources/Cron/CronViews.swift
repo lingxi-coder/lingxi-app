@@ -38,7 +38,7 @@ struct CronRootView: View {
         .task {
             repository.resetRoutes()
             await repository.refresh()
-            guard repository.routePath.isEmpty else { return }
+            guard !Task.isCancelled, repository.routePath.isEmpty else { return }
             switch initialRoute {
             case .task(let scopeID, let taskID):
                 if let taskID {

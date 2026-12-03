@@ -2,6 +2,22 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var mainDrawerIsPersistent = false
+    @Entry var mainSectionIsActive = true
+}
+
+private struct MainSectionVisibilityObserver: ViewModifier {
+    @Environment(\.mainSectionIsActive) private var active
+    let onHide: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: active) { _, visible in if !visible { onHide() } }
+    }
+}
+
+extension View {
+    func onMainSectionHidden(perform action: @escaping () -> Void) -> some View {
+        modifier(MainSectionVisibilityObserver(onHide: action))
+    }
 }
 
 /// Mount each section on first use. Switching sections retains navigation, search and editor state.
@@ -17,6 +33,7 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
     @ViewBuilder let cron: () -> Cron
     @ViewBuilder let settings: () -> Settings
     @SceneStorage("shell.selectedTab") private var storedTab = AppTab.chats.rawValue
+    @SceneStorage("shell.teamsFromMessages") private var storedTeamsFromMessages = false
     @State private var visited: Set<AppTab> = [.chats]
     @State private var restored = false
     @SceneStorage("shell.drawer.teamsExpanded") private var teamsExpanded = false
@@ -25,7 +42,7 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
         @Bindable var navigation = navigation
         let selected = navigation.selectedTab
         let covered = !app.setupDone || navigation.runningAppID != nil ||
-            (selected == .chats && navigation.path.last?.isTerminal == true)
+            navigation.terminalPresented
         GeometryReader { geometry in
             let persistent = TabLogic.isWide(width: geometry.size.width)
             MainNavigationDrawer(isOpen: $navigation.mainDrawerOpen, persistent: persistent, covered: covered,
@@ -38,6 +55,7 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
                     ForEach(AppTab.allCases, id: \.self) { tab in
                         if visited.contains(tab) || selected == tab {
                             section(tab)
+                                .environment(\.mainSectionIsActive, selected == tab)
                                 .opacity(selected == tab ? 1 : 0)
                                 .allowsHitTesting(selected == tab)
                                 .accessibilityHidden(selected != tab)
@@ -56,11 +74,14 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
         .onAppear {
             guard !restored else { return }
             restored = true
-            if navigation.tabs.selectionRevision == 0, navigation.path.isEmpty,
-               ProcessInfo.processInfo.environment["LINGXI_UI_TESTING"] != "1",
-               let previous = AppTab(rawValue: storedTab) { navigation.tabs.select(previous) }
+            if ProcessInfo.processInfo.environment["LINGXI_UI_TESTING"] != "1", let previous = AppTab(rawValue: storedTab) {
+                navigation.restoreSection(previous, teamsFromMessages: storedTeamsFromMessages)
+            }
+            storedTab = navigation.selectedTab.rawValue
+            storedTeamsFromMessages = navigation.tabs.teamsFromMessages
             visited.insert(navigation.selectedTab)
         }
+        .onChange(of: navigation.tabs.teamsFromMessages) { _, origin in storedTeamsFromMessages = origin }
         .onChange(of: selected) { _, tab in
             visited.insert(tab)
             storedTab = tab.rawValue

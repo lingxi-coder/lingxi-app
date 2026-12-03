@@ -264,7 +264,12 @@ struct TeamsTab: View {
     private func destination(_ route: TeamsRoute) -> some View {
         switch route {
         case let .conversation(id):
-            TeamConversationView(conversationID: id, sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID, notificationRequest: noticeRequest).id(id)
+            TeamConversationView(conversationID: id, onBack: {
+                guard path.last == route else { return }
+                path.removeLast()
+            }, sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID, notificationRequest: noticeRequest)
+                .id(id)
+                .navigationBarBackButtonHidden()
         case .details:
             TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { path = [] }, navigationRevision: activeNavigationRevision)
         case let .botDetails(id):
@@ -464,7 +469,9 @@ struct TeamsTab: View {
 
     /// After the process was killed: the conversation that was open comes back, once the directory says it is still there.
     private func restoreOpenConversation() {
-        guard !sceneSessionID.isEmpty, !restoredOpen, !storedOpen.isEmpty, let model = workspace.messaging, model.directoryReady,
+        guard !sceneSessionID.isEmpty, !restoredOpen, !storedOpen.isEmpty,
+              tabs.channelInvite == nil, tabs.teamsJoinCode == nil,
+              let model = workspace.messaging, model.directoryReady,
               let uid = workspace.uid, let team = workspace.team else { return }
         restoredOpen = true
         let parts = storedOpen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -482,6 +489,8 @@ struct TeamsTab: View {
 
     private func consumeChannelInvite() {
         guard let uid = workspace.uid, let invite = tabs.channelInvite else { return }
+        // Restoring an older conversation would dismiss the invitation.
+        restoredOpen = true
         tabs.channelInvite = nil
         channelInviteTeamCode = ""
         channelInvite = ChannelInvitePresentation(uid: uid, invite: invite)
@@ -490,6 +499,7 @@ struct TeamsTab: View {
     /// A `team/join` link opens the join sheet with its code, once someone is signed in. It never joins by itself.
     private func consumeJoinCode() {
         guard workspace.uid != nil, let code = tabs.teamsJoinCode else { return }
+        restoredOpen = true
         tabs.teamsJoinCode = nil
         if channelInvite != nil { channelInviteTeamCode = code; return }
         joinPrefill = code

@@ -21,6 +21,7 @@ struct TeamConversationView: View {
     /// Called when the conversation is gone (the viewer is not in it any more). By default the screen pops itself;
     /// the wide layout's pane clears its selection instead.
     var onGone: (() -> Void)?
+    var onBack: (() -> Void)?
     /// The wide layout opens the conversation details as a side pane; by default they are a sheet.
     var onShowDetails: (() -> Void)?
     var onShowProfile: (() -> Void)?
@@ -80,10 +81,16 @@ struct TeamConversationView: View {
             if let context = TeamConversationContext.make(workspace: workspace, conversationID: conversationID, held: held) {
                 loaded(context)
             } else {
+                let title = workspace.messaging?.cache?.creation.flatMap { $0.conversationId == conversationID ? $0.title : nil }
+                    ?? workspace.team?.name ?? ""
                 missing
-                    .navigationTitle(workspace.messaging?.cache?.creation.flatMap { $0.conversationId == conversationID ? $0.title : nil }
-                                     ?? workspace.team?.name ?? "")
+                    .navigationTitle(title)
                     .toolbar {
+                        if onBack != nil {
+                            ToolbarItem(placement: .principal) {
+                                conversationHeader { Text(title).font(.headline).lineLimit(1) }
+                            }
+                        }
                         if let model = workspace.messaging,
                            !model.error.isEmpty || (model.directoryReady && model.offline) {
                             ToolbarItem(placement: .topBarTrailing) {
@@ -177,6 +184,23 @@ struct TeamConversationView: View {
 
     private func openDetails() {
         if let onShowDetails { onShowDetails() } else { showDetails = true }
+    }
+
+    private func conversationHeader<Header: View>(@ViewBuilder _ header: () -> Header) -> some View {
+        HStack(spacing: 4) {
+            if let onBack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.backward")
+                        .font(.body.weight(.semibold))
+                        .minimumHitTarget()
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("remote_back"))
+                .accessibilityIdentifier("teams.conversation.back")
+            }
+            header()
+        }
     }
 
     private func loadDraft() {
@@ -350,18 +374,20 @@ struct TeamConversationView: View {
                         if let subtitle = context.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                     }
                 }
-                Group {
-                    if let action {
-                        Button(action: action) { identity.padding(.horizontal, 5).minimumHitTarget(minWidth: 0) }
-                            .buttonStyle(ConversationRowButtonStyle())
-                            .clipShape(.rect(cornerRadius: 12))
-                            .accessibilityHint(Text(LocalizedStringKey(context.pair == nil ? "teams_conversation_details" : "friends_menu_view_profile")))
-                    } else {
-                        identity
+                conversationHeader {
+                    Group {
+                        if let action {
+                            Button(action: action) { identity.padding(.horizontal, 5).minimumHitTarget(minWidth: 0) }
+                                .buttonStyle(ConversationRowButtonStyle())
+                                .clipShape(.rect(cornerRadius: 12))
+                                .accessibilityHint(Text(LocalizedStringKey(context.pair == nil ? "teams_conversation_details" : "friends_menu_view_profile")))
+                        } else {
+                            identity
+                        }
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("teams.conversation.header")
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("teams.conversation.header")
             }
             if let link = TeamShareLinks.link(teamID: context.team.id, conversation: conversation) {
                 ToolbarItem(placement: .topBarTrailing) {

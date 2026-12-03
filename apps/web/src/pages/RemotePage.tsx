@@ -1,3 +1,4 @@
+import { DecisionSettings } from '../remote/DecisionSettings';
 import { useEffect, useState } from 'react';
 import { ChatTopbarTarget } from '../../../../packages/teams/ChatTopbar';
 import { navigateTo, parseRemoteBotRoute, parseRemoteRoute, remoteBotRoute, remoteSessionRoute, type AppRoute } from '../app/router';
@@ -103,7 +104,7 @@ function SignedIn({ uid, locale, route }: { uid: string; locale: Locale; route: 
   const target = parseRemoteRoute(route);
   const botTarget = parseRemoteBotRoute(route);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [view, setView] = useState<'sessions' | 'apps'>('sessions');
+  const [view, setView] = useState<'sessions' | 'apps' | 'decision'>('sessions');
   const hostId = target?.hostId ?? botTarget?.hostId ?? chosen;
   const remote = useRemoteHost(uid, rtdb, hostId);
   const state = useConnectionState(remote?.connection ?? null);
@@ -188,8 +189,13 @@ function SignedIn({ uid, locale, route }: { uid: string; locale: Locale; route: 
       <nav className="rc-view-switch" aria-label={t(locale, 'remoteViews')}>
         <button type="button" className="control-chip" aria-current={view === 'sessions' ? 'page' : undefined} onClick={() => setView('sessions')}>{t(locale, 'sessions')}</button>
         <button type="button" className="control-chip" aria-current={view === 'apps' ? 'page' : undefined} onClick={() => setView('apps')}>{t(locale, 'apps')}</button>
+        <button type="button" className="control-chip" aria-current={view === 'decision' ? 'page' : undefined} onClick={() => setView('decision')}>Decision</button>
       </nav>
-      {view === 'sessions' ? <><BotList locale={locale} client={remote.client} onOpen={(botId) => navigateTo(remoteBotRoute(hostId, botId))} /><SessionList locale={locale} client={remote.client} onOpen={(sessionId) => navigateTo(remoteSessionRoute(hostId, sessionId))} /></> : <LocalApps key={`${uid}:${hostId}`} locale={locale} connection={remote.connection} ready={state.phase === 'ready'} />}
+      {view === 'sessions' ? <><BotList locale={locale} client={remote.client} onOpen={(botId) => navigateTo(remoteBotRoute(hostId, botId))} /><SessionList locale={locale} client={remote.client} onOpen={(sessionId) => navigateTo(remoteSessionRoute(hostId, sessionId))} /></> : view === 'decision' ? (
+        state.phase === 'ready'
+          ? <DecisionSettings key={`${uid}:${hostId}:decision`} locale={locale} connection={remote.connection} />
+          : <p role="status">{t(locale, 'reconnecting')}</p>
+      ) : <LocalApps key={`${uid}:${hostId}`} locale={locale} connection={remote.connection} ready={state.phase === 'ready'} />}
     </>
   );
 }

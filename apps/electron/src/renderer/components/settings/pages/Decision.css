@@ -1,9 +1,339 @@
-.decision-settings { font-size: 13px; line-height: 1.5; }
-.decision-settings h1 { margin: 0 0 8px; font-size: 24px; line-height: 1.25; }
-.decision-settings label { display: grid; gap: 6px; }
-.decision-settings label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 8px; }
-.decision-settings input[type="checkbox"] { margin: 0; width: 14px; height: 14px; accent-color: var(--decision-accent); }
-.decision-settings input[type="file"] { min-width: 0; width: 100%; font: inherit; color: inherit; }
-.decision-settings input[type="file"]::file-selector-button { margin-right: 8px; padding: 6px 10px; border: 1px solid var(--decision-border); border-radius: 6px; background: var(--decision-surface); color: var(--decision-text); font: inherit; cursor: pointer; }
-.decision-settings legend { padding: 0 5px; font-weight: 500; }
-.decision-settings pre { max-height: 400px; overflow: auto; }
+.decision-settings {
+  container: decision-settings / inline-size;
+  max-inline-size: 48rem;
+  color: var(--decision-text);
+  color-scheme: var(--decision-color-scheme);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.decision-settings p {
+  margin: 0;
+}
+
+.decision-settings .decision-description {
+  margin-block-end: 1.125rem;
+  color: var(--decision-secondary);
+}
+
+.decision-section-header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.375rem 0.75rem;
+  margin-block-end: 0.5rem;
+}
+
+.decision-section-header h2 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.decision-providers {
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem;
+  max-block-size: 14rem;
+  overflow-y: auto;
+}
+
+.decision-providers li + li {
+  margin-block-start: 0.125rem;
+}
+
+.decision-settings .decision-providers button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  inline-size: 100%;
+  border-color: transparent;
+  text-align: start;
+}
+
+.decision-settings .decision-providers button[aria-pressed="true"] {
+  background: var(--decision-hover);
+  border-color: var(--decision-border);
+}
+
+.decision-provider-label {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.0625rem 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.decision-provider-label > span,
+.decision-provider-empty {
+  color: var(--decision-secondary);
+}
+
+.decision-provider-empty,
+.decision-removal {
+  padding: 0.625rem 1rem;
+}
+
+.decision-active {
+  flex: none;
+  color: var(--decision-active);
+  font-size: 0.75rem;
+}
+
+.decision-removal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.decision-settings .decision-danger {
+  color: var(--decision-danger);
+}
+
+.decision-service-fields,
+.decision-test-fields,
+.decision-question,
+.decision-key,
+.decision-pair {
+  display: grid;
+  min-inline-size: 0;
+  gap: 0.75rem;
+}
+
+.decision-service-fields,
+.decision-test-fields {
+  padding: 0.875rem 1rem;
+}
+
+.decision-service-fields {
+  margin: 0;
+  border: 0;
+}
+
+.decision-auth {
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--decision-border);
+}
+
+.decision-key {
+  align-content: start;
+  gap: 0.375rem;
+}
+
+.decision-settings label {
+  display: grid;
+  align-content: start;
+  min-inline-size: 0;
+  gap: 0.3125rem;
+  font-weight: 500;
+}
+
+.decision-settings :is(select, textarea, input:not([type="checkbox"], [type="file"])) {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 2rem;
+  padding: 0.3125rem 0.5625rem;
+  border: 1px solid var(--decision-border-strong);
+  border-radius: 0.4375rem;
+  background: var(--decision-surface);
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
+
+.decision-settings input[readonly] {
+  border-color: var(--decision-border);
+  background: var(--decision-hover);
+  color: var(--decision-secondary);
+}
+
+.decision-settings textarea {
+  resize: vertical;
+}
+
+.decision-settings .decision-check {
+  display: flex;
+  align-items: center;
+  justify-self: start;
+  gap: 0.5rem;
+  min-block-size: 1.5rem;
+  cursor: pointer;
+}
+
+.decision-settings input[type="checkbox"] {
+  margin: 0;
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+  flex: none;
+  accent-color: var(--decision-accent);
+}
+
+.decision-evidence {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+
+.decision-evidence textarea {
+  grid-column: 1 / -1;
+}
+
+.decision-settings input[type="file"] {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  justify-self: start;
+  /* The attachment list owns the visible file names. */
+  font-size: 0;
+}
+
+.decision-settings button,
+.decision-settings input[type="file"]::file-selector-button {
+  min-block-size: 1.875rem;
+  padding: 0.3125rem 0.75rem;
+  border: 1px solid var(--decision-border-strong);
+  border-radius: 0.4375rem;
+  background: var(--decision-surface);
+  color: var(--decision-text);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.decision-settings input[type="file"]::file-selector-button {
+  font-size: 0.8125rem;
+}
+
+.decision-settings button:hover:not(:disabled),
+.decision-settings input[type="file"]::file-selector-button:hover {
+  background: var(--decision-hover);
+}
+
+.decision-settings button.decision-primary {
+  border-color: var(--decision-accent);
+  background: var(--decision-accent);
+  color: var(--decision-on-accent);
+}
+
+.decision-settings button.decision-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--decision-accent) 92%, var(--decision-text));
+}
+
+.decision-settings button:active:not(:disabled),
+.decision-settings input[type="file"]::file-selector-button:active {
+  filter: brightness(0.9);
+}
+
+.decision-settings :disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.decision-settings fieldset:disabled :disabled {
+  opacity: 1;
+}
+
+.decision-footer,
+.decision-actions,
+.decision-attachments {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.decision-footer {
+  justify-content: space-between;
+  padding: 0.625rem 1rem;
+  border-block-start: 1px solid var(--decision-border);
+  background: color-mix(in srgb, var(--decision-hover) 46%, var(--decision-surface));
+}
+
+.decision-actions {
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+
+.decision-hint {
+  color: var(--decision-secondary);
+}
+
+.decision-key .decision-hint {
+  font-size: 0.75rem;
+}
+
+.decision-settings .decision-error,
+.decision-settings .decision-conflict {
+  padding: 0.5rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.decision-error {
+  color: var(--decision-danger);
+}
+
+.decision-attachments ul {
+  margin: 0;
+  padding-inline-start: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.decision-question {
+  margin: 0;
+  padding: 0.625rem 0.75rem 0.75rem;
+  border: 1px solid var(--decision-border);
+  border-radius: 0.5rem;
+}
+
+.decision-question legend {
+  padding-inline: 0.25rem;
+  font-weight: 600;
+}
+
+.decision-question > button,
+.decision-test-fields > button {
+  justify-self: start;
+}
+
+.decision-result {
+  padding: 0.75rem 1rem;
+  border-block-start: 1px solid var(--decision-border);
+}
+
+.decision-result pre {
+  max-block-size: 25rem;
+  margin-block: 0.5rem 0;
+  padding: 0.75rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  border-radius: 0.4375rem;
+  background: var(--decision-hover);
+  font-size: 0.75rem;
+}
+
+.decision-visually-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@container decision-settings (min-width: 30rem) {
+  .decision-pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (pointer: coarse) {
+  .decision-settings :is(button, select, input:not([type="checkbox"], [type="file"]), .decision-check),
+  .decision-settings input[type="file"]::file-selector-button {
+    min-block-size: 2.75rem;
+  }
+}

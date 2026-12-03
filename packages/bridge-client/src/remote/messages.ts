@@ -576,6 +576,7 @@ export interface BotWorkspaceRequestDecideParams {
 
 /** Requests a viewer sends to the host: method name to its params and result. */
 export interface ViewerRequests {
+  'decision.settings': { params: { request_json: string; credential?: string }; result: { snapshot_json: string } };
   'apps.list': { params: AppsListParams; result: AppsListResult };
   'apps.open': { params: AppsOpenParams; result: AppsOpenResult };
   'file.offer': { params: FileOffer; result: FileCheckpoint };

@@ -7,9 +7,11 @@ export const decisionCatalog: Record<string, Record<string, string>> = {
     "ko": "서비스 이름"
   },
   "decision_description": {
-    "en": "Configure one Decision service for this Desktop: OpenAI, Jev, or your own server.",
-    "zh-Hans": "为当前 Desktop 配置全局 Decision 服务，支持 OpenAI、Jev 与自建服务。",
-    "zh-Hant": "為目前 Desktop 設定全域 Decision 服務，支援 OpenAI、Jev 與自架服務。"
+    "en": "Add Decision providers and choose which one this Desktop uses.",
+    "zh-Hans": "添加 Decision 服务提供商，并选择此桌面端使用的配置。",
+    "zh-Hant": "新增 Decision 服務提供者，並選擇此桌面端使用的設定。",
+    "ja": "Decision プロバイダを追加し、このデスクトップで使用する設定を選びます。",
+    "ko": "Decision 제공자를 추가하고 이 데스크톱에서 사용할 구성을 선택하세요."
   },
   "decision_conflict": {
     "en": "Settings changed in another window. Reload before saving.",
@@ -21,10 +23,96 @@ export const decisionCatalog: Record<string, Record<string, string>> = {
     "zh-Hans": "重新加载",
     "zh-Hant": "重新載入"
   },
-  "decision_service": {
-    "en": "Global service",
-    "zh-Hans": "全局服务",
-    "zh-Hant": "全域服務"
+  "decision_providers": {
+    "en": "Providers",
+    "zh-Hans": "服务提供商",
+    "zh-Hant": "服務提供者",
+    "ja": "プロバイダ",
+    "ko": "제공자"
+  },
+  "decision_add_provider": {
+    "en": "Add provider",
+    "zh-Hans": "添加提供商",
+    "zh-Hant": "新增提供者",
+    "ja": "プロバイダを追加",
+    "ko": "제공자 추가"
+  },
+  "decision_active_provider": {
+    "en": "Active",
+    "zh-Hans": "已启用",
+    "zh-Hant": "已啟用",
+    "ja": "使用中",
+    "ko": "활성"
+  },
+  "decision_edit_provider": {
+    "en": "Edit provider",
+    "zh-Hans": "编辑提供商",
+    "zh-Hant": "編輯提供者",
+    "ja": "プロバイダを編集",
+    "ko": "제공자 편집"
+  },
+  "decision_new_provider": {
+    "en": "New provider",
+    "zh-Hans": "新建提供商",
+    "zh-Hant": "新增提供者設定",
+    "ja": "新しいプロバイダ",
+    "ko": "새 제공자"
+  },
+  "decision_set_active": {
+    "en": "Set active",
+    "zh-Hans": "设为启用",
+    "zh-Hant": "設為啟用",
+    "ja": "使用する",
+    "ko": "활성화"
+  },
+  "decision_remove_provider": {
+    "en": "Remove provider",
+    "zh-Hans": "移除提供商",
+    "zh-Hant": "移除提供者",
+    "ja": "プロバイダを削除",
+    "ko": "제공자 삭제"
+  },
+  "decision_remove_provider_confirm": {
+    "en": "Remove this provider and its separate API key?",
+    "zh-Hans": "要移除此提供商及其独立 API 密钥吗？",
+    "zh-Hant": "要移除此提供者及其獨立 API 金鑰嗎？",
+    "ja": "このプロバイダと専用 API キーを削除しますか？",
+    "ko": "이 제공자와 전용 API 키를 삭제할까요?"
+  },
+  "decision_loading": {
+    "en": "Loading…",
+    "zh-Hans": "正在加载…",
+    "zh-Hant": "正在載入…",
+    "ja": "読み込み中…",
+    "ko": "불러오는 중…"
+  },
+  "decision_saving": {
+    "en": "Saving…",
+    "zh-Hans": "正在保存…",
+    "zh-Hant": "正在儲存…",
+    "ja": "保存中…",
+    "ko": "저장 중…"
+  },
+  "decision_api_key": {
+    "en": "API Key",
+    "zh-Hans": "API 密钥",
+    "zh-Hant": "API 金鑰",
+    "ja": "API キー",
+    "ko": "API 키"
+  },
+  "decision_save_before_test": {
+    "en": "Save a service to run a test.",
+    "zh-Hans": "请先保存服务，再运行测试。",
+    "zh-Hant": "請先儲存服務，再執行測試。",
+    "ja": "テストを実行するにはサービスを保存してください。",
+    "ko": "테스트를 실행하려면 서비스를 저장하세요."
+  },
+  "decision_test_result": {
+    "en": "Test result",
+    "zh-Hans": "测试结果",
+    "zh-Hant": "測試結果",
+    "ja": "テスト結果",
+    "ko": "테스트 결과"
   },
   "decision_backend": {
     "en": "Service",
@@ -97,9 +185,11 @@ export const decisionCatalog: Record<string, Record<string, string>> = {
     "zh-Hant": "測試 Decision"
   },
   "decision_test_hint": {
-    "en": "Tests use the saved service. Results are suggestions; no actions are executed.",
-    "zh-Hans": "使用已保存的服务测试。结果仅供判断，不会执行动作。",
-    "zh-Hant": "使用已儲存的服務測試。結果僅供判斷，不會執行動作。"
+    "en": "Tests use the selected provider’s saved settings and return suggestions without executing actions.",
+    "zh-Hans": "测试使用所选提供商已保存的配置，仅返回判断结果。",
+    "zh-Hant": "測試使用所選提供者已儲存的設定，僅回傳判斷結果。",
+    "ja": "テストには選択したプロバイダの保存済み設定を使用し、提案を返します。アクションは実行しません。",
+    "ko": "테스트는 선택한 제공자의 저장된 설정을 사용하며 제안만 반환합니다."
   },
   "decision_input": {
     "en": "Evidence",

@@ -10,12 +10,16 @@ async function main(){
  const run=code=>win.webContents.executeJavaScript(code);
  const wait=async expression=>{for(let n=0;n<150;n++){if(await run(expression))return;await delay(20);}throw new Error(`Timed out: ${expression}`);};
  const button=text=>run(`Array.from(document.querySelectorAll('button')).find(el=>el.textContent===${JSON.stringify(text)})?.click()`);
- const fill=(label,value,tag='input',index=0)=>run(`(()=>{const labels=Array.from(document.querySelectorAll('label')).filter(el=>el.textContent.startsWith(${JSON.stringify(label)}));const el=labels[${index}]?.querySelector(${JSON.stringify(tag)});if(!el)throw new Error('Missing label '+${JSON.stringify(label)});const prototype=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:el.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(prototype,'value').set.call(el,${JSON.stringify(value)});el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}));})()`);
+ const fill=(label,value,tag='input',index=0)=>run(`(()=>{const labels=Array.from(document.querySelectorAll('label')).filter(el=>el.control?.localName===${JSON.stringify(tag)}&&el.textContent.startsWith(${JSON.stringify(label)}));const el=labels[${index}]?.control;if(!el||el.localName!==${JSON.stringify(tag)})throw new Error('Missing control for '+${JSON.stringify(label)});const prototype=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:el.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(prototype,'value').set.call(el,${JSON.stringify(value)});el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}));})()`);
  try{
   await win.loadURL(url);await wait(`Array.from(document.querySelectorAll('button')).find(el=>el.textContent==='Save')?.disabled===false`);
+  assert.equal(await run('document.querySelectorAll(".decision-pair")[0].children[0].offsetTop === document.querySelectorAll(".decision-pair")[0].children[1].offsetTop'),true);
+  assert.equal(await run('document.querySelector("input[name=endpoint]").readOnly'),true);
+  assert.equal(await run('document.querySelector("input[name=clearKey]")'),null);
+  assert.equal(await run('document.querySelectorAll("button[type=submit]")[1].disabled'),true);
   await fill('Service','custom','select');await fill('Model','local-model');await fill('API Key','private-fixture-key');
-  await run('window.decisionFixture.hold()');await button('Save');await wait(`Array.from(document.querySelectorAll('button')).find(el=>el.textContent==='Save')?.disabled===true`);
-  assert.equal(await run('window.decisionFixture.calls.length'),0);await run('window.decisionFixture.release()');await wait(`document.body.textContent.includes('custom · local-model')`);
+  await run('window.decisionFixture.hold()');await button('Save');await wait(`Array.from(document.querySelectorAll('button')).find(el=>el.textContent==='Saving…')?.disabled===true`);
+  assert.equal(await run('window.decisionFixture.calls.length'),0);await run('window.decisionFixture.release()');await wait(`document.querySelector('.decision-providers button')?.textContent.includes('local-model')`);
   await fill('Evidence','Please refund this charge.','textarea');await fill('Instructions','Is a refund requested?','textarea');
   await run(`(()=>{const original=JSON.stringify;window.decisionFormatCount=0;JSON.stringify=function(value,replacer,space){if(value?.actual_model==='served-model'&&space===2)window.decisionFormatCount++;return original.call(this,value,replacer,space);};})()`);
   await run(`(()=>{const Original=FileReader;window.decisionReaderCount=0;window.FileReader=class extends Original{constructor(){super();window.decisionReaderCount++;}};const files=new DataTransfer();for(let n=0;n<2;n++)files.items.add(new File([new ArrayBuffer(8*1024*1024)],'large-'+n+'.png',{type:'image/png'}));const el=document.querySelector('input[type=file]');el.files=files.files;el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -39,9 +43,28 @@ async function main(){
   assert.equal(await run('Object.keys(window.decisionFixture.calls[1].questions).length'),3);
   await run('window.decisionFixture.hold()');await button('Run test');await wait(`Array.from(document.querySelectorAll('button')).some(el=>el.textContent==='Cancel')`);await button('Cancel');await wait(`document.querySelector('[role=alert]')?.textContent.includes('cancelled')`);
   await run('window.decisionFixture.external()');await wait(`document.body.textContent.includes('Settings changed in another window')`);await button('Save');await wait(`document.querySelector('[role=alert]')?.textContent.includes('changed')`);await button('Reload');await wait(`document.querySelector('input[readonly]')?.value==='https://api.typesafe.ai/v1/systemone'`);
+  win.setSize(430,1000);await delay(50);
+  assert.equal(await run('document.documentElement.scrollWidth<=window.innerWidth'),true);
+  assert.equal(await run('document.querySelector(".decision-pair").children[0].getBoundingClientRect().bottom <= document.querySelector(".decision-pair").children[1].getBoundingClientRect().top'),true);
+  await button('Add provider');
+  await fill('Service name','Backup');await fill('Service','custom','select');await fill('Model','backup-model');
+  await button('Save');
+  await wait(`document.querySelectorAll('.decision-providers button').length===2 && document.querySelector('.decision-providers button[aria-pressed=true]')?.textContent.includes('Backup')`);
+  assert.equal(await run(`document.querySelector('.decision-active').closest('button').textContent.includes('external-model')`),true);
+  await button('Run test');
+  await wait(`window.decisionFixture.testedProviders.at(-1)==='backup-model' && document.querySelector('pre')`);
+  await button('Set active');
+  await wait(`document.querySelector('.decision-active').closest('button').textContent.includes('Backup')`);
+  win.setSize(1000,1100);await delay(50);
   await run(`document.querySelector('main').scrollTop=0`);await delay(50);
   if(process.env.LINGXI_DECISION_SCREENSHOT_DIR){writeFileSync(`${process.env.LINGXI_DECISION_SCREENSHOT_DIR}/decision-light.png`,(await win.webContents.capturePage()).toPNG());await run('window.decisionFixture.setDark(true)');await delay(50);writeFileSync(`${process.env.LINGXI_DECISION_SCREENSHOT_DIR}/decision-dark.png`,(await win.webContents.capturePage()).toPNG());}
-  win.setSize(640,1000);await delay(50);assert.equal(await run('document.documentElement.scrollWidth<=window.innerWidth'),true);
+  await run('window.decisionFixture.setDark(false)');
+  await button('Disable');
+  await wait(`!document.querySelector('.decision-active') && document.querySelectorAll('.decision-providers button').length===2`);
+  await button('Remove provider');
+  await wait(`document.querySelector('.decision-removal')`);
+  await button('Remove provider');
+  await wait(`document.querySelectorAll('.decision-providers button').length===1 && document.querySelector('.decision-providers button').textContent.includes('external-model')`);
   console.log(JSON.stringify({passed:true,calls:await run('window.decisionFixture.calls.length')}));
  }finally{win.destroy();}
 }

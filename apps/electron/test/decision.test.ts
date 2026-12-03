@@ -1,3 +1,5 @@
+import { RemoteRpcError, systemClock } from '@lingxi/bridge-client/remote';
+import { RemoteCommands } from '../src/main/remoteControl/remoteCommands.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,27 +18,27 @@ function fixture(execute?: (value: unknown, signal: AbortSignal) => Promise<Deci
 }
 test('global settings survive restart and reject stale saves; secrets stay private',async()=>{
  const f=fixture();try {
-  const initial=await f.host.snapshot();assert.equal(initial.configuration,null);
+  const initial=await f.host.snapshot();assert.deepEqual(initial.providers,[]);
   const saved=await f.host.command(1,{action:'save',revision:initial.revision,configuration,credential:'test-private-key'}) as DecisionSnapshot;
-  assert.equal(saved.credentialConfigured,true);assert.equal(f.changes.length,1);
+  assert.equal(saved.providers[0].credentialConfigured,true);assert.equal(f.changes.length,1);
   assert.deepEqual(await f.reopen().snapshot(),saved);
   assert.ok(!readFileSync(join(f.directory,'decision.json'),'utf8').includes('test-private-key'));
   assert.ok(!JSON.stringify(saved).includes('test-private-key'));
-  await assert.rejects(f.host.command(1,{action:'save',revision:initial.revision,configuration:null}),/changed/);
+  await assert.rejects(f.host.command(1,{action:'activate',revision:initial.revision,providerId:null}),/changed/);
   await f.host.command(1,{action:'evaluate',operationId:'test-operation',input});
   assert.equal((f.envelope() as {credential:string}).credential,'test-private-key');
  }finally{f.clean();}
 });
 test('changing endpoint never forwards an old credential to the new server',async()=>{
  const f=fixture();try {await f.host.command(1,{action:'save',revision:'initial',configuration,credential:'secret'});
- const state=await f.host.snapshot();await f.host.command(1,{action:'save',revision:state.revision,configuration:{...configuration,endpoint:'http://localhost:9000/v1/systemone'}});
+ const state=await f.host.snapshot();await f.host.command(1,{action:'save',revision:state.revision,providerId:state.activeProviderId,configuration:{...configuration,endpoint:'http://localhost:9000/v1/systemone'}});
  await f.host.command(1,{action:'evaluate',operationId:'operation',input});assert.equal((f.envelope() as {credential:unknown}).credential,null);
  }finally{f.clean();}
 });
 test('an interrupted settings save removes its new secret and preserves the saved binding', async () => {
  const f=fixture(); try {
   const saved=await f.host.command(1,{action:'save',revision:'initial',configuration,credential:'original'}) as DecisionSnapshot;
-  await assert.rejects(f.host.command(1,{action:'save',revision:saved.revision,configuration,credential:'replacement'},()=>{throw new Error('Window navigated');}),/navigated/);
+  await assert.rejects(f.host.command(1,{action:'save',revision:saved.revision,providerId:saved.activeProviderId,configuration,credential:'replacement'},()=>{throw new Error('Window navigated');}),/navigated/);
   assert.equal(f.secrets.size,1); assert.deepEqual([...f.secrets.values()],['original']);
   assert.deepEqual(await f.host.snapshot(),saved);
  } finally { f.clean(); }
@@ -114,15 +116,111 @@ test('tool cancellation reaches the global service and discards a late backend r
 });
 
 
-test('disabling revokes discovery immediately even while credential cleanup is pending', async () => {
+test('removing the active provider revokes discovery immediately even while credential cleanup is pending', async () => {
  const f=fixture(); let release!:()=>void;
  try {
   const saved=await f.host.command(1,{action:'save',revision:'initial',configuration,credential:'secret'}) as DecisionSnapshot;
   const cleanup=new Promise<void>(resolve=>{release=resolve;});const remove=f.broker.delete;
   f.broker.delete=async id=>{await cleanup;await remove(id);};
   let notified=false;f.host.onConfigurationChanged(()=>{notified=true;});
-  const pending=f.host.command(1,{action:'save',revision:saved.revision,configuration:null});
+  const pending=f.host.command(1,{action:'remove',revision:saved.revision,providerId:saved.activeProviderId});
   assert.equal(notified,true);assert.equal(await f.host.isConfigured(),false);
   release();await pending;
  } finally { release?.();f.clean(); }
+});
+
+test('legacy provider and credential are retained when adding, testing and switching providers', async () => {
+  const f = fixture();
+  try {
+    const credentialRef = 'decision.' + 'a'.repeat(48);
+    f.secrets.set(credentialRef, 'original');
+    writeFileSync(join(f.directory, 'decision.json'), JSON.stringify({ revision: 'legacy-revision', configuration, credentialRef }));
+    const legacy = await f.host.snapshot();
+    assert.equal(legacy.activeProviderId, legacy.providers[0].id);
+    assert.equal(legacy.providers[0].credentialConfigured, true);
+
+    // Even identical endpoints have separate credentials and provider identities.
+    const added = await f.host.command(1, {
+      action: 'save', revision: legacy.revision, configuration: { ...configuration, name: 'Second' }, credential: 'second',
+    }) as DecisionSnapshot;
+    assert.equal(added.providers.length, 2);
+    assert.equal(added.activeProviderId, legacy.activeProviderId);
+    const second = added.providers[1];
+    assert.notEqual(second.id, legacy.activeProviderId);
+    assert.deepEqual(await f.reopen().snapshot(), added);
+    assert.equal(f.secrets.size, 2);
+    await f.host.command(1, { action: 'evaluate', operationId: 'test-second', input, providerId: second.id });
+    assert.equal((f.envelope() as { credential: string }).credential, 'second');
+    await f.host.evaluateTool(input, new AbortController().signal, 1000);
+    assert.equal((f.envelope() as { credential: string }).credential, 'original');
+
+    const activated = await f.host.command(1, { action: 'activate', revision: added.revision, providerId: second.id }) as DecisionSnapshot;
+    await assert.rejects(f.host.command(1, { action: 'remove', revision: added.revision, providerId: second.id }), /changed/);
+    await f.host.evaluateTool(input, new AbortController().signal, 1000);
+    assert.equal((f.envelope() as { credential: string }).credential, 'second');
+
+    const disabled = await f.host.command(1, { action: 'activate', revision: activated.revision, providerId: null }) as DecisionSnapshot;
+    assert.equal(disabled.providers.length, 2);
+    assert.equal(f.secrets.size, 2);
+    assert.equal(await f.host.isConfigured(), false);
+    await assert.rejects(f.host.evaluateTool(input, new AbortController().signal, 1000), /Choose and save/);
+    const removed = await f.host.command(1, { action: 'remove', revision: disabled.revision, providerId: second.id }) as DecisionSnapshot;
+    assert.deepEqual(removed.providers, legacy.providers);
+    assert.deepEqual([...f.secrets.values()], ['original']);
+    await assert.rejects(f.host.command(1, { action: 'evaluate', operationId: 'removed', input, providerId: second.id }), /Choose and save/);
+  } finally {
+    f.clean();
+  }
+});
+
+test('remote Decision management uses the owner’s shared Desktop state and keeps keys private', async () => {
+  const f = fixture();
+  let connected = true;
+  let ownerAuthorized = true;
+  const viewer = { account_uid: 'owner', host_id: 'desktop', device_id: 'phone', device_name: 'Phone', conn_id: 'connection', platform: 'ios' as const };
+  const commands = new RemoteCommands({
+    decision: f.host, allowAlwaysAllow: () => false, echo: () => {}, clock: systemClock,
+    authorizeProviderAccounts: claimant => ownerAuthorized && claimant.account_uid === 'owner',
+  });
+  const request = async (command: object, credential?: string, caller = viewer) => JSON.parse(
+    (await commands.decisionSettings(caller, { request_json: JSON.stringify(command), credential }, () => {
+      if (!connected) throw new RemoteRpcError('not_approved', 'Closed');
+    })).snapshot_json,
+  );
+  try {
+    await assert.rejects(request({ action: 'get' }, undefined, { ...viewer, account_uid: 'other' }), /Desktop owner/);
+    await assert.rejects(request({ action: 'evaluate' }), /Unsupported/);
+    await assert.rejects(request({ action: 'get' }, 'key-only-for-save'), /Invalid Decision API key/);
+    const initial = await request({ action: 'get' });
+    assert.equal(initial.presets.openai.source, 'openai');
+    assert.deepEqual(initial.snapshot, await f.host.snapshot());
+
+    const saved = await request({ action: 'save', revision: initial.snapshot.revision, configuration }, 'remote-key');
+    assert.deepEqual(saved.snapshot, await f.host.snapshot());
+    assert.ok(!JSON.stringify(saved).includes('remote-key'));
+    assert.deepEqual([...f.secrets.values()], ['remote-key']);
+    await assert.rejects(request({ action: 'activate', revision: initial.snapshot.revision, providerId: null }), /Refresh and try again/);
+
+    const originalSet = f.broker.set;
+    f.broker.set = async (...args) => {
+      const result = await originalSet(...args);
+      connected = false;
+      return result;
+    };
+    await assert.rejects(request({
+      action: 'save', revision: saved.snapshot.revision, providerId: saved.snapshot.activeProviderId, configuration,
+    }, 'replacement'), /Closed/);
+    assert.deepEqual([...f.secrets.values()], ['remote-key']);
+    assert.deepEqual(saved.snapshot, await f.host.snapshot());
+
+    connected = true;
+    ownerAuthorized = false;
+    await assert.rejects(request({ action: 'remove', revision: saved.snapshot.revision, providerId: saved.snapshot.activeProviderId }), /Desktop owner/);
+    ownerAuthorized = true;
+    const removed = await request({ action: 'remove', revision: saved.snapshot.revision, providerId: saved.snapshot.activeProviderId });
+    assert.deepEqual(removed.snapshot.providers, []);
+    assert.equal(f.secrets.size, 0);
+  } finally {
+    f.clean();
+  }
 });

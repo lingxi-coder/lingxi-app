@@ -962,6 +962,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     },
     commands: new RemoteCommands({
       providerAccounts,
+      decision: decisionHost,
       authorizeProviderAccounts: viewer => remoteControlOn() && policy.allows() && account.snapshot().user?.uid === viewer.account_uid,
       allowAlwaysAllow: () => policy.allowAlwaysAllow(),
       echo: (echo) => remoteUi?.echo(echo),

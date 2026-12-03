@@ -164,6 +164,10 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
     const state = this.stateOf(viewer, channel);
     const params = rawParams === undefined ? {} : rawParams;
     switch (method) {
+      case 'decision.settings':
+        return this.deps.commands.decisionSettings(viewer, params, () => {
+          if (this.disposed || state.closed) throw new RemoteRpcError('not_approved', 'The Desktop connection was closed.');
+        });
       case 'provider.accounts':
         return this.deps.commands.providerAccounts(viewer, params);
       case 'sessions.list':

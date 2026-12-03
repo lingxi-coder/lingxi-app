@@ -10,20 +10,45 @@ export interface DecisionConfiguration {
   model: string;
   accountId?: string;
 }
-export interface DecisionSnapshot { revision: string; configuration: DecisionConfiguration | null; credentialConfigured: boolean }
+export const decisionPresets: Record<DecisionConfiguration['source'], DecisionConfiguration> = {
+  openai: { source: 'openai', protocol: 'openai_decisions', endpoint: 'https://api.openai.com/v1/decisions', model: 'gpt-6-luna' },
+  jev: { source: 'jev', protocol: 'typesafe_systemone', endpoint: 'https://api.typesafe.ai/v1/systemone', model: 'jev-1.14.0' },
+  custom: { source: 'custom', protocol: 'typesafe_systemone', endpoint: 'http://127.0.0.1:8000/v1/systemone', model: '' },
+};
+export interface DecisionProvider {
+  id: string;
+  configuration: DecisionConfiguration;
+  credentialConfigured: boolean;
+}
+export interface DecisionSnapshot {
+  revision: string;
+  activeProviderId: string | null;
+  providers: DecisionProvider[];
+}
+export interface DecisionRemoteSettings {
+  snapshot: DecisionSnapshot;
+  accounts?: { accountId: string; displayName: string }[];
+  presets?: typeof decisionPresets;
+}
 export type { DecisionQuestion } from './generatedDecision.js';
 export type DecisionResult = import('./generatedDecision.js').DecisionResponse;
 export type DecisionInput = import('./generatedDecision.js').DecisionInput;
-export type DecisionCommand = { action: 'get' } | { action: 'save'; revision: string; configuration: DecisionConfiguration | null; credential?: string } | { action: 'evaluate'; operationId: string; input: DecisionInput } | { action: 'cancel'; operationId: string };
+export type DecisionMutation =
+  | { action: 'save'; revision: string; providerId?: string; configuration: DecisionConfiguration; credential?: string }
+  | { action: 'activate'; revision: string; providerId: string | null }
+  | { action: 'remove'; revision: string; providerId: string };
+export type DecisionCommand = DecisionMutation
+  | { action: 'get' }
+  | { action: 'evaluate'; operationId: string; input: DecisionInput; providerId?: string }
+  | { action: 'cancel'; operationId: string };
 export interface DecisionApi {
   snapshot(): Promise<DecisionSnapshot>;
-  save(revision: string, configuration: DecisionConfiguration | null, credential?: string): Promise<DecisionSnapshot>;
-  evaluate(operationId: string, input: DecisionInput): Promise<DecisionResult>;
+  mutate(command: DecisionMutation): Promise<DecisionSnapshot>;
+  evaluate(operationId: string, input: DecisionInput, providerId?: string): Promise<DecisionResult>;
   cancel(operationId: string): Promise<void>;
   onChanged(listener: (value: DecisionSnapshot) => void): () => void;
 }
-export function parseDecisionConfiguration(value: unknown): DecisionConfiguration | null {
-  if (value === null) return null;
+export function parseDecisionConfiguration(value: unknown): DecisionConfiguration {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Decision configuration');
   const v = value as Record<string, unknown>;
   if (!['openai', 'jev', 'custom'].includes(String(v.source)) || !['openai_decisions', 'typesafe_systemone'].includes(String(v.protocol))

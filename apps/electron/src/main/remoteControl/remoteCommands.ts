@@ -1,3 +1,5 @@
+import type { DecisionHost } from '../decision.js';
+import { decisionPresets } from '../../shared/decision.js';
 import type { DesktopProviderAccounts } from '../provider-accounts.js';
 import type { ProviderAccountCommand } from '../../shared/providerAccounts.js';
 /**
@@ -62,6 +64,7 @@ export interface ImageCodec {
 
 export interface RemoteCommandsDeps {
   providerAccounts?: DesktopProviderAccounts;
+  decision?: Pick<DecisionHost, 'command'>;
   authorizeProviderAccounts?: (viewer: RemoteViewer) => boolean;
   /** Whether "always allow" may be given remotely. */
   allowAlwaysAllow(): boolean;
@@ -221,6 +224,45 @@ export class RemoteCommands {
       if (error instanceof RemoteRpcError) throw error;
       // Native helper errors must not echo request JSON or credential material.
       throw new RemoteRpcError('invalid_params', 'Provider account operation failed. Refresh account status and retry.');
+    }
+  }
+
+  async decisionSettings(viewer: RemoteViewer, raw: unknown, checkConnection: () => void): Promise<{ snapshot_json: string }> {
+    const authorize = () => {
+      checkConnection();
+      if (!viewer.account_uid || !viewer.host_id || !viewer.device_id || !this.deps.authorizeProviderAccounts?.(viewer)) {
+        throw new RemoteRpcError('not_approved', 'Decision settings require the authenticated Desktop owner.');
+      }
+    };
+    authorize();
+    const decision = this.deps.decision;
+    if (!decision) throw new RemoteRpcError('forbidden', 'Decision settings are unavailable on this Desktop.');
+    const input = params(raw);
+    if (Object.keys(input).some(key => key !== 'request_json' && key !== 'credential')) throw invalid('Invalid Decision settings parameters.');
+    const requestJson = boundedString(input.request_json, 'request_json', 16 * 1024);
+    let request: unknown;
+    try { request = JSON.parse(requestJson); } catch { throw invalid('Invalid Decision settings request.'); }
+    if (!isObject(request)) throw invalid('Invalid Decision settings request.');
+    const { action, revision, providerId, configuration } = request;
+    if (action !== 'get' && action !== 'save' && action !== 'activate' && action !== 'remove') throw invalid('Unsupported Decision settings operation.');
+    if (Object.keys(request).some(key => !['action', 'revision', 'providerId', 'configuration'].includes(key))) throw invalid('Invalid Decision settings fields.');
+    const credential = input.credential;
+    if (credential !== undefined && (action !== 'save' || typeof credential !== 'string' || credential.length > 16_384 || /[\r\n\0]/.test(credential))) {
+      throw invalid('Invalid Decision API key.');
+    }
+    if (action !== 'get') boundedString(revision, 'revision', MAX_ID_CHARS);
+    try {
+      const snapshot = await decision.command(0, { action, revision, providerId, configuration, credential }, authorize);
+      const accountSnapshot = action === 'get' ? await this.deps.providerAccounts?.snapshot().catch(() => undefined) : undefined;
+      authorize();
+      const accounts = accountSnapshot?.accounts
+        .filter(account => account.enabled && account.authKind === 'api_key' && account.providerId === 'openai' && account.executionBindingId === 'openai')
+        .map(({ accountId, displayName }) => ({ accountId, displayName }));
+      return { snapshot_json: JSON.stringify({ snapshot, accounts, presets: action === 'get' ? decisionPresets : undefined }) };
+    } catch (error) {
+      if (error instanceof RemoteRpcError) throw error;
+      if (error instanceof Error && error.message.startsWith('Decision settings changed')) throw invalid('Decision settings changed. Refresh and try again.');
+      throw invalid('Unable to update Decision settings. Check the configuration and refresh.');
     }
   }
 

@@ -1,8 +1,8 @@
-import { useState, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import { sharedBotUsable, type SharedBotCard } from './execution.js';
 import { messageErrorText } from './errors.js';
 import { Avatar, Dialog, type RenderAvatar } from './ui';
-import { defaultConversationTitle, findBotDm, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
+import { defaultConversationTitle, findBotDm, firstById, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
 import { useTeamsText } from './i18n.js';
 
 interface DialogProps { workspace: TeamsWorkspace; snapshot: TeamsSnapshot; locale: string; renderAvatar?: RenderAvatar; onClose(): void }
@@ -13,9 +13,10 @@ export function NewConversationDialog({ workspace, snapshot, locale, mode, rende
   const t = useTeamsText(locale);
   const kind = mode === 'channel' ? 'channel' : 'group';
   const [title, setTitle] = useState(''), [parties, setParties] = useState<string[]>([]), [botParties, setBotParties] = useState<string[]>([]), [tried, setTried] = useState(false);
-  const people = snapshot.directory.filter(member => member.uid !== snapshot.uid);
-  const bots = snapshot.bots.filter(sharedBotUsable);
-  const owner = (id: string) => snapshot.directory.find(member => member.uid === id)?.displayName ?? id;
+  const people = useMemo(() => snapshot.directory.filter(member => member.uid !== snapshot.uid), [snapshot.directory, snapshot.uid]);
+  const bots = useMemo(() => snapshot.bots.filter(sharedBotUsable), [snapshot.bots]);
+  const membersById = useMemo(() => firstById(snapshot.directory, member => member.uid), [snapshot.directory]);
+  const owner = (id: string) => membersById.get(id)?.displayName ?? id;
   const named = kind === 'channel' || (kind === 'group' && parties.length === 0);
   const valid = parties.length + botParties.length > 0 && (!named || title.trim() !== '');
   const submit = async () => {
@@ -65,8 +66,9 @@ export function NewConversationDialog({ workspace, snapshot, locale, mode, rende
 export function NewBotDmDialog({ workspace, snapshot, locale, renderAvatar, onClose }: DialogProps): ReactElement {
   const t = useTeamsText(locale);
   const [tried, setTried] = useState(false);
-  const usable = snapshot.bots.filter(sharedBotUsable);
-  const owner = (id: string) => snapshot.directory.find(member => member.uid === id)?.displayName ?? id;
+  const usable = useMemo(() => snapshot.bots.filter(sharedBotUsable), [snapshot.bots]);
+  const membersById = useMemo(() => firstById(snapshot.directory, member => member.uid), [snapshot.directory]);
+  const owner = (id: string) => membersById.get(id)?.displayName ?? id;
   const open = async (bot: SharedBotCard, fresh: boolean) => { setTried(true); if (await workspace.openBotDm(bot, fresh)) onClose(); };
   return <Dialog title={t('teams_new_bot_title')} onClose={onClose}>
     <div className="tw-form">

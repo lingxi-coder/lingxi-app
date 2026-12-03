@@ -12,15 +12,18 @@ const safeAlias = /^[A-Za-z0-9_-]{1,64}$/u;
 const list = (input: string) => [...new Set(input.split(',').map(value => value.trim()).filter(Boolean))];
 const errorCode = (error: unknown) => error instanceof Error ? error.message : 'VISUALIZATION_UNAVAILABLE';
 
-export function VisualizationComposer({ api, scope, locale, source, participantName, onPublished, forward, enabled = true, children }: {
+export function VisualizationComposer({ api, scope, locale, source, participantName, onPublished, forward, enabled = true, checkImmediately = true, children }: {
   api: TeamsApi; scope: VisualizationScope; locale: string; source?: VisualizationBundle;
   participantName(uid: string): string; onPublished?(): void;
   forward?: { targets: { id: string; title: string }[]; close(): void };
   enabled?: boolean;
-  children?(open?: () => void): ReactNode;
+  checkImmediately?: boolean;
+  children?(open?: () => void, checkAvailability?: () => void): ReactNode;
 }) {
   const labels = visualizationLabels(locale), heading = useId();
   const dialog = useRef<HTMLDialogElement>(null);
+  const [requested, setRequested] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
   const [audience, setAudience] = useState<VisualizationAudience>();
   const [name, setName] = useState(source?.title ?? '');
   const [html, setHtml] = useState(source?.html ?? '');
@@ -47,16 +50,23 @@ export function VisualizationComposer({ api, scope, locale, source, participantN
     ? (new Blob([html]).size / (1024 * 1024)).toFixed(2)
     : undefined, [html]);
   const forwarding = forward !== undefined;
+  const checkAudience = enabled && (checkImmediately || forwarding || requested);
 
   useEffect(() => {
     let alive = true;
     setAudience(undefined);
-    if (!enabled) return;
+    if (!checkAudience) return;
     void visualizationRequest<VisualizationAudience>(api, { teamId, conversationId, generation }, { action: 'audience' })
-      .then(value => { if (alive) setAudience(value); }, failure => { if (alive && forwarding) setError(errorCode(failure)); });
+      .then(value => { if (alive) setAudience(value); }, failure => {
+        if (!alive) return;
+        if (forwarding) setError(errorCode(failure));
+        setRequested(false);
+      });
     return () => { alive = false; };
-  }, [api, teamId, conversationId, generation, forwarding, enabled]);
-  useEffect(() => { if (forwarding && !dialog.current?.open) dialog.current?.showModal(); }, [forwarding]);
+  }, [api, teamId, conversationId, generation, forwarding, checkAudience]);
+  const showDialog = forwarding || (enabled && audience !== undefined && dialogOpen);
+  useEffect(() => { if (showDialog && !dialog.current?.open) dialog.current?.showModal(); }, [showDialog]);
+  useEffect(() => { if (!enabled) setDialogOpen(false); }, [enabled]);
 
   async function discover(next: Location, targetId = conversationId, after?: string) {
     const current = ++sequence.current;
@@ -143,14 +153,14 @@ export function VisualizationComposer({ api, scope, locale, source, participantN
 
   const canPublish = enabled && audience !== undefined;
   const open = () => {
-    dialog.current?.showModal();
+    setDialogOpen(true);
     void discover('mine');
   };
   return <>
-    {children?.(canPublish ? open : undefined)}
-    {(canPublish || forwarding) && <dialog className="tw-dialog tw-data-record" ref={dialog} aria-labelledby={heading}
+    {children?.(canPublish ? open : undefined, enabled && !checkAudience ? () => setRequested(true) : undefined)}
+    {showDialog && <dialog className="tw-dialog tw-data-record" ref={dialog} aria-labelledby={heading}
       onCancel={event => { if (busy) event.preventDefault(); }}
-      onClose={() => { setPreview(undefined); ++sequence.current; forward?.close(); }}>
+      onClose={() => { setDialogOpen(false); setPreview(undefined); ++sequence.current; forward?.close(); }}>
       <div className="tw-dialog-panel">
         <h2 id={heading}>{forward ? labels.forward : labels.add}</h2>
         <form onSubmit={event => void publish(event)}>

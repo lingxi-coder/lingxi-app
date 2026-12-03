@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -149,13 +150,17 @@ internal fun TeamDetailsScreen(
                 SegmentedButton(selected = selected == index, onClick = { segment = index }, shape = SegmentedButtonDefaults.itemShape(index, segments.size)) { Text(stringResource(label)) }
             }
         }
+        val directoryItems = if (manage) null else key(uid, current.id, current.generation) {
+            channelDirectoryItems(request = { operation, fields -> model.channel(current, operation, fields) },
+                open = onOpenDirectoryChannel, lease = directoryOpenLease)
+        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!manage) {
                 item("team-profile") {
                     detail?.profile?.description?.takeIf { it.isNotBlank() }?.let { Text(it) }
                     if (canManage) Button(onClick = { managing = true }) { Text(stringResource(R.string.teams_settings_manage_team)) }
                 }
-                item("team-channel-directory") { TeamChannelDirectory(model, current, onOpenDirectoryChannel, directoryOpenLease) }
+                directoryItems?.invoke(this)
                 membersSection(detail, current, uid, busy, friendUids, onAddFriend, managing = false, edit = {}) { confirmation = it }
                 if (messaging.bots.any { it.maintainer == TeamMemberRef(uid, current.generation) }) {
                     botsSection(messaging, detail, uid, onMessageBot, workspace, onBotExample, triageDenied, { triageOf = it }, onOpenConversation) { listOf = it }

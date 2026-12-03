@@ -1,5 +1,6 @@
 package com.lingxi.code.teams
 
+import com.google.android.gms.tasks.TaskCompletionSource
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -18,6 +19,7 @@ import com.google.firebase.firestore.SnapshotMetadata
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -40,6 +42,28 @@ class TeamsIndexRetryTest {
     private data class Watch<T>(val events: EventListener<T>, val registration: ListenerRegistration)
 
     private fun failure(code: Code) = FirebaseFirestoreException("fixture", code)
+
+    @Test fun refreshStartsIndexAndSelectedDetailBeforeEitherTokenArrives() = runTest {
+        val auth = mock(FirebaseAuth::class.java)
+        val user = mock(FirebaseUser::class.java)
+        val pending = TaskCompletionSource<GetTokenResult>()
+        `when`(auth.currentUser).thenReturn(user)
+        `when`(user.uid).thenReturn("member")
+        `when`(user.getIdToken(false)).thenReturn(pending.task)
+        val model = TeamsViewModel(this, auth = auth, db = mock(FirebaseFirestore::class.java, RETURNS_DEEP_STUBS))
+        try {
+            model.start()
+            model.select("team_roster")
+            advanceTimeBy(80)
+            runCurrent()
+            verify(user, times(2)).getIdToken(false)
+        } finally {
+            model.stop()
+            pending.setException(IllegalStateException("ended account"))
+            runCurrent()
+        }
+        assertEquals(TeamsState(), model.state.value)
+    }
 
     @Test fun terminalIndexErrorRetriesUntilConfirmedAndOldAccountsCannotReattach() = runTest {
         val db = mock(FirebaseFirestore::class.java)
@@ -140,6 +164,7 @@ class TeamsIndexRetryTest {
         val teamId = "team_roster"
         val uid = "member"
         val generation = AtomicLong(1)
+        val listed = AtomicBoolean(true)
         val auth = mock(FirebaseAuth::class.java)
         val user = mock(FirebaseUser::class.java)
         val token = mock(GetTokenResult::class.java)
@@ -170,7 +195,7 @@ class TeamsIndexRetryTest {
                     val team = """{"id":"$teamId","name":"Roster","memberCount":1,"role":"member","generation":${generation.get()}}"""
                     val json = if (path.endsWith("/$teamId"))
                         """{"team":$team,"members":[],"invites":[],"rosterRevision":""}"""
-                    else """{"teams":[$team]}"""
+                    else if (listed.get()) """{"teams":[$team]}""" else """{"teams":[]}"""
                     val bytes = json.toByteArray()
                     request.getOutputStream().apply {
                         write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
@@ -240,6 +265,16 @@ class TeamsIndexRetryTest {
             model.deselect()
             waitFor(30_000)
             assertEquals(4, watches.size)
+
+            model.select(teamId)
+            listed.set(false)
+            model.refresh()
+            waitFor(80)
+            loaded { !model.state.value.loading }
+            // Even a successful detail response cannot restore a team removed from the index.
+            assertEquals("", model.state.value.selectedId)
+            assertEquals(null, model.state.value.detail)
+            assertEquals(emptyList<TeamSummary>(), model.state.value.teams)
         } finally {
             model.stop()
             server.close()

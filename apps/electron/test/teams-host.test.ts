@@ -742,6 +742,37 @@ const done=(text='Planned for Lisbon')=>({status:'completed' as const,cursor,tex
 const finished=async(f:{mock:{commands:any[]};connector:TeamConnector})=>{await settle(()=>completions(f).length===1&&(f.connector as any).active.size===0);await f.connector.idle();};
 const quiet=async(f:{mock:{wake():void};connector:TeamConnector})=>{for(let i=0;i<4;i++){f.mock.wake();await new Promise(r=>setTimeout(r,25));await f.connector.idle();}};
 
+test('scheduling stamps survive a partial queue read and retire after the last task leaves', async t => {
+ const f = fixture(t);
+ await f.connector.publishLocalBot('owner', f.input);
+ (f.connector as any).options.maxConcurrent = 0;
+ const binding = JSON.stringify([teamId, sharedBotId]), key = JSON.stringify([teamId, sharedBotId, conversationId]);
+ const scheduled = (f.connector as any).scheduled as Map<string, { binding: string; at: number }>;
+ const task = { ...queued(), optional: true };
+ f.mock.tasks.push(task);
+ scheduled.set(key, { binding, at: 123 });
+ await quiet(f);
+ assert.equal(scheduled.get(key)?.at, 123);
+ assert.ok((f.connector as any).deferred.has(task.taskId), 'a pending auto-reply keeps its settling deadline');
+ const original = f.mock.service.hostMessages.bind(f.mock.service);
+ let partial = true;
+ f.mock.service.hostMessages = (context, command) => {
+  if (partial && command.action === 'listHostTasks') throw new Error('offline');
+  return original(context, command);
+ };
+ task.state = 'completed';
+ await quiet(f);
+ assert.equal(scheduled.get(key)?.at, 123);
+ assert.ok((f.connector as any).deferred.has(task.taskId));
+ partial = false;
+ await quiet(f);
+ assert.equal(scheduled.size, 0);
+ assert.equal((f.connector as any).deferred.size, 0, 'a task removed by the service no longer needs a retry');
+ scheduled.set(key, { binding, at: 456 });
+ f.connector.revoke();
+ assert.equal(scheduled.size, 0);
+});
+
 test('grant permit encoding matches the shared backend vectors and separates epochs and scopes',()=>{
  const vectors=JSON.parse(readFileSync(new URL('../../firebase/test/fixtures/grant-permit-vectors.json',import.meta.url),'utf8'));
  for(const value of vectors.cases)assert.equal(grantPermit(value.scopeKind,value.scopeId,value.deploymentId??vectors.deploymentId,vectors.taskId,value.targetEpoch,value.permitNonce??vectors.permitNonce),value.permitId);
@@ -2742,6 +2773,8 @@ test('after ten minutes the host asks the service to stop the wait, sends that a
  assert.deepEqual([sent[0]!.payload.taskId,sent[0]!.payload.waitId],['task00001',waitId]);
  assert.equal(f.launches[1]!.bootstrap.continuation!.answer!.text,'Beta has not finished yet. When it does, it replies in the Chat itself; do not wait for it or answer in its place.');
  assert.equal(completions(f)[0].payload.text,'Without Beta.');
+ await quiet(f);
+ assert.equal((f.connector as any).detached.size,0,'the terminal task releases its detach cooldown');
 });
 test('a wait for a reply from a Bot the run was not offered, or with a call that is not one, is a breach: nothing is paused and the task fails',async t=>{
  for(const question of [delegationCall().replace('sharedbot002','sharedbot009'),'Which city?',JSON.stringify({target:'sharedbot002',request:delegationText}),

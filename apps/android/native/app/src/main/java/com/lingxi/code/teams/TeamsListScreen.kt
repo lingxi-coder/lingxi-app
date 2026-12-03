@@ -112,7 +112,8 @@ internal fun TeamsListScreen(
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var newMenu by remember { mutableStateOf(false) }
-    val labels = remember(conversations, members, bots, uid, strings) { TeamsListLogic.conversationLabels(conversations, members, uid, bots, strings) }
+    val roster = remember(members, bots) { TeamsListLogic.Roster(members, bots) }
+    val labels = remember(conversations, roster, uid, strings) { TeamsListLogic.conversationLabels(conversations, roster, uid, strings) }
     val visible = remember(conversations, labels, query) { conversations.filter { TeamsListLogic.conversationMatches(labels[it.id].orEmpty(), query) } }
     val groups = remember(visible, uid) { TeamsListLogic.groupConversations(visible, uid) }
     val unreadOf = { c: TeamMessageConversation -> projectedUnread?.get(c.id)
@@ -198,11 +199,11 @@ internal fun TeamsListScreen(
                     if (query.isBlank() && messaging.tasks.isNotEmpty()) {
                         item(key = "tasks") { Text(stringResource(R.string.teams_recent_tasks), Modifier.padding(16.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall) }
                         items(messaging.tasks, key = { "task-${it.taskId}" }) { task ->
-                            val bot = bots.firstOrNull { it.sharedBotId == task.sharedBotId }
+                            val bot = roster.botsById[task.sharedBotId]
                             TeamTaskCard(
                                 task, bot?.name ?: strings.bot, onArtifact, onRefreshTask, viewer = messaging.cache?.let { TeamMemberRef(uid, it.generation) }, maintainer = bot?.maintainer,
                                 bots = bots, tasks = messaging.tasks,
-                                recipientName = task.wait?.let { wait -> members.firstOrNull { it.uid == wait.recipient.uid }?.displayName?.takeIf { it.isNotEmpty() } } ?: strings.member, onCancel = onCancelTask, onReview = onReviewTask,
+                                recipientName = task.wait?.let { wait -> roster.memberNames[wait.recipient.uid]?.takeIf { it.isNotEmpty() } } ?: strings.member, onCancel = onCancelTask, onReview = onReviewTask,
                                 // A card in the list has no message column around it: it takes the list's own 16 dp edge.
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             )
@@ -232,8 +233,8 @@ internal fun TeamsListScreen(
                             val last = conversation.lastMessage
                             val preview = TeamsListLogic.conversationPreviewParts(conversation, uid, strings) { message ->
                                 if (message.authorKind == "task") message.authorTaskName.orEmpty()
-                                else if (message.authorKind == "shared_bot") bots.firstOrNull { it.sharedBotId == message.authorSharedBotId }?.name ?: strings.bot
-                                else members.firstOrNull { it.uid == message.authorUid }?.displayName?.takeIf { it.isNotEmpty() } ?: strings.member
+                                else if (message.authorKind == "shared_bot") roster.botsById[message.authorSharedBotId]?.name ?: strings.bot
+                                else roster.memberNames[message.authorUid]?.takeIf { it.isNotEmpty() } ?: strings.member
                             }
                             ConversationRow(
                                 conversation, labels[conversation.id].orEmpty(), preview, listTimeText(last?.atMs, now), unread, selected = conversation.id == openConversationId,

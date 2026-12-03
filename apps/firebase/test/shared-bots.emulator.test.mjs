@@ -1726,6 +1726,43 @@ test('auto-reply: a run whose Chat switches auto-reply off ends silently and fre
   assert.equal((await autoChatRef().collection('messages').get()).size, 1);
   assert.equal((await lockRefFor(autoChat).get()).exists, false);
 });
+test('channel task pages authorize each conversation once and preserve the requester’s visible tasks', options, async () => {
+  const channelId = 'channel_tasks', hiddenId = 'channel_revoked';
+  const root = db.doc('teams/' + teamId);
+  const batch = db.batch();
+  for (const [id, memberUids] of [[channelId, [member.uid]], [hiddenId, [other.uid]]]) {
+    batch.set(root.collection('conversations').doc(id), { kind: 'channel', memberUids });
+  }
+  for (const [i, conversationId] of [channelId, hiddenId, channelId].entries()) {
+    const taskId = 'asked_task_' + i;
+    batch.set(root.collection('tasks').doc(taskId), { taskId, conversationId, sharedBotId: 'sharedbot_01',
+      requester: { uid: member.uid, generation: 1 }, visibility: 'asked', state: 'queued', createdAt: now + i, deadline: now + 1000 });
+  }
+  await batch.commit();
+  const single = [], batches = [];
+  const metered = new SharedBotsStore({
+    doc: path => db.doc(path),
+    runTransaction: (work, options) => db.runTransaction(tx => work({
+      get(ref) {
+        if (ref.parent?.id === 'conversations') single.push(ref.id);
+        return tx.get(ref);
+      },
+      getAll(...refs) {
+        const chats = refs.filter(ref => ref.parent?.id === 'conversations');
+        if (chats.length) batches.push({ ids: chats.map(ref => ref.id).sort(), mask: refs.at(-1).fieldMask });
+        return tx.getAll(...refs);
+      },
+    }), options),
+  }, () => now);
+  const list = async payload => (await metered.execute(member, command('listTasks', payload))).tasks.map(task => task.taskId);
+  assert.deepEqual(await list({ conversationId: channelId }), ['asked_task_2', 'asked_task_0']);
+  assert.deepEqual(single, [channelId]);
+  assert.deepEqual(batches, []);
+  assert.deepEqual(await list({}), ['asked_task_2', 'asked_task_0']);
+  assert.deepEqual(batches, [{ ids: [hiddenId, channelId], mask: ['memberUids'] }]);
+  await assert.rejects(list({ conversationId: hiddenId }), { code: 'CONVERSATION_REQUIRED' });
+});
+
 test('auto-reply: unasked runs nobody was shown never push a listed task off the page', options, async () => {
   await autoGroup();
   await say(member, 1);

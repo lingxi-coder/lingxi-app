@@ -583,7 +583,8 @@ const api: LingxiApi = {
       return () => { closed = true; stop(); void teamsRequest({ type: 'unwatchTeamRoster', uid, leaseId }).catch(() => undefined); };
     },
     historyPage: (uid,scope,conversationId,beforeSeq) => teamsRequest({type:'historyPage',uid,scope,conversationId,beforeSeq}),
-    datasets: (uid, request) => teamsRequest({ type: 'datasets', uid, request }),
+    datasets: (uid, request, readId) => teamsRequest({ type: 'datasets', uid, request, readId }),
+    cancelVisualizationRead: (uid, readId) => teamsRequest({ type: 'cancelVisualizationRead', uid, readId }),
     approveDatasetTask: (uid, draft) => teamsRequest({ type: 'approveDatasetTask', uid, draft }),
     revokeScheduledDatasetTask: (uid, task) => teamsRequest({ type: 'revokeScheduledDatasetTask', uid, task }),
     revokeBotDatasetTask: (uid, scope) => teamsRequest({ type: 'revokeBotDatasetTask', uid, scope }),

@@ -109,9 +109,21 @@ export function placeHeld(rows: readonly HeldRow[], listed: ReadonlySet<string>)
   const byTask = new Map<string, HeldRow>(), orphans: HeldRow[] = [];
   for (const row of rows) {
     if (listed.has(row.reply.taskId)) byTask.set(row.reply.taskId, row);
-    else if (row.reply.unasked) orphans.unshift(row);
+    else if (row.reply.unasked) orphans.push(row);
   }
-  return { byTask, orphans };
+  return { byTask, orphans: orphans.reverse() };
+}
+
+/** Preserve the first appearance and title of each chat and the order of its replies. */
+export function groupHeldByChat(rows: readonly HeldRow[], untitled: string) {
+  const groups = new Map<string, { id: string; title: string; rows: HeldRow[] }>();
+  for (const row of rows) {
+    const id = row.reply.conversationId;
+    const group = groups.get(id);
+    if (group) group.rows.push(row);
+    else groups.set(id, { id, title: row.reply.conversationTitle || untitled, rows: [row] });
+  }
+  return [...groups.values()];
 }
 
 // ── The list ──
@@ -300,8 +312,12 @@ export class HeldRepliesBoard {
 
   private tick(): void {
     if (this.closed) return;
+    const previous = this.now;
     this.now = this.clock();
-    this.publish();
+    if (!this.view.rows.some(row => row.ended === undefined && row.reply.expiresAt > Math.min(previous, this.now))) return;
+    // The rows and their expiry timer stay in place while only the countdown changes.
+    this.view = { ...this.view, now: this.now };
+    this.changed(this.view);
   }
   /** The list is read again, and the time brought up to date, when the first of the replies that wait runs out. */
   private schedule(): void {

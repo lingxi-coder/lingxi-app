@@ -1,6 +1,7 @@
 import { isResourceRef, type ResourceRef } from './dataset-resource.js';
 import { parseVisualization, type TeamVisualization } from './visualization.js';
 import type { Firestore, DocumentData, Query, QuerySnapshot } from 'firebase/firestore';
+import type { FirestoreReads } from './firestore-reads.js';
 import { ATTACHMENT_FILE_BYTES, ATTACHMENT_MESSAGE_FILES, ATTACHMENT_TYPES, type MessageAttachment } from './attachments.js';
 
 export type ChatSourceAuthor = { kind: 'user'; uid: string; displayName: string }
@@ -86,7 +87,7 @@ export function chatSourceMessage(messageId: string, data: DocumentData): ChatSo
 /** One instance per existing UID/project SDK session, shared by UI and all Bots.
  * Stores only in-flight promises and verification watermarks; Firestore owns the
  * message cache. Current server ACL is required even for a cache hit. */
-export function createChatSourceReader(sdk: typeof import('firebase/firestore'), db: Firestore, uid: string, isCurrent: () => boolean) {
+export function createChatSourceReader(sdk: FirestoreReads, db: Firestore, uid: string, isCurrent: () => boolean) {
   const inflight = new Map<string, Promise<ChatReadResult>>();
   const verified = new Map<string, { watermark: number; count: number }>();
   let closed = false;

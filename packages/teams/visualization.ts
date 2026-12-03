@@ -54,9 +54,9 @@ export function parseVisualization(value: unknown, messageId: string): TeamVisua
   return { reference: value.reference, title: value.title, bindings };
 }
 
-export function visualizationRequest<T>(api: Pick<TeamsApi, 'datasets'>, scope: VisualizationScope, body: Record<string, unknown>): Promise<T> {
+export function visualizationRequest<T>(api: Pick<TeamsApi, 'datasets'>, scope: VisualizationScope, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   if (!api.datasets) return Promise.reject(new Error('VISUALIZATION_UNAVAILABLE'));
-  return api.datasets<T>({ action: 'teamVisualization', request: { ...body, ...scope } });
+  return api.datasets<T>({ action: 'teamVisualization', request: { ...body, ...scope } }, signal);
 }
 
 export type VisualizationArtifact = {

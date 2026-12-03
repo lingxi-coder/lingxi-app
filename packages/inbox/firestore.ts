@@ -3,9 +3,11 @@ import type { Firestore, QuerySnapshot } from 'firebase/firestore';
 import type { InboxRowChange, InboxSignalSnapshot, NotificationBadgeChange, NotificationBadgeSnapshot } from './contracts.js';
 import { listenWithRetry } from '../teams/firestore-listener.mjs';
 
+type InboxFirestore = Pick<typeof import('firebase/firestore'), 'collection' | 'limit' | 'onSnapshot' | 'query'>;
+
 /** Each account has sixteen dirty stamps and sixteen badge shards. Rows are served through the authorized list endpoint. */
 export function watchInbox(
-  sdk: typeof import('firebase/firestore'),
+  sdk: InboxFirestore,
   db: Firestore,
   uid: string,
   dirty: (signals?: InboxSignalSnapshot) => void,
@@ -118,7 +120,7 @@ export function shareInboxWatch(watch: InboxWatch): InboxWatch {
 }
 
 export function watchNotifications(
-  sdk: typeof import('firebase/firestore'),
+  sdk: Pick<InboxFirestore, 'collection' | 'onSnapshot'>,
   db: Firestore,
   uid: string,
   change: (snapshot: NotificationBadgeSnapshot) => void,

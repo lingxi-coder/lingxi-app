@@ -11,10 +11,12 @@ final class UnifiedInboxUITests: XCTestCase {
 
         let toggle = app.buttons["inbox.toggle-search"]
         let search = app.textFields["inbox.search"]
-        let alpha = app.buttons["inbox.row.team:qa:alpha"]
-        let beta = app.buttons["inbox.row.team:qa:beta"]
+        let alpha = app.buttons["inbox.row.team:qa-alpha:friend_chat"]
+        let beta = app.buttons["inbox.row.team:qa-beta:friend_chat"]
+        let channel = app.buttons["inbox.row.team:qa:channel"]
         XCTAssertTrue(alpha.waitForExistence(timeout: 20))
         XCTAssertTrue(beta.exists)
+        XCTAssertFalse(channel.exists)
         XCTAssertTrue(toggle.exists)
         XCTAssertFalse(search.exists)
 
@@ -23,10 +25,12 @@ final class UnifiedInboxUITests: XCTestCase {
         search.typeText("Alpha")
         XCTAssertTrue(alpha.exists)
         XCTAssertFalse(beta.exists)
+        XCTAssertFalse(channel.exists)
 
         toggle.tap()
         XCTAssertTrue(beta.waitForExistence(timeout: 5))
         XCTAssertTrue(alpha.exists)
+        XCTAssertFalse(channel.exists)
         XCTAssertFalse(search.exists)
     }
 

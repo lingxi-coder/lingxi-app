@@ -1,5 +1,6 @@
 import { SharedBotError, ownerOf } from './shared-bots.mjs';
 import { handBack, handBackOf } from './delegations.mjs';
+import { batchDocumentReads } from './firestore-document-reads.mjs';
 
 /**
  * A Bot's reply that its maintainer wants to read before anyone else does (Bot v3, B6). The Bot runs as it always does; when its result
@@ -42,7 +43,9 @@ export function approvalOutcome(task, state) {
 export async function supersedable(tx, team, c, conversationId) {
   // Only a group or channel with a Bot in it can hold a reply nobody asked for.
   if (!['group', 'channel'].includes(c.kind) || !c.participants.some(id => id.startsWith('shared_bot:'))) return [];
-  return (await tx.get(team.collection('heldReplies').where('conversationId', '==', conversationId))).docs.map(doc => doc.data()).filter(draft => draft.unasked);
+  const query = team.collection('heldReplies').where('conversationId', '==', conversationId).where('unasked', '==', true)
+    .select('taskId', 'sharedBotId', 'unverifiedOperations', 'visibility');
+  return (await tx.get(query)).docs.map(doc => doc.data());
 }
 /**
  * The task of a held reply ends here, and its draft goes with it. Nothing is posted. `held` is the task or its draft, which carries what of the task this needs:
@@ -90,11 +93,14 @@ export async function visibleHeldReply(store, tx, team, task, bot, draft, uid, n
 export async function listHeldReplies(store, { tx, team, identity, command: { payload: p }, now }) {
   const bot = (await tx.get(team.collection('sharedBots').doc(p.sharedBotId))).data();
   if (!bot || !ownerOf(bot, identity)) deny(403, 'MAINTAINER_REQUIRED');
-  // One field each, so that no composite index is needed: a Chat holds a handful of drafts, which are told apart by Bot here.
-  const query = team.collection('heldReplies').where(p.conversationId ? 'conversationId' : 'sharedBotId', '==', p.conversationId ?? p.sharedBotId);
-  const drafts = (await tx.get(query.limit(listLimit))).docs.map(doc => doc.data()).filter(draft => draft.sharedBotId === p.sharedBotId && draft.expiresAt > now);
+  let query = team.collection('heldReplies').where('sharedBotId', '==', p.sharedBotId);
+  if (p.conversationId) query = query.where('conversationId', '==', p.conversationId);
+  // All drafts have the same lifetime, so the last to expire were held most recently.
+  const page = await tx.get(query.where('expiresAt', '>', now).orderBy('expiresAt', 'desc').limit(listLimit));
+  const drafts = page.docs.map(doc => doc.data());
   const tasks = drafts.length ? await tx.getAll(...drafts.map(draft => team.collection('tasks').doc(draft.taskId))) : [];
-  const chats = await Promise.all(drafts.map((draft, i) => visibleHeldReply(store, tx, team, tasks[i].data(), bot, draft, identity.uid, now)));
+  const reader = batchDocumentReads(tx);
+  const chats = await Promise.all(drafts.map((draft, i) => visibleHeldReply(store, reader, team, tasks[i].data(), bot, draft, identity.uid, now)));
   const replies = drafts.flatMap((draft, i) => {
     const chat = chats[i];
     return chat ? [{ taskId: draft.taskId, conversationId: draft.conversationId, messageId: draft.messageId, requester: draft.requester,

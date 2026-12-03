@@ -175,8 +175,6 @@ export function messageErrorText(code: string, locale: string): string {
       return t('teams_error_reply_expired');
     case 'REPLY_SUPERSEDED':
       return t('teams_error_reply_superseded');
-    case 'BOT_MAINTAINER_CHANGED':
-      return t('tw_error_handed_over');
     case 'TRANSFER_PENDING':
       return t('tw_error_already_offered');
     case 'TRANSFER_ENDED':

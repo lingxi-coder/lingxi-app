@@ -258,21 +258,6 @@ internal fun TeamsConnectionMenu(error: String?, offline: Boolean, onReconnect: 
     }
 }
 
-/** "Offline · saved messages" with the reason and a Reconnect action; a polite live region, so a screen reader says it when it appears. */
-@Composable
-internal fun TeamsOfflineBanner(onReconnect: () -> Unit, modifier: Modifier = Modifier) {
-    Surface(modifier.fillMaxWidth().testTag(TeamsTags.OFFLINE).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.surfaceVariant) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(Icons.Outlined.CloudOff, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.teams_offline_title), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
-                Text(stringResource(R.string.teams_messages_offline), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            TextButton(onClick = onReconnect) { Text(stringResource(R.string.teams_reconnect)) }
-        }
-    }
-}
-
 /** A command or sync error, with an optional Retry; a polite live region. */
 @Composable
 internal fun TeamsErrorBanner(code: String, modifier: Modifier = Modifier, onRetry: (() -> Unit)? = null) {

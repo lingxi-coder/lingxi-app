@@ -11,6 +11,32 @@ struct TeamDatasetShareIntent {
     }
 }
 
+struct TeamDatasetShareChoice {
+    let dataset: String
+    let title: String
+    let fields: [String]
+    let digest: String
+    let people: [String]
+    let live: Bool
+
+    @MainActor
+    static func load(_ dataset: String, destination: [String: String],
+                     read: @MainActor @Sendable (String, [String: Any]) async throws -> Data) async throws -> Self {
+        async let descriptionData = read(dataset, ["action": "describe"])
+        async let audienceData = read(dataset, ["action": "audience", "destination": destination])
+        let (descriptionBytes, audienceBytes) = try await (descriptionData, audienceData)
+        try Task.checkCancellation()
+        guard let description = try JSONSerialization.jsonObject(with: descriptionBytes) as? [String: Any],
+              let schema = description["schema"] as? [String: Any], let properties = schema["properties"] as? [String: Any],
+              !properties.isEmpty, let audience = try JSONSerialization.jsonObject(with: audienceBytes) as? [String: Any],
+              let digest = audience["audienceDigest"] as? String, let readers = audience["audience"] as? [String: Int] else {
+            throw TeamMessageFailure(code: "INVALID_DATA")
+        }
+        return Self(dataset: dataset, title: schema["title"] as? String ?? dataset, fields: properties.keys.sorted(),
+                    digest: digest, people: readers.keys.sorted(), live: description["mode"] as? String == "live")
+    }
+}
+
 struct TeamDatasetShareSheet: View {
     private enum Mode: String, CaseIterable {
         case pinned, live, edit
@@ -24,22 +50,13 @@ struct TeamDatasetShareSheet: View {
         }
     }
 
-    private struct Choice {
-        let dataset: String
-        let title: String
-        let fields: [String]
-        let digest: String
-        let people: [String]
-        let live: Bool
-    }
-
     let context: TeamConversationContext
     @Environment(\.dismiss) private var dismiss
     @State private var items: [String] = []
     /// The live datasets among `items` and the name of the provider each is read from; their rows stay with the provider.
     @State private var providers: [String: String] = [:]
     @State private var cursor: String?
-    @State private var choice: Choice?
+    @State private var choice: TeamDatasetShareChoice?
     @State private var fields: Set<String> = []
     @State private var mode = Mode.pinned
     @State private var operation: TeamDatasetShareIntent?
@@ -107,8 +124,10 @@ struct TeamDatasetShareSheet: View {
         return response
     }
 
-    private func read(_ dataset: String, _ command: [String: Any]) async throws -> [String: Any] {
-        try await send(["protocol": DatasetResourceRef.protocolVersion, "dataset": dataset, "command": command])
+    private func read(_ dataset: String, _ command: [String: Any]) async throws -> Data {
+        try await context.model.dataset(conversationId: context.conversation.id, body: [
+            "protocol": DatasetResourceRef.protocolVersion, "dataset": dataset, "command": command
+        ])
     }
 
     private func handling(_ work: () async throws -> Void) async {
@@ -124,8 +143,9 @@ struct TeamDatasetShareSheet: View {
         await handling {
             var query: [String: Any] = ["action": "discover", "scope": ["kind": "mine"]]
             if let after { query["after"] = after }
-            let page = try await read("", query)
-            guard let rows = page["resources"] as? [[String: Any]] else { throw invalid }
+            let bytes = try await read("", query)
+            guard let page = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                  let rows = page["resources"] as? [[String: Any]] else { throw invalid }
             var live: [String: String] = [:]
             let ids = rows.compactMap { row -> String? in
                 guard row["canShare"] as? Bool == true, row["via"] == nil || row["via"] is NSNull,
@@ -143,22 +163,15 @@ struct TeamDatasetShareSheet: View {
 
     private func select(_ dataset: String) async {
         await handling {
-            let description = try await read(dataset, ["action": "describe"])
-            let audience = try await read(dataset, ["action": "audience", "destination": destination])
-            guard let schema = description["schema"] as? [String: Any], let properties = schema["properties"] as? [String: Any],
-                  !properties.isEmpty, let digest = audience["audienceDigest"] as? String,
-                  let readers = audience["audience"] as? [String: Int] else { throw invalid }
+            let selected = try await TeamDatasetShareChoice.load(dataset, destination: destination, read: read)
             try Task.checkCancellation()
-            let live = description["mode"] as? String == "live"
-            choice = Choice(dataset: dataset, title: schema["title"] as? String ?? dataset,
-                            fields: properties.keys.sorted(), digest: digest, people: readers.keys.sorted(), live: live)
-            fields = Set(properties.keys)
-            // A live dataset is only shared to read, so the latest rows are the one thing to choose.
-            mode = live ? .live : .pinned
+            choice = selected
+            fields = Set(selected.fields)
+            mode = selected.live ? .live : .pinned
         }
     }
 
-    private func publish(_ choice: Choice) async {
+    private func publish(_ choice: TeamDatasetShareChoice) async {
         await handling {
             let intent = operation ?? TeamDatasetShareIntent(conversation: context.conversation, uid: context.uid)
             operation = intent

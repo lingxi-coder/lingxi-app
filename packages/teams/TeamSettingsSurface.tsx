@@ -7,7 +7,10 @@ export type PanelMode = 'closed' | 'docked' | 'overlay' | 'expanded' | 'dialog';
 export type PanelTarget =
   | { scope: 'team'; teamId: string; section?: TeamSettingsSection }
   | { scope: 'conversation'; teamId: string; conversationId: string };
-type Request = { target: PanelTarget; authority: string; opener?: HTMLElement; revision: number; scope?: PanelTarget['scope'] };
+type Request = {
+  target: PanelTarget; authority: string; opener?: HTMLElement; revision: number; scope?: PanelTarget['scope'];
+  teamRequest?: { revision: number; section?: TeamSettingsSection };
+};
 
 interface TeamsPanelOptions {
   breakpoint?: number;
@@ -93,7 +96,12 @@ export function useTeamsPanel(snapshot?: TeamsSnapshot, { breakpoint = 50, route
   const show = useCallback((next: PanelTarget, opener?: HTMLElement) => {
     if (!authority || next.teamId !== team?.id) return;
     setDestination(undefined);
-    setRequest(previous => ({ target: next, authority, opener: opener ?? previous?.opener, revision: (previous?.revision ?? 0) + 1 }));
+    setRequest(previous => {
+      const session = previous?.authority === authority ? previous : undefined;
+      const revision = (session?.revision ?? 0) + 1;
+      const teamRequest = next.scope === 'team' ? { revision, section: next.section } : session?.teamRequest;
+      return { target: next, authority, opener: opener ?? session?.opener, revision, teamRequest };
+    });
   }, [authority, team?.id]);
   const setScope = useCallback((next: PanelTarget['scope']) => {
     setRequest(previous => previous ? { ...previous, scope: next } : previous);
@@ -112,7 +120,7 @@ export function useTeamsPanel(snapshot?: TeamsSnapshot, { breakpoint = 50, route
   }, [current, dockable, expanded, dismiss, show]);
 
   return { id, setSurface, open, mode, covered: mode === 'overlay' || mode === 'expanded',
-    target, scope, setScope, hasSession: !!current, revision: current?.revision, show, toggle, close, dismiss, finishNavigation, followSelection, setExpanded };
+    target, teamRequest: current?.teamRequest, scope, setScope, hasSession: !!current, revision: current?.revision, show, toggle, close, dismiss, finishNavigation, followSelection, setExpanded };
 }
 export type TeamsPanel = ReturnType<typeof useTeamsPanel>;
 

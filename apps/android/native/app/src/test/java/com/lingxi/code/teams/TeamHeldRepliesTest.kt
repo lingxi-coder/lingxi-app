@@ -166,7 +166,7 @@ class TeamHeldRepliesTest {
 
     @Test fun theCardOfABotCountsTheRepliesThatStillWaitAndTheListGroupsThemByChat() {
         val ended = row(4).copy(ended = "REPLY_APPROVED")
-        val rows = listOf(row(6, chat = "chat_0002", title = "Trip"), row(5), ended, row(2, chat = "chat_0003", title = null), row(1))
+        val rows = listOf(row(6, chat = "chat_0002", title = "Trip"), row(5), ended, row(2, chat = "chat_0003", title = null), row(1, title = "Previous title"))
         val list = TeamHeldList(TeamHeldList.Status.Ready, rows, null, start + 3500 + 10 * minute)
         assertEquals("the ones whose time is up and the one that ended do not wait: only the two newest are still within their ten minutes", 2, TeamHeldRules.waiting(list))
         assertEquals("the ended one does not wait however much time is left", 4, TeamHeldRules.waiting(list.copy(now = start)))
@@ -447,9 +447,13 @@ class TeamHeldRepliesTest {
         assertEquals(0, TeamHeldRules.waiting(board.list))
         val empty = Service(emptyList())
         val waited = mutableListOf<Long>()
-        val (quiet, _) = board(empty, clock, sleep = { ms -> waited += ms; if (waited.size > 1) throw CancellationException("the screen went away") })
+        val (quiet, publications) = board(empty, clock, sleep = { ms -> waited += ms; if (waited.size > 1) throw CancellationException("the screen went away") })
+        quiet.load()
+        assertEquals("the first empty response must reach the screen", 1, publications.size)
         try { quiet.keepTime() } catch (_: CancellationException) { }
-        assertEquals(listOf(30_000L, 30_000L), waited); assertEquals("with nothing to wait for, the time is kept and nothing is read", 0, empty.reads)
+        assertEquals(listOf(30_000L, 30_000L), waited)
+        assertEquals(1, empty.reads)
+        assertEquals("an empty countdown publishes no updates", 1, publications.size)
     }
 
     // What a screen keeps

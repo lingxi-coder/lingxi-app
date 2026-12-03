@@ -56,7 +56,7 @@ internal object TeamsListLogic {
         return a.id.compareTo(b.id)
     }
 
-    /** Channels / people (dm + group) / Bot DMs; a Bot owner's view of other people's Bot DMs follows the viewer's own. */
+    /** Team channels, groups and Bot chats. The viewer's own Bot chats appear first. */
     fun groupConversations(conversations: List<TeamMessageConversation>, uid: String): TeamConversationGroups {
         val channels = conversations.filter { it.kind == "channel" }.sortedWith(::compareConversations)
         val direct = conversations.filter { it.kind == "group" }.sortedWith(::compareConversations)
@@ -68,13 +68,14 @@ internal object TeamsListLogic {
     fun conversationLabel(conversation: TeamMessageConversation, members: List<TeamMember>, uid: String, bots: List<TeamBotCard>, strings: TeamsListStrings): String =
         conversationLabel(conversation, uid, strings, { memberName(it, members, uid, strings) }, { cardFor(it, bots)?.name })
 
-    fun conversationLabels(conversations: List<TeamMessageConversation>, members: List<TeamMember>, uid: String,
-                           bots: List<TeamBotCard>, strings: TeamsListStrings): Map<String, String> {
-        if (conversations.isEmpty()) return emptyMap()
+    class Roster(members: List<TeamMember>, bots: List<TeamBotCard>) {
         val memberNames = buildMap(members.size) { for (member in members) putIfAbsent(member.uid, member.displayName) }
-        val botNames = buildMap(bots.size) { for (bot in bots) putIfAbsent(bot.sharedBotId, bot.name) }
-        val nameOf = { id: String -> displayName(memberNames[id], id, uid, strings) }
-        val botNameOf = { id: String? -> id?.let(botNames::get) }
+        val botsById = buildMap(bots.size) { for (bot in bots) putIfAbsent(bot.sharedBotId, bot) }
+    }
+
+    fun conversationLabels(conversations: List<TeamMessageConversation>, roster: Roster, uid: String, strings: TeamsListStrings): Map<String, String> {
+        val nameOf = { id: String -> displayName(roster.memberNames[id], id, uid, strings) }
+        val botNameOf = { id: String? -> id?.let { roster.botsById[it]?.name } }
         return conversations.associate { it.id to conversationLabel(it, uid, strings, nameOf, botNameOf) }
     }
 
@@ -171,11 +172,11 @@ internal object TeamsListLogic {
     private fun isGeneratedTitle(title: String, names: List<String>): Boolean {
         val parts = title.split(',', '、').map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.isEmpty() || parts.size != names.size) return false
-        val rest = names.toMutableList()
+        val remaining = names.groupingBy { it }.eachCountTo(mutableMapOf())
         for (part in parts) {
-            val index = rest.indexOf(part)
-            if (index < 0) return false
-            rest.removeAt(index)
+            val count = remaining[part] ?: return false
+            if (count == 0) return false
+            remaining[part] = count - 1
         }
         return true
     }

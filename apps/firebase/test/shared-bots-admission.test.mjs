@@ -29,6 +29,36 @@ test('continuation admission overlaps lock, queue and answer reads and keeps loc
   assert.deepEqual(readsBeforeLockSettled, ['lock', 'queue', 'answer']);
 });
 
+test('channel auto-reply admission overlaps the four independent eligibility reads', async () => {
+  const team = { collection(name) { return {
+    name, where() { return this; }, select() { return this; }, doc: id => ({ name, id }),
+  }; } };
+  const seen = [], pending = new Set(), held = Promise.withResolvers();
+  const bot = { name: 'Bot', identity: { maintainer: { uid: 'owner' }, activeDeploymentId: 'deployment' } };
+  const tx = {
+    get: async () => ({ docs: [] }),
+    async getAll(ref) {
+      if (ref.name === 'sharedBots') return [{ id: ref.id, data: () => bot }];
+      seen.push(ref.name);
+      pending.add(ref.name);
+      await held.promise;
+      pending.delete(ref.name);
+      return [{ data: () => undefined }];
+    },
+  };
+  const channel = { kind: 'channel', participants: ['shared_bot:bot', 'user:owner'], autoReply: { targets: ['bot'] } };
+  const read = new SharedBotsStore({}).optionalTasks(tx, team, channel, {
+    conversationId: 'channel_01', messageId: 'message_01', changeId: 'change_01', text: 'Hello everyone',
+  }, { uid: 'owner', generation: 1 }, [], 1);
+  await setImmediate();
+  const inFlight = [...pending].sort();
+  held.resolve();
+  await read;
+  const expected = ['chatExecutionLocks', 'deployments', 'members', 'requestQuotas'];
+  assert.deepEqual(inFlight, expected);
+  assert.deepEqual(seen.sort(), expected);
+});
+
 test('hosted service batches each task once across caller and service concurrency lists', async () => {
   const ref = path => ({ path, id: path.split('/').at(-1),
     collection: name => ref(`${path}/${name}`), doc: id => ref(`${path}/${id}`) });

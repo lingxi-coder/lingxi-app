@@ -44,7 +44,7 @@ class TeamsListLogicTest {
         assertEquals(0, TeamsListLogic.naturalCompare("café", "cafe"))
     }
 
-    @Test fun groupConversationsPutsOwnBotDmsBeforeOtherPeoplesAndDirectIsDmPlusGroup() {
+    @Test fun teamListShowsGroupsAndPrioritizesTheViewersBotChats() {
         val byId = TeamsVectors.conversations().associateBy { it.id }
         val group = root.getJSONObject("group")
         val groups = TeamsListLogic.groupConversations(TeamsVectors.strings(group.getJSONArray("input")).map { byId.getValue(it) }, uid)
@@ -64,6 +64,15 @@ class TeamsListLogicTest {
         }
     }
 
+    @Test fun generatedGroupTitlesUseTheNumberOfOccurrencesOfEveryName() {
+        val members = listOf(TeamMember(uid, "Alex", "member", 1), TeamMember("p1", "Max", "member", 1), TeamMember("p2", "Max", "member", 1))
+        val chat = TeamMessageConversation("g", "group", "Max,Alex,Max", listOf("user:$uid", "user:p1", "user:p2"), 0, 0, 0)
+        val strings = TeamsVectors.strings(false)
+        assertEquals("Max${strings.listSeparator}Max", TeamsListLogic.conversationLabel(chat, members, uid, emptyList(), strings))
+        val custom = chat.copy(title = "Alex,Alex,Max")
+        assertEquals(custom.title, TeamsListLogic.conversationLabel(custom, members, uid, emptyList(), strings))
+    }
+
     @Test fun indexedLabelsKeepDirectoryFallbacksAndExistingDuplicateOrder() {
         val member = TeamMember("peer", "", "member", 1)
         val helper = bots.first { it.sharedBotId == "sharedbot_helper" }
@@ -73,8 +82,17 @@ class TeamsListLogicTest {
         val second = first.copy(title = "Second")
         val strings = TeamsVectors.strings(true)
 
-        val labels = TeamsListLogic.conversationLabels(listOf(dm, bot, first, second), listOf(member, member.copy(displayName = "Wrong name")),
-            uid, listOf(helper, helper.copy(name = "Wrong Bot")), strings)
+        val composed = member.copy(uid = "é", displayName = "Composed")
+        val decomposed = member.copy(uid = "e\u0301", displayName = "Decomposed")
+        val roster = TeamsListLogic.Roster(
+            listOf(member, member.copy(displayName = "Wrong name"), composed, decomposed),
+            listOf(helper, helper.copy(name = "Wrong Bot")),
+        )
+        assertEquals(member.displayName, roster.memberNames[member.uid])
+        assertEquals("Composed", roster.memberNames[composed.uid])
+        assertEquals("Decomposed", roster.memberNames[decomposed.uid])
+        assertEquals("Helper", roster.botsById[helper.sharedBotId]?.name)
+        val labels = TeamsListLogic.conversationLabels(listOf(dm, bot, first, second), roster, uid, strings)
         assertEquals(mapOf("dm" to strings.member, "bot" to "Helper · ${strings.member}", "channel" to "Second"), labels)
     }
 

@@ -233,8 +233,8 @@ export class TeamsService {
   }
   /** The gateway route of dataset commands: the URL the provider host and `live-query` call as the signed-in account. */
   get datasetsUrl(): string { return `${this.base}/v1/teams/datasets`; }
-  async datasets<T>(expectedUid: string, request: Record<string, unknown>): Promise<T> {
-    if (request.action === 'teamVisualization') return this.checked<T>(expectedUid, '/visualizations', request.request);
+  async datasets<T>(expectedUid: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    if (request.action === 'teamVisualization') return this.checked<T>(expectedUid, '/visualizations', request.request, signal);
     if (request.action === 'page') return this.checked<T>(expectedUid, '/dataset-pages', request.request);
     // A signed report is larger than a dataset command, so it has its own route.
     const command = request.command as { action?: unknown } | undefined;

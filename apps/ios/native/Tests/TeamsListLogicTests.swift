@@ -154,6 +154,18 @@ final class TeamsListLogicTests: XCTestCase {
         }
     }
 
+    func testGeneratedGroupTitlesUseTheNumberOfOccurrencesOfEveryName() throws {
+        let rows = [(uid, "Alex"), ("p1", "Max"), ("p2", "Max")].map {
+            TeamMember(uid: $0.0, displayName: $0.1, role: "member", generation: 1)
+        }
+        func label(_ title: String) throws -> String {
+            let chat = try conversation(["id": "g", "kind": "group", "title": title, "participants": ["user:\(uid)", "user:p1", "user:p2"]])
+            return TeamsListLogic.conversationLabel(chat, members: rows, uid: uid, bots: [], strings: .en)
+        }
+        XCTAssertEqual(try label("Max,Alex,Max"), "Max" + TeamsListStrings.en.listSeparator + "Max")
+        XCTAssertEqual(try label("Alex,Alex,Max"), "Alex,Alex,Max")
+    }
+
     func testIndexedLabelsKeepDirectoryFallbacksAndFirstMatchingRows() throws {
         let member = TeamMember(uid: "peer", displayName: "", role: "member", generation: 1)
         let renamed = TeamMember(uid: "peer", displayName: "Wrong name", role: "member", generation: 1)
@@ -166,7 +178,19 @@ final class TeamsListLogicTests: XCTestCase {
         let first = try conversation(["id": "channel", "kind": "channel", "title": "First"])
         let second = try conversation(["id": "channel", "kind": "channel", "title": "Second"])
 
-        let labels = TeamsListLogic.conversationLabels([dm, bot, first, second], members: [member, renamed], uid: uid, bots: cards, strings: .zh)
+        let composed = TeamMember(uid: "é", displayName: "Composed", role: "member", generation: 1)
+        let decomposed = TeamMember(uid: "e\u{301}", displayName: "Decomposed", role: "member", generation: 1)
+        let roster = TeamsListLogic.Roster(members: [member, renamed, composed, decomposed], bots: cards)
+        XCTAssertEqual(roster.memberName("peer"), "")
+        XCTAssertEqual(roster.memberName(composed.uid), "Composed")
+        XCTAssertEqual(roster.memberName(decomposed.uid), "Decomposed")
+        XCTAssertNil(roster.memberName("unknown"))
+        XCTAssertEqual(roster.bot("sharedbot_helper")?.name, "Helper")
+        XCTAssertNil(roster.bot(nil))
+        let expected = TeamsListLogic.conversationParticipants(bot, members: [member, renamed], bots: cards, uid: uid, strings: .zh)
+        XCTAssertEqual(TeamsListLogic.conversationParticipants(bot, roster: roster, uid: uid, strings: .zh), expected)
+
+        let labels = TeamsListLogic.conversationLabels([dm, bot, first, second], roster: roster, uid: uid, strings: .zh)
         XCTAssertEqual(labels, ["dm": TeamsListStrings.zh.member, "bot": "Helper · " + TeamsListStrings.zh.member, "channel": "First"])
     }
 

@@ -23,11 +23,25 @@ import androidx.compose.ui.res.stringResource
 import com.lingxi.code.R
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-private data class DatasetChoice(val id: String, val title: String, val fields: List<String>, val digest: String, val people: List<String>, val live: Boolean)
+internal data class DatasetChoice(val id: String, val title: String, val fields: List<String>, val digest: String, val people: List<String>, val live: Boolean)
+
+internal suspend fun loadDatasetShareChoice(id: String, destination: JSONObject, read: suspend (String, JSONObject) -> JSONObject): DatasetChoice =
+    coroutineScope {
+        val audienceRequest = async { read(id, JSONObject().put("action", "audience").put("destination", destination)) }
+        val described = read(id, JSONObject().put("action", "describe"))
+        val schema = described.getJSONObject("schema")
+        val fields = schema.getJSONObject("properties").keys().asSequence().sorted().toList()
+        if (fields.isEmpty()) throw TeamMessageFailure("INVALID_DATA")
+        val audience = audienceRequest.await()
+        DatasetChoice(id, schema.optString("title", id), fields, audience.getString("audienceDigest"),
+            audience.getJSONObject("audience").keys().asSequence().sorted().toList(), described.optString("mode") == "live")
+    }
 
 @Composable
 internal fun TeamDatasetShareDialog(
@@ -52,6 +66,7 @@ internal fun TeamDatasetShareDialog(
     var providersOpen by remember { mutableStateOf(false) }
 
     suspend fun run(operation: suspend () -> Unit) {
+        if (busy) return
         busy = true
         failed = false
         try { operation() }
@@ -82,17 +97,10 @@ internal fun TeamDatasetShareDialog(
     }
 
     suspend fun select(dataset: String) = run {
-        val described = data(dataset, JSONObject().put("action", "describe"))
-        val description = described.getJSONObject("schema")
-        val live = described.optString("mode") == "live"
-        val propertyNames = description.getJSONObject("properties").keys().asSequence().sorted().toList()
-        if (propertyNames.isEmpty()) throw TeamMessageFailure("INVALID_DATA")
-        val audience = data(dataset, JSONObject().put("action", "audience").put("destination", destination))
-        choice = DatasetChoice(dataset, description.optString("title", dataset), propertyNames, audience.getString("audienceDigest"),
-            audience.getJSONObject("audience").keys().asSequence().sorted().toList(), live)
-        fields = propertyNames.toSet()
-        // A live dataset is only shared to read, so the latest rows are the one thing to choose.
-        mode = if (live) "live" else "pinned"
+        val selected = loadDatasetShareChoice(dataset, destination, ::data)
+        choice = selected
+        fields = selected.fields.toSet()
+        mode = if (selected.live) "live" else "pinned"
     }
 
     suspend fun publish(selected: DatasetChoice) = run {

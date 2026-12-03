@@ -6,7 +6,16 @@ import { createElement, useSyncExternalStore, type ReactElement } from 'react';
 // The locked renderer is required so interaction coverage cannot silently skip.
 const require = createRequire(import.meta.url);
 const renderer: { create(element: ReactElement, options?: unknown): any; act(work: () => Promise<void> | void): Promise<void> } = require('react-test-renderer');
-export const scenario = (name: string, run: (context: TestContext) => Promise<void>) => test(name, run);
+const domCleanup = new WeakMap<TestContext, (() => void)[]>();
+export const scenario = (name: string, run: (context: TestContext) => Promise<void>) => test(name, async context => {
+  const cleanup: (() => void)[] = [];
+  domCleanup.set(context, cleanup);
+  try { await run(context); }
+  finally {
+    // Node runs after hooks in registration order. Unmount all React trees before restoring their document.
+    context.after(() => { for (const restore of cleanup.reverse()) restore(); });
+  }
+});
 export const reactTestRenderer = () => renderer;
 
 // ── A just-enough browser: refs, the document, and HTMLElement ──
@@ -79,7 +88,15 @@ export function withDom(context: TestContext): void {
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: null, addEventListener() {}, removeEventListener() {}, contains: () => true, getElementById: () => null } });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { innerHeight: 800, innerWidth: 1200, addEventListener() {}, removeEventListener() {},
     requestAnimationFrame: (callback: FrameRequestCallback) => { queueMicrotask(() => callback(0)); return 0; } } });
-  context.after(() => { for (const [name, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, name, descriptor); else Reflect.deleteProperty(globalThis, name); } });
+  const restore = () => {
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  };
+  const cleanup = domCleanup.get(context);
+  if (cleanup) cleanup.push(restore);
+  else context.after(restore);
 }
 
 // ── Rendering and driving ──

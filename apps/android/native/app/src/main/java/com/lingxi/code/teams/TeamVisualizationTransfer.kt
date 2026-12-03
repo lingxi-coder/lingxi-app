@@ -3,6 +3,8 @@ package com.lingxi.code.teams
 import android.util.Base64
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -13,6 +15,7 @@ internal object TeamVisualizationTransfer {
     const val maximumBytes = 50 * 1024 * 1024
     const val partBytes = 2 * 1024 * 1024
     const val editableChars = 128 * 1024
+    private const val concurrentReads = 2
 
     data class Prepared(val manifest: JSONObject, val payload: ByteArray)
 
@@ -69,6 +72,7 @@ internal object TeamVisualizationTransfer {
     }
 
     suspend fun open(request: suspend (JSONObject) -> JSONObject): JSONObject {
+        currentCoroutineContext().ensureActive()
         val opened = request(objectOf("action" to "open"))
         val manifest = opened.getJSONObject("package")
         val htmlBytes = manifest.getInt("htmlBytes")
@@ -83,17 +87,24 @@ internal object TeamVisualizationTransfer {
         }
         if (parts.length() != (total + partBytes - 1) / partBytes) throw TeamMessageFailure("INVALID_DATA")
         val payload = ByteArray(total)
-        for (index in 0 until parts.length()) {
-            currentCoroutineContext().ensureActive()
-            val value = request(objectOf("action" to "readPart", "index" to index))
-            withContext(Dispatchers.Default) {
-                val start = index * partBytes
-                val expectedSize = minOf(partBytes, payload.size - start)
-                val data = value.getString("data")
-                if (data.length != (expectedSize + 2) / 3 * 4) throw TeamMessageFailure("INVALID_DATA")
-                val bytes = Base64.decode(data, Base64.NO_WRAP)
-                if (bytes.size != expectedSize || digest(bytes) != parts.getString(index)) throw TeamMessageFailure("INVALID_DATA")
-                bytes.copyInto(payload, start)
+        for (first in 0 until parts.length() step concurrentReads) {
+            coroutineScope {
+                for (index in first until minOf(first + concurrentReads, parts.length())) {
+                    val start = index * partBytes
+                    val expectedSize = minOf(partBytes, total - start)
+                    val expectedHash = parts.getString(index)
+                    launch {
+                        ensureActive()
+                        val response = request(objectOf("action" to "readPart", "index" to index))
+                        withContext(Dispatchers.Default) {
+                            val data = response.getString("data")
+                            if (data.length != (expectedSize + 2) / 3 * 4) throw TeamMessageFailure("INVALID_DATA")
+                            val bytes = java.util.Base64.getDecoder().decode(data)
+                            if (bytes.size != expectedSize || digest(bytes) != expectedHash) throw TeamMessageFailure("INVALID_DATA")
+                            bytes.copyInto(payload, start)
+                        }
+                    }
+                }
             }
         }
         return withContext(Dispatchers.Default) {

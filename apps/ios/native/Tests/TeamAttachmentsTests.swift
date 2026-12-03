@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 
 @testable import LingxiCode
@@ -5,6 +6,27 @@ import XCTest
 /// M3-4: the rules for files in a Team message, the same as Desktop's `packages/teams/attachments.ts`
 /// (`apps/web/test/teams-attachments.test.ts`), and the commands that carry them.
 final class TeamAttachmentsTests: XCTestCase {
+    @MainActor
+    func testThumbnailCacheBudgetsDecodedRowsAndKeepsRecentlyViewedPictures() throws {
+        func image(height: Int) throws -> CGImage {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 5, height: height, bitsPerComponent: 8,
+                bytesPerRow: 64, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            return try XCTUnwrap(context.makeImage())
+        }
+        let small = try image(height: 2), large = try image(height: 5)
+        let cache = TeamThumbnailCache(byteLimit: 2 * small.bytesPerRow * small.height)
+        cache.store(small, for: "a")
+        cache.store(small, for: "b")
+        XCTAssertNotNil(cache.image(for: "a"))
+        cache.store(small, for: "c")
+        XCTAssertNil(cache.image(for: "b"))
+        XCTAssertNotNil(cache.image(for: "a"))
+        cache.store(large, for: "a")
+        XCTAssertNil(cache.image(for: "a"))
+        XCTAssertNotNil(cache.image(for: "c"))
+        cache.removeAll()
+        XCTAssertNil(cache.image(for: "c"))
+    }
     private let mib = 1024 * 1024
 
     private func command(_ action: String, _ payload: [String: Any]) -> [String: Any] {

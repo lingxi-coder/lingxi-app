@@ -3,6 +3,8 @@ import { collection, limit, onSnapshot, orderBy, query, where,
 import { connectFirestoreEmulator, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from 'firebase/firestore';
 import type { FirebaseApp } from 'firebase/app';
 
+export const inboxFirestore = { collection, limit, onSnapshot, query };
+
 const databases = new WeakMap<FirebaseApp, Firestore>();
 export function teamsDatabase(app: FirebaseApp): Firestore {
   const existing = databases.get(app);

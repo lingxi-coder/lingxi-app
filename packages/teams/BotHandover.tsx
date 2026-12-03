@@ -55,9 +55,12 @@ export function BotHandover({ api, uid, team, members, bot, locale, busy, attemp
   </div>;
 
   // Someone who cannot use the Bot cannot maintain it: a handover never widens who sees its files.
-  const policy = bot.usePolicy;
-  const candidates = members.filter(member => member.uid !== uid && (policy.mode === 'all' || policy.members.some(value => value.uid === member.uid && value.generation === member.generation)));
-  if (bot.maintainer.uid !== uid || bot.state !== 'published' || !api.offerSharedBot || !candidates.length) return null;
+  if (bot.maintainer.uid !== uid || bot.state !== 'published' || !api.offerSharedBot) return null;
+  const listed = bot.usePolicy.mode === 'listed'
+    ? new Set(bot.usePolicy.members.map(member => `${member.generation}:${member.uid}`))
+    : undefined;
+  const candidates = members.filter(member => member.uid !== uid && (!listed || listed.has(`${member.generation}:${member.uid}`)));
+  if (!candidates.length) return null;
   const chosen = candidates.find(member => member.uid === to);
   return <>
     <div className="teams-row-actions"><button type="button" disabled={busy} onClick={() => { setAgreed(false); setOffering(true); }}>{t('tw_handover_give')}</button></div>

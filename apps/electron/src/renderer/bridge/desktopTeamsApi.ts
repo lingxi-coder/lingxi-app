@@ -1,3 +1,4 @@
+import { isVisualizationRead } from '../../shared/teamVisualizationRead.js';
 import { channelNotification } from '../../../../../packages/teams/inbox-preferences';
 import type { InboxController } from '../../../../../packages/inbox/controller';
 import { inboxKey, type InboxMutation } from '../../../../../packages/inbox/contracts';
@@ -126,7 +127,21 @@ export function desktopTeamsApi(
     prefetchMessages: desktop.prefetchMessages ? (scope, id) => desktop.prefetchMessages!(uid, scope, id) : undefined,
     services: (command) => desktop.services(uid, command),
     serviceMessages: (command) => desktop.serviceMessages(uid, command),
-    datasets: (request) => desktop.datasets(uid, request),
+    async datasets<T>(request: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+      if (!signal || !desktop.cancelVisualizationRead || !isVisualizationRead(request)) return desktop.datasets<T>(uid, request);
+      signal.throwIfAborted();
+      const readId = crypto.randomUUID();
+      const cancel = () => { void desktop.cancelVisualizationRead!(uid, readId).catch(() => undefined); };
+      signal.addEventListener('abort', cancel, { once: true });
+      try {
+        const value = await desktop.datasets<T>(uid, request, readId);
+        signal.throwIfAborted();
+        return value;
+      } catch (error) {
+        signal.throwIfAborted();
+        throw error;
+      } finally { signal.removeEventListener('abort', cancel); }
+    },
     approveDatasetTask: (draft) => desktop.approveDatasetTask(uid, draft),
     revokeBotDatasetTask: (scope) => desktop.revokeBotDatasetTask(uid, scope),
     providers: createDataProvidersApi(command => desktop.dataProviders(uid, command)),

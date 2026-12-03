@@ -26,8 +26,7 @@ struct TeamsListView: View {
     private struct Context {
         let model: TeamMessagingModel?
         let strings: TeamsListStrings
-        let members: [TeamMember]
-        let bots: [TeamBotCard]
+        let roster: TeamsListLogic.Roster
         let labels: [String: String]
         let online: Bool
         func unread(_ conversation: TeamMessageConversation) -> InboxUnread { model?.unread(of: conversation) ?? InboxUnread() }
@@ -46,8 +45,9 @@ struct TeamsListView: View {
         let bots = model?.bots ?? []
         let memberBots = TeamBotMemberRules.directory(bots)
         let all = model?.listedConversations ?? []
-        let labels = TeamsListLogic.conversationLabels(all, members: members, uid: uid, bots: bots, strings: strings)
-        let context = Context(model: model, strings: strings, members: members, bots: bots, labels: labels, online: model.map { !$0.offline } ?? false)
+        let roster = TeamsListLogic.Roster(members: members, bots: bots)
+        let labels = TeamsListLogic.conversationLabels(all, roster: roster, uid: uid, strings: strings)
+        let context = Context(model: model, strings: strings, roster: roster, labels: labels, online: model.map { !$0.offline } ?? false)
         let visible = all.filter { TeamsListLogic.conversationMatches(label: labels[$0.id] ?? "", query: query) }
         let groups = TeamsListLogic.groupConversations(visible, uid: uid)
         let ready = model?.directoryReady ?? false
@@ -97,10 +97,11 @@ struct TeamsListView: View {
                 if let model, !model.tasks.isEmpty {
                     Section("teams_recent_tasks") {
                         ForEach(model.tasks) { task in
-                            TeamTaskCard(task: task, botName: bots.first { $0.sharedBotId == task.sharedBotId }?.name ?? strings.bot, viewer: TeamMemberRef(uid: uid, generation: team.generation),
-                                         maintainer: bots.first { $0.sharedBotId == task.sharedBotId }?.maintainer,
+                            let bot = roster.bot(task.sharedBotId)
+                            TeamTaskCard(task: task, botName: bot?.name ?? strings.bot, viewer: TeamMemberRef(uid: uid, generation: team.generation),
+                                         maintainer: bot?.maintainer,
                                          cards: bots, tasks: model.tasks,
-                                         recipientName: task.wait.flatMap { wait in members.first { $0.uid == wait.recipient.uid }?.displayName } ?? strings.member)
+                                         recipientName: task.wait.flatMap { wait in roster.memberName(wait.recipient.uid) } ?? strings.member)
                         }
                     }
                 }
@@ -288,13 +289,12 @@ struct TeamsListView: View {
         let preview = TeamsListLogic.conversationPreviewParts(conversation, uid: uid, strings: strings) { last in
             if last.authorKind == "task", let name = last.authorTaskName { return name }
             if last.authorKind == "shared_bot" {
-                let name = context.bots.first { $0.sharedBotId == last.authorSharedBotId }?.name ?? ""
+                let name = context.roster.bot(last.authorSharedBotId)?.name ?? ""
                 return name.isEmpty ? strings.bot : name
             }
-            let name = context.members.first { $0.uid == last.authorUid }?.displayName ?? ""
+            let name = context.roster.memberName(last.authorUid) ?? ""
             return name.isEmpty ? strings.member : name
         }
-        let participants = TeamsListLogic.conversationParticipants(conversation, members: context.members, bots: context.bots, uid: uid, strings: strings)
         return Button {
             onOpen(conversation.id)
         } label: {
@@ -303,6 +303,7 @@ struct TeamsListView: View {
                 if conversation.kind == "channel" || conversation.kind == "group" {
                     PersonAvatar(id: conversation.id, name: label, size: 56)
                 } else {
+                    let participants = TeamsListLogic.conversationParticipants(conversation, roster: context.roster, uid: uid, strings: strings)
                     ConversationLead(conversation: conversation, label: label, participants: participants, size: 56)
                 }
             } badges: {

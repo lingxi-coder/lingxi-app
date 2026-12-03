@@ -3,6 +3,7 @@ package com.lingxi.code.teams
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -10,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -25,6 +27,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTouchInput
@@ -41,6 +44,7 @@ import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.tabs.LocalTabHost
 import com.lingxi.code.tabs.TabHost
 import com.lingxi.code.theme.LingXiTheme
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -120,15 +124,69 @@ class TeamsTabUiTest {
 
     // --- The list --------------------------------------------------------------------------------------------------
 
-    @Test fun conversationsAreGroupedIntoChannelsPeopleAndBotChatsEachNewestFirst() {
+    @Test fun channelDirectoryComposesVisibleRowsAndKeepsJoinAndPaginationWorking() {
+        var applied = false
+        val cursors = mutableListOf<String>()
+        val opened = mutableListOf<Pair<String, Long?>>()
+        fun channelRows(start: Int, end: Int) = JSONArray().apply {
+            for (index in start until end) put(JSONObject().put("id", "c$index").put("title", "Directory $index")
+                .put("admission", if (index == 0) "approval" else "direct")
+                .put("joined", index == 51).put("channelGeneration", if (index == 51) 8 else 0))
+        }
+        rule.setContent {
+            LingXiTheme {
+                val directory = channelDirectoryItems(request = { operation, fields ->
+                    when (operation) {
+                        "directory" -> if (fields.has("afterChannelId")) {
+                            cursors += fields.getString("afterChannelId")
+                            JSONObject().put("channels", channelRows(50, 52))
+                        } else JSONObject().put("channels", channelRows(0, 50)).put("nextChannelId", "c49")
+                        "myApplications" -> {
+                            val rows = JSONArray()
+                            if (applied) rows.put(JSONObject().put("id", "a0").put("conversationId", "c0").put("status", "pending"))
+                            JSONObject().put("applications", rows)
+                        }
+                        "join" -> {
+                            assertEquals("c0", fields.getString("conversationId"))
+                            applied = true
+                            JSONObject().put("status", "pending")
+                        }
+                        else -> error("Unexpected channel operation $operation")
+                    }
+                }, open = { id, generation -> opened += id to generation }, lease = { { true } })
+                LazyColumn(Modifier.requiredSize(300.dp, 280.dp).testTag("directory"), content = directory)
+            }
+        }
+        val list = rule.onNodeWithTag("directory")
+        rule.onNodeWithText("Directory 0").assertIsDisplayed()
+        rule.onNodeWithText("Directory 49").assertDoesNotExist()
+        val request = rule.onNodeWithText(text(R.string.teams_settings_request_channel))
+        request.performClick()
+        rule.onNodeWithText(text(R.string.teams_settings_application_pending)).assertIsDisplayed()
+        request.assertIsNotEnabled()
+        list.performScrollToKey("directory-channel:c49")
+        rule.onNodeWithText("Directory 49").assertIsDisplayed()
+        list.performScrollToKey("channel-directory-more")
+        rule.onNodeWithText(text(R.string.teams_live_load_more)).performClick()
+        list.performScrollToKey("directory-channel:c51")
+        rule.onNodeWithText("Directory 51").assertIsDisplayed()
+        rule.onNodeWithText(text(R.string.teams_settings_open_channel)).performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("c49"), cursors)
+            assertEquals(listOf("c51" to 8L), opened)
+        }
+    }
+
+    @Test fun teamListGroupsChannelsGroupsAndBotChatsAndHidesPrivateDms() {
         showList()
         val order = listOf(
             TeamsTags.section(TeamsWorkspace.SECTION_CHANNELS), TeamsTags.row("b"), TeamsTags.row("a"),
-            TeamsTags.section(TeamsWorkspace.SECTION_DIRECT), TeamsTags.row("grp"), TeamsTags.row("dm1"),
+            TeamsTags.section(TeamsWorkspace.SECTION_DIRECT), TeamsTags.row("grp"),
             // The viewer's own Bot chats first (newest first), then the Bot chats of other people.
             TeamsTags.section(TeamsWorkspace.SECTION_BOTS), TeamsTags.row("bd1"), TeamsTags.row("bd3"), TeamsTags.row("bd2"),
         )
         order.forEach { rule.onNodeWithTag(it).assertIsDisplayed() }
+        rule.onNodeWithTag(TeamsTags.row("dm1")).assertDoesNotExist()
         val tops = order.map(::top)
         assertEquals("rows are not in the expected order: $tops", tops.sorted(), tops)
     }

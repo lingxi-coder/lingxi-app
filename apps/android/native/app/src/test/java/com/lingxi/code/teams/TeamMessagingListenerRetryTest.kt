@@ -34,6 +34,16 @@ import org.mockito.Mockito.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TeamMessagingListenerRetryTest {
+    @Test fun ordinaryTeamDirectoryDropsPrivateDmsAndKeepsTheSelectedGroup() = runTest {
+        Harness(backgroundScope).use { h ->
+            h.open()
+            val legacy = "retired_private"
+            h.directory.last().events.onEvent(querySnapshot(false, FIRST, legacy, SECOND, privateIds = setOf(legacy)), null)
+            assertEquals(listOf(FIRST, SECOND), h.model.state.value.cache?.conversations?.map { it.id })
+            assertEquals(FIRST, h.model.state.value.selected)
+        }
+    }
+
     @Test fun directoryReattachesAndAcceptsAnEmptyServerSnapshot() = runTest {
         Harness(backgroundScope).use { h ->
             h.open()
@@ -243,10 +253,10 @@ class TeamMessagingListenerRetryTest {
             `when`(doc.metadata).thenReturn(metadata)
         }
 
-        fun querySnapshot(cached: Boolean, vararg ids: String, titleSuffix: String = "") = mock(QuerySnapshot::class.java).also { snapshot ->
+        fun querySnapshot(cached: Boolean, vararg ids: String, titleSuffix: String = "", privateIds: Set<String> = emptySet()) = mock(QuerySnapshot::class.java).also { snapshot ->
             val docs = ids.map { id -> mock(QueryDocumentSnapshot::class.java).also { doc ->
                 `when`(doc.id).thenReturn(id)
-                `when`(doc.data).thenReturn(mapOf("kind" to "dm", "title" to id + titleSuffix, "participants" to listOf("user:$UID", "user:other"),
+                `when`(doc.data).thenReturn(mapOf("kind" to (if (id in privateIds) "dm" else "group"), "title" to id + titleSuffix, "participants" to listOf("user:$UID", "user:other"),
                     "lastSeq" to 0L, "lastChangeSeq" to 0L, "lastMessage" to null))
             } }
             `when`(snapshot.documents).thenReturn(docs)

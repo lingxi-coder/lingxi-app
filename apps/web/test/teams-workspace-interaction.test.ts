@@ -84,19 +84,45 @@ scenario('a task report is opened by its immutable release and paged within its 
   await until(() => snapshot().messages.length === 1, 'the report message');
   const page = await mount(workspace, conversationView(workspace));
   context.after(() => page.unmount());
-  assert.deepEqual(calls.splice(0), [{
-    action: 'teamVisualization',
-    request: { action: 'audience', teamId: 'team-aaaa', conversationId: 'chan-general', generation: 1 },
-  }]);
+  assert.deepEqual(calls, [], 'reading a channel does not look up visualization publishing rights');
   await page.click(page.button('Open fixed data'));
   assert.match(page.text(), /Morning orders.*9007199254740993\.01/);
   await page.click(page.button('Next page'));
   assert.match(page.text(), /south-0\.05/);
-  // The message toolbar also asks the visualization service who could see a page; only the Dataset requests are the report's.
-  assert.deepEqual(calls.filter(request => request.action !== 'teamVisualization').map(({ dataset, via, command }) => [dataset, via, command]), [
+  assert.deepEqual(calls.map(({ dataset, via, command }) => [dataset, via, command]), [
     ['orders', 'grant', { action: 'openReport', release: 'morning' }],
     ['orders', 'grant', { action: 'openReport', release: 'morning', after: 'north' }],
   ]);
+});
+
+scenario('the channel add menu checks visualization access on demand and retries a failed check', async context => {
+  const requests: string[] = [];
+  const { workspace, snapshot } = await open(context, fake => {
+    fake.api.datasets = async <T>(command: Record<string, unknown>): Promise<T> => {
+      const request = command.request as { action: string; conversationId: string };
+      assert.equal(command.action, 'teamVisualization');
+      requests.push(request.conversationId);
+      if (requests.length === 1) throw new Error('DATA_ACCESS_REQUIRED');
+      return { audience: { alice: 1 }, audienceDigest: 'permitted' } as T;
+    };
+  });
+  workspace.selectConversation('chan-general');
+  await until(() => snapshot().messages.length === 3 && !snapshot().offline);
+  const page = await mount(workspace, conversationView(workspace));
+  context.after(() => page.unmount());
+  const add = () => page.find(node => node.type === 'button' && node.props['aria-label'] === 'Add to message')[0]!;
+  const visualization = () => page.find(node => node.props.role === 'menuitem' && textOf(node) === 'Add visualization');
+  assert.deepEqual(requests, []);
+  await page.click(add());
+  assert.equal(visualization().length, 0);
+  await page.click(add());
+  await page.click(add());
+  assert.deepEqual(requests, ['chan-general', 'chan-general']);
+  assert.equal(visualization().length, 1);
+  assert.equal(page.find(node => node.type === 'dialog').length, 0, 'the form is created when the action is chosen');
+  await page.click(add());
+  await page.click(add());
+  assert.equal(requests.length, 2, 'reopening a checked channel menu reuses the grant');
 });
 
 scenario('the unread separator points to the parent post while collapsed and to the actual reply when expanded', async context => {
@@ -161,6 +187,34 @@ scenario('a deep-linked historical post and reply reconcile live edits and recal
   assert.match(page.text(), /Edited post/);
   assert.doesNotMatch(page.text(), /Original post|Original reply/);
   assert.equal(snapshot().messages.length, 1, 'the edited rows belong to post history outside the base transcript');
+});
+
+scenario('rebasing while a deep-linked post loads replaces the read and ignores its late result', async context => {
+  const post = message(1, { channelPost: true, text: 'Current root' });
+  const recent = message(3);
+  const reads: { signal?: AbortSignal; finish(root: typeof post): void }[] = [];
+  const { fake, workspace, snapshot } = await open(context, setup => {
+    setup.threads.set('chan-general', [recent]);
+    const original = setup.api.messages;
+    setup.api.messages = async <T>(command: MessageCommand, signal?: AbortSignal): Promise<T> => {
+      if (command.action !== 'postHistory') return original<T>(command, signal);
+      return new Promise(resolve => reads.push({ signal, finish: root => resolve({ root, replies: [], next: null } as T) }));
+    };
+  });
+  workspace.selectConversation('chan-general');
+  await until(() => snapshot().messages.length === 1 && !snapshot().offline);
+  const page = await mount(workspace, conversationView(workspace, { sharedPostId: post.id }));
+  context.after(() => page.unmount());
+  assert.equal(reads.length, 1);
+  await page.during(() => fake.emit(fake.open('team-aaaa', 'chan-general')[0]!, {
+    kind: 'messages', conversationId: 'chan-general', messages: [recent], replace: true, rebase: true,
+  }));
+  assert.equal(reads.length, 2);
+  assert.ok(reads[0]!.signal!.aborted);
+  await page.during(() => reads[0]!.finish({ ...post, text: 'Obsolete root' }));
+  assert.doesNotMatch(page.text(), /Obsolete root/);
+  await page.during(() => reads[1]!.finish(post));
+  assert.match(page.text(), /Current root/);
 });
 
 // ── Composer ──
@@ -640,6 +694,54 @@ scenario('sidebar: choosing a row opens it, the team menu switches teams, the ro
   assert.equal(page.find(node => node.props.role === 'menu').length, 0);
   await until(() => snapshot().conversations.some(value => value.id === 'chan-b'), 'its conversations');
   assert.ok(page.find(node => node.props['data-row'] === 'chan-b').length === 1);
+});
+
+scenario('channel profile reuses indexed member and Bot identities when entering management', async context => {
+  const { workspace } = await open(context);
+  const ids = Array.from({ length: 199 }, (_, index) => `member-${index}`);
+  let memberReads = 0, botReads = 0;
+  const directory = members('alice', ...ids).map(member => ({
+    ...member, get uid() { memberReads++; return member.uid; },
+  }));
+  directory.push({ ...directory[1]!, displayName: 'Duplicate member' });
+  const card = botCard({ name: 'Channel assistant' });
+  const bots = [card, { ...card, name: 'Duplicate Bot' }].map(bot => ({
+    ...bot, get sharedBotId() { botReads++; return bot.sharedBotId; },
+  }));
+  const channel = conversation('chan-general', {
+    participants: ['user:alice', ...ids.map(id => `user:${id}`), `shared_bot:${card.sharedBotId}`],
+  });
+  const page = await mount(workspace, current => createElement(ChannelPanelContent, {
+    workspace, snapshot: { ...current, directory, bots }, conversation: channel, locale: 'en',
+  })); context.after(() => page.unmount());
+  assert.match(page.text(), /Member-198/); assert.match(page.text(), /Channel assistant/);
+  assert.doesNotMatch(page.text(), /Duplicate member|Duplicate Bot/);
+  assert.ok(memberReads < 4 * directory.length, 'each roster lookup uses its index');
+  const before = [memberReads, botReads];
+  await page.click(page.button('Manage channel'));
+  assert.deepEqual([memberReads, botReads], before);
+});
+
+scenario('sidebar: closed switcher shows other unread without reading inactive team rows', async context => {
+  const { workspace, snapshot } = await open(context);
+  let otherTeamReads = 0;
+  const teams = snapshot().teams.map(team => team.id === 'team-bbbb' ? {
+    ...team, get name() { otherTeamReads++; return team.name; },
+  } : team);
+  const unreadByTeam = { 'team-aaaa': 5, 'team-bbbb': 12 };
+  const page = await mount(workspace, current => createElement(TeamSidebar, {
+    workspace, snapshot: { ...current, teams, unreadByTeam, totalUnread: 17 }, locale: 'en',
+  })); context.after(() => page.unmount());
+  const switcher = page.oneByClass('tw-switcher');
+  assert.equal(page.byLabel('12 unread').length, 1);
+  assert.equal(otherTeamReads, 0);
+  await page.click(switcher);
+  assert.ok(page.find(node => node.props.role === 'menuitemradio').some(node => textOf(node).includes('Beta')));
+  assert.equal(page.byLabel('12 unread').length, 2);
+  const readsWhileOpen = otherTeamReads;
+  assert.ok(readsWhileOpen > 0);
+  await page.click(switcher);
+  assert.equal(otherTeamReads, readsWhileOpen);
 });
 
 scenario('sidebar: search and result rows share the indexed labels across a menu rerender', async context => {

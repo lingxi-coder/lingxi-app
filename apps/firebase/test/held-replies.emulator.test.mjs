@@ -11,7 +11,7 @@ import { SharedBotsStore } from '../src/shared-bots.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { admissionId, replyRoundId } from '../src/team-execution-contract.mjs';
 import { HeldReplyJobs } from '../src/held-reply-jobs.mjs';
-import { approvalMs, expireHeldReply } from '../src/held-replies.mjs';
+import { approvalMs, expireHeldReply, supersedable } from '../src/held-replies.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
 const projectId = 'demo-lingxi-held-replies', teamId = 'team_held_01', botId = 'sharedbot_01', otherBotId = 'sharedbot_02';
@@ -293,6 +293,59 @@ test('a held task is not touched by the deadline logic of the run: it waits for 
   assert.deepEqual(await execute('startTask', { ...host, taskId, expectedLastChangeSeq: 0 }), { execute: false, taskId });
   assert.equal((await taskData(taskId)).state, 'awaiting_approval');
   assert.equal((await approve(taskId)).state, 'completed');
+});
+
+test('held reply reads exclude expired and other Bots’ drafts before the limit and fetch only supersession fields', options, async () => {
+  const asked = await heldAsked(), unasked = await heldUnasked(2);
+  const batch = db.batch();
+  for (let i = 0; i < 100; i++) {
+    const common = { conversationId: trip, unasked: false };
+    batch.set(draftRef('000_expired_' + i), { ...common, sharedBotId: botId, expiresAt: now });
+    batch.set(draftRef('000_other_' + i), { ...common, sharedBotId: otherBotId, expiresAt: now + approvalMs });
+  }
+  await batch.commit();
+  const expected = [asked.taskId, unasked.taskId].sort();
+  const team = db.doc('teams/' + teamId);
+  const documentReads = [], changeQueries = [];
+  const metered = new SharedBotsStore({
+    doc: path => db.doc(path),
+    runTransaction: (work, options) => {
+      assert.equal(options.readOnly, true);
+      return db.runTransaction(tx => work({
+        async get(ref) {
+          const snapshot = await tx.get(ref);
+          if (snapshot.docs?.some(doc => doc.ref.parent.id === 'changes')) changeQueries.push(snapshot.size);
+          return snapshot;
+        },
+        getAll(...refs) {
+          for (const ref of refs) documentReads.push(ref.path);
+          return tx.getAll(...refs);
+        },
+      }), options);
+    },
+  }, () => now);
+  for (const scope of [{}, { conversationId: trip }]) {
+    documentReads.length = 0;
+    const result = await metered.execute(owner, command('listHeldReplies', { sharedBotId: botId, ...scope }));
+    assert.deepEqual(result.replies.map(row => row.taskId).sort(), expected);
+    for (const ref of [chatRef(trip), team.collection('members').doc(member.uid), team.collection('members').doc(other.uid)]) {
+      assert.equal(documentReads.filter(path => path === ref.path).length, 1, ref.path);
+    }
+  }
+  assert.ok(changeQueries.length > 0, 'the earlier task still checks intervening changes');
+  const channel = { kind: 'channel', participants: ['shared_bot:' + botId] };
+  const reads = [];
+  const drafts = await db.runTransaction(tx => supersedable({
+    async get(query) {
+      const page = await tx.get(query);
+      reads.push({ count: page.size, fields: Object.keys(page.docs[0].data()).sort() });
+      return page;
+    },
+  }, team, channel, trip), { readOnly: true });
+  assert.deepEqual(drafts.map(draft => draft.taskId), [unasked.taskId]);
+  assert.deepEqual(reads, [{ count: 1, fields: ['sharedBotId', 'taskId', 'unverifiedOperations', 'visibility'] }]);
+  await edit(trip, 1, 'updated source');
+  assert.deepEqual((await listed({ conversationId: trip })).replies, [], 'a later transaction rechecks the changed source');
 });
 
 test('supersede: a new message of the Chat ends a held reply nobody asked for; a reply somebody asked for waits on', options, async () => {

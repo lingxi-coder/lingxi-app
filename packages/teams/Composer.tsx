@@ -72,6 +72,7 @@ export interface ComposerProps {
   onEditLast(): void;
   onAddData?(): void;
   onAddVisualization?(): void;
+  onOpenActions?(): void;
 }
 
 /**
@@ -82,7 +83,7 @@ export interface ComposerProps {
  * Files are added through the + menu, by pasting or by dropping them on the box. Each starts uploading at once for this
  * conversation and shows as a chip; the message can be sent once every file has arrived, and may be files alone.
  */
-export function Composer({ workspace, snapshot, conversation, label, locale, renderAvatar, editing, reply, answering, focusToken, onClearEditing, onClearReply, onClearAnswering, onAnswered, onEditLast, onAddData, onAddVisualization }: ComposerProps): ReactElement {
+export function Composer({ workspace, snapshot, conversation, label, locale, renderAvatar, editing, reply, answering, focusToken, onClearEditing, onClearReply, onClearAnswering, onAnswered, onEditLast, onAddData, onAddVisualization, onOpenActions }: ComposerProps): ReactElement {
   const t = useTeamsText(locale);
   const listId = useId();
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
@@ -299,6 +300,7 @@ export function Composer({ workspace, snapshot, conversation, label, locale, ren
     actionSelection.current = { range: range.cloneRange(), styles };
   };
   const openActions = () => {
+    onOpenActions?.();
     const node = input.current;
     if (node && node.ownerDocument.activeElement === node) saveActionSelection(node);
     setActiveStyles(actionSelection.current?.styles ?? 0);

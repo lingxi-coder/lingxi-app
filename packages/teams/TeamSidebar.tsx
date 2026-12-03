@@ -147,9 +147,9 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
 
   const select = (id: string) => { workspace.selectConversation(id); onConversationSelected?.(id); };
 
-  const otherUnread = Object.entries(snapshot.unreadByTeam).reduce((sum, [id, count]) => id === snapshot.selectedTeamId ? sum : sum + count, 0);
+  const otherUnread = snapshot.totalUnread - (snapshot.unreadByTeam[snapshot.selectedTeamId] ?? 0);
   const team = snapshot.team;
-  const teamItems: MenuItem[] = [
+  const teamItems: MenuItem[] | undefined = switcherOpen ? [
     ...snapshot.teams.map(value => ({
       id: `team:${value.id}`, label: value.name, radio: true, checked: value.id === snapshot.selectedTeamId,
       detail: (snapshot.unreadByTeam[value.id] ?? 0) > 0 && value.id !== snapshot.selectedTeamId ? <UnreadBadge count={snapshot.unreadByTeam[value.id]!} locale={locale} /> : undefined,
@@ -158,7 +158,7 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
     ...(team && onOpenSettings ? [{ id: 'settings', label: t('tw_sidebar_team_settings'), icon: 'panel' as const, separated: true, onSelect: () => onOpenSettings(switcherRef.current ?? undefined) }] : []),
     { id: 'create', label: t('tw_sidebar_create_team'), icon: 'plus', separated: !(team && onOpenSettings), onSelect: () => setDialog({ kind: 'createTeam' }) },
     { id: 'join', label: t('teams_join'), icon: 'plus', onSelect: () => setDialog({ kind: 'joinTeam', code: '' }) },
-  ];
+  ] : undefined;
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
   const status = hasTopbar ? undefined : connectionStatus(snapshot, locale);
   const loadingRows = !!snapshot.selectedTeamId && snapshot.offline && snapshot.conversations.length === 0 && !snapshot.messagingError;
@@ -173,7 +173,7 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
           {otherUnread > 0 ? <UnreadBadge count={otherUnread} locale={locale} /> : null}
           <Icon name="chevronDown" size={14} />
         </button>
-        {switcherOpen ? <PopupMenu label={t('teams_title')} items={teamItems} anchor={switcherRef}
+        {teamItems ? <PopupMenu label={t('teams_title')} items={teamItems} anchor={switcherRef}
           onClose={restore => { setSwitcherOpen(false); if (restore) switcherRef.current?.focus(); }} /> : null}
       </div>
     </header>
@@ -243,12 +243,12 @@ function ConversationRow({ conversation, label, snapshot, renderAvatar, selected
   const unread = unreadCount(conversation);
   const markedUnread = unread > 0 || conversation.manualUnread === true;
   const time = formatListTime(at, now, locale);
-  const settingsLabel = t(settingsInDialog ? conversation.kind === 'channel' ? 'tw_channel_settings' : 'tw_conversation_settings' : 'teams_conversation_details');
-  const items: MenuItem[] = [
+  const hasActions = markedUnread || !!onOpenDetails;
+  const items: MenuItem[] | undefined = menuOpen && hasActions ? [
     ...(markedUnread ? [{ id: 'read', label: t('tw_mark_as_read'), icon: 'check' as const, disabled: snapshot.offline, onSelect: () => onMarkRead(conversation.id) }] : []),
-    ...(onOpenDetails ? [{ id: 'details', label: settingsLabel, icon: settingsInDialog ? 'gear' as const : 'info' as const,
+    ...(onOpenDetails ? [{ id: 'details', label: t(settingsInDialog ? conversation.kind === 'channel' ? 'tw_channel_settings' : 'tw_conversation_settings' : 'teams_conversation_details'), icon: settingsInDialog ? 'gear' as const : 'info' as const,
       onSelect: () => onOpenDetails(conversation.id, (origin.current === 'more' ? moreRef : mainRef).current ?? undefined) }] : []),
-  ];
+  ] : undefined;
   const open = (from: 'main' | 'more') => { origin.current = from; onMenu(menuOpen ? '' : conversation.id); };
   return <li className="tw-row" data-selected={selected} data-unread={markedUnread} data-kind={conversation.kind}>
     <button ref={mainRef} type="button" className="tw-row-main" data-row={conversation.id} title={[label, formatPreview({ byline, preview }, locale)].join('\n')} aria-current={selected ? 'page' : undefined} tabIndex={tabStop ? 0 : -1}
@@ -259,16 +259,16 @@ function ConversationRow({ conversation, label, snapshot, renderAvatar, selected
       onBlur={() => onCancelPrefetch(conversation.id)}
       onPointerEnter={event => { if (event.pointerType === 'mouse') onPrefetch(conversation.id); }}
       onPointerLeave={event => { if (event.pointerType === 'mouse') onCancelPrefetch(conversation.id); }}
-      onContextMenu={items.length ? event => { event.preventDefault(); open('main'); } : undefined}>
+      onContextMenu={hasActions ? event => { event.preventDefault(); open('main'); } : undefined}>
       <ConversationRowContent
         avatar={conversation.kind === 'channel' ? <Avatar identity={{ kind: 'user', id: conversation.id, name: label }} size={conversationAvatarSize} />
           : <ConversationLead conversation={conversation} label={label} snapshot={snapshot} locale={locale} size={conversationAvatarSize} render={renderAvatar} />}
         title={label} time={time} dateTime={at} byline={byline} preview={preview}
         badges={<UnreadBadge count={unread} manual={conversation.manualUnread} locale={locale} />} />
     </button>
-    {items.length ? <button ref={moreRef} type="button" className="tw-row-more" aria-label={t('tw_sidebar_conversation_actions')} aria-haspopup="menu" aria-expanded={menuOpen}
+    {hasActions ? <button ref={moreRef} type="button" className="tw-row-more" aria-label={t('tw_sidebar_conversation_actions')} aria-haspopup="menu" aria-expanded={menuOpen}
       tabIndex={tabStop ? 0 : -1} onClick={() => open('more')}><Icon name="more" /></button> : null}
-    {menuOpen && items.length ? <PopupMenu label={label} items={items} anchor={moreRef} align="end"
+    {items ? <PopupMenu label={label} items={items} anchor={moreRef} align="end"
       onClose={restore => { onMenu(''); if (restore) (origin.current === 'more' ? moreRef : mainRef).current?.focus(); }} /> : null}
   </li>;
 }

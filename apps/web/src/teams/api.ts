@@ -1,6 +1,6 @@
 import { channelNotification } from '../../../../packages/teams/inbox-preferences';
 import { botMarketLink } from './market-link';
-import * as firestore from 'firebase/firestore';
+import * as firestore from './firestore-reads.js';
 import { collection, onSnapshot, type Firestore } from 'firebase/firestore';
 import { teamCommandPath, teamsTransport, type TeamsApi, type TeamCommand, type TeamDetail, type TeamResult, type TeamSummary } from '../../../../packages/teams';
 import { InboxController } from '../../../../packages/inbox/controller';
@@ -90,8 +90,8 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
       return () => { if (stops.delete(key)) stop(); };
     },
     execute: (command: TeamCommand) => checked<TeamResult>(teamCommandPath(command), command),
-    datasets: <T>(request: Record<string, unknown>) => request.action === 'page' ? checked<T>('/dataset-pages', request.request)
-      : request.action === 'teamVisualization' ? checked<T>('/visualizations', request.request) : checked<T>('/datasets', request),
+    datasets: <T>(request: Record<string, unknown>, signal?: AbortSignal) => request.action === 'page' ? checked<T>('/dataset-pages', request.request, signal)
+      : request.action === 'teamVisualization' ? checked<T>('/visualizations', request.request, signal) : checked<T>('/datasets', request, signal),
     messages: <T>(command: MessageCommand, signal?: AbortSignal) => checked<T>('/messages', command, signal),
     async historyPage(scope,conversationId,beforeSeq) {
       if(closed || currentUid()!==user.uid) throw new Error('INVALID_SESSION');

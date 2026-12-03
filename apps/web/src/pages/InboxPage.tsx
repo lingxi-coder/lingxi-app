@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type User } from 'firebase/auth';
 import { useAuthUser } from '../app/useAuthUser';
-import * as sdk from 'firebase/firestore';
 import { InboxList, inboxErrorText } from '../../../../packages/inbox/InboxList';
 import { webInboxRequest } from '../inbox/session';
 import { InboxController, type InboxWatch } from '../../../../packages/inbox/controller';
 import { watchInbox } from '../../../../packages/inbox/firestore';
 import { auth } from '../app/firebase';
-import { teamsDatabase } from '../teams/firestore';
+import { inboxFirestore, teamsDatabase } from '../teams/firestore';
 import { SignInCard } from '../teams/SignInCard';
 import type { InboxAccountPreferences, InboxRequest } from '../../../../packages/inbox/contracts';
 import { sourceRoute } from '../inbox/route';
@@ -36,7 +35,7 @@ export function SignedInInbox({ user, locale, focusKey, projects, title, shared 
       uid: user.uid,
       scope: projects ? 'assistant' : 'messages',
       request,
-      watch: (...args) => watchInbox(sdk, teamsDatabase(auth.app), user.uid, ...args),
+      watch: (...args) => watchInbox(inboxFirestore, teamsDatabase(auth.app), user.uid, ...args),
     });
     if (!shared) { setController(model); void model.start(); }
     if(focusKey){

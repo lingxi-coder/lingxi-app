@@ -1,6 +1,7 @@
 import { messageMentionRecipients } from './team-mentions.mjs';
 import { membershipReadBaseline } from './inbox-membership-baseline.mjs';
 import { startReadBatch, readBatchStatus } from './inbox-batch.mjs';
+import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 import { isDeepStrictEqual } from 'node:util';
 import { serviceScope } from './hosted-bot-service.mjs';
@@ -43,37 +44,6 @@ import {
 const rowVersion = doc => doc.updateTime && String(doc.updateTime.seconds) + '.' + doc.updateTime.nanoseconds;
 const rowVersions = (docs, items) => Object.fromEntries(docs.flatMap((doc, index) =>
   items[index] && doc.updateTime ? [[doc.id, rowVersion(doc)]] : []));
-
-// All consumers in one read phase enqueue their document paths before the
-// microtask runs. Later ACL/target phases reuse the same transaction snapshots.
-function batchDocumentReads(tx) {
-  const snapshots = new Map();
-  let pending = new Map();
-  async function flush() {
-    const entries = [...pending.values()];
-    pending = new Map();
-    for (let offset = 0; offset < entries.length; offset += 250) {
-      const batch = entries.slice(offset, offset + 250);
-      try {
-        const docs = await tx.getAll(...batch.map(entry => entry.ref));
-        batch.forEach((entry, i) => entry.resolve(docs[i]));
-      } catch (error) {
-        batch.forEach(entry => entry.reject(error));
-      }
-    }
-  }
-  function get(ref) {
-    if (!snapshots.has(ref.path)) {
-      const snapshot = new Promise((resolve, reject) => {
-        if (!pending.size) queueMicrotask(flush);
-        pending.set(ref.path, { ref, resolve, reject });
-      });
-      snapshots.set(ref.path, snapshot);
-    }
-    return snapshots.get(ref.path);
-  }
-  return { get, getAll: (...refs) => Promise.all(refs.map(get)) };
-}
 
 export const owner = (db, uid) => db.collection('users').doc(uid);
 export const source = (db, uid, ref) =>

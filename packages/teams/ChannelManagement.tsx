@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChannelSettings as BotSettings } from './ChannelSettings';
 import { CHANNEL_DUTIES, channelCommand, channelInviteLink, DEFAULT_POSTING, type ApplicationStatus, type ChannelAccess,
   type ChannelDuty, type ChannelGrant, type ChannelInvite, type DirectoryChannel, type ChannelManagement as Management, type ChannelPatch, type ChannelPosting, type ChannelProfile, type ChannelRequest } from './channel-settings';
@@ -14,7 +14,7 @@ import type { TeamConversation } from './messages';
 import { Avatar, Dialog, type IconName, type RenderAvatar } from './ui';
 import { SettingsLayout, SettingsRole } from './SettingsLayout';
 import { useFriendsWorkspace } from './useFriendsWorkspace';
-import { conversationParticipants, panelParticipants, type Identity, type TeamsSnapshot, type TeamsWorkspace } from './workspace';
+import { conversationParticipants, firstById, panelParticipants, type Identity, type TeamsSnapshot, type TeamsWorkspace } from './workspace';
 
 type Context = { workspace: TeamsWorkspace; snapshot: TeamsSnapshot; locale: string };
 type Application = { id: string; uid: string; displayName: string; inviteName: string | null };
@@ -325,14 +325,19 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   const t = useTeamsText(locale), team = snapshot.team!, scope = { teamId: team.id, generation: team.generation };
   const assign = hasTeamDuty(team, 'assignChannelDuties');
   const selfGrant = conversation.channelGrants?.[`user:${snapshot.uid}`];
-  const principalIds = new Set(conversation.participants);
+  const principalIds = useMemo(() => new Set(conversation.participants), [conversation.participants]);
   const participant = principalIds.has(`user:${snapshot.uid}`);
   const duties = participant && team.role === 'owner' ? CHANNEL_DUTIES :
     participant && selfGrant?.generation === team.generation ? selfGrant.duties : [];
   const can = (duty: ChannelDuty) => duties.includes(duty);
   const delegating = participant && selfGrant?.generation === team.generation && selfGrant.delegate;
-  const participants = conversationParticipants(conversation, snapshot.directory, snapshot.bots, snapshot.uid, locale);
-  const people = conversation.participants.length ? participants : panelParticipants(conversation, snapshot, locale);
+  const { directory, bots, uid } = snapshot;
+  const membersById = useMemo(() => firstById(directory, member => member.uid), [directory]);
+  const botsById = useMemo(() => firstById(bots, bot => bot.sharedBotId), [bots]);
+  const people = useMemo(() => conversation.participants.length
+    ? conversationParticipants(conversation, membersById, botsById, uid, locale)
+    : panelParticipants(conversation, { directory, bots, uid }, locale),
+  [conversation, membersById, botsById, directory, bots, uid, locale]);
   const canDetach = can('manageBots') || snapshot.bots.some(bot => bot.maintainer.uid === snapshot.uid &&
     bot.maintainer.generation === team.generation && principalIds.has(`shared_bot:${bot.sharedBotId}`));
   const [managing, setManaging] = useState(false);
@@ -411,8 +416,8 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
     admission: access.admission ?? baseline?.admission ?? conversation.admission };
   const save = (disabled: boolean) => <footer><button type="submit" className="tw-primary" disabled={disabled || busy || snapshot.offline}>{t('common_save')}</button></footer>;
   const editorDisabled = busy || snapshot.offline || !baseline;
-  const currentPrincipals = new Set(participants.map(p => (p.kind === 'bot' ? 'shared_bot:' : 'user:') + p.id));
-  const selected = rule.selected.filter(principal => currentPrincipals.has(principal));
+  const selected = rule.selected.filter(principal =>
+    (principal.startsWith('user:') || principal.startsWith('shared_bot:')) && principalIds.has(principal));
   const profileChanges = changedSettings<ChannelProfile>({ title: profile.title?.trim(), description: profile.description?.trim() }, baseline);
   const accessChanges = changedSettings<ChannelAccess>(access, baseline);
   const postingChanges = changedSettings({ ...posting, selected: posting.selected === undefined || rule.senders !== 'selected' ? undefined : selected }, baseline?.posting);
@@ -420,13 +425,11 @@ function ChannelPanel({ workspace, snapshot, locale, conversation, renderAvatar,
   const liveManagement = management && (assign || delegating) && {
     ...management, assign: management.assign && assign, delegate: management.delegate && !!delegating, duties: management.duties.filter(can),
   };
-  const membersById = new Map(snapshot.directory.map(member => [member.uid, member]));
-  const botsById = new Map(snapshot.bots.map(bot => [bot.sharedBotId, bot]));
-  const knownAdmins = new Set(snapshot.directory.filter(member => {
+  const knownAdmins = useMemo(() => new Set(directory.filter(member => {
     const principal = `user:${member.uid}`;
     const grant = conversation.channelGrants?.[principal];
     return principalIds.has(principal) && grant?.generation === member.generation && activeGrant(grant);
-  }).map(member => member.uid));
+  }).map(member => member.uid)), [directory, principalIds, conversation.channelGrants]);
   const roster = (showActions: boolean, onlyBots = false) => <ul className="tw-settings-fields tw-channel-roster" aria-label={t(onlyBots ? 'remote_bots' : 'teams_members')}>{(onlyBots ? people.filter(person => person.kind === 'bot') : people).map(person => {
     const member = membersById.get(person.id);
     const bot = botsById.get(person.id);

@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -31,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
@@ -219,12 +222,11 @@ internal fun ShareInvitation(url: String, expiresAt: String, name: String, allow
 }
 
 @Composable
-internal fun TeamChannelDirectory(model: TeamsViewModel, team: TeamSummary, open: (String, Long?) -> Unit, lease: () -> (() -> Boolean)) {
-    key(team.id, team.generation) { TeamChannelDirectoryContent(model, team, open, lease) }
-}
-
-@Composable
-private fun TeamChannelDirectoryContent(model: TeamsViewModel, team: TeamSummary, open: (String, Long?) -> Unit, lease: () -> (() -> Boolean)) {
+internal fun channelDirectoryItems(
+    request: suspend (String, JSONObject) -> JSONObject,
+    open: (String, Long?) -> Unit,
+    lease: () -> (() -> Boolean),
+): LazyListScope.() -> Unit {
     val scope = rememberCoroutineScope()
     var channels by remember { mutableStateOf(emptyList<JSONObject>()) }
     var applicationPage by remember { mutableStateOf<ChannelApplicationPage?>(null) }
@@ -238,7 +240,7 @@ private fun TeamChannelDirectoryContent(model: TeamsViewModel, team: TeamSummary
     val applicationByChannel = remember(applications) { applications.asReversed().associateBy { it.optString("conversationId") } }
     val channelIds = remember(channels) { channels.mapTo(mutableSetOf()) { it.optString("id") } }
     suspend fun refresh() {
-        val result = model.channel(team, "directory")
+        val result = request("directory", JSONObject())
         currentCoroutineContext().ensureActive()
         channels = result.rows("channels")
         nextChannelId = result.stringOrNull("nextChannelId")
@@ -251,7 +253,7 @@ private fun TeamChannelDirectoryContent(model: TeamsViewModel, team: TeamSummary
             val previous = applicationPage
             val pages = if (cursor == null) previous?.pages ?: 1 else 1
             val result = loadChannelApplicationPages(cursor, pages) { after ->
-                model.channel(team, "myApplications", JSONObject().putOpt("cursor", after))
+                request("myApplications", JSONObject().putOpt("cursor", after))
             }
             applicationPage = if (cursor == null || previous == null) result else previous.append(result)
         } catch (e: CancellationException) { throw e }
@@ -281,80 +283,100 @@ private fun TeamChannelDirectoryContent(model: TeamsViewModel, team: TeamSummary
             loadApplications()
         }
     }
-    Text(stringResource(R.string.teams_settings_channel_directory), style = MaterialTheme.typography.titleMedium)
-    TextButton(enabled = !busy && !applicationsBusy, onClick = {
-        scope.launch { run { refresh() } }
-        scope.launch { loadApplications() }
-    }) { Text(stringResource(R.string.teams_settings_refresh)) }
-    error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-    channels.forEach { row ->
-        val id = row.getString("id")
-        val application = applicationByChannel[id]
-        val observedAdmission = application?.takeIf { it.optLong("channelApplicationRevision", -1L) >= row.optLong("applicationRevision") }
-            ?.stringOrNull("directoryAdmission") ?: row.optString("admission")
-        val savedStatus = application?.optString("status")
-        val status = if (savedStatus == "pending" && observedAdmission == "direct") "invalid" else savedStatus
-        val joined = row.optBoolean("joined") || status == "joined"
-        val generation = if (row.optBoolean("joined")) row.optLong("channelGeneration") else application?.optLong("channelGeneration") ?: 0L
-        Column(Modifier.padding(vertical = 6.dp)) {
-            Text(row.getString("title"), style = MaterialTheme.typography.titleSmall)
-            row.optString("description").takeIf { it.isNotEmpty() }?.let { Text(it) }
-            if (!joined && status != null && status != "joined") Text(stringResource(applicationStatus(status)))
-            TextButton(enabled = !busy && (joined || status != "pending"), onClick = {
-                if (joined) open(id, generation.takeIf { it > 0L }) else {
-                    val isCurrent = lease()
-                    scope.launch {
-                        run {
-                            val channelEpoch = row.optLong("channelGeneration")
-                            val key = id to channelEpoch
-                            val requestId = attempts.getOrPut(key) { UUID.randomUUID().toString() }
-                            val result = try {
-                                model.channel(team, "join", JSONObject().put("conversationId", id).put("requestId", requestId)
-                                    .put("channelGeneration", channelEpoch))
-                            } catch (error: TeamMessageFailure) {
-                                if (error.code == "STALE_CHANNEL_MEMBERSHIP") {
-                                    attempts.remove(key)
-                                    if (isCurrent()) refresh()
-                                }
-                                throw error
-                            }
-                            currentCoroutineContext().ensureActive()
-                            attempts.remove(key)
-                            if (!isCurrent()) return@run
-                            if (result.optString("status") == "joined") {
-                                open(id, result.optLong("channelGeneration").takeIf { it > 0L })
-                            } else { refresh(); loadApplications() }
-                        }
+    fun join(id: String, channelEpoch: Long) {
+        val isCurrent = lease()
+        scope.launch {
+            run {
+                val key = id to channelEpoch
+                val requestId = attempts.getOrPut(key) { UUID.randomUUID().toString() }
+                val result = try {
+                    request("join", JSONObject().put("conversationId", id).put("requestId", requestId)
+                        .put("channelGeneration", channelEpoch))
+                } catch (error: TeamMessageFailure) {
+                    if (error.code == "STALE_CHANNEL_MEMBERSHIP") {
+                        attempts.remove(key)
+                        if (isCurrent()) refresh()
+                    }
+                    throw error
+                }
+                currentCoroutineContext().ensureActive()
+                attempts.remove(key)
+                if (!isCurrent()) return@run
+                if (result.optString("status") == "joined") {
+                    open(id, result.optLong("channelGeneration").takeIf { it > 0L })
+                } else { refresh(); loadApplications() }
+            }
+        }
+    }
+    val unlistedApplications = remember(applications, channelIds) {
+        applications.filter { it.optString("conversationId") !in channelIds }
+    }
+    return {
+        item("channel-directory-header") {
+            Column {
+                Text(stringResource(R.string.teams_settings_channel_directory),
+                    Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                TextButton(enabled = !busy && !applicationsBusy, onClick = {
+                    scope.launch { run { refresh() } }
+                    scope.launch { loadApplications() }
+                }) { Text(stringResource(R.string.teams_settings_refresh)) }
+                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+            }
+        }
+        items(channels, key = { "directory-channel:${it.getString("id")}" }, contentType = { "directory-channel" }) { row ->
+            val id = row.getString("id")
+            val application = applicationByChannel[id]
+            val observedAdmission = application?.takeIf { it.optLong("channelApplicationRevision", -1L) >= row.optLong("applicationRevision") }
+                ?.stringOrNull("directoryAdmission") ?: row.optString("admission")
+            val savedStatus = application?.optString("status")
+            val status = if (savedStatus == "pending" && observedAdmission == "direct") "invalid" else savedStatus
+            val joined = row.optBoolean("joined") || status == "joined"
+            val generation = if (row.optBoolean("joined")) row.optLong("channelGeneration") else application?.optLong("channelGeneration") ?: 0L
+            Column {
+                Text(row.getString("title"), style = MaterialTheme.typography.titleSmall)
+                row.optString("description").takeIf { it.isNotEmpty() }?.let { Text(it) }
+                if (!joined && status != null && status != "joined") Text(stringResource(applicationStatus(status)))
+                TextButton(enabled = !busy && (joined || status != "pending"), onClick = {
+                    if (joined) open(id, generation.takeIf { it > 0L }) else {
+                        join(id, row.optLong("channelGeneration"))
+                    }
+                }) {
+                    Text(stringResource(if (joined) R.string.teams_settings_open_channel else if (observedAdmission == "approval") R.string.teams_settings_request_channel else R.string.teams_settings_channel_join))
+                }
+            }
+        }
+        nextChannelId?.let { cursor ->
+            item("channel-directory-more") {
+                TextButton(enabled = !busy, onClick = {
+                    scope.launch { run {
+                        val page = request("directory", JSONObject().put("afterChannelId", cursor))
+                        currentCoroutineContext().ensureActive()
+                        channels = (channels + page.rows("channels")).distinctBy { it.getString("id") }
+                        nextChannelId = page.stringOrNull("nextChannelId")?.takeUnless { it == cursor }
+                    } }
+                }) { Text(stringResource(R.string.teams_live_load_more)) }
+            }
+        }
+        applicationError?.let { message ->
+            item("channel-applications-error") { Text(stringResource(message), color = MaterialTheme.colorScheme.error) }
+        }
+        items(unlistedApplications, key = { "directory-application:${it.getString("id")}" }, contentType = { "directory-application" }) { app ->
+            Column {
+                Text(app.optString("title"))
+                Text(stringResource(applicationStatus(app.optString("status"))))
+                if (app.optString("status") == "joined") {
+                    TextButton(onClick = { open(app.getString("conversationId"), app.optLong("channelGeneration").takeIf { it > 0L }) }) {
+                        Text(stringResource(R.string.teams_settings_open_channel))
                     }
                 }
-            }) {
-                Text(stringResource(if (joined) R.string.teams_settings_open_channel else if (observedAdmission == "approval") R.string.teams_settings_request_channel else R.string.teams_settings_channel_join))
             }
         }
-    }
-    nextChannelId?.let { cursor ->
-        TextButton(enabled = !busy, onClick = {
-            scope.launch { run {
-                val page = model.channel(team, "directory", JSONObject().put("afterChannelId", cursor))
-                currentCoroutineContext().ensureActive()
-                channels = (channels + page.rows("channels")).distinctBy { it.getString("id") }
-                nextChannelId = page.stringOrNull("nextChannelId")?.takeUnless { it == cursor }
-            } }
-        }) { Text(stringResource(R.string.teams_live_load_more)) }
-    }
-    applicationError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-    applications.filter { it.optString("conversationId") !in channelIds }.forEach { app ->
-        Text(app.optString("title"))
-        Text(stringResource(applicationStatus(app.optString("status"))))
-        if (app.optString("status") == "joined") {
-            TextButton(onClick = { open(app.getString("conversationId"), app.optLong("channelGeneration").takeIf { it > 0L }) }) {
-                Text(stringResource(R.string.teams_settings_open_channel))
+        applicationPage?.next?.let { cursor ->
+            item("channel-applications-more") {
+                TextButton(enabled = !applicationsBusy, onClick = { scope.launch { loadApplications(cursor) } }) {
+                    Text(stringResource(R.string.teams_live_load_more))
+                }
             }
-        }
-    }
-    applicationPage?.next?.let { cursor ->
-        TextButton(enabled = !applicationsBusy, onClick = { scope.launch { loadApplications(cursor) } }) {
-            Text(stringResource(R.string.teams_live_load_more))
         }
     }
 }

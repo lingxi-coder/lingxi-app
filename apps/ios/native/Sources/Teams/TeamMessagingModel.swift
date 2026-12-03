@@ -1,4 +1,3 @@
-import CoreGraphics
 import FirebaseAuth
 import FirebaseFirestore
 import Foundation
@@ -248,7 +247,7 @@ final class TeamMessagingModel {
     private let apiRoot: URL
     private let session = URLSession(configuration: .ephemeral, delegate: TeamMessageRedirectPolicy(), delegateQueue: nil)
     /// Small copies of the pictures shown in the stream, by attachment id. In memory only, emptied when the team is closed or lost.
-    @ObservationIgnored let pictures: NSCache<NSString, CGImage> = { let cache = NSCache<NSString, CGImage>(); cache.countLimit = 40; return cache }()
+    @ObservationIgnored let pictures = TeamThumbnailCache()
 
     init(apiRoot: URL = TeamsApiOrigin.endpoint("v1/teams/messages"), auth: Auth = Auth.auth(), db: Firestore = Firestore.firestore()) {
         self.apiRoot = apiRoot; self.auth = auth; self.db = db
@@ -395,7 +394,7 @@ final class TeamMessagingModel {
         deniedThreads[id] = row?.channelGeneration(for: uid) ?? 0
         cache?.threads.removeValue(forKey: id)
         indexedTranscript = nil
-        pictures.removeAllObjects()
+        pictures.removeAll()
         if selected == id {
             closeSelectedListeners()
             tasks = []; artifact = nil; triageReasons = [:]; triageLooked = []
@@ -469,7 +468,7 @@ final class TeamMessagingModel {
     func stop() {
         active = false; viewing = false; lifecycle += 1; task?.cancel(); retry?.cancel(); deadline?.cancel(); deadline = nil; task = nil; retry = nil
         listenerRetryTask?.cancel(); listenerRetryTask = nil; listenerRetry.reset()
-        pictures.removeAllObjects()
+        pictures.removeAll()
         indexedDirectory = nil; indexedTasks = nil; indexedTranscript = nil; indexedDestinations = nil
         removeListeners()
         if let authListener { auth.removeStateDidChangeListener(authListener) }; authListener = nil
@@ -479,7 +478,7 @@ final class TeamMessagingModel {
     private func invalidate() {
         guard !revoked else { return }
         revoked = true; selected = ""; error = "MEMBERSHIP_REQUIRED"
-        pictures.removeAllObjects()
+        pictures.removeAll()
         cache = nil
         let owner = uid, team = teamId, epoch = generation
         stop()
@@ -684,6 +683,25 @@ final class TeamMessagingModel {
         }
     }
 
+    /// A 50-change page needs at most two server reads. Wait for the complete page before advancing its cursor.
+    static func readChangedMessages(_ changed: Set<String>,
+                                    read: @MainActor @Sendable ([String]) async throws -> [TeamMessage]) async throws -> [TeamMessage] {
+        let ids = changed.sorted()
+        guard !ids.isEmpty else { return [] }
+        let batchSize = 30
+        if ids.count <= batchSize { return try await read(ids) }
+        async let first = read(Array(ids.prefix(batchSize)))
+        var remaining: [TeamMessage] = []
+        for start in stride(from: batchSize, to: ids.count, by: batchSize) {
+            try Task.checkCancellation()
+            remaining += try await read(Array(ids[start..<min(start + batchSize, ids.count)]))
+        }
+        var updates = try await first
+        try Task.checkCancellation()
+        updates += remaining
+        return updates
+    }
+
     private func watchChanges(_ id: String, after cursor: Int, revision: Int) {
         changesListener?.remove()
         let root = selectedThread(id)
@@ -712,24 +730,11 @@ final class TeamMessagingModel {
                         guard next > cursor else { return }
                         do {
                             let collection = root.collection("messages")
-                            let changedIDs = changed.sorted()
-                            let batchSize = 10
-                            var updates: [TeamMessage] = []
-                            for start in stride(from: 0, to: changedIDs.count, by: batchSize) {
-                                let ids = Array(changedIDs[start..<min(start + batchSize, changedIDs.count)])
+                            let updates = try await Self.readChangedMessages(changed) { ids in
+                                guard self.admitsThread(id, revision: revision), !Task.isCancelled else { throw CancellationError() }
                                 let page = try await collection.whereField(FieldPath.documentID(), in: ids).getDocuments(source: .server)
-                                guard self.admitsThread(id, revision: revision), !Task.isCancelled else { return }
-                                updates += try page.documents.map(self.decodeMessage)
-                                if page.metadata.isFromCache && page.documents.count < ids.count {
-                                    // A cache-only query may omit a document it has never loaded.
-                                    // Preserve the single-document read behavior for those misses.
-                                    let cachedIDs = Set(page.documents.map(\.documentID))
-                                    for messageID in ids where !cachedIDs.contains(messageID) {
-                                        let document = try await collection.document(messageID).getDocument()
-                                        guard self.admitsThread(id, revision: revision), !Task.isCancelled else { return }
-                                        if document.exists { updates.append(try self.decodeMessage(document)) }
-                                    }
-                                }
+                                guard self.admitsThread(id, revision: revision), !Task.isCancelled else { throw CancellationError() }
+                                return try page.documents.map(self.decodeMessage)
                             }
                             guard self.admitsThread(id, revision: revision), !Task.isCancelled else { return }
                             let current = Set((self.cache?.threads[id]?.messages ?? []).map(\.id))

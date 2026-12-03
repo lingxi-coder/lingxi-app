@@ -38,8 +38,8 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
   const proposal = useRef<Pending>();
   const watches = useRef(new Map<string, { subscription: number; snapshot?: PageData; next: number }>());
   const aliases = useMemo(() => visualization.bindings.map(binding => binding.alias), [visualization.bindings]);
-  const call = useCallback(<T,>(body: Record<string, unknown>) => visualizationRequest<T>(api, { teamId, conversationId, generation },
-    { ...body, message, version }), [api, teamId, conversationId, generation, message, version]);
+  const call = useCallback(<T,>(body: Record<string, unknown>, signal?: AbortSignal) => visualizationRequest<T>(api, { teamId, conversationId, generation },
+    { ...body, message, version }, signal), [api, teamId, conversationId, generation, message, version]);
   const data = useCallback(<T,>(alias: string, request: Record<string, unknown>, operation?: string) => call<T>({
     action: 'data', alias, request, ...(operation ? { operation } : {}),
   }), [call]);

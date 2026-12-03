@@ -3,6 +3,7 @@ package com.lingxi.code.teams
 import com.google.android.gms.tasks.TaskCompletionSource
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
+import com.lingxi.code.friends.FriendsLogic
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GetTokenResult
 import com.google.firebase.firestore.DocumentChange
@@ -47,14 +48,16 @@ class TeamMessagingQueueTest {
             val original = h.storage.load(MEMBER, TEAM, GENERATION).outbox.single()
             val friendTeam = "f_restart"
             h.storage.update(MEMBER, friendTeam, GENERATION) { cache -> cache.copy(outbox = listOf(JSONObject(original.toString())
-                .put("teamId", friendTeam).put("changeId", "friend_change").put("messageId", "friend_message"))) }
+                .put("teamId", friendTeam).put("conversationId", FriendsLogic.CHAT_CONVERSATION_ID)
+                .put("changeId", "friend_change").put("messageId", "friend_message"))) }
             h.storage.update("other_uid", TEAM, GENERATION) { it.copy(outbox = listOf(original)) }
             h.busy.clear()
             h.startColdDelivery()
             eventually {
                 h.sent.size == 2 && h.storage.pendingScopes(MEMBER).isEmpty()
             }
-            assertEquals(setOf(TEAM, friendTeam), h.sent.map { it.getString("teamId") }.toSet())
+            val destinations = h.sent.associate { it.getString("teamId") to it.getString("conversationId") }
+            assertEquals(mapOf(TEAM to CHAT, friendTeam to FriendsLogic.CHAT_CONVERSATION_ID), destinations)
             assertEquals(1, h.storage.pendingScopes("other_uid").size)
         }
     }
@@ -131,6 +134,7 @@ class TeamMessagingQueueTest {
 
     @Test fun channelScopedDenialDoesNotStopAnotherConversationFromSending() = runBlocking {
         Harness(secondConversation = true).use { h ->
+            h.conversationKind = "channel"
             h.start()
             h.fail["mutate:$CHAT"] = "CONVERSATION_REQUIRED"
             withContext(h.dispatcher) { h.model.queue("create", "This conversation is gone") }
@@ -182,7 +186,8 @@ class TeamMessagingQueueTest {
                 val retired = AtomicBoolean(false)
                 withContext(h.dispatcher) { h.model.detachView { retired.set(true) } }
                 eventually { retired.get() }
-                assertEquals(1, h.sent.size)
+                val destination = if (teamId == TEAM) CHAT else FriendsLogic.CHAT_CONVERSATION_ID
+                assertEquals(destination, h.sent.single().getString("conversationId"))
                 assertTrue(h.model.state.value.cache?.conversations.orEmpty().isEmpty())
                 assertTrue(h.storage.load(MEMBER, teamId, GENERATION).outbox.isEmpty())
             }
@@ -505,6 +510,8 @@ class TeamMessagingQueueTest {
 
     private class Harness(private val bot: Boolean = false, private val secondConversation: Boolean = false,
                           private val teamId: String = TEAM) : AutoCloseable {
+        private val friendChat = !bot && teamId.startsWith("f_")
+        private val primaryId = if (friendChat) FriendsLogic.CHAT_CONVERSATION_ID else CHAT
         val directory = Files.createTempDirectory("team-public-queue-").toFile()
         val storage = TeamCommandStorage(directory)
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
@@ -547,7 +554,7 @@ class TeamMessagingQueueTest {
             val registration = mock(ListenerRegistration::class.java)
             val memberDocument = root.collection("members").document(MEMBER)
             val conversations = root.collection("conversations").whereArrayContains("memberUids", MEMBER)
-            val messages = root.collection("conversations").document(CHAT).collection("messages")
+            val messages = root.collection("conversations").document(primaryId).collection("messages")
                 .orderBy("seq", Query.Direction.DESCENDING).limit(50)
             doAnswer { memberListener = it.getArgument(1); registration }.`when`(memberDocument)
                 .addSnapshotListener(anyMetadata(), anyListener())
@@ -583,7 +590,7 @@ class TeamMessagingQueueTest {
                     "listSharedBots" -> JSONObject().put("bots", JSONArray().also { if (bot) it.put(botProjection ?: botCard()) })
                     "listTasks" -> JSONObject().put("tasks", JSONArray()).put("next", JSONObject.NULL)
                     "cancelTask" -> { asked += input; JSONObject().put("taskId", TASK).put("state", "cancelled") }
-                    "getTask" -> { asked += input; JSONObject("""{"taskId":"$TASK","conversationId":"$CHAT","sharedBotId":"$BOT","requester":{"uid":"$MEMBER","generation":$GENERATION},"state":"cancelled","createdAt":1,"deadline":2,"replyId":null,"artifactId":null}""") }
+                    "getTask" -> { asked += input; JSONObject("""{"taskId":"$TASK","conversationId":"$primaryId","sharedBotId":"$BOT","requester":{"uid":"$MEMBER","generation":$GENERATION},"state":"cancelled","createdAt":1,"deadline":2,"replyId":null,"artifactId":null}""") }
                     "mutate", "submit", "answerWait" -> {
                         val change = input.optJSONObject("payload")?.getString("changeId") ?: input.getString("changeId")
                         durableBeforeAck.set(storage.load(MEMBER, teamId, GENERATION).outbox.any {
@@ -645,11 +652,16 @@ class TeamMessagingQueueTest {
                 val member = mock(DocumentSnapshot::class.java, RETURNS_DEEP_STUBS)
                 doReturn(GENERATION).`when`(member).getLong("generation")
                 memberListener.onEvent(member, null)
-                val ids = if (secondConversation) listOf(CHAT, OTHER_CHAT) else listOf(CHAT)
+                val ids = if (secondConversation) listOf(primaryId, OTHER_CHAT) else listOf(primaryId)
                 val rows = ids.map { id ->
                     mock(QueryDocumentSnapshot::class.java, RETURNS_DEEP_STUBS).also { row ->
                         doReturn(id).`when`(row).id
-                        doReturn(mapOf("kind" to (conversationKind ?: if (bot) "bot_dm" else "dm"), "title" to "Queue regression",
+                        val kind = conversationKind ?: when {
+                            bot -> "bot_dm"
+                            friendChat -> "dm"
+                            else -> "group"
+                        }
+                        doReturn(mapOf("kind" to kind, "title" to "Queue regression",
                             "participants" to if (bot) listOf("user:$MEMBER", "shared_bot:$BOT") else listOf("user:$MEMBER", "user:owner_test"),
                             "lastSeq" to knownLastSeq, "lastChangeSeq" to 0L, "lastMessage" to null,
                             "channelMemberGenerations" to mapOf("user:$MEMBER" to 7L))).`when`(row).data
@@ -668,7 +680,7 @@ class TeamMessagingQueueTest {
                 doReturn(changes).`when`(snapshot).documentChanges
                 directoryListener.onEvent(snapshot, null)
                 assertEquals("Live directory error: ${model.state.value.error}", ids, model.state.value.cache?.conversations?.map { it.id })
-                model.select(CHAT)
+                model.select(primaryId)
             }
             eventually { model.state.value.botsLoaded && !model.state.value.loadingHistory }
         }
@@ -685,7 +697,7 @@ class TeamMessagingQueueTest {
         }
 
         fun installNotificationWindow() {
-            val collection = db.collection("teams").document(teamId).collection("conversations").document(CHAT).collection("messages")
+            val collection = db.collection("teams").document(teamId).collection("conversations").document(primaryId).collection("messages")
             val old = mock(DocumentSnapshot::class.java)
             doReturn(true).`when`(old).exists()
             doReturn("older_message").`when`(old).id
@@ -703,7 +715,7 @@ class TeamMessagingQueueTest {
         }
         suspend fun publish(command: JSONObject, authorUid: String) = withContext(dispatcher) {
             val root = db.collection("teams").document(teamId)
-            val messages = root.collection("conversations").document(CHAT).collection("messages")
+            val messages = root.collection("conversations").document(primaryId).collection("messages")
                 .orderBy("seq", Query.Direction.DESCENDING).limit(50)
             val row = mock(DocumentSnapshot::class.java)
             doReturn(command.getString("messageId")).`when`(row).id
@@ -712,7 +724,7 @@ class TeamMessagingQueueTest {
             val history = mock(QuerySnapshot::class.java, RETURNS_DEEP_STUBS)
             doReturn(listOf(row)).`when`(history).documents
             doReturn(Tasks.forResult(history)).`when`(messages).get()
-            model.select(CHAT)
+            model.select(primaryId)
         }
         override fun close() {
             runBlocking(dispatcher) { model.stop() }

@@ -1,10 +1,10 @@
-import { useState, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import type { ExecutionScope, SharedBotCard } from './execution.js';
 import type { TeamsApi } from './index.js';
 import { heldReplyErrorText } from './errors.js';
 import { HeldReplyCard } from './HeldReplyCard';
 import { useHeldReplies, type HeldReplies } from './held-hooks.js';
-import type { HeldRow } from './held-replies.js';
+import { groupHeldByChat } from './held-replies.js';
 import { useTeamsText } from './i18n.js';
 import { Dialog, type RenderMarkdown } from './ui';
 
@@ -39,11 +39,8 @@ export function HeldRepliesDialog({ bot, held, locale, renderMarkdown, onOpenCha
 }): ReactElement {
   const t = useTeamsText(locale);
   const { view } = held;
-  const groups: { id: string; title: string; rows: HeldRow[] }[] = [];
-  for (const row of view.rows) {
-    const group = groups.find(candidate => candidate.id === row.reply.conversationId);
-    if (group) group.rows.push(row); else groups.push({ id: row.reply.conversationId, title: row.reply.conversationTitle || t('teams_triage_chat_untitled'), rows: [row] });
-  }
+  const untitled = t('teams_triage_chat_untitled');
+  const groups = useMemo(() => groupHeldByChat(view.rows, untitled), [view.rows, untitled]);
   return <Dialog title={t('teams_held_waiting')} onClose={onClose}><div className="tw-form tw-held-list">
     <p className="tw-hint">{t('teams_held_intro')}</p>
     <p className="tw-triage-scope"><b>{bot.name}</b></p>

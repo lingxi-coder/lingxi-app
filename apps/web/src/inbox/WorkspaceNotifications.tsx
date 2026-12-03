@@ -12,13 +12,12 @@ export default function WorkspaceNotifications({ children, httpOnly = false }: {
     let live = true;
     let controller: NotificationsController | undefined;
     const watch = httpOnly ? Promise.resolve(undefined) : Promise.all([
-      import('firebase/firestore'),
       import('../../../../packages/inbox/firestore'),
       import('../teams/firestore'),
-    ]).then(([sdk, { watchNotifications }, { teamsDatabase }]) => {
+    ]).then(([{ watchNotifications }, { inboxFirestore, teamsDatabase }]) => {
       const db = teamsDatabase(auth.app);
       return (...callbacks: Parameters<NonNullable<ConstructorParameters<typeof NotificationsController>[2]>>) =>
-        watchNotifications(sdk, db, user.uid, ...callbacks);
+        watchNotifications(inboxFirestore, db, user.uid, ...callbacks);
     });
     void Promise.all([
       import('../../../../packages/inbox/notifications'),

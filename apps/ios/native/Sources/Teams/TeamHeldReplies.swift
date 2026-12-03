@@ -157,8 +157,9 @@ enum TeamHeldRules {
     static func place(_ rows: [TeamHeldRow], listed: Set<String>) -> (byTask: [String: TeamHeldRow], orphans: [TeamHeldRow]) {
         var byTask: [String: TeamHeldRow] = [:], orphans: [TeamHeldRow] = []
         for row in rows {
-            if listed.contains(row.reply.taskId) { byTask[row.reply.taskId] = row } else if row.reply.unasked { orphans.insert(row, at: 0) }
+            if listed.contains(row.reply.taskId) { byTask[row.reply.taskId] = row } else if row.reply.unasked { orphans.append(row) }
         }
+        orphans.reverse()
         return (byTask, orphans)
     }
     /// The replies that still wait: not decided, not ended, not out of time. What the Bot card counts.
@@ -170,16 +171,19 @@ enum TeamHeldRules {
         let id: String
         /// `nil` for a Chat the service gave no title for.
         let title: String?
-        let rows: [TeamHeldRow]
+        var rows: [TeamHeldRow]
     }
     /// The list by Chat, in the order of the list: the Chat of the newest reply first, and each Chat's replies newest first.
     static func byChat(_ rows: [TeamHeldRow]) -> [Chat] {
         var result: [Chat] = []
+        var indexByChat: [String: Int] = [:]
         for row in rows {
-            if let index = result.firstIndex(where: { $0.id == row.reply.conversationId }) {
-                result[index] = Chat(id: result[index].id, title: result[index].title, rows: result[index].rows + [row])
+            let id = row.reply.conversationId
+            if let index = indexByChat[id] {
+                result[index].rows.append(row)
             } else {
-                result.append(Chat(id: row.reply.conversationId, title: row.reply.conversationTitle, rows: [row]))
+                indexByChat[id] = result.count
+                result.append(Chat(id: id, title: row.reply.conversationTitle, rows: [row]))
             }
         }
         return result
@@ -352,7 +356,9 @@ final class TeamHeldBoard {
             if closed || Task.isCancelled { return }
             let before = now
             now = clock()
-            publish()
+            guard list.rows.contains(where: { $0.ended == nil && $0.reply.expiresAt > min(before, now) }) else { continue }
+            list.now = now
+            changed(list)
             // A reply ran out since the time was last brought up to date.
             if entries.values.contains(where: { $0.ended == nil && $0.reply.expiresAt > before && $0.reply.expiresAt <= now }) { await load() }
         }

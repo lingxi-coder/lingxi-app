@@ -29,6 +29,60 @@ final class TeamsTests: XCTestCase {
     }
 
     @MainActor
+    func testFiftyChangedMessagesStartTwoQueriesAndKeepMissingDocumentsOut() async throws {
+        let ids = (1...50).map { String(format: "message_%02d", $0) }
+        let bothStarted = expectation(description: "Both message queries started")
+        bothStarted.expectedFulfillmentCount = 2
+        var batches: [[String]] = []
+        var release: CheckedContinuation<Void, Never>?
+        let read = Task {
+            try await TeamMessagingModel.readChangedMessages(Set(ids)) { batch in
+                batches.append(batch)
+                bothStarted.fulfill()
+                if batch.count == 30 { await withCheckedContinuation { release = $0 } }
+                return try batch.reversed().filter { $0 != ids[0] && $0 != ids[30] }.map { id in
+                    let seq = try XCTUnwrap(Int(id.suffix(2)))
+                    return try TeamMessagingModel.decodeMessage(documentID: id, data: [
+                        "seq": seq, "author": ["kind": "user", "uid": "author"], "kind": "text",
+                        "text": "Updated", "changeSeq": seq, "changeId": "change_\(seq)"
+                    ])
+                }
+            }
+        }
+        await fulfillment(of: [bothStarted], timeout: 2)
+        release?.resume()
+        let updates = try await read.value
+        XCTAssertEqual(batches.map(\.count).sorted(), [20, 30])
+        XCTAssertEqual(Set(batches.flatMap { $0 }), Set(ids))
+        XCTAssertEqual(updates.count, 48)
+        XCTAssertEqual(Set(updates.map(\.id)), Set(ids).subtracting([ids[0], ids[30]]))
+        let empty = try await TeamMessagingModel.readChangedMessages([]) { _ in XCTFail("Empty change page triggered a query"); return [] }
+        XCTAssertTrue(empty.isEmpty)
+    }
+
+    @MainActor
+    func testCancellingChangedMessagePageDiscardsResultsFromLateQuery() async throws {
+        let firstQuery = expectation(description: "Longer query was submitted")
+        var release: CheckedContinuation<Void, Never>?
+        let read = Task {
+            try await TeamMessagingModel.readChangedMessages(Set((1...31).map(String.init))) { batch in
+                if batch.count == 30 {
+                    firstQuery.fulfill()
+                    await withCheckedContinuation { release = $0 }
+                }
+                return []
+            }
+        }
+        await fulfillment(of: [firstQuery], timeout: 2)
+        read.cancel()
+        release?.resume()
+        do {
+            _ = try await read.value
+            XCTFail("Cancelled hydration returned a page")
+        } catch is CancellationError {}
+    }
+
+    @MainActor
     func testPostReplyReconnectPreservesCursorAcrossDisjointPages() throws {
         func message(_ seq: Int) throws -> TeamMessage {
             try TeamMessagingModel.decodeMessage(documentID: "message_\(seq)", data: [
@@ -84,6 +138,35 @@ final class TeamsTests: XCTestCase {
         }
         XCTAssertNil(ChannelInviteIntent.parse(web + "&channelCode=" + code, origin: stage, scheme: "lingxi-datasetqa"))
         XCTAssertNil(ChannelInviteIntent.parse(channel.replacingOccurrences(of: stage.host!, with: stage.host! + ".example"), origin: stage, scheme: "lingxi-datasetqa"))
+    }
+
+    @MainActor
+    func testDatasetShareStartsAudienceWhileSchemaIsPending() async throws {
+        let bothStarted = expectation(description: "Both reads started")
+        bothStarted.expectedFulfillmentCount = 2
+        var release: CheckedContinuation<Void, Never>?
+        let to = ["team": "team", "conversation": "channel"]
+        let selection = Task {
+            try await TeamDatasetShareChoice.load("shared", destination: to) { id, command in
+                XCTAssertEqual(id, "shared")
+                bothStarted.fulfill()
+                if command["action"] as? String == "describe" {
+                    await withCheckedContinuation { release = $0 }
+                    return Data(#"{"schema":{"properties":{"z":{},"a":{}}},"mode":"live"}"#.utf8)
+                }
+                XCTAssertEqual(command["action"] as? String, "audience")
+                XCTAssertEqual(command["destination"] as? [String: String], to)
+                return Data(#"{"audienceDigest":"current","audience":{"b":2,"a":3}}"#.utf8)
+            }
+        }
+        await fulfillment(of: [bothStarted], timeout: 2)
+        release?.resume()
+        let choice = try await selection.value
+        XCTAssertEqual(choice.title, "shared")
+        XCTAssertEqual(choice.fields, ["a", "z"])
+        XCTAssertEqual(choice.people, ["a", "b"])
+        XCTAssertEqual(choice.digest, "current")
+        XCTAssertTrue(choice.live)
     }
 
     func testDatasetShareKeepsPostingPolicyAndMembershipFromTheFirstAttempt() {
@@ -546,6 +629,98 @@ final class TeamsTests: XCTestCase {
         XCTAssertEqual(TeamsStreamLogic.parseInstant(detail.invites.first?.expiresAt), 1_793_872_800_000, "The invitation expiry is an instant")
         let noGeneration = raw.replacingOccurrences(of: ",\"generation\":3", with: "")
         XCTAssertThrowsError(try JSONDecoder().decode(TeamDetail.self, from: Data(noGeneration.utf8)), "A team without its generation is invalid data")
+    }
+}
+
+@MainActor
+final class ChannelApplicationPaginationTests: XCTestCase {
+    private func page(_ ids: [String], next: String? = nil, expiry: Double? = nil) throws -> ChannelSettingsResult {
+        var fields: [String: Any] = ["applications": ids.map { ["id": $0] }]
+        fields["nextCursor"] = next
+        fields["nextRefreshAt"] = expiry
+        return try JSONDecoder().decode(ChannelSettingsResult.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    func testRefreshRevalidatesAllOpenedPagesIncludingEmptyPages() async throws {
+        let list = ChannelApplicationList()
+        let first = try page(["withdrawn"], next: "b", expiry: 500)
+        let second = try page([], next: "c")
+        let third = try page(["old"], next: "d", expiry: 300)
+        try await list.load(isCurrent: { true }) { _ in first }
+        try await list.load(after: "b", isCurrent: { true }) { _ in second }
+        try await list.load(after: "c", isCurrent: { true }) { _ in third }
+        XCTAssertEqual(list.pageCount, 3)
+        XCTAssertEqual(list.nextRefreshAt, 300)
+
+        var cursors: [String?] = []
+        try await list.load(isCurrent: { true }) { after in
+            cursors.append(after)
+            if after == nil { return try self.page([], next: "new-b") }
+            if after == "new-b" { return try self.page(["approved"], next: "new-c", expiry: 900) }
+            return try self.page(["approved", "pending"], next: "more", expiry: 650)
+        }
+        XCTAssertEqual(cursors, [nil, "new-b", "new-c"])
+        XCTAssertEqual(list.rows.map(\.id), ["approved", "pending"])
+        XCTAssertEqual(list.nextCursor, "more")
+        XCTAssertEqual(list.nextRefreshAt, 650)
+
+        try await list.load(isCurrent: { true }) { _ in try self.page(["remaining"]) }
+        XCTAssertEqual(list.pageCount, 1)
+        XCTAssertNil(list.nextCursor)
+        XCTAssertNil(list.nextRefreshAt)
+        XCTAssertEqual(list.rows.map(\.id), ["remaining"])
+    }
+
+    func testRefreshWaitsForPageAdvanceThenUsesItsNewDepth() async throws {
+        let list = ChannelApplicationList()
+        try await list.load(isCurrent: { true }) { _ in try self.page(["initial"], next: "more") }
+        let started = expectation(description: "older page is pending")
+        let refreshing = expectation(description: "refresh joined the pending read")
+        var resume: CheckedContinuation<Void, Never>?
+        var cursors: [String?] = []
+        let read: @MainActor (String?) async throws -> ChannelSettingsResult = { after in
+            cursors.append(after)
+            if cursors.count == 1 {
+                await withCheckedContinuation { resume = $0; started.fulfill() }
+                return try self.page(["old"])
+            }
+            return after == nil ? try self.page(["current"], next: "new-more") : try self.page(["new"])
+        }
+        let more = Task { try await list.load(after: "more", isCurrent: { true }, read: read) }
+        await fulfillment(of: [started], timeout: 2)
+        let refresh = Task { refreshing.fulfill(); try await list.load(isCurrent: { true }, read: read) }
+        await fulfillment(of: [refreshing], timeout: 2)
+        XCTAssertEqual(cursors, ["more"])
+        resume?.resume()
+        try await more.value
+        try await refresh.value
+        XCTAssertEqual(cursors, ["more", nil, "new-more"])
+        XCTAssertEqual(list.rows.map(\.id), ["current", "new"])
+    }
+
+    func testResetIgnoresLatePagesAndRevocationClearsPreviouslyVisibleRows() async throws {
+        let list = ChannelApplicationList()
+        let started = expectation(description: "old scope is pending")
+        var resume: CheckedContinuation<Void, Never>?
+        let old = Task {
+            try await list.load(isCurrent: { true }) { _ in
+                await withCheckedContinuation { resume = $0; started.fulfill() }
+                return try self.page(["stale"])
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        list.reset()
+        try await list.load(isCurrent: { true }) { _ in try self.page(["current"]) }
+        resume?.resume()
+        do { try await old.value; XCTFail("retired scope should be cancelled") }
+        catch is CancellationError {}
+        XCTAssertEqual(list.rows.map(\.id), ["current"])
+        do {
+            try await list.load(isCurrent: { true }) { _ in throw TeamMessageFailure(code: "CHANNEL_ADMIN_REQUIRED") }
+            XCTFail("revoked duty should fail")
+        } catch is TeamMessageFailure {}
+        XCTAssertTrue(list.rows.isEmpty)
+        XCTAssertFalse(list.loading)
     }
 }
 

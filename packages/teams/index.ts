@@ -46,7 +46,7 @@ export interface TeamsApi extends MessageApi {
   readonly inviteProjectId?: string;
   outbox?: AccountTeamOutbox;
   channelNotification?(scope: MessageScope, conversationId: string, mode?: import('../inbox/contracts').NotificationMode): Promise<import('../inbox/contracts').NotificationMode>;
-  datasets?<T>(request: Record<string, unknown>): Promise<T>;
+  datasets?<T>(request: Record<string, unknown>, signal?: AbortSignal): Promise<T>;
   approveDatasetTask?(draft: DatasetBindingDraft): Promise<{ permit: string; planDigest: string }>;
   revokeBotDatasetTask?(scope: DatasetBotScope): Promise<void>;
 
@@ -80,7 +80,8 @@ export interface TeamsApi extends MessageApi {
 }
 export interface DesktopTeamsApi {
   readonly inviteProjectId?: string;
-  datasets<T>(uid: string, request: Record<string, unknown>): Promise<T>;
+  datasets<T>(uid: string, request: Record<string, unknown>, readId?: string): Promise<T>;
+  cancelVisualizationRead?(uid: string, readId: string): Promise<void>;
   approveDatasetTask(uid: string, draft: DatasetBindingDraft): Promise<{ permit: string; planDigest: string }>;
   revokeScheduledDatasetTask(uid: string, task: string): Promise<void>;
   revokeBotDatasetTask(uid: string, scope: DatasetBotScope): Promise<void>;

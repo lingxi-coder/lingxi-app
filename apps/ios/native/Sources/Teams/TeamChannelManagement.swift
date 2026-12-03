@@ -57,6 +57,95 @@ struct ChannelSettingsResult: Decodable {
     struct BlockedBot: Decodable { let name: String }
 }
 
+/// Revalidate exactly the server pages already opened, including pages whose applications were all filtered out.
+@MainActor @Observable
+final class ChannelApplicationList {
+    private(set) var rows: [ChannelApplication] = []
+    private(set) var nextCursor: String?
+    private(set) var nextRefreshAt: Double?
+    private(set) var pageCount = 0
+    private var active: Task<Void, Error>?
+    @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var refreshQueued = false
+
+    var loading: Bool { active != nil }
+
+    func reset() {
+        revision += 1
+        active?.cancel()
+        active = nil
+        refreshQueued = false
+        clearPages()
+    }
+
+    private func clearPages() {
+        rows = []
+        nextCursor = nil
+        nextRefreshAt = nil
+        pageCount = 0
+    }
+
+    func load(after cursor: String? = nil, isCurrent: @escaping @MainActor () -> Bool,
+              read: @escaping @MainActor (String?) async throws -> ChannelSettingsResult) async throws {
+        let scope = revision
+        func checkScope() throws {
+            try Task.checkCancellation()
+            guard scope == revision, isCurrent() else { throw CancellationError() }
+        }
+        try checkScope()
+        guard cursor == nil || nextCursor == cursor else { return }
+        if let active {
+            if cursor == nil { refreshQueued = true }
+            try await active.value
+            try checkScope()
+            if let cursor, nextCursor == cursor { try await load(after: cursor, isCurrent: isCurrent, read: read) }
+            return
+        }
+        let work = Task { @MainActor in
+            defer { if scope == revision { self.active = nil; refreshQueued = false } }
+            var start = cursor
+            do {
+                repeat {
+                    refreshQueued = false
+                    var result = start == nil ? [] : rows
+                    var seen = Set(result.map(\.id))
+                    var expiry = start == nil ? nil : nextRefreshAt
+                    var count = start == nil ? 0 : pageCount
+                    var after = start
+                    let limit = start == nil ? max(1, pageCount) : 1
+                    for _ in 0..<limit {
+                        try checkScope()
+                        let page = try await read(after)
+                        try checkScope()
+                        result.append(contentsOf: (page.applications ?? []).filter { seen.insert($0.id).inserted })
+                        if let deadline = page.nextRefreshAt { expiry = min(expiry ?? deadline, deadline) }
+                        count += 1
+                        let previous = after
+                        after = page.nextCursor
+                        if after == previous { after = nil }
+                        if after == nil { break }
+                    }
+                    rows = result
+                    nextCursor = after
+                    nextRefreshAt = expiry
+                    pageCount = count
+                    start = nil
+                } while refreshQueued
+            } catch {
+                try checkScope()
+                if let code = (error as? TeamMessageFailure)?.code,
+                   ["INVALID_SESSION", "SIGN_IN_REQUIRED", "MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP",
+                    "CHANNEL_ADMIN_REQUIRED", "CHANNEL_TEAM_REQUIRED", "CHANNEL_UNAVAILABLE", "CONVERSATION_REQUIRED", "STALE_CHANNEL_MEMBERSHIP"].contains(code) {
+                    clearPages()
+                }
+                throw error
+            }
+        }
+        self.active = work
+        try await work.value
+    }
+}
+
 struct ChannelInviteRecord: Decodable, Identifiable {
     let id: String
     let name: String
@@ -135,11 +224,8 @@ struct TeamChannelDirectorySection: View {
     let open: (String) -> Void
     var navigationRevision: () -> Int = { 0 }
     @State private var rows: [TeamDirectoryChannel] = []
-    @State private var applications: [ChannelApplication] = []
-    @State private var nextApplicationCursor: String?
-    @State private var applicationRefreshAt: Double?
+    @State private var applicationList = ChannelApplicationList()
     @State private var applicationError: LocalizedStringKey?
-    @State private var loadingApplications = false
     @State private var error: LocalizedStringKey?
     @State private var busy = false
     @State private var visibilityID: UUID?
@@ -149,6 +235,7 @@ struct TeamChannelDirectorySection: View {
     @State private var joinAttempts: [String: (generation: Int, id: String)] = [:]
 
     var body: some View {
+        let applications = applicationList.rows
         let applicationsByChannel = Dictionary(applications.compactMap { app in app.conversationId.map { ($0, app) } },
             uniquingKeysWith: { first, _ in first })
         let channelIDs = Set(rows.map(\.id))
@@ -186,9 +273,9 @@ struct TeamChannelDirectorySection: View {
                 }
             }
             if let applicationError { Text(applicationError).foregroundStyle(.red) }
-            if let cursor = nextApplicationCursor {
+            if let cursor = applicationList.nextCursor {
                 Button("teams_live_load_more") { Task { await loadOwnApplications(after: cursor) } }
-                    .disabled(loadingApplications)
+                    .disabled(applicationList.loading)
             }
             if let cursor = nextChannelId {
                 Button("teams_live_load_more") { Task { await loadMore(cursor) } }.disabled(busy)
@@ -200,14 +287,14 @@ struct TeamChannelDirectorySection: View {
             Button("teams_settings_refresh", systemImage: "arrow.clockwise") { Task { await refresh() } }.disabled(busy)
         }
         .onAppear { visibilityID = UUID() }
-        .onDisappear { visibilityID = nil; navigationTask?.cancel() }
+        .onDisappear { visibilityID = nil; navigationTask?.cancel(); applicationList.reset() }
         .task(id: "\(workspace.uid ?? ""):\(team.id):\(team.generation)") {
-            rows = []; applications = []; error = nil; nextChannelId = nil; joinAttempts = [:]
-            nextApplicationCursor = nil; applicationRefreshAt = nil; applicationError = nil
+            rows = []; error = nil; nextChannelId = nil; joinAttempts = [:]
+            applicationList.reset(); applicationError = nil
             await refresh()
         }
-        .task(id: applicationRefreshAt) {
-            guard let applicationRefreshAt else { return }
+        .task(id: applicationList.nextRefreshAt) {
+            guard let applicationRefreshAt = applicationList.nextRefreshAt else { return }
             try? await Task.sleep(for: .seconds(max(0.1, applicationRefreshAt / 1000 - Date().timeIntervalSince1970)))
             if !Task.isCancelled { await loadOwnApplications() }
         }
@@ -232,20 +319,11 @@ struct TeamChannelDirectorySection: View {
     }
 
     private func loadOwnApplications(after cursor: String? = nil) async {
-        guard let uid = workspace.uid, !loadingApplications else { return }
-        loadingApplications = true
-        defer { loadingApplications = false }
+        guard let uid = workspace.uid else { return }
         applicationError = nil
         do {
-            let page = try await workspace.channel(team: team, op: "myApplications", fields: cursor.map { ["cursor": $0] } ?? [:])
-            try Task.checkCancellation()
-            guard isCurrent(uid: uid) else { return }
-            if cursor == nil { applications = []; applicationRefreshAt = nil }
-            var ids = Set(applications.map(\.id))
-            applications += (page.applications ?? []).filter { ids.insert($0.id).inserted }
-            nextApplicationCursor = page.nextCursor
-            if let expiry = page.nextRefreshAt {
-                applicationRefreshAt = min(applicationRefreshAt ?? expiry, expiry)
+            try await applicationList.load(after: cursor, isCurrent: { isCurrent(uid: uid) }) { after in
+                try await workspace.channel(team: team, op: "myApplications", fields: after.map { ["cursor": $0] } ?? [:])
             }
         } catch is CancellationError {} catch { if isCurrent(uid: uid) { applicationError = channelError(error) } }
     }
@@ -590,10 +668,7 @@ private struct ChannelManagementForm: View {
     let authority: ChannelManagementAuthority
     let isCurrent: () -> Bool
     @State private var details: ChannelSettingsResult?
-    @State private var requests: [ChannelApplication]?
-    @State private var nextRequestCursor: String?
-    @State private var approvalsRefreshAt: Double?
-    @State private var approvalsRequest: UUID?
+    @State private var approvals = ChannelApplicationList()
     @Environment(\.scenePhase) private var scenePhase
     @State private var error: LocalizedStringKey?
     @State private var busy = false
@@ -659,8 +734,8 @@ private struct ChannelManagementForm: View {
             async let approvals: Void = loadApprovals ? loadApplications() : ()
             _ = await (details, approvals)
         }
-        .task(id: approvalsRefreshAt) {
-            guard duties.contains("approveMembers"), let approvalsRefreshAt else { return }
+        .task(id: approvals.nextRefreshAt) {
+            guard duties.contains("approveMembers"), let approvalsRefreshAt = approvals.nextRefreshAt else { return }
             try? await Task.sleep(for: .seconds(max(0.1, approvalsRefreshAt / 1000 - Date().timeIntervalSince1970)))
             if !Task.isCancelled { await loadApplications() }
         }
@@ -671,7 +746,7 @@ private struct ChannelManagementForm: View {
                 if !busy { await loadApplications() }
             }
         }
-        .onDisappear { operation?.cancel() }
+        .onDisappear { operation?.cancel(); approvals.reset() }
         .onChange(of: conversation.inviteRevision) { _, _ in inviteShared = nil }
         .onChange(of: invitePayload) { _, payload in
             if inviteAttempt?.payload != payload { inviteAttempt = nil }
@@ -766,8 +841,8 @@ private struct ChannelManagementForm: View {
     private var applications: some View {
         Section("teams_settings_duty_approve") {
             Button("teams_settings_refresh") { perform { await loadApplications() } }
-            if requests?.isEmpty == true && nextRequestCursor == nil { Text("teams_settings_no_applications") }
-            ForEach(requests ?? []) { row in
+            if approvals.pageCount > 0 && approvals.rows.isEmpty && approvals.nextCursor == nil { Text("teams_settings_no_applications") }
+            ForEach(approvals.rows) { row in
                 if let uid = row.uid {
                     VStack(alignment: .leading) {
                         Text(row.displayName ?? uid)
@@ -781,8 +856,9 @@ private struct ChannelManagementForm: View {
                     }
                 }
             }
-            if let cursor = nextRequestCursor {
+            if let cursor = approvals.nextCursor {
                 Button("teams_live_load_more") { perform { await loadApplications(after: cursor) } }
+                    .disabled(approvals.loading)
             }
         }
     }
@@ -897,20 +973,12 @@ private struct ChannelManagementForm: View {
 
     private func loadApplications(after cursor: String? = nil) async {
         guard duties.contains("approveMembers"), isCurrent() else { return }
-        let request = UUID()
-        approvalsRequest = request
         do {
-            var fields = ["conversationId": conversation.id]
-            fields["cursor"] = cursor
-            let page = try await workspace.channel(team: team, op: "applications", fields: fields)
-            try Task.checkCancellation()
-            guard isCurrent(), approvalsRequest == request else { return }
-            let previous = cursor == nil ? [] : (requests ?? [])
-            var ids = Set(previous.map(\.id))
-            requests = previous + (page.applications ?? []).filter { ids.insert($0.id).inserted }
-            nextRequestCursor = page.nextCursor
-            if cursor == nil { approvalsRefreshAt = page.nextRefreshAt }
-            else if let expiry = page.nextRefreshAt { approvalsRefreshAt = min(approvalsRefreshAt ?? expiry, expiry) }
+            try await approvals.load(after: cursor, isCurrent: isCurrent) { after in
+                var fields = ["conversationId": conversation.id]
+                fields["cursor"] = after
+                return try await workspace.channel(team: team, op: "applications", fields: fields)
+            }
         } catch is CancellationError {} catch { if isCurrent() { self.error = channelError(error) } }
     }
 

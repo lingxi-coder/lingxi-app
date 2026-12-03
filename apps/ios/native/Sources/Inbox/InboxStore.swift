@@ -178,10 +178,15 @@ final class InboxStore {
         if IsolatedSimulatorTesting.enabled,
            ProcessInfo.processInfo.environment["LINGXI_UI_TEST_INBOX_SEARCH"] == "1" {
             let now = InboxPush.now
-            cache = [("alpha", "Alpha review"), ("beta", "Beta planning")].map { id, title in
-                let ref = InboxRef(kind: .team, sourceId: "qa", conversationId: id, generation: 1)
+            let rows: [(String, String, InboxCategory, String, String)] = [
+                ("qa-alpha", FriendsLogic.chatConversationID, .friend, "dm", "Alpha review"),
+                ("qa-beta", FriendsLogic.chatConversationID, .friend, "dm", "Beta planning"),
+                ("qa", "channel", .team, "channel", "Alpha channel"),
+            ]
+            cache = rows.map { source, conversation, category, kind, title in
+                let ref = InboxRef(kind: .team, sourceId: source, conversationId: conversation, generation: 1)
                 return InboxCachedRow(
-                    row: InboxRow(key: ref.key, ref: ref, category: .team, title: title, lastActivityAt: now),
+                    row: InboxRow(key: ref.key, ref: ref, category: category, title: title, conversationKind: kind, lastActivityAt: now),
                     verifiedAt: now
                 )
             }

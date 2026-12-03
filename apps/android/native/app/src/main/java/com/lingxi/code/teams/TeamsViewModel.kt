@@ -10,11 +10,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 import java.util.UUID
@@ -25,13 +27,16 @@ data class TeamInvite(val id: String, val role: String, val expiresAt: String, v
 data class TeamDetail(val team: TeamSummary, val members: List<TeamMember>, val invites: List<TeamInvite>,
     val profile: TeamProfile? = null, val nextInviteId: String? = null, val rosterRevision: String? = null, val inviteRevision: String? = null)
 
+private fun TeamSummary.hasSameAuthority(other: TeamSummary?) =
+    other != null && id == other.id && generation == other.generation && role == other.role && duties.toSet() == other.duties.toSet()
+
 internal fun TeamSummary.hasDuty(duty: String) = role == "owner" || role == "admin" && duty in duties
 internal fun TeamSummary.sameInviteScope(other: TeamSummary) = id == other.id && generation == other.generation &&
     role == other.role && hasDuty("manageInvites") && other.hasDuty("manageInvites")
 
 data class TeamProfile(val version: Int, val description: String, val avatar: String?)
 data class TeamsState(val uid: String? = null, val teams: List<TeamSummary> = emptyList(), val detail: TeamDetail? = null,
-    val selectedId: String = "", val busy: Boolean = false, val loading: Boolean = false, val error: String? = null, val invitationLink: String = "", val loaded: Boolean = false, val loadError: String? = null,
+    val selectedId: String = "", val busy: Boolean = false, val loading: Boolean = false, val error: String? = null, val loaded: Boolean = false, val loadError: String? = null,
     val loadingInvites: Boolean = false)
 
 
@@ -132,16 +137,15 @@ class TeamsViewModel internal constructor(private val scope: CoroutineScope, pri
         // A cache or error snapshot only says "ask again": the last list stays on screen (the server remains the authority for every command).
         if (invalidated) {
             revision++; authority++
-            mutableState.update { it.copy(detail = it.detail?.copy(invites = emptyList(), nextInviteId = null), invitationLink = "", loading = true) }
+            mutableState.update { it.copy(detail = it.detail?.copy(invites = emptyList(), nextInviteId = null), loading = true) }
         }
         scheduleRefresh(refreshIndex)
     }
     fun deselect() {
         cancelInvitePage()
         stopRoster()
-        mutableState.update { it.copy(selectedId = "", detail = null, invitationLink = "") }
+        mutableState.update { it.copy(selectedId = "", detail = null) }
     }
-    fun clearInvitation() { mutableState.update { it.copy(invitationLink = "") } }
     fun clearError() { mutableState.update { it.copy(error = null) } }
     fun select(teamId: String) {
         setSelectedTeam(teamId)
@@ -149,7 +153,7 @@ class TeamsViewModel internal constructor(private val scope: CoroutineScope, pri
     }
     private fun setSelectedTeam(teamId: String) {
         cancelInvitePage()
-        mutableState.update { it.copy(selectedId = teamId, detail = null, invitationLink = "") }
+        mutableState.update { it.copy(selectedId = teamId, detail = null) }
         syncRoster()
     }
 
@@ -206,7 +210,7 @@ class TeamsViewModel internal constructor(private val scope: CoroutineScope, pri
                     val inviteStamp = (snapshot.get("inviteRevision") as? Timestamp)?.let { "${it.seconds}:${it.nanoseconds}" }
                     val detail = mutableState.value.detail
                     if (inviteStamp != detail?.inviteRevision) {
-                        mutableState.update { it.copy(detail = it.detail?.copy(invites = emptyList(), nextInviteId = null), invitationLink = "") }
+                        mutableState.update { it.copy(detail = it.detail?.copy(invites = emptyList(), nextInviteId = null)) }
                     }
                     if (stamp != detail?.rosterRevision || inviteStamp != detail?.inviteRevision) {
                         scheduleRefresh(refreshIndex = false)
@@ -228,30 +232,37 @@ class TeamsViewModel internal constructor(private val scope: CoroutineScope, pri
         refreshJob?.cancel()
         return scope.launch { delay(80); refreshNow() }.also { refreshJob = it }
     }
-    private suspend fun refreshNow() {
-        if (mutableState.value.uid == null) return
+    private suspend fun refreshNow(): Unit = supervisorScope {
+        if (mutableState.value.uid == null) return@supervisorScope
         cancelInvitePage()
         revision++; val request = revision; val expected = epoch; val selected = mutableState.value.selectedId
         val loadIndex = indexRefreshPending
+        val detailRequest = if (selected.isEmpty()) null else async { detail(call("/$selected")) }
         mutableState.update { it.copy(loading = true) }
         try {
             if (loadIndex) {
                 val list = call().getJSONArray("teams").objects().map(::summary)
-                if (request != revision || expected != epoch) return
+                if (request != revision || expected != epoch) return@supervisorScope
                 indexRefreshPending = false
-                mutableState.update { it.copy(teams = list, loadError = null, loaded = true) }
+                mutableState.update { state ->
+                    val listed = list.firstOrNull { it.id == state.selectedId }
+                    val retained = state.detail?.takeIf { it.team.hasSameAuthority(listed) }
+                    state.copy(teams = list, selectedId = listed?.id.orEmpty(), detail = retained, loadError = null, loaded = true)
+                }
                 syncRoster()
             }
-            if (selected.isNotEmpty()) {
+            if (detailRequest != null && mutableState.value.selectedId == selected) {
                 try {
-                    val value = detail(call("/$selected"))
+                    val value = detailRequest.await()
                     // Start history again at an authoritative first page after a refresh.
                     if (request == revision && expected == epoch && mutableState.value.selectedId == selected) {
-                        mutableState.update { state ->
-                            val teams = state.teams.map { team ->
-                                if (team.id == value.team.id && team.generation == value.team.generation) value.team else team
-                            }
-                            state.copy(teams = teams, detail = value, loadError = null)
+                        val listed = mutableState.value.teams.firstOrNull { it.id == selected }
+                        if (value.team.id != selected || listed?.generation != value.team.generation ||
+                            loadIndex && !value.team.hasSameAuthority(listed)) {
+                            mutableState.update { it.copy(detail = null, loadError = "STALE_MEMBERSHIP") }
+                            if (!loadIndex) scheduleRefresh(refreshIndex = true)
+                        } else mutableState.update { state ->
+                            state.copy(teams = state.teams.map { if (it.id == selected) value.team else it }, detail = value, loadError = null)
                         }
                     }
                 } catch (error: CancellationException) { throw error }
@@ -262,7 +273,7 @@ class TeamsViewModel internal constructor(private val scope: CoroutineScope, pri
                         if (code in membershipLost) {
                             stopRoster()
                             mutableState.update { it.copy(teams = it.teams.filterNot { row -> row.id == selected },
-                                selectedId = "", detail = null, invitationLink = "", loadError = code) }
+                                selectedId = "", detail = null, loadError = code) }
                             if (!loadIndex) scheduleRefresh(refreshIndex = true)
                         } else mutableState.update { it.copy(loadError = code) }
                     }
@@ -274,7 +285,10 @@ class TeamsViewModel internal constructor(private val scope: CoroutineScope, pri
                 if (loadIndex) indexRefreshPending = false
                 mutableState.update { it.copy(loadError = errorCode(error)) }
             }
-        } finally { if (request == revision && expected == epoch) mutableState.update { it.copy(loading = false) } }
+        } finally {
+            detailRequest?.cancel()
+            if (request == revision && expected == epoch) mutableState.update { it.copy(loading = false) }
+        }
     }
 
     fun loadMoreInvites(team: TeamSummary) {
@@ -300,7 +314,7 @@ class TeamsViewModel internal constructor(private val scope: CoroutineScope, pri
                 val code = errorCode(error)
                 val resetHistory = code == "ROLE_REQUIRED" || code == "INVITE_UNAVAILABLE" || code in membershipLost
                 mutableState.update {
-                    if (resetHistory) it.copy(detail = detail.copy(invites = emptyList(), nextInviteId = null), invitationLink = "", error = code)
+                    if (resetHistory) it.copy(detail = detail.copy(invites = emptyList(), nextInviteId = null), error = code)
                     else it.copy(error = code)
                 }
                 if (resetHistory) refresh()
@@ -351,8 +365,7 @@ class TeamsViewModel internal constructor(private val scope: CoroutineScope, pri
                     val detail = state.detail?.takeIf { it.team.id == input["teamId"] } ?: return@update state
                     val revoked = detail.invites.firstOrNull { it.id == input["inviteId"] } ?: return@update state
                     val invites = detail.invites.map { if (it.id == revoked.id) it.copy(revoked = true, code = "") else it }
-                    val link = state.invitationLink.takeUnless { it.isNotEmpty() && TeamInvitation.code(it) == revoked.code }.orEmpty()
-                    state.copy(detail = detail.copy(invites = invites), invitationLink = link)
+                    state.copy(detail = detail.copy(invites = invites))
                 }
                 if (authorized != authority) { refresh(); return@launch }
                 if (departingTeam != null) {
@@ -362,7 +375,6 @@ class TeamsViewModel internal constructor(private val scope: CoroutineScope, pri
                     if (!stillSelected) { refresh(); return@launch }
                     deselect()
                 }
-                result.optString("code").takeIf { it.isNotBlank() }?.let { code -> mutableState.update { it.copy(invitationLink = TeamInvitation.link(code)) } }
                 if (input["action"] in setOf("create", "join")) result.optString("teamId").takeIf { it.isNotBlank() }?.let(::setSelectedTeam)
                 onSuccess()
                 scheduleRefresh(refreshIndex = true).join()

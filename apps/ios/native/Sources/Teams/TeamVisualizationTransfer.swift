@@ -6,14 +6,15 @@ enum TeamVisualizationTransfer {
     static let maximumBytes = 50 * 1024 * 1024
     static let partBytes = 2 * 1024 * 1024
     static let editableChars = 128 * 1024
-    typealias Request = ([String: Any]) async throws -> [String: Any]
+    private static let concurrentReads = 2
+    typealias Request = @MainActor ([String: Any]) async throws -> [String: Any]
 
     struct Prepared {
         let manifest: [String: Any]
         let payload: Data
     }
 
-    private static func digest(_ data: Data) -> String {
+    nonisolated private static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -61,7 +62,15 @@ enum TeamVisualizationTransfer {
         }
     }
 
-    static func open(_ request: Request) async throws -> [String: Any] {
+    private static func encodedPart(_ index: Int, request: Request) async throws -> String {
+        try Task.checkCancellation()
+        let response = try await request(["action": "readPart", "index": index])
+        guard let encoded = response["data"] as? String else { throw TeamMessageFailure(code: "INVALID_DATA") }
+        return encoded
+    }
+
+    static func open(_ request: @escaping Request) async throws -> [String: Any] {
+        try Task.checkCancellation()
         let opened = try await request(["action": "open"])
         guard let manifest = opened["package"] as? [String: Any], let title = manifest["title"] as? String,
               let htmlBytes = manifest["htmlBytes"] as? Int, (1...maximumBytes).contains(htmlBytes),
@@ -76,18 +85,28 @@ enum TeamVisualizationTransfer {
             total += bytes
         }
         guard parts.count == (total + partBytes - 1) / partBytes else { throw TeamMessageFailure(code: "INVALID_DATA") }
-        var payload = Data()
-        payload.reserveCapacity(total)
-        for (index, expected) in parts.enumerated() {
+        var payload = Data(count: total)
+        for start in stride(from: 0, to: parts.count, by: concurrentReads) {
             try Task.checkCancellation()
-            let value = try await request(["action": "readPart", "index": index])
-            let expectedSize = min(partBytes, total - payload.count)
-            guard let encoded = value["data"] as? String, encoded.utf8.count == (expectedSize + 2) / 3 * 4,
-                  let bytes = Data(base64Encoded: encoded), bytes.count == expectedSize, digest(bytes) == expected else {
-                throw TeamMessageFailure(code: "INVALID_DATA")
+            try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+                for index in start..<min(start + concurrentReads, parts.count) {
+                    let offset = index * partBytes, size = min(partBytes, total - offset), expected = parts[index]
+                    group.addTask {
+                        let encoded = try await encodedPart(index, request: request)
+                        try Task.checkCancellation()
+                        guard encoded.utf8.count == (size + 2) / 3 * 4,
+                              let bytes = Data(base64Encoded: encoded), bytes.count == size, digest(bytes) == expected else {
+                            throw TeamMessageFailure(code: "INVALID_DATA")
+                        }
+                        return (offset, bytes)
+                    }
+                }
+                for try await (offset, bytes) in group {
+                    payload.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
+                }
             }
-            payload.append(bytes)
         }
+        try Task.checkCancellation()
         guard let html = String(data: payload[..<htmlBytes], encoding: .utf8),
               !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw TeamMessageFailure(code: "INVALID_DATA")

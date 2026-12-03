@@ -3,13 +3,14 @@ import type { VisualizationBundle, VisualizationScope } from './visualization.js
 export const visualizationPackageBytes = 50 * 1024 * 1024;
 export const visualizationPartBytes = 2 * 1024 * 1024;
 export const editableVisualizationChars = 128 * 1024;
+const concurrentReads = 2;
 const maxParts = Math.ceil(visualizationPackageBytes / visualizationPartBytes);
 const hash = /^[a-f0-9]{64}$/u;
 const assetName = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$/u;
 const base64 = /^[A-Za-z0-9+/]*={0,2}$/u;
 const mimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'text/css', 'text/javascript']);
 
-type Request = <T>(body: Record<string, unknown>) => Promise<T>;
+type Request = <T>(body: Record<string, unknown>, signal?: AbortSignal) => Promise<T>;
 
 export type VisualizationPackage = {
   title: string;
@@ -112,19 +113,34 @@ function packageSize(value: VisualizationPackage): number {
 }
 
 export async function openVisualization(request: Request, signal?: AbortSignal): Promise<{ bundle: VisualizationBundle; state: unknown }> {
-  const opened = await request<{ package: VisualizationPackage; state: unknown }>({ action: 'open' });
+  signal?.throwIfAborted();
+  const opened = await request<{ package: VisualizationPackage; state: unknown }>({ action: 'open' }, signal);
+  signal?.throwIfAborted();
   const info = opened.package;
   const bytes = new Uint8Array(packageSize(info));
-  for (let index = 0; index < info.parts.length; index++) {
-    signal?.throwIfAborted();
-    const { data } = await request<{ data: string }>({ action: 'readPart', index });
+  const cancelParts = new AbortController();
+  const readSignal = signal ? AbortSignal.any([signal, cancelParts.signal]) : cancelParts.signal;
+  const readPart = async (index: number) => {
+    readSignal.throwIfAborted();
+    const { data } = await request<{ data: string }>({ action: 'readPart', index }, readSignal);
+    readSignal.throwIfAborted();
     const offset = index * visualizationPartBytes, size = Math.min(visualizationPartBytes, bytes.length - offset);
     if (typeof data !== 'string' || data.length !== Math.ceil(size / 3) * 4) throw new Error('INVALID_DATA');
     const chunk = fromBase64(data);
     if (chunk.length !== size || await sha256(chunk.buffer) !== info.parts[index]) throw new Error('INVALID_DATA');
+    readSignal.throwIfAborted();
     bytes.set(chunk, offset);
+  };
+  try {
+    for (let first = 0; first < info.parts.length; first += concurrentReads) {
+      const count = Math.min(concurrentReads, info.parts.length - first);
+      await Promise.all(Array.from({ length: count }, (_, offset) => readPart(first + offset)));
+    }
+  } catch (error) {
+    cancelParts.abort(error);
+    throw error;
   }
-  signal?.throwIfAborted();
+  readSignal.throwIfAborted();
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const html = decoder.decode(bytes.subarray(0, info.htmlBytes));
   if (!html.trim()) throw new Error('INVALID_DATA');

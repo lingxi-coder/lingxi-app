@@ -154,7 +154,7 @@ final class TeamHeldRepliesTests: XCTestCase {
 
     func testTheCardOfABotCountsTheRepliesThatStillWaitAndTheListGroupsThemByChat() throws {
         var ended = try row(4); ended.ended = "REPLY_APPROVED"
-        let list = TeamHeldList(status: .ready, rows: [try row(6, chat: "chat_0002", title: "Trip"), try row(5), ended, try row(2, chat: "chat_0003", title: nil), try row(1)], error: nil, now: start + 3500 + 10 * minute)
+        let list = TeamHeldList(status: .ready, rows: [try row(6, chat: "chat_0002", title: "Trip"), try row(5), ended, try row(2, chat: "chat_0003", title: nil), try row(1, title: "Previous title")], error: nil, now: start + 3500 + 10 * minute)
         XCTAssertEqual(TeamHeldRules.waiting(list), 2, "the ones whose time is up and the one that ended do not wait: only the two newest are still within their ten minutes")
         XCTAssertEqual(TeamHeldRules.waiting(TeamHeldList(status: .ready, rows: list.rows, error: nil, now: start)), 4, "the ended one does not wait however much time is left")
         XCTAssertEqual(TeamHeldRules.waiting(TeamHeldList()), 0)
@@ -435,9 +435,13 @@ final class TeamHeldRepliesTests: XCTestCase {
         XCTAssertEqual(TeamHeldRules.waiting(list.list), 0)
         let empty = Service([])
         let waited = Collected<Double>()
-        let (quiet, _) = board(empty, now: clock, sleep: { seconds in waited.add(seconds); if waited.all.count > 1 { throw CancellationError() } })
+        let (quiet, publications) = board(empty, now: clock, sleep: { seconds in waited.add(seconds); if waited.all.count > 1 { throw CancellationError() } })
+        await quiet.load()
+        XCTAssertEqual(publications.all.count, 1, "the first empty response must reach the screen")
         await quiet.keepTime()
-        XCTAssertEqual(waited.all, [30, 30]); XCTAssertEqual(empty.reads, 0, "with nothing to wait for, the time is kept and nothing is read")
+        XCTAssertEqual(waited.all, [30, 30])
+        XCTAssertEqual(empty.reads, 1)
+        XCTAssertEqual(publications.all.count, 1, "an empty countdown publishes no updates")
     }
 
     // MARK: The words

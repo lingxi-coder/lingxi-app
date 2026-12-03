@@ -3,6 +3,7 @@ import { parseMentionEntities } from './mentions.js';
 import { isResourceRef } from './dataset-resource.js';
 import { parseVisualization } from './visualization.js';
 import type { DocumentData, Firestore, FirestoreError } from 'firebase/firestore';
+import type { FirestoreReads } from './firestore-reads.js';
 import { ATTACHMENT_TYPES, type MessageAttachment } from './attachments.js';
 import { decodeBotScopes } from './bot-scope.js';
 import { HUMAN_MENTION_MODES, MAX_REPLIES_LIMIT } from './execution-validation.js';
@@ -12,7 +13,7 @@ import type { TeamRosterSnapshot } from './index.js';
 import { listenWithRetry, retryableFirestoreError } from './firestore-listener.mjs';
 
 /** Membership commands stamp this one document alongside their roster changes. */
-export function watchFirestoreTeamRoster(sdk: Pick<typeof import('firebase/firestore'), 'doc' | 'onSnapshot'>, db: Firestore, teamId: string,
+export function watchFirestoreTeamRoster(sdk: Pick<FirestoreReads, 'doc' | 'onSnapshot'>, db: Firestore, teamId: string,
   next: (snapshot: TeamRosterSnapshot) => void): () => void {
   let verified = false;
   const ref = sdk.doc(db, 'teams', teamId, 'signals', 'membership');
@@ -164,7 +165,7 @@ function membershipLease(uid:string,scope:MessageScope,verifiedAt?:number) {
 }
 
 /** One history read. beforeSeq is exclusive; change-log snapshots independently handle edits to returned rows. */
-export async function readFirestoreMessagePage(sdk:typeof import('firebase/firestore'),db:Firestore,scope:MessageScope,conversationId:string,beforeSeq:number,uid?:string):Promise<TeamMessage[]> {
+export async function readFirestoreMessagePage(sdk:FirestoreReads,db:Firestore,scope:MessageScope,conversationId:string,beforeSeq:number,uid?:string):Promise<TeamMessage[]> {
   if(![scope.teamId,conversationId].every(id=>/^[A-Za-z0-9_-]{1,128}$/u.test(id)) || !Number.isSafeInteger(beforeSeq) || beforeSeq<=0) throw invalidData();
   const member=uid?sdk.doc(db,'teams',scope.teamId,'members',uid):undefined;
   const confirm=async()=>{
@@ -181,7 +182,7 @@ export async function readFirestoreMessagePage(sdk:typeof import('firebase/fires
   return page.docs.map(doc=>firestoreMessage(doc.id,doc.data())).reverse();
 }
 
-function recentMessagesQuery(sdk: typeof import('firebase/firestore'), db: Firestore, scope: MessageScope, id: string) {
+function recentMessagesQuery(sdk: FirestoreReads, db: Firestore, scope: MessageScope, id: string) {
   return sdk.query(sdk.collection(db, 'teams', scope.teamId, 'conversations', id, 'messages'), sdk.orderBy('seq', 'desc'), sdk.limit(50));
 }
 
@@ -193,7 +194,7 @@ function decodePostStats(value: unknown): PostStats | undefined {
 }
 
 /** Visible posts listen to aggregate changes independently of the chat edit and unread cursors. */
-function watchPostStats(sdk: typeof import('firebase/firestore'), db: Firestore, uid: string, scope: MessageScope,
+function watchPostStats(sdk: FirestoreReads, db: Firestore, uid: string, scope: MessageScope,
   conversationId: string, postId: string, next: (snapshot: MessageSnapshot) => void, isCurrent: () => boolean): () => void {
   let stopPost: (() => void) | undefined, stopViewer: (() => void) | undefined, active = true;
   let stats: PostStats | undefined, reaction: { liked: boolean; revision: number } | undefined;
@@ -224,13 +225,13 @@ function watchPostStats(sdk: typeof import('firebase/firestore'), db: Firestore,
 }
 
 /** Warm only the SDK cache. The selected conversation watcher still owns message and read snapshots. */
-export function prefetchFirestoreMessages(sdk: typeof import('firebase/firestore'), db: Firestore, scope: MessageScope, id: string): () => void {
+export function prefetchFirestoreMessages(sdk: FirestoreReads, db: Firestore, scope: MessageScope, id: string): () => void {
   // The short-lived listener also lets a click reuse the same live query while it is still subscribed.
   return sdk.onSnapshot(recentMessagesQuery(sdk, db, scope, id), () => {}, () => {});
 }
 
 /** SDK snapshots are the only ordinary-message read path, including offline reads. */
-export function watchFirestoreMessages(sdk: typeof import('firebase/firestore'), db: Firestore, uid: string, scope: MessageScope, conversationId: string,
+export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: string, scope: MessageScope, conversationId: string,
   next: (snapshot: MessageSnapshot) => void, isCurrent: () => boolean, postId?: string): () => void {
   if (postId) return watchPostStats(sdk, db, uid, scope, conversationId, postId, next, isCurrent);
   const { collection, doc, onSnapshot, orderBy, query, where } = sdk;

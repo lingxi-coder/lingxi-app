@@ -24,9 +24,9 @@ export function TeamProfilePanel({ controller, workspace, snapshot, locale, inDi
   renderAvatar, status, onAddFriend, onInviteFriends }: TeamProfilePanelProps) {
   const t = useTeamsText(locale);
   const { team, uid, directory } = snapshot;
-  const section = controller.target?.scope === 'team' ? controller.target.section : undefined;
+  const { section, revision } = controller.teamRequest ?? {};
   const [override, setOverride] = useState<{ revision: number | undefined; managing: boolean }>();
-  const managing = override && override.revision === controller.revision
+  const managing = override && override.revision === revision
     ? override.managing : section !== undefined;
   const canManage = TEAM_DUTIES.some(duty => hasTeamDuty(snapshot.detail?.team ?? team, duty));
   const visible = controller.open && controller.scope === 'team';
@@ -46,14 +46,14 @@ export function TeamProfilePanel({ controller, workspace, snapshot, locale, inDi
 
   function setManaging(next: boolean) {
     moveFocus.current = true;
-    setOverride({ revision: controller.revision, managing: next });
+    setOverride({ revision, managing: next });
   }
 
   if (!team) return null;
   if (showManagement) return <div ref={panel}>
     <button ref={backButton} type="button" className="tw-link tw-settings-back" onClick={() => setManaging(false)}>{t('tw_back_profile')}</button>
     <TeamSettingsPage embedded inDialog={inDialog} visible={visible} workspace={workspace} snapshot={snapshot} locale={locale}
-      initialSection={section} sectionRequest={controller.revision} vertical={vertical} renderAvatar={renderAvatar}
+      initialSection={section} sectionRequest={revision} vertical={vertical} renderAvatar={renderAvatar}
       status={status} botsOnly={!canManage} onClose={() => setManaging(false)}
       onOpenChat={() => controller.finishNavigation(workspace.getSnapshot().selectedConversationId)}
       onAddFriend={onAddFriend} onInviteFriends={onInviteFriends} />

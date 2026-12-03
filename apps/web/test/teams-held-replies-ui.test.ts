@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { TeamsWorkspace } from '../../../packages/teams/workspace';
 import type { HeldReply, HeldReplyDecision, SharedBotCard } from '../../../packages/teams/execution';
 import {
-  HELD_REPLY_ENDED, HELD_TICK_MS, HeldRepliesBoard, REPLY_NOT_POSTED, heldEdit, heldReplyBots, placeHeld, readHeldRepliesOf, type HeldBotReply, type HeldRow, type HeldView,
+  HELD_REPLY_ENDED, HELD_TICK_MS, HeldRepliesBoard, REPLY_NOT_POSTED, groupHeldByChat, heldEdit, heldReplyBots, placeHeld, readHeldRepliesOf, type HeldBotReply, type HeldRow, type HeldView,
 } from '../../../packages/teams/held-replies';
 import type { MessageCommand, TeamConversation } from '../../../packages/teams/messages';
 import { FakeTeams, botCard, conversation, memoryStorage, team, until } from './support/fakeTeams';
@@ -66,6 +66,16 @@ test('a reply sits with its task when the Chat lists the task; a reply nobody as
   assert.deepEqual([...placed.byTask.keys()].sort(), ['t-asked-listed', 't-unasked-listed']);
   assert.deepEqual(placed.orphans.map(item => item.reply.taskId), ['t-old', 't-new'], 'the stream reads oldest first; a reply whose task is not listed yet is not shown as a row of its own');
   assert.deepEqual(placeHeld([], new Set()), { byTask: new Map(), orphans: [] });
+});
+
+test('held replies group by first appearance and retain the newest title and order within each chat', () => {
+  const row = (taskId: string, conversationId: string, conversationTitle?: string): HeldRow =>
+    ({ reply: heldBot({ taskId, conversationId, conversationTitle }), busy: undefined, error: undefined, ended: undefined });
+  const newest = row('new', 'one'), second = row('other', 'two', 'Planning'), oldest = row('old', 'one', 'Previous title');
+  assert.deepEqual(groupHeldByChat([newest, second, oldest], 'Untitled'), [
+    { id: 'one', title: 'Untitled', rows: [newest, oldest] },
+    { id: 'two', title: 'Planning', rows: [second] },
+  ]);
 });
 
 test('the replies of several Bots are read for each of them, tagged with the Bot they came from, newest first; a Bot that is not theirs adds nothing, and any other failure is the failure', async () => {
@@ -236,6 +246,33 @@ test('the time moves on every 30 seconds, and the list is read again when the fi
   assert.equal(list.current.rows.find(item => item.reply.taskId === 'second')!.ended, undefined);
   list.close();
   const after = views.length; context.mock.timers.tick(10 * HELD_TICK_MS); await flush(); assert.equal(views.length, after, 'a closed list keeps no time');
+});
+
+test('an idle held board skips renders and a timer-aligned final expiry still refreshes once', async context => {
+  const start = Date.UTC(2026, 10, 25, 9);
+  context.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: start });
+  const { board: list, state, views } = board([]);
+  list.start();
+  try {
+    await list.load();
+    const firstEmpty = views.length;
+    assert.equal(list.current.status, 'ready');
+    context.mock.timers.tick(HELD_TICK_MS);
+    assert.equal(views.length, firstEmpty);
+    state.replies = [heldBot({ expiresAt: start + 2 * HELD_TICK_MS })];
+    await list.load();
+    const rows = list.current.rows;
+    state.replies = [];
+    context.mock.timers.tick(HELD_TICK_MS);
+    assert.equal(list.current.rows, rows);
+    context.mock.timers.tick(500);
+    await flush();
+    assert.equal(state.reads, 3);
+    assert.equal(list.current.rows[0]?.ended, 'REPLY_EXPIRED');
+    const ended = views.length;
+    context.mock.timers.tick(3 * HELD_TICK_MS);
+    assert.equal(views.length, ended);
+  } finally { list.close(); }
 });
 
 // ───────────────────────────── on screen ─────────────────────────────

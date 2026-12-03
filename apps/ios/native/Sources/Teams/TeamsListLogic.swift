@@ -119,13 +119,22 @@ enum TeamsListLogic {
                           nameOf: { memberName($0, members, uid, strings) }, botNameOf: { cardFor($0, bots)?.name })
     }
 
-    static func conversationLabels(_ conversations: [TeamMessageConversation], members: [TeamMember], uid: String,
-                                   bots: [TeamBotCard], strings: TeamsListStrings) -> [String: String] {
-        guard !conversations.isEmpty else { return [:] }
-        let memberNames = Dictionary(members.map { ($0.uidBytes, $0.displayName) }, uniquingKeysWith: { first, _ in first })
-        let botNames = Dictionary(bots.map { ($0.sharedBotId, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let nameOf: (String) -> String = { displayName(memberNames[Data($0.utf8)], id: $0, uid: uid, strings: strings) }
-        let botNameOf: (String?) -> String? = { $0.flatMap { botNames[$0] } }
+    struct Roster {
+        private let memberNames: [Data: String]
+        private let botsByID: [String: TeamBotCard]
+
+        init(members: [TeamMember], bots: [TeamBotCard]) {
+            memberNames = Dictionary(members.lazy.map { ($0.uidBytes, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+            botsByID = Dictionary(bots.lazy.map { ($0.sharedBotId, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+
+        func memberName(_ id: String) -> String? { memberNames[Data(id.utf8)] }
+        func bot(_ id: String?) -> TeamBotCard? { id.flatMap { botsByID[$0] } }
+    }
+
+    static func conversationLabels(_ conversations: [TeamMessageConversation], roster: Roster, uid: String, strings: TeamsListStrings) -> [String: String] {
+        let nameOf: (String) -> String = { displayName(roster.memberName($0), id: $0, uid: uid, strings: strings) }
+        let botNameOf: (String?) -> String? = { roster.bot($0)?.name }
         return Dictionary(conversations.map { conversation in
             (conversation.id, conversationLabel(conversation, uid: uid, strings: strings, nameOf: nameOf, botNameOf: botNameOf))
         }, uniquingKeysWith: { first, _ in first })
@@ -152,12 +161,24 @@ enum TeamsListLogic {
 
     /// Everyone in a conversation as avatar identities: other people, then Bots, then the viewer.
     static func conversationParticipants(_ conversation: TeamMessageConversation, members: [TeamMember], bots: [TeamBotCard], uid: String, strings: TeamsListStrings) -> [TeamIdentity] {
+        conversationParticipants(conversation, uid: uid, strings: strings, nameOf: { memberName($0, members, uid, strings) }, botFor: { cardFor($0, bots) })
+    }
+
+    static func conversationParticipants(_ conversation: TeamMessageConversation, roster: Roster, uid: String, strings: TeamsListStrings) -> [TeamIdentity] {
+        conversationParticipants(conversation, uid: uid, strings: strings,
+                                 nameOf: { displayName(roster.memberName($0), id: $0, uid: uid, strings: strings) },
+                                 botFor: { roster.bot($0) })
+    }
+
+    private static func conversationParticipants(_ conversation: TeamMessageConversation, uid: String, strings: TeamsListStrings,
+                                                 nameOf: (String) -> String, botFor: (String) -> TeamBotCard?) -> [TeamIdentity] {
         let people = userIds(conversation).map {
-            TeamIdentity(kind: .user, id: $0, name: memberName($0, members, uid, strings), isSelf: $0.utf8.elementsEqual(uid.utf8))
+            TeamIdentity(kind: .user, id: $0, name: nameOf($0), isSelf: $0.utf8.elementsEqual(uid.utf8))
         }
         let robots = conversation.participants.filter { $0.hasPrefix("shared_bot:") }.map { key -> TeamIdentity in
-            let card = cardFor(String(key.dropFirst(11)), bots)
-            return TeamIdentity(kind: .bot, id: card?.sharedBotId ?? String(key.dropFirst(11)), name: [card?.name ?? "", strings.bot].first { !$0.isEmpty } ?? strings.bot, isSelf: false)
+            let id = String(key.dropFirst(11))
+            let card = botFor(id)
+            return TeamIdentity(kind: .bot, id: card?.sharedBotId ?? id, name: [card?.name ?? "", strings.bot].first { !$0.isEmpty } ?? strings.bot, isSelf: false)
         }
         return people.filter { !$0.isSelf } + robots + people.filter(\.isSelf)
     }
@@ -270,10 +291,11 @@ enum TeamsListLogic {
             .map { trim(String(String.UnicodeScalarView($0))) }
             .filter { !$0.isEmpty }
         if parts.isEmpty || parts.count != names.count { return false }
-        var rest = names
+        var remaining: [String: Int] = [:]
+        for name in names { remaining[name, default: 0] += 1 }
         for part in parts {
-            guard let index = rest.firstIndex(of: part) else { return false }
-            rest.remove(at: index)
+            guard let count = remaining[part], count > 0 else { return false }
+            remaining[part] = count - 1
         }
         return true
     }

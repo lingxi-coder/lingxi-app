@@ -549,7 +549,7 @@ private struct TeamInlinePicture: View {
         }
         .accessibilityHidden(true)
         .task(id: file.attachmentId) {
-            if let known = model.pictures.object(forKey: file.attachmentId as NSString) { image = known; return }
+            if let known = model.pictures.image(for: file.attachmentId) { image = known; return }
             guard let data = try? await model.download(file) else {
                 failed = !Task.isCancelled; return
             }
@@ -562,7 +562,7 @@ private struct TeamInlinePicture: View {
             }
             guard !Task.isCancelled else { return }
             guard let small = thumbnail else { failed = true; return }
-            model.pictures.setObject(small, forKey: file.attachmentId as NSString)
+            model.pictures.store(small, for: file.attachmentId)
             image = small
         }
     }

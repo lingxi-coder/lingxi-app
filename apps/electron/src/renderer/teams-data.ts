@@ -1,5 +1,5 @@
 import { createDesktopHistoryReader } from '../main/teams/historyPage.js';
-import * as firestore from 'firebase/firestore';
+import * as firestore from './teams-firestore-reads.js';
 import { deleteApp, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, initializeAuth, browserLocalPersistence, signInWithCustomToken, signOut } from 'firebase/auth';
 import { connectFirestoreEmulator, initializeFirestore, persistentLocalCache, persistentSingleTabManager, terminate } from 'firebase/firestore';

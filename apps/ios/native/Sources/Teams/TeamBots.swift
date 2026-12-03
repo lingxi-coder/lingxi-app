@@ -102,7 +102,8 @@ enum TeamBotMemberRules {
         return cards.lazy.filter { targets.contains($0.sharedBotId) }.compactMap(\.newRequestBlock).first { !(waitsForHost && $0 == .offline) }
     }
     static func validatedCards(_ incoming: [TeamBotCard], previous: [TeamBotCard], now: Double) -> [TeamBotCard] {
-        incoming.map { card in card.preservingAdmission(from: previous.first { $0.sharedBotId == card.sharedBotId }, now: now) }
+        let previousById = Dictionary(previous.lazy.map { ($0.sharedBotId, $0) }, uniquingKeysWith: { first, _ in first })
+        return incoming.map { card in card.preservingAdmission(from: previousById[card.sharedBotId], now: now) }
     }
     /// Preserve only known refusals on read failure; this grants no use permission to cards that used to be unavailable.
     static func failedValidation(_ cards: [TeamBotCard]) -> [TeamBotCard] {

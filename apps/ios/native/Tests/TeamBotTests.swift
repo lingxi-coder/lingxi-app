@@ -454,6 +454,16 @@ final class TeamBotMemberEntryTests: XCTestCase {
         XCTAssertEqual(TeamBotMemberRules.nextStatusRefresh([legacy, legacyOffline], now: 4000), 5000)
     }
 
+    func testRefreshedCardsKeepIncomingOrderAndFirstPreviousRefusalForDuplicateIDs() throws {
+        let maintenance = try card(["availability": "maintenance", "statusExpiresAt": 2000])
+        let offline = try card(["availability": "offline", "statusExpiresAt": 2000])
+        let unknown = try card(["availability": "unverified"])
+        let other = try card(["sharedBotId": "other", "availability": "unverified"])
+        let result = TeamBotMemberRules.validatedCards([other, unknown, unknown], previous: [maintenance, offline], now: 1500)
+        XCTAssertEqual(result.map(\.sharedBotId), [other.sharedBotId, unknown.sharedBotId, unknown.sharedBotId])
+        XCTAssertEqual(result.map(\.newRequestBlock), [nil, .maintenance, .maintenance])
+    }
+
     func testKnownRefusalRemainsBlockedDuringPendingAndFailedRefreshUntilFreshReady() throws {
         for state in ["paused", "offline", "maintenance", "quota_exhausted"] {
             let known = try card(["availability": state, "statusExpiresAt": 2000])

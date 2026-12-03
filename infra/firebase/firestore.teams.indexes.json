@@ -33,6 +33,23 @@
       ]
     },
     {
+      "collectionGroup": "heldReplies",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "sharedBotId", "order": "ASCENDING" },
+        { "fieldPath": "expiresAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "heldReplies",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "sharedBotId", "order": "ASCENDING" },
+        { "fieldPath": "conversationId", "order": "ASCENDING" },
+        { "fieldPath": "expiresAt", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "sharedBots",
       "queryScope": "COLLECTION",
       "fields": [

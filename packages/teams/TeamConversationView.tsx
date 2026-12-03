@@ -22,9 +22,10 @@ import { DatasetConversationPicker, SharedDatasetCard } from './DatasetConversat
 import { DatasetPageCard, DatasetPagePublisher } from './DatasetPage.js';
 import { MessageFiles } from './MessageFiles';
 import { PostActions } from './PostActions';
+import { retainPostPages, updatePost, type CachedPostPage, type PostPage } from './post-history.js';
 import type { MessageAttachment } from './attachments.js';
 import { executionCommand, visibleTaskMessageIds } from './execution.js';
-import { channelWriteScope, createsMessage, pendingPayload, reconcileMessage, rememberTranscriptChanges, type TeamConversation, type TeamMessage,
+import { channelWriteScope, createsMessage, pendingPayload, rememberTranscriptChanges, type TeamConversation, type TeamMessage,
   type TranscriptChanges, type VisiblePendingMessage } from './messages.js';
 import { ArtifactButton, BotRun } from './BotRunCards';
 import { VisualizationComposer } from './VisualizationComposer.js';
@@ -161,27 +162,6 @@ export function CreationBanner({ workspace, snapshot, locale }: { workspace: Tea
 
 type Pane = TeamConversationViewProps & { conversation: TeamConversation; model: NonNullable<TeamsSnapshot['messaging']>; team: NonNullable<TeamsSnapshot['team']> };
 
-type PostPage = { root: TeamMessage; replies: TeamMessage[]; next: number | null };
-
-function updatePost(page: PostPage, changes: TranscriptChanges): PostPage | undefined {
-  const root = reconcileMessage(page.root, changes);
-  if (!root) return;
-  let changed = root !== page.root;
-  const replies = new Map(page.replies.map(reply => [reply.id, reply]));
-  const first = page.replies[0]?.seq ?? 0;
-  for (const [id, message] of changes) {
-    const prior = replies.get(id);
-    if (!message) {
-      if (replies.delete(id)) changed = true;
-    } else if (message.postId === root.id && message !== prior
-        && (prior ? prior.changeSeq <= message.changeSeq : message.seq >= first)) {
-      replies.set(id, message);
-      changed = true;
-    }
-  }
-  return changed ? { ...page, root, replies: [...replies.values()].sort((a, b) => a.seq - b.seq) } : page;
-}
-
 function ConversationPane({ workspace, snapshot, conversation, model, team, detailsOpen, onToggleDetails, onOpenConversationSettings, panelId, renderAvatar, renderMarkdown, locale, now, friend, onBack, sharedPostId, onExitPost, covered = false }: Pane): ReactElement {
   const notifications = useContext(NotificationsContext);
   const t = useTeamsText(locale);
@@ -199,16 +179,48 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
   }, [now, channel]);
   const minute = now === undefined ? (channel ? currentMinute : Math.floor(Date.now() / 60000)) : Math.floor(Number(now) / 60000);
-  const [threadPages, setThreadPages] = useState<Record<string, PostPage>>({});
+  const [threadPages, setThreadPages] = useState(() => new Map<string, CachedPostPage>());
   const [threadLoading, setThreadLoading] = useState(new Set<string>());
-  const threadRequests = useRef(new Map<string, TranscriptChanges>());
+  const threadRequests = useRef(new Map<string, { changes: TranscriptChanges; controller: AbortController }>());
+  const cancelPostReads = useCallback(() => {
+    for (const { controller } of threadRequests.current.values()) controller.abort();
+    threadRequests.current.clear();
+  }, []);
+  useEffect(() => cancelPostReads, [cancelPostReads]);
   const openThreads = useRef(new Set<string>());
   const reloadingThreads = useRef(new Set<string>());
+  const trimPostPages = useCallback((pages: Map<string, CachedPostPage>) =>
+    retainPostPages(pages, openThreads.current, model.state.threads[conversation.id]?.messages ?? [], sharedPostId),
+  [model, conversation.id, sharedPostId]);
   const recordThreadOpen = useCallback((id: string, open: boolean) => {
-    if (open) openThreads.current.add(id);
-    else { openThreads.current.delete(id); reloadingThreads.current.delete(id); }
-  }, []);
-  const postEpoch = useRef(0);
+    if (open) { openThreads.current.add(id); return; }
+    reloadingThreads.current.delete(id);
+    if (!openThreads.current.delete(id)) return;
+    setThreadPages(previous => {
+      const page = previous.get(id);
+      if (!page) return previous;
+      const recent = new Map(previous);
+      recent.delete(id);
+      recent.set(id, page);
+      return trimPostPages(recent);
+    });
+  }, [trimPostPages]);
+  useEffect(() => {
+    if (!openThreads.current.size) return;
+    const present = new Set<string>();
+    for (const message of messages) {
+      present.add(message.id);
+      if (message.postId) present.add(message.postId);
+    }
+    let retired = false;
+    for (const id of openThreads.current) {
+      if (id === sharedPostId || present.has(id)) continue;
+      openThreads.current.delete(id);
+      reloadingThreads.current.delete(id);
+      retired = true;
+    }
+    if (retired) setThreadPages(trimPostPages);
+  }, [messages, sharedPostId, trimPostPages]);
   const [threadErrors, setThreadErrors] = useState(new Set<string>());
   const [startId, setStartId] = useState<string>();
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -254,7 +266,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const visible = useMemo(() => messages.slice(start), [messages, start]);
   const byId = useMemo(() => {
     const indexed = new Map<string, TeamMessage>();
-    for (const page of Object.values(threadPages)) {
+    for (const page of threadPages.values()) {
       indexed.set(page.root.id, page.root);
       for (const reply of page.replies) indexed.set(reply.id, reply);
     }
@@ -290,54 +302,63 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const rows = useMemo(() => buildStreamRows(outgoing.size ? [...visible, ...Array.from(outgoing.values(), value => value.message)] : visible,
     { lastReadSeq: conversation.lastReadSeq, uid, locale: tag, now: minute * 60_000 }), [visible, outgoing, conversation.lastReadSeq, uid, tag, minute]);
   const loadPost = useCallback(async (postId: string, older = false) => {
-    if (threadRequests.current.has(postId) || (!older && threadPages[postId])) return;
-    const epoch = postEpoch.current, changes: TranscriptChanges = new Map();
-    threadRequests.current.set(postId, changes);
+    const cached = threadPages.get(postId);
+    if (threadRequests.current.has(postId) || (!older && cached && !cached.rootOnly)) return;
+    const changes: TranscriptChanges = new Map();
+    const controller = new AbortController();
+    threadRequests.current.set(postId, { changes, controller });
     setThreadLoading(new Set(threadRequests.current.keys()));
     setThreadErrors(previous => new Set([...previous].filter(id => id !== postId)));
-    const before = older ? threadPages[postId]?.next ?? undefined : undefined;
+    const before = older ? cached?.next ?? undefined : undefined;
     try {
       const page = await workspace.api.messages<PostPage>({
         action: 'postHistory', teamId: team.id, generation: team.generation, conversationId: conversation.id, postId, ...(before !== undefined ? { before } : {}),
-      });
-      if (postEpoch.current !== epoch) return;
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       setThreadPages(previous => {
-        const prior = before !== undefined ? previous[postId] : undefined;
+        const prior = before !== undefined ? previous.get(postId) : undefined;
         const root = prior && prior.root.changeSeq > page.root.changeSeq ? prior.root : page.root;
         const updated = updatePost({ ...page, root, replies: [...page.replies, ...(prior?.replies ?? [])] }, changes);
         if (!updated) return previous;
-        return { ...previous, [postId]: updated };
+        const pages = new Map(previous);
+        pages.delete(postId);
+        pages.set(postId, updated);
+        return trimPostPages(pages);
       });
     } catch {
-      if (postEpoch.current === epoch) setThreadErrors(previous => new Set(previous).add(postId));
+      if (!controller.signal.aborted) setThreadErrors(previous => new Set(previous).add(postId));
     } finally {
-      threadRequests.current.delete(postId);
-      setThreadLoading(new Set(threadRequests.current.keys()));
+      if (threadRequests.current.get(postId)?.controller === controller) {
+        threadRequests.current.delete(postId);
+        setThreadLoading(new Set(threadRequests.current.keys()));
+      }
     }
-  }, [threadPages, workspace.api, team.id, team.generation, conversation.id]);
+  }, [threadPages, workspace.api, team.id, team.generation, conversation.id, trimPostPages]);
   useEffect(() => model.onTranscriptChanged(change => {
     if (change.conversationId !== conversation.id) return;
     if (change.rebase) {
-      postEpoch.current++;
+      cancelPostReads();
+      setThreadLoading(new Set());
       reloadingThreads.current = new Set(openThreads.current);
-      setThreadPages({});
+      setThreadPages(new Map());
       setThreadErrors(new Set());
       return;
     }
-    for (const changes of threadRequests.current.values()) rememberTranscriptChanges(changes, change);
+    for (const { changes } of threadRequests.current.values()) rememberTranscriptChanges(changes, change);
     const changes: TranscriptChanges = new Map();
     rememberTranscriptChanges(changes, change);
     if (changes.size) setThreadPages(previous => {
-      let changed = false;
-      const updated: Record<string, PostPage> = {};
-      for (const [id, page] of Object.entries(previous)) {
+      let updated = previous;
+      for (const [id, page] of previous) {
         const next = updatePost(page, changes);
-        if (next !== page) changed = true;
-        if (next) updated[id] = next;
+        if (next === page) continue;
+        if (updated === previous) updated = new Map(previous);
+        if (next) updated.set(id, next);
+        else updated.delete(id);
       }
-      return changed ? updated : previous;
+      return trimPostPages(updated);
     });
-  }), [model, conversation.id]);
+  }), [model, conversation.id, cancelPostReads, trimPostPages]);
   useEffect(() => {
     if (snapshot.offline) return;
     let remaining = 4 - threadRequests.current.size;
@@ -366,7 +387,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         replies.set(row.message.postId, thread);
       }
     }
-    for (const [id, page] of Object.entries(threadPages)) {
+    for (const [id, page] of threadPages) {
       const loaded = replies.get(id) ?? [];
       const byId = new Map(page.replies.map(message => [message.id, { type: 'message' as const, key: message.id, message, grouped: false }]));
       for (const row of loaded) {
@@ -391,7 +412,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       if (date) timeline.push({ ...date, key: date.key + ':' + row.key });
       if (unread) timeline.push(unread);
       if (id) {
-        const root = threadPages[id]?.root;
+        const root = threadPages.get(id)?.root;
         timeline.push(root ? { type: 'message', key: 'message:' + root.id, message: root, grouped: false } : { type: 'missingPost', key: id, postId: id });
         shown.add(id);
       } else timeline.push(followedReply && row.grouped ? { ...row, grouped: false } : row);
@@ -693,14 +714,14 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const detailsLabel = t(channel ? onOpenConversationSettings ? 'tw_channel_details' : 'tw_channel_details_settings' : 'teams_conversation_details');
   const settingsLabel = t(channel ? 'tw_channel_settings' : 'tw_conversation_settings');
   const jumpLabel = unseen > 0 ? t('teams_new_messages_pill_fmt', unseen) : t('tw_conv_latest');
-  const renderComposer = (onAddVisualization?: () => void) => {
+  const renderComposer = (onAddVisualization?: () => void, checkVisualization?: () => void) => {
     if (sharedPostId && !reply && !editing && !answerTask) {
       return onAddVisualization ? <div className="tw-composer">
         <button type="button" className="tw-link" aria-haspopup="dialog" onClick={onAddVisualization}>{t('teams_visualization_add')}</button>
       </div> : null;
     }
     return <Composer workspace={workspace} snapshot={snapshot} conversation={conversation} label={label} locale={locale} renderAvatar={renderAvatar}
-      onAddData={canAddData ? () => setDatasetPickerOpen(true) : undefined} onAddVisualization={onAddVisualization}
+      onAddData={canAddData ? () => setDatasetPickerOpen(true) : undefined} onAddVisualization={onAddVisualization} onOpenActions={checkVisualization}
       editing={editing} reply={reply ? { message: reply, author: authorOf(reply).name } : undefined} focusToken={focusToken}
       answering={answerTask ? { waitId: answerTask.wait!.waitId, author: botIdentity(answerTask.sharedBotId).name, question: byId.get(answerTask.wait!.messageId) } : undefined}
       onClearAnswering={() => setAnswerWait(undefined)} onAnswered={runs.refresh}
@@ -808,19 +829,19 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
             const approval = question && !message.recalled ? message.approval : undefined;
             const waiting = question ? waitingById.get(message.waitId!) : undefined;
             const answering = answerable(waiting) ? waiting : undefined;
-            const thread = postReplies.get(message.id), page = threadPages[message.id];
+            const thread = postReplies.get(message.id), page = threadPages.get(message.id);
             const canReply = !pending && !lock && !message.recalled && canChannelSend(conversation, uid, message);
             const placed = unanswered.after.get(message.id), grouped = row.grouped && !afterTask && !question && !message.channelPost && !message.postId;
-            afterTask = !!placed;
+            if (!message.postId) afterTask = !!placed;
             const discussion = message.channelPost && !pending ? <PostActions api={workspace.api} scope={scope} conversationId={conversation.id} post={message} locale={tag}
                 online={!snapshot.offline && !covered} participant={participant} knownReplies={thread?.filter(row => !row.message.recalled).length ?? 0}
-                threadComplete={page?.next === null}
+                threadComplete={!!page && !page.rootOnly && page.next === null}
                 unreadReplies={thread?.some(({ message: reply }) => reply.seq > conversation.lastReadSeq && !reply.recalled && !isMine(reply)) ?? false}
                 unreadAnchor={unreadReply?.postId === message.id}
                 openForReply={sharedPostId === message.id || reply?.id === message.id || reply?.postId === message.id || openThreads.current.has(message.id)}
-                needsThread={!page && !threadLoading.has(message.id) && !threadErrors.has(message.id)}
+                needsThread={(!page || !!page.rootOnly) && !threadLoading.has(message.id) && !threadErrors.has(message.id)}
                 loadThread={() => void loadPost(message.id)} onThreadOpen={recordThreadOpen}
-                onReply={canReply ? () => answering ? startAnswer(answering) : answer(message) : undefined}>
+                onReply={canReply ? () => answering ? startAnswer(answering) : answer(message) : undefined}>{() => <>
                   {page?.next || threadErrors.has(message.id) ? <button type="button" className="tw-link" disabled={threadLoading.has(message.id) || snapshot.offline}
                     onClick={() => void loadPost(message.id, Boolean(page?.next))}>{threadErrors.has(message.id) ? t('common_retry') : t('teams_messages_earlier')}</button> : null}
                   {threadLoading.has(message.id) ? <p role="status">{t('teams_loading_messages')}</p> : null}
@@ -829,7 +850,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
                     {renderRow(reply)}
                   </Fragment>)}</ol> : page && !threadLoading.has(message.id)
                     ? <p>{t('tw_channel_replies_empty')}</p> : null}
-              </PostActions> : null;
+                </>}</PostActions> : null;
             return <Fragment key={row.key}><MessageItem discussion={discussion} taskNotice={taskNoticeMessages.has(message.id)} message={localized(message)} grouped={grouped} author={author} mine={mine} owner={message.author.kind === 'shared_bot' ? nameOf(botsById.get(message.author.sharedBotId)?.maintainer.uid ?? '') : ''}
               quote={message.postId && message.replyTo === message.postId ? undefined : quoteOf(message)} locale={tag} now={minute * 60000} renderAvatar={renderAvatar} renderMarkdown={renderMarkdown} question={question && !approval} approval={!!approval} pending={delivery}
               read={showReceipt && message === tail && peerRead !== null && peerRead >= message.seq}
@@ -887,7 +908,8 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
 
     {channel ? <VisualizationComposer api={workspace.api} scope={{ ...scope, conversationId: conversation.id }} locale={locale}
       enabled={canAddVisualization}
-      participantName={uid => snapshot.directory.find(member => member.uid === uid)?.displayName ?? uid}>
+      checkImmediately={!!sharedPostId || (!editing && !answerTask && !canChannelSend(conversation, uid, reply))}
+      participantName={visualizationParticipantName}>
       {renderComposer}
     </VisualizationComposer> : renderComposer()}
 

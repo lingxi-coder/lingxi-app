@@ -1,4 +1,5 @@
 import type { Firestore } from 'firebase/firestore';
+import type { FirestoreReads } from '../../../../../packages/teams/firestore-reads.js';
 import { readFirestoreMessagePage } from '../../../../../packages/teams/firestore.js';
 import type { MessageScope, TeamMessage } from '../../../../../packages/teams/messages.js';
 
@@ -17,7 +18,7 @@ export function validateHistoryPage(scope: MessageScope, conversationId: string,
 
 /** Account-private data window. An offline SDK cache may only serve a recently verified membership. */
 export function createDesktopHistoryReader(
-  sdk: typeof import('firebase/firestore'),
+  sdk: FirestoreReads,
   db: Firestore,
   uid: string,
   current: () => boolean,

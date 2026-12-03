@@ -1,6 +1,5 @@
 import { Suspense, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { signOut, type User } from 'firebase/auth';
-import * as sdk from 'firebase/firestore';
 import { InboxController, type InboxSnapshot } from '../../../../packages/inbox/controller';
 import { shareInboxWatch, watchInbox } from '../../../../packages/inbox/firestore';
 import { NotificationCenter } from '../../../../packages/inbox/NotificationCenter';
@@ -17,7 +16,7 @@ import { noticeRoute, sourceRoute } from '../inbox/route';
 import { useTeamsText } from '../../../../packages/teams/i18n';
 import { SignedInInbox, type SharedMessages } from '../pages/InboxPage';
 import { webTeamsApi } from '../teams/api';
-import { teamsDatabase } from '../teams/firestore';
+import { inboxFirestore, teamsDatabase } from '../teams/firestore';
 import { cameViaLink, sharedPrompt, withoutViaLink } from '../pages/openLinkTarget';
 import type { Locale } from '../utils/locale';
 import { OpenInAppBanner } from './OpenInAppBanner';
@@ -112,7 +111,7 @@ export function ChatWorkspace({ user, locale, theme, target, onLocaleChange, onT
       });
     };
     const watch = shareInboxWatch((dirty, badge, error, messageBadge, connection) =>
-      watchInbox(sdk, db, user.uid, dirty, badge, error, count => {
+      watchInbox(inboxFirestore, db, user.uid, dirty, badge, error, count => {
         messageBadge?.(count);
         badgeReady = count !== undefined;
         if (badgeReady) clearTimeout(retryBackfill);

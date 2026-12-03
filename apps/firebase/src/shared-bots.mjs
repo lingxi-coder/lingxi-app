@@ -140,6 +140,19 @@ const shown = (task, replyId, state) => task.visibility === 'hidden' && (replyId
 /** An optional task in a group or channel: nobody there asked its Bot, so what the Bot does not say is not shown. */
 const unasked = (task, conversation) => task.optional === true && conversation?.kind !== 'bot_dm';
 
+async function readableTaskConversations(tx, team, tasks, uid, fields = []) {
+  const ids = new Set(tasks.map(task => task.get('conversationId')));
+  const chats = new Map();
+  if (ids.size) {
+    const refs = Array.from(ids, id => team.collection('conversations').doc(id));
+    const documents = await tx.getAll(...refs, { fieldMask: ['memberUids', ...fields] });
+    for (const doc of documents) {
+      if (doc.get('memberUids')?.includes(uid)) chats.set(doc.id, doc.data());
+    }
+  }
+  return chats;
+}
+
 /** Execution 2 only. This store reuses the Team membership and message database;
  * all admission/receipt/quota changes commit with their human message. It never
  * interprets old requests or reads old run/trigger collections. */
@@ -251,7 +264,7 @@ export class SharedBotsStore {
         if (receipt) tx.set(receiptRef, saved); else tx.create(receiptRef, saved);
       }
       return response;
-    }, action === 'listSharedBots' ? { readOnly: true } : { maxAttempts: 20 });
+    }, action === 'listSharedBots' || action === 'listHeldReplies' ? { readOnly: true } : { maxAttempts: 20 });
   }
   async publish({ tx, team, identity, command: { payload: p }, now, service, teamDirectory }) {
     // A service's callers do not share Chats with each other: there is nothing to answer unasked.
@@ -727,7 +740,7 @@ export class SharedBotsStore {
    * (`held-replies.mjs`) and the rounds that have not been settled. Reads only, so it runs before the message is written; `write` creates the tasks in the same transaction.
    */
   async optionalTasks(tx, team, c, { conversationId, messageId, changeId, text, mentionEntities }, identity, asked, now, replied, mediaOnly = false) {
-    const held = await supersedable(tx, team, c, conversationId), open = await openRounds(tx, team, c, conversationId);
+    const [held, open] = await Promise.all([supersedable(tx, team, c, conversationId), openRounds(tx, team, c, conversationId)]);
     const end = () => { endSuperseded(tx, team, held, now); voidRounds(tx, team, open, now); };
     const settings = c.autoReply, forPeople = !asked.length && mentionEntities?.length && (settings?.humanMentions ?? 'quiet') === 'quiet';
     const ids = !mediaOnly && !asked.length && !forPeople && ['group', 'channel'].includes(c.kind) ? (settings?.targets ?? []).filter(id => c.participants.includes(`shared_bot:${id}`)
@@ -741,11 +754,14 @@ export class SharedBotsStore {
     const candidates = spokenTo.length ? ids.filter(id => spokenTo.includes(id)) : ids;
     if (!candidates.length) return { write() { end(); } };
     const bots = candidates.map(id => docs.get(id));
-    const owners = await all(bots.map(doc => team.collection('members').doc(doc.data()?.identity.maintainer.uid ?? '_missing')));
-    const deployments = await all(bots.map(doc => team.collection('deployments').doc(doc.data()?.identity.activeDeploymentId ?? '_missing')));
-    const locks = await all(candidates.map(id => team.collection('chatExecutionLocks').doc(hash([id, conversationId]))));
     // A Bot that has spent today's unasked runs is not offered the message: its host would only judge it to be told the limit is reached.
-    const day = nowDay(now), spent = await all(candidates.map(id => team.collection('requestQuotas').doc(hash([day, 'auto', id]))));
+    const day = nowDay(now);
+    const [owners, deployments, locks, spent] = await Promise.all([
+      all(bots.map(doc => team.collection('members').doc(doc.data()?.identity.maintainer.uid ?? '_missing'))),
+      all(bots.map(doc => team.collection('deployments').doc(doc.data()?.identity.activeDeploymentId ?? '_missing'))),
+      all(candidates.map(id => team.collection('chatExecutionLocks').doc(hash([id, conversationId])))),
+      all(candidates.map(id => team.collection('requestQuotas').doc(hash([day, 'auto', id])))),
+    ]);
     const admitted = candidates.filter((_, i) => {
       const bot = bots[i].data(), d = deployments[i].data();
       return !!bot?.autoReply && (spent[i].data()?.used ?? 0) < bot.autoReply.daily && bot.identity.state === 'published' && identityPermitted(bot, identity)
@@ -1359,7 +1375,7 @@ export class SharedBotsStore {
       { replied: replyTarget, replyTo: wait.messageId, failWith: deny });
     const lockRef = team.collection('chatExecutionLocks').doc(hash([task.sharedBotId, task.conversationId]));
     const lock = (await tx.get(lockRef)).data();
-    const held = await supersedable(tx, team, c, p.conversationId), rounds = await openRounds(tx, team, c, p.conversationId);
+    const [held, rounds] = await Promise.all([supersedable(tx, team, c, p.conversationId), openRounds(tx, team, c, p.conversationId)]);
     const seq = c.lastSeq + 1, changeSeq = c.lastChangeSeq + 1;
     if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
     const response = { messageId: p.messageId, changeId: p.changeId, changeSeq, taskId: task.taskId };
@@ -1603,11 +1619,14 @@ export class SharedBotsStore {
       if (!cursor || (p.conversationId ? cursor.conversationId !== p.conversationId : !same(cursor.requester, identity))) deny(400, 'INVALID_TASK_CURSOR');
       query = query.startAfter(cursor.createdAt, p.after);
     }
-    const page = await tx.get(query), visible = [];
+    const page = await tx.get(query);
     const docs = page.docs.slice(0, 100);
-    const chats = docs.length ? await tx.getAll(...docs.map(doc => team.collection('conversations').doc(doc.data().conversationId))) : [];
-    for (const [i, doc] of docs.entries()) if (chats[i].data()?.memberUids.includes(identity.uid)) visible.push(taskView(doc.data(), now));
-    return { tasks: visible, next: page.size > 100 ? docs.at(-1).id : null };
+    let visible = docs;
+    if (!p.conversationId) {
+      const chats = await readableTaskConversations(tx, team, docs, identity.uid);
+      visible = docs.filter(doc => chats.has(doc.get('conversationId')));
+    }
+    return { tasks: visible.map(doc => taskView(doc.data(), now)), next: page.size > 100 ? docs.at(-1).id : null };
   }
   /** A member reads a shared document only while they are one of its readers, still read its Chat, and may see every input of the Bot. */
   async artifactAccess(tx, team, identity, artifactId, mustParticipate = false) {
@@ -1711,12 +1730,14 @@ export class SharedBotsStore {
       query = query.startAfter(cursor.triage.at, p.cursor);
     }
     const page = await tx.get(query), docs = page.docs.slice(0, limit);
-    const chats = docs.length ? await tx.getAll(...docs.map(doc => team.collection('conversations').doc(doc.data().conversationId))) : [];
-    const items = docs.flatMap((doc, i) => {
-      const t = doc.data(), chat = chats[i].data(), state = taskView(t, now).state, approval = approvalOutcome(t, state);
-      return chat?.memberUids?.includes(identity.uid) ? [{ taskId: t.taskId, conversationId: t.conversationId, messageId: t.messageId, createdAt: t.createdAt,
+    const chats = await readableTaskConversations(tx, team, docs, identity.uid, ['title']);
+    const items = docs.flatMap(doc => {
+      const t = doc.data(), chat = chats.get(t.conversationId);
+      if (!chat) return [];
+      const state = taskView(t, now).state, approval = approvalOutcome(t, state);
+      return [{ taskId: t.taskId, conversationId: t.conversationId, messageId: t.messageId, createdAt: t.createdAt,
         triage: t.triage, state, ...(approval ? { approval } : {}), ...(t.round ? { round: t.round } : {}), ...(t.delegation ? { delegation: t.delegation } : {}),
-        ...(chat.title ? { conversationTitle: chat.title } : {}) }] : [];
+        ...(chat.title ? { conversationTitle: chat.title } : {}) }];
     });
     return { items, ...(page.size > limit ? { nextCursor: docs.at(-1).id } : {}) };
   }

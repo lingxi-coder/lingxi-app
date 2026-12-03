@@ -1,3 +1,4 @@
+import { isVisualizationRead } from '../../shared/teamVisualizationRead.js';
 import type { DatasetBindingDraft, DatasetBotScope } from '../../../../../packages/teams/dataset-run.js';
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron';
 import type { DataProviders } from './dataProviders.js';
@@ -17,6 +18,28 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
   schedules?: ScheduledTaskService): () => void {
   const channel = 'lingxi:teams';
   const senders = new Map<number, () => void>();
+  const reads = new Map<string, AbortController>();
+  const trackSender = (sender: BrowserWindow['webContents']) => {
+    const senderId = sender.id;
+    if (senders.has(senderId)) return;
+    const prefix = `${senderId}:`;
+    const release = () => {
+      service.releaseMessageWatches(prefix);
+      service.releaseRosterWatches(prefix);
+      for (const [key, read] of reads) if (key.startsWith(prefix)) {
+        reads.delete(key);
+        read.abort();
+      }
+    };
+    const navigate = (_event: unknown, _url: string, inPlace: boolean, main: boolean) => { if (main && !inPlace) release(); };
+    const destroyed = () => { release(); senders.get(senderId)?.(); senders.delete(senderId); };
+    sender.on('destroyed', destroyed); sender.on('did-start-navigation', navigate);
+    senders.set(senderId, () => { sender.off('destroyed', destroyed); sender.off('did-start-navigation', navigate); });
+  };
+  function readKey(senderId: number, uid: string, readId: unknown): string {
+    if (typeof readId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/u.test(readId)) throw new Error('INVALID_INPUT');
+    return `${senderId}:${uid}:${readId}`;
+  }
   ipcMain.handle(channel, async (event, input: unknown) => {
     const window = windows().find(target => event.sender === target.webContents && event.senderFrame === target.webContents.mainFrame);
     if (!window) throw new Error('Invalid sender');
@@ -40,14 +63,7 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
           if (command.type === 'unwatchTeamRoster') { service.releaseRosterWatches(lease); break; }
           if (command.type === 'unwatchMessages') { service.releaseMessageWatches(lease); break; }
           if (!command.scope || typeof command.scope !== 'object') throw new Error('INVALID_INPUT');
-          if (!senders.has(event.sender.id)) {
-            const sender = event.sender, senderId = sender.id;
-            const release = () => { service.releaseMessageWatches(prefix); service.releaseRosterWatches(prefix); };
-            const navigate = (_event: unknown, _url: string, inPlace: boolean, main: boolean) => { if (main && !inPlace) release(); };
-            const destroyed = () => { release(); senders.get(senderId)?.(); senders.delete(senderId); };
-            sender.on('destroyed', destroyed); sender.on('did-start-navigation', navigate);
-            senders.set(sender.id, () => { sender.off('destroyed', destroyed); sender.off('did-start-navigation', navigate); });
-          }
+          trackSender(event.sender);
           if (command.type === 'watchTeamRoster') {
             await service.watchTeamRoster(lease, command.uid, command.scope as Parameters<TeamsService['watchTeamRoster']>[2]);
             break;
@@ -106,9 +122,22 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
           const request = command.request as Record<string, unknown>;
           const action = (request.command as { action?: string } | undefined)?.action;
           if (action === 'approveTask' || action === 'revokeTask') throw new Error('NATIVE_APPROVAL_REQUIRED');
-          value = await service.datasets(command.uid, request);
+          if (command.readId === undefined) {
+            value = await service.datasets(command.uid, request);
+            break;
+          }
+          const key = readKey(event.sender.id, command.uid, command.readId);
+          if (!isVisualizationRead(request) || reads.has(key)) throw new Error('INVALID_INPUT');
+          trackSender(event.sender);
+          const controller = new AbortController();
+          reads.set(key, controller);
+          try { value = await service.datasets(command.uid, request, controller.signal); }
+          finally { if (reads.get(key) === controller) reads.delete(key); }
           break;
         }
+        case 'cancelVisualizationRead':
+          reads.get(readKey(event.sender.id, command.uid, command.readId))?.abort();
+          break;
         case 'approveDatasetTask': {
           if (!taskHost || !command.draft || typeof command.draft !== 'object') throw new Error('DATA_UNAVAILABLE');
           const d = command.draft as DatasetBindingDraft;
@@ -197,5 +226,13 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
     for (const target of windows()) if (!target.isDestroyed() && String(target.webContents.id) === senderId) target.webContents.send('lingxi:teams:roster', { leaseId, snapshot: event.snapshot });
   });
   const stopMessages = service.onMessagesChanged(signal => { for (const target of windows()) if (!target.isDestroyed()) target.webContents.send('lingxi:teams:messages', signal); });
-  return () => { for (const release of senders.values()) release(); senders.clear(); stopRosters(); stopSnapshots(); stopMessages(); stop(); ipcMain.removeHandler(channel); service.close(); };
+  return () => {
+    for (const read of reads.values()) read.abort();
+    reads.clear();
+    for (const release of senders.values()) release();
+    senders.clear();
+    stopRosters(); stopSnapshots(); stopMessages(); stop();
+    ipcMain.removeHandler(channel);
+    service.close();
+  };
 }

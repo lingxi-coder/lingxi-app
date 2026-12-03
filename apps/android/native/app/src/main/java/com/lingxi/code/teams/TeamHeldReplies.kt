@@ -149,8 +149,9 @@ internal object TeamHeldRules {
     fun place(rows: List<TeamHeldRow>, listed: Set<String>): Placed {
         val byTask = linkedMapOf<String, TeamHeldRow>(); val orphans = mutableListOf<TeamHeldRow>()
         for (row in rows) {
-            if (row.reply.taskId in listed) byTask[row.reply.taskId] = row else if (row.reply.unasked) orphans.add(0, row)
+            if (row.reply.taskId in listed) byTask[row.reply.taskId] = row else if (row.reply.unasked) orphans.add(row)
         }
+        orphans.reverse()
         return Placed(byTask, orphans)
     }
     /** The replies that still wait: not decided, not ended, not out of time. What the Bot card counts. */
@@ -158,15 +159,10 @@ internal object TeamHeldRules {
     /** A Chat and the replies of the list that were made in it; [title] is null for a Chat the service gave no title for. */
     data class Chat(val id: String, val title: String?, val rows: List<TeamHeldRow>)
     /** The list by Chat, in the order of the list: the Chat of the newest reply first, and each Chat's replies newest first. */
-    fun byChat(rows: List<TeamHeldRow>): List<Chat> {
-        val result = mutableListOf<Chat>()
-        for (row in rows) {
-            val index = result.indexOfFirst { it.id == row.reply.conversationId }
-            if (index >= 0) result[index] = result[index].copy(rows = result[index].rows + row)
-            else result += Chat(row.reply.conversationId, row.reply.conversationTitle, listOf(row))
+    fun byChat(rows: List<TeamHeldRow>): List<Chat> =
+        rows.groupBy { it.reply.conversationId }.map { (id, replies) ->
+            Chat(id, replies.first().reply.conversationTitle, replies)
         }
-        return result
-    }
 
     // Words (the shared `teams_held_*` and `teams_error_reply_*` strings)
 
@@ -336,7 +332,9 @@ internal class TeamHeldBoard(
             if (closed) return
             val before = now
             now = clock()
-            publish()
+            if (list.rows.none { it.ended == null && it.reply.expiresAt > minOf(before, now) }) continue
+            list = list.copy(now = now)
+            changed(list)
             // A reply ran out since the time was last brought up to date.
             if (entries.values.any { it.ended == null && it.reply.expiresAt > before && it.reply.expiresAt <= now }) load()
         }

@@ -55,7 +55,11 @@ export function groupConversations(conversations: readonly TeamConversation[], u
 
 const userIds = (conversation: TeamConversation): string[] => conversation.participants.filter(value => value.startsWith('user:')).map(value => value.slice(5));
 const sharedBotIdOf = (conversation: TeamConversation): string | undefined => conversation.participants.find(value => value.startsWith('shared_bot:'))?.slice(11);
-const cardFor = (key: string | undefined, bots: readonly SharedBotCard[]) => key ? bots.find(bot => bot.sharedBotId === key) : undefined;
+type Roster<T> = readonly T[] | ReadonlyMap<string, T>;
+function cardFor(key: string | undefined, bots: Roster<SharedBotCard>): SharedBotCard | undefined {
+  if (!key) return undefined;
+  return 'get' in bots ? bots.get(key) : bots.find(bot => bot.sharedBotId === key);
+}
 
 export interface LabelOptions {
   bots?: readonly SharedBotCard[];
@@ -64,8 +68,8 @@ export interface LabelOptions {
   botNames?: ReadonlyMap<string, string>;
 }
 /** A person's display name, falling back to "You" / "Member" for people the directory does not list. */
-function memberName(id: string, members: readonly TeamMember[], uid: string, locale: string, names?: ReadonlyMap<string, string>): string {
-  const name = names ? names.get(id) : members.find(member => member.uid === id)?.displayName;
+function memberName(id: string, members: Roster<TeamMember>, uid: string, locale: string, names?: ReadonlyMap<string, string>): string {
+  const name = names ? names.get(id) : ('get' in members ? members.get(id) : members.find(member => member.uid === id))?.displayName;
   return name || teamsText(locale)(id === uid ? 'teams_you' : 'teams_member');
 }
 /** Titles made of the participants' own names are generated defaults, not names a person chose. */
@@ -104,8 +108,17 @@ export function conversationLabel(conversation: TeamConversation, members: reado
   return others.join(t('tw_list_separator')) || title || (conversation.kind === 'dm' ? (t('teams_label_direct')) : (t('teams_conversation_group')));
 }
 
+export function firstById<T>(rows: readonly T[], idOf: (row: T) => string): Map<string, T> {
+  const index = new Map<string, T>();
+  for (const row of rows) {
+    const id = idOf(row);
+    if (!index.has(id)) index.set(id, row);
+  }
+  return index;
+}
+
 /** Everyone in a conversation as avatar identities: other people, then Bots, then the viewer. */
-export function conversationParticipants(conversation: TeamConversation, members: readonly TeamMember[], bots: readonly SharedBotCard[], uid: string, locale = 'en'): (Identity & { self: boolean })[] {
+export function conversationParticipants(conversation: TeamConversation, members: Roster<TeamMember>, bots: Roster<SharedBotCard>, uid: string, locale = 'en'): (Identity & { self: boolean })[] {
   const people = userIds(conversation).map(id => ({ kind: 'user' as const, id, name: memberName(id, members, uid, locale), self: id === uid }));
   const robots = conversation.participants.filter(value => value.startsWith('shared_bot:')).map(principal => {
     const key = principal.slice(11);
@@ -115,7 +128,7 @@ export function conversationParticipants(conversation: TeamConversation, members
   return [...people.filter(person => !person.self), ...robots, ...people.filter(person => person.self)];
 }
 
-export function panelParticipants(conversation: TeamConversation, snapshot: TeamsSnapshot, locale: string) {
+export function panelParticipants(conversation: TeamConversation, snapshot: Pick<TeamsSnapshot, 'directory' | 'bots' | 'uid'>, locale: string) {
   const { directory, bots, uid } = snapshot;
   if (conversation.kind !== 'channel' || conversation.participants.length) return conversationParticipants(conversation, directory, bots, uid, locale);
   return directory.map(member => ({

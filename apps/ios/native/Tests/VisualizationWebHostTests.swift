@@ -174,3 +174,56 @@ private final class ShellHost: VisualizationHost, @unchecked Sendable {
                                         body: Data(html.utf8))
     }
 }
+
+@MainActor
+final class TeamVisualizationTransferTests: XCTestCase {
+    private func package() throws -> (TeamVisualizationTransfer.Prepared, String) {
+        let size = TeamVisualizationTransfer.partBytes
+        let html = String(repeating: "a", count: size - 1) + "订" + String(repeating: "b", count: size)
+        return (try TeamVisualizationTransfer.prepare(["title": "Chart", "html": html, "assets": [:]]), html)
+    }
+
+    func testTwoPartWindowReassemblesOutOfOrderAcrossUnicodeBoundary() async throws {
+        let (prepared, html) = try package()
+        let second = expectation(description: "second part returned")
+        var completed: [Int] = []
+        let result = try await TeamVisualizationTransfer.open { body in
+            guard let index = body["index"] as? Int else { return ["package": prepared.manifest, "state": "ready"] }
+            if index == 0 { await self.fulfillment(of: [second], timeout: 3) }
+            if index == 2 { XCTAssertEqual(completed, [1, 0]) }
+            completed.append(index)
+            if index == 1 { second.fulfill() }
+            let start = index * TeamVisualizationTransfer.partBytes
+            let end = min(start + TeamVisualizationTransfer.partBytes, prepared.payload.count)
+            return ["data": prepared.payload[start..<end].base64EncodedString()]
+        }
+        XCTAssertEqual(completed, [1, 0, 2])
+        XCTAssertEqual((result["bundle"] as? [String: Any])?["html"] as? String, html)
+        XCTAssertEqual(result["state"] as? String, "ready")
+    }
+
+    func testFailedPartCancelsSiblingAndStopsBeforeNextWindow() async throws {
+        let (prepared, _) = try package()
+        let first = expectation(description: "first part started")
+        var started: [Int] = [], cancelled = false
+        do {
+            _ = try await TeamVisualizationTransfer.open { body in
+                guard let index = body["index"] as? Int else { return ["package": prepared.manifest, "state": "ready"] }
+                started.append(index)
+                if index == 0 {
+                    first.fulfill()
+                    defer { cancelled = Task.isCancelled }
+                    try await Task.sleep(nanoseconds: 4_000_000_000)
+                }
+                await self.fulfillment(of: [first], timeout: 2)
+                // Correct decoded size, wrong content hash.
+                return ["data": Data(count: TeamVisualizationTransfer.partBytes).base64EncodedString()]
+            }
+            XCTFail("A damaged part was accepted")
+        } catch let error as TeamMessageFailure {
+            XCTAssertEqual(error.code, "INVALID_DATA")
+        }
+        XCTAssertEqual(Set(started), [0, 1])
+        XCTAssertTrue(cancelled)
+    }
+}

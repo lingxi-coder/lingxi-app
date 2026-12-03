@@ -22,7 +22,7 @@ interface Props {
   loadThread(): void;
   onThreadOpen?(postId: string, open: boolean): void;
   onReply?(): void;
-  children: ReactNode;
+  children(): ReactNode;
 }
 
 /** Counts belong to the post. The viewer's own like comes from a private membership-checked receipt. */
@@ -112,7 +112,7 @@ export function PostActions({ api, scope: { teamId, generation }, conversationId
     {failed && online && <div className="tw-post-status" role="status">{t('tw_post_activity_failed')}
       <button type="button" className="tw-link" onClick={() => void interact()}>{t('common_retry')}</button></div>}
     <div id={threadId} hidden={!open} className="tw-post-replies">{open && <>
-      {children}
+      {children()}
       <div className="tw-post-thread-end">
         {onReply && knownReplies > 0 && <button type="button" className="tw-post-write" onClick={onReply}><Icon name="reply" size={15} />{t('teams_message_reply')}</button>}
         <button type="button" className="tw-post-write" onClick={() => { setOpen(false); replyButton.current?.focus(); }}>{t('tw_post_hide_replies')}</button>

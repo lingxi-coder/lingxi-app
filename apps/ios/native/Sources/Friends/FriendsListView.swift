@@ -5,6 +5,7 @@ import SwiftUI
 /// the offers the workspace listens to; the rules (order, filter, preview, expiry) are `FriendsLogic` and `TeamsListLogic`.
 struct FriendsListView: View {
     @Environment(FriendsWorkspace.self) private var friends
+    @Environment(\.isWideLayout) private var wide
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The chat open beside the list (wide layout); highlighted. Empty on phones.
@@ -62,8 +63,22 @@ struct FriendsListView: View {
                 }
             }
             .listStyle(.plain)
+            .accessibilityIdentifier("friends.list")
             .searchable(text: $query, prompt: Text("friends_filter_placeholder"))
-            .safeAreaInset(edge: .top, spacing: 0) { banners }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if !wide {
+                        HStack {
+                            Spacer(minLength: 0)
+                            addFriendButton(titled: true)
+                                .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 16)
+                        .background(.bar)
+                    }
+                    banners
+                }
+            }
             // The three listeners start again (as the Retry of the load error does); what changed arrives by itself.
             .refreshable {
                 friends.reload()
@@ -85,10 +100,8 @@ struct FriendsListView: View {
         .navigationTitle("friends_title")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: onAdd) { Image(systemName: "person.badge.plus") }
-                    .accessibilityLabel(Text("friends_add"))
-                    .accessibilityIdentifier("friends.add")
+            if wide {
+                ToolbarItem(placement: .topBarTrailing) { addFriendButton(titled: false) }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -101,7 +114,22 @@ struct FriendsListView: View {
                 .accessibilityIdentifier("friends.more")
             }
         }
-        .accessibilityIdentifier("friends.list")
+    }
+
+    private func addFriendButton(titled: Bool) -> some View {
+        Button(action: onAdd) {
+            if titled {
+                Label("friends_add", systemImage: "person.badge.plus")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .minimumHitTarget(minWidth: 0)
+                    .contentShape(Rectangle())
+            } else {
+                Image(systemName: "person.badge.plus")
+            }
+        }
+        .accessibilityLabel(Text("friends_add"))
+        .accessibilityIdentifier("friends.add")
     }
 
     /// The area `friend/requests` leads to: the team invitations, or else the requests.

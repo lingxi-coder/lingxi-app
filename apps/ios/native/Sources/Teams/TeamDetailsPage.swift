@@ -16,6 +16,8 @@ struct TeamDetailsPage: View {
     let onOpenConversation: (String) -> Void
     /// The team was left, deleted or lost: there is nothing left to show.
     let onClose: () -> Void
+    var onBack: (() -> Void)?
+    var onManage: (() -> Void)?
     /// A Close button in the navigation bar (the side pane has no back button).
     var showsClose = false
     var managing = false
@@ -79,6 +81,11 @@ struct TeamDetailsPage: View {
     /// The friends the closed sheet invited, said once under the button (`friends_invite_sent_to`, D26).
     @State private var invitedNames: [String] = []
 
+    private var pageTitle: LocalizedStringKey {
+        if managing { return "teams_settings_manage_team" }
+        return selectedBotID == nil ? "teams_team_details" : "teams_bots_title"
+    }
+
     var body: some View {
         Group {
             if let team = workspace.team {
@@ -87,8 +94,9 @@ struct TeamDetailsPage: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle(managing ? "teams_settings_manage_team" : selectedBotID != nil ? "teams_bots_title" : "teams_team_details")
+        .navigationTitle(pageTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(onBack != nil)
         .sheet(item: $editingDuties) { member in
             if let team = workspace.team { TeamDutyEditor(team: team, member: member) }
         }
@@ -121,6 +129,22 @@ struct TeamDetailsPage: View {
             invitedNames = []
         }
         .toolbar {
+            if let onBack {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 4) {
+                        Button(action: onBack) {
+                            Image(systemName: "chevron.backward")
+                                .font(.body.weight(.semibold))
+                                .minimumHitTarget()
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("remote_back"))
+                        .accessibilityIdentifier("teams.details.back")
+                        Text(pageTitle).font(.headline).lineLimit(1)
+                    }
+                }
+            }
             if showsClose {
                 ToolbarItem(placement: .cancellationAction) { Button("common_close", action: onClose) }
             }
@@ -173,8 +197,12 @@ struct TeamDetailsPage: View {
                 }
                 if team.canManage {
                     Section {
-                        NavigationLink("teams_settings_manage_team") {
-                            TeamDetailsPage(onOpenConversation: onOpenConversation, onClose: onClose, managing: true)
+                        if let onManage {
+                            Button("teams_settings_manage_team", action: onManage)
+                        } else {
+                            NavigationLink("teams_settings_manage_team") {
+                                TeamDetailsPage(onOpenConversation: onOpenConversation, onClose: onClose, managing: true)
+                            }
                         }
                     }
                 }

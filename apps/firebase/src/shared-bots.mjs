@@ -5,6 +5,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { admissionId, replyRoundId, sharedBotPermits } from './team-execution-contract.mjs';
 import { serviceBotCommand, sharedBotCommand } from './shared-bot-commands.mjs';
 import { serviceScope } from './hosted-bot-service.mjs';
+import { applyChatSchedule } from './chat-schedules.mjs';
 import { confirmShareDelivery } from './dataset-message-grant.mjs';
 import { confirmVisualizationDelivery, fail as visualizationError, visualizationChannelEnabled } from './team-visualization-contract.mjs';
 import { isMediaType } from './team-media-format.mjs';
@@ -43,7 +44,8 @@ const operationLimit = 64;
 const unverified = operation => !replaySafe.has(operation.category) && (operation.state === 'dispatched' || operation.state === 'unknown');
 // A task's operations are its own, whatever family it belongs to: the Desktop derives the id from the task alone (a task another Bot asked for has its own root).
 const operationIdOf = (task, logicalStepId, category) => hash([task.taskId, task.taskId, logicalStepId, category]);
-const liveReceiptActions = new Set(['recordOperation', 'writeTaskList', 'createUpload']);
+const liveReceiptActions = new Set(['recordOperation', 'writeTaskList', 'createUpload', 'hostChatSchedule', 'changeChatSchedule']);
+readActions.add('listChatSchedules');
 const grantsCapability = action => action === 'startTask' || action === 'continueTask';
 const queueMs = 300000, minRunMs = 1000;
 /** A task for a Bot whose Desktop is off waits this long for it: a person mentioned the Bot, and the message is not lost to a closed laptop. */
@@ -96,7 +98,7 @@ function recordListRevision(tx, listRef, list, log, author, operationId, now) {
     operationId, author, changes: log, createdAt: now });
   if (list.dataRevision > listHistoryKept) tx.delete(revisions.doc(id(list.dataRevision - listHistoryKept)));
 }
-function taskView(task, now) {
+export function taskView(task, now) {
   const over = task.deadline <= now;
   // A held reply whose time is up is declined, whether or not the job that ends it has run.
   const state = over && task.state === 'awaiting_approval' ? (task.unverifiedOperations > 0 ? 'needs_reconciliation' : 'declined') : over && ['queued', 'waiting'].includes(task.state) ? 'expired'
@@ -139,6 +141,39 @@ function queuedTask({ sharedBotId, taskId, conversationId, messageId, changeId, 
 const shown = (task, replyId, state) => task.visibility === 'hidden' && (replyId || state === 'needs_reconciliation') ? { visibility: 'shown' } : {};
 /** An optional task in a group or channel: nobody there asked its Bot, so what the Bot does not say is not shown. */
 const unasked = (task, conversation) => task.optional === true && conversation?.kind !== 'bot_dm';
+
+// Only the admitted, explicitly addressed human turn can manage plans. A timed run carries its
+// own instruction independently of the last real message used as its history watermark.
+function scheduleContext(task, deployment) {
+  if (task.scheduledOccurrence) return { scheduledOccurrence: task.scheduledOccurrence };
+  if (task.scheduleManagement && deployment.chatSchedules === true) return { scheduleManagement: task.scheduleManagement };
+  return {};
+}
+
+// Older hosts cannot offer the tool. Recognize common, explicit requests to explain that
+// limitation and to keep optional DM triage from treating a clear instruction as small talk.
+// The capable worker interprets all directed requests, including wording outside this fast path.
+export function explicitScheduleRequest(text) {
+  if (/^\s*(?:@\S+\s+)?\/(?:cron|schedule)\b/iu.test(text)) return true;
+  if (/(?:创建|建立|新增|查看|列出|暂停|恢复|取消|停止|调整|調整|修改|显示|暫停|恢復).{0,12}(?:周期任务|週期任務|定时任务|定時任務|定时计划|排程)|\b(?:create|show|list|change|pause|resume|cancel|stop)\b.{0,24}\b(?:schedules?|scheduled tasks?|recurring (?:tasks?|reports?|reminders?))\b/iu.test(text)) return true;
+  const calendarInstruction = /(?:每(?:个|個)?(?:工作日|星期|天|日|周|週|月|年|隔|小时|小時|分钟|分鐘)|毎(?:日|週|月)|매(?:일|주|월)).{0,80}(?:发送|發送|发给|發給|汇总|彙總|总结|總結|整理|提醒|推送|发.{0,5}(?:日报|周报|进展)|發.{0,5}(?:日報|週報|進展)|送って|送信|報告|まとめて|集計|보내|요약|알려)/iu;
+  if (calendarInstruction.test(text)) return true;
+  const cadence = /\bevery\s+(?:(?:\d+|other|working)\s+)?(?:minutes?|hours?|days?|weeks?|months?|weekdays?|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\b(?:daily|weekly|monthly|hourly|weekdays)\b(?=\s*(?:$|[,.!]|at\b|on\b))/iu;
+  return cadence.test(text) && /\b(?:send|post|summari[sz]e|remind|check|publish|run)\b/iu.test(text);
+}
+
+async function requestQuota(tx, team, requester, bots, now, delegation) {
+  if (!bots.length) return () => {};
+  const day = nowDay(now);
+  const keys = [hash([day, 'team']), delegation ? hash([day, 'delegation', delegation.quotaOwner])
+    : hash([day, 'member', requester.uid, requester.generation]), ...bots.map(bot => hash([day, 'bot', bot.identity.sharedBotId]))];
+  const limits = [Math.min(...bots.map(bot => bot.quotas.team)), delegation?.dailyLimit ?? Math.min(...bots.map(bot => bot.quotas.member)),
+    ...bots.map(bot => bot.quotas.bot)];
+  const rows = await tx.getAll(...keys.map(key => team.collection('requestQuotas').doc(key)));
+  const used = rows.map((row, index) => (row.get('used') ?? 0) + (index < 2 ? bots.length : 1));
+  if (used.some((count, index) => count > limits[index])) deny(429, 'REQUEST_QUOTA_EXCEEDED');
+  return () => { for (const [index, row] of rows.entries()) tx.set(row.ref, { day, used: used[index], limit: limits[index] }); };
+}
 
 async function readableTaskConversations(tx, team, tasks, uid, fields = []) {
   const ids = new Set(tasks.map(task => task.get('conversationId')));
@@ -213,6 +248,13 @@ export class SharedBotsStore {
       else if (action === 'activateDeployment') response = await this.activate(context);
       else if (action === 'publishChannelMessage') response = await this.publishChannelMessage(context);
       else if (action === 'submit') response = await this.submit(context);
+      else if (action === 'listChatSchedules' && !service) response = await applyChatSchedule(tx, team,
+        { identity, conversationId: p.conversationId, channelGeneration: p.channelGeneration, input: { action: 'list' }, now });
+      else if (action === 'changeChatSchedule' && !service) {
+        const { conversationId, channelGeneration, ...input } = p;
+        response = await applyChatSchedule(tx, team, { identity, conversationId, channelGeneration, input, commandId: command.commandId, now });
+      }
+      else if (action === 'hostChatSchedule' && !service) response = await this.hostChatSchedule(context);
       else if (action === 'listHostTasks') response = await this.hostTasks(context);
       else if (action === 'startTask') response = await this.start(context);
       else if (action === 'continueTask') response = await this.continueRun(context);
@@ -257,7 +299,8 @@ export class SharedBotsStore {
       leave?.(response);
       if (!readActions.has(action) && !(action === 'createUpload' && receipt)) {
         const saved = { schemaVersion: 1, requestDigest,
-          response: grantsCapability(action) ? { execute: false, taskId: p.taskId } : response, at: now,
+          response: grantsCapability(action) ? { execute: false, taskId: p.taskId }
+            : ['hostChatSchedule', 'changeChatSchedule'].includes(action) ? {} : response, at: now,
           ...(grantsCapability(action) ? { granted: response.execute === true } : {}) };
         // A transient ordering/lock denial pins command identity, but it does
         // not consume the only grant. Only a committed grant does.
@@ -580,10 +623,64 @@ export class SharedBotsStore {
   async heartbeat({ tx, team, identity, command: { payload: p }, now, teamDirectory }) {
     const { ref, deployment } = await this.checkHost(tx, team, identity, p);
     tx.update(ref, { ready: p.ready, onlineUntil: p.ready ? now + 90000 : 0, checkedAt: now, healthUntil: now + 90000,
-      healthReason: p.healthReason ?? FieldValue.delete(),
+      healthReason: p.healthReason ?? FieldValue.delete(), chatSchedules: p.chatSchedules ?? FieldValue.delete(),
       ...(teamDirectory && p.computer ? { computer: p.computer } : {}) });
     tx.set(team.collection('signals').doc(deployment.sharedBotId), { updatedAt: new Date(now) });
     return { onlineUntil: p.ready ? now + 90000 : 0 };
+  }
+  async hostChatSchedule({ tx, team, identity, command: { payload: p }, now }) {
+    const { bot, deployment } = await this.checkHost(tx, team, identity, p);
+    if (deployment.chatSchedules !== true) deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
+    const ref = team.collection('tasks').doc(p.taskId), task = (await tx.get(ref)).data();
+    if (!task || task.state !== 'running' || task.deploymentId !== p.deploymentId || task.permitDigest !== hash(p.permitId))
+      deny(403, 'EXECUTION_PERMIT_REQUIRED');
+    if (!task.scheduleManagement || task.scheduledOccurrence || task.delegation) deny(403, 'SCHEDULE_DIRECT_REQUEST_REQUIRED');
+    await this.activeRequester(tx, team, task, bot, now);
+    const gate = await this.outputGate(tx, team, task, bot, { inputGrantIds: task.inputGrantIds, outputAudience: { mode: 'published_inputs' } });
+    if (!gate.allowed) deny(403, 'SCHEDULE_MANAGEMENT_DENIED');
+    const { deploymentId, hostId, accountEpoch, taskId, permitId, logicalStepId, ...input } = p;
+    if (input.action === 'create' && input.timeZone === undefined && task.scheduleManagement.timeZone)
+      input.timeZone = task.scheduleManagement.timeZone;
+    const response = await applyChatSchedule(tx, team, { identity: task.requester, conversationId: task.conversationId,
+      channelGeneration: task.channelGeneration, input, now,
+      host: { sharedBotId: task.sharedBotId, taskId, messageId: task.messageId, intentId: logicalStepId } });
+    if (response.schedule) tx.update(ref, { managedScheduleId: response.schedule.id });
+    return response;
+  }
+
+  /** Called by the schedule's transaction after the creator, original instruction, and delivery target
+   * were revalidated. Capture the current Chat history endpoint without publishing a synthetic message. */
+  async enqueueScheduledOccurrence(tx, team, conversation, schedule, scheduledFor, now) {
+    const taskId = hash(['chat-schedule-occurrence', schedule.id, scheduledFor]);
+    const taskRef = team.collection('tasks').doc(taskId);
+    const [prior, botDoc] = await tx.getAll(taskRef, team.collection('sharedBots').doc(schedule.sharedBotId));
+    if (prior.exists) return { state: 'queued', taskId };
+    const bot = botDoc.data();
+    if (!bot || !identityPermitted(bot, schedule.creator) || !bot.grants.every(grant => this.grantPermits(grant, schedule.creator)))
+      return { state: 'paused', reason: 'BOT_USE_REQUIRED' };
+    const lockRef = team.collection('chatExecutionLocks').doc(hash([schedule.sharedBotId, conversation.id]));
+    const [host, lock] = await tx.getAll(team.collection('deployments').doc(bot.identity.activeDeploymentId), lockRef);
+    if (!host.get('enabled')) return { state: 'paused', reason: 'DEPLOYMENT_REQUIRED' };
+    if (!host.get('ready') || !(host.get('onlineUntil') > now)) return { state: 'offline', reason: 'HOST_UNAVAILABLE' };
+    if (host.get('chatSchedules') !== true) return { state: 'paused', reason: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' };
+    if (lock.get('until') > now) return { state: 'busy', reason: 'SCHEDULE_ALREADY_RUNNING' };
+    const endpoint = await tx.get(conversation.ref.collection('messages').where('seq', '==', conversation.get('lastSeq')).limit(1));
+    const message = endpoint.docs[0];
+    if (!message) throw new SharedBotError(503, 'MESSAGE_GAP');
+    let charge;
+    try { charge = await requestQuota(tx, team, schedule.creator, [bot], now); }
+    catch (error) {
+      if (error.code === 'REQUEST_QUOTA_EXCEEDED') return { state: 'skipped', reason: error.code };
+      throw error;
+    }
+    const occurrence = { scheduleId: schedule.id, scheduledFor, prompt: schedule.prompt, ...(schedule.postId ? { postId: schedule.postId } : {}) };
+    const task = queuedTask({ sharedBotId: schedule.sharedBotId, taskId, conversationId: conversation.id, messageId: message.id,
+      changeId: message.get('changeId'), seq: message.get('seq'), requester: schedule.creator, channelGeneration: schedule.channelGeneration,
+      bot, lockUntil: 0, now, visibility: 'asked' });
+    tx.create(taskRef, { ...task, scheduledOccurrence: occurrence, scheduleRevision: schedule.revision });
+    charge();
+    tx.set(team.collection('signals').doc(schedule.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
+    return { state: 'queued', taskId };
   }
   async activate({ tx, team, identity, command: { payload: p }, now }) {
     const { ref, deployment } = await this.checkHost(tx, team, identity, { ...p, accountEpoch: p.expectedAccountEpoch });
@@ -676,19 +773,16 @@ export class SharedBotsStore {
       if (bot.grants.some(grant => !this.grantPermits(grant, identity))) deny(403, 'INPUT_GRANT_REQUIRED');
     }
     // A message that asks no Bot uses no request quota.
-    const day = nowDay(now), quotaKeys = p.targets.length ? [hash([day, 'team']),
-      delegation ? hash([day, 'delegation', delegation.quotaOwner]) : hash([day, 'member', identity.uid, identity.generation]),
-      ...p.targets.map(id => hash([day, 'bot', id]))] : [];
-    const quotaRefs = quotaKeys.map(id => team.collection('requestQuotas').doc(id));
-    const quotas = await all(quotaRefs);
-    const limits = [Math.min(...bots.map(doc => doc.data().quotas.team)), delegation?.dailyLimit ?? Math.min(...bots.map(doc => doc.data().quotas.member)),
-      ...bots.map(doc => doc.data().quotas.bot)];
-    const increments = [p.targets.length, p.targets.length, ...p.targets.map(() => 1)];
+    const charge = await requestQuota(tx, team, identity, bots.map(doc => doc.data()), now, delegation);
     // A request queued behind a live lock (running or waiting) must outlive it.
     const locks = await all(p.targets.map(id => team.collection('chatExecutionLocks').doc(hash([id, p.conversationId]))));
-    for (const [i, snapshot] of quotas.entries()) if ((snapshot.data()?.used ?? 0) + increments[i] > limits[i]) deny(429, 'REQUEST_QUOTA_EXCEEDED');
+    const canManageSchedules = !service && !delegation && !fromPage && !datasetShare && p.targets.length === 1
+      && Boolean(p.text.trim()) && ['bot_dm', 'channel'].includes(c.kind);
+    const explicitSchedule = canManageSchedules && explicitScheduleRequest(p.text);
+    if (explicitSchedule && !offlineHost[0] && deployments[0].get('chatSchedules') !== true)
+      deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
     // In a Bot DM every message asks the Bot; with auto-reply on there, the Bot may still decide that one needs no answer.
-    const dmOptional = !hasMedia && !delegation && !datasetShare && c.kind === 'bot_dm' && !!c.autoReply?.targets.includes(c.sharedBotId) && !!bots[0]?.data().autoReply;
+    const dmOptional = !hasMedia && !delegation && !datasetShare && !explicitSchedule && c.kind === 'bot_dm' && !!c.autoReply?.targets.includes(c.sharedBotId) && !!bots[0]?.data().autoReply;
     const mediaOnly = hasMedia && !p.text.trim() && attachments.every(file => isMediaType(file.mime));
     const unaskedTasks = delegation || fromPage ? null : await this.optionalTasks(tx, team, c, p, identity, p.targets, now, replied, mediaOnly);
     const seq = c.lastSeq + 1, changeSeq = c.lastChangeSeq + 1;
@@ -719,12 +813,13 @@ export class SharedBotsStore {
         addressed: dmOptional && addressedBots([{ sharedBotId: target.sharedBotId, name: bots[i].data().name }], { text: p.text, replied }).length > 0,
         offline: offlineHost[i], coMentioned: bots.filter((_, j) => j !== i).map(other => other.data().name) });
       tx.create(team.collection('tasks').doc(target.taskId), { ...task,
+        ...(canManageSchedules ? { scheduleManagement: p.timeZone ? { timeZone: p.timeZone } : {} } : {}),
         // Asked for by another Bot (B8): part of the same root task, and shown in the maintainer's log as addressed to it, which it was.
         ...(delegation ? { rootTaskId: delegation.task.rootTaskId, delegation: delegation.task, triage: { action: 'run', source: 'rule', reason: 'addressed', at: now } } : {}) });
       if (!service) tx.set(team.collection('signals').doc(target.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     }
     unaskedTasks?.write(seq);
-    for (const [i, quotaRef] of quotaRefs.entries()) tx.set(quotaRef, { day, used: (quotas[i].data()?.used ?? 0) + increments[i], limit: limits[i] });
+    charge();
     return response;
   }
   /**
@@ -803,6 +898,7 @@ export class SharedBotsStore {
     // host knows how sure its Bot was without judging again; only a chosen task may be started.
     return { tasks: tasks.docs.filter(doc => doc.data().state === 'running' || doc.data().deadline > now).map(doc => ({ ...taskView(doc.data(), now),
       messageId: doc.data().messageId, messageSeq: doc.data().messageSeq, ...(doc.data().resume ? { resume: doc.data().resume } : {}),
+      ...(doc.data().scheduledOccurrence ? { scheduledOccurrence: doc.data().scheduledOccurrence } : {}),
       ...(doc.data().roundId ? { round: roundState(doc.data()) } : {}), ...(doc.data().round?.tier ? { roundTier: doc.data().round.tier } : {}),
       ...(doc.data().addressed ? { addressed: true } : {}) })).sort((a, b) => a.messageSeq - b.messageSeq),
       nextCursor: tasks.size === 100 ? tasks.docs.at(-1).id : null };
@@ -811,6 +907,7 @@ export class SharedBotsStore {
     const { bot, deployment } = await this.checkHost(tx, team, identity, p);
     const task = (await tx.get(team.collection('tasks').doc(p.taskId))).data();
     if (!task || task.deploymentId !== p.deploymentId) deny(404, 'TASK_REQUIRED');
+    if (task.scheduledOccurrence && deployment.chatSchedules !== true) deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
     if (action === 'validateTask' && (task.state !== 'running' || task.permitDigest !== (storedPermitDigest ?? hash(p.permitId)))) deny(403, 'EXECUTION_PERMIT_REQUIRED');
     if (action === 'validateTask' && task.cancelRequestedAt) deny(409, 'TASK_CANCELLED');
     if (action === 'prepareTask' && task.state !== 'queued') deny(409, 'TASK_ALREADY_STARTED');
@@ -826,7 +923,7 @@ export class SharedBotsStore {
     const delegates = await delegationOffers(this, { tx, team, task, bot, deployment, conversation });
     // A task that waited for another Bot's reply is answered by what the service recorded of it: the host keeps that before it asks to continue.
     const outcome = action === 'prepareTask' && (task.resume?.delegation || task.resume?.refusal) ? await waitOutcome(tx, team, task) : null;
-    return { task: taskView(task, now), messageId: task.messageId, messageSeq: task.messageSeq, ...(outcome ? { wait: outcome } : {}),
+    return { task: taskView(task, now), messageId: task.messageId, messageSeq: task.messageSeq, ...scheduleContext(task, deployment), ...(outcome ? { wait: outcome } : {}),
       ...(conversation.data().kind === 'channel'
         && visualizationChannelEnabled(process.env.LINGXI_TEAM_VISUALIZATION_CHANNELS, team.id, task.conversationId) ? { visualizations: true } : {}),
       inputs: bot.grants, deployment, sourceLastChangeSeq: conversation.data().lastChangeSeq, conversationKind: conversation.data().kind,
@@ -890,8 +987,22 @@ export class SharedBotsStore {
       || (c.executionPolicy && !c.executionPolicy.targets.includes(task.sharedBotId))
       // An unasked task stands only while the Chat still lets its Bot answer unasked. A Bot DM task was asked for, and charged: it stands.
       || (unasked(task, c) && !c.autoReply?.targets.includes(task.sharedBotId))
-      || !source || source.recalled || source.changeId !== task.changeId || source.seq !== task.messageSeq) deny(403, 'TASK_REVOKED');
-    if (checkPost && c.kind === 'channel' && source.postId && !await liveChannelPostRoot(tx, conversation.ref, source.postId, source, task.messageId))
+      || !source || (!task.scheduledOccurrence && source.recalled) || source.changeId !== task.changeId || source.seq !== task.messageSeq) deny(403, 'TASK_REVOKED');
+    if (task.scheduledOccurrence) {
+      const plan = (await tx.get(conversation.ref.collection('chatSchedules').doc(task.scheduledOccurrence.scheduleId))).data();
+      if (!plan || !['channel','bot_dm'].includes(c.kind) || !same(plan.creator, task.requester)
+        || plan.sharedBotId !== task.sharedBotId || !same(task.maintainer, plan.maintainer)
+        || !c.memberUids.includes(task.maintainer.uid) || !c.participants.includes('user:' + task.requester.uid)
+        || (!task.epoch && (plan.status !== 'active' || plan.revision !== task.scheduleRevision))) deny(403, 'TASK_REVOKED');
+      const [original, owner] = await tx.getAll(conversation.ref.collection('messages').doc(plan.sourceMessageId),
+        team.collection('members').doc(task.maintainer.uid));
+      if (owner.get('generation') !== task.maintainer.generation || !original.exists || original.get('recalled')
+        || original.get('changeId') !== plan.sourceChangeId || (c.kind === 'bot_dm' && (c.sharedBotId !== task.sharedBotId
+          || c.memberUids.some(uid => uid !== task.maintainer.uid && uid !== task.requester.uid)))) deny(403, 'TASK_REVOKED');
+      const inPost = Boolean(plan.postId);
+      if (!mayPost(c, 'user:' + task.requester.uid, inPost) || (checkPost && (!mayPost(c, 'shared_bot:' + task.sharedBotId, inPost)
+        || (inPost && (c.posting?.mode !== 'posts' || !await liveChannelPostRoot(tx, conversation.ref, plan.postId)))))) deny(403, 'TASK_REVOKED');
+    } else if (checkPost && c.kind === 'channel' && source.postId && !await liveChannelPostRoot(tx, conversation.ref, source.postId, source, task.messageId))
       deny(403, 'TASK_REVOKED');
     // A task a v1 data event or handoff started (`dataCause`) stands on a dataset grant that no longer exists.
     if (task.dataCause) deny(403, 'TASK_REVOKED');
@@ -910,6 +1021,7 @@ export class SharedBotsStore {
   /** Everything a model permit (first start or continue) needs: current deployment,
    * requester authority, source watermark, Bot×Chat lock ownership and message order. */
   async admitRun(tx, team, task, bot, deployment, watermark, now, { first = false, answerMessageId } = {}) {
+    if (task.scheduledOccurrence && deployment.chatSchedules !== true) deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
     if (!deployment.ready || deployment.onlineUntil <= now || !this.requesterAuthorized(bot, task)) deny(403, 'TASK_REVOKED');
     const conversation = await this.validateTask(tx, team, task);
     if (!await this.sourceWatermarkCurrent(tx, conversation, task, watermark)) deny(409, 'SOURCE_CHANGED');
@@ -1003,7 +1115,7 @@ export class SharedBotsStore {
       hostId: p.hostId, accountEpoch: p.accountEpoch, inputLastChangeSeq: p.expectedLastChangeSeq };
     tx.update(ref, started);
     tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
-    return { execute: true, permitId, task: taskView({ ...task, ...started }, now), deployment,
+    return { execute: true, permitId, task: taskView({ ...task, ...started }, now), deployment, ...scheduleContext(task, deployment),
       inputs: bot.grants, messageId: task.messageId, messageSeq: task.messageSeq, ...(delegates.length ? { delegates } : {}),
       ...this.listOffer(bot, deployment) };
   }
@@ -1071,7 +1183,7 @@ export class SharedBotsStore {
     tx.set(lockRef, { taskId: task.taskId, until: deadline });
     tx.set(signals, { updatedAt: new Date(now) });
     const { resume: _resume, ...rest } = task;
-    return { execute: true, permitId, epoch, task: taskView({ ...rest, ...next }, now), deployment, inputs: bot.grants,
+    return { execute: true, permitId, epoch, task: taskView({ ...rest, ...next }, now), deployment, inputs: bot.grants, ...scheduleContext(task, deployment),
       messageId: task.messageId, messageSeq: task.messageSeq, remainingActiveMs: remaining, physicalDispatchesSpent, ...(wait ? { wait } : {}),
       ...this.listOffer(bot, deployment), ...(delegates.length ? { delegates } : {}) };
   }
@@ -1083,24 +1195,28 @@ export class SharedBotsStore {
     const members = c.memberUids.length ? await tx.getAll(...c.memberUids.map(uid => team.collection('members').doc(uid))) : [];
     const readers = members.filter(doc => doc.exists).map(doc => memberIdentity(doc.id, doc.data()));
     const grantsMatch = same([...p.inputGrantIds].sort(), [...task.inputGrantIds].sort()) && task.botRevision === bot.identity.revision;
-    const source = c.kind === 'channel' ? (await tx.get(conversation.ref.collection('messages').doc(task.messageId))).data() : undefined;
-    const postId = source?.postId ?? (source?.channelPost ? task.messageId : undefined);
-    const postingDenied = c.kind === 'channel' && (Boolean(postId) !== (c.posting?.mode === 'posts')
+    const source = c.kind === 'channel' && !task.scheduledOccurrence ? (await tx.get(conversation.ref.collection('messages').doc(task.messageId))).data() : undefined;
+    const postId = task.scheduledOccurrence ? task.scheduledOccurrence.postId : source?.postId ?? (source?.channelPost ? task.messageId : undefined);
+    const posts = c.posting?.mode === 'posts';
+    const startPost = Boolean(task.scheduledOccurrence && !postId && posts);
+    const postingDenied = c.kind === 'channel' && ((Boolean(postId) || startPost) !== posts
       || !mayPost(c, `shared_bot:${task.sharedBotId}`, Boolean(postId))
-      || (Boolean(postId) && !await liveChannelPostRoot(tx, conversation.ref, postId, source, task.messageId)));
+      || (Boolean(postId) && !await liveChannelPostRoot(tx, conversation.ref, postId, source, source && task.messageId)));
     const allowed = !postingDenied && sourceCurrent && p.outputAudience.mode === 'published_inputs' && grantsMatch && identityPermitted(bot, task.requester)
       && readers.every(reader => bot.grants.every(grant => this.grantPermits(grant, reader)));
     const refusal = sourceCurrent ? '结果需要授权，请联系助手维护者。' : '消息已更新，本次结果未发布。请重新提问。';
-    return { conversation, c, readers, sourceCurrent, allowed, refusal, postingDenied, postId };
+    return { conversation, c, readers, sourceCurrent, allowed, refusal, postingDenied, postId, startPost };
   }
   /** One Bot-authored, task-linked message with its change record and conversation pointers. */
-  botMessage(tx, { conversation, c, postId }, task, bot, identity, now, { messageId, changeId, text, fields }) {
+  botMessage(tx, { conversation, c, postId, startPost }, task, bot, identity, now, { messageId, changeId, text, fields }) {
     const seq = c.lastSeq + 1, changeSeq = c.lastChangeSeq + 1, at = new Date(now);
     if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
     const author = { kind: 'shared_bot', sharedBotId: task.sharedBotId, displayName: bot.name };
     countPostReply(tx, conversation.ref, postId);
+    const replyTo = task.scheduledOccurrence ? postId : task.messageId;
     tx.create(conversation.ref.collection('messages').doc(messageId), { seq, changeSeq, changeId, author, kind: 'text', text,
-      taskId: task.taskId, replyTo: task.messageId, ...(postId ? { postId } : {}), createdAt: at, ...fields });
+      taskId: task.taskId, ...(replyTo ? { replyTo } : {}), ...(postId ? { postId } : {}),
+      ...(startPost ? { channelPost: true, postStats: { replies: 0, likes: 0, views: 0, revision: 0 } } : {}), createdAt: at, ...fields });
     tx.create(conversation.ref.collection('changes').doc(changeId), { seq: changeSeq, messageId, operation: 'create',
       actorUid: identity.uid, generation: identity.generation, at: FieldValue.serverTimestamp(),
       textDigest: createHash('sha256').update(text).digest('hex') });
@@ -1213,6 +1329,7 @@ export class SharedBotsStore {
     if (!silent) this.botMessage(tx, gate, task, bot, identity, now, { messageId: replyId, changeId,
       text: allowed ? p.text : stale ? '文档已被修改或不可用，本次修改未保存。请重新提问。' : gate.refusal,
       fields: { deliveryId: hash([task.taskId, 'delivery']), ...(artifactId ? { artifactId } : {}),
+        ...(allowed && (task.managedScheduleId || task.scheduledOccurrence) ? { chatScheduleId: task.managedScheduleId ?? task.scheduledOccurrence.scheduleId } : {}),
         ...(rich ? { kind: 'visualization', visualization: rich } : {}),
         ...(read.length ? { readFiles: read.map(({ attachmentId, name }) => ({ attachmentId, name })) } : {}) } });
     if (activateVisualization) activateVisualization();

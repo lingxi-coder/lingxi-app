@@ -169,7 +169,7 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
     val mentionEntities: List<TeamMentionEntity> = emptyList(),
     val formats: List<TeamMessageFormat> = emptyList(),
     val visualization: TeamVisualizationReference? = null,
-    val channelPost: Boolean = false, val postId: String? = null, val postReplyCount: Int? = null) {
+    val channelPost: Boolean = false, val postId: String? = null, val postReplyCount: Int? = null, val chatScheduleId: String? = null) {
     /** The files to show: none on a recalled message. */
     val files: List<TeamMessageAttachment> get() = if (recalled) emptyList() else attachments
     /** The request to show under this message, if it is one a Bot made. */
@@ -196,7 +196,9 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
             if (v.optString("kind") == "visualization" && !v.optBoolean("recalled"))
                 TeamVisualizationReference.parse(v.optJSONObject("visualization"), v.getString("id")) else null,
             v.optBoolean("channelPost"), v.stringOrNull("postId"),
-            v.optJSONObject("postStats")?.optInt("replies"))
+            v.optJSONObject("postStats")?.optInt("replies"),
+            (v.opt("chatScheduleId") as? String)?.takeIf { authorKind == "shared_bot" && !v.optBoolean("recalled") &&
+                Regex("^[A-Za-z0-9_-]{8,64}$").matches(it) })
     } }
 }
 internal fun mergeTeamHistory(first: List<TeamMessage>, second: List<TeamMessage>): List<TeamMessage> =

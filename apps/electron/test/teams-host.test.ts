@@ -12,7 +12,7 @@ import { ATTACHMENT_PART_BYTES, ATTACHMENT_READ_PARTS } from '../../../packages/
 import { TeamsService, type TeamAccountContext } from '../src/main/teams/service';
 import { TeamConnector, DELIVERY_SKEW_MS, grantPermit, type TeamHostApi, type TeamLocalApps } from '../src/main/teams/connector';
 import { TeamPrivateStore, digest, type TeamModelRoute, type TeamPersonaSnapshot } from '../src/main/teams/privateStore';
-import { runTeamHost, TeamHostFailure, LOCAL_APPS_OFFERED, OPERATION_BYTES, type TeamHostProcessOptions, type TeamHostResult } from '../src/main/teams/process';
+import { runTeamHost, supportsChatSchedules, TeamHostFailure, LOCAL_APPS_OFFERED, OPERATION_BYTES, type TeamHostProcessOptions, type TeamHostResult } from '../src/main/teams/process';
 import { botFixture } from './bot-helpers';
 import type { PublishLocalBotInput } from '../../../packages/teams/execution';
 const teamId='team00001',sharedBotId='sharedbot001',conversationId='chat00001';
@@ -2783,4 +2783,146 @@ test('a wait for a reply from a Bot the run was not offered, or with a call that
   await f.connector.publishLocalBot('owner',f.input);f.mock.tasks.push(queued());f.mock.wake();await finished(f);
   assert.equal(f.sent('pauseTask').length,0,question);assert.equal(completions(f)[0].payload.outcome,'failed',question);
  }
+});
+
+test('chat schedule capability needs both installed executables and detects replacement', async t => {
+  const { root } = botFixture(t), host = join(root, 'host'), worker = join(root, 'worker');
+  const capable = '#!/bin/sh\n[ "$1" = "--chat-schedules-capability" ] && echo chat-schedules-v1\n';
+  writeFileSync(host, capable, { mode: 0o700 });
+  writeFileSync(worker, '#!/bin/sh\nexit 78\n', { mode: 0o700 });
+  assert.equal(await supportsChatSchedules({ host, worker }), false);
+  writeFileSync(worker, capable);
+  assert.equal(await supportsChatSchedules({ host, worker }), true);
+});
+
+for (const chatTeam of [teamId,pairTeam]) test('chat schedule operations keep their scope and replay identity in ' + (chatTeam === pairTeam ? 'a friendship Bot DM' : 'a regular team'), async t => {
+  const step = 'task00001/t1/c0', args = { action: 'create' as const, title: 'Brief', prompt: 'Summarize this Chat', cron: '0 9 * * *', timeZone: 'UTC' };
+  const offer = { timeZone: 'UTC' }, receipt = { schedule: { id: 'sch00001', revision: 1 } };
+  const observed: any[] = [], summaries: any[] = [];
+  const rows = Array.from({ length: 25 }, (_, i) => ({ id:'schedule_' + i, title:'Brief ' + i, revision:1, status:'active', cron:args.cron, timeZone:'UTC', prompt:'x'.repeat(4000) }));
+  const f = fixture(t, async o => {
+    if (o.bootstrap.type === 'inspect_scope') return { status: 'inspected', cursor };
+    observed.push(o.bootstrap.scheduleManagement);
+    for (let i = 0; i < 2; i++) observed.push(await o.operate!({ tool: 'chat_schedule', logicalStepId: step, arguments: args }));
+    summaries.push(await o.operate!({ tool: 'chat_schedule', logicalStepId:'task00001/t1/c1', arguments:{ action:'list' } }));
+    return { status: 'completed', cursor, text: 'Created', finishedAt: Date.now() };
+  }, { supportsChatSchedules: async () => true });
+  const original = f.mock.service.hostMessages.bind(f.mock.service);
+  f.mock.service.hostMessages = async (c, command) => {
+    const answer: any = await original(c, command);
+    if (command.action === 'hostChatSchedule') return ((command.payload as any).action === 'list' ? { schedules: rows } : receipt) as any;
+    if (['prepareTask', 'startTask', 'validateTask'].includes(String(command.action))) return { ...answer, conversationKind: 'bot_dm', scheduleManagement: offer };
+    return answer;
+  };
+  await f.connector.publishLocalBot('owner', { ...f.input,teamId:chatTeam });
+  f.mock.tasks.push({ ...queued(), requester: { uid: 'human1', generation: 1 } }); f.mock.wake();
+  await settle(() => completions(f).length === 1);
+  const ops = f.mock.commands.filter(c => c.action === 'hostChatSchedule'), binding = (await f.privateStore.bindings('owner'))[0]!;
+  assert.deepEqual(ops[1], ops[0]); assert.equal(ops[0].teamId,chatTeam);
+  assert.deepEqual(ops[0].payload, { ...args, hostId: f.privateStore.hostId, deploymentId: binding.deploymentId, accountEpoch: binding.accountEpoch,
+    taskId: 'task00001', permitId: permit(f, 1), logicalStepId: step });
+  assert.deepEqual(observed, [offer, ...Array(2).fill({ established: true, succeeded: true, result: receipt })]);
+  assert.ok(Buffer.byteLength(JSON.stringify(summaries[0].result)) < OPERATION_BYTES);
+  assert.deepEqual(summaries[0].result.schedules.map((row: any) => [row.id,row.revision,row.prompt]),rows.map(row => [row.id,1,undefined]));
+  assert.equal(summaries[0].result.total,rows.length); assert.equal(summaries[0].result.promptsOmitted,true);
+  const heartbeat=f.mock.commands.find(c=>c.action==='heartbeatDeployment' && c.payload.chatSchedules===true);
+  assert.equal(heartbeat.teamId,chatTeam);
+  assert.equal(Boolean(heartbeat.payload.computer),chatTeam!==pairTeam);
+});
+
+test('scheduled occurrences at the same Chat watermark own fresh durable sessions and use the scheduled prompt', async t => {
+  const observed: any[] = [];
+  const f = fixture(t, async o => {
+    const boot = o.bootstrap;
+    if (boot.type === 'inspect_scope') return { status: 'inspected', cursor };
+    observed.push({ root: boot.storageRoot, batch: JSON.parse(readFileSync(boot.inputBatchRef!.path, 'utf8')), occurrence: boot.scheduledOccurrence, management: boot.scheduleManagement });
+    return { status: 'completed', cursor, text: 'Summary', finishedAt: Date.now() };
+  }, { supportsChatSchedules: async () => true });
+  const occurrence = { scheduleId: 'schedule01', scheduledFor: 1700000000000, prompt: 'Summarize the latest messages', postId: 'post00001' };
+  const original = f.mock.service.hostMessages.bind(f.mock.service);
+  f.mock.service.hostMessages = async (c, command) => {
+    const result: any = await original(c, command);
+    if (['prepareTask', 'startTask', 'validateTask'].includes(String(command.action))) return { ...result, conversationKind: 'channel', scheduledOccurrence: occurrence };
+    return result;
+  };
+  const read = f.mock.service.hostReadChat.bind(f.mock.service);
+  f.mock.service.hostReadChat = async (c, q) => {
+    const result = await read(c,q);
+    return { ...result, messages: result.messages.map(m => ({ ...m, author: { kind: 'shared_bot' as const, sharedBotId, displayName: 'Bot' }, text: 'Prior result' })) };
+  };
+  await f.connector.publishLocalBot('owner', f.input);
+  for (const id of ['task00001', 'task00002']) {
+    f.mock.tasks.push(queued(id)); f.mock.wake();
+    await settle(() => completions(f).some(c => c.payload.taskId === id));
+  }
+  assert.equal(observed.length, 2); assert.notEqual(observed[0].root, observed[1].root);
+  await settle(() => observed.every(entry => !existsSync(entry.root)));
+  for (const entry of observed) {
+    assert.equal(entry.batch.bootstrap,true); assert.equal(entry.batch.toSeqInclusive,1);
+    assert.deepEqual(entry.batch.messages.map((m: any) => m.text), ['Prior result']);
+    assert.deepEqual(entry.occurrence, occurrence); assert.equal(entry.management, undefined);
+  }
+});
+
+test('private chat schedule frames require an explicit offer, a stable task step and exact scoped arguments', async () => {
+  const scope = { teamId, sharedBotId, conversationId, sessionEpoch: 1 }, step = 'task00001/t0/c0';
+  const boot = { version: 3 as const, type: 'run' as const, storageRoot: '/root', workerExecutable: '/worker', scope, taskId: 'task00001', scheduleManagement: {} };
+  const result = { version: 3, type: 'result', status: 'completed', cursor, text: 'done', finishedAt: 1, dispatchedRequests: 1, deniedTools: 0, usage: {status: 'missing'} };
+  const frame = { version: 3, type: 'operation', id: 'operation-1', tool: 'chat_schedule', arguments: { action: 'list' }, logicalStepId: step };
+  let calls = 0, authorized = 0;
+  const opts = { executable: '/host', home: '/home', tmp: '/tmp', signal: new AbortController().signal, assertCurrent: () => {},
+    authorize: async () => { authorized++; }, operate: async () => { calls++; return { established: true, succeeded: true, result: { schedules: [] } }; } };
+  await runTeamHost({ ...opts, bootstrap: boot, spawnProcess: conversing(frame, result).spawn });
+  for (const [bootstrap, request] of [
+    [{...boot, scheduleManagement: undefined}, frame], [{...boot, mayDecline:true}, frame], [{...boot, scheduledOccurrence: { scheduleId:'schedule01',prompt:'run',scheduledFor:1 }}, frame],
+    [boot, {...frame, logicalStepId:'task00002/t0/c0'}], [boot,{...frame, logicalStepId:undefined}],
+    [boot,{...frame, arguments: { action:'list', conversationId:'otherchat' }}],
+    [boot,{...frame, arguments: { action:'pause', scheduleId:'schedule01' }}],
+    [boot,{...frame, arguments: { action:'update', scheduleId:'schedule01', expectedRevision:1 }}],
+  ] as const) await assert.rejects(runTeamHost({...opts, bootstrap, spawnProcess: conversing(request, result,false).spawn}), /TEAM_HOST_PROTOCOL/);
+  await assert.rejects(runTeamHost({...opts, authorize:undefined, bootstrap:boot, spawnProcess:conversing(frame,result,false).spawn}),/TEAM_HOST_PROTOCOL/);
+  await runTeamHost({...opts, bootstrap:{...boot,mayDecline:true,addressed:true}, spawnProcess:conversing(frame,result).spawn});
+  assert.equal(calls,2); assert.equal(authorized,2);
+});
+
+test('a chat schedule management offer keeps its original time zone through a granted continuation', async t => {
+  const f = durable(t, async o => o.bootstrap.type === 'inspect_task' ? checkpoint({wait: theWait}) : o.bootstrap.type === 'run' ? asked() : done());
+  (f.connector as any).options.supportsChatSchedules = async () => true;
+  const original = f.mock.service.hostMessages;
+  f.mock.service.hostMessages = async (c, command) => {
+    const result: any = await original(c,command);
+    if (['prepareTask','startTask','continueTask','validateTask'].includes(String(command.action)))
+      return { ...result, conversationKind:'bot_dm', scheduleManagement: {timeZone: command.action === 'continueTask' ? 'Asia/Tokyo' : 'UTC'} };
+    return result;
+  };
+  await f.connector.publishLocalBot('owner',f.input);
+  f.mock.tasks.push({...queued(),requester:{uid:'human1',generation:1}}); f.mock.wake();
+  await settle(() => f.sent('pauseTask').length === 1); await f.connector.idle();
+  f.answer(); await finished(f);
+  assert.deepEqual(f.launches.map(o => o.bootstrap.scheduleManagement), [{ timeZone:'UTC' }, { timeZone:'UTC' }]);
+});
+
+test('a scheduled occurrence can recover a lost grant acknowledgment using the same private input and SDK session', async t => {
+  const roots: string[] = [], runs: unknown[] = [];
+  const occurrence = {scheduleId:'schedule01',scheduledFor:1700000000000,prompt:'Read the latest messages'};
+  const f = fixture(t, async o => {
+    roots.push(o.bootstrap.storageRoot);
+    if (o.bootstrap.type === 'inspect_scope') return { status:'inspected', cursor };
+    if (o.bootstrap.type === 'inspect_result') return { status:'not_found', cursor };
+    if (o.bootstrap.type === 'inspect_task') return absentCheckpoint();
+    runs.push(o.bootstrap.scheduledOccurrence);
+    return done();
+  }, { retryMs:10, supportsChatSchedules:async () => true });
+  const original = f.mock.service.hostMessages;
+  let lost = false;
+  f.mock.service.hostMessages = async (c,command) => {
+    const result: any = await original(c,command);
+    if (command.action === 'startTask' && !lost) { lost = true; throw new Error('SERVICE_UNAVAILABLE'); }
+    if (['prepareTask','startTask','validateTask'].includes(String(command.action))) return { ...result, conversationKind:'channel', scheduledOccurrence:occurrence };
+    return result;
+  };
+  await f.connector.publishLocalBot('owner',f.input);
+  f.mock.tasks.push(queued()); f.mock.wake(); await finished(f);
+  assert.deepEqual(runs,[occurrence]); assert.equal(new Set(roots).size,1); assert.match(roots[0]!,/occurrences\/task00001$/u);
+  assert.equal(f.mock.commands.filter(c => c.action === 'startTask').length,1);
 });

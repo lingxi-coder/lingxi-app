@@ -27,6 +27,8 @@ import { defineSecret } from 'firebase-functions/params';
 import { createPushHandler, PushStore } from './push.mjs';
 import { PAIR_CONVERSATION_ID, cleanTeamMembershipPage, createTeamsHandler, datasetBodyLimit, reconcileTeamMembershipCleanups, teamProfileBodyLimit, teamsHttpRequest, TeamsStore } from './teams.mjs';
 import { FriendsStore, friendNotifier } from './friends.mjs';
+import { dispatchChatSchedules } from './chat-schedules.mjs';
+import { SharedBotsStore } from './shared-bots.mjs';
 import { sweepUploads } from './team-attachments.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
 
@@ -100,6 +102,10 @@ export const prunePushRegistrations = onSchedule({ schedule: 'every 24 hours', t
 export const pruneTeamUploads = onSchedule({ schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
   region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1, concurrency: 1,
   serviceAccount: pushServiceAccount, retryCount: 3 }, async () => { await sweepUploads(teamsDb); });
+
+export const dispatchDueChatSchedules = onSchedule({ schedule: '* * * * *', timeZone: 'Etc/UTC',
+  region: 'us-central1', memory: '256MiB', timeoutSeconds: 240, maxInstances: 1, concurrency: 1,
+  serviceAccount: pushServiceAccount, retryCount: 2 }, () => dispatchChatSchedules(teamsDb, new SharedBotsStore(teamsDb)));
 
 const renderOrigin = process.env.LINGXI_DATASET_RENDER_ORIGIN;
 const useRenderSecret = datasetStaging || !!renderOrigin;

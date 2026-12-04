@@ -127,8 +127,37 @@ class TeamMessagingQueueTest {
             assertEquals("submit", sent.getString("action"))
             assertEquals(listOf(BOT), sent.getJSONObject("payload").getJSONArray("targets").strings())
             assertEquals(CHAT, sent.getJSONObject("payload").getString("conversationId"))
+            assertEquals(java.time.ZoneId.systemDefault().id, sent.getJSONObject("payload").getString("timeZone"))
             assertEquals(GENERATION, sent.getLong("generation"))
             assertTrue(h.durableBeforeAck.get())
+        }
+    }
+
+    @Test fun aFriendBotSubmitRetriesWithItsOriginalTimeZoneAndCommandId() = runBlocking {
+        Harness(bot = true, teamId = "f_pair_test").use { h ->
+            h.start()
+            h.busy["submit"] = 1
+            withContext(h.dispatcher) { h.model.queue("create", "Send me the summary every morning") }
+            eventually { h.refused.isNotEmpty() && h.sent.isNotEmpty() }
+            val first = h.refused.single()
+            val retried = h.sent.single()
+            assertEquals(first.getString("commandId"), retried.getString("commandId"))
+            assertEquals(first.getJSONObject("payload").toString(), retried.getJSONObject("payload").toString())
+            assertEquals(java.time.ZoneId.systemDefault().id, retried.getJSONObject("payload").getString("timeZone"))
+        }
+    }
+
+    @Test fun aBotSubmitRetriesWithItsOriginalCommandIdWhenTheHostGainsScheduleSupport() = runBlocking {
+        Harness(bot = true).use { h ->
+            h.start()
+            val code = "CHAT_SCHEDULE_HOST_UNSUPPORTED"
+            h.fail["submit"] = code
+            withContext(h.dispatcher) { h.model.queue("create", "Schedule my morning summary") }
+            eventually { h.refused.isNotEmpty() && h.model.state.value.error == code }
+            assertFalse(h.storage.load(MEMBER, TEAM, GENERATION).outbox.single().has("error"))
+            h.fail.remove("submit")
+            h.awaitDelivery()
+            assertEquals(h.refused.first().getString("commandId"), h.sent.single().getString("commandId"))
         }
     }
 
@@ -162,12 +191,14 @@ class TeamMessagingQueueTest {
             h.awaitDelivery()
             assertEquals("chat", h.sent.single().getString("channelMode"))
             assertEquals(7L, h.sent.single().getLong("channelGeneration"))
+            assertFalse(h.sent.single().has("timeZone"))
             withContext(h.dispatcher) { h.model.queue("create", "Channel Bot request", targets = listOf(BOT)) }
             eventually { h.sent.size == 2 }
             val submit = h.sent.last()
             TeamExecutionContract.validate(submit)
             assertEquals("chat", submit.getJSONObject("payload").getString("channelMode"))
             assertEquals(7L, submit.getJSONObject("payload").getLong("channelGeneration"))
+            assertEquals(java.time.ZoneId.systemDefault().id, submit.getJSONObject("payload").getString("timeZone"))
             assertTrue(h.durableBeforeAck.get())
             withContext(h.dispatcher) { h.model.queue("edit", "Revise channel message", messageId = "message_0001") }
             eventually { h.sent.size == 3 }
@@ -532,7 +563,7 @@ class TeamMessagingQueueTest {
         val asked = CopyOnWriteArrayList<JSONObject>()
         val refused = CopyOnWriteArrayList<JSONObject>()
         val durableBeforeAck = AtomicBoolean(false)
-        /** An action the server refuses with HTTP 403 and this error code, set by a test after the model has started. */
+        /** An action the server refuses with this error code, set by a test after the model has started. */
         val fail = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** The upload service in small: what `createUpload` announced, the parts that arrived, and what was checked or given up. */
         val uploads = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
@@ -639,7 +670,13 @@ class TeamMessagingQueueTest {
                 }
                 val bytes = result.toString().toByteArray()
                 socket.getOutputStream().use { output ->
-                    output.write("HTTP/1.1 ${if (waits > 0) "503 Service Unavailable" else if (refusal != null) "403 Forbidden" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    val status = when {
+                        waits > 0 -> "503 Service Unavailable"
+                        refusal == "CHAT_SCHEDULE_HOST_UNSUPPORTED" -> "409 Conflict"
+                        refusal != null -> "403 Forbidden"
+                        else -> "200 OK"
+                    }
+                    output.write("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
                     output.write(bytes); output.flush()
                 }
             } } catch (error: SocketException) { if (!server.isClosed) throw error } }

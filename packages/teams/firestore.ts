@@ -119,6 +119,8 @@ export function firestoreMessage(id: string, value: DocumentData): TeamMessage {
     ...(value.recalled ? { recalled: true } : {}), ...(value.mentions ? { mentions: value.mentions } : {}), ...(mentionEntities.length ? { mentionEntities } : {}),
     ...(formats.length ? { formats } : {}),
     ...(value.taskId ? { taskId: value.taskId } : {}), ...(value.taskIds ? { taskIds: value.taskIds } : {}), ...(value.artifactId ? { artifactId: value.artifactId } : {}),
+    ...(!value.recalled && value.author?.kind === 'shared_bot' && typeof value.chatScheduleId === 'string'
+      && /^[A-Za-z0-9_-]{8,64}$/u.test(value.chatScheduleId) ? { chatScheduleId: value.chatScheduleId } : {}),
     ...(value.waitId ? { waitId: value.waitId } : {}),
     ...(approvalOf(value.approval) ? { approval: approvalOf(value.approval)! } : {}),
     ...(value.decision === 'approve' || value.decision === 'deny' ? { decision: value.decision } : {}),

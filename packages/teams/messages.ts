@@ -60,6 +60,8 @@ export interface TeamMessage {
   kind: string; text: string; replyTo?: string; createdAt: string | null; editedAt?: string | null;
   recalled?: boolean; changeSeq: number; changeId: string;
   taskId?: string; taskIds?: string[]; artifactId?: string;
+  /** The schedule linked by this Bot's result. */
+  chatScheduleId?: string;
   /** Set on a Bot's question and on the human answer to it. */
   waitId?: string;
   /** On a Bot's request to approve a list change: the list and exactly the changes the approval is for. */
@@ -78,6 +80,7 @@ export interface TeamMessage {
   readFiles?: { attachmentId: string; name: string }[];
 }
 export interface MessageScope { teamId: string; generation: number }
+export const supportsChatSchedules = (conversation: TeamConversation) => conversation.kind === 'channel' || conversation.kind === 'bot_dm';
 export type MessageMutation = MessageScope & { action: 'mutate'; conversationId: string; messageId: string; changeId: string;
   operation: 'create' | 'edit' | 'recall'; channelGeneration?: number; channelMode?: ChannelPosting['mode']; text: string; replyTo?: string; mentionEntities?: MentionEntity[]; formats?: MessageFormat[] };
 export function channelWriteScope(conversation: TeamConversation, uid: string): { channelGeneration?: number } {
@@ -274,7 +277,8 @@ function failedCommand<T extends CommandMetadata>(intent: T, error: unknown, per
 export const ANSWER_REFUSED = ['WAIT_CLOSED', 'WAIT_RECIPIENT_REQUIRED', 'WAIT_REQUIRED', 'TASK_REVOKED'];
 const isRevokedAccessError = (error: unknown) => error instanceof Error && ['MEMBERSHIP_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_SESSION', 'SIGN_IN_REQUIRED'].includes(error.message);
 const isMissingConversation = (error: unknown) => error instanceof Error && error.message === 'CONVERSATION_REQUIRED';
-const isPermanentMessageError = (error: unknown) => error instanceof Error && ['MESSAGE_ID_CONFLICT', 'DATA_REFERENCE_UNAVAILABLE', 'DATA_ACCESS_REQUIRED', 'DATA_NOT_FOUND', 'MESSAGE_RECALLED', 'MESSAGE_AUTHOR_REQUIRED', 'REPLY_REQUIRED', 'CHANNEL_POSTING_DENIED', 'CHANNEL_POST_REQUIRED', 'CHANNEL_MODE_CHANGED', 'STALE_CHANNEL_MEMBERSHIP', 'ATTACHMENT_REQUIRED', 'ATTACHMENT_LIMIT', 'ATTACHMENT_TYPE', 'UPLOAD_EXPIRED', 'MENTION_TARGET_REQUIRED', 'INVALID_INPUT', 'BOT_USE_REQUIRED', 'BOT_PARTICIPANT_REQUIRED', 'INVALID_BOT_TARGET', 'BOT_MAINTAINER_CHANGED', 'HOST_UNAVAILABLE', 'REQUEST_QUOTA_EXCEEDED', 'CONVERSATION_POLICY_REQUIRED', 'INPUT_GRANT_REQUIRED', 'BOT_RETIRED', 'COMMAND_ID_CONFLICT', ...ANSWER_REFUSED].includes(error.message);
+export const canRetryBotHostError = (code?: string) => code === 'HOST_UNAVAILABLE' || code === 'CHAT_SCHEDULE_HOST_UNSUPPORTED';
+const isPermanentMessageError = (error: unknown) => error instanceof Error && (canRetryBotHostError(error.message) || ['MESSAGE_ID_CONFLICT', 'DATA_REFERENCE_UNAVAILABLE', 'DATA_ACCESS_REQUIRED', 'DATA_NOT_FOUND', 'MESSAGE_RECALLED', 'MESSAGE_AUTHOR_REQUIRED', 'REPLY_REQUIRED', 'CHANNEL_POSTING_DENIED', 'CHANNEL_POST_REQUIRED', 'CHANNEL_MODE_CHANGED', 'STALE_CHANNEL_MEMBERSHIP', 'ATTACHMENT_REQUIRED', 'ATTACHMENT_LIMIT', 'ATTACHMENT_TYPE', 'UPLOAD_EXPIRED', 'MENTION_TARGET_REQUIRED', 'INVALID_INPUT', 'BOT_USE_REQUIRED', 'BOT_PARTICIPANT_REQUIRED', 'INVALID_BOT_TARGET', 'BOT_MAINTAINER_CHANGED', 'REQUEST_QUOTA_EXCEEDED', 'CONVERSATION_POLICY_REQUIRED', 'INPUT_GRANT_REQUIRED', 'BOT_RETIRED', 'COMMAND_ID_CONFLICT', ...ANSWER_REFUSED].includes(error.message));
 const PREFETCH_HOVER_MS = 80;
 const PREFETCH_TIMEOUT_MS = 1500;
 const PREFETCH_MIN_INTERVAL_MS = 750;
@@ -766,9 +770,12 @@ export class TeamMessaging {
     const changeId = crypto.randomUUID();
     const channelMode = conversation?.kind === 'channel' && operation === 'create' ? conversation.posting?.mode ?? 'chat' : undefined;
     const channel = { ...channelWriteScope(conversation, this.uid), ...(channelMode ? { channelMode } : {}) };
+    const timeZone = selectedTargets.length && supportsChatSchedules(conversation)
+      ? new Intl.DateTimeFormat().resolvedOptions().timeZone : undefined;
     // Files alone carry no text: surrounding spaces are not a message.
     const command: OutboxCommand = operation === 'create' && (selectedTargets.length || attachments.length)
       ? executionCommand(this.scope, 'submit', { conversationId: this.selected, messageId, changeId, text: text.trim() ? text : '', targets: [...selectedTargets], ...channel,
+        ...(timeZone ? { timeZone } : {}),
         ...(replyTo ? { replyTo } : {}), ...(attachments.length ? { attachments: [...attachments] } : {}),
         ...(mentionEntities?.length ? { mentionEntities } : {}), ...(text.trim() && formats?.length ? { formats } : {}) })
       : { action: 'mutate', ...this.scope, conversationId: this.selected, messageId, changeId, operation, text, ...channel, ...(replyTo ? { replyTo } : {}), ...(mentionEntities !== undefined ? { mentionEntities } : {}), ...(formats !== undefined ? { formats } : {}) };
@@ -820,11 +827,11 @@ export class TeamMessaging {
     return { status: accepted ? 'accepted' : 'queued' };
   }
   async discard(changeId: string) { await this.commit(old => { if (old.outbox.some(item => pendingPayload(item).changeId === changeId && ((item.attempted && !item.error) || (item.leaseUntil ?? 0) > Date.now()))) throw new Error('MESSAGE_IN_FLIGHT'); return { ...old, outbox: old.outbox.filter(item => pendingPayload(item).changeId !== changeId) }; }); }
-  /** Retry an explicit host-unavailable verdict with the original idempotent command. */
+  /** Retry an explicit Bot host verdict with the original idempotent command. */
   async retryHostUnavailable(changeId: string) {
     if (this.closed) throw new Error('INVALID_SESSION');
     await this.commit(old => ({ ...old, outbox: old.outbox.map(item => {
-      if (pendingPayload(item).changeId !== changeId || item.error !== 'HOST_UNAVAILABLE' || (item.leaseUntil ?? 0) > Date.now()) return item;
+      if (pendingPayload(item).changeId !== changeId || !canRetryBotHostError(item.error) || (item.leaseUntil ?? 0) > Date.now()) return item;
       const { error: _error, leaseUntil: _lease, retryDelay: _delay, ...retry } = item;
       return retry;
     }) }));

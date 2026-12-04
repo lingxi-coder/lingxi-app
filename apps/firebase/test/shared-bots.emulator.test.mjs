@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { TeamsStore, createTeamsHandler } from '../src/teams.mjs';
 import { SharedBotsStore, deriveGrantPermit } from '../src/shared-bots.mjs';
+import { dispatchChatSchedules } from '../src/chat-schedules.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { createTeamVisualizations } from '../src/team-visualizations.mjs';
 import { markupPackage, putFixtureParts } from './visualization-fixture.mjs';
@@ -57,6 +58,96 @@ beforeEach(async () => {
     participantUids: [member.uid], sharedBotIds: ['sharedbot_01'] }, member);
 });
 after(async () => { await db?.terminate(); if (app) await deleteApp(app); });
+
+async function requestSchedule(chat, params = {}) {
+  const target = db.doc(`teams/${teamId}/conversations/${chat}`);
+  const sent = await execute('submit', { ...submit(), conversationId: chat, text: '每分钟汇总待办',
+    timeZone: 'America/Los_Angeles', ...params }, member);
+  const grant = await execute('startTask', { ...host, taskId: sent.tasks[0].taskId, expectedLastChangeSeq: (await target.get()).get('lastChangeSeq') });
+  assert.deepEqual(grant.scheduleManagement, { timeZone: 'America/Los_Angeles' });
+  const op = { ...host, taskId: grant.task.taskId, permitId: grant.permitId, logicalStepId: 'step-one', action: 'create',
+    title: '待办', prompt: '汇总截至现在的待办', cron: '* * * * *' };
+  const { schedule } = await execute('hostChatSchedule', op);
+  assert.equal((await execute('hostChatSchedule', op)).schedule.id, schedule.id);
+  assert.equal(schedule.timeZone, 'America/Los_Angeles');
+  const receipt = await execute('completeTask', result(grant, { document: undefined, text: '已创建待办汇总计划' }));
+  assert.equal((await target.collection('messages').doc(receipt.replyId).get()).get('chatScheduleId'), schedule.id);
+  return { schedule, target };
+}
+
+test('DM schedule catches up only the latest occurrence with fresh history and one Bot result and quota charge', options, async () => {
+  await execute('heartbeatDeployment', { ...host, ready: true, chatSchedules: true });
+  const { schedule, target } = await requestSchedule(conversationId);
+  await execute('submit', { ...submit('new_task_update'), text: '新待办：准备护照' }, member);
+  const queued = await execute('listHostTasks', host);
+  const fresh = queued.tasks.find(task => task.messageId === 'message_new_task_update');
+  const userTurn = await execute('startTask', { ...host, taskId: fresh.taskId });
+  const last = await execute('completeTask', result(userTurn, { text: '已记录护照', document: undefined }));
+  await execute('heartbeatDeployment', { ...host, ready: false });
+  now += 180000;
+  await dispatchChatSchedules(db, store, now);
+  assert.equal((await execute('listHostTasks', host)).tasks.length, 0);
+  await execute('heartbeatDeployment', { ...host, ready: true, chatSchedules: true });
+  now += 60000;
+  await Promise.all([dispatchChatSchedules(db, store, now), dispatchChatSchedules(db, store, now)]);
+  const [task] = (await execute('listHostTasks', host)).tasks;
+  const prepared = await execute('prepareTask', { ...host, taskId: task.taskId });
+  assert.equal(prepared.messageId, last.replyId);
+  assert.equal(prepared.scheduleManagement, undefined);
+  assert.deepEqual(prepared.scheduledOccurrence, { scheduleId: schedule.id, scheduledFor: now, prompt: schedule.prompt });
+  const grant = await execute('startTask', { ...host, taskId: task.taskId });
+  assert.deepEqual(grant.scheduledOccurrence, prepared.scheduledOccurrence);
+  await assert.rejects(execute('hostChatSchedule', { ...host, taskId: task.taskId, permitId: grant.permitId, logicalStepId: 'recur-again', action: 'list' }),
+    { code: 'SCHEDULE_DIRECT_REQUEST_REQUIRED' });
+  const output = result(grant, { text: '本期待办：准备护照', document: undefined });
+  const delivery = await execute('completeTask', output);
+  assert.equal((await execute('completeTask', output)).replyId, delivery.replyId);
+  const posted = await target.collection('messages').doc(delivery.replyId).get();
+  assert.equal(posted.get('text'), output.text);
+  assert.equal(posted.get('author.sharedBotId'), 'sharedbot_01');
+  assert.equal(posted.get('replyTo'), undefined);
+  const rows = await execute('listChatSchedules', { conversationId }, member);
+  assert.equal(rows.schedules[0].lastRun.state, 'completed');
+  assert.equal(rows.schedules[0].lastRun.resultText, output.text);
+  const charged = await db.doc('teams/' + teamId).collection('requestQuotas').get();
+  assert.deepEqual(charged.docs.map(doc => doc.get('used')).sort(), [3, 3, 3]);
+});
+
+for (const inThread of [false, true]) {
+  test('scheduled channel delivery uses its original ' + (inThread ? 'post thread' : 'top-level feed'), options, async () => {
+    const chat = 'channel_schedules', messages = new TeamMessagesStore(db, () => now);
+    await execute('heartbeatDeployment', { ...host, ready: true, chatSchedules: true });
+    await execute('createConversation', { conversationId: chat, kind: 'channel', title: 'Reports', participantUids: [member.uid,owner.uid],
+      sharedBotIds: ['sharedbot_01'] }, member);
+    await messages.execute(owner, { action: 'channelSettings', teamId, generation: 1, request: { op: 'posting', actorChannelGeneration: 1,
+      conversationId: chat, posting: { mode: 'posts', senders: 'all', selected: [], replies: 'all' } } });
+    const newPost = id => messages.execute(member, { action: 'mutate', teamId, generation: 1, conversationId: chat, channelGeneration: 1,
+      channelMode: 'posts', operation: 'create', messageId: id, changeId: 'change_' + id, text: id });
+    await newPost('original_post');
+    const { target, schedule } = await requestSchedule(chat, { channelMode: 'posts', channelGeneration: 1, ...(inThread ? { replyTo: 'original_post' } : {}) });
+    await newPost('unrelated_latest');
+    now += 60000;
+    await dispatchChatSchedules(db, store, now);
+    const [task] = (await execute('listHostTasks', host)).tasks;
+    assert.equal(task.messageId, 'unrelated_latest');
+    const grant = await execute('startTask', { ...host, taskId: task.taskId, expectedLastChangeSeq: (await target.get()).get('lastChangeSeq') });
+    const delivery = await execute('completeTask', result(grant, { document: undefined }));
+    const posted = (await target.collection('messages').doc(delivery.replyId).get()).data();
+    assert.equal(posted.chatScheduleId, schedule.id);
+    assert.equal(posted.postId, inThread ? 'original_post' : undefined);
+    assert.equal(posted.replyTo, inThread ? 'original_post' : undefined);
+    assert.equal(posted.channelPost, inThread ? undefined : true);
+    assert.equal((await target.collection('messages').doc('unrelated_latest').get()).get('postStats.replies'), 0);
+  });
+}
+
+test('a host without schedule support still handles ordinary messages and explains an explicit schedule request', options, async () => {
+  await assert.rejects(execute('submit', { ...submit(), text: '每个工作日早上 9 点汇总待办' }, member), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
+  const grant = await start();
+  assert.equal(grant.scheduleManagement, undefined);
+  await assert.rejects(execute('hostChatSchedule', { ...host, taskId: grant.task.taskId, permitId: grant.permitId,
+    logicalStepId: 'old-host', action: 'list' }), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
+});
 
 test('channel visualization Bot publishes a typed artifact through its completion permit', options, async () => {
   const channel = 'viz_' + randomUUID();

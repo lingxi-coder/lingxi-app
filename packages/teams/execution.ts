@@ -199,11 +199,33 @@ export interface SharedListRevision { dataRevision: number; author: SharedListAu
 /** A page of a list's history, newest first. The service keeps the latest 200 revisions. */
 export interface SharedListHistory { sharedBotId: string; dataRevision: number; hasMore: boolean; revisions: SharedListRevision[] }
 export interface ExecutionScope { teamId: string; generation: number }
+export interface ChatScheduleFields { title: string; prompt: string; cron: string; timeZone: string }
+export interface ChatSchedule extends ChatScheduleFields {
+  id: string; sharedBotId: string; conversationId: string; creatorUid: string;
+  status: 'active' | 'paused' | 'cancelled'; revision: number; nextRunAt?: number;
+  lastRun?: { scheduledFor: number; state: string; taskId?: string; reason?: string; resultText?: string };
+  pendingRun?: { scheduledFor: number; state: 'offline' | 'busy'; reason?: string };
+  lastMissed?: { from: number; through: number; reason: string };
+  canManage: boolean; canDisable: boolean;
+}
+export interface ChatScheduleScope { conversationId: string; channelGeneration?: number }
+export type ChatScheduleChange = ChatScheduleScope & Partial<ChatScheduleFields> & {
+  scheduleId: string; expectedRevision: number; action: 'update' | 'pause' | 'resume' | 'cancel';
+};
+export interface HostChatSchedulePayload extends Partial<ChatScheduleFields> {
+  deploymentId: string; hostId: string; accountEpoch: number; taskId: string; permitId: string; logicalStepId: string;
+  action: 'list' | 'create' | ChatScheduleChange['action']; scheduleId?: string; expectedRevision?: number;
+}
+export interface ChatScheduleListResult { schedules: ChatSchedule[] }
+export interface ChatScheduleChangeResult { schedule: ChatSchedule }
+export type HostChatScheduleResult = ChatScheduleListResult | ChatScheduleChangeResult;
 export interface MemberExecutionPayloads {
   listSharedBots: Record<string, never>;
   createConversation: { conversationId: string; kind: 'bot_dm' | 'group' | 'channel'; title: string; participantUids: string[]; sharedBotIds: string[] };
   /** A message that asks Bots, carries files (`attachments`: checked uploads of this sender for this conversation), or both. */
-  submit: { channelGeneration?: number; channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[] };
+  submit: { channelGeneration?: number; channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[]; timeZone?: string };
+  listChatSchedules: ChatScheduleScope;
+  changeChatSchedule: ChatScheduleChange;
   createUpload: { channelGeneration?: number; conversationId: string; uploadId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string };
   putUploadParts: { uploadId: string; index: number; data: string[] };
   finalizeUpload: { uploadId: string };

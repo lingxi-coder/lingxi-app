@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ProviderAccountSnapshot } from '../src/shared/providerAccounts';
 import { TeamPrivateStore } from '../src/main/teams/privateStore';
-import { runTeamHost, type TeamHostBootstrap, type TeamHostResult } from '../src/main/teams/process';
+import { runTeamHost, supportsChatSchedules, type TeamOperation, type TeamHostBootstrap, type TeamHostResult } from '../src/main/teams/process';
 assert.equal(process.platform,'darwin');
 const companion=resolve(dirname(fileURLToPath(import.meta.url)),'../../../../harness-runtime');
 const binary=(key:string,name:string)=>realpathSync(process.env[key]??join(companion,'target/debug',name));
@@ -23,14 +23,18 @@ const directory=(name:string)=>{const path=join(root,name);mkdirSync(path,{mode:
 const userData=directory('app'),home=directory('owner-home'),configHome=directory('owner-config');
 writeFileSync(join(configHome,'owner-secret.txt'),'OWNER_PRIVATE_SENTINEL_DO_NOT_COPY',{mode:0o600});
 const privateStore=new TeamPrivateStore(userData),paths=await privateStore.owner('fixture-owner');
+const scheduleArgs = { action:'create', title:'Morning report', cron:'0 9 * * *', prompt:'Summarize new Chat messages.' };
+let scheduleCallSent = false;
 const requests:any[]=[];let httpRequests=0;let headerNames:string[]=[];const model=createServer(async(req,res)=>{httpRequests++;headerNames=Object.keys(req.headers);
  try {assert.equal(req.headers['x-api-key'],'synthetic-model-key');const parts:Buffer[]=[];for await(const chunk of req)parts.push(Buffer.from(chunk));const body=JSON.parse(Buffer.concat(parts).toString('utf8'));requests.push(body);
  const text=`Fixture reply ${requests.length}`;const event=(type:string,value:unknown)=>`event: ${type}\ndata: ${JSON.stringify(value)}\n\n`;
+ const call = !scheduleCallSent && body.tools?.some((tool: { name:string }) => tool.name === 'TeamChatSchedule');
+ if (call) scheduleCallSent = true;
  res.writeHead(200,{'content-type':'text/event-stream'});res.end([
  event('message_start',{type:'message_start',message:{id:`msg_${requests.length}`,type:'message',role:'assistant',content:[],model:'claude-sonnet-4-20250514',stop_reason:null,stop_sequence:null,usage:{input_tokens:100,output_tokens:0}}}),
- event('content_block_start',{type:'content_block_start',index:0,content_block:{type:'text',text:''}}),
- event('content_block_delta',{type:'content_block_delta',index:0,delta:{type:'text_delta',text}}),event('content_block_stop',{type:'content_block_stop',index:0}),
- event('message_delta',{type:'message_delta',delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:5}}),event('message_stop',{type:'message_stop'}),].join(''));
+ event('content_block_start',{type:'content_block_start',index:0,content_block: call ? {type:'tool_use',id:'tool_schedule_1',name:'TeamChatSchedule',input:{}} : {type:'text',text:''}}),
+ event('content_block_delta',{type:'content_block_delta',index:0,delta:call ? {type:'input_json_delta',partial_json:JSON.stringify(scheduleArgs)} : {type:'text_delta',text}}),event('content_block_stop',{type:'content_block_stop',index:0}),
+ event('message_delta',{type:'message_delta',delta:{stop_reason:call ? 'tool_use' : 'end_turn',stop_sequence:null},usage:{output_tokens:5}}),event('message_stop',{type:'message_stop'}),].join(''));
  }catch{res.writeHead(500);res.end();}
 });model.listen(0,'127.0.0.1');await once(model,'listening');
 try {
@@ -44,7 +48,13 @@ try {
  const profile={provider_id:'anthropic',profile_name:'anthropic',base_url:endpoint,protocol:'anthropic_messages',auth:'api_key',credential:{source:'host_managed',key:'team-selected-model'},models:[{display_model:'claude-sonnet-4-20250514',request_model:'claude-sonnet-4-20250514',billing_model:'claude-sonnet-4-20250514',capability_support:{streaming:'supported',tools:'supported'}}],extra:{}};
  const scope={teamId:'teamfixture01',sharedBotId:'sharedfixture01',conversationId:'chatfixture01',sessionEpoch:1};
  const common={version:3 as const,storageRoot:paths.runtime,workerExecutable:worker,scope};let authorizations=0;
- const run=async(bootstrap:TeamHostBootstrap)=>{console.log(JSON.stringify({phase:bootstrap.type,root}));return runTeamHost({executable:host,home:paths.home,tmp:paths.tmp,bootstrap,signal:AbortSignal.timeout(310000),assertCurrent:()=>{},authorize:async()=>{authorizations++;}}).catch(error=>{console.error(JSON.stringify({failedPhase:bootstrap.type,authorizations,modelCalls:requests.length,httpRequests,headerNames,root,code:error.code??error.message}));throw error;});};
+ const operations: TeamOperation[] = [];
+ const run=async(bootstrap:TeamHostBootstrap)=>{console.log(JSON.stringify({phase:bootstrap.type,root}));return runTeamHost({executable:host,home:paths.home,tmp:paths.tmp,bootstrap,signal:AbortSignal.timeout(310000),assertCurrent:()=>{},authorize:async()=>{authorizations++;},
+    operate: async operation => {
+      assert.equal(operation.tool,'chat_schedule');
+      operations.push(operation);
+      return { established:true, succeeded:true, result:{ schedule:{ id:'schedule_fixture', revision:1, nextRunAt:1796620800000 } } };
+    }}).catch(error=>{console.error(JSON.stringify({failedPhase:bootstrap.type,authorizations,modelCalls:requests.length,httpRequests,headerNames,root,code:error.code??error.message}));throw error;});};
  let inspected=await run({...common,type:'inspect_scope'});assert.equal(inspected.cursor.sessionRevision,0);
  const input=(from:number,through:number)=>Array.from({length:through-from},(_,i)=>{const seq=from+i+1;return {messageId:`message${String(seq).padStart(6,'0')}`,seq,changeSeq:seq,changeId:`change${String(seq).padStart(6,'0')}`,author:{kind:'user',uid:seq%2?'member-one':'member-two',displayName:'Same name'},createdAt:1700000000000+seq,text:`Source ${seq}: ${'shared text '.repeat(64)}`};});
  const launch: Pick<TeamHostBootstrap, 'model' | 'credentials'> = {
@@ -84,7 +94,33 @@ try {
  assert.equal((await run({...common,scope:privateScope,type:'inspect_result',taskId})).status,'not_found');
  assert.equal(requests.length,3);
  await privateStore.releasePrivateDataInput('fixture-owner',principal,reference);
+ assert.equal(await supportsChatSchedules({host,worker}),true);
+ const scheduleScope = { ...scope, conversationId:'schedule_chat' }, manageId = 'schedule_management', dueId = 'schedule_occurrence';
+ const scheduleMessage = { ...input(0,1)[0]!, text:'Every day at 9, summarize this Chat.' };
+ const manageBatch = await privateStore.dataRef('fixture-owner',{schemaVersion:1,batchId:manageId,...scheduleScope,
+   expectedSessionRevision:0,fromSeqExclusive:0,toSeqInclusive:1,lastChangeSeq:1,bootstrap:true,currentMessageId:scheduleMessage.messageId,messages:[scheduleMessage],changes:[]});
+ const limits={max_turns:3,context_window_tokens:32768,output_tokens_per_request:1024,physical_dispatches:3};
+ const manage = await run({...common,...launch,scope:scheduleScope,type:'run',taskId:manageId,invocationId:randomUUID(),
+   scheduleManagement:{timeZone:'Asia/Shanghai'},instructions:'Help the member manage their Chat schedules.',
+   inputBatchRef:manageBatch,knowledge:[],deadlineAt:Date.now()+60000,limits});
+ assert.equal(manage.status,'completed'); assert.equal(requests.length,5);
+ assert.deepEqual(operations,[{tool:'chat_schedule',logicalStepId:manageId+'/t0/c0',arguments:{...scheduleArgs,timeZone:'Asia/Shanghai'}}]);
+ assert.ok(JSON.stringify(requests[4]).includes('1796620800000'));
+ await privateStore.releaseDataRef('fixture-owner',manageBatch);
+ const fresh = { ...input(1,2)[0]!, text:'FRESH_CHAT_CONTEXT',author:{kind:'shared_bot',sharedBotId:scope.sharedBotId,displayName:'Shared Bot'} };
+ const occurrenceRoot = (await privateStore.owner('fixture-owner',dueId)).runtime;
+ const dueBatch = await privateStore.dataRef('fixture-owner',{schemaVersion:1,batchId:dueId,...scheduleScope,
+   expectedSessionRevision:0,fromSeqExclusive:0,toSeqInclusive:2,lastChangeSeq:2,bootstrap:true,currentMessageId:fresh.messageId,messages:[scheduleMessage,fresh],changes:[]},dueId);
+ const due = await run({...common,...launch,scope:scheduleScope,storageRoot:occurrenceRoot,type:'run',taskId:dueId,invocationId:randomUUID(),
+   scheduledOccurrence:{scheduleId:'schedule_fixture',scheduledFor:1796620800000,prompt:'SAVED_SCHEDULE_PROMPT'},instructions:'Answer briefly.',
+   inputBatchRef:dueBatch,knowledge:[],deadlineAt:Date.now()+60000,limits});
+ assert.equal(due.status,'completed'); assert.equal(requests.length,6);
+ const latest=requests.at(-1)!;
+ assert.ok(!latest.tools?.some((tool:{name:string})=>tool.name==='TeamChatSchedule'));
+ assert.ok(JSON.stringify(latest.messages).includes('FRESH_CHAT_CONTEXT'));
+ assert.ok(JSON.stringify(latest.messages.at(-1)).includes('SAVED_SCHEDULE_PROMPT'));
+ await privateStore.releaseDataRef('fixture-owner',dueBatch,dueId);
  const hashes=binaryHashes();assert.deepEqual(hashes,initialHashes,'runtime binaries changed during validation');
- const receipt={schemaVersion:1,privateProtocol:3,executionVersion:2,root,hashes,modelCalls:requests.length,authorizations,sourceRows:[200,450],workerDurationsMs,taskDeadlineMs:300000,sessionRevisions:results.map(r=>r.cursor.sessionRevision),resultRecovery:'no new model dispatch',privateResultRecovery:true,acceptance:'synthetic provider + actual isolated processes only'};
+ const receipt={schemaVersion:1,privateProtocol:3,executionVersion:2,root,hashes,modelCalls:requests.length,authorizations,sourceRows:[200,450],workerDurationsMs,taskDeadlineMs:300000,sessionRevisions:results.map(r=>r.cursor.sessionRevision),resultRecovery:'no new model dispatch',privateResultRecovery:true,chatScheduleManagement:true,scheduledOccurrence:true,acceptance:'synthetic provider + actual isolated processes only'};
  writeFileSync(join(root,'receipt.json'),JSON.stringify(receipt,null,2),{mode:0o600});console.log(JSON.stringify(receipt));
 }finally{model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));}

@@ -282,14 +282,14 @@ export class TeamsService {
     if (this.account.snapshot().user?.uid !== expectedUid) throw new Error('INVALID_SESSION');
     if (!command || !/^[A-Za-z0-9_-]{8,64}$/u.test(command.teamId) || !Number.isSafeInteger(command.generation) || command.generation < 1) throw new Error('INVALID_INPUT');
     if ('schemaVersion' in command) {
-      if (command.schemaVersion !== 1 || !['listSharedBots', 'createConversation', 'submit', 'pauseSharedBot', 'deleteSharedBot', 'answerWait', 'cancelTask', 'getTask', 'listTasks', 'listTriage', 'listHeldReplies', 'approveReply', 'rejectReply', 'readArtifact', 'listArtifactRevisions', 'reviseArtifact', 'listOperations', 'resolveOperation', 'readList', 'writeList', 'listHistory', 'decideWait', 'setConversationPolicy', 'setConversationAutoReply', 'setConversationBotScope', 'endTransfer',
+      if (command.schemaVersion !== 1 || !['listSharedBots', 'createConversation', 'submit', 'pauseSharedBot', 'deleteSharedBot', 'answerWait', 'cancelTask', 'getTask', 'listTasks', 'listChatSchedules', 'changeChatSchedule', 'listTriage', 'listHeldReplies', 'approveReply', 'rejectReply', 'readArtifact', 'listArtifactRevisions', 'reviseArtifact', 'listOperations', 'resolveOperation', 'readList', 'writeList', 'listHistory', 'decideWait', 'setConversationPolicy', 'setConversationAutoReply', 'setConversationBotScope', 'endTransfer',
         'createUpload', 'putUploadParts', 'finalizeUpload', 'cancelUpload', 'readAttachmentParts', 'revokeAttachment'].includes(command.action)) throw new Error('INVALID_INPUT');
       if (command.action === 'pauseSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
-    } else if (!['create', 'read', 'readStates', 'mutate', 'channelSettings', 'postHistory', 'postInteraction'].includes(command.action)) throw new Error('INVALID_INPUT');
+    } else if (!['create', 'read', 'readStates', 'mutate', 'channelSettings', 'history', 'postHistory', 'postInteraction'].includes(command.action)) throw new Error('INVALID_INPUT');
     await this.connect(expectedUid);
     const result = await this.checked<T>(expectedUid, '/messages', command);
     if (command.action === 'deleteSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
-    if (['create','mutate','createConversation','submit','pauseSharedBot', 'deleteSharedBot','answerWait','cancelTask','approveReply','rejectReply','setConversationPolicy','setConversationAutoReply','setConversationBotScope','endTransfer','revokeAttachment'].includes(command.action)) this.events.emit('messages');
+    if (['create','mutate','createConversation','submit','pauseSharedBot', 'deleteSharedBot','answerWait','cancelTask','approveReply','rejectReply','setConversationPolicy','setConversationAutoReply','setConversationBotScope','endTransfer','revokeAttachment','changeChatSchedule'].includes(command.action)) this.events.emit('messages');
     return result;
   }
   async historyPage(uid:string,scope:MessageScope,conversationId:string,beforeSeq:number):Promise<TeamMessage[]> {
@@ -391,7 +391,7 @@ export class TeamsService {
     if (command.schemaVersion !== 1 || ![
       'listSharedBots', 'publishSharedBot', 'heartbeatDeployment', 'activateDeployment', 'listHostTasks', 'publishChannelMessage',
       'prepareTask', 'validateTask', 'startTask', 'completeTask', 'holdReply', 'pauseTask', 'continueTask', 'getTask',
-      'readTaskList', 'recordOperation', 'writeTaskList', 'readAttachmentParts',
+      'readTaskList', 'hostChatSchedule', 'recordOperation', 'writeTaskList', 'readAttachmentParts',
       'putTransferPart', 'offerTransfer', 'acceptTransfer', 'readTransferPart', 'completeTransfer', 'declineTask', 'recordTriage', 'listTriage', 'bidReply', 'delegateTask', 'detachDelegation',
     ].includes(command.action as string)) throw new Error('INVALID_INPUT');
     const session = await this.connect(context.uid); this.assertHostContext(context);

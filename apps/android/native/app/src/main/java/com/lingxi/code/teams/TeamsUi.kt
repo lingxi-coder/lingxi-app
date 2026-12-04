@@ -147,6 +147,7 @@ internal fun teamsErrorRes(code: String): Int = when {
     code == "BOT_MAINTAINER_CHANGED" -> R.string.teams_composer_lock_bot_handed_over
     code == "BOT_STATUS_UNVERIFIED" -> R.string.teams_composer_lock_bot_unverified
     code == "HOST_UNAVAILABLE" -> R.string.services_error_host_unavailable
+    code == "CHAT_SCHEDULE_HOST_UNSUPPORTED" -> R.string.teams_chat_schedule_reason_host_unsupported
     code == "REQUEST_QUOTA_EXCEEDED" -> R.string.teams_error_request_quota
     code == "MESSAGE_LISTENER_FAILED" -> R.string.teams_error_sync_failed
     code in setOf("MESSAGE_RECALLED", "MESSAGE_ID_CONFLICT", "MESSAGE_AUTHOR_REQUIRED", "PARTICIPANT_REQUIRED", "CONVERSATION_REJECTED", "INVALID_INPUT",
@@ -224,8 +225,9 @@ internal fun formatDate(atMs: Long, zone: ZoneId, locale: Locale, skeleton: Stri
     DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, skeleton), locale).withZone(zone).format(Instant.ofEpochMilli(atMs))
 
 @Composable
-internal fun TeamsConnectionMenu(error: String?, offline: Boolean, onReconnect: () -> Unit, onMarkRead: (() -> Unit)? = null) {
-    if (error == null && !offline && onMarkRead == null) return
+internal fun TeamsConnectionMenu(error: String?, offline: Boolean, onReconnect: () -> Unit, onMarkRead: (() -> Unit)? = null,
+    onSchedules: (() -> Unit)? = null) {
+    if (error == null && !offline && onMarkRead == null && onSchedules == null) return
     val status = error?.let { stringResource(teamsErrorRes(it)) }
         ?: if (offline) stringResource(R.string.teams_offline_title) else null
     var open by remember { mutableStateOf(false) }
@@ -254,6 +256,8 @@ internal fun TeamsConnectionMenu(error: String?, offline: Boolean, onReconnect: 
             }
             if (onMarkRead != null) DropdownMenuItem(text = { Text(stringResource(R.string.teams_mark_read)) },
                 onClick = { open = false; onMarkRead() })
+            if (onSchedules != null) DropdownMenuItem(text = { Text(stringResource(R.string.teams_chat_schedules)) },
+                onClick = { open = false; onSchedules() }, modifier = Modifier.testTag("teams.schedule.menu"))
         }
     }
 }

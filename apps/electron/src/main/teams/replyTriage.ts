@@ -132,7 +132,7 @@ export function decisionInput(input: Pick<TriageInput, 'bot' | 'conversation' | 
       recent,
       latest: { author: whole(latest.author.displayName), text: clip(latest.text, LATEST_CHARS), repliesToAssistant: !!repliedTo && mine(repliedTo) },
     },
-    questions: { reply: { type: 'binary', instructions: policy ? ASK_BY_POLICY : ASK_BY_NEED } },
+    questions: { reply: { type: 'binary', instructions: (policy ? ASK_BY_POLICY : ASK_BY_NEED) + (input.conversation.kind === 'bot_dm' ? ' A direct request in any language to set up or manage recurring work asks the assistant for a reply.' : '') } },
   };
 }
 

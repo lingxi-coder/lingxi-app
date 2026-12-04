@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { InboxNoticeTarget } from './contracts.js';
 import type { MessageAttachment } from '../teams/attachments.js';
+import { ChatScheduleReceipt } from '../teams/ChatSchedulesDialog.js';
 import { executionCommand, type TeamTaskView } from '../teams/execution.js';
 import { readHeldReplies } from '../teams/held-replies.js';
 import { serviceCommand, type HostedServicesApi } from '../teams/hosted-service.js';
@@ -22,10 +23,11 @@ interface Preview {
   task?: TeamTaskView;
   attachments?: MessageAttachment[];
   markdown?: true;
+  chatScheduleId?: string;
 }
 type SourceMessage = {
   id: string; seq: number; text: string; recalled?: boolean; taskId?: string; waitId?: string;
-  author?: { kind: string }; attachments?: MessageAttachment[];
+  author?: { kind: string }; attachments?: MessageAttachment[]; chatScheduleId?: string;
 };
 
 export async function readSourceNotice(api: SourceApi, scope: Scope, target: InboxNoticeTarget): Promise<Preview> {
@@ -75,21 +77,25 @@ export async function readSourceNotice(api: SourceApi, scope: Scope, target: Inb
     ...(task ? { task } : {}),
     ...(!found.recalled && found.attachments?.length ? { attachments: found.attachments } : {}),
     ...(!found.recalled && found.author?.kind === 'shared_bot' ? { markdown: true as const } : {}),
+    ...(scope.kind === 'team' && !found.recalled && found.author?.kind === 'shared_bot' && typeof found.chatScheduleId === 'string'
+      && /^[A-Za-z0-9_-]{8,64}$/u.test(found.chatScheduleId) ? { chatScheduleId: found.chatScheduleId } : {}),
   };
 }
 
 /** The transcript and its read observer mount after the person leaves the preview. */
-export function SourceNoticePreview({ api, kind, sourceId, generation, conversationId, target, locale, renderMarkdown, onReturn }: Scope & {
+export function SourceNoticePreview({ api, kind, sourceId, generation, conversationId, target, locale, renderMarkdown, renderChatSchedule, onReturn }: Scope & {
   api: SourceApi;
   target: InboxNoticeTarget;
   locale: string;
   renderMarkdown?: RenderMarkdown;
+  renderChatSchedule?(id: string, onClose: () => void): ReactNode;
   onReturn(): void;
 }) {
   const t = useTeamsText(locale);
   const request = useMemo(() => ({ api, scope: { kind, sourceId, generation, conversationId }, target: { ...target } }),
     [api, kind, sourceId, generation, conversationId, target.key, target.generation, target.through, target.messageId, target.taskId, target.kind, target.noticeId]);
   const [result, setResult] = useState<{ request: typeof request; preview: Preview | null }>();
+  const [openScheduleId, setOpenScheduleId] = useState<string>();
   useEffect(() => {
     let active = true, loading = false;
     const load = async () => {
@@ -117,6 +123,7 @@ export function SourceNoticePreview({ api, kind, sourceId, generation, conversat
   }, [request]);
   const value = result?.request === request ? result.preview : undefined;
   const task = value?.task;
+  const chatScheduleId = value?.chatScheduleId;
   const status = target.kind === 'approval' ? t('teams_task_waiting_approval')
     : target.kind === 'input' ? t('teams_task_waiting')
     : target.kind === 'failure' ? t('inbox_preview_task_failed')
@@ -134,8 +141,11 @@ export function SourceNoticePreview({ api, kind, sourceId, generation, conversat
             : value.text ? <p>{value.text}</p> : null}
           {value.attachments?.length && 'messages' in api ? <MessageFiles api={api} scope={{ teamId: sourceId, generation }}
             files={value.attachments} locale={locale} /> : null}
+          {chatScheduleId && renderChatSchedule ? <ChatScheduleReceipt locale={locale}
+            onOpen={() => setOpenScheduleId(chatScheduleId)} /> : null}
         </>}
       <button type="button" onClick={onReturn}>{t('tw_panel_back_chat')}</button>
+      {openScheduleId && openScheduleId === chatScheduleId ? renderChatSchedule?.(openScheduleId, () => setOpenScheduleId(undefined)) : null}
     </section>
   );
 }

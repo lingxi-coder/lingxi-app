@@ -163,6 +163,7 @@ struct TeamMessage: Decodable, Equatable, Identifiable, Sendable {
     var channelPost: Bool? = nil
     var postId: String? = nil
     var postStats: TeamPostStats? = nil
+    var chatScheduleId: String? = nil
     func newerVersion(_ candidate: TeamMessage) -> TeamMessage {
         if candidate.changeSeq != changeSeq { return candidate.changeSeq > changeSeq ? candidate : self }
         return (candidate.postStats?.revision ?? 0) >= (postStats?.revision ?? 0) ? candidate : self
@@ -215,12 +216,14 @@ struct TeamMessageIntent: Codable, Equatable, Identifiable, Sendable {
     var mentionEntities: [TeamMentionEntity]? = nil
     var formats: [TeamMessageFormat]? = nil
     var error: String?
+    var retryableError: String? = nil
     var leaseUntil: Double?
     var attempted: Bool?
     var channelMode: String? = nil
     var channelGeneration: Int? = nil
     var channelModeCaptured: Bool? = nil
     var recoveryFiles: [TeamRecoveryFile]? = nil
+    var timeZone: String? = nil
     var recoverableChannelFailure: Bool {
         operation == "create" && (
             ["CHANNEL_MODE_CHANGED", "STALE_CHANNEL_MEMBERSHIP", "CHANNEL_POST_REQUIRED"].contains(error ?? "") ||
@@ -242,6 +245,7 @@ struct TeamMessageIntent: Codable, Equatable, Identifiable, Sendable {
         if operation == "create", !targets.isEmpty || !attachments.isEmpty {
             payload["targets"] = targets
             if !attachments.isEmpty { payload["attachments"] = attachments }
+            if !targets.isEmpty, let timeZone { payload["timeZone"] = timeZone }
             return ["schemaVersion": 1, "commandId": changeId, "teamId": teamId, "generation": generation, "action": "submit", "payload": payload]
         }
         payload["action"] = "mutate"; payload["operation"] = operation
@@ -301,6 +305,8 @@ struct TeamMessageProjection: Codable, Equatable, Sendable {
         guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
         outbox[index].leaseUntil = nil
         if terminal { outbox[index].error = code }
+        // A host update can make the same submit admissible. Keep it eligible for automatic retry.
+        outbox[index].retryableError = !terminal && code == "CHAT_SCHEDULE_HOST_UNSUPPORTED" ? code : nil
     }
 }
 struct TeamMessageFailure: Error {

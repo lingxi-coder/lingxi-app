@@ -39,6 +39,8 @@ enum TeamsErrors {
         case "CHANNEL_ARCHIVE_REQUIRES_ORPHAN": "teams_settings_channel_archive_changed"
         case "BOT_MAINTAINER_CHANGED":
             "teams_composer_lock_bot_handed_over"
+        case "CHAT_SCHEDULE_HOST_UNSUPPORTED":
+            "teams_chat_schedule_reason_host_unsupported"
         case "REQUEST_QUOTA_EXCEEDED":
             "teams_error_request_quota"
         case "MESSAGE_LISTENER_FAILED":

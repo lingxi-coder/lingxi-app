@@ -160,6 +160,19 @@
 }
 .tw-scope select option, .tw-dialog select option { color: var(--tw-fg); background: var(--tw-surface); }
 .tw-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.tw-schedule-menu { position: relative; }
+.tw-dialog .tw-schedule-list { display: grid; gap: 5px; }
+.tw-dialog .tw-schedule-row { width: 100%; justify-content: space-between; text-align: start; overflow-wrap: anywhere; padding: 8px 10px; }
+.tw-schedule-row > span:first-child { display: grid; gap: 2px; min-width: 0; }
+.tw-schedule-row small { color: var(--tw-muted); }
+.tw-schedule-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.tw-schedule-heading h2 { font-size: 15px; overflow-wrap: anywhere; }
+.tw-schedules { overflow-wrap: anywhere; }
+.tw-schedules .tw-schedule-back { align-self: flex-start; }
+.tw-schedules :is(.tw-schedule-prompt, .tw-schedule-result) { white-space: pre-wrap; }
+.tw-schedule-reason { display: block; }
+.tw-schedules textarea { width: 100%; padding: 5px 9px; border: 1px solid var(--tw-border); border-radius: 8px; color: inherit; background: transparent; font: inherit; resize: vertical; }
+.tw-schedules :is(button, input, textarea):focus-visible { background: var(--tw-selected); }
 .tw-segment { display: inline-flex; border: 1px solid var(--tw-border); border-radius: 8px; padding: 2px; align-self: flex-start; }
 .tw-form .tw-segment-option { flex-direction: row; align-items: center; padding: 3px 12px; border-radius: 6px; min-height: 28px; cursor: pointer; }
 .tw-segment-option[data-checked='true'] { background: var(--tw-selected); font-weight: 600; }

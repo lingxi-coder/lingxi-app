@@ -155,7 +155,7 @@ final class TeamMessagingModel {
 
     static let conversationFields: Set<String> = ["kind", "title", "participants", "lastSeq", "lastChangeSeq", "lastMessage", "sharedBotId", "autoReply", "botScopes",
                                                    "memberUids", "description", "channelGrants", "posting", "channelMemberGenerations", "inviteRevision", "applicationRevision"]
-    private static let messageFields: Set<String> = ["seq", "author", "kind", "text", "replyTo", "createdAt", "editedAt", "recalled", "changeSeq", "changeId", "mentions", "mentionEntities", "formats", "targets", "taskId", "taskIds", "artifactId", "waitId", "approval", "decision", "resourceRef", "resourceGrant", "visualization", "attachments", "readFiles", "channelPost", "postId", "postStats"]
+    private static let messageFields: Set<String> = ["seq", "author", "kind", "text", "replyTo", "createdAt", "editedAt", "recalled", "changeSeq", "changeId", "mentions", "mentionEntities", "formats", "targets", "taskId", "taskIds", "artifactId", "waitId", "approval", "decision", "resourceRef", "resourceGrant", "visualization", "attachments", "readFiles", "channelPost", "postId", "postStats", "chatScheduleId"]
     private var deniedThreads: [String: Int] = [:]
     @ObservationIgnored var onThreadDenied: ((String) -> Void)?
     private(set) var cache: TeamMessageProjection?
@@ -954,6 +954,42 @@ final class TeamMessagingModel {
         let result: TeamTaskOperations = try await execute("listOperations", payload: ["taskId": taskId], life: lifecycle)
         return result.operations
     }
+
+    func listChatSchedules(conversationId: String, channelGeneration: Int?) async throws -> [TeamChatSchedule] {
+        let revision = selectedRevision
+        let payload = try chatSchedulePayload(conversationId, channelGeneration: channelGeneration, revision: revision)
+        let result: TeamChatSchedulesResult = try await execute("listChatSchedules", payload: payload, life: lifecycle)
+        _ = try chatSchedulePayload(conversationId, channelGeneration: channelGeneration, revision: revision)
+        guard result.schedules.allSatisfy({ $0.conversationId == conversationId }) else { throw TeamMessageFailure(code: "INVALID_DATA") }
+        return result.schedules
+    }
+
+    func changeChatSchedule(_ schedule: TeamChatSchedule, action: TeamChatScheduleChange, changes: [String: String],
+                            channelGeneration: Int?) async throws -> TeamChatSchedule {
+        let revision = selectedRevision
+        var payload = try chatSchedulePayload(schedule.conversationId, channelGeneration: channelGeneration, revision: revision)
+        payload["scheduleId"] = schedule.id
+        payload["expectedRevision"] = schedule.revision
+        payload["action"] = action.rawValue
+        for key in ["title", "prompt", "cron", "timeZone"] { payload[key] = changes[key] }
+        let result: TeamChatScheduleResult = try await execute("changeChatSchedule", payload: payload, life: lifecycle)
+        _ = try chatSchedulePayload(schedule.conversationId, channelGeneration: channelGeneration, revision: revision)
+        guard result.schedule.conversationId == schedule.conversationId, result.schedule.id == schedule.id else {
+            throw TeamMessageFailure(code: "INVALID_DATA")
+        }
+        return result.schedule
+    }
+
+    private func chatSchedulePayload(_ id: String, channelGeneration: Int?, revision: Int) throws -> [String: Any] {
+        guard admitsThread(id, revision: revision) else { throw CancellationError() }
+        guard let conversation = cache?.conversations.first(where: { $0.id == id }), TeamChatSchedule.supports(kind: conversation.kind),
+              conversation.participants.contains("user:\(uid)") else { throw TeamMessageFailure(code: "SCHEDULE_MANAGEMENT_DENIED") }
+        let current = try writingChannelGeneration(id)
+        guard current == channelGeneration else { throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP") }
+        var payload: [String: Any] = ["conversationId": id]
+        payload["channelGeneration"] = channelGeneration
+        return payload
+    }
     /// The maintainer states what happened to an action nobody could verify. The task is read again either way: a refusal often means it has moved.
     func resolveOperation(_ taskId: String, operationId: String, happened: Bool) async throws {
         do { let _: TeamOperationResolved = try await execute("resolveOperation", payload: ["taskId": taskId, "operationId": operationId, "resolution": happened ? "succeeded" : "failed"], life: lifecycle) }
@@ -1077,6 +1113,9 @@ final class TeamMessagingModel {
             throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP")
         }
         let resolvedTargets = operation == "create" ? conversation.map { Array(TeamBotSelection.targets(in: $0, selected: Set(targets))).sorted() } : nil
+        let timeZone = resolvedTargets.flatMap { targets in
+            conversation.flatMap { TeamChatSchedule.submitTimeZone(kind: $0.kind, targets: targets) }
+        }
         // A group or channel still takes a message for a Bot whose Desktop is off (rule 6); a Bot DM does not.
         if let blocked = TeamBotMemberRules.blockedAvailability(targets: Set(resolvedTargets ?? []), cards: bots, operation: operation, waitsForHost: conversation.map { $0.kind != "bot_dm" } ?? false) {
             throw TeamMessageFailure(code: blocked == .quota_exhausted ? "REQUEST_QUOTA_EXCEEDED" : "HOST_UNAVAILABLE")
@@ -1086,7 +1125,8 @@ final class TeamMessagingModel {
                                        attachments: carries ? files.map(\.uploadId) : nil, attachmentNames: carries ? files.map(\.name) : nil, mentionEntities: mentionEntities,
                                        formats: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : formats,
                                        channelMode: channelMode, channelGeneration: admission, channelModeCaptured: operation == "create",
-                                       recoveryFiles: carries ? files.map { .init(uploadId: $0.uploadId, name: $0.name, mime: $0.mime) } : nil)
+                                       recoveryFiles: carries ? files.map { .init(uploadId: $0.uploadId, name: $0.name, mime: $0.mime) } : nil,
+                                       timeZone: timeZone)
         try await commit { $0.outbox.append(intent) }; refresh()
     }
     func confirmChannelRetry(_ id: String, mode: String) async throws {

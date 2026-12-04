@@ -361,6 +361,17 @@ internal object TeamExecutionContract {
                 if ((p.opt("decision") as? String) !in setOf("approve", "deny")) fail()
             }
             "listTasks" -> { shape(emptySet(), setOf("conversationId", "after")); p.keysSet().forEach(::requireId) }
+            "listChatSchedules" -> { shape(setOf("conversationId"), setOf("channelGeneration")); requireId("conversationId") }
+            "changeChatSchedule" -> {
+                val action = p.opt("action") as? String ?: fail()
+                if (TeamChatScheduleAction.entries.none { it.wireValue == action }) fail()
+                val fields = if (action == "update") setOf("title", "prompt", "cron", "timeZone") else emptySet()
+                shape(setOf("conversationId", "scheduleId", "expectedRevision", "action"), fields + "channelGeneration")
+                requireId("conversationId"); requireId("scheduleId")
+                val changes = fields.filter(p::has)
+                if (!integer(p.opt("expectedRevision"), 1) || action == "update" && changes.isEmpty() ||
+                    changes.any { !validChatScheduleField(it, p.opt(it)) }) fail()
+            }
             // The maintainer's read of a Bot's auto-reply log: newest first, optionally of one Chat, from a cursor, at most one page of rows.
             "listTriage" -> {
                 shape(setOf("sharedBotId"), setOf("conversationId", "cursor", "limit")); requireId("sharedBotId")
@@ -391,11 +402,12 @@ internal object TeamExecutionContract {
             }
             "submit" -> {
                 // A message that asks Bots, carries files, or both.
-                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration"))
+                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration", "timeZone"))
                 listOf("conversationId", "messageId", "changeId").forEach(::requireId)
                 if (p.has("channelMode") && p.optString("channelMode") !in setOf("chat", "posts")) fail()
                 val files = p.has("attachments")
                 ids("targets", if (files) 0 else 1)
+                if (p.has("timeZone") && !validTeamTimeZone(p.opt("timeZone"))) fail()
                 if (files) ids("attachments", maximum = TeamAttachments.MESSAGE_FILES)
                 if (p.has("replyTo")) requireId("replyTo")
                 val text = p.opt("text") as? String ?: fail(); if ((text.isEmpty() && !files) || text.toByteArray(Charsets.UTF_8).size > 8192) fail()

@@ -1001,6 +1001,33 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         if (cursor != null) payload.put("cursor", cursor)
         TeamTriagePage.parse(execute("listTriage", payload, lifecycle))
     }
+    suspend fun listChatSchedules(destination: TeamChatScheduleScope): List<TeamChatSchedule> = onModel {
+        val rows = chatScheduleRequest("listChatSchedules", destination, destination.payload()).getJSONArray("schedules")
+        rows.objects().map(TeamChatSchedule::parse).onEach {
+            if (it.conversationId != destination.conversationId) throw TeamMessageFailure("INVALID_DATA")
+        }
+    }
+    suspend fun changeChatSchedule(destination: TeamChatScheduleScope, schedule: TeamChatSchedule, action: TeamChatScheduleAction,
+        draft: TeamChatScheduleDraft? = null): TeamChatSchedule = onModel {
+        if (schedule.conversationId != destination.conversationId || action !in schedule.actions() ||
+            (action == TeamChatScheduleAction.Update) != (draft != null)) throw TeamMessageFailure("INVALID_INPUT")
+        val payload = destination.payload().put("scheduleId", schedule.id).put("expectedRevision", schedule.revision)
+            .put("action", action.wireValue)
+        draft?.writeTo(payload)
+        val updated = TeamChatSchedule.parse(chatScheduleRequest("changeChatSchedule", destination, payload).getJSONObject("schedule"))
+        if (updated.id != schedule.id || updated.conversationId != destination.conversationId) throw TeamMessageFailure("INVALID_DATA")
+        updated
+    }
+    private suspend fun chatScheduleRequest(action: String, destination: TeamChatScheduleScope, payload: JSONObject): JSONObject {
+        val id = destination.conversationId
+        val current = mutable.value.cache?.conversations?.find { it.id == id }?.chatScheduleScope(uid)
+        if (current != destination || !selectionCurrent(lifecycle, selectionEpoch, id)) throw TeamMessageFailure("CONVERSATION_REQUIRED")
+        val response = call(executionCommand(action, payload), lifecycle, sourceConversation = id)
+        if (mutable.value.cache?.conversations?.find { it.id == id }?.chatScheduleScope(uid) != destination) {
+            throw TeamMessageFailure("CONVERSATION_REQUIRED")
+        }
+        return response
+    }
     /**
      * Looks the verdicts of these tasks of a Bot DM up in the Bot's log, once each, for [TeamMessagingState.triageReasons]. The reason of a silence is a courtesy: a log
      * that cannot be read, or a task with no row in it, leaves the line that says the Bot did not reply as it was. Only ever asked for by the Bot's maintainer.
@@ -1131,6 +1158,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                     if (entities != null) payload.put("mentionEntities", entities)
                     if (runs != null) payload.put("formats", runs)
                     if (carries) payload.put("attachments", JSONArray(files.map { it.uploadId }))
+                    teamSubmitTimeZone(conversation, uid, targetsForSubmit)?.let { payload.put("timeZone", it) }
                     executionCommand("submit", payload, intent.getString("changeId")).also { command ->
                         if (carries) {
                             command.put("attachmentNames", JSONArray(files.map { it.name }))

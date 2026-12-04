@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { link, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises';
-import type { TeamRunResult, BotChatScope, TeamTaskCheckpoint } from './process.js';
+import type { TeamRunResult, BotChatScope, TeamTaskCheckpoint, ScheduledOccurrence, ScheduleManagement } from './process.js';
 import type { TaskUsage } from '../../../../../packages/teams/execution.js';
 import { parseVisualizationArtifact, type VisualizationArtifact } from '../../../../../packages/teams/visualization.js';
 import { visualizationPartBytes, type PreparedVisualization } from '../../../../../packages/teams/visualization-transfer.js';
@@ -36,6 +36,9 @@ export interface SavedGrantIntent {
  * Replaced in place as the task moves on: a new attempt, a question, an answer. */
 export interface SavedExecution { schemaVersion: 2; scope: BotChatScope; teamId: string; generation: number; taskId: string;
   grant?: SavedGrantIntent;
+  scheduleManagement?: ScheduleManagement;
+  scheduleUnsupported?: true;
+  scheduledOccurrence?: ScheduledOccurrence;
   visualizations?: true;
   /** End of the current attempt's active budget. */ deadlineAt: number; commandId: string;
   /** Host fields, the current permit and the input grants: the base of every host command for the task. */ payload: Record<string, unknown>;
@@ -193,11 +196,14 @@ export class TeamPrivateStore {
     this.hostId = readPrivate(path, 22);
     if (!/^[A-Za-z0-9_-]{22}$/u.test(this.hostId)) throw new Error('UNSAFE_TEAM_STORAGE');
   }
-  async owner(uid: string): Promise<{ root: string; runtime: string; snapshots: string; bindings: string; transport: string; publications: string; executions: string; outbox: string; appCalls: string; home: string; tmp: string }> {
+  async owner(uid: string, occurrenceTaskId?: string): Promise<{ root: string; runtime: string; snapshots: string; bindings: string; transport: string; publications: string; executions: string; outbox: string; appCalls: string; home: string; tmp: string }> {
     if (!/^[A-Za-z0-9_-]{1,128}$/u.test(uid)) throw new Error('BOT_ACCOUNT_UNSUPPORTED');
     await directory(this.root); const root = await directory(join(this.root, digest(uid)));
-    return { root, runtime: await directory(join(root, 'runtime')), snapshots: await directory(join(root, 'snapshots')),
-      bindings: await directory(join(root, 'bindings')), transport: await directory(join(await directory(join(root, 'runtime')), 'transport')),
+    if (occurrenceTaskId !== undefined && !/^[A-Za-z0-9_-]{8,64}$/u.test(occurrenceTaskId)) throw new Error('UNSAFE_TEAM_STORAGE');
+    // Occurrences share the source Chat but own a fresh runtime session. A timer can fire with no newer Chat message.
+    const runtime = occurrenceTaskId ? await directory(join(await directory(join(root, 'occurrences')), occurrenceTaskId)) : await directory(join(root, 'runtime'));
+    return { root, runtime, snapshots: await directory(join(root, 'snapshots')),
+      bindings: await directory(join(root, 'bindings')), transport: await directory(join(runtime, 'transport')),
       publications: await directory(join(root, 'publications')), executions: await directory(join(root, 'executions')), outbox: await directory(join(root, 'outbox')), appCalls: await directory(join(root, 'app-calls')), home: await directory(join(root, 'host-home')), tmp: await directory(join(root, 'host-tmp')) };
   }
   async publication(uid: string, publicationId: string): Promise<SavedPublication | undefined> {
@@ -310,8 +316,8 @@ export class TeamPrivateStore {
     }, discard: async () => { await rm(dir, { recursive: true, force: true }); await clearPending(); } };
   }
   /** Immutable, digest checked transport spool. Runtime journal remains the input authority. */
-  async dataRef(uid: string, value: unknown): Promise<TeamDataRef> {
-    return this.writeDataRef((await this.owner(uid)).transport, value);
+  async dataRef(uid: string, value: unknown, occurrenceTaskId?: string): Promise<TeamDataRef> {
+    return this.writeDataRef((await this.owner(uid, occurrenceTaskId)).transport, value);
   }
 
   private async writeDataRef(root: string, value: unknown): Promise<TeamDataRef> {
@@ -321,14 +327,22 @@ export class TeamPrivateStore {
     try { await create(path, text); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     if (await read(path, bytes) !== text) throw new Error('UNSAFE_TEAM_STORAGE'); return { path, sha256, bytes };
   }
-  async releaseDataRef(uid: string, reference: TeamDataRef): Promise<void> {
-    const root = (await this.owner(uid)).transport;
+  async releaseDataRef(uid: string, reference: TeamDataRef, occurrenceTaskId?: string): Promise<void> {
+    const owner = await this.owner(uid);
+    let root = owner.transport;
+    if (occurrenceTaskId !== undefined) {
+      if (!/^[A-Za-z0-9_-]{8,64}$/u.test(occurrenceTaskId)) throw new Error('UNSAFE_TEAM_STORAGE');
+      root = join(owner.root, 'occurrences', occurrenceTaskId, 'transport');
+      // Delivery can remove the whole occurrence before transient readChat references are released.
+      try { if (await realpath(root) !== root) throw new Error('UNSAFE_TEAM_STORAGE'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+    }
     if (!this.transportPath(root, reference)) throw new Error('UNSAFE_TEAM_STORAGE');
     await unlink(reference.path).catch(error => { if (error.code !== 'ENOENT') throw error; });
   }
   /** Atomic replace: the record is whole at every instant, and a later attempt never goes back to an earlier one. */
   saveExecution(uid: string, value: SavedExecution): Promise<void> { return this.executionSerial(uid,value.taskId,async () => {
-    const paths = await this.owner(uid), root = paths.executions, path = join(root, value.taskId), text = JSON.stringify(value);
+    const paths = await this.owner(uid, value.scheduledOccurrence && value.taskId), root = paths.executions, path = join(root, value.taskId), text = JSON.stringify(value);
     if (!/^[A-Za-z0-9_-]{8,64}$/u.test(value.taskId) || value.schemaVersion !== 2 || !Number.isSafeInteger(value.epoch) || value.epoch < 1
       || Buffer.byteLength(text) > 64 * 1024 || !this.transportPath(paths.transport, value.batch)) throw new Error('UNSAFE_TEAM_STORAGE');
     try { const previous = JSON.parse(await read(path, 64 * 1024)) as SavedExecution; if (previous.schemaVersion === 2 && (previous.epoch > value.epoch
@@ -338,7 +352,7 @@ export class TeamPrivateStore {
   }); }
   /** Single-instance Desktop owns this store. Initial intent uses create-no-replace; all transitions compare the complete prior record. */
   compareExecution(uid: string, before: SavedExecution | undefined, next: SavedExecution): Promise<boolean> { return this.executionSerial(uid,next.taskId,async () => {
-    const paths = await this.owner(uid), path = join(paths.executions,next.taskId), text = JSON.stringify(next);
+    const paths = await this.owner(uid, next.scheduledOccurrence && next.taskId), path = join(paths.executions,next.taskId), text = JSON.stringify(next);
     if (next.schemaVersion !== 2 || !/^[A-Za-z0-9_-]{8,64}$/u.test(next.taskId) || !Number.isSafeInteger(next.epoch) || next.epoch < 1
       || Buffer.byteLength(text)>64*1024 || !this.transportPath(paths.transport,next.batch)) throw new Error('UNSAFE_TEAM_STORAGE');
     if (next.grant && (!/^[a-f0-9]{64}$/u.test(next.grant.nonce) || !Number.isSafeInteger(next.grant.targetEpoch) || next.grant.targetEpoch < 1
@@ -358,7 +372,12 @@ export class TeamPrivateStore {
     try{await lstat(join(paths.outbox,expected.taskId));return false;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
     if(restore)await rename(await writeTemporary(paths.executions,JSON.stringify(restore)),path);else await unlink(path);
     await syncDirectory(paths.executions);
-    if(!restore){await this.releaseDataRef(uid,expected.batch);await rm(join(paths.appCalls,expected.taskId),{recursive:true,force:true});}return true;
+    if (!restore) {
+      if (expected.scheduledOccurrence) await rm((await this.owner(uid, expected.taskId)).runtime, { recursive: true, force: true });
+      else await this.releaseDataRef(uid, expected.batch);
+      await rm(join(paths.appCalls, expected.taskId), { recursive: true, force: true });
+    }
+    return true;
   }); }
   async executions(uid: string): Promise<SavedExecution[]> {
     const root = (await this.owner(uid)).executions, values: SavedExecution[] = [];
@@ -382,9 +401,9 @@ export class TeamPrivateStore {
     const paths = await this.owner(uid), exists = (path: string) => lstat(path).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return false; throw error; });
     return await exists(join(paths.executions, taskId)) && !await exists(join(paths.outbox, taskId));
   }
-  async savedResult(uid: string, taskId: string): Promise<TeamRunResult | undefined> {
+  async savedResult(uid: string, taskId: string, occurrence?: ScheduledOccurrence): Promise<TeamRunResult | undefined> {
     if (!/^[A-Za-z0-9_-]{8,64}$/u.test(taskId)) throw new Error('UNSAFE_TEAM_STORAGE');
-    const root = (await this.owner(uid)).runtime;
+    const root = (await this.owner(uid, occurrence && taskId)).runtime;
     try {
       const results=join(root,'results'); const info=await lstat(results);
       if (!info.isDirectory() || (info.mode&0o077)!==0 || process.getuid && info.uid!==process.getuid()) throw new Error('UNSAFE_TEAM_STORAGE');
@@ -414,9 +433,12 @@ export class TeamPrivateStore {
     return html.path;
   }
 
-  async openBotVisualization(uid: string, artifact: VisualizationArtifact): ReturnType<OpenBotVisualization> {
+  async openBotVisualization(uid: string, artifact: VisualizationArtifact, taskId?: string): ReturnType<OpenBotVisualization> {
     const { title, html } = artifact.parts[0].data.bundle;
-    const path = await this.visualizationPath((await this.owner(uid)).runtime, artifact);
+    const owner = await this.owner(uid);
+    const runtime = taskId && html.path.startsWith(join(owner.root, 'occurrences', taskId) + sep)
+      ? (await this.owner(uid, taskId)).runtime : owner.runtime;
+    const path = await this.visualizationPath(runtime, artifact);
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const info = await file.stat();
@@ -474,9 +496,11 @@ export class TeamPrivateStore {
       const path = await this.visualizationPath(paths.runtime, artifact).catch(() => undefined);
       if (path) await unlink(path).catch(() => undefined);
     }
-    let batch: TeamDataRef | undefined;
-    try { batch = (JSON.parse(await read(join(paths.executions, taskId), 64 * 1024)) as SavedExecution).batch; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    let record: SavedExecution | undefined;
+    try { record = JSON.parse(await read(join(paths.executions, taskId), 64 * 1024)) as SavedExecution; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     await unlink(join(paths.executions, taskId)).catch(error => { if (error.code !== 'ENOENT') throw error; }); await syncDirectory(paths.executions);
+    const batch = record?.batch;
+    if (record?.scheduledOccurrence) await rm((await this.owner(uid, taskId)).runtime, { recursive: true, force: true });
     if (batch && this.transportPath(paths.transport, batch)) await unlink(batch.path).catch(error => { if (error.code !== 'ENOENT') throw error; });
     await rm(join(paths.appCalls, taskId), { recursive: true, force: true });
     return true;

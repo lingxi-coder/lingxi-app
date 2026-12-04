@@ -73,6 +73,8 @@ export function messageErrorText(code: string, locale: string): string {
       return t('tw_error_runtime');
     case 'TEAM_HOST_ISOLATION_UNAVAILABLE':
       return t('tw_error_isolation');
+    case 'CHAT_SCHEDULE_HOST_UNSUPPORTED':
+      return t('teams_chat_schedule_reason_host_unsupported');
     case 'HOST_UNAVAILABLE':
     case 'TEAM_HOST_UNAVAILABLE':
       return t('tw_error_host');

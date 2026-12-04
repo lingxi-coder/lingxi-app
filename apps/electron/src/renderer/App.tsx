@@ -351,8 +351,12 @@ export function App() {
   }, [botChat, appChat, bridge.activeSession?.sessionId, bridge.sessionLoading, page, sidebarMode, setSidebarMode]);
   // Whether the sidebar is hidden. The View menu toggles it here, and the sidebar's own button reports its change here too.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  /** Run `go`, which takes the owner off the Bots page. A Bot there with edits that are not saved is asked about first, with the question of its own Back button; `go` waits for the answer. */
-  const leaveBots = useCallback((go: () => void) => { if (page === 'bots') bots.guard.leave(go); else go(); }, [bots.guard, page]);
+  const leaveBots = useCallback((go: () => void) => {
+    bots.guard.leave(() => {
+      if (bots.view.kind === 'detail') bots.setView({ kind: 'list' });
+      go();
+    });
+  }, [bots.guard, bots.view.kind, bots.setView]);
   /** The rail's Home, Apps, Bots and Teams: the sidebar lists what the mode is for, and the main area goes to the page that goes with it. `after` runs once it does. */
   const selectSidebarMode = useCallback((mode: SidebarMode, after?: () => void) => {
     if (sessionNavigationBlocked() || (mode === 'bots' && !bots.available)) return;
@@ -375,9 +379,8 @@ export function App() {
         if (localAppNavigation.current === nonce) setLocalAppNavigationError(localAppErrorMessage(error));
       });
     };
-    // Staying on the page, or coming to it, leaves nothing behind.
-    if (next === page) go(); else leaveBots(go);
-  }, [bots.available, botChat, appChat, leaveBots, openPage, page, sessionNavigationBlocked, setSidebarMode, cancelLocalAppNavigation, appWorkspace.projectPaths, setLocalAppNavigationError]);
+    if (next === page && bots.view.kind !== 'detail') go(); else leaveBots(go);
+  }, [bots.available, bots.view.kind, botChat, appChat, leaveBots, openPage, page, sessionNavigationBlocked, setSidebarMode, cancelLocalAppNavigation, appWorkspace.projectPaths, setLocalAppNavigationError]);
   /** Bring Teams forward when its sidebar is shown beside a utility page. */
   const showTeams = useCallback(() => { if (page !== 'teams') openPage('teams'); }, [openPage, page]);
   // Bot services (Bots offered outside Teams) take the place of the Team's conversation in the Teams page.
@@ -688,18 +691,15 @@ export function App() {
   const botSandboxRequests = useRef(0);
   const { available: botsAvailable, view: botsView, setView: setBotsView, guard: botsGuard } = bots;
   /**
-   * Show a Bot's page, from the sidebar or from the title of its chat; with `delete`, the page asks whether to delete the Bot, and with `sandbox` it shows the Bot's sandbox settings.
-   * The page of the Bot being edited keeps its edits. Another Bot's page replaces it, and them, so that asks about them first.
+   * Open the settings dialog from the sidebar or chat, optionally showing deletion or sandbox settings.
    */
   const openBot = useCallback((botId: string, intent?: 'delete' | 'sandbox') => {
     if (sessionNavigationBlocked() || !botsAvailable) return;
     const go = () => {
       setBotsView({ kind: 'detail', botId, ...(intent === 'delete' ? { deleteRequest: ++botDeleteRequests.current } : {}), ...(intent === 'sandbox' ? { sandboxRequest: ++botSandboxRequests.current } : {}) });
-      setSidebarMode('bots');
-      openPage('bots');
     };
     if (botsView.kind === 'detail' && botsView.botId === botId) go(); else botsGuard.leave(go);
-  }, [botsAvailable, botsGuard, botsView, openPage, sessionNavigationBlocked, setBotsView, setSidebarMode]);
+  }, [botsAvailable, botsGuard, botsView, sessionNavigationBlocked, setBotsView]);
   const createBot = useCallback(() => {
     if (sessionNavigationBlocked() || !botsAvailable) return;
     botsGuard.leave(() => {
@@ -824,12 +824,17 @@ export function App() {
     if (sessionPicker || sessionNavigationBlocked()) return;
     if (action === 'settings') {
       // Preserve the original focus restoration target when already open.
-      if (!settingsRoute) openSettings();
+      if (!settingsRoute) {
+        if (botsView.kind === 'detail') leaveBots(() => openSettings());
+        else openSettings();
+      }
     } else if (action === 'activity' && !settingsRoute) {
-      cancelLocalAppNavigation();
-      setPage('chat');
-      setActivityView(!activityView);
-      bridge.setRuntimeCenterOverviewOpen(!activityView);
+      leaveBots(() => {
+        cancelLocalAppNavigation();
+        setPage('chat');
+        setActivityView(!activityView);
+        bridge.setRuntimeCenterOverviewOpen(!activityView);
+      });
     } else if ((action === 'home' || action === 'bots' || action === 'teams' || action === 'friends' || action === 'apps') && !settingsRoute) {
       // Bots is ignored where Bots cannot run: the menu shows that item dimmed.
       // A key brought the person to Teams, so the keyboard comes along: to the open conversation in the sidebar, unless it is in Teams already.
@@ -841,7 +846,7 @@ export function App() {
         toggleTeamDetails({ scope: 'conversation', teamId, conversationId });
       }
     }
-  }), [openSettings, settingsRoute, sessionPicker, activityView, bridge.setRuntimeCenterOverviewOpen, cancelLocalAppNavigation, sessionNavigationBlocked, selectSidebarMode, page, botServices, toggleTeamDetails, teamId, conversationId, teamSettings.hasSession]);
+  }), [openSettings, settingsRoute, sessionPicker, activityView, botsView.kind, leaveBots, bridge.setRuntimeCenterOverviewOpen, cancelLocalAppNavigation, sessionNavigationBlocked, selectSidebarMode, page, botServices, toggleTeamDetails, teamId, conversationId, teamSettings.hasSession]);
 
   const linkBusy = useRef(false);
   const linkSurfacePending = useRef(false);
@@ -1149,13 +1154,11 @@ export function App() {
           <div style={{ display: page === 'apps' ? 'contents' : 'none' }}><LocalApps sidebarTarget={pageSidebar} visible={page === 'apps'} onCreate={() => openLocalAppChat()} onDevelopmentBlocked={() => setLocalAppNavigationError(tr('local_app_development_requires_code'))} canDevelop={bridge.bootstrap?.conversationSpaces.activeMode === 'code' && !bridge.sessionLoading} /></div>
           {page === 'datasets' && <LocalAppDatasets locale={locale} teamsTheme={teamsTheme} sidebarTarget={sidebarCollapsed ? null : pageSidebar}
             workspace={teams.workspace && teams.snapshot ? { uid: teams.snapshot.uid, api: teams.workspace.api, teams: teams.snapshot.teams } : undefined} />}
-          {bots.available && botsApi && <div style={{ display: page === 'bots' ? 'contents' : 'none' }}>
-            <Bots visible={page === 'bots'} bots={bots} api={botsApi} bridge={bridge}
+          {bots.available && botsApi && <Bots visible={page === 'bots'} bots={bots} api={botsApi} bridge={bridge}
               onAssist={openBotCreationChat}
               onOpenChat={showChat}
               onNewRoutine={(scope) => openRoutine({ kind: 'new', scope })}
-              onOpenRoutine={(scope, id) => openRoutine({ kind: 'job', id, scope })} />
-          </div>}
+              onOpenRoutine={(scope, id) => openRoutine({ kind: 'job', id, scope })} />}
           <div style={{ display: page === 'scheduled' ? 'contents' : 'none' }}>
           {/* The run's chat is already open when this is called, as a Bot's chat is while it still reads as loading; the window must not wait for that to show it. */}
           <ScheduledTasks sidebarTarget={pageSidebar} initialTarget={scheduledTarget} bridge={bridge} visible={page === 'scheduled'} onOpenChat={() => { cancelLocalAppNavigation(); setPage('chat'); setActivityView(false); }} />

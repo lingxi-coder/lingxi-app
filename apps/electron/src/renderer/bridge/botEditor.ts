@@ -91,6 +91,11 @@ export class BotEditorController extends ObservableState<BotEditorState> {
     this.update({ draft: { ...state.draft, ...change }, save: { kind: 'idle' } });
   }
 
+  discardDraft(): void {
+    const { bot, persona } = this.getSnapshot();
+    if (bot) this.update({ draft: draftFromBot(bot, persona), save: { kind: 'idle' } });
+  }
+
   async save(): Promise<void> {
     const state = this.getSnapshot();
     if (state.phase !== 'ready' || !state.bot || state.save.kind === 'saving') return;

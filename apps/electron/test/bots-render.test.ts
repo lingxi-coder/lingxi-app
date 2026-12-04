@@ -235,7 +235,7 @@ test('a Bot without the sandbox shows the switch off and no hosts to edit, which
   assert.match(html, /role="switch"[^>]*aria-checked="false"/);
   assert.ok(!html.includes('Hosts the commands may reach'));
   assert.ok(!html.includes('kept.example.com'));
-  assert.ok(!html.includes('role="dialog"'));
+  assert.ok(!html.includes('bots-prompt'));
 });
 
 test('where this computer has no sandbox the switch cannot be turned on, and says why; a Bot that has it on can still be turned off', () => {
@@ -300,7 +300,7 @@ test('a Bot whose sandbox is on, on a computer that has none, says its chats can
 test('a request for the Bot\'s sandbox settings opens at the Sandbox tab, which is then selected and drops the way to itself', async () => {
   const bots = await pageBots({ kind: 'detail', botId: 'a', sandboxRequest: 1 }, [bot({ botId: 'a', name: 'Alpha' })], NO_SANDBOX);
   const html = render(React.createElement(Bots, { visible: true, bots, api: {} as BotsApi, bridge: bridgeStub(), onOpenChat: noop, onNewRoutine: noop, onOpenRoutine: noop }));
-  assert.match(html, /role="tab" id="[^"]+" aria-selected="true" aria-controls="[^"]+" tabindex="0"><span class="bots-tab-icon"[^>]*>.*?<\/span>Sandbox<\/button>/);
+  assert.match(html, /role="tab" id="[^"]+" aria-selected="true"[^>]*aria-controls="[^"]+" tabindex="0"><span class="bots-tab-icon"[^>]*>.*?<\/span>Sandbox<\/button>/);
   assert.ok(!html.includes('>Sandbox settings<'), 'the setting is already in view');
 });
 
@@ -446,7 +446,7 @@ test('deleting a memory asks in the app first and says that chats already had ke
   await controller.load();
   controller.askDelete('style.md');
   const html = render(React.createElement(BotMemoryPanel, { controller }));
-  assert.match(html, /role="dialog"[^>]*aria-label="Delete this memory\?"/);
+  assert.match(html, /class="tw-dialog bots-prompt bots-prompt--danger"[\s\S]*?>Delete this memory\?<\/h1>/);
   assert.match(html, /“style\.md” will be removed from this Bot&#x27;s memory\./);
   assert.match(html, /Chats the Bot has already had may still contain what it learned there/);
   assert.match(html, />Cancel</);
@@ -473,11 +473,11 @@ test('a Bot\'s skills are listed, and the owner\'s own are offered for import ex
   const list = render(React.createElement(BotSkillsPanel, { controller }));
   assert.match(list, /Review a diff/);
   assert.match(list, />Import from my skills…</);
-  assert.ok(!list.includes('role="dialog"'));
+  assert.ok(!list.includes('bots-prompt'));
 
   await controller.openImport();
   const importing = render(React.createElement(BotSkillsPanel, { controller }));
-  assert.match(importing, /role="dialog"[^>]*aria-label="Import a skill"/);
+  assert.match(importing, /class="tw-dialog bots-prompt"[\s\S]*?>Import a skill<\/h1>/);
   assert.match(importing, /Copies one of your skills into this Bot\./);
   assert.match(importing, /Write a commit message/);
   assert.match(importing, /aria-label="Import: commit"/);
@@ -498,7 +498,7 @@ test('deleting a skill asks first and says the owner\'s own skills are not affec
   await controller.load();
   controller.askDelete('review');
   const html = render(React.createElement(BotSkillsPanel, { controller }));
-  assert.match(html, /aria-label="Delete this skill\?"/);
+  assert.match(html, /class="tw-dialog bots-prompt bots-prompt--danger"[\s\S]*?>Delete this skill\?<\/h1>/);
   assert.match(html, /Your own skills are not affected\./);
   assert.match(html, />Delete skill</);
 });
@@ -547,9 +547,9 @@ test('the page shows which Bots are working from the chats the host is running',
 test('a Bot opens to its general settings, with the routines and tasks listed first, and a chat can be started or the Bot deleted; its chats are in the sidebar', async () => {
   const bots = await pageBots({ kind: 'detail', botId: 'a' }, [bot({ botId: 'a', name: 'Alpha', description: 'First helper' })]);
   const html = render(React.createElement(Bots, { visible: true, bots, api: {} as BotsApi, bridge: bridgeStub(), onOpenChat: noop, onNewRoutine: noop, onOpenRoutine: noop }));
-  assert.match(html, /<h1>Alpha<\/h1>/);
-  assert.match(html, /<div class="bots-detail-identity"><span class="bots-avatar" aria-hidden="true"><img [^>]*data-agent-avatar="\d+"[^>]*\/><\/span><div class="bots-detail-title"><h1>Alpha<\/h1>/, 'its avatar stands beside the name');
-  assert.deepEqual(avatarsOf(html), [agentAvatarIndex('a')], 'the one the list shows for it');
+  assert.match(html, /<dialog [^>]*class="tw-dialog tw-settings-dialog bots-settings-dialog"[^>]*aria-labelledby=/);
+  assert.match(html, /Bot settings<\/h1><p [^>]*>Alpha<\/p>/);
+  assert.deepEqual(avatarsOf(html), [agentAvatarIndex('a'), agentAvatarIndex('a')], 'the list and dialog show the same avatar');
   assert.match(html, /First helper/);
   for (const tab of ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Permissions', 'Sandbox', 'Scope']) assert.match(html, new RegExp(`</span>${tab}</button>`), tab);
   assert.ok(html.indexOf('>Routines</button>') < html.indexOf('>Tasks</button>') && html.indexOf('>Tasks</button>') < html.indexOf('>General</button>'), 'the routines and the tasks come before the settings');
@@ -558,15 +558,14 @@ test('a Bot opens to its general settings, with the routines and tasks listed fi
   assert.ok(!html.includes('Loading chats'));
   assert.match(html, />New chat</);
   assert.match(html, />Delete Bot</);
-  assert.ok(!html.includes('role="dialog"'), 'nothing is asked until deletion is started');
+  assert.ok(!html.includes('bots-prompt'), 'nothing is asked until deletion is started');
 });
 
 test('the sections of a Bot are a tab list: one tab selected and in the tab order, each naming the panel it controls, the panel naming the selected tab', async () => {
   const bots = await pageBots({ kind: 'detail', botId: 'a' }, [bot({ botId: 'a', name: 'Alpha' })]);
   const html = render(React.createElement(Bots, { visible: true, bots, api: {} as BotsApi, bridge: bridgeStub(), onOpenChat: noop, onNewRoutine: noop, onOpenRoutine: noop }));
-  const list = /<div class="bots-tabs" role="tablist" aria-labelledby="([^"]+)" aria-orientation="horizontal">/.exec(html);
-  assert.ok(list && html.includes(`id="${list[1]}">Bot settings</p>`));
-  const tabs = [...html.matchAll(/<button type="button" role="tab" id="([^"]+)" aria-selected="(true|false)" aria-controls="([^"]+)" tabindex="(-?\d+)"[^>]*><span class="bots-tab-icon" aria-hidden="true">.*?<\/span>([^<]+)<\/button>/g)]
+  assert.match(html, /<div class="bots-tabs" role="tablist" aria-label="Bot settings" aria-orientation="horizontal">/);
+  const tabs = [...html.matchAll(/<button type="button" role="tab" id="([^"]+)" aria-selected="(true|false)"[^>]*aria-controls="([^"]+)" tabindex="(-?\d+)"[^>]*><span class="bots-tab-icon" aria-hidden="true">.*?<\/span>([^<]+)<\/button>/g)]
     .map((match) => ({ id: match[1]!, selected: match[2], controls: match[3]!, tabindex: match[4], label: match[5] }));
   assert.deepEqual(tabs.map((tab) => tab.label), ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Package &amp; Market']);
   assert.deepEqual(tabs.filter((tab) => tab.selected === 'true').map((tab) => tab.label), ['General'], 'one is selected');
@@ -585,34 +584,34 @@ test('a request to delete the Bot comes up as the question whether to, and nothi
   const bridge = bridgeStub([], { deleteBot: async (botId: string) => { deleted.push(botId); } });
   const bots = await pageBots({ kind: 'detail', botId: 'a', deleteRequest: 1 }, [bot({ botId: 'a', name: 'Alpha' })]);
   const html = render(React.createElement(Bots, { visible: true, bots, api: {} as BotsApi, bridge, onOpenChat: noop, onNewRoutine: noop, onOpenRoutine: noop }));
-  assert.match(html, /role="dialog"[^>]*aria-label="Delete “Alpha”\?"/);
+  assert.match(html, /class="tw-dialog bots-prompt bots-prompt--danger"[\s\S]*?>Delete “Alpha”\?<\/h1>/);
   assert.match(html, /desktop-dialog-action--primary">Delete Bot</, 'to be confirmed, with the words of the page\'s own button');
   assert.deepEqual(deleted, []);
 
   const plain = await pageBots({ kind: 'detail', botId: 'a' }, [bot({ botId: 'a', name: 'Alpha' })]);
-  assert.ok(!render(React.createElement(Bots, { visible: true, bots: plain, api: {} as BotsApi, bridge, onOpenChat: noop, onNewRoutine: noop, onOpenRoutine: noop })).includes('role="dialog"'));
+  assert.ok(!render(React.createElement(Bots, { visible: true, bots: plain, api: {} as BotsApi, bridge, onOpenChat: noop, onNewRoutine: noop, onOpenRoutine: noop })).includes('bots-prompt'));
 });
 
 test('a way out of unsaved edits comes up as the question whether to give them up, and goes nowhere until it is answered', async () => {
   const bots = await pageBots({ kind: 'detail', botId: 'a' }, [bot({ botId: 'a', name: 'Alpha' })]);
   const page = () => render(React.createElement(Bots, { visible: true, bots, api: {} as BotsApi, bridge: bridgeStub(), onOpenChat: noop, onNewRoutine: noop, onOpenRoutine: noop }));
   const gone: string[] = [];
-  assert.ok(!page().includes('role="dialog"'), 'nothing is asked while no one is leaving');
+  assert.ok(!page().includes('bots-prompt'), 'nothing is asked while no one is leaving');
 
   bots.guard.leave(() => { gone.push('with nothing to lose'); });
   assert.deepEqual(gone, ['with nothing to lose']);
-  assert.ok(!page().includes('role="dialog"'), 'a way out with no edits to lose is simply taken');
+  assert.ok(!page().includes('bots-prompt'), 'a way out with no edits to lose is simply taken');
 
   bots.guard.hold(true);
   bots.guard.leave(() => { gone.push('with edits'); });
   const html = page();
-  assert.match(html, /role="dialog"[^>]*aria-label="Discard your changes\?"/);
+  assert.match(html, /class="tw-dialog bots-prompt"[\s\S]*?>Discard your changes\?<\/h1>/);
   assert.match(html, /This Bot has changes that are not saved\./);
   assert.match(html, /desktop-dialog-action--primary">Discard changes</, 'to be confirmed, with the words of giving the edits up');
   assert.deepEqual(gone, ['with nothing to lose'], 'the owner has not answered');
 
   bots.guard.cancel();
-  assert.ok(!page().includes('role="dialog"'), 'answered no: the question is gone and the page stays');
+  assert.ok(!page().includes('bots-prompt'), 'answered no: the question is gone and the page stays');
   assert.deepEqual(gone, ['with nothing to lose']);
 });
 
@@ -653,11 +652,11 @@ test('the page offers keeping the Mac awake and opening at login below the Bots,
   assert.match(keepAwake(page({ bootstrap: { runtimes: [], settings: {} } })), /aria-checked="false"/, 'never set is off');
 });
 
-test('a Bot\'s own page and the form that makes a Bot do not carry the settings of the list', async () => {
+test('the Bots list stays behind settings and is replaced by the creation form', async () => {
   for (const view of [{ kind: 'detail', botId: 'a' }, { kind: 'create' }] as const) {
     const bots = await pageBots(view, [bot({ botId: 'a', name: 'Alpha' })]);
     const html = render(React.createElement(Bots, { visible: true, bots, api: {} as BotsApi, bridge: bridgeStub(), onOpenChat: noop, onNewRoutine: noop, onOpenRoutine: noop }));
-    assert.ok(!html.includes('Running in the background'), view.kind);
+    assert.equal(html.includes('Running in the background'), view.kind === 'detail');
   }
 });
 

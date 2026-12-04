@@ -51,9 +51,9 @@ async function main() {
     assert.equal(await run(`document.querySelector('.bot-create-fields input').value`), 'Manual draft');
     await clickText('.bot-create-mode button', 'Create with AI');
     await click('.bots-back');
-    await wait(`document.querySelector('[role="dialog"]')`);
-    await click('[role="dialog"] .desktop-dialog-action--cancel');
-    await wait(`!document.querySelector('[role="dialog"]')`);
+    await wait(`document.querySelector('dialog.bots-prompt[open]')`);
+    await click('dialog.bots-prompt[open] .desktop-dialog-action--cancel');
+    await wait(`!document.querySelector('dialog.bots-prompt[open]')`);
     assert.equal(await run(`document.querySelector('.bot-create-intro textarea').value`), request);
 
     // A failed host leaves the request intact. Two submit events open only one chat.
@@ -95,7 +95,7 @@ async function main() {
     assert.equal(await run(`document.querySelector('.bots-persona').value`), proposal.persona);
     await screenshot('bot-creation-review');
     await submitTwice('.bot-create-fields');
-    await wait(`document.querySelector('.desktop-window-toolbar .bots-detail-header h1')?.textContent === 'My writing partner'`);
+    await wait(`document.querySelector('.bots-settings-dialog[open] .tw-dialog-heading-text p')?.textContent === 'My writing partner'`);
     assert.equal((await calls('create')).length, 2);
     assert.deepEqual((await calls('create')).at(-1)[1], { name: 'My writing partner', description: proposal.description, persona: proposal.persona, permissionMode: 'default' });
     assert.deepEqual(errors, []);

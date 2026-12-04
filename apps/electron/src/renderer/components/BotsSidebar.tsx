@@ -346,8 +346,8 @@ export function BotsSidebar({ bots, sessions, bridge, query, chatVisible, onOpen
       {menu ? <RowMenu menu={menu} onClose={closeMenu}>
         <MenuItems target={menu.target} busy={busy} danger={t.danger}
           onNewChat={(botId, workspaceId) => { closeMenu(); void openChat(botId, undefined, undefined, workspaceId); }}
-          onSettings={(botId) => { closeMenu(); onOpenBot(botId); }}
-          onDelete={(botId) => { closeMenu(); onOpenBot(botId, 'delete'); }}
+          onSettings={(botId) => { menu.opener.focus(); closeMenu(); onOpenBot(botId); }}
+          onDelete={(botId) => { menu.opener.focus(); closeMenu(); onOpenBot(botId, 'delete'); }}
           onOpen={(botId, sessionId, transcriptPath) => { closeMenu(); void openChat(botId, sessionId, transcriptPath); }} />
       </RowMenu> : null}
     </nav>

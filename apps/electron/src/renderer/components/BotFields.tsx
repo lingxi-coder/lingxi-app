@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Dialog } from '../../../../../packages/teams/ui';
 import type { PermissionModeId } from '@lingxi/bridge-client';
 import { tr } from '../i18n/locale';
 import { useI18n } from '../i18n/useI18n';
@@ -9,7 +10,7 @@ import { BOT_DESCRIPTION_MAX, BOT_FOLDERS_MAX, ipcErrorMessage, permissionModeNe
 import type { BotMemoryProblem } from '../bridge/botMemory';
 import type { ObservableState } from '../bridge/observableState';
 import { permissionModeOptions } from '../model/permissionModes';
-import { DesktopDialog, DesktopDialogActions, DesktopDialogButton } from './DesktopDialog';
+import { DesktopDialogActions, DesktopDialogButton } from './DesktopDialog';
 import { Icon } from './Icon';
 import { Toggle } from './settings/primitives';
 import type { RemoteAvailability } from '../bridge/remoteControl';
@@ -48,17 +49,6 @@ export function problemText(problem: BotDraftProblem | BotMemoryProblem): string
   }
 }
 
-function trapTab(event: KeyboardEvent<HTMLDivElement>, dialog: HTMLElement | null): void {
-  if (event.key !== 'Tab' || !dialog) return;
-  const controls = dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)');
-  const first = controls[0];
-  const last = controls[controls.length - 1];
-  if (!first || !last) { event.preventDefault(); dialog.focus(); return; }
-  if (document.activeElement === dialog) { event.preventDefault(); (event.shiftKey ? last : first).focus(); return; }
-  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-}
-
 /** A dialog the owner answers in the app: focus goes in and comes back, Tab stays inside, Escape closes unless `busy`. */
 export function BotDialog({ title, icon, danger = false, busy = false, footer, onClose, children }: {
   title: string;
@@ -69,18 +59,12 @@ export function BotDialog({ title, icon, danger = false, busy = false, footer, o
   onClose(): void;
   children: ReactNode;
 }) {
-  const dialog = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    dialog.current?.setAttribute('aria-modal', 'true');
-    // The safe answer holds focus first: a stray Enter must not delete anything.
-    (dialog.current?.querySelector<HTMLButtonElement>('.desktop-dialog-action--cancel') ?? dialog.current?.querySelector<HTMLButtonElement>('button'))?.focus();
-    return () => opener?.focus();
-  }, []);
-  return <DesktopDialog ref={dialog} tabIndex={-1} title={title} ariaLabel={title} icon={icon} tone={danger ? 'danger' : 'default'} size="compact"
-    onEscape={() => { if (!busy) onClose(); }} onKeyDown={(event) => trapTab(event, dialog.current)} footer={footer}>
+  return <Dialog className={danger ? 'bots-prompt bots-prompt--danger' : 'bots-prompt'}
+    title={title} icon={<span className="tw-dialog-icon" aria-hidden="true"><Icon name={icon} size={20} /></span>}
+    closeLabel={tr('common_close')} closeDisabled={busy} onClose={onClose}>
     {children}
-  </DesktopDialog>;
+    {footer}
+  </Dialog>;
 }
 
 /** Ask before doing something that cannot be taken back; nothing happens until the owner confirms. */
@@ -100,7 +84,7 @@ export function BotConfirm({ title, icon = 'trash', danger = true, confirmLabel,
 }) {
   return <BotDialog title={title} icon={icon} danger={danger} busy={busy} onClose={onCancel}
     footer={<DesktopDialogActions>
-      <DesktopDialogButton variant="cancel" disabled={busy} onClick={onCancel}>{tr('common_cancel')}</DesktopDialogButton>
+      <DesktopDialogButton variant="cancel" data-autofocus disabled={busy} onClick={onCancel}>{tr('common_cancel')}</DesktopDialogButton>
       <DesktopDialogButton variant="primary" disabled={busy || disabled} onClick={onConfirm}>{busy ? busyLabel ?? confirmLabel : confirmLabel}</DesktopDialogButton>
     </DesktopDialogActions>}>
     <div className="bots-dialog-body">

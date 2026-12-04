@@ -172,9 +172,9 @@ export function UnreadBadge({ count, manual = false, locale }: { count: number; 
  * keeps focus inside, closes on Escape or a click outside its panel, and gives focus back to what
  * opened it. Render it only while it is open; theme variables still inherit from its parent.
  */
-export function Dialog({ id, title, role, description, subtitle, icon, className, closeLabel, onClose, children }: {
+export function Dialog({ id, title, role, description, subtitle, icon, className, closeLabel, guarded, closeDisabled, onClose, children }: {
   id?: string; title: string; role?: 'dialog' | 'alertdialog'; description?: ReactNode; subtitle?: string;
-  icon?: ReactNode; className?: string; closeLabel?: string; onClose(): void; children: ReactNode;
+  icon?: ReactNode; className?: string; closeLabel?: string; guarded?: boolean; closeDisabled?: boolean; onClose(): void; children: ReactNode;
 }): ReactElement {
   const ref = useRef<HTMLDialogElement>(null), headingId = useId();
   const bodyId = `${headingId}-body`, subtitleId = `${headingId}-subtitle`;
@@ -198,15 +198,24 @@ export function Dialog({ id, title, role, description, subtitle, icon, className
   const heading = <h1 id={headingId} className="tw-dialog-title">{title}</h1>;
   return <dialog id={id} ref={ref} className={className ? `tw-dialog ${className}` : 'tw-dialog'} role={role} aria-labelledby={headingId}
     aria-describedby={description ? bodyId : subtitle ? subtitleId : undefined}
+    {...(guarded || closeDisabled ? { closedby: 'none' } : {})}
+    onKeyDown={guarded || closeDisabled ? event => {
+      if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+      if (event.target instanceof Element && event.target.closest('dialog') !== event.currentTarget) return;
+      // A native close request can be non-cancelable after an earlier Escape.
+      event.preventDefault();
+      event.stopPropagation();
+      if (!closeDisabled) close.current();
+    } : undefined}
     onCancel={event => {
       if (event.target !== event.currentTarget) return;
       event.preventDefault();
       event.stopPropagation();
-      close.current();
+      if (!closeDisabled) close.current();
     }}
     onPointerDown={event => { pressedBackdrop.current = event.target === event.currentTarget && event.button === 0; }}
     onClick={event => {
-      if (!pressedBackdrop.current || event.target !== event.currentTarget) return;
+      if (closeDisabled || !pressedBackdrop.current || event.target !== event.currentTarget) return;
       const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
       if (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom) close.current();
     }}>
@@ -214,7 +223,7 @@ export function Dialog({ id, title, role, description, subtitle, icon, className
       {closeLabel ? <div className="tw-dialog-heading">
         {icon}
         <div className="tw-dialog-heading-text">{heading}{subtitle ? <p id={subtitleId}>{subtitle}</p> : null}</div>
-        <button type="button" className="tw-icon-btn" aria-label={closeLabel} title={closeLabel} onClick={onClose}><Icon name="x" /></button>
+        <button type="button" className="tw-icon-btn" aria-label={closeLabel} title={closeLabel} disabled={closeDisabled} onClick={onClose}><Icon name="x" /></button>
       </div> : heading}
       {description ? <p id={bodyId} className="tw-dialog-body">{description}</p> : null}
       {children}

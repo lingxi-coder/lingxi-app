@@ -40,6 +40,10 @@ const menuAction = action => run(`window.applicationMenuAction(${JSON.stringify(
 const key = name => run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(name)}, bubbles: true, cancelable: true }))`);
 const rightClick = selector => run(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 160 }))`);
 const menuItems = () => run(`Array.from(document.querySelectorAll('[role="menu"] [role="menuitem"]')).map(item => item.textContent.trim())`);
+const settings = 'dialog.bots-settings-dialog:modal';
+const settingsName = `${settings} .tw-dialog-heading-text p`;
+const closeSettings = `${settings} .tw-dialog-heading [aria-label="Close"]`;
+const prompt = 'dialog.bots-prompt:modal';
 const result = {};
 try {
   // The window opens to Projects.
@@ -151,9 +155,11 @@ try {
   const toolbarHeight = () => run("document.querySelector('.desktop-window-toolbar').getBoundingClientRect().height");
   const chatToolbarHeight = await toolbarHeight();
   await click('[aria-label="Open Bot"]');
-  await wait(`document.querySelector('.desktop-window-toolbar .bots-detail-header h1')?.textContent === 'Alpha'`);
+  await wait(`document.querySelector('${settingsName}')?.textContent === 'Alpha'`);
   assert.equal(await toolbarHeight(), chatToolbarHeight, 'opening Bot settings keeps the desktop toolbar height');
-  assert.doesNotMatch(await run("document.querySelector('.bots-detail-header').textContent"), /Idle|Working|Needs you|No chats yet|Last active/);
+  assert.equal(await shown('.beta-rich-prompt'), true, 'the active chat stays on screen underneath');
+  assert.equal(await shown('.bots-page'), false, 'opening the popup does not switch to the Bots page');
+  assert.equal(await run(`document.querySelector('${settings}').querySelector('h1').textContent`), 'Bot settings');
   assert.deepEqual(await marked(), ['Bots']);
   const expectedTabs = ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Package & Market'];
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.bots-tabs button')).map(button => button.textContent.trim())`), expectedTabs);
@@ -170,8 +176,9 @@ try {
   assert.equal(await run(`document.querySelectorAll('.bots-tabs [aria-current]').length`), 0, 'selected is aria-selected here, not aria-current');
   // Exercise classic scrollbars even on macOS with overlay scrollbars enabled.
   const scrollbarStyle = await win.webContents.insertCSS(`
-    .desktop-content .bots-page { scrollbar-color: auto; scrollbar-width: auto; }
-    .desktop-content .bots-page::-webkit-scrollbar { width: 12px; }
+    .tw-dialog.bots-settings-dialog:modal { animation: none !important; }
+    .bots-settings-dialog .bots-tabpanel { scrollbar-color: auto; scrollbar-width: auto; }
+    .bots-settings-dialog .bots-tabpanel::-webkit-scrollbar { width: 12px; }
   `);
   const selectSettingsTab = name => run(`Array.from(document.querySelectorAll('${tabs}')).find(tab => tab.textContent.trim() === ${JSON.stringify(name)}).click()`);
   const layout = () => run(`(() => {
@@ -186,10 +193,10 @@ try {
   const general = await layout();
   await selectSettingsTab('Tasks');
   await wait(`document.querySelectorAll('.bots-task').length === 16`);
-  assert.equal(await run(`(() => { const page = document.querySelector('.bots-page'); return page.scrollHeight > page.clientHeight && page.offsetWidth - page.clientWidth >= 12; })()`), true);
+  assert.equal(await run(`(() => { const page = document.querySelector('.bots-tabpanel'); return page.scrollHeight > page.clientHeight && page.offsetWidth - page.clientWidth >= 12; })()`), true);
   assert.deepEqual(await layout(), general, 'the Tasks scrollbar and card keep the General layout');
-  await run(`document.querySelector('.bots-page').scrollTop = 120`);
-  assert.equal(await run(`document.querySelector('.bots-page').scrollTop`), 120);
+  await run(`document.querySelector('.bots-tabpanel').scrollTop = 120`);
+  assert.equal(await run(`document.querySelector('.bots-tabpanel').scrollTop`), 120);
   assert.equal((await layout()).navY, general.navY, 'scrolling Tasks keeps the navigation anchored');
   await selectSettingsTab('General');
   assert.deepEqual(await layout(), general, 'switching back from scrolled Tasks restores the common inset');
@@ -264,6 +271,11 @@ try {
   await wait(orientation('vertical'));
   await run(`Array.from(document.querySelectorAll('${tabs}')).find(tab => tab.textContent === 'General').click()`);
   await wait(`document.querySelector('${tabs}[aria-selected="true"]')?.textContent === 'General'`);
+  await win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+  await wait(`!document.querySelector('${settings}')`);
+  assert.equal(await shown('.beta-rich-prompt'), true);
+  assert.equal(await shown('.bots-page'), false);
+  assert.equal(await run(`document.activeElement?.getAttribute('aria-label')`), 'Open Bot');
   result.botPageFromTitle = true;
 
   // A right click on a Bot: its menu, the arrow keys, Escape and where the focus goes back to.
@@ -292,28 +304,27 @@ try {
   await run(`document.querySelector('[role="menuitem"]').click()`);
   await wait(`document.querySelector('${sidebar} [data-session-id="a-3"][aria-current="page"]')`);
   assert.deepEqual((await calls()).filter(call => call[0] === 'openSession').at(-1), ['openSession', 'alpha', 'a-3', '/fixture/transcripts/a-3.jsonl'], 'menu keeps the selected transcript');
-  await click('[aria-label="Open Bot"]');
-  await wait(`document.querySelector('.desktop-window-toolbar .bots-detail-header h1')?.textContent === 'Alpha'`);
   result.menus = true;
 
-  // Deleting from the menu asks first, and nothing is deleted until the question is answered yes.
-  await rightClick(botRow('Alpha'));
-  await wait(`document.querySelector('[role="menu"]')`);
-  await run(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => /Delete Bot/.test(item.textContent)).click()`);
-  await wait(`document.querySelector('[role="dialog"]')`);
-  assert.equal(await shown('.bots-page'), true);
-  assert.match(await run(`document.querySelector('[role="dialog"]').getAttribute('aria-label')`), /Alpha/);
+  // Deleting from the menu asks first, over the Bot's settings.
+  const requestDelete = async () => {
+    await rightClick(botRow('Alpha'));
+    await wait(`document.querySelector('[role="menu"]')`);
+    await run(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => /Delete Bot/.test(item.textContent)).click()`);
+    await wait(`document.querySelector('${prompt}') && document.activeElement?.textContent === 'Cancel'`);
+  };
+  await requestDelete();
+  assert.match(await run(`document.querySelector('${prompt} h1').textContent`), /Alpha/);
   assert.deepEqual((await calls()).filter(call => call[0] === 'delete'), []);
-  await click('[role="dialog"] .desktop-dialog-action--cancel');
-  await wait(`!document.querySelector('[role="dialog"]')`);
+  await click(`${prompt} .desktop-dialog-action--cancel`);
+  await wait(`!document.querySelector('${prompt}')`);
   assert.deepEqual((await calls()).filter(call => call[0] === 'delete'), []);
-  await rightClick(botRow('Alpha'));
-  await wait(`document.querySelector('[role="menu"]')`);
-  await run(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => /Delete Bot/.test(item.textContent)).click()`);
-  await wait(`document.querySelector('[role="dialog"]')`);
+  await click(closeSettings);
+  await wait(`!document.querySelector('${settings}')`);
+  await requestDelete();
   assert.deepEqual((await calls()).filter(call => call[0] === 'delete'), [], 'asked again, not answered');
-  await click('[role="dialog"] .desktop-dialog-action--primary');
-  await wait(`!document.querySelector('${botRow('Alpha')}')`);
+  await click(`${prompt} .desktop-dialog-action--primary`);
+  await wait(`!document.querySelector('${botRow('Alpha')}') && !document.querySelector('${settings}')`);
   assert.deepEqual((await calls()).filter(call => call[0] === 'delete'), [['delete', 'alpha']]);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} button[aria-expanded]:not([aria-haspopup])')).map(button => button.title)`), ['Beta']);
   result.deleteAsksFirst = true;
@@ -336,8 +347,8 @@ try {
 
   // Edits that are not saved are asked about before anything in the window takes the owner away from the Bot's page: its chats and the
   // other Bots in the sidebar, the New Bot button, the rail and the View menu. No leaves the page and the edit as they were.
-  const dialog = '[role="dialog"]';
-  const nameField = '.bots-page .bots-fields input';
+  const dialog = prompt;
+  const nameField = '.bots-settings-dialog .bots-fields input';
   const edit = value => run(`(() => {
     const field = document.querySelector(${JSON.stringify(nameField)});
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
@@ -345,7 +356,7 @@ try {
   })()`);
   const nameIs = value => `document.querySelector(${JSON.stringify(nameField)})?.value === ${JSON.stringify(value)}`;
   const unsaved = () => run(`/Unsaved changes/.test(document.querySelector('.bots-save-status')?.textContent ?? '')`);
-  const discardAsked = `document.querySelector('${dialog}')?.getAttribute('aria-label') === 'Discard your changes?'`;
+  const discardAsked = `document.querySelector('${dialog} h1')?.textContent === 'Discard your changes?'`;
   const answer = async button => { await click(`${dialog} .desktop-dialog-action--${button}`); await wait(`!document.querySelector('${dialog}')`); };
   const botMenuItem = async (name, label) => {
     await rightClick(botRow(name));
@@ -354,7 +365,7 @@ try {
   };
   const openBotPage = async name => {
     await botMenuItem(name, 'Bot settings');
-    await wait(`document.querySelector('.desktop-window-toolbar .bots-detail-header h1')?.textContent === ${JSON.stringify(name)} && ${nameIs(name)}`);
+    await wait(`document.querySelector('${settingsName}')?.textContent === ${JSON.stringify(name)} && ${nameIs(name)}`);
   };
   const opened = async () => (await calls()).filter(call => call[0] === 'openSession');
   const askedAndKept = async (why, leave) => {
@@ -362,8 +373,8 @@ try {
     await wait(discardAsked);
     assert.deepEqual(await opened(), [], `${why}: nothing is opened while the question is open`);
     await answer('cancel');
-    assert.equal(await shown('.bots-page'), true, `${why}: still on the Bot's page`);
-    assert.equal(await run(`document.querySelector('.desktop-window-toolbar .bots-detail-header h1').textContent`), 'Alpha', why);
+    assert.equal(await shown(settings), true, `${why}: settings stays open`);
+    assert.equal(await run(`document.querySelector('${settingsName}').textContent`), 'Alpha', why);
     assert.equal(await run(nameIs('Alpha edited')), true, `${why}: the edit is kept`);
     assert.equal(await unsaved(), true, why);
     assert.deepEqual(await marked(), ['Bots'], `${why}: the mode is as it was`);
@@ -377,6 +388,8 @@ try {
   await edit('Alpha edited');
   await wait(nameIs('Alpha edited'));
   assert.equal(await unsaved(), true);
+  await askedAndKept('Close', () => click(closeSettings));
+  await askedAndKept('Escape', () => win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }));
   await askedAndKept('a chat of the Bot', () => click(`${sidebar} [data-session-id="a-2"]`));
   await askedAndKept('the Bot\'s new chat button', () => click(`${sidebar} [aria-label="New chat with Alpha"]`));
   await askedAndKept('the Bot\'s new chat menu item', () => botMenuItem('Alpha', 'New chat'));
@@ -401,7 +414,7 @@ try {
   assert.equal(await shown('.bots-page'), false);
   assert.deepEqual(await opened(), [['openSession', 'alpha', 'a-2', '/fixture/transcripts/a-2.jsonl']]);
   await click('[aria-label="Open Bot"]');
-  await wait(`document.querySelector('.desktop-window-toolbar .bots-detail-header h1')?.textContent === 'Alpha' && ${nameIs('Alpha')}`);
+  await wait(`document.querySelector('${settingsName}')?.textContent === 'Alpha' && ${nameIs('Alpha')}`);
   assert.equal(await unsaved(), false, 'the edit was given up');
 
   // Repeat the check when opening a different Bot and leaving for Projects.
@@ -409,9 +422,9 @@ try {
   await wait(nameIs('Alpha edited again'));
   await botMenuItem('Beta', 'Bot settings');
   await wait(discardAsked);
-  assert.equal(await run(`document.querySelector('.desktop-window-toolbar .bots-detail-header h1').textContent`), 'Alpha', 'still on the first Bot while the question is open');
+  assert.equal(await run(`document.querySelector('${settingsName}').textContent`), 'Alpha', 'still on the first Bot while the question is open');
   await answer('primary');
-  await wait(`document.querySelector('.desktop-window-toolbar .bots-detail-header h1')?.textContent === 'Beta' && ${nameIs('Beta')}`);
+  await wait(`document.querySelector('${settingsName}')?.textContent === 'Beta' && ${nameIs('Beta')}`);
   assert.equal(await unsaved(), false);
   await edit('Beta edited');
   await wait(nameIs('Beta edited'));

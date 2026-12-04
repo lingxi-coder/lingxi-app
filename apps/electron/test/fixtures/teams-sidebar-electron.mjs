@@ -430,7 +430,7 @@ try {
       writeFileSync(join(screenshots, 'personal-bots.png'), (await win.webContents.capturePage()).toPNG());
     }
     await click(personalCard);
-    await wait(`document.querySelector('.bots-detail-header h1')`);
+    await wait(`document.querySelector('.bots-settings-dialog[open] .tw-dialog-heading-text p')`);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ teamBotUi: true }));
     win.destroy(); app.exit(0);
@@ -918,10 +918,10 @@ try {
   assert.equal(others.includes(personalBotAvatar) || others[0] === others[1], false, 'the other Bots have avatars of their own');
   assert.deepEqual([await cardAvatar('Alpha'), await cardAvatar('Beta')], others, 'a card and a row of the same Bot agree');
   await run(`Array.from(document.querySelectorAll('.bots-card')).find(card => card.querySelector('.bot-card-name').textContent === 'Fixture Bot').click()`);
-  await wait(`document.querySelector('.bots-detail-header h1')?.textContent === 'Fixture Bot'`);
-  assert.equal(await run(`Boolean(document.querySelector('.desktop-window-toolbar .bots-detail-header'))`), true, 'Bot details use the outer toolbar');
-  assert.equal(await avatarIn('.bots-detail-header'), personalBotAvatar, 'the Bot\'s own page');
-  assert.equal(await run(`document.querySelector('.bots-detail-header .bots-avatar').getAttribute('aria-hidden')`), 'true', 'which is decoration beside the name');
+  await wait(`document.querySelector('.bots-settings-dialog[open] .tw-dialog-heading-text p')?.textContent === 'Fixture Bot'`);
+  await assertDialogCentered('.bots-settings-dialog[open]');
+  assert.equal(await avatarIn('.bots-settings-dialog .tw-dialog-heading'), personalBotAvatar, 'the Bot\'s own page');
+  assert.equal(await run(`document.querySelector('.bots-settings-dialog .tw-dialog-heading > span').getAttribute('aria-hidden')`), 'true', 'which is decoration beside the name');
   await run(`Array.from(document.querySelectorAll('.bots-detail-actions button')).find(button => button.textContent.trim() === 'New chat').click()`);
   await wait(`document.querySelector('.desktop-topbar-project[title="Fixture Bot"]')`);
   assert.equal(await run(`document.querySelector('.desktop-window-toolbar .desktop-topbar-project').getBoundingClientRect().width > 0`), true, 'Bot chat topbar is visible with the Bots sidebar');
@@ -955,7 +955,7 @@ try {
       await snap(`bots-${theme}.png`);
       // The Bot's own page and the title of a chat of the Bot, which carry the avatar of the cards and of the Teams views.
       await run(`Array.from(document.querySelectorAll('.bots-card')).find(card => card.querySelector('.bot-card-name').textContent === 'Fixture Bot').click()`);
-      await wait(`document.querySelector('.bots-detail-header h1')?.textContent === 'Fixture Bot'`);
+      await wait(`document.querySelector('.bots-settings-dialog[open] .tw-dialog-heading-text p')?.textContent === 'Fixture Bot'`);
       await delay(300);
       await snap(`bots-detail-${theme}.png`);
       await run(`Array.from(document.querySelectorAll('.bots-detail-actions button')).find(button => button.textContent.trim() === 'New chat').click()`);

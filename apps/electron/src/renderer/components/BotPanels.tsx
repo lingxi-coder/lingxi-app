@@ -107,7 +107,7 @@ export function BotSkillsPanel({ controller }: { controller: BotSkillsController
       </li>)}
     </ul> : null}
     {importing ? <BotDialog title={tr('bots_skills_import_title')} icon="puzzle" busy={importing.busy !== undefined} onClose={() => controller.closeImport()}
-      footer={<DesktopDialogActions><DesktopDialogButton variant="cancel" disabled={importing.busy !== undefined} onClick={() => controller.closeImport()}>{tr('common_close')}</DesktopDialogButton></DesktopDialogActions>}>
+      footer={<DesktopDialogActions><DesktopDialogButton variant="cancel" data-autofocus disabled={importing.busy !== undefined} onClick={() => controller.closeImport()}>{tr('common_close')}</DesktopDialogButton></DesktopDialogActions>}>
       <div className="bots-dialog-body">
         <p>{tr('bots_skills_import_body')}</p>
         {importing.candidates === undefined ? <p role="status" className="bots-muted">{tr('bots_skills_loading')}</p> : null}

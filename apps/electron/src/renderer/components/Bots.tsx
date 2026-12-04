@@ -40,8 +40,9 @@ export function Bots({ visible, bots, api, bridge, onOpenChat, onNewRoutine, onO
   const t = useT();
   useI18n();
   const { controller, state, view, setView } = bots;
+  const active = visible || view.kind === 'detail';
   const topbar = useContext(ChatTopbarTarget);
-  useEffect(() => { if (visible) void controller.reload(); }, [controller, visible]);
+  useEffect(() => { if (active) void controller.reload(); }, [controller, active]);
   // The owner can change the login item in System Settings: read it again whenever the page comes into view or the window is returned to.
   const [loginItem] = useState(() => new LoginItemController(api.loginItem));
   useEffect(() => {
@@ -55,10 +56,10 @@ export function Bots({ visible, bots, api, bridge, onOpenChat, onNewRoutine, onO
   // What the Bots asked for and the owner has not answered is read whenever the page is on screen, and follows the host's word that it changed.
   const [requests] = useState(() => new BotWorkspaceRequestsController(api.workspaceRequests, (bot) => controller.put(bot)));
   useEffect(() => {
-    if (!visible) return undefined;
+    if (!active) return undefined;
     void requests.load();
     return requests.watch();
-  }, [requests, visible]);
+  }, [requests, active]);
   const asking = useObservable(requests);
 
   const runtimes = botRuntimes(bridge.bootstrap?.runtimes ?? [], bridge.sessionRuntimeStatus);
@@ -71,23 +72,32 @@ export function Bots({ visible, bots, api, bridge, onOpenChat, onNewRoutine, onO
     '--bots-error': t.danger, '--bots-ok': t.ok, '--bots-warn': t.warn,
   } as CSSProperties;
 
-  return <ChatTopbarTarget.Provider value={visible ? topbar : undefined}><section className={view.kind === 'detail' ? 'bots-page bots-page--settings' : 'bots-page'} aria-label={tr('bots_title')} style={style}>
-    {view.kind === 'create'
-      ? <BotCreate key={view.requestId ?? 'new'} api={api} models={models} pickFolder={bridge.pickBotFolder} sandbox={sandboxOf(state.availability) ?? { available: true }} onCancel={() => setView({ kind: 'list' })}
-        initialProposal={view.proposal} guard={bots.guard} onAssist={onAssist}
-        onCreated={(bot) => { controller.put(bot); setView({ kind: 'detail', botId: bot.botId }); }} />
-      : view.kind === 'detail'
-        ? <BotDetail key={view.botId} botId={view.botId} listed={state.bots.find((bot) => bot.botId === view.botId)} api={api} bots={controller} guard={bots.guard}
-          activity={activityOf(view.botId)} models={models} pickFolder={bridge.pickBotFolder} visible={visible} sessionLoading={bridge.sessionLoading}
-          routines={bridge} requests={requests} onNewRoutine={onNewRoutine} onOpenRoutine={onOpenRoutine} deleteRequest={view.deleteRequest} sandboxRequest={view.sandboxRequest}
-          onBack={() => setView({ kind: 'list' })}
-          onOpenChat={async (workspaceId) => { await bridge.openBotSession(view.botId, undefined, undefined, workspaceId); onOpenChat(); }}
-          onOpenTaskChat={async (botId, sessionId) => { await bridge.openBotSession(botId, sessionId); onOpenChat(); }}
-          onDelete={async () => { await bridge.deleteBot(view.botId); controller.remove(view.botId); setView({ kind: 'list' }); }} />
-        : <BotList state={state} activityOf={activityOf} asking={(botId) => requestsOfBot(asking, botId).length} onNew={() => setView({ kind: 'create' })}
-          onOpen={(botId) => setView({ kind: 'detail', botId })} onRetry={() => void controller.reload()}
-          background={<BotsBackground keepAwake={bridge.bootstrap?.settings?.botsKeepAwake === true} onKeepAwake={(enabled) => void bridge.setBotsKeepAwake(enabled)} loginItem={loginItem} />} />}
-  </section></ChatTopbarTarget.Provider>;
+  const dismissSettings = () => setView({ kind: 'list' });
+
+  return <>
+    <ChatTopbarTarget.Provider value={visible ? topbar : undefined}>
+      <div style={{ display: visible ? 'contents' : 'none' }}>
+        <section className="bots-page" aria-label={tr('bots_title')} style={style}>
+          {view.kind === 'create'
+            ? <BotCreate key={view.requestId ?? 'new'} api={api} models={models} pickFolder={bridge.pickBotFolder} sandbox={sandboxOf(state.availability) ?? { available: true }} onCancel={() => setView({ kind: 'list' })}
+              initialProposal={view.proposal} guard={bots.guard} onAssist={onAssist}
+              onCreated={(bot) => { controller.put(bot); setView({ kind: 'detail', botId: bot.botId }); }} />
+            : <BotList state={state} activityOf={activityOf} asking={(botId) => requestsOfBot(asking, botId).length} onNew={() => setView({ kind: 'create' })}
+              onOpen={(botId) => setView({ kind: 'detail', botId })} onRetry={() => void controller.reload()}
+              background={<BotsBackground keepAwake={bridge.bootstrap?.settings?.botsKeepAwake === true} onKeepAwake={(enabled) => void bridge.setBotsKeepAwake(enabled)} loginItem={loginItem} />} />}
+        </section>
+      </div>
+    </ChatTopbarTarget.Provider>
+    {view.kind === 'detail' ? <BotDetail key={view.botId} botId={view.botId} listed={state.bots.find((bot) => bot.botId === view.botId)} api={api} bots={controller} guard={bots.guard}
+      activity={activityOf(view.botId)} models={models} pickFolder={bridge.pickBotFolder} style={style} sessionLoading={bridge.sessionLoading}
+      routines={bridge} requests={requests} deleteRequest={view.deleteRequest} sandboxRequest={view.sandboxRequest}
+      onClose={dismissSettings}
+      onNewRoutine={(scope) => { dismissSettings(); onNewRoutine(scope); }}
+      onOpenRoutine={(scope, id) => { dismissSettings(); onOpenRoutine(scope, id); }}
+      onOpenChat={async (workspaceId) => { await bridge.openBotSession(view.botId, undefined, undefined, workspaceId); dismissSettings(); onOpenChat(); }}
+      onOpenTaskChat={async (botId, sessionId) => { await bridge.openBotSession(botId, sessionId); dismissSettings(); onOpenChat(); }}
+      onDelete={async () => { await bridge.deleteBot(view.botId); controller.remove(view.botId); dismissSettings(); }} /> : null}
+  </>;
 }
 
 export function BotList({ state, activityOf, asking = () => 0, onNew, onOpen, onRetry, background }: {
@@ -127,7 +137,7 @@ export function BotList({ state, activityOf, asking = () => 0, onNew, onOpen, on
 
 function BotCard({ bot, activity, asking, onOpen }: { bot: BotUi; activity: BotActivity; asking: number; onOpen(): void }) {
   return <li>
-    <button type="button" className="bots-card bot-card-surface" onClick={onOpen}>
+    <button type="button" className="bots-card bot-card-surface" aria-haspopup="dialog" onClick={event => { event.currentTarget.focus(); onOpen(); }}>
       <BotCardSummary avatar={<AgentAvatar agentId={bot.botId} size={40} />} name={bot.name} description={bot.description}
         status={<>
           <BotStateChip activity={activity} />

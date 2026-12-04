@@ -13,7 +13,7 @@ export interface BotLeaveState {
  */
 export class BotLeaveGuard extends ObservableState<BotLeaveState> {
   private dirty = false;
-  private way: (() => void) | undefined;
+  private way: { go(): void; discard(): void } | undefined;
 
   /** `discard` gives the edits up: the Bot's page goes back to the list of Bots. */
   constructor(private readonly discard: () => void) {
@@ -27,22 +27,22 @@ export class BotLeaveGuard extends ObservableState<BotLeaveState> {
   }
 
   /** Take `go` at once if nothing would be lost; otherwise ask, and take it only if the owner gives the edits up. A newer way out replaces one that is still waiting. */
-  leave(go: () => void): void {
+  leave(go: () => void, discard = this.discard): void {
     if (!this.dirty) {
       go();
       return;
     }
-    this.way = go;
+    this.way = { go, discard };
     if (!this.getSnapshot().asking) this.update({ asking: true });
   }
 
   /** The owner gives the edits up: the page lets go of them first, then the way out is taken. */
   confirm(): void {
-    const go = this.way;
+    const way = this.way;
     this.close();
-    if (go === undefined) return;
-    this.discard();
-    go();
+    if (!way) return;
+    way.discard();
+    way.go();
   }
 
   /** The owner stays where they are, with the edits as they were. */

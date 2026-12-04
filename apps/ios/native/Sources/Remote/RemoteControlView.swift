@@ -90,8 +90,8 @@ struct RemoteControlView: View {
                     .accessibilityIdentifier("bots.tree")
                 }
             }
-            .navigationTitle("drawer_remote_controllers")
-            .mainDrawerToolbar()
+            .navigationTitle(AppTab.bots.title)
+            .mainDrawerToolbar(.bots)
             .onChange(of: tabs.scrollToTopRequests[.bots]) { _, _ in proxy.scrollTo("bots.top", anchor: .top) }
         }
     }

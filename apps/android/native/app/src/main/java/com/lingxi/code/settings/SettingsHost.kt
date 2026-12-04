@@ -60,6 +60,7 @@ import com.lingxi.code.R
 import com.lingxi.code.model.ProviderKind
 import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.tabs.LocalWideLayout
+import com.lingxi.code.tabs.MainDrawerTitle
 import com.lingxi.code.tabs.OnTabReselected
 import com.lingxi.code.tabs.SettingsJump
 import com.lingxi.code.theme.AppearanceStore
@@ -545,7 +546,7 @@ private fun providerKindArg(entry: androidx.navigation.NavBackStackEntry): Provi
 private fun titleFor(entry: androidx.navigation.NavBackStackEntry?, state: SettingsUiState): String =
     when (val route = entry?.destination?.route) {
         in desktopSettingsEntries.map { it.route }.filter { it != SettingsRoutes.ACCOUNT && it != SettingsRoutes.APPEARANCE && it != SettingsRoutes.VOICE } -> settingsLabel(desktopSettingsEntries.first { it.route == route }.title)
-        null, SettingsRoutes.MAIN -> stringResource(SettingsTitles.MAIN)
+        null, SettingsRoutes.MAIN -> stringResource(AppTab.Settings.titleRes)
         SettingsRoutes.FUSION -> stringResource(R.string.settings_parity_fusion)
         SettingsRoutes.ACCOUNT -> stringResource(SettingsTitles.ACCOUNT)
         SettingsRoutes.VOICE -> stringResource(SettingsTitles.VOICE)
@@ -592,18 +593,19 @@ private fun titleFor(entry: androidx.navigation.NavBackStackEntry?, state: Setti
     }
 
 /**
- * The Settings top bar: the title, and a back arrow only on a page below the root. The root has no
- * navigation icon (it is a tab; the shell owns leaving it) and no page has a close or "Done" action.
+ * The root title opens the drawer. Settings pages reached with a back action show an arrow.
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsTopBar(title: String, showBack: Boolean, onBack: () -> Unit) {
     androidx.compose.material3.TopAppBar(
-        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        title = {
+            if (showBack) Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            else MainDrawerTitle(title)
+        },
         modifier = Modifier.testTag(SettingsTags.TOP_BAR),
         navigationIcon = {
-            if (!showBack) com.lingxi.code.tabs.MainDrawerButton()
-            else androidx.compose.material3.IconButton(onClick = onBack, modifier = Modifier.testTag(SettingsTags.BACK)) {
+            if (showBack) androidx.compose.material3.IconButton(onClick = onBack, modifier = Modifier.testTag(SettingsTags.BACK)) {
                 androidx.compose.material3.Icon(
                     androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.onboarding_back))

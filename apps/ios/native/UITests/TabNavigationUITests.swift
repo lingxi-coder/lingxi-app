@@ -89,6 +89,19 @@ final class TabNavigationUITests: XCTestCase {
     }
 
     func testEightSectionsOpenTheirPages() {
+        let compact = app.windows.firstMatch.frame.width < 840
+        let titleButton = app.buttons["navigation.open"].firstMatch
+        func assertTitle(_ title: String) {
+            if compact {
+                XCTAssertTrue(titleButton.waitForExistence(timeout: 12), app.debugDescription)
+                XCTAssertEqual(titleButton.label, title)
+                XCTAssertTrue(titleButton.isHittable)
+            } else {
+                XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 12), app.debugDescription)
+            }
+        }
+
+        assertTitle("私聊")
         app.openMainNavigation()
         let rows = ShellTab.allCases.map { app.buttons[$0.identifier].firstMatch }
         XCTAssertTrue(rows.allSatisfy(\.exists))
@@ -108,15 +121,17 @@ final class TabNavigationUITests: XCTestCase {
         teams.tap()
         home.tap()
         XCTAssertTrue(app.descendants(matching: .any)["teams.signedout"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        assertTitle("团队")
         let titles: [(ShellTab, String)] = [
             (.projects, "项目"), (.friends, "好友"), (.bots, "远程控制器"), (.cron, "定时任务"), (.notifications, "通知")
         ]
         for (section, title) in titles {
             app.selectTab(section)
-            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 12), "\(section): \(app.debugDescription)")
+            assertTitle(title)
         }
         app.selectTab(.settings)
         XCTAssertTrue(app.descendants(matching: .any)["settings.root"].firstMatch.waitForExistence(timeout: 10))
+        assertTitle("设置")
         app.selectTab(.chats)
         XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 10))
     }

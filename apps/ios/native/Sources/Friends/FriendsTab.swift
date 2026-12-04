@@ -103,7 +103,8 @@ struct FriendsTab: View {
         } else {
             NavigationStack(path: $path) {
                 root
-                    .mainDrawerToolbar()
+                    .navigationTitle(AppTab.friends.title)
+                    .mainDrawerToolbar(.friends, titleDisplayMode: .large)
                     .navigationDestination(for: FriendsRoute.self) { destination($0) }
             }
         }
@@ -123,6 +124,8 @@ struct FriendsTab: View {
         HStack(spacing: 0) {
             NavigationStack {
                 list(selected: pane?.chatUID ?? "")
+                    .navigationTitle(AppTab.friends.title)
+                    .navigationBarTitleDisplayMode(.large)
             }
             .frame(width: 360)
             Divider()
@@ -177,8 +180,6 @@ struct FriendsTab: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("friends.signin")
         }
-        .navigationTitle("friends_title")
-        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("friends.signedout")
     }
 

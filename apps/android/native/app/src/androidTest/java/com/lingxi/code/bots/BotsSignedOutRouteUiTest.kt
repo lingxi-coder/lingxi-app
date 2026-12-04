@@ -110,7 +110,7 @@ class BotsSignedOutRouteUiTest {
                     shell = remember { TabShellState(AppTab.Bots).apply { requestBots("validation-host", "validation-session") } }
                     Box(Modifier.requiredSize(if (wide) 900.dp else 400.dp, 1200.dp)
                         .consumeWindowInsets(WindowInsets.safeDrawing)) {
-                        MainTabShell(shell, false, chats = { androidx.compose.foundation.layout.Column { com.lingxi.code.tabs.MainDrawerButton(); Text("fixture-chats") } }, settings = {})
+                        MainTabShell(shell, false, chats = { com.lingxi.code.tabs.MainDrawerTitle("fixture-chats") }, settings = {})
                     }
                 }
             }

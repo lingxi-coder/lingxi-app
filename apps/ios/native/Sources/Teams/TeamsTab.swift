@@ -23,6 +23,7 @@ struct TeamsTab: View {
     @Environment(TabCoordinator.self) private var tabs
     @Environment(TeamsWorkspace.self) private var workspace
     @Environment(\.isWideLayout) private var wide
+    @Environment(\.mainDrawerIsPersistent) private var persistentDrawer
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var path: [TeamsRoute] = []
@@ -177,6 +178,8 @@ struct TeamsTab: View {
         } else {
             NavigationStack(path: $path) {
                 root
+                    .navigationTitle(AppTab.teams.title)
+                    .mainDrawerToolbar(.teams, titleDisplayMode: .large, enabled: !tabs.teamsFromMessages)
                     .toolbar { teamsNavigationButton }
                     .navigationDestination(for: TeamsRoute.self) { destination($0) }
             }
@@ -190,6 +193,7 @@ struct TeamsTab: View {
             if let team = workspace.team {
                 TeamsListView(
                     uid: uid, team: team, scrollToTop: scrollToTop,
+                    teamSwitcherBelowTitle: !persistentDrawer && !tabs.teamsFromMessages,
                     onOpen: { open($0) }, onSwitchTeam: { sheet = .switcher }, onDetails: { showDetails() }, onNew: { sheet = $0 })
             } else if workspace.loading || !workspace.selectedTeamID.isEmpty {
                 loadingView
@@ -204,12 +208,10 @@ struct TeamsTab: View {
     }
 
     @ToolbarContentBuilder private var teamsNavigationButton: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            if tabs.teamsFromMessages {
+        if tabs.teamsFromMessages {
+            ToolbarItem(placement: .topBarLeading) {
                 Button("inbox_title", systemImage: "chevron.backward") { navigation.userSelectedTab(.chats) }
                     .accessibilityIdentifier("teams.back.messages")
-            } else {
-                MainDrawerButton()
             }
         }
     }
@@ -220,6 +222,8 @@ struct TeamsTab: View {
                 TeamsListView(
                     uid: uid, team: team, selectedConversation: paneConversation, scrollToTop: scrollToTop,
                     onOpen: { open($0) }, onSwitchTeam: { sheet = .switcher }, onDetails: { showDetails() }, onNew: { sheet = $0 })
+                    .navigationTitle(AppTab.teams.title)
+                    .navigationBarTitleDisplayMode(.large)
                     .toolbar { teamsNavigationButton }
             }
             .frame(width: 360)
@@ -299,8 +303,6 @@ struct TeamsTab: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("teams.signin")
         }
-        .navigationTitle("teams_title")
-        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("teams.signedout")
     }
 
@@ -310,8 +312,6 @@ struct TeamsTab: View {
             Text("teams_loading").font(.footnote).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("teams_title")
-        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("teams.loading")
     }
 
@@ -321,8 +321,6 @@ struct TeamsTab: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("teams.retry")
         }
-        .navigationTitle("teams_title")
-        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("teams.failed")
     }
 
@@ -340,8 +338,6 @@ struct TeamsTab: View {
                     .accessibilityIdentifier("teams.empty.services")
             }
         }
-        .navigationTitle("teams_title")
-        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("teams.empty")
     }
 
@@ -350,8 +346,6 @@ struct TeamsTab: View {
             Button("teams_switch_team") { sheet = .switcher }
                 .buttonStyle(.borderedProminent)
         }
-        .navigationTitle("teams_title")
-        .navigationBarTitleDisplayMode(.large)
     }
 
     // MARK: Sheets

@@ -27,6 +27,7 @@ import com.lingxi.code.components.PageTopBar
 import com.lingxi.code.components.blockTouchesBehind
 import com.lingxi.code.conversation.ConversationSource
 import com.lingxi.code.project.ProjectStore
+import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.theme.LingXiTheme
 
 /** Where the scheduled-task page is opened (decision D14: a pushed page of the Chats tab, not a Settings page). */
@@ -114,7 +115,7 @@ fun CronPage(
             .testTag(CronPageTags.ROOT),
     ) {
         PageTopBar(
-            title = stringResource(R.string.settings_title_cron),
+            title = stringResource(AppTab.Cron.titleRes),
             onBack = if (drawerRoot && !detail) null else ({ dispatcher?.onBackPressed() ?: onClose() }),
             modifier = Modifier.testTag(CronPageTags.BACK),
         )

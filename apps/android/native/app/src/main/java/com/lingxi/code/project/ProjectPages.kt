@@ -49,6 +49,7 @@ import com.lingxi.code.model.ProjectSession
 import com.lingxi.code.model.SessionMode
 import com.lingxi.code.settings.SettingsRow
 import com.lingxi.code.settings.SettingsSection
+import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.theme.LingXiTheme
 
 /**
@@ -115,7 +116,7 @@ fun ProjectsPage(
             .testTag(UiTags.PROJECTS_PAGE),
     ) {
         PageTopBar(
-            title = stringResource(R.string.drawer_entry_projects),
+            title = stringResource(AppTab.Projects.titleRes),
             onBack = onBack,
             trailing = {
                 Box(

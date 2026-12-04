@@ -932,7 +932,7 @@ struct RootView: View {
         @Bindable var navigation = navigation
         return NavigationStack(path: $navigation.projectPath) {
             destination(.projects)
-                .mainDrawerToolbar()
+                .mainDrawerToolbar(.projects, titleDisplayMode: .inline)
                 .navigationDestination(for: AppRoute.self) { destination($0) }
         }
     }
@@ -943,7 +943,7 @@ struct RootView: View {
             UnifiedInboxView(open: openInboxRow, openWorkspace: { navigation.path.append(.workspace) },
                 newConversation: { requestScopeNavigation(to: .global, mode: activeMode, startNew: true) },
                 openTeams: { navigation.openTeamsHome(fromMessages: true) })
-                .mainDrawerToolbar()
+                .mainDrawerToolbar(.chats)
                 .navigationDestination(for: AppRoute.self) { destination($0) }
         }
         .onChange(of: navigation.path) { old, new in navigation.messagePathChanged(from: old, to: new) }

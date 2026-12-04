@@ -97,8 +97,6 @@ struct FriendsListView: View {
             // The offers are a function of the clock (D28): whenever this view is shown it is read again.
             .onAppear { friends.refreshClock() }
         }
-        .navigationTitle("friends_title")
-        .navigationBarTitleDisplayMode(.large)
         .toolbar {
             if wide {
                 ToolbarItem(placement: .topBarTrailing) { addFriendButton(titled: false) }

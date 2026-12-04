@@ -1,24 +1,26 @@
 package com.lingxi.code.tabs
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.lingxi.code.R
 import com.lingxi.code.friends.FriendLink
 import com.lingxi.code.settings.SettingsRoutes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
 /** Stable keys for saved navigation state and routes. */
-enum class AppTab(val key: String) {
-    Chats("chats"),
-    Projects("projects"),
-    Cron("cron"),
-    Notifications("notifications"),
-    Bots("bots"),
-    Teams("teams"),
-    Friends("friends"),
-    Settings("settings");
+enum class AppTab(val key: String, @StringRes val titleRes: Int) {
+    Chats("chats", R.string.inbox_title),
+    Projects("projects", R.string.drawer_entry_projects),
+    Cron("cron", R.string.settings_title_cron),
+    Notifications("notifications", R.string.notifications_title),
+    Bots("bots", R.string.drawer_remote_controllers),
+    Teams("teams", R.string.teams_title),
+    Friends("friends", R.string.friends_title),
+    Settings("settings", R.string.settings_title_main);
 
     val usesLocalHost get() = this == Chats || this == Projects || this == Cron
 

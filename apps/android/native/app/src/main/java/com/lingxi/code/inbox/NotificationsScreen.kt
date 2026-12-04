@@ -18,6 +18,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lingxi.code.R
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
+import com.lingxi.code.tabs.AppTab
+import com.lingxi.code.tabs.MainDrawerTitle
 
 @Composable
 internal fun NotificationsSettingsButton(open: () -> Unit) {
@@ -45,8 +47,7 @@ internal fun NotificationsScreen(
     Surface(modifier.fillMaxSize().testTag("notifications.root")) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                com.lingxi.code.tabs.MainDrawerButton()
-                Text(stringResource(R.string.notifications_title), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                MainDrawerTitle(stringResource(AppTab.Notifications.titleRes), Modifier.weight(1f))
                 NotificationsSettingsButton(onSettings)
             }
             if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())

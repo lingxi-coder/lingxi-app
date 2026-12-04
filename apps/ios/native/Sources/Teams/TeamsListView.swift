@@ -13,6 +13,7 @@ struct TeamsListView: View {
     var selectedConversation = ""
     /// Increases when the tab is tapped again at its root.
     var scrollToTop = 0
+    var teamSwitcherBelowTitle = false
     let onOpen: (String) -> Void
     let onSwitchTeam: () -> Void
     /// Opens the details of the team (members, invites, Bots): from the team menu of the toolbar, as from the switcher.
@@ -134,7 +135,18 @@ struct TeamsListView: View {
             }
             .listStyle(.plain)
             .searchable(text: $query, prompt: Text("teams_search_placeholder"))
-            .safeAreaInset(edge: .top, spacing: 0) { banners }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if teamSwitcherBelowTitle {
+                        teamChip
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.background)
+                    }
+                    banners
+                }
+            }
             .refreshable {
                 await workspace.refresh()
                 workspace.messaging?.refresh()
@@ -146,10 +158,10 @@ struct TeamsListView: View {
         .sheet(item: Binding(get: { workspace.messaging?.artifact }, set: { if $0 == nil { workspace.messaging?.closeArtifact() } })) { artifact in
             TeamArtifactViewer(artifact: artifact, model: workspace.messaging, members: workspace.directory) { workspace.messaging?.closeArtifact() }
         }
-        .navigationTitle("teams_title")
-        .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { teamChip }
+            if !teamSwitcherBelowTitle {
+                ToolbarItem(placement: .topBarLeading) { teamChip }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 let model = workspace.messaging
                 let error = model?.error ?? ""
@@ -192,6 +204,7 @@ struct TeamsListView: View {
                     .accessibilityHidden(true)
                 TeamsUnreadBadge(count: others.count, manual: others.manual)
             }
+            .minimumHitTarget(alignment: .leading)
         }
         .accessibilityLabel(Text(verbatim: team.name))
         .accessibilityValue(others.isUnread ? Text("teams_other_unread") : Text(verbatim: ""))

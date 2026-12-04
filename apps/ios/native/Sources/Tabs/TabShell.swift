@@ -116,7 +116,7 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
                     } label: {
                         HStack(spacing: 14) {
                             Image(systemName: tab.symbol).frame(width: 24)
-                            Text(tab.menuTitle)
+                            Text(tab.title)
                             Spacer(minLength: 0)
                             if tab == .teams {
                                 if teams.uid != nil {
@@ -201,14 +201,14 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
 }
 
 extension AppTab {
-    var menuTitle: LocalizedStringKey {
+    var title: LocalizedStringKey {
         switch self {
         case .chats: "inbox_title"
         case .projects: "drawer_entry_projects"
         case .friends: "friends_title"
         case .bots: "drawer_remote_controllers"
-        case .cron: "drawer_cron"
-        case .notifications: "drawer_notification"
+        case .cron: "settings_title_cron"
+        case .notifications: "notifications_title"
         case .settings: "settings_title_main"
         case .teams: "teams_title"
         }
@@ -227,20 +227,44 @@ extension AppTab {
     }
 }
 
-struct MainDrawerButton: View {
+private struct MainDrawerToolbar: ViewModifier {
     @Environment(AppNavigationModel.self) private var navigation
     @Environment(\.mainDrawerIsPersistent) private var persistent
-    var body: some View {
-        if !persistent {
-            Button("drawer_open_sidebar_a11y", systemImage: "line.3.horizontal", action: navigation.showSidebar)
-                .labelStyle(.iconOnly)
-                .accessibilityIdentifier("navigation.open")
-        }
+    let tab: AppTab
+    let titleDisplayMode: ToolbarTitleDisplayMode
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        let showsButton = enabled && !persistent
+        content
+            .toolbarTitleDisplayMode(showsButton ? .inline : titleDisplayMode)
+            .toolbar {
+                if showsButton {
+                    ToolbarItem(placement: .title) {
+                        Button(action: navigation.showSidebar) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.body.weight(.medium))
+                                Text(tab.title).font(.headline).lineLimit(1)
+                            }
+                            .minimumHitTarget(alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(tab.title))
+                        .accessibilityHint(Text("drawer_open_sidebar_a11y"))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("navigation.open")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
     }
 }
 
 extension View {
-    func mainDrawerToolbar() -> some View {
-        toolbar { ToolbarItem(placement: .topBarLeading) { MainDrawerButton() } }
+    func mainDrawerToolbar(
+        _ tab: AppTab, titleDisplayMode: ToolbarTitleDisplayMode = .automatic, enabled: Bool = true
+    ) -> some View {
+        modifier(MainDrawerToolbar(tab: tab, titleDisplayMode: titleDisplayMode, enabled: enabled))
     }
 }

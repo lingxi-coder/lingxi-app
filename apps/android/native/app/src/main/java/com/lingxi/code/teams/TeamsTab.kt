@@ -223,7 +223,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.systemBars).imePadding().testTag(TeamsTags.ROOT)) {
         if (stack.isEmpty()) {
             val back = com.lingxi.code.tabs.LocalBackToMessages.current ?: { host.select(AppTab.Chats) }
-            com.lingxi.code.components.PageTopBar(stringResource(R.string.teams_title), onBack = if (shell?.teamsFromMessages == true) back else null)
+            com.lingxi.code.components.PageTopBar(stringResource(AppTab.Teams.titleRes), onBack = if (shell?.teamsFromMessages == true) back else null)
         }
         Box(Modifier.fillMaxSize()) {
         val team = teams.teams.firstOrNull { it.id == teams.selectedId }

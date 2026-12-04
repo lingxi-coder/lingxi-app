@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
+import com.lingxi.code.tabs.MainDrawerTitle
 import com.lingxi.code.theme.LingXiTheme
 
 /** Android app bar; parent surfaces already own system-bar insets. */
@@ -37,10 +38,12 @@ fun PageTopBar(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     androidx.compose.material3.TopAppBar(
-        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        title = {
+            if (onBack == null) MainDrawerTitle(title)
+            else Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
         navigationIcon = {
-            if (onBack == null) com.lingxi.code.tabs.MainDrawerButton()
-            else androidx.compose.material3.IconButton(onClick = onBack) {
+            if (onBack != null) androidx.compose.material3.IconButton(onClick = onBack) {
                 androidx.compose.material3.Icon(
                     androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.onboarding_back))

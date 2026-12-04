@@ -22,11 +22,12 @@ test('scheduled tasks create, edit, retain failed edits, delete, and refresh thr
     cacheDir: viteCacheDir,
     configFile: false,
     logLevel: 'error',
+    optimizeDeps: { entries: ['scheduled-cron-fixture.html'] },
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     plugins: [react()],
     resolve: {
       alias: { '@renderer': resolve(electronRoot, 'src/renderer') },
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', 'qrcode-generator'],
     },
   });
   let child;

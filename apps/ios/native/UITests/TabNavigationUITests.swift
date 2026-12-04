@@ -68,6 +68,19 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(row.isSelected)
     }
 
+    func testDrawerAccountOpensSignInAndReturnsToNotifications() {
+        app.selectTab(.notifications)
+        app.openMainNavigation()
+        let account = app.buttons["navigation.account"]
+        XCTAssertTrue(account.waitForExistence(timeout: 8))
+        XCTAssertEqual(account.label, "登录灵犀账户")
+        account.tap()
+
+        XCTAssertTrue(app.textFields["account.email"].waitForExistence(timeout: 8))
+        app.settingsPageBackButton().tap()
+        XCTAssertTrue(app.descendants(matching: .any)["notifications.list"].firstMatch.waitForExistence(timeout: 8))
+    }
+
     func testProjectConversationReturnsToTheProject() {
         app.selectTab(.projects)
         app.buttons["projects.create"].tap()

@@ -54,6 +54,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lingxi.code.R
+import com.lingxi.code.account.AccountProfile
 import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.friends.FriendLink
@@ -102,6 +103,7 @@ class TabShellUiTest {
     ))
     private var widthDp by mutableStateOf(PHONE_WIDTH)
     private var overlayOpen by mutableStateOf(false)
+    private var account by mutableStateOf<AccountProfile?>(null)
 
     /**
      * [edgeToEdge] lets the content see the real system-bar and keyboard insets, as `MainActivity` does
@@ -146,6 +148,7 @@ class TabShellUiTest {
                             botsBadge = botsBadge,
                             teamsBadge = teamsBadge,
                             friendsBadge = friendsBadge,
+                            account = account,
                         )
                     }
                 }
@@ -207,6 +210,33 @@ class TabShellUiTest {
             assertSelected(destination)
             rule.onNodeWithTag("navigation.open").assertIsDisplayed().assertTextEquals(rule.activity.getString(destination.titleRes))
         }
+    }
+
+    @Test fun drawerAccountReflectsTheSessionAndReturnsToTheOrigin() {
+        launch()
+        tap(AppTab.Notifications)
+        rule.onNodeWithTag("navigation.open").performClick()
+        rule.runOnIdle {
+            directory = directory.copy(teams = List(24) { firstTeam.copy(id = "team-$it", name = "Team $it") })
+        }
+        rule.onNodeWithTag(UiTags.tab(AppTab.Teams.key)).performClick()
+        val row = rule.onNodeWithTag("navigation.account")
+        val signIn = rule.activity.getString(R.string.drawer_account_signed_out_title)
+        row.assertIsDisplayed().assertTextContains(signIn)
+
+        rule.runOnIdle { account = AccountProfile("test-user", "alex@example.test", "Alex", true) }
+        row.assertTextContains("Alex").assertTextContains(rule.activity.getString(R.string.account_signed_in))
+        rule.runOnIdle { account = account?.copy(name = null) }
+        row.assertTextContains("alex@example.test")
+        rule.runOnIdle { account = null }
+        row.assertTextContains(signIn).performClick()
+
+        assertSelected(AppTab.Settings)
+        val jump = rule.runOnIdle { state.settingsJump }
+        assertEquals(SettingsRoutes.ACCOUNT, jump?.route)
+        assertEquals(AppTab.Notifications, jump?.origin)
+        pressBack()
+        assertSelected(AppTab.Notifications)
     }
 
     @Test fun drawerTeamListExpandsSwitchesTeamsAndFollowsMembershipChanges() {

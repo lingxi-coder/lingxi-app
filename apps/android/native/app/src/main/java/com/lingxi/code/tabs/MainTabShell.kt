@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -37,6 +38,7 @@ import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import com.lingxi.code.AdaptiveConversationDrawer
 import com.lingxi.code.R
+import com.lingxi.code.account.AccountProfile
 import com.lingxi.code.bots.BotsBadge
 import com.lingxi.code.bots.BotsTab
 import com.lingxi.code.components.LXIcon
@@ -52,6 +54,7 @@ import com.lingxi.code.teams.TeamSummary
 import com.lingxi.code.teams.TeamsState
 import com.lingxi.code.teams.TeamsWorkspace
 import com.lingxi.code.teams.UnreadBadge
+import com.lingxi.code.theme.PersonAvatar
 import com.lingxi.code.theme.TeamTile
 import com.lingxi.code.teams.TeamsBadge
 import com.lingxi.code.teams.TeamsTab
@@ -124,6 +127,7 @@ internal fun MainTabShell(
     notifications: @Composable (Modifier) -> Unit = {},
     messagesAtRoot: Boolean = true,
     onMessages: () -> Unit = { state.onTabClick(AppTab.Chats) },
+    account: AccountProfile? = null,
 ) {
     val botsCount by botsBadge.collectAsState()
     val teamsUnread by teamsBadge.collectAsState()
@@ -160,32 +164,39 @@ internal fun MainTabShell(
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                         Column(Modifier.width(if (persistent) sidebarWidth else 288.dp).fillMaxHeight()
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
-                            .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 16.dp)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
                             .testTag("navigation.drawer").semantics { contentDescription = navLabel }) {
-                            AppTab.destinations.forEach { item ->
-                                val badge = tabBadge(item, botsCount, teamsUnread, friendsCount, chatsCount, notificationCount)
-                                val isTeams = item == AppTab.Teams
-                                val expansion = if (isTeams) stringResource(if (teamsExpanded) R.string.teams_section_expanded else R.string.teams_section_collapsed) else null
-                                NavigationDrawerItem(
-                                    selected = item == selected,
-                                    label = { Text(stringResource(item.titleRes)) },
-                                    icon = { TabIcon(item, badge) },
-                                    badge = if (isTeams) ({ LXIcon(if (teamsExpanded) LXIconName.Chevron else LXIconName.ChevronR, size = 18.dp) }) else null,
-                                    onClick = {
-                                        if (!isTeams && !persistent) close()
-                                        when (item) {
-                                            AppTab.Teams -> teamsExpanded = !teamsExpanded
-                                            AppTab.Chats -> onMessages()
-                                            AppTab.Settings -> state.openSettings()
-                                            else -> state.onTabClick(item)
-                                        }
-                                    },
-                                    modifier = Modifier.testTag(UiTags.tab(item.key)).tabBadgeState(item, badge, expansion),
-                                )
-                                if (isTeams && teamsExpanded) drawerTeams(selected == AppTab.Teams) {
-                                    state.openTeamsHome()
-                                    if (!persistent) close()
+                            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                                AppTab.destinations.forEach { item ->
+                                    val badge = tabBadge(item, botsCount, teamsUnread, friendsCount, chatsCount, notificationCount)
+                                    val isTeams = item == AppTab.Teams
+                                    val expansion = if (isTeams) stringResource(if (teamsExpanded) R.string.teams_section_expanded else R.string.teams_section_collapsed) else null
+                                    NavigationDrawerItem(
+                                        selected = item == selected,
+                                        label = { Text(stringResource(item.titleRes)) },
+                                        icon = { TabIcon(item, badge) },
+                                        badge = if (isTeams) ({ LXIcon(if (teamsExpanded) LXIconName.Chevron else LXIconName.ChevronR, size = 18.dp) }) else null,
+                                        onClick = {
+                                            if (!isTeams && !persistent) close()
+                                            when (item) {
+                                                AppTab.Teams -> teamsExpanded = !teamsExpanded
+                                                AppTab.Chats -> onMessages()
+                                                AppTab.Settings -> state.openSettings()
+                                                else -> state.onTabClick(item)
+                                            }
+                                        },
+                                        modifier = Modifier.testTag(UiTags.tab(item.key)).tabBadgeState(item, badge, expansion),
+                                    )
+                                    if (isTeams && teamsExpanded) drawerTeams(selected == AppTab.Teams) {
+                                        state.openTeamsHome()
+                                        if (!persistent) close()
                                 }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            DrawerAccountRow(account) {
+                                if (!persistent) close()
+                                state.openSettings(SettingsRoutes.ACCOUNT, selected.takeUnless { it == AppTab.Settings })
                             }
                         }
                     }
@@ -203,6 +214,44 @@ internal fun MainTabShell(
                 BackHandler(enabled = !persistent && !covered && drawer.isOpen, onBack = close)
             }
         }
+    }
+}
+
+@Composable
+private fun DrawerAccountRow(account: AccountProfile?, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val title = if (account == null) {
+        stringResource(R.string.drawer_account_signed_out_title)
+    } else {
+        account.name?.trim()?.takeIf(String::isNotEmpty)
+            ?: account.email?.takeIf(String::isNotBlank)
+            ?: stringResource(R.string.settings_title_account)
+    }
+    val subtitle = stringResource(
+        if (account == null) R.string.drawer_account_signed_out_subtitle else R.string.account_signed_in,
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp)).background(colors.surfaceContainerHighest)
+            .clickable(role = Role.Button, onClick = onClick).testTag("navigation.account")
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (account == null) {
+            Box(Modifier.size(40.dp).background(colors.surface, CircleShape), contentAlignment = Alignment.Center) {
+                LXIcon(LXIconName.User, size = 18.dp, color = colors.onSurfaceVariant)
+            }
+        } else {
+            PersonAvatar(id = account.uid, name = title, size = 40.dp)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        LXIcon(LXIconName.ChevronR, size = 14.dp, color = colors.onSurfaceVariant)
     }
 }
 

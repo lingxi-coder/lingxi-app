@@ -5,6 +5,7 @@ import UIKit
 enum TeamsRoute: Hashable {
     case conversation(String)
     case details
+    case manageTeam
     case botDetails(String)
 }
 
@@ -264,17 +265,27 @@ struct TeamsTab: View {
     private func destination(_ route: TeamsRoute) -> some View {
         switch route {
         case let .conversation(id):
-            TeamConversationView(conversationID: id, onBack: {
-                guard path.last == route else { return }
-                path.removeLast()
-            }, sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID, notificationRequest: noticeRequest)
+            TeamConversationView(conversationID: id, onBack: { pop(route) },
+                                 sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID, notificationRequest: noticeRequest)
                 .id(id)
                 .navigationBarBackButtonHidden()
-        case .details:
-            TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { path = [] }, navigationRevision: activeNavigationRevision)
+        case .details, .manageTeam:
+            TeamDetailsPage(
+                onOpenConversation: { open($0) }, onClose: { path = [] },
+                onBack: { pop(route) },
+                onManage: {
+                    guard path.last == .details else { return }
+                    path.append(.manageTeam)
+                },
+                managing: route == .manageTeam, navigationRevision: activeNavigationRevision)
         case let .botDetails(id):
             TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { path = [] }, selectedBotID: id)
         }
+    }
+
+    private func pop(_ route: TeamsRoute) {
+        guard path.last == route else { return }
+        path.removeLast()
     }
 
     private var sourceCovered: Bool { sheet != nil || inboxService != nil || channelInvite != nil }

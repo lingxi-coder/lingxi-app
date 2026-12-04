@@ -7,6 +7,7 @@ struct AddFriendView: View {
     @Environment(FriendsWorkspace.self) private var friends
     /// Opens the chat with a new (or already) friend.
     let onOpenChat: (String) -> Void
+    var onBack: (() -> Void)?
 
     @State private var text = ""
     @State private var lookup = FriendLookup()
@@ -35,6 +36,25 @@ struct AddFriendView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("friends_add")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(onBack != nil)
+        .toolbar {
+            if let onBack {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 4) {
+                        Button(action: onBack) {
+                            Image(systemName: "chevron.backward")
+                                .font(.body.weight(.semibold))
+                                .minimumHitTarget()
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("remote_back"))
+                        .accessibilityIdentifier("friends.add.back")
+                        Text("friends_add").font(.headline).lineLimit(1)
+                    }
+                }
+            }
+        }
 
         .onChange(of: proof, initial: true) { _, next in
             searchTask?.cancel()

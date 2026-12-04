@@ -356,6 +356,14 @@ function totalUsage(earlier: TaskUsage | undefined, last: TaskUsage | undefined,
 const PAIR_PREFIX = 'f_';
 const teamComputer = (teamId: string): BotComputer | undefined =>
   teamId.startsWith(PAIR_PREFIX) || isServiceId(teamId) ? undefined : { name: hostDisplayName(hostname()), platform: 'darwin' };
+/** Some devices report a fixed-offset display name. Keep the tool available to ask for a named zone. */
+function runtimeScheduleManagement(offer: ScheduleManagement): ScheduleManagement {
+  if (!offer.timeZone || !/^[A-Za-z][A-Za-z0-9_+/-]{0,127}$/.test(offer.timeZone)) return {};
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: offer.timeZone });
+    return offer;
+  } catch { return {}; }
+}
 /** Source reads, selected account credentials and backend permits stay in trusted main. */
 export class TeamConnector implements LocalTeamHost {
   private closed = false; private pending = false; private refresh?: Promise<void>; private timer?: ReturnType<typeof setTimeout>;
@@ -1442,7 +1450,7 @@ export class TeamConnector implements LocalTeamHost {
               text: JSON.stringify({ resource, data: JSON.parse(content) }) })),
           ],deadlineAt:record.deadlineAt,
           model,credentials:providerAccountEnvelope(accounts,snapshot.provider_account_profiles),...(continuation ? { continuation } : {}),...(record.ask ? { askRequester: true } : {}),...(record.list ? { sharedList: record.list } : {}),...(record.delegates ? { delegates: record.delegates } : {}),...(record.mayDecline ? { mayDecline: true, ...(record.unasked !== true || record.addressed === true ? { addressed: true } : {}) } : {}),
-          ...(record.scheduleManagement ? { scheduleManagement: record.scheduleManagement } : {}), ...(record.scheduledOccurrence ? { scheduledOccurrence: record.scheduledOccurrence } : {}),
+          ...(record.scheduleManagement ? { scheduleManagement: runtimeScheduleManagement(record.scheduleManagement) } : {}), ...(record.scheduledOccurrence ? { scheduledOccurrence: record.scheduledOccurrence } : {}),
           ...(offers.length ? { sharedData: offers } : {}), ...(record.visualizations ? { visualizations: true as const } : {}),
           ...(localApps.length ? { localApps } : {}),
           limits:{max_turns:20,context_window_tokens:2000000,output_tokens_per_request:4096,physical_dispatches:Math.max(1,DISPATCH_LIMIT-record.dispatched)}},

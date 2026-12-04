@@ -2797,7 +2797,7 @@ test('chat schedule capability needs both installed executables and detects repl
 
 for (const chatTeam of [teamId,pairTeam]) test('chat schedule operations keep their scope and replay identity in ' + (chatTeam === pairTeam ? 'a friendship Bot DM' : 'a regular team'), async t => {
   const step = 'task00001/t1/c0', args = { action: 'create' as const, title: 'Brief', prompt: 'Summarize this Chat', cron: '0 9 * * *', timeZone: 'UTC' };
-  const offer = { timeZone: 'UTC' }, receipt = { schedule: { id: 'sch00001', revision: 1 } };
+  const offer = { timeZone: chatTeam === pairTeam ? 'GMT+08:00' : 'UTC' }, receipt = { schedule: { id: 'sch00001', revision: 1 } };
   const observed: any[] = [], summaries: any[] = [];
   const rows = Array.from({ length: 25 }, (_, i) => ({ id:'schedule_' + i, title:'Brief ' + i, revision:1, status:'active', cron:args.cron, timeZone:'UTC', prompt:'x'.repeat(4000) }));
   const f = fixture(t, async o => {
@@ -2821,7 +2821,7 @@ for (const chatTeam of [teamId,pairTeam]) test('chat schedule operations keep th
   assert.deepEqual(ops[1], ops[0]); assert.equal(ops[0].teamId,chatTeam);
   assert.deepEqual(ops[0].payload, { ...args, hostId: f.privateStore.hostId, deploymentId: binding.deploymentId, accountEpoch: binding.accountEpoch,
     taskId: 'task00001', permitId: permit(f, 1), logicalStepId: step });
-  assert.deepEqual(observed, [offer, ...Array(2).fill({ established: true, succeeded: true, result: receipt })]);
+  assert.deepEqual(observed, [chatTeam === pairTeam ? {} : offer, ...Array(2).fill({ established: true, succeeded: true, result: receipt })]);
   assert.ok(Buffer.byteLength(JSON.stringify(summaries[0].result)) < OPERATION_BYTES);
   assert.deepEqual(summaries[0].result.schedules.map((row: any) => [row.id,row.revision,row.prompt]),rows.map(row => [row.id,1,undefined]));
   assert.equal(summaries[0].result.total,rows.length); assert.equal(summaries[0].result.promptsOmitted,true);

@@ -93,6 +93,51 @@ final class TeamChatScheduleTests: XCTestCase {
         XCTAssertThrowsError(try TeamExecutionContract.validate(command("changeChatSchedule", scope)))
     }
 
+    func testScheduleTransportSupportsSummaryPagesAndExactLookup() throws {
+        func command(_ options: [String: Any]) -> [String: Any] {
+            let scope: [String: Any] = ["conversationId": "channel_0001"]
+            let payload = scope.merging(options) { _, option in option }
+            return ["schemaVersion": 1, "commandId": "command_01", "teamId": "team_0001", "generation": 7,
+                    "action": "listChatSchedules", "payload": payload]
+        }
+        let cursor = "1796394000000:schedule_01"
+        XCTAssertNoThrow(try TeamExecutionContract.validate(command(["summary": true, "after": cursor])))
+        XCTAssertNoThrow(try TeamExecutionContract.validate(command(["scheduleId": "schedule_51", "channelGeneration": 2])))
+        XCTAssertThrowsError(try TeamExecutionContract.validate(command(["scheduleId": "schedule_51", "after": cursor])))
+        XCTAssertThrowsError(try TeamExecutionContract.validate(command(["scheduleId": "schedule_51", "summary": true])))
+        XCTAssertThrowsError(try TeamExecutionContract.validate(command(["summary": false])))
+        XCTAssertThrowsError(try TeamExecutionContract.validate(command(["summary": 1])))
+        for invalid in ["-1:schedule_01", "9007199254740992:schedule_01", "1:short", "1:schedule_01\n", "1:schedule_01:extra"] {
+            XCTAssertThrowsError(try TeamExecutionContract.validate(command(["after": invalid])))
+        }
+        let page = try JSONDecoder().decode(TeamChatSchedulesResult.self, from: Data("{\"schedules\":[],\"nextCursor\":\"\(cursor)\"}".utf8))
+        XCTAssertEqual(page.nextCursor, cursor)
+        let last = try JSONDecoder().decode(TeamChatSchedulesResult.self, from: Data(#"{"schedules":[],"nextCursor":null}"#.utf8))
+        XCTAssertNil(last.nextCursor)
+    }
+
+    func testScheduleChangeReusesCommandOnlyForTheSamePendingIntent() {
+        func change(revision: Int = 7, admission: Int = 2, action: TeamChatScheduleChange = .update, fields: [String: String] = ["title": "New"]) -> TeamChatScheduleCommands.Change {
+            .init(conversationId: "channel_0001", channelGeneration: admission, scheduleId: "schedule_01",
+                  revision: revision, action: action, fields: fields)
+        }
+        var commands = TeamChatScheduleCommands()
+        let command = commands.id(for: change())
+        XCTAssertEqual(commands.id(for: change()), command)
+        XCTAssertNotEqual(commands.id(for: change(revision: 8)), command)
+        XCTAssertNotEqual(commands.id(for: change(admission: 3)), command)
+        XCTAssertNotEqual(commands.id(for: change(action: .pause, fields: [:])), command)
+        XCTAssertNotEqual(commands.id(for: change(fields: ["title": "Different"])), command)
+        XCTAssertNotEqual(commands.id(for: change(fields: ["title": "\u{00E9}"])),
+                          commands.id(for: change(fields: ["title": "e\u{0301}"])))
+        XCTAssertEqual(commands.id(for: change()), command)
+        commands.resolve(change(), id: command)
+        let next = commands.id(for: change())
+        XCTAssertNotEqual(next, command)
+        commands.resolve(change(), id: command)
+        XCTAssertEqual(commands.id(for: change()), next)
+    }
+
     func testMissedRunRemainsVisibleAfterSubsequentSuccess() throws {
         let json = """
         {"id":"schedule_01","sharedBotId":"sharedbot_01","conversationId":"channel_0001","creatorUid":"owner",

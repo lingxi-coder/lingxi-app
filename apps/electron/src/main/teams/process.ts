@@ -1,7 +1,7 @@
 import { providerAccountEnvelope, type ProviderAccountEnvelope, type ProviderAccountLaunch } from '../provider-accounts.js';
 import { createHash } from 'node:crypto';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, lstatSync } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { isAbsolute, join } from 'node:path';
 import type { HostChatSchedulePayload, TaskUsage } from '../../../../../packages/teams/execution.js';
@@ -18,9 +18,12 @@ export interface TeamDataProof {
 }
 /** `continue` only. A waiting task continues with the reply to exactly its wait: the answer to its question, or (`approved`) the decision on the change it proposed. */
 export interface TeamContinuation { epoch: number; expected_checkpoint_digest: string; answer?: { wait_id: string; message_id: string; text: string; approved?: boolean } }
-export interface ScheduleManagement { timeZone?: string }
+export interface ScheduleManagement { timeZone?: string; readOnlyPaging?: true }
 export interface ScheduledOccurrence { scheduleId: string; scheduledFor: number; prompt: string; postId?: string }
-export type TeamScheduleArguments = Pick<HostChatSchedulePayload, 'action' | 'scheduleId' | 'expectedRevision' | 'title' | 'prompt' | 'cron' | 'timeZone'>;
+type ScheduleListArguments = { action: 'list'; after?: string; scheduleId?: string };
+type ScheduleChangeArguments = Pick<HostChatSchedulePayload, 'scheduleId' | 'expectedRevision' | 'title' | 'prompt' | 'cron' | 'timeZone'>
+  & { action: Exclude<HostChatSchedulePayload['action'], 'list'> };
+export type TeamScheduleArguments = ScheduleListArguments | ScheduleChangeArguments;
 export interface TeamHostBootstrap {
   scheduleManagement?: ScheduleManagement;
   scheduledOccurrence?: ScheduledOccurrence;
@@ -82,7 +85,8 @@ function wait(value: unknown): value is TeamTaskWait {
 /** One request of the running Bot to its shared list. A write names the durable step it belongs to, which is its identity in the operation ledger,
  * and on a list whose changes the requester approves also the wait in which they approved it. */
 export type TeamOperation = { tool: 'list_read' }
-  | { tool: 'chat_schedule'; logicalStepId: string; arguments: TeamScheduleArguments }
+  | { tool: 'chat_schedule'; logicalStepId?: string; arguments: ScheduleListArguments }
+  | { tool: 'chat_schedule'; logicalStepId: string; arguments: ScheduleChangeArguments }
   | { tool: 'list_write'; logicalStepId: string; approvalRef?: string; arguments: Record<string, unknown> }
   | { tool: 'data_read'; offer: TeamDatasetOffer; arguments: Record<string, unknown> }
   | { tool: 'data_write'; offer: TeamDatasetOffer; logicalStepId: string; arguments: Record<string, unknown> }
@@ -114,37 +118,77 @@ export interface TeamHostProcessOptions {
 }
 
 /** Packaged paths are fixed. Source checkout overrides require an explicit validation switch. */
-export function resolveTeamBinaries(options: { isPackaged: boolean; resourcesPath?: string; environment?: NodeJS.ProcessEnv }): { host: string; worker: string } {
+export async function resolveTeamBinaries(options: { isPackaged: boolean; resourcesPath?: string; environment?: NodeJS.ProcessEnv }): Promise<{ host: string; worker: string }> {
   const environment = options.environment ?? process.env;
-  function binary(name: 'host' | 'worker'): string {
+  async function binary(name: 'host' | 'worker'): Promise<string> {
     let path: string | undefined;
     if (options.isPackaged) path = join(options.resourcesPath ?? process.resourcesPath, 'bin', `harness-team-${name}`);
     else if (environment.LINGXI_TEAM_RUNTIME_VALIDATION === '1') path = environment[`LINGXI_TEAM_${name.toUpperCase()}_BIN`];
-    if (!path || !isAbsolute(path) || !existsSync(path)) throw new Error('TEAM_RUNTIME_UNAVAILABLE');
-    const info = lstatSync(path);
-    if (!info.isFile() || (info.mode & 0o111) === 0) throw new Error('TEAM_RUNTIME_UNAVAILABLE'); return path;
+    if (!path || !isAbsolute(path)) throw new Error('TEAM_RUNTIME_UNAVAILABLE');
+    const info = await lstat(path).catch(() => undefined);
+    if (!info?.isFile() || (info.mode & 0o111) === 0) throw new Error('TEAM_RUNTIME_UNAVAILABLE'); return path;
   }
-  return { host: binary('host'), worker: binary('worker') };
+  const [host, worker] = await Promise.all([binary('host'), binary('worker')]);
+  return { host, worker };
 }
 const probeBinary = promisify(execFile);
-const capabilityCache = new Map<string, { identity: string; supported: Promise<boolean> }>();
+export type ChatScheduleCapability = boolean | 'unknown';
+const capabilityFlags = {
+  schedules: { argument: '--chat-schedules-capability', token: 'chat-schedules-v1' },
+  pagedReads: { argument: '--chat-schedule-reads-capability', token: 'chat-schedule-reads-v1' },
+};
+const capabilityCache = new Map<string, { identity: string; result: Promise<ChatScheduleCapability>; retryAt: number; failures: number }>();
+
+async function probeChatScheduleBinary(path: string, role: 'host' | 'worker', flag: typeof capabilityFlags[keyof typeof capabilityFlags]): Promise<ChatScheduleCapability> {
+  try {
+    const { stdout } = await probeBinary(path, [flag.argument], {
+      encoding: 'buffer', timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 1024, env: { PATH: '/usr/bin:/bin', LANG: 'C' },
+    });
+    return stdout.toString('utf8').trim() === flag.token ? true : 'unknown';
+  } catch (failure) {
+    const { code, signal, killed, stdout } = failure as { code?: number; signal?: string; killed?: boolean; stdout?: Buffer };
+    if (killed || signal || !Buffer.isBuffer(stdout)) return 'unknown';
+    // Earlier private binaries reject the extra argument before opening the runtime.
+    if (role === 'host' && code === 78 && !stdout.length) return false;
+    if (code !== (role === 'host' ? 70 : 78)) return 'unknown';
+    if (role === 'worker' && (stdout.length < 5 || stdout.readUInt32BE(0) !== stdout.length - 4)) return 'unknown';
+    try {
+      const frame = JSON.parse(stdout.toString('utf8', role === 'worker' ? 4 : 0));
+      if (role === 'host' && frame?.version === 3 && frame.type === 'error' && frame.code === 'ENVIRONMENT'
+        || role === 'worker' && frame?.type === 'failed' && frame.code === 'environment') return false;
+    } catch { /* A failed process did not identify itself as an older runtime. */ }
+    return 'unknown';
+  }
+}
 
 /** Check the actual pair. Development overrides and partial binary upgrades can differ from the product pin. */
-export async function supportsChatSchedules(binaries: { host: string; worker: string }): Promise<boolean> {
-  const supports = async (path: string) => {
-    try {
-      const stat = lstatSync(path, { bigint: true });
-      const identity = [stat.dev, stat.ino, stat.size, stat.ctimeNs].join('/');
-      const cached = capabilityCache.get(path);
-      if (cached?.identity === identity) return cached.supported;
-      const supported = probeBinary(path, ['--chat-schedules-capability'], {
-        timeout: 2000, maxBuffer: 1024, env: { PATH: '/usr/bin:/bin', LANG: 'C' },
-      }).then(({ stdout }) => stdout.trim() === 'chat-schedules-v1', () => false);
-      capabilityCache.set(path, { identity, supported });
-      return supported;
-    } catch { return false; }
+async function chatScheduleCapability(binaries: { host: string; worker: string }, feature: keyof typeof capabilityFlags): Promise<ChatScheduleCapability> {
+  const supports = async (role: 'host' | 'worker'): Promise<ChatScheduleCapability> => {
+    const path = binaries[role], key = JSON.stringify([role, path, feature]);
+    const info = await lstat(path, { bigint: true }).catch(() => undefined);
+    if (!info?.isFile() || (info.mode & 0o111n) === 0n) return 'unknown';
+    const identity = [info.dev, info.ino, info.size, info.ctimeNs].join('/');
+    const cached = capabilityCache.get(key);
+    if (cached?.identity === identity && cached.retryAt > performance.now()) return cached.result;
+    const entry = { identity, retryAt: Infinity, failures: cached?.identity === identity ? cached.failures : 0,
+      result: probeChatScheduleBinary(path, role, capabilityFlags[feature]).then(result => {
+        if (result === 'unknown') {
+          entry.retryAt = performance.now() + Math.min(30_000, 1000 * 2 ** entry.failures);
+          entry.failures = Math.min(5, entry.failures + 1);
+        }
+        return result;
+      }) };
+    capabilityCache.set(key, entry);
+    return entry.result;
   };
-  return (await Promise.all([supports(binaries.host), supports(binaries.worker)])).every(Boolean);
+  const results = await Promise.all([supports('host'), supports('worker')]);
+  return results.includes(false) ? false : results.includes('unknown') ? 'unknown' : true;
+}
+export function supportsChatSchedules(binaries: { host: string; worker: string }): Promise<ChatScheduleCapability> {
+  return chatScheduleCapability(binaries, 'schedules');
+}
+export function supportsChatScheduleReads(binaries: { host: string; worker: string }): Promise<ChatScheduleCapability> {
+  return chatScheduleCapability(binaries, 'pagedReads');
 }
 
 const object = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -156,10 +200,15 @@ function cursor(value: unknown): value is BotChatCursor {
   exact(value, ['scope', 'sessionRevision', 'lastMessageSeq', 'lastChangeSeq', 'bootstrapFromSeq']);
   return ['sessionRevision', 'lastMessageSeq', 'lastChangeSeq', 'bootstrapFromSeq'].every(k => Number.isSafeInteger(value[k]) && (value[k] as number) >= 0);
 }
+export const validScheduleCursor = (value: unknown): value is string => typeof value === 'string'
+  && /^[0-9]{1,16}:[A-Za-z0-9_-]{8,64}$/u.test(value) && Number.isSafeInteger(Number(value.split(':', 1)[0]));
 function scheduleArguments(args: Record<string, unknown>): TeamScheduleArguments {
   const fields = ['title', 'prompt', 'cron', 'timeZone'];
   switch (args.action) {
-    case 'list': exact(args, ['action']); break;
+    case 'list':
+      exact(args, ['action'], ['after', 'scheduleId']);
+      if ('after' in args && (!validScheduleCursor(args.after) || 'scheduleId' in args)) throw new Error('TEAM_HOST_PROTOCOL');
+      break;
     case 'create': exact(args, ['action', 'title', 'prompt', 'cron'], ['timeZone']); break;
     case 'update':
       exact(args, ['action', 'scheduleId', 'expectedRevision'], fields);
@@ -231,10 +280,17 @@ export async function runTeamHost(options: TeamHostProcessOptions): Promise<Team
               && /^\/t[0-9]{1,10}\/c[0-9]{1,10}$/u.test(step.slice(taskId.length)) ? step : undefined;
             let operation: TeamOperation;
             if (tool === 'chat_schedule') {
-              if (!options.authorize || !options.bootstrap.scheduleManagement || options.bootstrap.scheduledOccurrence || !stableStep || approval !== undefined
+              if (!options.authorize || !options.bootstrap.scheduleManagement || options.bootstrap.scheduledOccurrence || approval !== undefined
                 || options.bootstrap.mayDecline && !options.bootstrap.addressed
                 || !['run', 'continue'].includes(options.bootstrap.type)) throw new Error('TEAM_HOST_PROTOCOL');
-              operation = { tool, logicalStepId: stableStep, arguments: scheduleArguments(args) };
+              const arguments_ = scheduleArguments(args);
+              if (arguments_.action === 'list') {
+                if (step !== undefined && !stableStep) throw new Error('TEAM_HOST_PROTOCOL');
+                operation = { tool, arguments: arguments_ };
+              } else {
+                if (!stableStep) throw new Error('TEAM_HOST_PROTOCOL');
+                operation = { tool, logicalStepId: stableStep, arguments: arguments_ };
+              }
             } else if (tool === 'data_read' || tool === 'data_write') {
               // teamsApi's Bot data operations: data_read reads a shared report, data_write opens a review case on one.
               const offer = sharedData?.find(entry => entry.dataset === args.dataset);

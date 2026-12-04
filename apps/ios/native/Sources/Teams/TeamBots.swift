@@ -466,7 +466,17 @@ enum TeamExecutionContract {
             try shape(["conversationId", "sharedBotId", "expectedRevision", "scope"]); try id("conversationId"); try id("sharedBotId")
             guard integer(payload["expectedRevision"], minimum: 0) != nil, TeamBotScopeRules.validNarrowing(payload["scope"]) else { try fail() }
         case "listChatSchedules":
-            try shape(["conversationId"], ["channelGeneration"]); try id("conversationId")
+            try shape(["conversationId"], ["channelGeneration", "after", "summary", "scheduleId"]); try id("conversationId")
+            if payload["scheduleId"] != nil {
+                try id("scheduleId")
+                guard payload["after"] == nil, payload["summary"] == nil else { try fail() }
+            }
+            if payload["after"] != nil {
+                guard let after = payload["after"] as? String, TeamChatSchedulesResult.validCursor(after) else { try fail() }
+            }
+            if let summary = payload["summary"] {
+                guard let flag = summary as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue else { try fail() }
+            }
         case "changeChatSchedule":
             let updates: Set<String> = ["title", "prompt", "cron", "timeZone"]
             let change = payload["action"] as? String

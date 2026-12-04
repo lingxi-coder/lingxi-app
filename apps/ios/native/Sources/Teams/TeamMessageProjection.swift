@@ -312,10 +312,12 @@ struct TeamMessageProjection: Codable, Equatable, Sendable {
 struct TeamMessageFailure: Error {
     let code: String
     let retryAfterMs: Int?
+    let statusCode: Int?
 
-    init(code: String, retryAfterMs: Int? = nil) {
+    init(code: String, retryAfterMs: Int? = nil, statusCode: Int? = nil) {
         self.code = code
         self.retryAfterMs = retryAfterMs
+        self.statusCode = statusCode
     }
 }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import { applyChatSchedule, dispatchChatSchedules } from '../src/chat-schedules.mjs';
+import { applyChatSchedule, dispatchChatSchedules, wakeChatSchedulesOnTaskChange } from '../src/chat-schedules.mjs';
 
 const emulator = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const start = Date.UTC(2026, 11, 4, 12), minute = 60_000, day = 24 * 60 * minute;
@@ -112,30 +112,36 @@ test('offline and busy ticks coalesce; duplicate scheduler invocations admit and
   assert.deepEqual((await list(creator))[0].lastMissed,
     { from: start + minute, through: start + 39 * minute, reason: 'SCHEDULE_COALESCED' });
   online = true;
-  await Promise.all([tick(start + 41 * minute), tick(start + 41 * minute)]);
+  const admittedAt = (await ref.get()).get('dispatchAt');
+  await Promise.all([tick(admittedAt), tick(admittedAt)]);
   assert.equal((await charges.get()).get('count'), 1);
   assert.equal((await list(creator))[0].lastRun.state, 'running');
-  const firstId = (await ref.get()).get('activeTaskId');
-  await tick(start + 42 * minute);
+  const firstId = (await ref.get()).get('activeTaskId'), busyAt = admittedAt + minute;
+  await tick(busyAt);
   const [busy] = await list(creator);
-  assert.deepEqual(busy.pendingRun, { scheduledFor: start + 42 * minute, state: 'busy', reason: 'SCHEDULE_ALREADY_RUNNING' });
+  assert.deepEqual(busy.pendingRun, { scheduledFor: busyAt, state: 'busy', reason: 'SCHEDULE_ALREADY_RUNNING' });
   assert.equal(busy.lastRun.taskId, firstId);
-  assert.deepEqual(busy.lastMissed, { from: start + minute, through: start + 40 * minute, reason: 'SCHEDULE_COALESCED' });
-  await team.collection('tasks').doc(firstId).update({ state: 'completed' });
+  assert.deepEqual(busy.lastMissed, { from: start + minute, through: admittedAt - minute, reason: 'SCHEDULE_COALESCED' });
+  const running = team.collection('tasks').doc(firstId), before = (await running.get()).data();
+  await running.update({ state: 'completed' });
   online = false;
-  await tick(start + 43 * minute);
+  const offlineAt = busyAt + 1000;
+  assert.ok((await ref.get()).get('dispatchAt') > offlineAt);
+  await wakeChatSchedulesOnTaskChange(db, team.id, firstId, before, (await running.get()).data(), offlineAt);
+  await tick(offlineAt);
   const [offline] = await list(creator);
   assert.equal(offline.pendingRun.state, 'offline');
-  assert.deepEqual(offline.lastRun, { scheduledFor: start + 41 * minute, state: 'completed', taskId: firstId });
+  assert.deepEqual(offline.lastRun, { scheduledFor: admittedAt, state: 'completed', taskId: firstId });
   online = true;
-  await tick(start + 45 * minute);
+  const recoveredAt = Math.max(busyAt + 2 * minute, (await ref.get()).get('dispatchAt'));
+  await tick(recoveredAt);
   assert.equal((await charges.get()).get('count'), 2);
-  assert.equal((await ref.get()).get('lastRun.scheduledFor'), start + 45 * minute);
+  assert.equal((await ref.get()).get('lastRun.scheduledFor'), recoveredAt);
   const [after] = await list(creator);
   assert.equal(after.pendingRun, undefined);
   assert.deepEqual(after.lastMissed,
-    { from: start + 42 * minute, through: start + 44 * minute, reason: 'SCHEDULE_COALESCED' },
-    'the successful minute 41 separates the two missed intervals');
+    { from: busyAt, through: recoveredAt - minute, reason: 'SCHEDULE_COALESCED' },
+    'the admitted slot separates the two missed intervals');
 });
 
 test('a delayed weekly tick outside the catch-up window does not charge; revoked thread root pauses later runs', emulator, async () => {
@@ -207,6 +213,10 @@ test('latest result previews the current published reply in this chat, honoring 
   assert.equal(await preview(), '😀'.repeat(240));
   await reply.update({ text: '  revised\nreport  ' });
   assert.equal(await preview(), 'revised report');
+  const pause = change(schedule, 'pause'), operation = { commandId: 'pause_preview' };
+  assert.equal((await call(pause, operation)).schedule.lastRun.resultText, 'revised report');
+  await reply.update({ text: 'latest report' });
+  assert.equal((await call(pause, operation)).schedule.lastRun.resultText, 'latest report');
   assert.equal((await stored(schedule.id).get()).get('lastRun.resultText'), undefined);
   await task.update({ state: 'awaiting_approval' });
   assert.equal(await preview(), undefined);
@@ -219,4 +229,92 @@ test('latest result previews the current published reply in this chat, honoring 
   assert.equal(await preview(), undefined);
   await reply.update({ taskId: task.id, recalled: true });
   assert.equal(await preview(), undefined);
+});
+
+test('list pages sharing a creation timestamp have stable order and full prompt is available by id', emulator, async () => {
+  const schedule = await createOne(), value = (await stored(schedule.id).get()).data();
+  const pageIds = Array.from({ length: 101 }, (_, i) => 'page_schedule_' + String(i).padStart(3, '0'));
+  const expectedIds = ['page_schedule_newest', ...pageIds, 'page_schedule_oldest'];
+  const batch = db.batch();
+  batch.delete(stored(schedule.id));
+  for (const id of pageIds.toReversed()) batch.set(stored(id), { ...value, id, status: 'cancelled' });
+  batch.set(stored(expectedIds[0]), { ...value, id: expectedIds[0], createdAt: start + 1 });
+  batch.set(stored(expectedIds.at(-1)), { ...value, id: expectedIds.at(-1), createdAt: start - 1 });
+  await batch.commit();
+
+  const received = [], asReader = { identity: reader };
+  let after, firstCursor;
+  do {
+    const page = await call({ action: 'list', summary: true, ...(after ? { after } : {}) }, asReader);
+    assert.ok(page.schedules.length > 0);
+    assert.ok(page.schedules.every(row => row.prompt === '' && !row.canManage));
+    received.push(...page.schedules.map(row => row.id));
+    assert.ok(received.length <= expectedIds.length);
+    after = page.nextCursor;
+    if (after) {
+      const last = page.schedules.at(-1).id;
+      assert.equal(after, `${last === expectedIds[0] ? start + 1 : start}:${last}`);
+      firstCursor ??= after;
+    }
+  } while (after);
+  assert.ok(firstCursor, 'the histories require multiple pages');
+  assert.deepEqual(received, expectedIds);
+
+  const scheduleId = pageIds.at(-1);
+  const taskId = 'page_result_task', replyId = 'page_result_msg';
+  await stored(scheduleId).update({ lastRun: { taskId, state: 'queued', scheduledFor: start } });
+  await team.collection('tasks').doc(taskId).set({ state: 'completed', conversationId, sharedBotId, replyId,
+    visibility: 'asked', scheduledOccurrence: { scheduleId } });
+  const reply = chat.collection('messages').doc(replyId);
+  await reply.set({ taskId, text: 'Current report', author: { kind: 'shared_bot', sharedBotId } });
+  const detail = () => call({ action: 'list', scheduleId }, asReader);
+  const { schedules } = await detail();
+  assert.deepEqual(schedules.map(row => [row.id, row.status, row.revision, row.prompt, row.lastRun.resultText]),
+    [[scheduleId, 'cancelled', schedule.revision, value.prompt, 'Current report']]);
+  await reply.update({ text: '  Edited   report  ' });
+  assert.equal((await detail()).schedules[0].lastRun.resultText, 'Edited report');
+  await reply.update({ recalled: true });
+  assert.equal((await detail()).schedules[0].lastRun.resultText, undefined);
+
+  await chat.update({ participants: ['user:creator', 'user:mod', 'shared_bot:' + sharedBotId] });
+  await assert.rejects(detail(), { code: 'CONVERSATION_REQUIRED' });
+  await assert.rejects(call({ action: 'list', summary: true, after: firstCursor }, asReader), { code: 'CONVERSATION_REQUIRED' });
+});
+
+test('one scheduler dispatch drains 300 independently due teams and repeated ticks do not duplicate slots', emulator, async t => {
+  const bulkApp = initializeApp({ projectId: 'demo-sched-bulk-' + Date.now().toString(36) }, 'bulk-chat-schedules');
+  const bulkDb = getFirestore(bulkApp);
+  t.after(async () => { await bulkDb.terminate(); await deleteApp(bulkApp); });
+  const count = 300, schedule = await createOne();
+  const [plan, channelFixture, source, post, bot] = await db.getAll(stored(schedule.id), chat, chat.collection('messages').doc(host.messageId),
+    chat.collection('messages').doc('post_root'), team.collection('sharedBots').doc(sharedBotId));
+  for (let offset = 0; offset < count; offset += 50) {
+    const batch = bulkDb.batch();
+    for (let i = offset; i < Math.min(offset + 50, count); i++) {
+      const root = bulkDb.doc('teams/bulk_schedule_' + i), channel = root.collection('conversations').doc(conversationId);
+      batch.set(root, { state: 'active' });
+      for (const person of [creator, owner]) batch.set(root.collection('members').doc(person.uid), { generation: person.generation });
+      batch.set(root.collection('sharedBots').doc(sharedBotId), { identity: { ...bot.get('identity'), teamId: root.id } });
+      batch.set(channel, channelFixture.data());
+      batch.set(channel.collection('messages').doc(host.messageId), source.data());
+      batch.set(channel.collection('messages').doc(post.id), post.data());
+      batch.set(channel.collection('chatSchedules').doc(plan.id), plan.data());
+    }
+    await batch.commit();
+  }
+  const engine = { async enqueueScheduledOccurrence(tx, root, _chat, plan, scheduledFor) {
+    const taskId = plan.id + scheduledFor;
+    tx.create(root.collection('tasks').doc(taskId), { state: 'completed', scheduledOccurrence: { scheduleId: plan.id }, scheduledFor });
+    return { state: 'queued', taskId };
+  } };
+  let acceptedSlots = 0;
+  for (const tick of [start + minute, start + 2 * minute]) {
+    await dispatchChatSchedules(bulkDb, engine, tick);
+    acceptedSlots++;
+    const admissions = await bulkDb.collectionGroup('tasks').get();
+    assert.equal(admissions.size, acceptedSlots * count);
+    assert.equal(admissions.docs.filter(doc => doc.get('scheduledFor') === tick).length, count);
+  }
+  await dispatchChatSchedules(bulkDb, engine, start + 2 * minute);
+  assert.equal((await bulkDb.collectionGroup('tasks').get()).size, 2 * count);
 });

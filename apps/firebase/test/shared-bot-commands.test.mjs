@@ -17,6 +17,14 @@ test('chat schedule command shapes bind host authority separately from human man
   const accepts = (action, payload) => sharedBotCommand.safeParse(command(action, payload)).success;
   assert.ok(accepts('hostChatSchedule', { ...hostOp, action: 'create', title: 'Report', prompt: 'List changes', cron: '0 9 * * 1-5' }));
   assert.ok(accepts('hostChatSchedule', { ...hostOp, action: 'list' }));
+  const list = { ...host, taskId: hostOp.taskId, permitId: hostOp.permitId, action: 'list' };
+  const after = '1796428800000:schedule_0001';
+  assert.ok(accepts('hostChatSchedule', { ...list, after }));
+  assert.ok(accepts('hostChatSchedule', { ...list, scheduleId: 'schedule_0001' }));
+  assert.ok(!accepts('hostChatSchedule', { ...list, scheduleId: 'schedule_0001', after }));
+  assert.ok(!accepts('hostChatSchedule', { ...list, action: 'create', title: 'Report', prompt: 'List changes', cron: '0 9 * * 1-5' }));
+  assert.ok(accepts('listChatSchedules', { conversationId: 'chat_0001', summary: true, after }));
+  assert.ok(accepts('listChatSchedules', { conversationId: 'chat_0001', scheduleId: 'schedule_0001' }));
   assert.ok(!accepts('hostChatSchedule', { ...hostOp, action: 'list', timeZone: 'UTC' }));
   assert.ok(!accepts('hostChatSchedule', { ...hostOp, action: 'resume' }));
   const scoped = { conversationId: 'chat_0001', scheduleId: 'schedule_0001', expectedRevision: 1 };
@@ -46,6 +54,10 @@ test('publication examples are optional, trimmed and bounded by count and UTF-8 
 
 test('heartbeat accepts only a generic enumerated cause for a non-ready host, without client timestamps', () => {
   for (const ready of [true, false]) sharedBotCommand.parse(command('heartbeatDeployment', { ...host, ready }));
+  for (const chatSchedules of [true, false, 'unknown']) {
+    assert.equal(sharedBotCommand.parse(command('heartbeatDeployment', { ...host, ready: true, chatSchedules })).payload.chatSchedules, chatSchedules);
+  }
+  assert.throws(() => sharedBotCommand.parse(command('heartbeatDeployment', { ...host, ready: true, chatSchedules: 'false' })));
   for (const healthReason of ['bot', 'runtime', 'model']) {
     sharedBotCommand.parse(command('heartbeatDeployment', { ...host, ready: false, healthReason }));
     assert.throws(() => sharedBotCommand.parse(command('heartbeatDeployment', { ...host, ready: true, healthReason })));

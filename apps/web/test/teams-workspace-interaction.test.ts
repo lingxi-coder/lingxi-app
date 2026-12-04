@@ -79,6 +79,7 @@ scenario('a channel schedule receipt selects its exact schedule and applies mana
     pendingRun: { state: 'busy', reason: 'SCHEDULE_ALREADY_RUNNING', scheduledFor: Date.parse('2026-12-04T17:00:00Z') },
     lastMissed: { from: Date.parse('2026-12-01T17:00:00Z'), through: Date.parse('2026-12-02T17:00:00Z'), reason: 'SCHEDULE_COALESCED' },
   };
+  const neighbor = { ...own, id: 'schedule-neighbor' };
   const receipt = message(1, {
     author: { kind: 'shared_bot', sharedBotId: own.sharedBotId, displayName: 'Fixture Bot' },
     text: 'Scheduled the brief', chatScheduleId: other.id,
@@ -88,7 +89,15 @@ scenario('a channel schedule receipt selects its exact schedule and applies mana
     fake.threads.set('chan-general', [receipt]);
     const original = fake.messages;
     fake.messages = async <T>(command: MessageCommand) => {
-      if (command.action === 'listChatSchedules') { calls.push(command); return { schedules: [own, other] } as T; }
+      if (command.action === 'listChatSchedules') {
+        calls.push(command);
+        if (command.payload.scheduleId) {
+          return { schedules: [own, other, neighbor].filter(row => row.id === command.payload.scheduleId) } as T;
+        }
+        assert.equal(command.payload.summary, true);
+        const rows = command.payload.after ? [other] : [own, neighbor];
+        return { schedules: rows.map(({ prompt, ...row }) => row), nextCursor: command.payload.after ? null : '1796317200000:schedule-neighbor' } as T;
+      }
       if (command.action === 'changeChatSchedule') {
         calls.push(command);
         return { schedule: { ...other, revision: 3, status: 'paused', nextRunAt: undefined, pendingRun: undefined } } as T;
@@ -105,8 +114,13 @@ scenario('a channel schedule receipt selects its exact schedule and applies mana
   await page.click(page.oneByClass('tw-schedule-menu').findByType('button'));
   await page.click(page.find(node => node.props.role === 'menuitem' && textOf(node) === strings.teams_chat_schedules)[0]);
   assert.equal(page.byClass('tw-schedule-row').length, 2);
-  assert.match(page.byClass('tw-schedule-row').map(textOf).join(' '), /schedule-own.+schedule-other/);
-  assert.ok(textOf(page.byClass('tw-schedule-row')[1]).includes(strings.teams_chat_schedule_run_busy));
+  assert.match(page.byClass('tw-schedule-row').map(textOf).join(' '), /schedule-own.+schedule-neighbor/);
+  assert.doesNotMatch(page.text(), /Summarize/);
+  await page.click(page.button(strings.tw_dataset_next));
+  assert.equal(page.byClass('tw-schedule-row').length, 1);
+  assert.ok(textOf(page.byClass('tw-schedule-row')[0]).includes(strings.teams_chat_schedule_run_busy));
+  assert.equal(page.has(strings.tw_dataset_next), false);
+  await page.click(page.button(strings.tw_dsw_previous));
   await page.click(page.byClass('tw-schedule-row')[0]);
   assert.ok(page.text().includes(strings.teams_chat_schedule_run_unknown));
   assert.doesNotMatch(page.text(), /UNKNOWN_SCHEDULER_REASON/);
@@ -130,8 +144,11 @@ scenario('a channel schedule receipt selects its exact schedule and applies mana
   assert.equal(page.has(strings.teams_chat_schedule_resume), false);
   assert.equal(page.has(strings.teams_chat_schedule_disable), true);
   assert.deepEqual(calls.map(command => 'payload' in command && command.payload), [
-    { conversationId: 'chan-general', channelGeneration: 7 },
-    { conversationId: 'chan-general', channelGeneration: 7 },
+    { conversationId: 'chan-general', channelGeneration: 7, summary: true },
+    { conversationId: 'chan-general', channelGeneration: 7, summary: true, after: '1796317200000:schedule-neighbor' },
+    { conversationId: 'chan-general', channelGeneration: 7, summary: true },
+    { conversationId: 'chan-general', channelGeneration: 7, scheduleId: own.id },
+    { conversationId: 'chan-general', channelGeneration: 7, scheduleId: other.id },
     { conversationId: 'chan-general', channelGeneration: 7, action: 'pause', scheduleId: other.id, expectedRevision: 2 },
   ]);
   await page.click(page.oneByLabel(strings.common_close));
@@ -152,6 +169,98 @@ scenario('a channel schedule receipt selects its exact schedule and applies mana
   await notice.click(notice.button(strings.teams_chat_schedule_open));
   assert.match(notice.text(), /Summarize channel activity/);
   assert.equal(commandsOf(fake, 'read').length, reads);
+});
+
+scenario('schedule edits replay an uncertain write and require a fresh revision after a conflict', async context => {
+  const strings = testingLocales.en;
+  const edits: Extract<MessageCommand, { action: 'changeChatSchedule' }>[] = [];
+  let schedule: ChatSchedule = {
+    id: 'schedule-edit', sharedBotId: botCard().sharedBotId, conversationId: 'chan-general', creatorUid: uid,
+    title: 'Daily summary', prompt: 'Original instructions', cron: '0 9 * * *', timeZone: 'America/Los_Angeles',
+    status: 'active', revision: 2, canManage: true, canDisable: true,
+  };
+  let delayRead = false;
+  let readSignal: AbortSignal | undefined;
+  let finishRead: (() => void) | undefined;
+  const { workspace, snapshot } = await open(context, fake => {
+    fake.threads.set('chan-general', [message(1, {
+      author: { kind: 'shared_bot', sharedBotId: schedule.sharedBotId, displayName: 'Fixture Bot' },
+      text: 'Set up the daily summary', chatScheduleId: schedule.id,
+    })]);
+    const original = fake.api.messages;
+    fake.api.messages = async <T>(command: MessageCommand, signal?: AbortSignal): Promise<T> => {
+      if (command.action === 'listChatSchedules') {
+        assert.equal(command.payload.scheduleId, schedule.id);
+        if (delayRead) {
+          readSignal = signal;
+          await new Promise<void>(resolve => { finishRead = resolve; });
+        }
+        return { schedules: [schedule] } as T;
+      }
+      if (command.action !== 'changeChatSchedule') return original<T>(command, signal);
+      edits.push(command);
+      if (edits.length === 2) return { schedule } as T;
+      if (command.payload.expectedRevision !== schedule.revision) throw new Error('SCHEDULE_REVISION_CONFLICT');
+      schedule = { ...schedule, prompt: command.payload.prompt!, revision: schedule.revision + 1 };
+      if (edits.length === 1) throw new Error('NETWORK');
+      return { schedule } as T;
+    };
+  });
+  workspace.selectConversation('chan-general');
+  await until(() => snapshot().messages.length === 1);
+  const page = await mount(workspace, conversationView(workspace));
+  context.after(() => page.unmount());
+
+  const openEditor = async () => page.click(page.button(strings.teams_chat_schedule_edit));
+  let draft = '';
+  const NativeFormData = globalThis.FormData;
+  globalThis.FormData = class extends NativeFormData {
+    constructor() {
+      super();
+      this.set('title', schedule.title);
+      this.set('prompt', draft);
+      this.set('cron', schedule.cron);
+      this.set('timeZone', schedule.timeZone);
+    }
+  };
+  context.after(() => { globalThis.FormData = NativeFormData; });
+  const save = async (prompt: string) => {
+    draft = prompt;
+    const form = page.oneByClass('tw-schedules').findByType('form');
+    await page.submit(form);
+  };
+  await page.click(page.button(strings.teams_chat_schedule_open));
+  await openEditor();
+  await save('Updated instructions');
+  assert.ok(page.find(node => node.props.role === 'alert').length);
+  await save('Updated instructions');
+  assert.equal(edits[0].commandId, edits[1].commandId);
+  assert.deepEqual(edits[0].payload, edits[1].payload);
+  assert.equal(textOf(page.oneByClass('tw-schedule-prompt')), 'Updated instructions');
+
+  await openEditor();
+  schedule = { ...schedule, prompt: 'Changed elsewhere', revision: 4 };
+  await save('Third set of instructions');
+  assert.ok(page.text().includes(strings.teams_chat_schedule_changed));
+  assert.equal(page.button(strings.common_save).props.disabled, true);
+  await page.click(page.button(strings.teams_list_refresh));
+  assert.equal(textOf(page.oneByClass('tw-schedule-prompt')), 'Changed elsewhere');
+  await openEditor();
+  await save('Third set of instructions');
+  assert.deepEqual(edits.map(command => command.payload.expectedRevision), [2, 2, 3, 4]);
+  assert.notEqual(edits[2].commandId, edits[3].commandId);
+  assert.equal(textOf(page.oneByClass('tw-schedule-prompt')), 'Third set of instructions');
+
+  await page.click(page.oneByLabel(strings.common_close));
+  delayRead = true;
+  await page.click(page.button(strings.teams_chat_schedule_open));
+  assert.equal(readSignal?.aborted, false);
+  workspace.selectConversation('dm-bob');
+  await until(() => snapshot().conversation?.id === 'dm-bob');
+  await page.during(() => {});
+  assert.equal(readSignal?.aborted, true);
+  await page.during(() => finishRead?.());
+  assert.doesNotMatch(page.text(), /Third set of instructions/);
 });
 
 scenario('a task report is opened by its immutable release and paged within its conversation grant', async context => {

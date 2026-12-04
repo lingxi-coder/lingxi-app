@@ -168,8 +168,13 @@ export async function readAttachmentParts(store, { tx, team, identity, command: 
   const chat = await store.conversation(tx, team, upload.conversationId, identity);
   const message = (await tx.get(chat.ref.collection('messages').doc(upload.messageId))).data();
   // A recalled message takes its files with it, however it was recalled.
-  if (upload.state === 'revoked' || !message || message.recalled
-      || !message.attachments?.some(file => file.attachmentId === p.attachmentId && !file.revoked)) deny(410, 'ATTACHMENT_REVOKED');
+  const file = message?.attachments?.find(file => file.attachmentId === p.attachmentId && !file.revoked);
+  if (upload.state === 'revoked' || !file || message.recalled) deny(410, 'ATTACHMENT_REVOKED');
+  if (p.metadataOnly) {
+    if (file.sha256 !== upload.sha256 || file.byteLength !== upload.byteLength) deny(410, 'ATTACHMENT_REVOKED');
+    return { attachmentId: p.attachmentId, conversationId: upload.conversationId, messageId: upload.messageId,
+      sha256: upload.sha256, byteLength: upload.byteLength };
+  }
   if (p.index >= upload.parts) deny(400, 'UPLOAD_PART_INVALID');
   const refs = partRefs(ref, p.index, Math.min(readParts, upload.parts - p.index));
   const parts = await tx.getAll(...refs);

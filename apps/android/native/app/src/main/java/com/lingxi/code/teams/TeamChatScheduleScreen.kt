@@ -14,12 +14,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
@@ -54,6 +55,7 @@ import com.lingxi.code.R
 import com.lingxi.code.theme.ConfirmDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.time.Instant
 import java.time.ZoneId
 
 @Composable
@@ -65,27 +67,93 @@ internal fun ChatSchedulesDialog(
     onClose: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-    var schedules by remember { mutableStateOf<List<TeamChatSchedule>?>(null) }
+    var pageCursors by remember { mutableStateOf(listOf<String?>(null)) }
+    var page by remember { mutableStateOf<TeamChatSchedulePage?>(null) }
+    var detailId by remember(linkedScheduleId) { mutableStateOf(linkedScheduleId) }
+    var detail by remember(detailId) { mutableStateOf<TeamChatSchedule?>(null) }
+    val pageListState = remember(pageCursors) { LazyListState() }
+    val detailListState = remember(detailId) { LazyListState() }
+    val botNames = remember(bots) { bots.associate { it.sharedBotId to it.name } }
     var editing by remember { mutableStateOf<TeamChatSchedule?>(null) }
     var cancelling by remember { mutableStateOf<TeamChatSchedule?>(null) }
     var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<Int?>(null) }
     var editError by remember { mutableStateOf<Int?>(null) }
-    var positioned by remember(linkedScheduleId) { mutableStateOf(false) }
+    var retryMutation by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     suspend fun load(clearError: Boolean = true) {
         busy = true
+        retryMutation = null
         if (clearError) error = null
         try {
-            schedules = model.listChatSchedules(destination)
+            val id = detailId
+            if (id == null) page = model.listChatSchedules(destination, pageCursors.last())
+            else detail = model.readChatSchedule(destination, id)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             if (clearError) error = chatScheduleError(failure)
-            if (scheduleAccessChanged(failure)) schedules = null
+            if (scheduleAccessChanged(failure)) {
+                page = null
+                detail = null
+            }
         } finally {
             busy = false
+        }
+    }
+
+    fun showList(cursors: List<String?> = pageCursors) {
+        if (cursors != pageCursors) {
+            page = null
+            pageCursors = cursors
+        }
+        detailId = null
+        error = null
+        retryMutation = null
+        busy = page == null
+    }
+
+    fun showDetail(id: String) {
+        if (busy) return
+        error = null
+        retryMutation = null
+        busy = true
+        detailId = id
+    }
+
+    fun patch(row: TeamChatSchedule) {
+        page = page?.replace(row)
+        if (detailId == row.id) detail = row
+    }
+
+    fun edit(row: TeamChatSchedule) {
+        if (busy) return
+        error = null
+        editError = null
+        retryMutation = null
+        if (detailId == row.id) {
+            editing = row
+            return
+        }
+        busy = true
+        scope.launch {
+            try {
+                val latest = model.readChatSchedule(destination, row.id)
+                    ?: throw TeamMessageFailure("SCHEDULE_NOT_FOUND", 404)
+                patch(latest)
+                if (TeamChatScheduleAction.Update in latest.actions()) editing = latest
+                else error = R.string.teams_chat_schedule_denied
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = chatScheduleError(failure)
+                if (scheduleAccessChanged(failure)) {
+                    page = null
+                    load(clearError = false)
+                }
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -94,12 +162,11 @@ internal fun ChatSchedulesDialog(
         busy = true
         error = null
         editError = null
+        retryMutation = null
         scope.launch {
             try {
-                val updated = model.changeChatSchedule(destination, row, action, draft)
-                schedules = schedules?.map { if (it.id == updated.id) updated else it }
+                patch(model.changeChatSchedule(destination, row, action, draft))
                 editing = null
-                load(clearError = false)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -107,11 +174,14 @@ internal fun ChatSchedulesDialog(
                 if (scheduleAccessChanged(failure) || message == R.string.teams_chat_schedule_changed) {
                     editing = null
                     error = message
+                    page = null
+                    detail = null
                     load(clearError = false)
                 } else if (editing != null) {
                     editError = message
                 } else {
                     error = message
+                    if (scheduleChangeResultUnknown(failure)) retryMutation = { change(row, action, draft) }
                 }
             } finally {
                 busy = false
@@ -119,21 +189,23 @@ internal fun ChatSchedulesDialog(
         }
     }
 
-    LaunchedEffect(model, destination) { load() }
-    val rows = schedules.orEmpty()
-    val linkedIndex = rows.indexOfFirst { it.id == linkedScheduleId }
-    LaunchedEffect(linkedIndex, positioned) {
-        if (linkedIndex >= 0 && !positioned) {
-            listState.scrollToItem(linkedIndex)
-            positioned = true
-        }
+    LaunchedEffect(model, destination, pageCursors, detailId) {
+        if (detailId != null || page == null) load()
     }
+    val showingDetail = detailId != null
+    val rows = if (showingDetail) listOfNotNull(detail) else page?.schedules.orEmpty()
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().testTag("teams.schedule.list"), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().systemBarsPadding()) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.common_close)) }
+                    if (showingDetail) {
+                        IconButton(onClick = { showList() }, enabled = !busy) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.remote_back))
+                        }
+                    } else {
+                        IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.common_close)) }
+                    }
                     Text(stringResource(R.string.teams_chat_schedules), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                     IconButton(onClick = { scope.launch { load() } }, enabled = !busy) {
                         Icon(Icons.Outlined.Refresh, stringResource(R.string.teams_list_refresh))
@@ -143,28 +215,50 @@ internal fun ChatSchedulesDialog(
                 error?.let { code ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         ChatScheduleError(code, Modifier.weight(1f))
-                        TextButton(onClick = { scope.launch { load() } }, enabled = !busy) { Text(stringResource(R.string.common_retry)) }
+                        TextButton(onClick = {
+                            val retry = retryMutation
+                            if (retry == null) scope.launch { load() } else retry()
+                        }, enabled = !busy) {
+                            Text(stringResource(R.string.common_retry))
+                        }
                     }
                 }
-                if (schedules != null && linkedScheduleId != null && linkedIndex < 0) {
+                if (showingDetail && detail == null && !busy && error == null) {
                     Text(stringResource(R.string.teams_chat_schedule_unavailable), Modifier.padding(16.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else if (schedules != null && rows.isEmpty()) {
+                } else if (!showingDetail && page != null && rows.isEmpty() && pageCursors.size == 1) {
                     Text(stringResource(R.string.teams_chat_schedule_empty), Modifier.padding(16.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 LazyColumn(
-                    state = listState,
+                    state = if (showingDetail) detailListState else pageListState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(rows, key = { it.id }) { row ->
-                        ChatScheduleRow(row, bots.firstOrNull { it.sharedBotId == row.sharedBotId }?.name, row.id == linkedScheduleId, busy) { action ->
+                        ChatScheduleRow(row, botNames[row.sharedBotId], row.id == linkedScheduleId, busy,
+                            onDetails = if (showingDetail) null else { { showDetail(row.id) } },
+                        ) { action ->
                             when (action) {
-                                TeamChatScheduleAction.Update -> { editError = null; editing = row }
+                                TeamChatScheduleAction.Update -> edit(row)
                                 TeamChatScheduleAction.Cancel -> cancelling = row
                                 else -> change(row, action)
+                            }
+                        }
+                    }
+                }
+                val nextCursor = page?.nextCursor?.takeUnless { it in pageCursors }
+                if (!showingDetail && (pageCursors.size > 1 || nextCursor != null)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
+                        if (pageCursors.size > 1) {
+                            TextButton(onClick = { showList(pageCursors.dropLast(1)) }, enabled = !busy, modifier = Modifier.testTag("teams.schedule.previous")) {
+                                Text(stringResource(R.string.chat_ask_prev))
+                            }
+                        }
+                        if (nextCursor != null) {
+                            TextButton(onClick = { showList(pageCursors + nextCursor) }, enabled = !busy, modifier = Modifier.testTag("teams.schedule.next")) {
+                                Text(stringResource(R.string.teams_dataset_next))
                             }
                         }
                     }
@@ -196,12 +290,14 @@ private fun ChatScheduleRow(
     botName: String?,
     highlighted: Boolean,
     busy: Boolean,
+    onDetails: (() -> Unit)?,
     onAction: (TeamChatScheduleAction) -> Unit,
 ) {
     val configuredZone = row.details.timeZone
     val zone = remember(configuredZone) { runCatching { ZoneId.of(configuredZone) }.getOrElse { ZoneId.systemDefault() } }
     val locale = LocalConfiguration.current.locales[0]
-    fun time(value: Long) = formatDate(value, zone, locale, "yMMMdjm")
+    val formatter = remember(zone, locale) { teamDateTimeFormatter(zone, locale, "yMMMdjm") }
+    fun time(value: Long) = formatter.format(Instant.ofEpochMilli(value))
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("teams.schedule.row.${row.id}"),
         shape = RoundedCornerShape(12.dp),
@@ -211,7 +307,7 @@ private fun ChatScheduleRow(
             Text(row.details.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
             Text(listOfNotNull(botName, stringResource(chatScheduleStatus(row.status))).joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium)
-            Text(row.details.prompt, style = MaterialTheme.typography.bodyMedium)
+            if (row.details.prompt.isNotBlank()) Text(row.details.prompt, style = MaterialTheme.typography.bodyMedium)
             Text(listOf(row.details.cron, configuredZone).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
             if (row.nextRunAt != null) {
                 Text(stringResource(R.string.teams_chat_schedule_next_run_fmt, time(row.nextRunAt)), style = MaterialTheme.typography.bodySmall)
@@ -248,7 +344,12 @@ private fun ChatScheduleRow(
                 }
             }
             val actions = row.actions()
-            if (actions.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (onDetails != null || actions.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onDetails != null) {
+                    TextButton(onClick = onDetails, enabled = !busy, modifier = Modifier.testTag("teams.schedule.details.${row.id}")) {
+                        Text(stringResource(R.string.teams_chat_schedule_open))
+                    }
+                }
                 actions.forEach { action ->
                     val label = when (action) {
                         TeamChatScheduleAction.Update -> R.string.teams_chat_schedule_edit
@@ -349,6 +450,10 @@ private fun scheduleAccessChanged(failure: Exception): Boolean =
     failure is TeamMessageFailure && (failure.status == 403 || failure.code in setOf(
         "CONVERSATION_REQUIRED", "SCHEDULE_NOT_FOUND", "SCHEDULE_MANAGEMENT_DENIED", "STALE_CHANNEL_MEMBERSHIP", "INVALID_SESSION",
     ))
+
+private fun scheduleChangeResultUnknown(failure: Exception): Boolean =
+    failure !is TeamMessageFailure || failure.code in setOf("SERVICE_UNAVAILABLE", "INVALID_DATA") ||
+        failure.status == 408 || failure.status == 429 || (failure.status ?: 0) >= 500
 
 @StringRes
 private fun chatScheduleError(failure: Exception): Int {

@@ -1,10 +1,10 @@
-import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { executionCommand, type ChatSchedule, type ChatScheduleChange, type ChatScheduleChangeResult,
-  type ChatScheduleFields, type ChatScheduleListResult, type ChatScheduleScope, type ExecutionScope } from './execution.js';
+  type ChatScheduleFields, type ChatScheduleListResult, type ExecutionScope } from './execution.js';
 import { messageErrorText } from './errors.js';
 import { intlTag, tk, useTeamsText, type TeamsKey, type TeamsText } from './i18n.js';
 import type { MessageApi } from './messages.js';
-import { Dialog, Icon } from './ui';
+import { Icon } from './ui';
 
 const statuses = {
   active: tk('teams_chat_schedule_active'), paused: tk('teams_chat_schedule_paused'), cancelled: tk('teams_chat_schedule_cancelled'),
@@ -37,12 +37,30 @@ const runReasons: ReadonlyMap<string, TeamsKey> = new Map([
   ['BOT_MAINTAINER_CHANGED', tk('teams_error_bot_access_changed')],
 ]);
 
+const formatterLimit = 32;
+const formatters = new Map<string, Intl.DateTimeFormat>();
+const dateOptions: Intl.DateTimeFormatOptions = {
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+};
+
+function scheduleFormatter(locale: string, timeZone: string): Intl.DateTimeFormat {
+  const key = JSON.stringify([locale, timeZone]);
+  const cached = formatters.get(key);
+  if (cached) return cached;
+  const tag = intlTag(locale);
+  let formatter: Intl.DateTimeFormat;
+  try { formatter = new Intl.DateTimeFormat(tag, { ...dateOptions, timeZone }); }
+  catch {
+    const utcKey = JSON.stringify([locale, 'UTC']);
+    formatter = formatters.get(utcKey) ?? new Intl.DateTimeFormat(tag, { ...dateOptions, timeZone: 'UTC' });
+  }
+  if (formatters.size >= formatterLimit) formatters.delete(formatters.keys().next().value!);
+  formatters.set(key, formatter);
+  return formatter;
+}
+
 function scheduleTime(at: number, locale: string, timeZone: string): string {
-  const options: Intl.DateTimeFormatOptions = {
-    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
-  };
-  try { return new Intl.DateTimeFormat(intlTag(locale), { ...options, timeZone }).format(at); }
-  catch { return new Intl.DateTimeFormat(intlTag(locale), { ...options, timeZone: 'UTC' }).format(at); }
+  return scheduleFormatter(locale, timeZone).format(at);
 }
 
 function missedTime({ lastMissed, timeZone }: ChatSchedule, locale: string, t: TeamsText): string | undefined {
@@ -74,73 +92,121 @@ function scheduleError(code: string, locale: string): string {
   }
 }
 
-type ScheduleList = { status: 'loading' } | { status: 'ready'; rows: ChatSchedule[] } | { status: 'failed'; error: string };
+type ScheduleRead = { status: 'ready'; result: ChatScheduleListResult } | { status: 'failed'; error: string };
 type ScheduleMode = { kind: 'detail' } | { kind: 'edit'; schedule: ChatSchedule } | { kind: 'cancel'; schedule: ChatSchedule };
 
-export function ChatScheduleReceipt({ locale, onOpen }: { locale: string; onOpen(): void }): ReactElement {
-  const t = useTeamsText(locale);
-  return <button type="button" className="tw-link" aria-haspopup="dialog" onClick={onOpen}>
-    <Icon name="clock" size={14} />{t('teams_chat_schedule_open')}
-  </button>;
+const isScheduleConflict = (code: string) => code === 'SCHEDULE_REVISION_CONFLICT' || code === 'SCHEDULE_STATE_CONFLICT';
+const rejectedChanges = new Set([
+  'SCHEDULE_MANAGEMENT_DENIED', 'SCHEDULE_NOT_FOUND', 'SCHEDULE_CHAT_UNSUPPORTED', 'SCHEDULE_SOURCE_CHANGED',
+  'INVALID_INPUT', 'INVALID_SCHEDULE_CRON', 'INVALID_SCHEDULE_TIME_ZONE', 'COMMAND_ID_CONFLICT',
+  'MEMBERSHIP_REQUIRED', 'STALE_MEMBERSHIP', 'STALE_CHANNEL_MEMBERSHIP', 'CONVERSATION_REQUIRED',
+  'BOT_PARTICIPANT_REQUIRED', 'BOT_USE_REQUIRED', 'BOT_MAINTAINER_CHANGED', 'CHANNEL_POST_REQUIRED', 'CHANNEL_POSTING_DENIED',
+]);
+const pendingChangeLimit = 32;
+const pendingChanges = new WeakMap<MessageApi, Map<string, string>>();
+
+async function changeSchedule(api: MessageApi, scope: ExecutionScope, payload: ChatScheduleChange, signal: AbortSignal): Promise<ChatScheduleChangeResult> {
+  // Keep unknown outcomes retryable through dialog closure and reopening on this account.
+  let pending = pendingChanges.get(api);
+  if (!pending) pendingChanges.set(api, pending = new Map());
+  const key = JSON.stringify([scope.teamId, scope.generation, payload]);
+  const id = pending.get(key) ?? crypto.randomUUID();
+  pending.delete(key);
+  if (pending.size >= pendingChangeLimit) pending.delete(pending.keys().next().value!);
+  pending.set(key, id);
+  const settle = () => { if (pending.get(key) === id) pending.delete(key); };
+  try {
+    const result = await api.messages<ChatScheduleChangeResult>(executionCommand(scope, 'changeChatSchedule', payload, id), signal);
+    if (result?.schedule?.id !== payload.scheduleId) throw new Error('SERVICE_UNAVAILABLE');
+    settle();
+    return result;
+  } catch (error) {
+    const code = error instanceof Error ? error.message : 'UNKNOWN';
+    if (isScheduleConflict(code) || rejectedChanges.has(code)) settle();
+    throw error;
+  }
 }
 
-export function ChatSchedulesDialog({ api, scope, conversation, channelGeneration, initialScheduleId, botName, creatorName, locale, onClose }: {
-  api: MessageApi; scope: ExecutionScope; conversation: { id: string; title: string }; channelGeneration?: number; initialScheduleId?: string;
-  botName(id: string): string; creatorName(uid: string): string; locale: string; onClose(): void;
+export function ChatSchedulesContent({ api, scope, conversationId, channelGeneration, initialScheduleId, botName, creatorName, locale }: {
+  api: MessageApi; scope: ExecutionScope; conversationId: string; channelGeneration?: number; initialScheduleId?: string;
+  botName(id: string): string; creatorName(uid: string): string; locale: string;
 }): ReactElement {
   const t = useTeamsText(locale);
-  const { teamId, generation } = scope, conversationId = conversation.id;
-  const [list, setList] = useState<ScheduleList>({ status: 'loading' });
+  const { teamId, generation } = scope;
+  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
+  const cursor = cursors.at(-1);
   const [attempt, setAttempt] = useState(0);
   const [selectedId, setSelectedId] = useState(initialScheduleId);
+  const query = useMemo(() => ({ api, teamId, generation, conversationId, channelGeneration, selectedId, cursor, attempt }),
+    [api, teamId, generation, conversationId, channelGeneration, selectedId, cursor, attempt]);
+  const [read, setRead] = useState<{ query: typeof query; value: ScheduleRead }>();
+  const current = read?.query === query ? read.value : undefined;
+  const result = current?.status === 'ready' ? current.result : undefined;
   const [mode, setMode] = useState<ScheduleMode>({ kind: 'detail' });
-  const [changing, setChanging] = useState(false);
+  const [changingApi, setChangingApi] = useState<MessageApi>();
+  const changing = changingApi === api;
   const [changeError, setChangeError] = useState('');
-  const selected = list.status === 'ready' ? list.rows.find(row => row.id === selectedId) : undefined;
+  const mutation = useRef<AbortController>();
+  const conflict = isScheduleConflict(changeError);
+  const selected = selectedId ? result?.schedules.find(row => row.id === selectedId) : undefined;
   const reasonKey = runReasons.get(selected?.lastRun?.reason ?? '');
   const pendingReasonKey = runReasons.get(selected?.pendingRun?.reason ?? '');
   const missedReasonKey = runReasons.get(selected?.lastMissed?.reason ?? '');
   const titleCounts = new Map<string, number>();
-  if (list.status === 'ready' && !selectedId) {
-    for (const row of list.rows) titleCounts.set(row.title, (titleCounts.get(row.title) ?? 0) + 1);
+  if (result && !selectedId) {
+    for (const row of result.schedules) titleCounts.set(row.title, (titleCounts.get(row.title) ?? 0) + 1);
   }
-  const payloadScope: ChatScheduleScope = { conversationId, ...(channelGeneration !== undefined ? { channelGeneration } : {}) };
 
   useEffect(() => {
     const controller = new AbortController();
+    const { api, teamId, generation, conversationId, channelGeneration, selectedId, cursor } = query;
+    const destination = { conversationId, ...(channelGeneration === undefined ? {} : { channelGeneration }) };
+    const payload = selectedId ? { ...destination, scheduleId: selectedId }
+      : { ...destination, summary: true as const, ...(cursor === undefined ? {} : { after: cursor }) };
     const load = async () => {
       try {
-        const payload = { conversationId, ...(channelGeneration !== undefined ? { channelGeneration } : {}) };
         const result = await api.messages<ChatScheduleListResult>(executionCommand({ teamId, generation }, 'listChatSchedules', payload), controller.signal);
-        if (!controller.signal.aborted) setList({ status: 'ready', rows: result.schedules });
+        if (!controller.signal.aborted) setRead({ query, value: { status: 'ready', result } });
       } catch (error) {
-        if (!controller.signal.aborted) setList({ status: 'failed', error: error instanceof Error ? error.message : 'UNKNOWN' });
+        const code = error instanceof Error ? error.message : 'UNKNOWN';
+        if (!controller.signal.aborted) setRead({ query, value: { status: 'failed', error: code } });
       }
     };
     void load();
     return () => controller.abort();
-  }, [api, teamId, generation, conversationId, channelGeneration, attempt]);
+  }, [query]);
+  useEffect(() => () => {
+    mutation.current?.abort();
+    mutation.current = undefined;
+  }, [api]);
 
   const refresh = () => {
     setChangeError('');
     setMode({ kind: 'detail' });
-    setList({ status: 'loading' });
     setAttempt(value => value + 1);
   };
   const change = async (schedule: ChatSchedule, action: ChatScheduleChange['action'], fields?: ChatScheduleFields) => {
-    if (changing) return;
-    setChanging(true);
+    if (mutation.current || conflict) return;
+    const controller = new AbortController();
+    mutation.current = controller;
+    setChangingApi(api);
     setChangeError('');
     try {
-      const result = await api.messages<ChatScheduleChangeResult>(executionCommand(scope, 'changeChatSchedule', {
-        ...payloadScope, scheduleId: schedule.id, expectedRevision: schedule.revision, action, ...fields,
-      }));
-      setList(current => current.status === 'ready'
-        ? { status: 'ready', rows: current.rows.map(row => row.id === result.schedule.id ? result.schedule : row) } : current);
+      const { schedule: updated } = await changeSchedule(api, scope, {
+        conversationId, ...(channelGeneration === undefined ? {} : { channelGeneration }),
+        scheduleId: schedule.id, expectedRevision: schedule.revision, action, ...fields,
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      setRead({ query, value: { status: 'ready', result: { schedules: [updated] } } });
       setMode({ kind: 'detail' });
     } catch (error) {
-      setChangeError(error instanceof Error ? error.message : 'UNKNOWN');
-    } finally { setChanging(false); }
+      if (!controller.signal.aborted) setChangeError(error instanceof Error ? error.message : 'UNKNOWN');
+    } finally {
+      if (!controller.signal.aborted) {
+        mutation.current = undefined;
+        setChangingApi(undefined);
+      }
+    }
   };
 
   const show = (id?: string) => {
@@ -151,7 +217,7 @@ export function ChatSchedulesDialog({ api, scope, conversation, channelGeneratio
   const back = <button type="button" className="tw-link tw-schedule-back" disabled={changing} autoFocus onClick={() => show()}>
     <Icon name="chevronLeft" size={14} />{t('teams_chat_schedules')}
   </button>;
-  const leaveMode = () => { setMode({ kind: 'detail' }); setChangeError(''); };
+  const leaveMode = () => { setMode({ kind: 'detail' }); if (!conflict) setChangeError(''); };
   const pendingRun = selected?.pendingRun ? <p>
     {pendingTime(selected, locale, t)}
     {pendingReasonKey ? <span className="tw-hint tw-schedule-reason">{t(pendingReasonKey)}</span> : null}
@@ -161,12 +227,14 @@ export function ChatSchedulesDialog({ api, scope, conversation, channelGeneratio
     {missedReasonKey ? <span className="tw-hint tw-schedule-reason">{t(missedReasonKey)}</span> : null}
   </p> : null;
 
-  return <Dialog title={t('teams_chat_schedules')} subtitle={conversation.title} closeLabel={t('common_close')} onClose={onClose}>
+  const nextCursor = result?.nextCursor;
+  return (
     <div className="tw-form tw-schedules">
-      {list.status === 'loading' ? <p role="status">{t('teams_loading')}</p> : null}
-      {list.status === 'failed' ? <p role="alert" className="tw-error">{scheduleError(list.error, locale)}</p> : null}
-      {list.status === 'ready' && !selectedId ? list.rows.length ?
-        <ul className="tw-schedule-list">{list.rows.map(row => <li key={row.id}>
+      {selectedId ? back : null}
+      {!current ? <p role="status">{t('teams_loading')}</p> : null}
+      {current?.status === 'failed' ? <p role="alert" className="tw-error">{scheduleError(current.error, locale)}</p> : null}
+      {result && !selectedId ? result.schedules.length ?
+        <ul className="tw-schedule-list">{result.schedules.map(row => <li key={row.id}>
           <button type="button" className="tw-schedule-row" onClick={() => show(row.id)}>
             <span><strong>{row.title}</strong><small>{botName(row.sharedBotId)} · {creatorName(row.creatorUid)}</small>
               {row.pendingRun ? <small>{pendingTime(row, locale, t)}</small> : null}
@@ -175,16 +243,15 @@ export function ChatSchedulesDialog({ api, scope, conversation, channelGeneratio
             <span className="tw-hint">{t(statuses[row.status])}</span>
           </button>
         </li>)}</ul> : <p>{t('teams_chat_schedule_empty')}</p> : null}
-      {list.status === 'ready' && selectedId && !selected ? <>{back}<p role="status">{t('teams_chat_schedule_unavailable')}</p></> : null}
+      {result && selectedId && !selected ? <p role="status">{t('teams_chat_schedule_unavailable')}</p> : null}
       {selected ? <>
-        {back}
         <div className="tw-schedule-heading"><h2>{selected.title}</h2><span className="tw-hint">{t(statuses[selected.status])}</span></div>
         <p className="tw-hint">{botName(selected.sharedBotId)} · {t('teams_chat_schedule_creator_fmt', creatorName(selected.creatorUid))}</p>
         {mode.kind === 'edit' ? <>
           {pendingRun}
           {lastMissed}
           <ChatScheduleEditor key={mode.schedule.revision} schedule={mode.schedule} locale={locale}
-            busy={changing} onBack={leaveMode} onSave={fields => void change(mode.schedule, 'update', fields)} />
+            busy={changing} conflict={conflict} onBack={leaveMode} onSave={fields => void change(mode.schedule, 'update', fields)} />
         </> : <>
           <p className="tw-schedule-prompt">{selected.prompt}</p>
           <p><code>{selected.cron}</code> · {selected.timeZone}</p>
@@ -202,15 +269,15 @@ export function ChatSchedulesDialog({ api, scope, conversation, channelGeneratio
             <p>{t(selected.canManage ? 'teams_chat_schedule_cancel_confirm' : 'teams_chat_schedule_disable_confirm')}</p>
             <div className="tw-dialog-actions">
               <button type="button" disabled={changing} autoFocus onClick={leaveMode}>{t('remote_back')}</button>
-              <button type="button" className="tw-danger-btn" disabled={changing} onClick={() => void change(mode.schedule, 'cancel')}>
+              <button type="button" className="tw-danger-btn" disabled={changing || conflict} onClick={() => void change(mode.schedule, 'cancel')}>
                 {t(selected.canManage ? 'teams_chat_schedule_cancel' : 'teams_chat_schedule_disable')}
               </button>
             </div>
           </> : selected.status !== 'cancelled' && (selected.canManage || selected.canDisable) ? <div className="tw-dialog-actions">
-            {selected.canManage ? <button type="button" disabled={changing} onClick={() => setMode({ kind: 'edit', schedule: selected })}>{t('teams_chat_schedule_edit')}</button> : null}
-            {selected.status === 'active' ? <button type="button" disabled={changing} onClick={() => void change(selected, 'pause')}>{t('teams_chat_schedule_pause')}</button> : null}
-            {selected.status === 'paused' && selected.canManage ? <button type="button" disabled={changing} onClick={() => void change(selected, 'resume')}>{t('teams_chat_schedule_resume')}</button> : null}
-            <button type="button" className="tw-danger-btn" disabled={changing} onClick={() => setMode({ kind: 'cancel', schedule: selected })}>
+            {selected.canManage ? <button type="button" disabled={changing || conflict} onClick={() => setMode({ kind: 'edit', schedule: selected })}>{t('teams_chat_schedule_edit')}</button> : null}
+            {selected.status === 'active' ? <button type="button" disabled={changing || conflict} onClick={() => void change(selected, 'pause')}>{t('teams_chat_schedule_pause')}</button> : null}
+            {selected.status === 'paused' && selected.canManage ? <button type="button" disabled={changing || conflict} onClick={() => void change(selected, 'resume')}>{t('teams_chat_schedule_resume')}</button> : null}
+            <button type="button" className="tw-danger-btn" disabled={changing || conflict} onClick={() => setMode({ kind: 'cancel', schedule: selected })}>
               {t(selected.canManage ? 'teams_chat_schedule_cancel' : 'teams_chat_schedule_disable')}
             </button>
           </div> : null}
@@ -218,16 +285,22 @@ export function ChatSchedulesDialog({ api, scope, conversation, channelGeneratio
       </> : null}
       {changeError ? <p className="tw-error" role="alert">{scheduleError(changeError, locale)}</p> : null}
       <div className="tw-dialog-actions">
-        <button type="button" onClick={refresh} disabled={list.status === 'loading' || changing}>
-          {t(list.status === 'failed' ? 'common_retry' : 'teams_list_refresh')}
+        {!selectedId && cursors.length > 1 ? <button type="button" onClick={() => setCursors(cursors.slice(0, -1))}>
+          {t('tw_dsw_previous')}
+        </button> : null}
+        {!selectedId && nextCursor ? <button type="button" onClick={() => setCursors([...cursors, nextCursor])}>
+          {t('tw_dataset_next')}
+        </button> : null}
+        <button type="button" onClick={refresh} disabled={!current || changing}>
+          {t(current?.status === 'failed' ? 'common_retry' : 'teams_list_refresh')}
         </button>
       </div>
     </div>
-  </Dialog>;
+  );
 }
 
-function ChatScheduleEditor({ schedule, locale, busy, onBack, onSave }: {
-  schedule: ChatSchedule; locale: string; busy: boolean; onBack(): void; onSave(fields: ChatScheduleFields): void;
+function ChatScheduleEditor({ schedule, locale, busy, conflict, onBack, onSave }: {
+  schedule: ChatSchedule; locale: string; busy: boolean; conflict: boolean; onBack(): void; onSave(fields: ChatScheduleFields): void;
 }): ReactElement {
   const t = useTeamsText(locale);
   const save = (event: FormEvent<HTMLFormElement>) => {
@@ -243,7 +316,7 @@ function ChatScheduleEditor({ schedule, locale, busy, onBack, onSave }: {
     <label>{t('teams_chat_schedule_time_zone')}<input name="timeZone" defaultValue={schedule.timeZone} maxLength={128} required spellCheck={false} /></label>
     <div className="tw-dialog-actions">
       <button type="button" onClick={onBack} disabled={busy}>{t('common_cancel')}</button>
-      <button type="submit" className="tw-primary" disabled={busy}>{t('common_save')}</button>
+      <button type="submit" className="tw-primary" disabled={busy || conflict}>{t('common_save')}</button>
     </div>
   </form>;
 }

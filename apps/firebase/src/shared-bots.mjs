@@ -5,7 +5,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { admissionId, replyRoundId, sharedBotPermits } from './team-execution-contract.mjs';
 import { serviceBotCommand, sharedBotCommand } from './shared-bot-commands.mjs';
 import { serviceScope } from './hosted-bot-service.mjs';
-import { applyChatSchedule } from './chat-schedules.mjs';
+import { applyChatSchedule, chatScheduleDeadline, recordChatScheduleWake } from './chat-schedules.mjs';
 import { confirmShareDelivery } from './dataset-message-grant.mjs';
 import { confirmVisualizationDelivery, fail as visualizationError, visualizationChannelEnabled } from './team-visualization-contract.mjs';
 import { isMediaType } from './team-media-format.mjs';
@@ -98,15 +98,33 @@ function recordListRevision(tx, listRef, list, log, author, operationId, now) {
     operationId, author, changes: log, createdAt: now });
   if (list.dataRevision > listHistoryKept) tx.delete(revisions.doc(id(list.dataRevision - listHistoryKept)));
 }
+function pickupDeadline(task) {
+  const slot = task.scheduledOccurrence?.scheduledFor;
+  return task.state === 'queued' && task.epoch === 0 && Number.isSafeInteger(slot)
+    ? chatScheduleDeadline(slot) : task.deadline;
+}
+
+async function recentScheduleMessage(tx, conversation) {
+  const latest = await tx.get(conversation.ref.collection('messages').where('seq', '==', conversation.get('lastSeq')).limit(1));
+  const message = latest.docs[0];
+  if (!message) throw new SharedBotError(503, 'MESSAGE_GAP');
+  return message;
+}
+
+function scheduleMessageEndpoint(message) {
+  return { messageId: message.id, changeId: message.get('changeId'), messageSeq: message.get('seq') };
+}
+
 export function taskView(task, now) {
-  const over = task.deadline <= now;
+  const deadline = pickupDeadline(task);
+  const over = deadline <= now;
   // A held reply whose time is up is declined, whether or not the job that ends it has run.
   const state = over && task.state === 'awaiting_approval' ? (task.unverifiedOperations > 0 ? 'needs_reconciliation' : 'declined') : over && ['queued', 'waiting'].includes(task.state) ? 'expired'
     // A run the host never closed: with an operation of unknown outcome it must be checked by a person; a cancelled one
     // ends as cancelled, not interrupted, because nothing can be published after the deadline.
     : over && task.state === 'running' ? (task.unverifiedOperations > 0 ? 'needs_reconciliation' : task.cancelRequestedAt ? 'cancelled' : 'interrupted') : task.state;
   return { taskId: task.taskId, conversationId: task.conversationId, sharedBotId: task.sharedBotId,
-    requester: task.requester, state, createdAt: task.createdAt, deadline: task.deadline,
+    requester: task.requester, state, createdAt: task.createdAt, deadline,
     epoch: task.epoch, activeSpentMs: task.activeSpentMs,
     ...(task.mediaUnsupported ? { mediaUnsupported: true } : {}),
     ...(task.fileInputLimited ? { fileInputLimited: true } : {}),
@@ -199,14 +217,19 @@ export class SharedBotsStore {
     const service = raw?.serviceId !== undefined;
     const command = (service ? serviceBotCommand : sharedBotCommand).parse(raw);
     const { generation, action, payload: p } = command;
+    const scheduleRead = action === 'listChatSchedules' || (action === 'hostChatSchedule' && p.action === 'list');
+    const directRead = scheduleRead || (!service && action === 'readAttachmentParts' && p.metadataOnly === true);
+    const scheduleWrite = !scheduleRead && ['hostChatSchedule', 'changeChatSchedule'].includes(action);
     if ((datasetShare || pageAuthority) && (service || action !== 'submit')) deny(400, 'INVALID_INPUT');
     if (visualizationOutput && (service || action !== 'completeTask')) deny(400, 'INVALID_INPUT');
-    const requestDigest = hash(datasetShare ? { command, datasetShare } : visualizationOutput ? { command, artifactIntent: visualizationOutput.intent } : command), now = this.clock();
+    const requestDigest = directRead ? undefined : hash(datasetShare ? { command, datasetShare }
+      : visualizationOutput ? { command, artifactIntent: visualizationOutput.intent } : command);
+    const now = this.clock();
     return this.db.runTransaction(async tx => {
       const team = service ? serviceScope.root(this.db, command.serviceId) : this.db.doc(`teams/${command.teamId}`);
-      const receiptRef = team.collection('executionReceipts').doc(hash([user.uid, generation, command.commandId]));
-      const [teamDoc, selfDoc, receiptDoc] = await tx.getAll(team, team.collection('members').doc(user.uid), receiptRef);
-      const self = selfDoc.data(), receipt = receiptDoc.data();
+      const receiptRef = directRead ? undefined : team.collection('executionReceipts').doc(hash([user.uid, generation, command.commandId]));
+      const [teamDoc, selfDoc, receiptDoc] = await tx.getAll(team, team.collection('members').doc(user.uid), ...(receiptRef ? [receiptRef] : []));
+      const self = selfDoc.data(), receipt = receiptDoc?.data();
       if (service) serviceScope.check(teamDoc.data(), self, user.uid);
       else if (teamDoc.data()?.state !== 'active' || !self) deny(403, 'MEMBERSHIP_REQUIRED');
       if (self.generation !== generation) deny(409, 'STALE_MEMBERSHIP');
@@ -221,7 +244,8 @@ export class SharedBotsStore {
         if (!liveReceiptActions.has(action) && !grantsCapability(action) && !readActions.has(action)) return receipt.response;
       }
       const teamDirectory = !service && teamDoc.data().kind !== 'pair';
-      const context = { tx, team, self, identity, user, command, now, service, teamDirectory, datasetShare, fromPage: Boolean(pageAuthority), visualizationOutput,
+      const verified = { root: teamDoc, member: selfDoc };
+      const context = { tx, team, self, identity, user, command, now, service, teamDirectory, datasetShare, fromPage: Boolean(pageAuthority), visualizationOutput, verified,
         replayed: Boolean(receipt), receipt };
       // A service takes only the commands its scope lists and applies its own gates; what it returns runs after the command.
       const leave = service ? await serviceScope.enter({ tx, root: team, service: teamDoc.data(), self, identity, action, payload: p, now,
@@ -249,10 +273,10 @@ export class SharedBotsStore {
       else if (action === 'publishChannelMessage') response = await this.publishChannelMessage(context);
       else if (action === 'submit') response = await this.submit(context);
       else if (action === 'listChatSchedules' && !service) response = await applyChatSchedule(tx, team,
-        { identity, conversationId: p.conversationId, channelGeneration: p.channelGeneration, input: { action: 'list' }, now });
+        { identity, conversationId: p.conversationId, channelGeneration: p.channelGeneration, input: { ...p, action: 'list' }, now, verified });
       else if (action === 'changeChatSchedule' && !service) {
         const { conversationId, channelGeneration, ...input } = p;
-        response = await applyChatSchedule(tx, team, { identity, conversationId, channelGeneration, input, commandId: command.commandId, now });
+        response = await applyChatSchedule(tx, team, { identity, conversationId, channelGeneration, input, commandId: command.commandId, now, verified });
       }
       else if (action === 'hostChatSchedule' && !service) response = await this.hostChatSchedule(context);
       else if (action === 'listHostTasks') response = await this.hostTasks(context);
@@ -297,17 +321,17 @@ export class SharedBotsStore {
       else if (action === 'revokeAttachment') response = await revokeAttachment(this, context);
       else deny(400, 'INVALID_INPUT');
       leave?.(response);
-      if (!readActions.has(action) && !(action === 'createUpload' && receipt)) {
+      if (!scheduleRead && !readActions.has(action) && !(receipt && (action === 'createUpload' || scheduleWrite))) {
         const saved = { schemaVersion: 1, requestDigest,
           response: grantsCapability(action) ? { execute: false, taskId: p.taskId }
-            : ['hostChatSchedule', 'changeChatSchedule'].includes(action) ? {} : response, at: now,
+            : scheduleWrite ? {} : response, at: now,
           ...(grantsCapability(action) ? { granted: response.execute === true } : {}) };
         // A transient ordering/lock denial pins command identity, but it does
         // not consume the only grant. Only a committed grant does.
         if (receipt) tx.set(receiptRef, saved); else tx.create(receiptRef, saved);
       }
       return response;
-    }, action === 'listSharedBots' || action === 'listHeldReplies' ? { readOnly: true } : { maxAttempts: 20 });
+    }, directRead || action === 'listSharedBots' || action === 'listHeldReplies' ? { readOnly: true } : { maxAttempts: 20 });
   }
   async publish({ tx, team, identity, command: { payload: p }, now, service, teamDirectory }) {
     // A service's callers do not share Chats with each other: there is nothing to answer unasked.
@@ -362,6 +386,8 @@ export class SharedBotsStore {
     if (newList) tx.create(listRef, { schemaVersion: 1, listId: p.sharedBotId, dataRevision: 0, items: [], nextItem: 1, updatedAt: now });
     handover.end('cancelled', now, 'republished');
     tx.set(deploymentRef, { ...d, ready: false, onlineUntil: 0 });
+    if (!service && existing && !same(existing.quotas, p.quotas))
+      recordChatScheduleWake(tx, team, 'quota', p.sharedBotId, now);
     tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: new Date(now) });
     return { sharedBotId: p.sharedBotId, revision: identityRecord.revision, grantIds: grants.map(g => g.grantId) };
   }
@@ -620,64 +646,71 @@ export class SharedBotsStore {
       || bot.identity.state !== 'published') deny(403, 'DEPLOYMENT_REQUIRED');
     return { ref, deployment, bot };
   }
-  async heartbeat({ tx, team, identity, command: { payload: p }, now, teamDirectory }) {
+  async heartbeat({ tx, team, identity, command: { payload: p }, now, service, teamDirectory }) {
     const { ref, deployment } = await this.checkHost(tx, team, identity, p);
     tx.update(ref, { ready: p.ready, onlineUntil: p.ready ? now + 90000 : 0, checkedAt: now, healthUntil: now + 90000,
       healthReason: p.healthReason ?? FieldValue.delete(), chatSchedules: p.chatSchedules ?? FieldValue.delete(),
       ...(teamDirectory && p.computer ? { computer: p.computer } : {}) });
     tx.set(team.collection('signals').doc(deployment.sharedBotId), { updatedAt: new Date(now) });
+    if (!service && p.ready && p.chatSchedules === true
+      && (!deployment.ready || deployment.onlineUntil <= now || deployment.chatSchedules !== true))
+      recordChatScheduleWake(tx, team, 'deployment', deployment.sharedBotId, now);
     return { onlineUntil: p.ready ? now + 90000 : 0 };
   }
-  async hostChatSchedule({ tx, team, identity, command: { payload: p }, now }) {
+  async hostChatSchedule({ tx, team, identity, command: { payload: p }, now, verified, replayed }) {
     const { bot, deployment } = await this.checkHost(tx, team, identity, p);
     if (deployment.chatSchedules !== true) deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
     const ref = team.collection('tasks').doc(p.taskId), task = (await tx.get(ref)).data();
     if (!task || task.state !== 'running' || task.deploymentId !== p.deploymentId || task.permitDigest !== hash(p.permitId))
       deny(403, 'EXECUTION_PERMIT_REQUIRED');
     if (!task.scheduleManagement || task.scheduledOccurrence || task.delegation) deny(403, 'SCHEDULE_DIRECT_REQUEST_REQUIRED');
-    await this.activeRequester(tx, team, task, bot, now);
+    const member = task.requester.uid === identity.uid ? verified.member : await tx.get(team.collection('members').doc(task.requester.uid));
+    const chat = await this.activeRequester(tx, team, task, bot, now, { member });
     const gate = await this.outputGate(tx, team, task, bot, { inputGrantIds: task.inputGrantIds, outputAudience: { mode: 'published_inputs' } });
     if (!gate.allowed) deny(403, 'SCHEDULE_MANAGEMENT_DENIED');
     const { deploymentId, hostId, accountEpoch, taskId, permitId, logicalStepId, ...input } = p;
     if (input.action === 'create' && input.timeZone === undefined && task.scheduleManagement.timeZone)
       input.timeZone = task.scheduleManagement.timeZone;
     const response = await applyChatSchedule(tx, team, { identity: task.requester, conversationId: task.conversationId,
-      channelGeneration: task.channelGeneration, input, now,
-      host: { sharedBotId: task.sharedBotId, taskId, messageId: task.messageId, intentId: logicalStepId } });
-    if (response.schedule) tx.update(ref, { managedScheduleId: response.schedule.id });
+      channelGeneration: task.channelGeneration, input, now, verified: { ...verified, member, chat },
+      host: { sharedBotId: task.sharedBotId, taskId, messageId: task.messageId, intentId: logicalStepId, bot } });
+    if (response.schedule && !replayed && task.managedScheduleId !== response.schedule.id)
+      tx.update(ref, { managedScheduleId: response.schedule.id });
     return response;
   }
 
   /** Called by the schedule's transaction after the creator, original instruction, and delivery target
    * were revalidated. Capture the current Chat history endpoint without publishing a synthetic message. */
-  async enqueueScheduledOccurrence(tx, team, conversation, schedule, scheduledFor, now) {
+  async enqueueScheduledOccurrence(tx, team, conversation, schedule, scheduledFor, now, bot) {
     const taskId = hash(['chat-schedule-occurrence', schedule.id, scheduledFor]);
     const taskRef = team.collection('tasks').doc(taskId);
-    const [prior, botDoc] = await tx.getAll(taskRef, team.collection('sharedBots').doc(schedule.sharedBotId));
-    if (prior.exists) return { state: 'queued', taskId };
-    const bot = botDoc.data();
-    if (!bot || !identityPermitted(bot, schedule.creator) || !bot.grants.every(grant => this.grantPermits(grant, schedule.creator)))
-      return { state: 'paused', reason: 'BOT_USE_REQUIRED' };
+    const deploymentId = bot.identity.activeDeploymentId;
     const lockRef = team.collection('chatExecutionLocks').doc(hash([schedule.sharedBotId, conversation.id]));
-    const [host, lock] = await tx.getAll(team.collection('deployments').doc(bot.identity.activeDeploymentId), lockRef);
+    const [prior, host, lock] = await tx.getAll(taskRef, team.collection('deployments').doc(deploymentId), lockRef);
+    if (prior.exists) return { state: 'queued', taskId };
+    if (!bot.grants.every(grant => this.grantPermits(grant, schedule.creator)))
+      return { state: 'paused', reason: 'BOT_USE_REQUIRED' };
     if (!host.get('enabled')) return { state: 'paused', reason: 'DEPLOYMENT_REQUIRED' };
-    if (!host.get('ready') || !(host.get('onlineUntil') > now)) return { state: 'offline', reason: 'HOST_UNAVAILABLE' };
-    if (host.get('chatSchedules') !== true) return { state: 'paused', reason: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' };
-    if (lock.get('until') > now) return { state: 'busy', reason: 'SCHEDULE_ALREADY_RUNNING' };
-    const endpoint = await tx.get(conversation.ref.collection('messages').where('seq', '==', conversation.get('lastSeq')).limit(1));
-    const message = endpoint.docs[0];
-    if (!message) throw new SharedBotError(503, 'MESSAGE_GAP');
+    if (!host.get('ready') || !(host.get('onlineUntil') > now) || host.get('chatSchedules') !== true)
+      return { state: 'offline', reason: host.get('chatSchedules') === false ? 'CHAT_SCHEDULE_HOST_UNSUPPORTED' : 'HOST_UNAVAILABLE',
+        waitFor: ['deployment', schedule.sharedBotId] };
+    if (lock.get('until') > now) return { state: 'busy', reason: 'SCHEDULE_ALREADY_RUNNING',
+      waitFor: ['task', lock.get('taskId')], retryAt: lock.get('until') };
     let charge;
     try { charge = await requestQuota(tx, team, schedule.creator, [bot], now); }
     catch (error) {
-      if (error.code === 'REQUEST_QUOTA_EXCEEDED') return { state: 'skipped', reason: error.code };
+      if (error.code === 'REQUEST_QUOTA_EXCEEDED') {
+        const resetAt = Math.floor(now / 86_400_000) * 86_400_000 + 86_400_000;
+        return { state: 'skipped', reason: error.code, retryAt: resetAt, waitFor: ['quota', schedule.sharedBotId] };
+      }
       throw error;
     }
+    const endpoint = scheduleMessageEndpoint(await recentScheduleMessage(tx, conversation));
     const occurrence = { scheduleId: schedule.id, scheduledFor, prompt: schedule.prompt, ...(schedule.postId ? { postId: schedule.postId } : {}) };
-    const task = queuedTask({ sharedBotId: schedule.sharedBotId, taskId, conversationId: conversation.id, messageId: message.id,
-      changeId: message.get('changeId'), seq: message.get('seq'), requester: schedule.creator, channelGeneration: schedule.channelGeneration,
+    const task = queuedTask({ sharedBotId: schedule.sharedBotId, taskId, conversationId: conversation.id, messageId: endpoint.messageId,
+      changeId: endpoint.changeId, seq: endpoint.messageSeq, requester: schedule.creator, channelGeneration: schedule.channelGeneration,
       bot, lockUntil: 0, now, visibility: 'asked' });
-    tx.create(taskRef, { ...task, scheduledOccurrence: occurrence, scheduleRevision: schedule.revision });
+    tx.create(taskRef, { ...task, deadline: chatScheduleDeadline(scheduledFor), scheduledOccurrence: occurrence, scheduleRevision: schedule.revision });
     charge();
     tx.set(team.collection('signals').doc(schedule.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { state: 'queued', taskId };
@@ -889,14 +922,17 @@ export class SharedBotsStore {
     return same(identity, grant.publisher) || (use && source);
   }
   async hostTasks({ tx, team, identity, command: { payload: p }, now }) {
-    await this.checkHost(tx, team, identity, p);
+    const { deployment } = await this.checkHost(tx, team, identity, p);
     let query = team.collection('tasks').where('deploymentId', '==', p.deploymentId)
       .where('state', 'in', ['queued', 'running']).orderBy('__name__');
     if (p.after) query = query.startAfter(p.after);
     const tasks = await tx.get(query.limit(100));
     // A task of a reply round says where its round stands (`open` until it has said, then `won` or `promoted`) and the tier it was chosen with, so a restarted
     // host knows how sure its Bot was without judging again; only a chosen task may be started.
-    return { tasks: tasks.docs.filter(doc => doc.data().state === 'running' || doc.data().deadline > now).map(doc => ({ ...taskView(doc.data(), now),
+    return { tasks: tasks.docs.filter(doc => {
+      const task = doc.data();
+      return (!task.scheduledOccurrence || deployment.chatSchedules === true) && (task.state === 'running' || pickupDeadline(task) > now);
+    }).map(doc => ({ ...taskView(doc.data(), now),
       messageId: doc.data().messageId, messageSeq: doc.data().messageSeq, ...(doc.data().resume ? { resume: doc.data().resume } : {}),
       ...(doc.data().scheduledOccurrence ? { scheduledOccurrence: doc.data().scheduledOccurrence } : {}),
       ...(doc.data().roundId ? { round: roundState(doc.data()) } : {}), ...(doc.data().round?.tier ? { roundTier: doc.data().round.tier } : {}),
@@ -905,15 +941,34 @@ export class SharedBotsStore {
   }
   async taskContext({ tx, team, identity, command: { action, payload: p }, now, storedPermitDigest }) {
     const { bot, deployment } = await this.checkHost(tx, team, identity, p);
-    const task = (await tx.get(team.collection('tasks').doc(p.taskId))).data();
+    const ref = team.collection('tasks').doc(p.taskId);
+    let task = (await tx.get(ref)).data();
     if (!task || task.deploymentId !== p.deploymentId) deny(404, 'TASK_REQUIRED');
-    if (task.scheduledOccurrence && deployment.chatSchedules !== true) deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
+    if (action === 'prepareTask' && task.scheduledOccurrence && deployment.chatSchedules !== true)
+      deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
     if (action === 'validateTask' && (task.state !== 'running' || task.permitDigest !== (storedPermitDigest ?? hash(p.permitId)))) deny(403, 'EXECUTION_PERMIT_REQUIRED');
     if (action === 'validateTask' && task.cancelRequestedAt) deny(409, 'TASK_CANCELLED');
     if (action === 'prepareTask' && task.state !== 'queued') deny(409, 'TASK_ALREADY_STARTED');
-    if (task.deadline <= now) deny(409, 'TASK_EXPIRED');
+    if (pickupDeadline(task) <= now) deny(409, 'TASK_EXPIRED');
     if (!this.requesterAuthorized(bot, task)) deny(403, 'TASK_REVOKED');
-    const conversation = await this.validateTask(tx, team, task);
+    let endpoint, source;
+    if (action === 'prepareTask' && task.epoch === 0 && task.scheduledOccurrence) {
+      // A recovered host can read messages that arrived after this slot was
+      // admitted. First start still contends on the same task and the same charge.
+      const chat = await tx.get(team.collection('conversations').doc(task.conversationId));
+      if (!chat.exists) deny(403, 'TASK_REVOKED');
+      const message = chat.get('lastSeq') === task.messageSeq
+        ? await tx.get(chat.ref.collection('messages').doc(task.messageId)) : await recentScheduleMessage(tx, chat);
+      if (!message.exists) deny(403, 'TASK_REVOKED');
+      source = { chat, message };
+      const latest = scheduleMessageEndpoint(message);
+      endpoint = {
+        ...(latest.changeId !== task.changeId || latest.messageId !== task.messageId || latest.messageSeq !== task.messageSeq ? latest : {}),
+        ...(task.deadline !== pickupDeadline(task) ? { deadline: pickupDeadline(task) } : {}),
+      };
+      task = { ...task, ...endpoint };
+    }
+    const conversation = await this.validateTask(tx, team, task, { source, pickupAt: action === 'prepareTask' ? now : undefined });
     if (action === 'validateTask') {
       if (p.expectedLastChangeSeq > conversation.data().lastChangeSeq) deny(409, 'INVALID_CHANGE_CURSOR');
       // A newer caller watermark cannot erase an edit/recall after the input actually admitted for this task.
@@ -923,6 +978,7 @@ export class SharedBotsStore {
     const delegates = await delegationOffers(this, { tx, team, task, bot, deployment, conversation });
     // A task that waited for another Bot's reply is answered by what the service recorded of it: the host keeps that before it asks to continue.
     const outcome = action === 'prepareTask' && (task.resume?.delegation || task.resume?.refusal) ? await waitOutcome(tx, team, task) : null;
+    if (endpoint && Object.keys(endpoint).length) tx.update(ref, endpoint);
     return { task: taskView(task, now), messageId: task.messageId, messageSeq: task.messageSeq, ...scheduleContext(task, deployment), ...(outcome ? { wait: outcome } : {}),
       ...(conversation.data().kind === 'channel'
         && visualizationChannelEnabled(process.env.LINGXI_TEAM_VISUALIZATION_CHANNELS, team.id, task.conversationId) ? { visualizations: true } : {}),
@@ -976,9 +1032,12 @@ export class SharedBotsStore {
     }
     return true;
   }
-  async validateTask(tx, team, task, { checkPost = true } = {}) {
-    const [member, conversation, message] = await tx.getAll(team.collection('members').doc(task.requester.uid),
-      team.collection('conversations').doc(task.conversationId), team.collection('conversations').doc(task.conversationId).collection('messages').doc(task.messageId));
+  async validateTask(tx, team, task, { checkPost = true, member: knownMember, source: knownSource, pickupAt } = {}) {
+    const memberRef = team.collection('members').doc(task.requester.uid), chatRef = team.collection('conversations').doc(task.conversationId);
+    const [member, conversation, message] = knownSource
+      ? [knownMember ?? await tx.get(memberRef), knownSource.chat, knownSource.message]
+      : knownMember ? [knownMember, ...await tx.getAll(chatRef, chatRef.collection('messages').doc(task.messageId))]
+        : await tx.getAll(memberRef, chatRef, chatRef.collection('messages').doc(task.messageId));
     const c = conversation.data(), source = message.data();
     if (member.data()?.generation !== task.requester.generation || !c?.memberUids?.includes(task.requester.uid)
       // A task predating admission epochs can only continue during the first admission.
@@ -994,6 +1053,13 @@ export class SharedBotsStore {
         || plan.sharedBotId !== task.sharedBotId || !same(task.maintainer, plan.maintainer)
         || !c.memberUids.includes(task.maintainer.uid) || !c.participants.includes('user:' + task.requester.uid)
         || (!task.epoch && (plan.status !== 'active' || plan.revision !== task.scheduleRevision))) deny(403, 'TASK_REVOKED');
+      if (!task.epoch && pickupAt !== undefined) {
+        const slot = task.scheduledOccurrence.scheduledFor;
+        const quotaFallback = !plan.pendingRun && plan.lastRun?.reason === 'REQUEST_QUOTA_EXCEEDED' && plan.dispatchAt > pickupAt;
+        if (!quotaFallback && (plan.pendingFor > slot
+          || (plan.nextRunAt > slot && plan.nextRunAt <= pickupAt && plan.dispatchAt <= pickupAt)))
+          deny(409, 'SOURCE_CHANGED');
+      }
       const [original, owner] = await tx.getAll(conversation.ref.collection('messages').doc(plan.sourceMessageId),
         team.collection('members').doc(task.maintainer.uid));
       if (owner.get('generation') !== task.maintainer.generation || !original.exists || original.get('recalled')
@@ -1012,23 +1078,23 @@ export class SharedBotsStore {
     return identityPermitted(bot, task.requester) && task.botRevision === bot.identity.revision
       && bot.grants.every(grant => this.grantPermits(grant, task.requester));
   }
-  async activeRequester(tx, team, task, bot, now) {
+  async activeRequester(tx, team, task, bot, now, options) {
     if (task.cancelRequestedAt) deny(409, 'TASK_CANCELLED');
     if (task.deadline <= now) deny(409, 'TASK_EXPIRED');
     if (!this.requesterAuthorized(bot, task)) deny(403, 'TASK_REVOKED');
-    return this.validateTask(tx, team, task);
+    return this.validateTask(tx, team, task, options);
   }
   /** Everything a model permit (first start or continue) needs: current deployment,
    * requester authority, source watermark, Bot×Chat lock ownership and message order. */
   async admitRun(tx, team, task, bot, deployment, watermark, now, { first = false, answerMessageId } = {}) {
     if (task.scheduledOccurrence && deployment.chatSchedules !== true) deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
     if (!deployment.ready || deployment.onlineUntil <= now || !this.requesterAuthorized(bot, task)) deny(403, 'TASK_REVOKED');
-    const conversation = await this.validateTask(tx, team, task);
+    const conversation = await this.validateTask(tx, team, task, { pickupAt: first ? now : undefined });
     if (!await this.sourceWatermarkCurrent(tx, conversation, task, watermark)) deny(409, 'SOURCE_CHANGED');
     const lockRef = team.collection('chatExecutionLocks').doc(hash([task.sharedBotId, task.conversationId]));
     // A first start passes over earlier optional tasks of the Chat (`superseded`): it sees their messages too. Anything else queued earlier goes first.
     const [lockRead, queueRead, answerRead] = await Promise.allSettled([
-      tx.get(lockRef), this.earlierQueued(tx, team, task, bot, now, first),
+      tx.get(lockRef), this.earlierQueued(tx, team, task, bot, now, first, deployment.chatSchedules === true),
       answerMessageId === undefined ? undefined : Promise.resolve().then(() =>
         tx.get(conversation.ref.collection('messages').doc(answerMessageId))),
     ]);
@@ -1045,12 +1111,22 @@ export class SharedBotsStore {
    * Check prior queued work before granting the Chat lock. Retire requests that can no longer run.
    * A valid optional request only yields when a later task starts or receives a triage decision.
    */
-  async earlierQueued(tx, team, task, bot, now, supersede) {
+  async earlierQueued(tx, team, task, bot, now, supersede, includeSchedules = true) {
     const batchSize = 100;
-    const earlier = await tx.get(team.collection('tasks').where('sharedBotId', '==', task.sharedBotId)
+    const query = team.collection('tasks').where('sharedBotId', '==', task.sharedBotId)
       .where('conversationId', '==', task.conversationId).where('state', '==', 'queued')
-      .where('deadline', '>', now).where('messageSeq', '<', task.messageSeq).limit(batchSize + 1));
-    const checked = await Promise.all(earlier.docs.slice(0, batchSize).map(async doc => {
+      .where('deadline', '>', now).where('messageSeq', '<', task.messageSeq).limit(batchSize + 1);
+    const eligible = [];
+    let cursor;
+    // Hosts that cannot pick up a scheduled occurrence can still handle human
+    // messages. A hidden scheduled row must not occupy the ordering window.
+    while (eligible.length <= batchSize) {
+      const page = await tx.get(cursor ? query.startAfter(cursor) : query);
+      eligible.push(...page.docs.filter(doc => includeSchedules || !doc.get('scheduledOccurrence')));
+      if (page.size <= batchSize) break;
+      cursor = page.docs.at(-1);
+    }
+    const checked = await Promise.all(eligible.slice(0, batchSize).map(async doc => {
       const previous = doc.data();
       if (!previous.cancelRequestedAt && previous.deploymentId === task.deploymentId && this.requesterAuthorized(bot, previous)) {
         try { await this.validateTask(tx, team, previous); return { doc, previous, valid: true }; }
@@ -1061,7 +1137,7 @@ export class SharedBotsStore {
     const retired = checked.filter(row => !row.valid).map(({ doc, previous, waiting }) => ({ ref: doc.ref, task: previous, waiting }));
     const superseded = checked.filter(({ valid, previous }) => valid && supersede && previous.optional && !previous.resume && previous.epoch === 0)
       .map(({ doc }) => doc.ref);
-    return { superseded, retired, blocked: earlier.size > batchSize || retired.length + superseded.length < checked.length };
+    return { superseded, retired, blocked: eligible.length > batchSize || retired.length + superseded.length < checked.length };
   }
   retirePredecessors(tx, team, retired, now) {
     for (const { ref, task, waiting } of retired) {
@@ -1081,7 +1157,8 @@ export class SharedBotsStore {
     const ref = team.collection('tasks').doc(p.taskId), snapshot = await tx.get(ref), task = snapshot.data();
     if (!task || task.deploymentId !== p.deploymentId) deny(404, 'TASK_REQUIRED');
     if (task.state !== 'queued' || task.epoch >= 1) return { execute: false, taskId: p.taskId };
-    if (task.deadline <= now) { tx.update(ref, { state: 'expired' }); return { execute: false, taskId: p.taskId }; }
+    if (pickupDeadline(task) <= now) { tx.update(ref, { state: 'expired' }); return { execute: false, taskId: p.taskId }; }
+    if (p.expectedMessageSeq !== undefined && p.expectedMessageSeq !== task.messageSeq) deny(409, 'SOURCE_CHANGED');
     if (task.botRevision !== bot.identity.revision) deny(403, 'TASK_REVOKED');
     // The task of a reply round starts only once its round has chosen it.
     if (task.roundId && !['won', 'promoted'].includes(task.round?.outcome)) deny(409, 'ROUND_OPEN');

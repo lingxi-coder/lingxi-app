@@ -48,8 +48,43 @@ struct TeamChatSchedule: Decodable, Equatable, Identifiable, Sendable {
     var canCancel: Bool { status != .cancelled && (canManage || canDisable) }
 }
 
-enum TeamChatScheduleChange: String, Sendable {
+enum TeamChatScheduleChange: String, Hashable, Sendable {
     case update, pause, resume, cancel
+}
+
+struct TeamChatScheduleCommands {
+    struct Change: Hashable {
+        let conversationId: String
+        let channelGeneration: Int?
+        let scheduleId: String
+        let revision: Int
+        let action: TeamChatScheduleChange
+        let fields: [String: Data]
+
+        init(conversationId: String, channelGeneration: Int?, scheduleId: String, revision: Int,
+             action: TeamChatScheduleChange, fields: [String: String]) {
+            self.conversationId = conversationId
+            self.channelGeneration = channelGeneration
+            self.scheduleId = scheduleId
+            self.revision = revision
+            self.action = action
+            // The receipt fingerprints UTF-8. Swift String equality also matches canonically equivalent text.
+            self.fields = fields.mapValues { Data($0.utf8) }
+        }
+    }
+
+    private var pending: [Change: String] = [:]
+
+    mutating func id(for change: Change) -> String {
+        if let id = pending[change] { return id }
+        let id = UUID().uuidString
+        pending[change] = id
+        return id
+    }
+
+    mutating func resolve(_ change: Change, id: String) {
+        if pending[change] == id { pending.removeValue(forKey: change) }
+    }
 }
 
 struct TeamChatScheduleEdit {
@@ -95,5 +130,18 @@ struct TeamChatScheduleEdit {
     }
 }
 
-struct TeamChatSchedulesResult: Decodable, Sendable { let schedules: [TeamChatSchedule] }
+struct TeamChatSchedulesResult: Decodable, Sendable {
+    static let pageSize = 20
+
+    var schedules: [TeamChatSchedule]
+    let nextCursor: String?
+
+    static func validCursor(_ value: String) -> Bool {
+        let parts = value.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, (1...16).contains(parts[0].utf8.count),
+              parts[0].utf8.allSatisfy({ (48...57).contains($0) }),
+              let timestamp = UInt64(parts[0]), timestamp <= 9_007_199_254_740_991 else { return false }
+        return parts[1].range(of: #"\A[A-Za-z0-9_-]{8,64}\z"#, options: .regularExpression) != nil
+    }
+}
 struct TeamChatScheduleResult: Decodable, Sendable { let schedule: TeamChatSchedule }

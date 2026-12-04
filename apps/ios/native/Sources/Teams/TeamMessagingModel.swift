@@ -205,6 +205,7 @@ final class TeamMessagingModel {
     @ObservationIgnored private var historyUpdates: [String: TeamMessage] = [:]
     @ObservationIgnored private var consumedChanges: (conversation: String, sequence: Int)?
     @ObservationIgnored private var selectedRevision = 0
+    @ObservationIgnored private var chatScheduleCommands = TeamChatScheduleCommands()
     private(set) var loadingOlder = false
     private(set) var hasOlderMessages = false
     private static let messagePageSize = 50
@@ -467,6 +468,7 @@ final class TeamMessagingModel {
     }
     func stop() {
         active = false; viewing = false; lifecycle += 1; task?.cancel(); retry?.cancel(); deadline?.cancel(); deadline = nil; task = nil; retry = nil
+        chatScheduleCommands = TeamChatScheduleCommands()
         listenerRetryTask?.cancel(); listenerRetryTask = nil; listenerRetry.reset()
         pictures.removeAll()
         indexedDirectory = nil; indexedTasks = nil; indexedTranscript = nil; indexedDestinations = nil
@@ -955,29 +957,68 @@ final class TeamMessagingModel {
         return result.operations
     }
 
-    func listChatSchedules(conversationId: String, channelGeneration: Int?) async throws -> [TeamChatSchedule] {
+    func listChatSchedules(conversationId: String, channelGeneration: Int?, after: String?) async throws -> TeamChatSchedulesResult {
+        let result = try await readChatSchedules(conversationId: conversationId, channelGeneration: channelGeneration, after: after)
+        guard result.schedules.count <= TeamChatSchedulesResult.pageSize,
+              Set(result.schedules.map(\.id)).count == result.schedules.count,
+              result.nextCursor.map({ $0 != after && TeamChatSchedulesResult.validCursor($0) }) ?? true else {
+            throw TeamMessageFailure(code: "INVALID_DATA")
+        }
+        return result
+    }
+
+    func chatSchedule(_ id: String, conversationId: String, channelGeneration: Int?) async throws -> TeamChatSchedule? {
+        let result = try await readChatSchedules(conversationId: conversationId, channelGeneration: channelGeneration, scheduleId: id)
+        guard result.nextCursor == nil, result.schedules.count <= 1,
+              result.schedules.allSatisfy({ $0.id == id && !$0.prompt.isEmpty }) else { throw TeamMessageFailure(code: "INVALID_DATA") }
+        return result.schedules.first
+    }
+
+    private func readChatSchedules(conversationId: String, channelGeneration: Int?, after: String? = nil,
+                                   scheduleId: String? = nil) async throws -> TeamChatSchedulesResult {
         let revision = selectedRevision
-        let payload = try chatSchedulePayload(conversationId, channelGeneration: channelGeneration, revision: revision)
-        let result: TeamChatSchedulesResult = try await execute("listChatSchedules", payload: payload, life: lifecycle)
+        var payload = try chatSchedulePayload(conversationId, channelGeneration: channelGeneration, revision: revision)
+        payload["after"] = after
+        payload["scheduleId"] = scheduleId
+        if scheduleId == nil { payload["summary"] = true }
+        let result: TeamChatSchedulesResult = try await execute("listChatSchedules", payload: payload, life: lifecycle,
+                                                               sourceConversation: conversationId)
         _ = try chatSchedulePayload(conversationId, channelGeneration: channelGeneration, revision: revision)
         guard result.schedules.allSatisfy({ $0.conversationId == conversationId }) else { throw TeamMessageFailure(code: "INVALID_DATA") }
-        return result.schedules
+        return result
     }
 
     func changeChatSchedule(_ schedule: TeamChatSchedule, action: TeamChatScheduleChange, changes: [String: String],
                             channelGeneration: Int?) async throws -> TeamChatSchedule {
         let revision = selectedRevision
         var payload = try chatSchedulePayload(schedule.conversationId, channelGeneration: channelGeneration, revision: revision)
+        let life = lifecycle
+        let fields = changes.filter { ["title", "prompt", "cron", "timeZone"].contains($0.key) }
+        let change = TeamChatScheduleCommands.Change(conversationId: schedule.conversationId, channelGeneration: channelGeneration,
+                                                     scheduleId: schedule.id, revision: schedule.revision, action: action, fields: fields)
+        let commandId = chatScheduleCommands.id(for: change)
         payload["scheduleId"] = schedule.id
         payload["expectedRevision"] = schedule.revision
         payload["action"] = action.rawValue
-        for key in ["title", "prompt", "cron", "timeZone"] { payload[key] = changes[key] }
-        let result: TeamChatScheduleResult = try await execute("changeChatSchedule", payload: payload, life: lifecycle)
-        _ = try chatSchedulePayload(schedule.conversationId, channelGeneration: channelGeneration, revision: revision)
-        guard result.schedule.conversationId == schedule.conversationId, result.schedule.id == schedule.id else {
-            throw TeamMessageFailure(code: "INVALID_DATA")
+        for (key, value) in fields { payload[key] = value }
+        do {
+            let result: TeamChatScheduleResult = try await execute("changeChatSchedule", payload: payload, commandId: commandId, life: life,
+                                                                  sourceConversation: schedule.conversationId)
+            guard result.schedule.conversationId == schedule.conversationId, result.schedule.id == schedule.id,
+                  result.schedule.revision > schedule.revision, !result.schedule.prompt.isEmpty else {
+                throw TeamMessageFailure(code: "INVALID_DATA")
+            }
+            chatScheduleCommands.resolve(change, id: commandId)
+            _ = try chatSchedulePayload(schedule.conversationId, channelGeneration: channelGeneration, revision: revision)
+            return result.schedule
+        } catch {
+            // A dropped response, malformed acknowledgement or server error may follow a committed change.
+            if life == lifecycle, let failure = error as? TeamMessageFailure,
+               (400..<500).contains(failure.statusCode ?? 0), failure.code != "SERVICE_UNAVAILABLE" {
+                chatScheduleCommands.resolve(change, id: commandId)
+            }
+            throw error
         }
-        return result.schedule
     }
 
     private func chatSchedulePayload(_ id: String, channelGeneration: Int?, revision: Int) throws -> [String: Any] {
@@ -1452,13 +1493,15 @@ final class TeamMessagingModel {
         retryDelay = min(30, retryDelay * 2)
         retry = Task { [weak self] in do { try await Task.sleep(for: .seconds(delay)); self?.refresh() } catch {} }
     }
-    private func execute<T: Decodable>(_ action: String, payload: [String: Any], commandId: String = UUID().uuidString, life: Int, timeout: TimeInterval = 20) async throws -> T {
-        try await call(["schemaVersion": 1, "commandId": commandId, "action": action, "payload": payload], life: life, timeout: timeout)
+    private func execute<T: Decodable>(_ action: String, payload: [String: Any], commandId: String = UUID().uuidString, life: Int,
+                                       timeout: TimeInterval = 20, sourceConversation: String? = nil) async throws -> T {
+        try await call(["schemaVersion": 1, "commandId": commandId, "action": action, "payload": payload], life: life, timeout: timeout,
+                       sourceConversation: sourceConversation)
     }
-    private func call<T: Decodable>(_ body: [String: Any], life: Int, timeout: TimeInterval = 20) async throws -> T {
+    private func call<T: Decodable>(_ body: [String: Any], life: Int, timeout: TimeInterval = 20, sourceConversation: String? = nil) async throws -> T {
         let revision = selectedRevision
         do {
-            return try JSONDecoder().decode(T.self, from: await response(body, life: life, timeout: timeout))
+            return try JSONDecoder().decode(T.self, from: await response(body, life: life, timeout: timeout, sourceConversation: sourceConversation))
         } catch let failure as TeamMessageFailure where failure.code == "CONVERSATION_REQUIRED" {
             let payload = (body["payload"] as? [String: Any]) ?? body
             if life == lifecycle, revision == selectedRevision, body["action"] as? String != "createConversation",
@@ -1562,7 +1605,10 @@ final class TeamMessagingModel {
         let token = try await user.getIDToken()
         try checkSession(life)
         let selectedSource = sourceConversation ?? dataConversation
-        if let selectedSource, selectedSource != selected || dataSelection != selectedRevision { throw TeamMessageFailure(code: "CONVERSATION_REQUIRED") }
+        if let selectedSource, selectedSource != selected || dataSelection != selectedRevision {
+            if dataConversation == nil { throw CancellationError() }
+            throw TeamMessageFailure(code: "CONVERSATION_REQUIRED")
+        }
         let endpoint = dataConversation == nil ? apiRoot : apiRoot.deletingLastPathComponent().appendingPathComponent(
             visualization ? "visualizations" : "datasets")
         var request = URLRequest(url: endpoint)
@@ -1571,12 +1617,15 @@ final class TeamMessagingModel {
         request.httpBody = try prepare()
         let (data, response) = try await session.data(for: request)
         try checkSession(life)
-        if let selectedSource, selectedSource != selected || dataSelection != selectedRevision { throw TeamMessageFailure(code: "CONVERSATION_REQUIRED") }
+        if let selectedSource, selectedSource != selected || dataSelection != selectedRevision {
+            if dataConversation == nil { throw CancellationError() }
+            throw TeamMessageFailure(code: "CONVERSATION_REQUIRED")
+        }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             let code = (object?["error"] as? [String: Any])?["code"] as? String ?? "SERVICE_UNAVAILABLE"
             if TeamsErrors.isMembershipLoss(code) { invalidate() }
-            throw TeamMessageFailure(code: code)
+            throw TeamMessageFailure(code: code, statusCode: (response as? HTTPURLResponse)?.statusCode)
         }
         return data
     }

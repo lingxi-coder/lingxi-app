@@ -14,23 +14,31 @@ enum TeamChatSchedulePresentation: Identifiable {
 struct TeamChatSchedulesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
-    @State private var schedules: [TeamChatSchedule] = []
-    @State private var path: [String] = []
-    @State private var loaded = false
+    @State private var page: TeamChatSchedulesResult?
+    @State private var path: [String]
+    @State private var pageCursors: [String?] = [nil]
+    @State private var failedCursors: [String?]?
     @State private var loading = false
-    @State private var saving = false
     @State private var loadError: String?
-    @State private var changeError: String?
-    @State private var missingReceipt = false
-    @State private var editing: TeamChatSchedule?
-    @State private var cancelling: TeamChatSchedule?
 
     let conversation: String
     let channelGeneration: Int?
     let model: TeamMessagingModel
-    let presentation: TeamChatSchedulePresentation
     let creatorName: (String) -> String
     let botName: (String) -> String?
+
+    init(conversation: String, channelGeneration: Int?, model: TeamMessagingModel, presentation: TeamChatSchedulePresentation,
+         creatorName: @escaping (String) -> String, botName: @escaping (String) -> String?) {
+        self.conversation = conversation
+        self.channelGeneration = channelGeneration
+        self.model = model
+        self.creatorName = creatorName
+        self.botName = botName
+        switch presentation {
+        case .list: _path = State(initialValue: [])
+        case .receipt(let id): _path = State(initialValue: [id])
+        }
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -38,19 +46,20 @@ struct TeamChatSchedulesSheet: View {
                 if let loadError {
                     Section {
                         Text(TeamsText.localized(loadError)).foregroundStyle(.secondary)
-                        Button("common_retry") { Task { await load() } }
+                        Button("common_retry") { Task { await loadPage(failedCursors ?? pageCursors) } }
+                            .disabled(loading)
                     }
-                } else if missingReceipt {
-                    Text("teams_chat_schedule_unavailable").foregroundStyle(.secondary)
-                } else if !loaded {
+                } else if page == nil || loading {
                     ProgressView().frame(maxWidth: .infinity)
-                } else if schedules.isEmpty {
+                } else if page?.schedules.isEmpty == true {
                     Text("teams_chat_schedule_empty").foregroundStyle(.secondary)
                 }
-                ForEach(schedules) { schedule in
+                ForEach(page?.schedules ?? []) { schedule in
                     NavigationLink(value: schedule.id) { summary(schedule) }
                         .accessibilityIdentifier("teams.schedule.\(schedule.id)")
+                        .disabled(loading)
                 }
+                pageControls
             }
             .navigationTitle("teams_chat_schedules")
             .navigationBarTitleDisplayMode(.inline)
@@ -59,18 +68,112 @@ struct TeamChatSchedulesSheet: View {
                     Button("common_done") { dismiss() }
                 }
             }
-            .refreshable { if !saving { await load() } }
+            .refreshable { await loadPage(pageCursors) }
             .navigationDestination(for: String.self) { id in
-                if let schedule = schedules.first(where: { $0.id == id }) {
-                    detail(schedule)
-                } else {
-                    Text("teams_chat_schedule_unavailable").foregroundStyle(.secondary)
+                TeamChatScheduleDetail(id: id, conversation: conversation, channelGeneration: channelGeneration, model: model,
+                                       creatorName: creatorName, botName: botName) { schedule in
+                    guard let rows = page?.schedules, let index = rows.firstIndex(where: { $0.id == id }) else { return }
+                    if let schedule {
+                        guard schedule.revision >= rows[index].revision else { return }
+                        page?.schedules[index] = schedule
+                    } else {
+                        page?.schedules.remove(at: index)
+                    }
                 }
             }
             .accessibilityIdentifier("teams.schedules")
         }
+        .task(id: path.isEmpty) {
+            if path.isEmpty, page == nil, loadError == nil { await loadPage(pageCursors) }
+        }
+    }
+
+    @ViewBuilder
+    private var pageControls: some View {
+        let next = page?.nextCursor
+        if pageCursors.count > 1 || next != nil {
+            HStack {
+                if pageCursors.count > 1 {
+                    Button("chat_ask_prev") { Task { await loadPage(Array(pageCursors.dropLast())) } }
+                }
+                Spacer()
+                if let next {
+                    Button("chat_ask_next") { Task { await loadPage(pageCursors + [next]) } }
+                }
+            }
+            .buttonStyle(.borderless)
+            .disabled(loading)
+        }
+    }
+
+    private func loadPage(_ cursors: [String?]) async {
+        guard !loading, !cursors.isEmpty else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let result = try await model.listChatSchedules(conversationId: conversation, channelGeneration: channelGeneration,
+                                                           after: cursors[cursors.count - 1])
+            try Task.checkCancellation()
+            page = result
+            pageCursors = cursors
+            loadError = nil
+            failedCursors = nil
+        } catch is CancellationError {
+        } catch {
+            loadError = scheduleErrorKey(error)
+            failedCursors = cursors
+        }
+    }
+
+    private func summary(_ schedule: TeamChatSchedule) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(schedule.title).font(.headline)
+            Text(statusKey(schedule.status)).font(.caption).foregroundStyle(.secondary)
+            if let next = schedule.nextRunAt {
+                Text("teams_chat_schedule_next_run \(scheduleDate(next, for: schedule, locale: locale))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct TeamChatScheduleDetail: View {
+    @Environment(\.locale) private var locale
+    @State private var schedule: TeamChatSchedule?
+    @State private var loaded = false
+    @State private var loading = false
+    @State private var saving = false
+    @State private var loadError: String?
+    @State private var changeError: String?
+    @State private var editing: TeamChatSchedule?
+    @State private var cancelling: TeamChatSchedule?
+
+    let id: String
+    let conversation: String
+    let channelGeneration: Int?
+    let model: TeamMessagingModel
+    let creatorName: (String) -> String
+    let botName: (String) -> String?
+    let updateSummary: (TeamChatSchedule?) -> Void
+
+    var body: some View {
+        Group {
+            if let schedule {
+                detail(schedule)
+            } else if let loadError {
+                VStack(spacing: 12) {
+                    Text(TeamsText.localized(loadError)).foregroundStyle(.secondary)
+                    Button("common_retry") { Task { await load() } }.disabled(loading)
+                }
+            } else if loaded {
+                Text("teams_chat_schedule_unavailable").foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+        }
+        .navigationTitle(schedule.map { Text(verbatim: $0.title) } ?? Text("teams_chat_schedules"))
+        .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
-        .onChange(of: path) { _, _ in changeError = nil }
         .sheet(item: $editing) { schedule in
             TeamChatScheduleEditor(schedule: schedule) { updates in
                 await change(schedule, action: .update, updates: updates)
@@ -87,21 +190,10 @@ struct TeamChatSchedulesSheet: View {
         }
     }
 
-    private func summary(_ schedule: TeamChatSchedule) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(schedule.title).font(.headline)
-            Text(status(schedule.status)).font(.caption).foregroundStyle(.secondary)
-            if let next = schedule.nextRunAt {
-                Text("teams_chat_schedule_next_run \(date(next, for: schedule))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-
     private func detail(_ schedule: TeamChatSchedule) -> some View {
         Form {
             Section {
-                Text(status(schedule.status))
+                Text(statusKey(schedule.status))
                 Text("teams_chat_schedule_creator \(creatorName(schedule.creatorUid))").foregroundStyle(.secondary)
                 if let bot = botName(schedule.sharedBotId) {
                     LabeledContent("teams_bot_tag", value: bot)
@@ -166,7 +258,7 @@ struct TeamChatSchedulesSheet: View {
                         Button(cancelKey(schedule), systemImage: "xmark.circle", role: .destructive) { cancelling = schedule }
                     }
                 }
-                .disabled(model.offline || loading || saving)
+                .disabled(model.offline || loading || saving || loadError != nil)
             }
             if saving { ProgressView() }
             if let changeError { Text(TeamsText.localized(changeError)).foregroundStyle(.secondary) }
@@ -175,8 +267,6 @@ struct TeamChatSchedulesSheet: View {
                 Button("common_retry") { Task { await load() } }
             }
         }
-        .navigationTitle(schedule.title)
-        .navigationBarTitleDisplayMode(.inline)
         .refreshable { if !saving { await load() } }
     }
 
@@ -185,16 +275,15 @@ struct TeamChatSchedulesSheet: View {
         loading = true
         defer { loading = false }
         do {
-            schedules = try await model.listChatSchedules(conversationId: conversation, channelGeneration: channelGeneration)
+            let schedule = try await model.chatSchedule(id, conversationId: conversation, channelGeneration: channelGeneration)
+            try Task.checkCancellation()
+            self.schedule = schedule
+            updateSummary(schedule)
             loadError = nil
-            if (!loaded || missingReceipt), case .receipt(let id) = presentation {
-                missingReceipt = !schedules.contains(where: { $0.id == id })
-                if !missingReceipt { path = [id] }
-            }
             loaded = true
         } catch is CancellationError {
         } catch {
-            loadError = errorKey(error)
+            loadError = scheduleErrorKey(error)
         }
     }
 
@@ -205,44 +294,22 @@ struct TeamChatSchedulesSheet: View {
         defer { saving = false }
         do {
             let updated = try await model.changeChatSchedule(schedule, action: action, changes: updates, channelGeneration: channelGeneration)
-            if let index = schedules.firstIndex(where: { $0.id == updated.id }) { schedules[index] = updated }
+            self.schedule = updated
+            updateSummary(updated)
             return nil
         } catch is CancellationError {
-            return nil
+            return "teams_chat_schedule_changed"
         } catch {
             if let failure = error as? TeamMessageFailure,
                ["SCHEDULE_REVISION_CONFLICT", "SCHEDULE_STATE_CONFLICT", "SCHEDULE_MANAGEMENT_DENIED", "SCHEDULE_NOT_FOUND"].contains(failure.code) {
                 await load()
             }
-            return errorKey(error)
-        }
-    }
-
-    private func errorKey(_ error: Error) -> String {
-        switch (error as? TeamMessageFailure)?.code {
-        case "SCHEDULE_REVISION_CONFLICT", "SCHEDULE_STATE_CONFLICT": "teams_chat_schedule_changed"
-        case "SCHEDULE_MANAGEMENT_DENIED": "teams_chat_schedule_denied"
-        case "SCHEDULE_NOT_FOUND", "SCHEDULE_CHAT_UNSUPPORTED": "teams_chat_schedule_unavailable"
-        case "INVALID_INPUT", "INVALID_SCHEDULE_CRON", "INVALID_SCHEDULE_TIME_ZONE", "TIME_ZONE_REQUIRED": "teams_chat_schedule_invalid"
-        case let code?: TeamsErrors.key(code)
-        default: error is DecodingError ? "teams_error_invalid_data" : "teams_error"
+            return scheduleErrorKey(error)
         }
     }
 
     private func date(_ milliseconds: Double, for schedule: TeamChatSchedule) -> String {
-        let zone = TimeZone(identifier: schedule.timeZone) ?? .gmt
-        let date = Date(timeIntervalSince1970: milliseconds / 1000)
-        let formatted = date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: zone))
-        guard let abbreviation = zone.abbreviation(for: date) else { return formatted }
-        return "\(formatted) \(abbreviation)"
-    }
-
-    private func status(_ status: TeamChatSchedule.Status) -> LocalizedStringKey {
-        switch status {
-        case .active: "teams_chat_schedule_active"
-        case .paused: "teams_chat_schedule_paused"
-        case .cancelled: "teams_chat_schedule_cancelled"
-        }
+        scheduleDate(milliseconds, for: schedule, locale: locale)
     }
 
     private func cancelKey(_ schedule: TeamChatSchedule) -> LocalizedStringKey {
@@ -272,6 +339,33 @@ struct TeamChatSchedulesSheet: View {
              "REQUEST_QUOTA_EXCEEDED", "STALE_CHANNEL_MEMBERSHIP", "STALE_MEMBERSHIP": TeamsErrors.key(reason)
         default: nil
         }
+    }
+}
+
+private func scheduleErrorKey(_ error: Error) -> String {
+    switch (error as? TeamMessageFailure)?.code {
+    case "SCHEDULE_REVISION_CONFLICT", "SCHEDULE_STATE_CONFLICT": "teams_chat_schedule_changed"
+    case "SCHEDULE_MANAGEMENT_DENIED": "teams_chat_schedule_denied"
+    case "SCHEDULE_NOT_FOUND", "SCHEDULE_CHAT_UNSUPPORTED": "teams_chat_schedule_unavailable"
+    case "INVALID_INPUT", "INVALID_SCHEDULE_CRON", "INVALID_SCHEDULE_TIME_ZONE", "TIME_ZONE_REQUIRED": "teams_chat_schedule_invalid"
+    case let code?: TeamsErrors.key(code)
+    default: error is DecodingError ? "teams_error_invalid_data" : "teams_error"
+    }
+}
+
+private func scheduleDate(_ milliseconds: Double, for schedule: TeamChatSchedule, locale: Locale) -> String {
+    let zone = TimeZone(identifier: schedule.timeZone) ?? .gmt
+    let date = Date(timeIntervalSince1970: milliseconds / 1000)
+    let formatted = date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: zone))
+    guard let abbreviation = zone.abbreviation(for: date) else { return formatted }
+    return "\(formatted) \(abbreviation)"
+}
+
+private func statusKey(_ status: TeamChatSchedule.Status) -> LocalizedStringKey {
+    switch status {
+    case .active: "teams_chat_schedule_active"
+    case .paused: "teams_chat_schedule_paused"
+    case .cancelled: "teams_chat_schedule_cancelled"
     }
 }
 
@@ -331,7 +425,7 @@ private struct TeamChatScheduleEditor: View {
                             if error == nil { dismiss() }
                         }
                     }
-                    .disabled(saving || !valid)
+                    .disabled(saving || !valid || error == "teams_chat_schedule_changed")
                 }
             }
         }

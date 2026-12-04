@@ -1,9 +1,15 @@
 package com.lingxi.code.teams
 
+import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.time.ZoneId
 
 private val teamTimeZone = Regex("^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*$")
+private val teamScheduleCursor = Regex("^[0-9]{1,16}:[A-Za-z0-9_-]{8,64}$")
+
+internal fun validTeamScheduleCursor(value: Any?): Boolean =
+    value is String && teamScheduleCursor.matches(value) && value.substringBefore(':').toLong() <= 9007199254740991L
 
 internal fun validTeamTimeZone(value: Any?): Boolean =
     value is String && value.length <= 128 && teamTimeZone.matches(value)
@@ -48,6 +54,19 @@ internal enum class TeamChatScheduleAction(val wireValue: String) {
     Cancel("cancel"),
 }
 
+/** An unchanged revision and payload are the same intent, even if the previous response was lost. */
+internal fun teamScheduleChangeCommandId(uid: String, teamId: String, generation: Long, payload: JSONObject): String {
+    val key = JSONArray().put("changeChatSchedule").put(uid).put(teamId).put(generation)
+    payload.keys().asSequence().sorted().forEach { field -> key.put(field).put(payload.get(field)) }
+    return MessageDigest.getInstance("SHA-256").digest(key.toString().toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+}
+
+internal data class TeamChatSchedulePage(val schedules: List<TeamChatSchedule>, val nextCursor: String?) {
+    fun replace(schedule: TeamChatSchedule) =
+        copy(schedules = schedules.map { if (it.id == schedule.id) schedule.summary() else it })
+}
+
 internal data class TeamChatScheduleDraft(val title: String, val prompt: String, val cron: String, val timeZone: String) {
     fun trimmed() = TeamChatScheduleDraft(title.trim(), prompt.trim(), cron.trim(), timeZone.trim())
 
@@ -87,6 +106,8 @@ internal data class TeamChatSchedule(
     val lastMissed: TeamChatScheduleMiss? = null,
     val pendingRun: TeamChatScheduleRun? = null,
 ) {
+    fun summary() = copy(details = details.copy(prompt = ""))
+
     val distinctPendingRun get() = pendingRun?.takeUnless {
         it.scheduledFor == lastRun?.scheduledFor && it.state == lastRun.state
     }

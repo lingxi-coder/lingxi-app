@@ -59,14 +59,14 @@ beforeEach(async () => {
 });
 after(async () => { await db?.terminate(); if (app) await deleteApp(app); });
 
-async function requestSchedule(chat, params = {}) {
+async function requestSchedule(chat, params = {}, cron = '* * * * *') {
   const target = db.doc(`teams/${teamId}/conversations/${chat}`);
   const sent = await execute('submit', { ...submit(), conversationId: chat, text: '每分钟汇总待办',
     timeZone: 'America/Los_Angeles', ...params }, member);
   const grant = await execute('startTask', { ...host, taskId: sent.tasks[0].taskId, expectedLastChangeSeq: (await target.get()).get('lastChangeSeq') });
   assert.deepEqual(grant.scheduleManagement, { timeZone: 'America/Los_Angeles' });
   const op = { ...host, taskId: grant.task.taskId, permitId: grant.permitId, logicalStepId: 'step-one', action: 'create',
-    title: '待办', prompt: '汇总截至现在的待办', cron: '* * * * *' };
+    title: '待办', prompt: '汇总截至现在的待办', cron };
   const { schedule } = await execute('hostChatSchedule', op);
   assert.equal((await execute('hostChatSchedule', op)).schedule.id, schedule.id);
   assert.equal(schedule.timeZone, 'America/Los_Angeles');
@@ -113,6 +113,235 @@ test('DM schedule catches up only the latest occurrence with fresh history and o
   assert.deepEqual(charged.docs.map(doc => doc.get('used')).sort(), [3, 3, 3]);
 });
 
+const scheduleMinute = 60_000, scheduleDay = 24 * 60 * scheduleMinute;
+const scheduleHeartbeat = (chatSchedules, ready = true) => execute('heartbeatDeployment',
+  { ...host, ready, ...(chatSchedules === undefined ? {} : { chatSchedules }) });
+const listScheduled = async () => (await execute('listHostTasks', host)).tasks.filter(task => task.scheduledOccurrence);
+const runScheduling = () => dispatchChatSchedules(db, store, now);
+const planRef = id => chatRef().collection('chatSchedules').doc(id);
+const scheduleCharges = async () => (await db.doc('teams/' + teamId).collection('requestQuotas').get()).docs
+  .map(doc => doc.get('used')).sort();
+
+test('an unstarted daily occurrence survives a six-minute disconnect and finishes once without recharging', options, async () => {
+  await scheduleHeartbeat(true);
+  const channel = 'recovery_channel', messages = new TeamMessagesStore(db, () => now);
+  await execute('createConversation', { conversationId: channel, kind: 'channel', title: 'Daily reports',
+    participantUids: [member.uid, owner.uid], sharedBotIds: ['sharedbot_01'] }, member);
+  await messages.execute(owner, { action: 'channelSettings', teamId, generation: 1, request: { op: 'posting', actorChannelGeneration: 1,
+    conversationId: channel, posting: { mode: 'posts', senders: 'all', selected: [], replies: 'all' } } });
+  const { schedule, target } = await requestSchedule(channel, { channelMode: 'posts', channelGeneration: 1 }, '1 16 * * *');
+  now = schedule.nextRunAt;
+  await scheduleHeartbeat(true);
+  await runScheduling();
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
+  assert.ok((await taskData(queued.taskId)).deadline >= now + scheduleDay);
+  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+
+  // An occurrence already in Firestore at rollout can carry the old pickup deadline.
+  await taskRef(queued.taskId).update({ deadline: now + 5 * scheduleMinute });
+  await scheduleHeartbeat(true, false);
+  now += 6 * scheduleMinute;
+  const messageId = 'reconnect_context';
+  await messages.execute(member, { action: 'mutate', teamId, generation: 1, conversationId: channel, channelGeneration: 1,
+    channelMode: 'posts', operation: 'create', messageId, changeId: 'reconnect_change', text: 'Include the revised plan.' });
+  await scheduleHeartbeat(true);
+  await Promise.all([runScheduling(), runScheduling()]);
+  assert.deepEqual((await listScheduled()).map(task => task.taskId), [queued.taskId]);
+  const { schedules } = await execute('listChatSchedules', { conversationId: channel, channelGeneration: 1, scheduleId: schedule.id }, member);
+  assert.equal(schedules[0].lastRun.state, 'queued');
+  const prepared = await execute('prepareTask', { ...host, taskId: queued.taskId });
+  assert.equal(prepared.messageId, messageId);
+  const startPayload = { ...host, taskId: queued.taskId, expectedLastChangeSeq: prepared.sourceLastChangeSeq,
+    expectedMessageSeq: prepared.messageSeq };
+  await assert.rejects(execute('startTask', { ...startPayload, expectedMessageSeq: queued.messageSeq }), { code: 'SOURCE_CHANGED' });
+  const grant = await execute('startTask', startPayload, owner, 'recovered_start');
+  assert.equal(grant.execute, true);
+  assert.equal(grant.messageId, messageId);
+  assert.equal((await execute('startTask', startPayload, owner, 'recovered_start')).execute, false);
+  const output = result(grant, { document: undefined, text: 'Report delivered after recovery' });
+  const delivery = await execute('completeTask', output);
+  assert.equal((await execute('completeTask', output)).replyId, delivery.replyId);
+  assert.deepEqual((await target.collection('messages').where('taskId', '==', queued.taskId).get()).docs.map(doc => doc.id), [delivery.replyId]);
+  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+  assert.equal((await target.collection('chatSchedules').doc(schedule.id).get()).get('nextRunAt'), schedule.nextRunAt + scheduleDay);
+});
+
+test('a newer minute slot terminalizes the unstarted older occurrence', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  now = schedule.nextRunAt;
+  await runScheduling();
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
+  now += scheduleMinute;
+  await scheduleHeartbeat(true);
+  await Promise.all([runScheduling(), runScheduling()]);
+  const { state, epoch, finishedAt } = await taskData(queued.taskId);
+  assert.deepEqual([state, epoch, finishedAt], ['cancelled', 0, now]);
+  const pending = await listScheduled();
+  assert.equal(pending.length, 1);
+  assert.notEqual(pending[0].taskId, queued.taskId);
+  assert.equal(pending[0].scheduledOccurrence.scheduledFor, now);
+  assert.deepEqual(await scheduleCharges(), [3, 3, 3]);
+});
+
+test('an unstarted weekly occurrence, including the old queue shape, expires after its catch-up window', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId, {}, '1 16 * * WED');
+  now = schedule.nextRunAt;
+  await scheduleHeartbeat(true);
+  await runScheduling();
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
+  const initialCharges = await scheduleCharges();
+  const ref = planRef(schedule.id);
+  await ref.update({ dispatchAt: (await ref.get()).get('nextRunAt') });
+  await db.doc(`teams/${teamId}/tasks/${queued.taskId}`).update({ deadline: now + 5 * scheduleMinute });
+
+  now += scheduleDay + 14 * scheduleMinute;
+  await scheduleHeartbeat(true);
+  await runScheduling();
+  const { state, epoch } = await taskData(queued.taskId);
+  assert.deepEqual([state, epoch], ['expired', 0]);
+  assert.deepEqual(await listScheduled(), []);
+  assert.deepEqual(await scheduleCharges(), initialCharges);
+  const plan = (await ref.get()).data();
+  assert.equal(plan.activeTaskId, undefined);
+  assert.equal(plan.status, 'active');
+  assert.equal(plan.lastMissed.reason, 'SCHEDULE_CATCHUP_EXPIRED');
+  assert.ok(plan.nextRunAt > now);
+});
+
+test('offline scheduling backs off, then a supported heartbeat wakes the same pending slot', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId, {}, '1 16 * * WED');
+  const ref = planRef(schedule.id);
+  now = schedule.nextRunAt;
+  await scheduleHeartbeat(true, false);
+  await runScheduling();
+  let plan = await ref.get();
+  assert.equal(plan.get('status'), 'active');
+  assert.equal(plan.get('pendingRun.reason'), 'HOST_UNAVAILABLE');
+  assert.equal(plan.get('dispatchAt'), now + scheduleMinute);
+
+  now = plan.get('dispatchAt');
+  await runScheduling();
+  plan = await ref.get();
+  for (let retry = 0; retry < 8; retry++) {
+    const next = plan.get('dispatchAt');
+    assert.ok(next > now + scheduleMinute);
+    assert.ok(next <= now + 60 * scheduleMinute, 'offline retry delay remains bounded');
+    now = next;
+    await runScheduling();
+    plan = await ref.get();
+  }
+
+  now += scheduleMinute;
+  const stillSleeping = await ref.get();
+  assert.ok(stillSleeping.get('dispatchAt') > now);
+  await runScheduling();
+  assert.ok((await ref.get()).updateTime.isEqual(stillSleeping.updateTime));
+  await scheduleHeartbeat(true);
+  await runScheduling();
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, schedule.nextRunAt);
+  assert.equal((await ref.get()).get('pendingRun'), undefined);
+});
+
+test('missing, unknown and unsupported capability keep recurring work pending until a supported heartbeat', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  const ref = planRef(schedule.id);
+  now = schedule.nextRunAt;
+  for (const [capability, reason] of [[undefined, 'HOST_UNAVAILABLE'], ['unknown', 'HOST_UNAVAILABLE'], [false, 'CHAT_SCHEDULE_HOST_UNSUPPORTED']]) {
+    await scheduleHeartbeat(capability);
+    await runScheduling();
+    const plan = (await ref.get()).data();
+    assert.equal(plan.status, 'active');
+    assert.equal(plan.pendingRun.state, 'offline');
+    assert.equal(plan.pendingRun.reason, reason);
+    assert.equal(plan.pendingFor, now);
+    assert.deepEqual(await listScheduled(), []);
+    now = plan.dispatchAt;
+  }
+  await scheduleHeartbeat(true);
+  await runScheduling();
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
+  assert.equal((await ref.get()).get('status'), 'active');
+});
+
+for (const [weekly, raiseLimit] of [[false, false], [true, false], [true, true]]) {
+  const wake = (weekly ? 'a weekly slot sees ' : 'a minute slot sees ') + (raiseLimit ? 'a quota increase' : 'the UTC reset');
+  test('exhausted quota keeps an occurrence asleep until ' + wake, options, async () => {
+    if (weekly) now = Date.UTC(2026, 10, 4, 19);
+    await scheduleHeartbeat(true);
+    const { schedule } = await requestSchedule(conversationId, {}, weekly ? '1 13 * * WED' : '* * * * *');
+    const ref = planRef(schedule.id);
+    await db.doc(`teams/${teamId}/sharedBots/sharedbot_01`).update({ quotas: { team: 1, member: 1, bot: 1 } });
+    const reset = (Math.floor(schedule.nextRunAt / scheduleDay) + 1) * scheduleDay;
+    now = schedule.nextRunAt;
+    await scheduleHeartbeat(true);
+    await runScheduling();
+    const plan = await ref.get();
+    assert.equal(plan.get('dispatchAt'), reset);
+    assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+    now += 30 * scheduleMinute;
+    await runScheduling();
+    assert.ok((await ref.get()).updateTime.isEqual(plan.updateTime));
+
+    if (raiseLimit) {
+      const publication = publish();
+      await execute('publishSharedBot', { ...publication, expectedRevision: 1,
+        deployment: { ...publication.deployment, revision: 2 }, quotas: { team: 2, member: 2, bot: 2 } });
+    } else now = reset;
+    await scheduleHeartbeat(true);
+    await Promise.all([runScheduling(), runScheduling()]);
+    const [queued] = await listScheduled();
+    assert.equal(queued.scheduledOccurrence.scheduledFor, weekly ? schedule.nextRunAt : now);
+    assert.deepEqual(await scheduleCharges(), raiseLimit ? [2, 2, 2] : [1, 1, 1, 1, 1, 1]);
+  });
+}
+
+test('a scheduled slot hidden during capability recovery does not block ordinary Bot turns', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId, {}, '1 16 * * WED');
+  now = schedule.nextRunAt;
+  await scheduleHeartbeat(true);
+  await runScheduling();
+  const [queued] = await listScheduled();
+  await scheduleHeartbeat('unknown');
+  const message = await execute('submit', { ...submit(), messageId: 'message_during_probe',
+    changeId: 'change_during_probe', text: 'What should I pack for the train?' }, member);
+  const taskId = message.tasks[0].taskId;
+  const grant = await execute('startTask', { ...host, taskId });
+  assert.equal(grant.execute, true);
+  assert.equal((await taskData(queued.taskId)).state, 'queued');
+});
+
+test('a quota-blocked replacement preserves the most recent task that already paid for admission', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  await db.doc(`teams/${teamId}/sharedBots/sharedbot_01`).update({ quotas: { team: 2, member: 2, bot: 2 } });
+  now = schedule.nextRunAt;
+  await runScheduling();
+  const [queued] = await listScheduled();
+
+  now += scheduleMinute;
+  await scheduleHeartbeat(true);
+  await assert.rejects(execute('prepareTask', { ...host, taskId: queued.taskId }), { code: 'SOURCE_CHANGED' });
+  await runScheduling();
+  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+  const [retained] = await listScheduled();
+  assert.equal(retained.taskId, queued.taskId);
+  const staged = await execute('prepareTask', { ...host, taskId: retained.taskId });
+  const claim = await execute('startTask', { ...host, taskId: retained.taskId,
+    expectedLastChangeSeq: staged.sourceLastChangeSeq, expectedMessageSeq: staged.messageSeq });
+  assert.equal(claim.execute, true);
+  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+});
+
 for (const inThread of [false, true]) {
   test('scheduled channel delivery uses its original ' + (inThread ? 'post thread' : 'top-level feed'), options, async () => {
     const chat = 'channel_schedules', messages = new TeamMessagesStore(db, () => now);
@@ -147,6 +376,34 @@ test('a host without schedule support still handles ordinary messages and explai
   assert.equal(grant.scheduleManagement, undefined);
   await assert.rejects(execute('hostChatSchedule', { ...host, taskId: grant.task.taskId, permitId: grant.permitId,
     logicalStepId: 'old-host', action: 'list' }), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
+});
+
+test('host schedule queries use live permit and requester authority without writing a receipt or task', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  const unrelated = planRef('another_bot_schedule');
+  await unrelated.set({ ...(await planRef(schedule.id).get()).data(), id: unrelated.id, sharedBotId: 'sharedbot_other' });
+  const grant = await start({ ...submit(), text: '列出定时任务' });
+  const { taskId } = grant.task;
+  const selection = { ...host, taskId, permitId: grant.permitId, action: 'list' };
+  const listId = 'same_schedule_query';
+  const query = (fields = {}) => execute('hostChatSchedule', { ...selection, ...fields }, owner, listId);
+  const ref = taskRef(taskId), task = await ref.get();
+  const receipts = db.doc(`teams/${teamId}`).collection('executionReceipts');
+  const receiptCount = (await receipts.count().get()).data().count;
+
+  const { schedules } = await query();
+  assert.deepEqual(schedules.map(row => [row.id, row.prompt]), [[schedule.id, '']]);
+  const detail = await query({ scheduleId: schedule.id });
+  assert.deepEqual(detail.schedules.map(row => [row.id, row.prompt]), [[schedule.id, schedule.prompt]]);
+  assert.deepEqual((await query({ scheduleId: unrelated.id })).schedules, []);
+  const memberDetail = await execute('listChatSchedules', { conversationId, scheduleId: schedule.id }, member);
+  assert.deepEqual(memberDetail.schedules.map(row => [row.id, row.prompt]), [[schedule.id, schedule.prompt]]);
+  assert.ok((await ref.get()).updateTime.isEqual(task.updateTime));
+  assert.equal((await receipts.count().get()).data().count, receiptCount);
+  await assert.rejects(query({ permitId: 'incorrect_permit' }), { code: 'EXECUTION_PERMIT_REQUIRED' });
+  await db.doc(`teams/${teamId}/members/${member.uid}`).update({ generation: 2 });
+  await assert.rejects(query(), { code: 'TASK_REVOKED' });
 });
 
 test('channel visualization Bot publishes a typed artifact through its completion permit', options, async () => {

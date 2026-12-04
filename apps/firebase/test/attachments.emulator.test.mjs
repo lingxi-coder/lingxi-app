@@ -271,6 +271,13 @@ test('attachments: a file taken back, a recalled message and a member who left e
   const first = await upload(picture), second = await upload(notes, { name: 'notes.txt', mime: 'text/plain' });
   const sent = await send([first.uploadId, second.uploadId], { text: 'Two files' });
   assert.equal(sha(await download(first.uploadId, owner)), sha(picture));
+  const metadata = attachmentId => ({ attachmentId, index: 0, metadataOnly: true });
+  const cacheCheck = 'metadata_before_recall';
+  assert.deepEqual(await execute('readAttachmentParts', metadata(first.uploadId), owner, cacheCheck), {
+    attachmentId: first.uploadId, conversationId: chat, messageId: sent.messageId,
+    sha256: sha(picture), byteLength: picture.length,
+  });
+  await assert.rejects(execute('readAttachmentParts', metadata(first.uploadId), other), { code: 'CONVERSATION_REQUIRED' });
   // Only the sender takes a file back. The message records the change and access ends immediately.
   await assert.rejects(execute('revokeAttachment', { attachmentId: first.uploadId, changeId: 'change_revoke1' }, owner), { code: 'MESSAGE_AUTHOR_REQUIRED' });
   await assert.rejects(execute('revokeAttachment', { attachmentId: first.uploadId, changeId: 'change_revoke1' }, other), { code: 'CONVERSATION_REQUIRED' });
@@ -284,11 +291,13 @@ test('attachments: a file taken back, a recalled message and a member who left e
   assert.deepEqual([change.operation, change.messageId, change.actorUid, change.seq], ['edit', sent.messageId, member.uid, after.lastChangeSeq]);
   assert.equal((await uploadData(first.uploadId)).state, 'revoked');
   for (const reader of [owner, member]) await assert.rejects(execute('readAttachmentParts', { attachmentId: first.uploadId, index: 0 }, reader), { code: 'ATTACHMENT_REVOKED' });
+  await assert.rejects(execute('readAttachmentParts', metadata(first.uploadId), owner, cacheCheck), { code: 'ATTACHMENT_REVOKED' });
   assert.equal((await download(second.uploadId, owner)).toString(), 'notes');
   // Recalled through the service: its files go with it.
   await messages.execute(member, { action: 'mutate', teamId, generation: 1, conversationId: chat, messageId: sent.messageId, changeId: 'change_recall1', operation: 'recall', text: '' });
   assert.equal((await uploadData(second.uploadId)).state, 'revoked');
   await assert.rejects(execute('readAttachmentParts', { attachmentId: second.uploadId, index: 0 }, owner), { code: 'ATTACHMENT_REVOKED' });
+  await assert.rejects(execute('readAttachmentParts', metadata(second.uploadId), owner), { code: 'ATTACHMENT_REVOKED' });
   await sweepUploads(db, now);
   assert.deepEqual([await partCount(first.uploadId), await partCount(second.uploadId)], [0, 0]);
   // A member who was removed reads nothing more, with the id they already know; back in the team as a new member they are a reader again like for the messages.
@@ -296,6 +305,7 @@ test('attachments: a file taken back, a recalled message and a member who left e
   assert.equal(sha(await download(fourth.uploadId, member)), sha(picture));
   await teams.execute(owner, { action: 'remove', teamId, uid: member.uid, generation: 1 });
   await assert.rejects(execute('readAttachmentParts', { attachmentId: fourth.uploadId, index: 0 }, member), { code: 'MEMBERSHIP_REQUIRED' });
+  await assert.rejects(execute('readAttachmentParts', metadata(fourth.uploadId), member), { code: 'MEMBERSHIP_REQUIRED' });
   assert.equal((await messageData(kept.messageId)).attachments.length, 1);
 });
 

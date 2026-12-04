@@ -56,9 +56,16 @@ const scheduleFields = {
 };
 const changeSchedule = { action: z.enum(['update', 'pause', 'resume', 'cancel']),
   scheduleId: executionId, expectedRevision: positive, ...scheduleFields };
+const schedulePage = {
+  scheduleId: executionId.optional(),
+  after: z.string().regex(/^[0-9]{1,16}:[A-Za-z0-9_-]{8,64}$/u)
+    .refine(value => Number.isSafeInteger(Number(value.split(':', 1)[0]))).optional(),
+};
+const validSchedulePage = input => !input.scheduleId || (input.after === undefined && input.summary === undefined);
 const validScheduleChange = input => {
   const hasFields = Object.keys(scheduleFields).some(key => input[key] !== undefined);
-  if (input.action === 'list') return !input.scheduleId && input.expectedRevision === undefined && !hasFields;
+  if (input.action === 'list') return validSchedulePage(input) && input.expectedRevision === undefined && !hasFields;
+  if (input.after !== undefined) return false;
   if (input.action === 'create') return !input.scheduleId && input.expectedRevision === undefined && !!input.title && !!input.cron && !!input.prompt;
   return !!input.scheduleId && input.expectedRevision !== undefined && (input.action === 'update' ? hasFields : !hasFields);
 };
@@ -162,7 +169,7 @@ const payloads = {
   listSharedBots: z.object({}).strict(),
   pauseSharedBot: z.object({ sharedBotId: executionId, expectedRevision: positive }).strict(),
   deleteSharedBot: z.object({ sharedBotId: executionId, expectedRevision: positive }).strict(),
-  heartbeatDeployment: z.object({ ...host, ready: z.boolean(), healthReason: z.enum(['bot', 'runtime', 'model']).optional(), computer: botComputer.optional(), chatSchedules: z.literal(true).optional() }).strict()
+  heartbeatDeployment: z.object({ ...host, ready: z.boolean(), healthReason: z.enum(['bot', 'runtime', 'model']).optional(), computer: botComputer.optional(), chatSchedules: z.union([z.boolean(), z.literal('unknown')]).optional() }).strict()
     .refine(value => !value.ready || value.healthReason === undefined, 'Only an unhealthy deployment has a health reason'),
   activateDeployment: z.object({ deploymentId: executionId, hostId: executionId,
     expectedAccountEpoch: positive, newAccountEpoch: positive }).strict()
@@ -180,11 +187,13 @@ const payloads = {
   putUploadParts: z.object({ uploadId: executionId, index: partIndex, data: z.array(base64Part).min(1).max(attachmentLimits.writeParts) }).strict(),
   finalizeUpload: z.object({ uploadId: executionId }).strict(),
   cancelUpload: z.object({ uploadId: executionId }).strict(),
-  readAttachmentParts: z.object({ attachmentId: executionId, index: partIndex }).strict(),
+  readAttachmentParts: z.object({ attachmentId: executionId, index: partIndex, metadataOnly: z.literal(true).optional() })
+    .strict().refine(value => !value.metadataOnly || value.index === 0),
   revokeAttachment: z.object({ attachmentId: executionId, changeId: executionId, channelGeneration: positive.optional() }).strict(),
   publishChannelMessage: z.object({ ...host, ...thread, text, channelMode: z.enum(['chat', 'posts']) }).strict(),
   listHostTasks: z.object({ ...host, after: executionId.optional() }).strict(),
-  startTask: z.object({ ...host, ...task, expectedLastChangeSeq: cursor, permitNonce: permitNonce.optional() }).strict(),
+  startTask: z.object({ ...host, ...task, expectedLastChangeSeq: cursor, expectedMessageSeq: positive.optional(),
+    permitNonce: permitNonce.optional() }).strict(),
   prepareTask: z.object({ ...host, ...task }).strict(),
   validateTask: z.object({ ...host, ...task, permitId: executionId, expectedLastChangeSeq: cursor }).strict(),
   completeTask: z.object({ ...result,
@@ -254,11 +263,13 @@ const payloads = {
   cancelTask: z.object(task).strict(),
   getTask: z.object(task).strict(),
   listTasks: z.object({ conversationId: executionId.optional(), after: executionId.optional() }).strict(),
-  listChatSchedules: z.object({ ...thread, channelGeneration: positive.optional() }).strict(),
+  listChatSchedules: z.object({ ...thread, channelGeneration: positive.optional(), ...schedulePage, summary: z.literal(true).optional() })
+    .strict().refine(validSchedulePage),
   changeChatSchedule: z.object({ ...thread, channelGeneration: positive.optional(), ...changeSchedule }).strict().refine(validScheduleChange),
-  hostChatSchedule: z.object({ ...host, ...task, permitId: executionId, logicalStepId,
-    action: z.enum(['list', 'create', 'update', 'pause', 'resume', 'cancel']), scheduleId: executionId.optional(),
-    expectedRevision: positive.optional(), ...scheduleFields }).strict().refine(validScheduleChange),
+  hostChatSchedule: z.object({ ...host, ...task, permitId: executionId, logicalStepId: logicalStepId.optional(),
+    action: z.enum(['list', 'create', 'update', 'pause', 'resume', 'cancel']), ...schedulePage,
+    expectedRevision: positive.optional(), ...scheduleFields }).strict()
+    .refine(validScheduleChange).refine(value => value.action === 'list' || value.logicalStepId !== undefined),
   readArtifact: z.object({ artifactId: executionId, revision: positive.optional() }).strict(),
   listArtifactRevisions: z.object({ artifactId: executionId }).strict(),
   // A member's edit of a shared document. `expectedRevision` is the revision the edit was made from.

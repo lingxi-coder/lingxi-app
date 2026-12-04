@@ -4,7 +4,7 @@ import {SourceNoticePreview} from '../inbox/SourceNoticePreview';
 import type {InboxNoticeTarget} from '../inbox/contracts';
 import { NotificationsContext } from '../inbox/notification-context.js';
 import { durableReadFrontier,observeTranscript,type VisibleReadFrontier } from '../inbox/visibility.js';
-import { Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { canChannelSend } from './channel-settings';
 import { ChatTopbarHeader, ChatTopbarTarget, TopbarConnection } from './ChatTopbar';
 import { useTeamTasks } from './bot-runs.js';
@@ -31,7 +31,7 @@ import { ArtifactButton, BotRun } from './BotRunCards';
 import { VisualizationComposer } from './VisualizationComposer.js';
 import { VisualizationMessage } from './VisualizationMessage.js';
 import { AutoReplyDialog, autoReplyBots } from './AutoReplyDialog';
-import { ChatScheduleReceipt, ChatSchedulesDialog } from './ChatSchedulesDialog';
+import { ChatScheduleReceipt } from './ChatScheduleReceipt';
 import { BotScopeDialog, scopedBots } from './BotScopeDialog';
 import { TriageLogDialog } from './TriageLogDialog';
 import { useTriageReasons } from './triage-hooks.js';
@@ -43,6 +43,20 @@ import { buildStreamRows, formatClock, formatPostTime, placeTasks, visibleStart,
 import { Avatar, ConversationLead, Dialog, Icon, PopupMenu, TeamMark, platformNotice, useDocumentShown, useIsoLayoutEffect, type MenuItem, type RenderAvatar, type RenderMarkdown } from './ui';
 import { conversationLabel, unreadCount, type Identity, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
 import { intlTag, teamsText, useTeamsText } from './i18n.js';
+
+const ChatSchedulesContent = lazy(() => import('./ChatSchedulesDialog.js').then(module => ({ default: module.ChatSchedulesContent })));
+
+function ChatSchedulesDialog({ onClose, conversationTitle, ...props }: Parameters<typeof ChatSchedulesContent>[0] & {
+  conversationTitle: string; onClose(): void;
+}): ReactElement {
+  const t = useTeamsText(props.locale);
+  const key = JSON.stringify([props.scope.teamId, props.scope.generation, props.conversationId, props.channelGeneration, props.initialScheduleId]);
+  return <Dialog title={t('teams_chat_schedules')} subtitle={conversationTitle} closeLabel={t('common_close')} onClose={onClose}>
+    <Suspense fallback={<div className="tw-form tw-schedules"><p role="status">{t('teams_loading')}</p></div>}>
+      <ChatSchedulesContent key={key} {...props} />
+    </Suspense>
+  </Dialog>;
+}
 
 /**
  * A friend chat (D9) uses a pair team and the friend's profile in its header. A friendship's Bot DM (D22) uses the regular Teams header.
@@ -150,11 +164,13 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
       renderMarkdown={props.renderMarkdown} onReturn={() => setDismissed(token)}
       renderChatSchedule={canOpenSchedule ? (id, onClose) => {
         const { channelGeneration } = channelWriteScope(conversation, uid);
-        return <ChatSchedulesDialog key={channelGeneration} api={props.workspace.api} scope={{ teamId: team.id, generation: team.generation }}
-          conversation={{ id: conversation.id, title: conversationLabel(conversation, snapshot.directory, uid, { bots: snapshot.bots, locale }) }}
+        const botsById = new Map(snapshot.bots.map(bot => [bot.sharedBotId, bot]));
+        const membersById = new Map(snapshot.directory.map(member => [member.uid, member]));
+        return <ChatSchedulesDialog api={props.workspace.api} scope={{ teamId: team.id, generation: team.generation }}
+          conversationId={conversation.id} conversationTitle={conversationLabel(conversation, snapshot.directory, uid, { bots: snapshot.bots, locale })}
           channelGeneration={channelGeneration} initialScheduleId={id}
-          botName={id => snapshot.bots.find(bot => bot.sharedBotId === id)?.name || t('teams_bot_tag')}
-          creatorName={id => snapshot.directory.find(member => member.uid === id)?.displayName || (id === uid ? t('teams_you') : t('teams_member'))}
+          botName={id => botsById.get(id)?.name || t('teams_bot_tag')}
+          creatorName={id => membersById.get(id)?.displayName || (id === uid ? t('teams_you') : t('teams_member'))}
           locale={locale} onClose={onClose} />;
       } : undefined} />;
   }
@@ -938,10 +954,10 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       locale={locale} participantName={uid => snapshot.directory.find(member => member.uid === uid)?.displayName
         || (uid === snapshot.uid ? t('teams_you') : uid)} />}
     {autoReplyOpen ? <AutoReplyDialog workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} onClose={() => setAutoReplyOpen(false)} /> : null}
-    {scheduleAvailable && schedules ? <ChatSchedulesDialog key={scheduleChannelGeneration}
-      api={workspace.api} scope={scope} conversation={{ id: conversation.id, title: label }}
+    {scheduleAvailable && schedules ? <ChatSchedulesDialog
+      api={workspace.api} scope={scope} conversationId={conversation.id} conversationTitle={label}
       channelGeneration={scheduleChannelGeneration} initialScheduleId={schedules.id}
-      botName={id => botIdentity(id).name} creatorName={nameOf} locale={locale} onClose={() => setSchedules(undefined)} /> : null}
+      botName={id => botsById.get(id)?.name || t('teams_bot_tag')} creatorName={nameOf} locale={locale} onClose={() => setSchedules(undefined)} /> : null}
     {botScopeOpen ? <BotScopeDialog workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} onClose={() => setBotScopeOpen(false)} /> : null}
     {triageOpen && logBots.length ? <TriageLogDialog api={workspace.api} scope={scope} bots={logBots} conversation={{ id: conversation.id, title: label }} locale={locale} onClose={() => setTriageOpen(false)}
       onDenied={id => setTriageDenied(old => [...old, id])} /> : null}

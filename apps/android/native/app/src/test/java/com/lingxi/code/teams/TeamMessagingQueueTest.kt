@@ -75,6 +75,53 @@ class TeamMessagingQueueTest {
         }
     }
 
+    @Test fun chatScheduleSummariesPageAndAnOlderReceiptFetchesFullDetailsDirectly() = runBlocking {
+        Harness(bot = true).use { h ->
+            h.start()
+            val scope = TeamChatScheduleScope(CHAT, null)
+            val first = h.model.listChatSchedules(scope)
+            assertEquals(listOf(SCHEDULE), first.schedules.map { it.id })
+            assertEquals("", first.schedules.single().details.prompt)
+            val linked = h.model.readChatSchedule(scope, OLDER_SCHEDULE)
+            assertEquals(OLDER_SCHEDULE, linked?.id)
+            assertEquals("Full schedule prompt", linked?.details?.prompt)
+            val second = h.model.listChatSchedules(scope, requireNotNull(first.nextCursor))
+            assertEquals(listOf(OLDER_SCHEDULE), second.schedules.map { it.id })
+            assertNull(second.nextCursor)
+            assertNull(h.model.readChatSchedule(scope, "missing_schedule"))
+
+            val payloads = h.asked.map { it.getJSONObject("payload") }
+            assertEquals(listOf("conversationId", "summary"), payloads[0].keys().asSequence().sorted().toList())
+            assertEquals(setOf("conversationId", "scheduleId"), payloads[1].keys().asSequence().toSet())
+            assertEquals(true, payloads[2].getBoolean("summary"))
+            assertEquals(first.nextCursor, payloads[2].getString("after"))
+        }
+    }
+
+    @Test fun retryingAnUnknownScheduleChangeSendsTheSameCommandAndPatchesOnlyThatRow() = runBlocking {
+        Harness(bot = true).use { h ->
+            h.start()
+            val scope = TeamChatScheduleScope(CHAT, null)
+            val page = h.model.listChatSchedules(scope)
+            val row = page.schedules.single()
+            h.busy["changeChatSchedule"] = 1
+            val failure = runCatching { h.model.changeChatSchedule(scope, row, TeamChatScheduleAction.Pause) }.exceptionOrNull()
+            assertEquals("SERVICE_UNAVAILABLE", (failure as? TeamMessageFailure)?.code)
+            val updated = h.model.changeChatSchedule(scope, row, TeamChatScheduleAction.Pause)
+            val retried = h.asked.last()
+            assertEquals(h.refused.single().getString("commandId"), retried.getString("commandId"))
+            val patched = page.replace(updated)
+            assertEquals("paused", patched.schedules.single().status)
+            assertEquals(2L, patched.schedules.single().revision)
+            assertEquals("", patched.schedules.single().details.prompt)
+            assertEquals(page.nextCursor, patched.nextCursor)
+            assertEquals(listOf("listChatSchedules", "changeChatSchedule"), h.asked.map { it.getString("action") })
+
+            h.model.changeChatSchedule(scope, updated, TeamChatScheduleAction.Resume)
+            assertNotEquals(retried.getString("commandId"), h.asked.last().getString("commandId"))
+        }
+    }
+
     @Test fun acceptedMessageStaysInItsConversationUntilFirestoreDeliversTheOwnRow() = runBlocking {
         Harness(secondConversation = true).use { h ->
             h.start()
@@ -620,6 +667,27 @@ class TeamMessagingQueueTest {
                 val result = if (refusal != null) JSONObject().put("error", JSONObject().put("code", refusal)) else when (input.getString("action")) {
                     "listSharedBots" -> JSONObject().put("bots", JSONArray().also { if (bot) it.put(botProjection ?: botCard()) })
                     "listTasks" -> JSONObject().put("tasks", JSONArray()).put("next", JSONObject.NULL)
+                    "listChatSchedules" -> {
+                        asked += input
+                        val p = input.getJSONObject("payload")
+                        val id = p.optString("scheduleId")
+                        val rows = JSONArray()
+                        when {
+                            id == OLDER_SCHEDULE -> rows.put(scheduleRow(id))
+                            id.isNotEmpty() -> Unit
+                            p.has("after") -> rows.put(scheduleRow(OLDER_SCHEDULE).put("prompt", ""))
+                            else -> rows.put(scheduleRow(SCHEDULE).put("prompt", ""))
+                        }
+                        JSONObject().put("schedules", rows).put("nextCursor",
+                            if (id.isEmpty() && !p.has("after")) "120:$SCHEDULE" else JSONObject.NULL)
+                    }
+                    "changeChatSchedule" -> {
+                        asked += input
+                        val p = input.getJSONObject("payload")
+                        JSONObject().put("schedule", scheduleRow(p.getString("scheduleId"))
+                            .put("status", if (p.getString("action") == "pause") "paused" else "active")
+                            .put("revision", p.getLong("expectedRevision") + 1))
+                    }
                     "cancelTask" -> { asked += input; JSONObject().put("taskId", TASK).put("state", "cancelled") }
                     "getTask" -> { asked += input; JSONObject("""{"taskId":"$TASK","conversationId":"$primaryId","sharedBotId":"$BOT","requester":{"uid":"$MEMBER","generation":$GENERATION},"state":"cancelled","createdAt":1,"deadline":2,"replyId":null,"artifactId":null}""") }
                     "mutate", "submit", "answerWait" -> {
@@ -682,6 +750,10 @@ class TeamMessagingQueueTest {
             } } catch (error: SocketException) { if (!server.isClosed) throw error } }
             model = TeamMessagingModel(scope, directory, "http://127.0.0.1:${server.localPort}", auth, db)
         }
+
+        private fun scheduleRow(id: String) = JSONObject("""{"id":"$id","sharedBotId":"$BOT","conversationId":"$primaryId",
+            "title":"Schedule","prompt":"Full schedule prompt","cron":"0 9 * * *","timeZone":"UTC","status":"active",
+            "revision":1,"canManage":true,"canDisable":true}""")
 
         suspend fun start() {
             withContext(dispatcher) {
@@ -776,6 +848,8 @@ class TeamMessagingQueueTest {
         private const val CHAT = "chat_test01"
         private const val OTHER_CHAT = "chat_test02"
         private const val BOT = "sharedbot_01"
+        private const val SCHEDULE = "schedule_001"
+        private const val OLDER_SCHEDULE = "schedule_000"
         private const val GENERATION = 7L
         private const val TASK = "task_test01"
         private const val UPLOAD = "upload_test01"

@@ -361,7 +361,16 @@ internal object TeamExecutionContract {
                 if ((p.opt("decision") as? String) !in setOf("approve", "deny")) fail()
             }
             "listTasks" -> { shape(emptySet(), setOf("conversationId", "after")); p.keysSet().forEach(::requireId) }
-            "listChatSchedules" -> { shape(setOf("conversationId"), setOf("channelGeneration")); requireId("conversationId") }
+            "listChatSchedules" -> {
+                shape(setOf("conversationId"), setOf("channelGeneration", "after", "summary", "scheduleId"))
+                requireId("conversationId")
+                if (p.has("scheduleId")) {
+                    requireId("scheduleId")
+                    if (p.has("after") || p.has("summary")) fail()
+                }
+                if (p.has("after") && !validTeamScheduleCursor(p.opt("after"))) fail()
+                if (p.has("summary") && p.opt("summary") != true) fail()
+            }
             "changeChatSchedule" -> {
                 val action = p.opt("action") as? String ?: fail()
                 if (TeamChatScheduleAction.entries.none { it.wireValue == action }) fail()

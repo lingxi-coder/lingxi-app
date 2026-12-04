@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { InboxNoticeTarget } from './contracts.js';
 import type { MessageAttachment } from '../teams/attachments.js';
-import { ChatScheduleReceipt } from '../teams/ChatSchedulesDialog.js';
+import { ChatScheduleReceipt } from '../teams/ChatScheduleReceipt.js';
 import { executionCommand, type TeamTaskView } from '../teams/execution.js';
 import { readHeldReplies } from '../teams/held-replies.js';
 import { serviceCommand, type HostedServicesApi } from '../teams/hosted-service.js';

@@ -38,6 +38,9 @@ const withFormats = (fields: Record<string, Check>): Check => v => shape({ ...fi
   && record(v) && (v.formats === undefined || validMessageFormats(v.text, v.formats));
 const timeZone: Check = v => typeof v === 'string' && v.length <= 128 && /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/u.test(v);
 const scheduleScope = { conversationId: id, channelGeneration: optional(positive) };
+const scheduleAfter: Check = v => typeof v === 'string' && /^[0-9]{1,16}:[A-Za-z0-9_-]{8,64}$/u.test(v)
+  && Number.isSafeInteger(Number(v.split(':', 1)[0]));
+const trueFlag: Check = value => value === true;
 const scheduleText = (max: number): Check => v => typeof v === 'string' && v.trim().length > 0 && bytes(v.trim()) <= max && !v.includes('\0');
 const bool: Check = v => typeof v === 'boolean';
 // A Local App id and a dataset id, as the service accepts them. A dataset appears once: a grant names it by its id alone.
@@ -64,7 +67,8 @@ const payloads: Record<string, Check> = {
   // Text for Bots, files, or both: a message with neither is an ordinary message and is not a command.
   submit: v => withFormats({ channelGeneration: optional(positive), channelMode: optional(v => v === 'chat' || v === 'posts'), conversationId: id, messageId: id, changeId: id, text: t => typeof t === 'string' && bytes(t) <= 8192, targets: list(id, 0, 8), replyTo: optional(id), attachments: optional(list(id, 1, 5)), mentionEntities: optional(list(isMentionEntity, 0, MAX_MEMBER_MENTIONS)), timeZone: optional(timeZone) })(v)
     && record(v) && (v.attachments !== undefined || ((v.targets as unknown[]).length >= 1 && (v.text as string).length >= 1)),
-  listChatSchedules: shape(scheduleScope),
+  listChatSchedules: v => shape({ ...scheduleScope, after: optional(scheduleAfter), summary: optional(trueFlag), scheduleId: optional(id) })(v)
+    && record(v) && (!v.scheduleId || (v.after === undefined && v.summary === undefined)),
   changeChatSchedule: v => shape({ ...scheduleScope, scheduleId: id, expectedRevision: positive,
     action: oneOf('update', 'pause', 'resume', 'cancel'), title: optional(v => typeof v === 'string' && v.trim().length >= 1 && v.trim().length <= 120 && !v.includes('\0')),
     prompt: optional(scheduleText(8192)), cron: optional(scheduleText(160)), timeZone: optional(timeZone) })(v)
@@ -74,7 +78,8 @@ const payloads: Record<string, Check> = {
   putUploadParts: shape({ uploadId: id, index: partIndex, data: uploadPage }),
   finalizeUpload: shape({ uploadId: id }),
   cancelUpload: shape({ uploadId: id }),
-  readAttachmentParts: shape({ attachmentId: id, index: partIndex }),
+  readAttachmentParts: v => shape({ attachmentId: id, index: partIndex, metadataOnly: optional(trueFlag) })(v)
+    && record(v) && (!v.metadataOnly || v.index === 0),
   revokeAttachment: shape({ channelGeneration: optional(positive), attachmentId: id, changeId: id }),
   pauseSharedBot: shape({ sharedBotId: id, expectedRevision: positive }),
   deleteSharedBot: shape({ sharedBotId: id, expectedRevision: positive }),

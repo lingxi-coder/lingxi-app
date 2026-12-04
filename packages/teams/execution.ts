@@ -209,14 +209,18 @@ export interface ChatSchedule extends ChatScheduleFields {
   canManage: boolean; canDisable: boolean;
 }
 export interface ChatScheduleScope { conversationId: string; channelGeneration?: number }
+export interface ChatScheduleQuery extends ChatScheduleScope {
+  after?: string; summary?: true; scheduleId?: string;
+}
 export type ChatScheduleChange = ChatScheduleScope & Partial<ChatScheduleFields> & {
   scheduleId: string; expectedRevision: number; action: 'update' | 'pause' | 'resume' | 'cancel';
 };
 export interface HostChatSchedulePayload extends Partial<ChatScheduleFields> {
-  deploymentId: string; hostId: string; accountEpoch: number; taskId: string; permitId: string; logicalStepId: string;
+  deploymentId: string; hostId: string; accountEpoch: number; taskId: string; permitId: string; logicalStepId?: string;
   action: 'list' | 'create' | ChatScheduleChange['action']; scheduleId?: string; expectedRevision?: number;
+  after?: string;
 }
-export interface ChatScheduleListResult { schedules: ChatSchedule[] }
+export interface ChatScheduleListResult { schedules: ChatSchedule[]; nextCursor?: string | null }
 export interface ChatScheduleChangeResult { schedule: ChatSchedule }
 export type HostChatScheduleResult = ChatScheduleListResult | ChatScheduleChangeResult;
 export interface MemberExecutionPayloads {
@@ -224,14 +228,14 @@ export interface MemberExecutionPayloads {
   createConversation: { conversationId: string; kind: 'bot_dm' | 'group' | 'channel'; title: string; participantUids: string[]; sharedBotIds: string[] };
   /** A message that asks Bots, carries files (`attachments`: checked uploads of this sender for this conversation), or both. */
   submit: { channelGeneration?: number; channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[]; timeZone?: string };
-  listChatSchedules: ChatScheduleScope;
+  listChatSchedules: ChatScheduleQuery;
   changeChatSchedule: ChatScheduleChange;
   createUpload: { channelGeneration?: number; conversationId: string; uploadId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string };
   putUploadParts: { uploadId: string; index: number; data: string[] };
   finalizeUpload: { uploadId: string };
   /** Take a file out of an unsent message. */
   cancelUpload: { uploadId: string };
-  readAttachmentParts: { attachmentId: string; index: number };
+  readAttachmentParts: { attachmentId: string; index: number; metadataOnly?: true };
   /** The sender takes a file back out of a sent message. */
   revokeAttachment: { channelGeneration?: number; attachmentId: string; changeId: string };
   pauseSharedBot: { sharedBotId: string; expectedRevision: number };

@@ -222,7 +222,10 @@ internal fun dayLabelText(kind: DayKind, atMs: Long): String {
 }
 
 internal fun formatDate(atMs: Long, zone: ZoneId, locale: Locale, skeleton: String): String =
-    DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, skeleton), locale).withZone(zone).format(Instant.ofEpochMilli(atMs))
+    teamDateTimeFormatter(zone, locale, skeleton).format(Instant.ofEpochMilli(atMs))
+
+internal fun teamDateTimeFormatter(zone: ZoneId, locale: Locale, skeleton: String): DateTimeFormatter =
+    DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, skeleton), locale).withZone(zone)
 
 @Composable
 internal fun TeamsConnectionMenu(error: String?, offline: Boolean, onReconnect: () -> Unit, onMarkRead: (() -> Unit)? = null,

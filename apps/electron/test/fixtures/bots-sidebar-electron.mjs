@@ -190,6 +190,12 @@ try {
     return { navX: nav.x, navY: nav.y, titleX: title.x, titleY: title.y, cardX: x, cardWidth: width, padding: getComputedStyle(card).padding };
   })()`);
   await wait(`document.querySelector('.bots-general-group')`);
+  assert.equal(await run(`(() => {
+    const panel = document.querySelector('.bots-tabpanel').getBoundingClientRect();
+    const footer = document.querySelector('.bots-savebar').getBoundingClientRect();
+    const description = document.querySelector('.bots-general-group textarea').getBoundingClientRect();
+    return footer.top >= panel.bottom - 1 && description.height < 140;
+  })()`), true, 'the description fits its configured rows and Save stays below the scroll area');
   const general = await layout();
   await selectSettingsTab('Tasks');
   await wait(`document.querySelectorAll('.bots-task').length === 16`);

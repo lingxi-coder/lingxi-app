@@ -46,12 +46,23 @@ export function SettingsLayout<Id extends string>({ label, sections, active, onS
 }) {
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
+  const navigation = useRef<HTMLElement>(null);
   useIsoLayoutEffect(() => {
     if (inDialog && content.current) content.current.scrollTop = 0;
   }, [active.id, inDialog]);
+  useIsoLayoutEffect(() => {
+    const nav = navigation.current;
+    if (!inDialog || !nav) return;
+    const revealCurrent = () => nav.querySelector('[aria-current="page"]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    revealCurrent();
+    const observer = new ResizeObserver(revealCurrent);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [active.id, inDialog]);
   return <div className="tw-settings-layout">
     {tabs ? <PanelTabs label={label} items={sections} active={active.id} onSelect={onSelect} vertical={vertical} id={id} className="tw-settings-nav" />
-      : <nav className="tw-settings-nav" aria-label={label}>
+      : <nav ref={navigation} className="tw-settings-nav" aria-label={label}>
       {inDialog ? null : <p>{label}</p>}
       {sections.map(item => <button key={item.id} type="button" aria-current={active.id === item.id ? 'page' : undefined}
         onClick={() => onSelect(item.id)}><Icon name={item.icon} />{item.text}</button>)}

@@ -184,9 +184,10 @@ export function ChoiceSelect({
       }}
       style={{ position: 'fixed', zIndex: 100, left: position.left, top: position.top, width: position.width,
         maxHeight: position.height, display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
-        padding: 4, borderRadius: 9, border: `1px solid ${t.border}`, background: t.surface, color: t.text,
-        colorScheme: t.dark ? 'dark' : 'light', '--settings-accent': t.accent,
-        boxShadow: '0 8px 28px rgba(0,0,0,.18)' } as CSSProperties}>
+        borderColor: t.border, color: t.text, colorScheme: t.dark ? 'dark' : 'light',
+        '--settings-popup-surface': t.surface, '--settings-popup-hover': t.surfaceHover,
+        '--settings-popup-selection': t.surfaceActive,
+      } as CSSProperties}>
       <input ref={search} value={query} placeholder={tr('desktop_settings_daab6f95a0')} aria-label={tr('composer_search_models_description')}
         role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={id}
         aria-activedescendant={options.length ? `${id}-${Math.min(active, options.length - 1)}` : undefined}
@@ -195,10 +196,8 @@ export function ChoiceSelect({
       <div id={id} role="listbox" aria-label={placeholder} style={{ overflowY: 'auto', minHeight: 0, overscrollBehavior: 'contain' }}>
       {!options.length && <div role="status" style={{ padding: 12, color: t.text3, fontSize: 13 }}>{tr('composer_no_matching_models')}</div>}
       {options.map((option, index) => <div key={option.key} id={`${id}-${index}`} role="option"
-        aria-selected={option.key === current} data-option-index={index}
-        onMouseDown={(event) => event.preventDefault()} onClick={() => pick(index)}
-        style={{ minHeight: 32, display: 'flex', alignItems: 'center', padding: '5px 8px', boxSizing: 'border-box',
-          fontSize: 13, borderRadius: 5, background: active === index ? t.surfaceActive : 'transparent', cursor: 'pointer' }}>
+        aria-selected={option.key === current} data-option-index={index} data-highlighted={active === index || undefined}
+        onMouseDown={(event) => event.preventDefault()} onClick={() => pick(index)}>
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{option.label}</span>
       </div>)}
       </div>

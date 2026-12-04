@@ -618,7 +618,7 @@ test('a way out of unsaved edits comes up as the question whether to give them u
 test('while another chat is opening the Bot\'s chats cannot be started', async () => {
   const bots = await pageBots({ kind: 'detail', botId: 'a' }, [bot({ botId: 'a', name: 'Alpha' })]);
   const html = render(React.createElement(Bots, { visible: true, bots, api: {} as BotsApi, bridge: bridgeStub([], { sessionLoading: true }), onOpenChat: noop, onNewRoutine: noop, onOpenRoutine: noop }));
-  assert.match(html, /<button type="button" data-variant="primary" disabled="">New chat<\/button>/);
+  assert.match(html, /<button type="button" [^>]*disabled="">New chat<\/button>/);
 });
 
 test('the page shows the form that makes a Bot when asked to', async () => {

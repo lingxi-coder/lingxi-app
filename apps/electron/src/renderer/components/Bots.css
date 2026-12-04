@@ -70,40 +70,52 @@
 .bots-page button.bots-detail-delete { border-color: transparent; }
 
 .bots-settings-layout { display: grid; flex: 1; min-width: 0; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
-.bots-settings-nav { min-width: 0; padding: .5rem .75rem 0; background: var(--tw-sidebar-bg); }
+.bots-settings-nav {
+  min-width: 0;
+  padding: .625rem;
+  border-block-end: 1px solid var(--tw-line);
+  background: var(--tw-settings-rail);
+}
 .bots-settings-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
-.bots-detail-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
-.bots-tabs { display: flex; gap: .25rem; min-width: 0; overflow-x: auto; overscroll-behavior-inline: contain; padding-block-end: .375rem; }
+.bots-detail-actions { display: flex; flex-wrap: wrap; gap: .25rem; }
+.bots-page .bots-detail-actions button { min-block-size: 2rem; padding: .3125rem .625rem; }
+.bots-page .bots-detail-actions button:focus-visible { background: var(--tw-settings-focus); }
+.bots-tabs { display: flex; gap: .1875rem; min-width: 0; overflow-x: auto; overscroll-behavior-inline: contain; }
 .bots-page .bots-tabs button {
-  display: flex; align-items: center; gap: .5rem; flex: none; min-block-size: 2.25rem; padding: .5rem .625rem;
-  border: 0; border-radius: .5rem; color: var(--bots-muted); font-size: .8125rem; font-weight: 550; line-height: 1.35; text-align: start; white-space: nowrap;
+  display: flex; align-items: center; gap: .5rem; justify-content: flex-start; flex: none; min-block-size: 2.25rem; padding: .4375rem .625rem;
+  border: 0; border-radius: .625rem; color: var(--bots-muted); font-size: .8125rem; font-weight: 550; line-height: 1.35; text-align: start; white-space: nowrap;
   transition: none;
 }
 .bots-tab-icon { display: inline-flex; flex: none; }
-.bots-page .bots-tabs button[aria-selected='true'] { color: var(--bots-text); background: var(--bots-surface-hover); }
-.bots-tabs button[aria-selected='true'] .bots-tab-icon { color: inherit; }
-.bots-page .bots-tabs button:focus-visible { outline: none; color: var(--bots-text); background: var(--bots-surface-hover); }
+.bots-page .bots-tabs button[aria-selected='true'] { color: var(--tw-accent-text); background: var(--tw-settings-selection); }
+.bots-page .bots-tabs button:focus-visible { color: var(--tw-fg); background: var(--tw-settings-focus); }
+.bots-page .bots-tabs button[aria-selected='true']:focus-visible {
+  color: var(--tw-accent-text);
+  background: color-mix(in srgb, var(--tw-accent) 16%, var(--tw-settings-focus));
+}
+.bots-settings-dialog :is(input, select, textarea):focus-visible { background: var(--bots-surface-hover); }
 
 @container teams-settings-dialog (min-width: 46rem) {
-  .bots-settings-layout { grid-template: minmax(0, 1fr) / 13.75rem minmax(0, 1fr); }
-  .bots-settings-nav { padding: .75rem; overflow: auto; border-inline-end: 1px solid var(--tw-line); }
+  .bots-settings-layout { grid-template: minmax(0, 1fr) / var(--tw-settings-rail-width) minmax(0, 1fr); }
+  .bots-settings-nav { overflow: auto; overscroll-behavior: contain; border-block-end: 0; border-inline-end: 1px solid var(--tw-line); }
   .bots-tabs { flex-direction: column; padding: 0; overflow: visible; }
   .bots-page .bots-tabs button { white-space: normal; }
   .bots-tabs button[data-section-start] { margin-block-start: .5rem; }
 }
 
+.bots-settings-content { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
 .bots-tabpanel {
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
-  padding: 1.375rem clamp(1rem, 4cqi, 2rem) 1.75rem;
+  padding: 1.25rem var(--tw-settings-inset) 1.75rem;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
 .bots-tabpanel > * { flex-shrink: 0; }
-.bots-page .bots-detail-section-title { margin: 0; font-size: 1.5rem; line-height: 1.2; font-weight: 620; letter-spacing: -.028em; }
+.bots-page .bots-detail-section-title { margin: 0; font-size: 1.375rem; line-height: 1.15; font-weight: 640; letter-spacing: -.024em; }
 /* How many folder requests wait, at the end of the Folders tab. */
 .bots-tab-badge { display: inline-block; min-width: 16px; margin-inline-start: auto; padding: 0 5px; border-radius: 8px; background: var(--bots-warn); color: var(--bots-background); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; }
 .bots-requests { display: flex; flex-direction: column; gap: 10px; }
@@ -115,7 +127,7 @@
 .bots-label { font-weight: 560; padding: 0; }
 .bots-detail .bots-general-fields { gap: 14px; width: 100%; }
 .bots-general-group { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
-.bots-tabpanel :is(.bots-fields, .bots-savebar) { max-width: none; }
+.bots-tabpanel .bots-fields { max-width: none; }
 .bots-tabpanel :is(.bots-settings-card, .bots-general-group, .bots-market-card),
 .bots-tabpanel > :is(.bots-panel, .bots-requests, .bots-fields:not(.bots-general-fields)) {
   min-inline-size: 0;
@@ -124,8 +136,7 @@
   border-radius: .875rem;
   background: color-mix(in srgb, var(--bots-surface-hover) 45%, var(--bots-background));
 }
-.bots-detail .bots-general-group .bots-label { font-weight: 600; }
-.bots-detail .bots-general-group :is(input, textarea, select):focus-visible { outline: none; background: var(--bots-surface-hover); }
+.bots-tabpanel .bots-general-group .bots-label { font-weight: 600; }
 .bots-page input, .bots-page textarea, .bots-page select { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; font-size: 13px; color: inherit; background: var(--bots-surface); border: 1px solid var(--bots-border); border-radius: 9px; padding: 9px 11px; }
 .bots-page textarea { resize: vertical; line-height: 1.55; }
 .bots-page .bots-persona, .bots-page .bots-memory-text { font-family: ui-monospace, monospace; font-size: 12px; }
@@ -260,6 +271,7 @@
 .bots-market-card h3[tabindex]:focus-visible { color: var(--bots-accent); }
 
 .bots-savebar { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; max-width: 720px; padding: 14px 0; background: var(--bots-background); border-top: 1px solid var(--bots-line); }
+.bots-settings-content > .bots-savebar { position: static; max-width: none; padding: .625rem var(--tw-settings-inset); }
 .bots-save-status { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .tw-dialog.bots-prompt {
   --dialog-text: var(--tw-fg);
@@ -290,6 +302,10 @@
 .bots-dialog-body button { font: inherit; font-size: 12px; cursor: pointer; color: var(--dialog-text); border: 1px solid var(--dialog-border); background: transparent; border-radius: 8px; padding: 5px 10px; }
 .bots-dialog-body button:disabled { opacity: .55; cursor: default; }
 
+@media (pointer: coarse) {
+  .bots-page .bots-tabs button { min-block-size: 2.75rem; }
+}
+
 @media (max-width: 640px) {
   .bots-folder-path { grid-column: 1 / -1; }
   .bots-folder-chat { grid-column: 1 / -1; justify-self: start; }
@@ -300,7 +316,7 @@
 @media (prefers-contrast: more) {
   .bots-page .bots-card, .bots-row, .bots-viewer, .bots-folder-list li { border-color: var(--bots-text); }
   .bots-settings-dialog .bots-page--settings { --bots-settings-card-border: var(--bots-text); }
-  .bots-detail .bots-general-group :is(input, textarea, select):focus-visible, .bots-page .bots-tabs button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+  .bots-settings-dialog :is(input, textarea, select):focus-visible, .bots-page .bots-tabs button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
   .bots-page .bots-market :is(input, textarea, summary):focus-visible,
   .bots-page .bots-market .bots-market-option input:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 }

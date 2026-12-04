@@ -241,6 +241,19 @@ try {
     await setViewport(600, 575);
     assert.equal(await columns(), 1);
     await assertDialogCentered(settingsDialog);
+    assert.equal(await run(`(() => {
+      const popup = document.querySelector('${settingsDialog}');
+      const title = popup.querySelector('h1').getBoundingClientRect();
+      const close = popup.querySelector('button[aria-label="Close"]').getBoundingClientRect();
+      return close.right < title.left && getComputedStyle(popup.querySelector('.tw-dialog-panel')).transitionDuration === '0s';
+    })()`), true, 'the close control leads the title and reduced motion skips the opening fade');
+    await pickSettingsSection(teamSettings, 'Bots');
+    await wait(`(() => {
+      const rail = document.querySelector(${JSON.stringify(nav)});
+      const item = rail.querySelector('[aria-current="page"]').getBoundingClientRect();
+      const bounds = rail.getBoundingClientRect();
+      return getComputedStyle(rail).overflowX === 'auto' && item.left >= bounds.left - 1 && item.right <= bounds.right + 1;
+    })()`);
     await setViewport(1280, 850);
     await click(closeSettings);
     await wait(`document.activeElement === document.querySelector('${sidebar} .tw-switcher')`);
@@ -943,6 +956,7 @@ try {
       await wait(`document.querySelector('${settingsDialog}')`);
       await delay(500);
       await snap(`channel-overview-${theme}.png`);
+      await enterManagement(channelSettings, 'Manage channel');
       await pickSettingsSection(channelSettings, 'Posting');
       await snap(`teams-channel-settings-${theme}.png`);
       await click(closeSettings);

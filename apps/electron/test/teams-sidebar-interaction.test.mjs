@@ -39,6 +39,10 @@ test('Desktop opens Friend links from Private chats, excludes Team rows, and lin
   assert.equal((await runFixture({ LINGXI_TEST_COLLABORATION_ROUTING: '1' })).collaborationRouting, true);
 });
 
+test('the Desktop content topbar leaves space to drag between clickable controls', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_TOPBAR_DRAG: '1' })).topbarDrag, true);
+});
+
 async function runFixture(fixtureEnv = {}) {
   const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const fixtureRoot = join(root, 'test/fixtures');

@@ -1094,7 +1094,7 @@ export function App() {
             }}
             onOpenSettings={() => openSettings()}
             topbar={<>
-              {hasChatTopbar && <div ref={setChatTopbar} className="desktop-chat-topbar-slot no-drag" />}
+              {hasChatTopbar && <div ref={setChatTopbar} className="desktop-chat-topbar-slot" />}
               {page === 'scheduled' && <ScheduledTasksTopBar />}
               {page === 'apps' && <LocalAppsTopBar onOpenMarket={() => { void window.lingxi?.localApps?.marketBrowse().catch(error => setLocalAppNavigationError(error instanceof Error ? error.message : String(error))); }} />}
               {page === 'datasets' && <LocalAppsTopBar title={tr('apps_datasets')} />}

@@ -111,6 +111,38 @@ async function assertDialogCentered(selector = 'dialog.tw-dialog[open]') {
 }
 const result = {};
 try {
+  if (process.env.LINGXI_TEST_TOPBAR_DRAG === '1') {
+    await load('?saved=teams');
+    await configureFixtureWindow(win);
+    await setViewport(1280, 850);
+    await wait(`document.querySelector('${row('chan-general')}')`);
+    await click(row('chan-general'));
+    await wait(`document.querySelector('.desktop-chat-topbar-slot .tw-conv-identity-button') && document.querySelector('.desktop-chat-topbar-slot summary')`);
+    const topbarRegions = () => run(`(() => {
+      const topbar = document.querySelector('.desktop-chat-topbar-slot');
+      const title = topbar.querySelector('.tw-conv-identity-button').getBoundingClientRect();
+      const actions = topbar.querySelector('.tw-head-actions').getBoundingClientRect();
+      const region = element => getComputedStyle(element).getPropertyValue('-webkit-app-region');
+      return {
+        toolbar: region(topbar.closest('.desktop-window-toolbar')),
+        slot: region(topbar),
+        gap: actions.left - title.right,
+        controls: Array.from(topbar.querySelectorAll('button, summary'), region),
+      };
+    })()`);
+    const { toolbar, slot, gap, controls } = await topbarRegions();
+    assert.equal(toolbar, 'drag');
+    assert.notEqual(slot, 'no-drag', 'the content slot must not cancel the native toolbar drag region');
+    assert.ok(gap >= 24, 'the title button must leave room to grab the topbar');
+    assert.ok(controls.every(region => region === 'no-drag'), 'topbar controls must receive pointer input');
+    await setViewport(900, 700);
+    await run(`document.querySelector('.desktop-chat-topbar-slot .tw-conv-title h2').textContent = 'Project coordination and weekly delivery updates across teams'; void 0`);
+    assert.ok((await topbarRegions()).gap >= 24, 'a long title in a narrow window must still leave a drag area');
+    console.log(JSON.stringify({ topbarDrag: true }));
+    win.destroy(); app.exit(0);
+    return;
+  }
+
   if (process.env.LINGXI_TEST_COLLABORATION_ROUTING === '1') {
     await load('?inbox=1&friends=1&collaborationRouting=1');
     await configureFixtureWindow(win);

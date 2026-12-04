@@ -477,9 +477,9 @@
   font-weight: 400;
   color: var(--scheduled-muted);
 }
-.scheduled-detail-editing .scheduled-setup {
-  max-width: 780px;
-  margin: 0 auto;
+.scheduled-detail-editing {
+  container-type: inline-size;
+  scroll-padding-bottom: 64px;
 }
 .scheduled-history button {
   color: var(--scheduled-secondary);

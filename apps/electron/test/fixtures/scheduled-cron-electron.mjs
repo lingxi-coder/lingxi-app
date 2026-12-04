@@ -41,17 +41,32 @@ async function main() {
     await wait("Boolean(document.querySelector('.scheduled-suggestion'))");
     await run("[...document.querySelectorAll('.scheduled-suggestion')].find(b => b.textContent.includes('Weekly finances update')).click()");
     await wait("Boolean(document.querySelector('[aria-label=\"Editable task details\"]'))");
+    const wideColumns = await run(`(() => {
+      const [frequency, details] = [...document.querySelectorAll('.scheduled-setup-options')]
+        .map(group => group.getBoundingClientRect());
+      return frequency.top === details.top && frequency.right < details.left;
+    })()`);
+    if (!wideColumns) throw new Error('Frequency and Details must sit side by side in a wide editor');
     // A wide desktop window can still give this page a narrow pane.
-    await run(`document.querySelector('.scheduled-tasks').style.maxWidth = '600px'`);
+    await run(`Object.assign(document.querySelector('.scheduled-tasks').style, {maxWidth: '600px', maxHeight: '430px'})`);
     await delay(50);
     const narrowPane = await run(`(() => {
       const root = document.querySelector('.scheduled-tasks');
       const master = root.querySelector('.scheduled-master');
       const detail = root.querySelector('.scheduled-detail');
-      return getComputedStyle(master).display === 'none' && detail.getBoundingClientRect().right <= root.getBoundingClientRect().right + 1;
+      const [frequency, details] = [...detail.querySelectorAll('.scheduled-setup-options')]
+        .map(group => group.getBoundingClientRect());
+      const submit = detail.querySelector('.scheduled-setup-submit').getBoundingClientRect();
+      const pane = detail.getBoundingClientRect();
+      return getComputedStyle(master).display === 'none'
+        && pane.right <= root.getBoundingClientRect().right + 1
+        && detail.scrollWidth <= detail.clientWidth
+        && details.top > frequency.bottom
+        && detail.scrollHeight > detail.clientHeight
+        && submit.bottom <= pane.bottom && submit.top >= pane.top;
     })()`);
-    if (!narrowPane) throw new Error('Task editor must fit a narrow pane in a wide desktop window');
-    await run(`document.querySelector('.scheduled-tasks').style.maxWidth = ''`);
+    if (!narrowPane) throw new Error('The narrow editor must stack its sections and keep Create visible without horizontal scrolling');
+    await run(`Object.assign(document.querySelector('.scheduled-tasks').style, {maxWidth: '', maxHeight: ''})`);
     const picker = {};
     const clickLabel = async (label) => {
       await run(`document.querySelector('button[aria-label=${JSON.stringify(label)}]').click()`);

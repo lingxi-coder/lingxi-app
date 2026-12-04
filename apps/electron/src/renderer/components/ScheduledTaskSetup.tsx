@@ -90,9 +90,6 @@ export function ScheduledTaskSetup({ initial, editingJob, folderId, scopeId, sco
         <option value="never">{tr('desktop_scheduled_no_expiry')}</option><option value="date">{tr('desktop_scheduled_on_date')}</option>
       </select></label>
       {draft.expiresAt !== undefined && <div className="scheduled-setup-field"><span>{tr('desktop_scheduled_end_date')}</span><DateTimePicker label={tr('desktop_scheduled_end_date')} mode="datetime-local" value={draft.expiresAt} onChange={(value) => update('expiresAt', value)} /></div>}
-      <p className="scheduled-setup-disclosure" style={{ marginTop: 12 }}>{adviceLabel(advice)}</p>
-      {advice.suggestedDays && <button type="button" className="scheduled-setup-back" style={{ marginRight: 14, marginBottom: 12 }} onClick={() => update('expiresAt', localExpiryInput(Date.now() + advice.suggestedDays! * 86400000))}>{tr('desktop_scheduled_use_expiry')}</button>}
-      {advice.suggestSlower && <button type="button" className="scheduled-setup-back" style={{ marginBottom: 12 }} onClick={() => setDraft((previous) => ({ ...previous, frequency: 'Custom', cron: `*/15 ${scheduledTaskCron(previous).split(/\s+/).slice(1).join(' ')}` }))}>{tr('desktop_scheduled_use_interval')}</button>}
     </>;
   }
 
@@ -102,57 +99,73 @@ export function ScheduledTaskSetup({ initial, editingJob, folderId, scopeId, sco
         engine spawn. Trapping the user behind a pane that hides the task list
         below 800px for the length of that spawn is not an acceptable cost of
         guarding the inputs. */}
-    <header className="scheduled-setup-header"><span className={`scheduled-status scheduled-status-${automation.status}`}>{taskStatusLabel(automation.status)}</span>
-      <button type="button" className="scheduled-setup-back" onClick={onBack} aria-label={tr('desktop_scheduled_close_details')}>×</button></header>
-    <form onSubmit={saveTask}><fieldset disabled={saving || contextLoading}>
-      {contextLoading && <p role="status" className="scheduled-setup-disclosure">{tr('desktop_scheduled_loading_context')}</p>}
-      <label className="scheduled-setup-title-label" htmlFor={`${id}-title`}>{tr('cron_task_name')}</label>
-      <input className="scheduled-setup-title" id={`${id}-title`} required value={draft.title} placeholder={tr('desktop_scheduled_name_placeholder')} onChange={(event) => update('title', event.target.value)} />
-      <label className="scheduled-setup-title-label" htmlFor={`${id}-instructions`}>{tr('cron_instructions')}</label>
-      <textarea id={`${id}-instructions`} required rows={4} value={draft.instructions} placeholder={tr('desktop_scheduled_instructions_placeholder')} onChange={(event) => update('instructions', event.target.value)} />
-      <h3>{tr('session_details_button')}</h3><div className="scheduled-setup-group">
-        <label className="scheduled-setup-field">{tr('cron_runs_in')}<select value={automation.runMode} onChange={(event) => updateAutomation({ runMode: event.target.value as ScheduledAutomation['runMode'], targetSessionId: undefined, ownedSessionId: undefined })}>
-          <option value="new_session">{tr('cron_run_mode_new_chat')}</option><option value="selected_session">{tr('cron_run_mode_selected_chat')}</option><option value="task_session">{tr('cron_run_mode_task_chat')}</option>
-        </select></label>
-        {automation.runMode === 'selected_session' && <label className="scheduled-setup-field">{tr('drawer_tab_chat')}<select required value={automation.targetSessionId ?? ''} onChange={(event) => {
-          const session = availableSessions.find((item) => item.id === event.target.value); if (!session) return;
-          setDraft((previous) => ({ ...previous, scopeId: session.scopeId, automation: { ...previous.automation!, targetSessionId: session.id } }));
-        }}><option value="">{tr('cron_select_chat')}</option>{availableSessions.filter((session) => !editingJob || session.scopeId === scopeId).map((session) => <option key={`${session.scopeId}:${session.id}`} value={session.id}>{session.title}</option>)}</select></label>}
-        <label className="scheduled-setup-field">{tr('cron_run_project_label')}<select value={draft.scopeId} disabled={Boolean(editingJob) || (automation.runMode === 'selected_session' && Boolean(automation.targetSessionId))} onChange={(event) => setDraft((previous) => ({ ...previous, scopeId: event.target.value, folderId: undefined }))}>{scopes.map((scope) => <option key={scope.id} value={scope.id}>{scopeName(scope)}</option>)}</select></label>
-        {/* A chat that is chosen works where it works, so only a routine that starts its own chats is given a folder. */}
-        {folderOptions.length > 0 && automation.runMode !== 'selected_session' && <label className="scheduled-setup-field">{tr('bots_routine_folder')}<select value={folderValue} onChange={(event) => update('folderId', event.target.value)}>
-          {folderValue === '' && <option value="" disabled>{tr('bots_routine_folder_choose')}</option>}
-          {folderOptions.map((folder) => <option key={folder.id} value={folder.id}>{folder.title}</option>)}
-        </select></label>}
-        <label className="scheduled-setup-field">{tr('session_details_model')}<select required value={automation.model} onChange={(event) => {
-          const model = availableModels.find((item) => item.reference === event.target.value);
-          const compatible = model?.reasoning.options.some((option) => JSON.stringify(option.selection) === JSON.stringify(automation.reasoning));
-          updateAutomation({ model: event.target.value, reasoning: compatible ? automation.reasoning : model?.reasoning.provider_default ?? { type: 'automatic' } });
-          setNotice(compatible ? '' : 'desktop_scheduled_reasoning_reset');
-        }}><option value="">{tr('composer_select_model')}</option>{automation.model && !selectedModel && <option value={automation.model}>{tr('desktop_scheduled_model_unavailable', automation.model)}</option>}{availableModels.map((model) => <option key={model.reference} value={model.reference}>{model.display_name} · {model.provider_label}</option>)}</select></label>
-        <label className="scheduled-setup-field">{tr('model_detail_reasoning')}<select value={JSON.stringify(automation.reasoning)} onChange={(event) => updateAutomation({ reasoning: JSON.parse(event.target.value) as ReasoningSelectionDto })}>
-          {!reasoningOptions.some((option) => JSON.stringify(option) === JSON.stringify(automation.reasoning)) && <option value={JSON.stringify(automation.reasoning)}>{reasoningLabel(automation.reasoning)}</option>}
-          {reasoningOptions.map((selection) => <option key={JSON.stringify(selection)} value={JSON.stringify(selection)}>{reasoningLabel(selection)}</option>)}
-        </select></label>
-        <label className="scheduled-setup-field">{tr('session_details_status')}<select value={automation.status} onChange={(event) => updateAutomation({ status: event.target.value as ScheduledAutomation['status'], statusReason: undefined })}><option value="active">{tr('cron_task_status_active')}</option><option value="paused">{tr('chat_status_paused')}</option><option value="completed">{tr('chat_status_completed')}</option></select></label>
-      </div>
-      {automation.statusReason && <p className="scheduled-setup-disclosure">{automation.statusReason}</p>}
-      {draft.scopeId === 'global' && <p className="scheduled-setup-disclosure">{tr('desktop_scheduled_no_project')}</p>}
-      {scopes.find((scope) => scope.id === draft.scopeId)?.botId !== undefined && <p className="scheduled-setup-disclosure">{tr('bots_routine_scope_note')}</p>}
-      {notice && <p role="status" className="scheduled-setup-disclosure">{tr(notice)}</p>}
-      <h3>{tr('cron_frequency')}</h3><div className="scheduled-setup-group">{timingFields()}{repeatField()}{expiryFields()}
-        <label className="scheduled-setup-field">{tr('settings_notifications')}<select value={automation.notificationPolicy} onChange={(event) => updateAutomation({ notificationPolicy: event.target.value as ScheduledAutomation['notificationPolicy'] })}><option value="all">{tr('cron_notify_all')}</option><option value="failed">{tr('cron_notify_failed')}</option><option value="none">{tr('composer_effort_off')}</option></select></label>
-      </div>
-      <p className="scheduled-setup-disclosure">{tr('desktop_scheduled_local_note')}</p>
-      {error && <p role="alert" className="scheduled-setup-error">{scheduleErrorLabel(error)}</p>}
-      <button type="submit" className="scheduled-setup-primary scheduled-setup-submit" disabled={!draft.title.trim() || !draft.instructions.trim() || !automation.model}>{saving ? tr('audio_settings_saving') : editingJob ? tr('settings_save') : tr('common_create')}</button>
-    </fieldset></form>
+    <header className="scheduled-setup-header">
+      <h2>{tr(editingJob ? 'desktop_scheduled_edit' : 'desktop_scheduled_new_task')}</h2>
+      <button type="button" className="scheduled-setup-back" onClick={onBack} aria-label={tr('desktop_scheduled_close_details')}>×</button>
+    </header>
+    <form onSubmit={saveTask}>
+      <fieldset className="scheduled-setup-fields" disabled={saving || contextLoading}>
+        {contextLoading && <p role="status" className="scheduled-setup-disclosure">{tr('desktop_scheduled_loading_context')}</p>}
+        <label className="scheduled-setup-title-label" htmlFor={`${id}-title`}>{tr('cron_task_name')}</label>
+        <input className="scheduled-setup-title" id={`${id}-title`} required value={draft.title} placeholder={tr('desktop_scheduled_name_placeholder')} onChange={(event) => update('title', event.target.value)} />
+        <label className="scheduled-setup-title-label" htmlFor={`${id}-instructions`}>{tr('cron_instructions')}</label>
+        <textarea id={`${id}-instructions`} required rows={3} value={draft.instructions} placeholder={tr('desktop_scheduled_instructions_placeholder')} onChange={(event) => update('instructions', event.target.value)} />
+        <div className="scheduled-setup-columns">
+          <div className="scheduled-setup-options" role="group" aria-labelledby={`${id}-frequency`}>
+            <h3 id={`${id}-frequency`}>{tr('cron_frequency')}</h3>
+            <div className="scheduled-setup-group">{timingFields()}{repeatField()}{expiryFields()}
+              <label className="scheduled-setup-field">{tr('settings_notifications')}<select value={automation.notificationPolicy} onChange={(event) => updateAutomation({ notificationPolicy: event.target.value as ScheduledAutomation['notificationPolicy'] })}><option value="all">{tr('cron_notify_all')}</option><option value="failed">{tr('cron_notify_failed')}</option><option value="none">{tr('composer_effort_off')}</option></select></label>
+            </div>
+            <p className="scheduled-setup-disclosure">{tr('desktop_scheduled_local_note')}</p>
+            <p className="scheduled-setup-disclosure">{adviceLabel(advice)}</p>
+            {(advice.suggestedDays || advice.suggestSlower) && <div className="scheduled-setup-suggestions">
+              {advice.suggestedDays && <button type="button" className="scheduled-setup-suggestion" onClick={() => update('expiresAt', localExpiryInput(Date.now() + advice.suggestedDays! * 86400000))}>{tr('desktop_scheduled_use_expiry')}</button>}
+              {advice.suggestSlower && <button type="button" className="scheduled-setup-suggestion" onClick={() => setDraft((previous) => ({ ...previous, frequency: 'Custom', cron: `*/15 ${scheduledTaskCron(previous).split(/\s+/).slice(1).join(' ')}` }))}>{tr('desktop_scheduled_use_interval')}</button>}
+            </div>}
+          </div>
+          <div className="scheduled-setup-options" role="group" aria-labelledby={`${id}-details`}>
+            <h3 id={`${id}-details`}>{tr('session_details_button')}</h3>
+            <div className="scheduled-setup-group">
+              <label className="scheduled-setup-field">{tr('cron_runs_in')}<select value={automation.runMode} onChange={(event) => updateAutomation({ runMode: event.target.value as ScheduledAutomation['runMode'], targetSessionId: undefined, ownedSessionId: undefined })}>
+                <option value="new_session">{tr('cron_run_mode_new_chat')}</option><option value="selected_session">{tr('cron_run_mode_selected_chat')}</option><option value="task_session">{tr('cron_run_mode_task_chat')}</option>
+              </select></label>
+              {automation.runMode === 'selected_session' && <label className="scheduled-setup-field">{tr('drawer_tab_chat')}<select required value={automation.targetSessionId ?? ''} onChange={(event) => {
+                const session = availableSessions.find((item) => item.id === event.target.value); if (!session) return;
+                setDraft((previous) => ({ ...previous, scopeId: session.scopeId, automation: { ...previous.automation!, targetSessionId: session.id } }));
+              }}><option value="">{tr('cron_select_chat')}</option>{availableSessions.filter((session) => !editingJob || session.scopeId === scopeId).map((session) => <option key={`${session.scopeId}:${session.id}`} value={session.id}>{session.title}</option>)}</select></label>}
+              <label className="scheduled-setup-field">{tr('cron_run_project_label')}<select value={draft.scopeId} disabled={Boolean(editingJob) || (automation.runMode === 'selected_session' && Boolean(automation.targetSessionId))} onChange={(event) => setDraft((previous) => ({ ...previous, scopeId: event.target.value, folderId: undefined }))}>{scopes.map((scope) => <option key={scope.id} value={scope.id}>{scopeName(scope)}</option>)}</select></label>
+              {/* A chat that is chosen works where it works, so only a routine that starts its own chats is given a folder. */}
+              {folderOptions.length > 0 && automation.runMode !== 'selected_session' && <label className="scheduled-setup-field">{tr('bots_routine_folder')}<select value={folderValue} onChange={(event) => update('folderId', event.target.value)}>
+                {folderValue === '' && <option value="" disabled>{tr('bots_routine_folder_choose')}</option>}
+                {folderOptions.map((folder) => <option key={folder.id} value={folder.id}>{folder.title}</option>)}
+              </select></label>}
+              <label className="scheduled-setup-field">{tr('session_details_model')}<select required value={automation.model} onChange={(event) => {
+                const model = availableModels.find((item) => item.reference === event.target.value);
+                const compatible = model?.reasoning.options.some((option) => JSON.stringify(option.selection) === JSON.stringify(automation.reasoning));
+                updateAutomation({ model: event.target.value, reasoning: compatible ? automation.reasoning : model?.reasoning.provider_default ?? { type: 'automatic' } });
+                setNotice(compatible ? '' : 'desktop_scheduled_reasoning_reset');
+              }}><option value="">{tr('composer_select_model')}</option>{automation.model && !selectedModel && <option value={automation.model}>{tr('desktop_scheduled_model_unavailable', automation.model)}</option>}{availableModels.map((model) => <option key={model.reference} value={model.reference}>{model.display_name} · {model.provider_label}</option>)}</select></label>
+              <label className="scheduled-setup-field">{tr('model_detail_reasoning')}<select value={JSON.stringify(automation.reasoning)} onChange={(event) => updateAutomation({ reasoning: JSON.parse(event.target.value) as ReasoningSelectionDto })}>
+                {!reasoningOptions.some((option) => JSON.stringify(option) === JSON.stringify(automation.reasoning)) && <option value={JSON.stringify(automation.reasoning)}>{reasoningLabel(automation.reasoning)}</option>}
+                {reasoningOptions.map((selection) => <option key={JSON.stringify(selection)} value={JSON.stringify(selection)}>{reasoningLabel(selection)}</option>)}
+              </select></label>
+              <label className="scheduled-setup-field">{tr('session_details_status')}<select value={automation.status} onChange={(event) => updateAutomation({ status: event.target.value as ScheduledAutomation['status'], statusReason: undefined })}><option value="active">{tr('cron_task_status_active')}</option><option value="paused">{tr('chat_status_paused')}</option><option value="completed">{tr('chat_status_completed')}</option></select></label>
+            </div>
+            {automation.statusReason && <p className="scheduled-setup-disclosure">{automation.statusReason}</p>}
+            {draft.scopeId === 'global' && <p className="scheduled-setup-disclosure">{tr('desktop_scheduled_no_project')}</p>}
+            {scopes.find((scope) => scope.id === draft.scopeId)?.botId !== undefined && <p className="scheduled-setup-disclosure">{tr('bots_routine_scope_note')}</p>}
+            {notice && <p role="status" className="scheduled-setup-disclosure">{tr(notice)}</p>}
+          </div>
+        </div>
+      </fieldset>
+      <footer className="scheduled-setup-footer">
+        {error && <p role="alert" className="scheduled-setup-error">{scheduleErrorLabel(error)}</p>}
+        <button type="submit" className="scheduled-setup-primary scheduled-setup-submit" disabled={saving || contextLoading || !draft.title.trim() || !draft.instructions.trim() || !automation.model}>{saving ? tr('audio_settings_saving') : editingJob ? tr('settings_save') : tr('common_create')}</button>
+      </footer>
+    </form>
   </section>;
 }
 
-function taskStatusLabel(status: string): string {
-  return tr(status === 'active' ? 'cron_task_status_active' : status === 'paused' ? 'chat_status_paused' : 'chat_status_completed');
-}
 function reasoningLabel(selection: ReasoningSelectionDto): string {
   if (selection.type === 'level') {
     return ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(selection.id) ? tr(`composer_effort_${selection.id}`) : selection.id;

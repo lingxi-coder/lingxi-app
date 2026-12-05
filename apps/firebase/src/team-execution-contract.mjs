@@ -85,6 +85,16 @@ export function sharedBotPermits(bot, requester) {
     || record.usePolicy.members.some(value => value.uid === member.uid && value.generation === member.generation));
 }
 
+export const sameMember = (left, right) => left.uid === right.uid && left.generation === right.generation;
+
+export function publishedInputPermits(grant, member) {
+  if (sameMember(grant.publisher, member)) return true;
+  const use = grant.usePolicy.mode === 'all' || grant.usePolicy.members.some(reader => sameMember(reader, member));
+  const source = grant.sourceAudience;
+  return use && (grant.kind === 'persona' || source.mode === 'team'
+    || source.mode === 'listed' && source.members.some(reader => sameMember(reader, member)));
+}
+
 /** Called only after the host's shared message service has checked current ACL
  * and interval completeness. This does not fetch/cache messages or grant execution. */
 export function buildChatInputBatch(input) {

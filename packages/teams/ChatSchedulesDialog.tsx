@@ -28,6 +28,10 @@ const runReasons: ReadonlyMap<string, TeamsKey> = new Map([
   ['SCHEDULE_ALREADY_RUNNING', tk('teams_chat_schedule_reason_already_running')],
   ['CHANNEL_POST_REQUIRED', tk('teams_chat_schedule_reason_channel_post_required')],
   ['SCHEDULE_SOURCE_CHANGED', tk('teams_chat_schedule_reason_source_changed')],
+  ['SCHEDULE_MAINTAINER_CHANGED', tk('teams_chat_schedule_reason_maintainer_changed')],
+  ['SCHEDULE_INPUTS_CHANGED', tk('teams_chat_schedule_reason_inputs_changed')],
+  ['WORKSPACE_PREPARATION_FAILED', tk('teams_chat_schedule_reason_workspace_failed')],
+  ['WORKSPACE_PREPARATION_RETRY', tk('teams_chat_schedule_reason_workspace_retry')],
   ['CHAT_SCHEDULE_HOST_UNSUPPORTED', tk('teams_chat_schedule_reason_host_unsupported')],
   ['DEPLOYMENT_REQUIRED', tk('tw_error_host')], ['HOST_UNAVAILABLE', tk('tw_error_host')],
   ['REQUEST_QUOTA_EXCEEDED', tk('tw_error_quota')],
@@ -98,6 +102,7 @@ type ScheduleMode = { kind: 'detail' } | { kind: 'edit'; schedule: ChatSchedule 
 const isScheduleConflict = (code: string) => code === 'SCHEDULE_REVISION_CONFLICT' || code === 'SCHEDULE_STATE_CONFLICT';
 const rejectedChanges = new Set([
   'SCHEDULE_MANAGEMENT_DENIED', 'SCHEDULE_NOT_FOUND', 'SCHEDULE_CHAT_UNSUPPORTED', 'SCHEDULE_SOURCE_CHANGED',
+  'SCHEDULE_MAINTAINER_CHANGED', 'SCHEDULE_INPUTS_CHANGED',
   'INVALID_INPUT', 'INVALID_SCHEDULE_CRON', 'INVALID_SCHEDULE_TIME_ZONE', 'COMMAND_ID_CONFLICT',
   'MEMBERSHIP_REQUIRED', 'STALE_MEMBERSHIP', 'STALE_CHANNEL_MEMBERSHIP', 'CONVERSATION_REQUIRED',
   'BOT_PARTICIPANT_REQUIRED', 'BOT_USE_REQUIRED', 'BOT_MAINTAINER_CHANGED', 'CHANNEL_POST_REQUIRED', 'CHANNEL_POSTING_DENIED',
@@ -228,6 +233,7 @@ export function ChatSchedulesContent({ api, scope, conversationId, channelGenera
   </p> : null;
 
   const nextCursor = result?.nextCursor;
+  const pauseReason = selected?.pauseReason && runReasons.get(selected.pauseReason);
   return (
     <div className="tw-form tw-schedules">
       {selectedId ? back : null}
@@ -236,7 +242,7 @@ export function ChatSchedulesContent({ api, scope, conversationId, channelGenera
       {result && !selectedId ? result.schedules.length ?
         <ul className="tw-schedule-list">{result.schedules.map(row => <li key={row.id}>
           <button type="button" className="tw-schedule-row" onClick={() => show(row.id)}>
-            <span><strong>{row.title}</strong><small>{botName(row.sharedBotId)} · {creatorName(row.creatorUid)}</small>
+            <span><strong>{row.title || t('teams_chat_schedule_hidden_title')}</strong><small>{botName(row.sharedBotId)} · {creatorName(row.creatorUid)}</small>
               {row.pendingRun ? <small>{pendingTime(row, locale, t)}</small> : null}
               {row.lastMissed ? <small>{missedTime(row, locale, t)}</small> : null}
               {(titleCounts.get(row.title) ?? 0) > 1 ? <small>{row.id}</small> : null}</span>
@@ -245,15 +251,16 @@ export function ChatSchedulesContent({ api, scope, conversationId, channelGenera
         </li>)}</ul> : <p>{t('teams_chat_schedule_empty')}</p> : null}
       {result && selectedId && !selected ? <p role="status">{t('teams_chat_schedule_unavailable')}</p> : null}
       {selected ? <>
-        <div className="tw-schedule-heading"><h2>{selected.title}</h2><span className="tw-hint">{t(statuses[selected.status])}</span></div>
+        <div className="tw-schedule-heading"><h2>{selected.title || t('teams_chat_schedule_hidden_title')}</h2><span className="tw-hint">{t(statuses[selected.status])}</span></div>
         <p className="tw-hint">{botName(selected.sharedBotId)} · {t('teams_chat_schedule_creator_fmt', creatorName(selected.creatorUid))}</p>
+        {pauseReason ? <p className="tw-hint">{t(pauseReason)}</p> : null}
         {mode.kind === 'edit' ? <>
           {pendingRun}
           {lastMissed}
           <ChatScheduleEditor key={mode.schedule.revision} schedule={mode.schedule} locale={locale}
             busy={changing} conflict={conflict} onBack={leaveMode} onSave={fields => void change(mode.schedule, 'update', fields)} />
         </> : <>
-          <p className="tw-schedule-prompt">{selected.prompt}</p>
+          {selected.prompt ? <p className="tw-schedule-prompt">{selected.prompt}</p> : null}
           <p><code>{selected.cron}</code> · {selected.timeZone}</p>
           <p>{selected.nextRunAt === undefined ? t('teams_chat_schedule_no_next_run')
             : t('teams_chat_schedule_next_run_fmt', scheduleTime(selected.nextRunAt, locale, selected.timeZone))}</p>

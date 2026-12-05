@@ -127,7 +127,7 @@ struct TeamChatSchedulesSheet: View {
 
     private func summary(_ schedule: TeamChatSchedule) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(schedule.title).font(.headline)
+            scheduleTitle(schedule).font(.headline)
             Text(statusKey(schedule.status)).font(.caption).foregroundStyle(.secondary)
             if let next = schedule.nextRunAt {
                 Text("teams_chat_schedule_next_run \(scheduleDate(next, for: schedule, locale: locale))")
@@ -171,7 +171,7 @@ private struct TeamChatScheduleDetail: View {
                 ProgressView()
             }
         }
-        .navigationTitle(schedule.map { Text(verbatim: $0.title) } ?? Text("teams_chat_schedules"))
+        .navigationTitle(schedule.map(scheduleTitle) ?? Text("teams_chat_schedules"))
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .sheet(item: $editing) { schedule in
@@ -201,11 +201,16 @@ private struct TeamChatScheduleDetail: View {
                 LabeledContent { Text(schedule.cron).fontDesign(.monospaced) } label: { Text("teams_chat_schedule_cron") }
                 LabeledContent { Text(schedule.timeZone) } label: { Text("teams_chat_schedule_time_zone") }
             }
-            Section("teams_chat_schedule_prompt") { Text(schedule.prompt).textSelection(.enabled) }
+            if !schedule.prompt.isEmpty {
+                Section("teams_chat_schedule_prompt") { Text(schedule.prompt).textSelection(.enabled) }
+            }
             Section {
                 LabeledContent("teams_chat_schedule_next_run") {
                     if let next = schedule.nextRunAt { Text(date(next, for: schedule)) }
                     else { Text("teams_chat_schedule_no_next_run") }
+                }
+                if let reason = schedule.pauseReason, let key = runReason(reason) {
+                    Text(TeamsText.localized(key)).font(.footnote).foregroundStyle(.secondary)
                 }
                 if let run = schedule.lastRun {
                     let state = TeamsText.localized(runState(run.state))
@@ -333,6 +338,10 @@ private struct TeamChatScheduleDetail: View {
         case "SCHEDULE_CATCHUP_EXPIRED": "teams_chat_schedule_reason_catchup_expired"
         case "SCHEDULE_ALREADY_RUNNING": "teams_chat_schedule_reason_already_running"
         case "SCHEDULE_SOURCE_CHANGED": "teams_chat_schedule_reason_source_changed"
+        case "SCHEDULE_MAINTAINER_CHANGED": "teams_chat_schedule_reason_maintainer_changed"
+        case "SCHEDULE_INPUTS_CHANGED": "teams_chat_schedule_reason_inputs_changed"
+        case "WORKSPACE_PREPARATION_FAILED": "teams_chat_schedule_reason_workspace_failed"
+        case "WORKSPACE_PREPARATION_RETRY": "teams_chat_schedule_reason_workspace_retry"
         case "CHAT_SCHEDULE_HOST_UNSUPPORTED": "teams_chat_schedule_reason_host_unsupported"
         case "CHANNEL_POST_REQUIRED": "teams_chat_schedule_reason_channel_post_required"
         case "BOT_MAINTAINER_CHANGED", "BOT_USE_REQUIRED", "CHANNEL_POSTING_DENIED", "CONVERSATION_REQUIRED",
@@ -342,11 +351,17 @@ private struct TeamChatScheduleDetail: View {
     }
 }
 
+private func scheduleTitle(_ schedule: TeamChatSchedule) -> Text {
+    schedule.title.isEmpty ? Text("teams_chat_schedule_hidden_title") : Text(verbatim: schedule.title)
+}
+
 private func scheduleErrorKey(_ error: Error) -> String {
     switch (error as? TeamMessageFailure)?.code {
     case "SCHEDULE_REVISION_CONFLICT", "SCHEDULE_STATE_CONFLICT": "teams_chat_schedule_changed"
     case "SCHEDULE_MANAGEMENT_DENIED": "teams_chat_schedule_denied"
     case "SCHEDULE_NOT_FOUND", "SCHEDULE_CHAT_UNSUPPORTED": "teams_chat_schedule_unavailable"
+    case "SCHEDULE_MAINTAINER_CHANGED": "teams_chat_schedule_reason_maintainer_changed"
+    case "SCHEDULE_INPUTS_CHANGED": "teams_chat_schedule_reason_inputs_changed"
     case "INVALID_INPUT", "INVALID_SCHEDULE_CRON", "INVALID_SCHEDULE_TIME_ZONE", "TIME_ZONE_REQUIRED": "teams_chat_schedule_invalid"
     case let code?: TeamsErrors.key(code)
     default: error is DecodingError ? "teams_error_invalid_data" : "teams_error"

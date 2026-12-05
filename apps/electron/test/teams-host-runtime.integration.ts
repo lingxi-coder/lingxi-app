@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync, readFileSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -109,6 +109,9 @@ try {
  await privateStore.releaseDataRef('fixture-owner',manageBatch);
  const fresh = { ...input(1,2)[0]!, text:'FRESH_CHAT_CONTEXT',author:{kind:'shared_bot',sharedBotId:scope.sharedBotId,displayName:'Shared Bot'} };
  const occurrenceRoot = (await privateStore.owner('fixture-owner',dueId)).runtime;
+ const botWorkspace = join(userData, 'bots', 'testbot_01', 'workspace');
+ await privateStore.bindScheduledWorkspace(occurrenceRoot, botWorkspace, dueId,
+   { scheduleId: 'schedule_fixture', scheduledFor: 1796620800000, title: 'Incident report', timeZone: 'Asia/Shanghai', prompt: 'SAVED_SCHEDULE_PROMPT' });
  const dueBatch = await privateStore.dataRef('fixture-owner',{schemaVersion:1,batchId:dueId,...scheduleScope,
    expectedSessionRevision:0,fromSeqExclusive:0,toSeqInclusive:2,lastChangeSeq:2,bootstrap:true,currentMessageId:fresh.messageId,messages:[scheduleMessage,fresh],changes:[]},dueId);
  const due = await run({...common,...launch,scope:scheduleScope,storageRoot:occurrenceRoot,type:'run',taskId:dueId,invocationId:randomUUID(),
@@ -119,6 +122,10 @@ try {
  assert.ok(!latest.tools?.some((tool:{name:string})=>tool.name==='TeamChatSchedule'));
  assert.ok(JSON.stringify(latest.messages).includes('FRESH_CHAT_CONTEXT'));
  assert.ok(JSON.stringify(latest.messages.at(-1)).includes('SAVED_SCHEDULE_PROMPT'));
+ const runWorkspace = readFileSync(join(occurrenceRoot, 'scheduled-workspace'), 'utf8');
+ renameSync(runWorkspace, runWorkspace + '.archived');
+ assert.equal((await run({...common,scope:scheduleScope,storageRoot:occurrenceRoot,type:'inspect_result',taskId:dueId})).status,'completed');
+ assert.equal(requests.length,6);
  await privateStore.releaseDataRef('fixture-owner',dueBatch,dueId);
  const hashes=binaryHashes();assert.deepEqual(hashes,initialHashes,'runtime binaries changed during validation');
  const receipt={schemaVersion:1,privateProtocol:3,executionVersion:2,root,hashes,modelCalls:requests.length,authorizations,sourceRows:[200,450],workerDurationsMs,taskDeadlineMs:300000,sessionRevisions:results.map(r=>r.cursor.sessionRevision),resultRecovery:'no new model dispatch',privateResultRecovery:true,chatScheduleManagement:true,scheduledOccurrence:true,acceptance:'synthetic provider + actual isolated processes only'};

@@ -274,7 +274,7 @@ internal fun ChatSchedulesDialog(
     cancelling?.let { row ->
         ConfirmDialog(
             title = stringResource(if (row.canManage) R.string.teams_chat_schedule_cancel_confirm else R.string.teams_chat_schedule_disable_confirm),
-            body = row.details.title,
+            body = row.details.title.ifEmpty { stringResource(R.string.teams_chat_schedule_hidden_title) },
             confirm = stringResource(if (row.canManage) R.string.teams_chat_schedule_cancel else R.string.teams_chat_schedule_disable),
             destructive = true,
             onConfirm = { cancelling = null; change(row, TeamChatScheduleAction.Cancel) },
@@ -304,7 +304,8 @@ private fun ChatScheduleRow(
         color = if (highlighted) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(row.details.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            val title = row.details.title.ifEmpty { stringResource(R.string.teams_chat_schedule_hidden_title) }
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
             Text(listOfNotNull(botName, stringResource(chatScheduleStatus(row.status))).joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium)
             if (row.details.prompt.isNotBlank()) Text(row.details.prompt, style = MaterialTheme.typography.bodyMedium)
@@ -313,6 +314,9 @@ private fun ChatScheduleRow(
                 Text(stringResource(R.string.teams_chat_schedule_next_run_fmt, time(row.nextRunAt)), style = MaterialTheme.typography.bodySmall)
             } else {
                 Text(stringResource(R.string.teams_chat_schedule_no_next_run), style = MaterialTheme.typography.bodySmall)
+            }
+            chatScheduleRunReason(row.pauseReason)?.let { reason ->
+                Text(stringResource(reason), style = MaterialTheme.typography.bodySmall)
             }
             row.distinctPendingRun?.let { pending ->
                 Text(listOf(stringResource(chatScheduleRunStatus(pending.state)), time(pending.scheduledFor)).joinToString(" · "),
@@ -440,6 +444,10 @@ private fun chatScheduleRunReason(reason: String?): Int? = when (reason) {
     "SCHEDULE_ALREADY_RUNNING" -> R.string.teams_chat_schedule_reason_already_running
     "CHANNEL_POST_REQUIRED" -> R.string.teams_chat_schedule_reason_channel_post_required
     "SCHEDULE_SOURCE_CHANGED" -> R.string.teams_chat_schedule_reason_source_changed
+    "SCHEDULE_MAINTAINER_CHANGED" -> R.string.teams_chat_schedule_reason_maintainer_changed
+    "SCHEDULE_INPUTS_CHANGED" -> R.string.teams_chat_schedule_reason_inputs_changed
+    "WORKSPACE_PREPARATION_FAILED" -> R.string.teams_chat_schedule_reason_workspace_failed
+    "WORKSPACE_PREPARATION_RETRY" -> R.string.teams_chat_schedule_reason_workspace_retry
     "HOST_UNAVAILABLE", "CHAT_SCHEDULE_HOST_UNSUPPORTED", "BOT_USE_REQUIRED", "BOT_PARTICIPANT_REQUIRED", "BOT_MAINTAINER_CHANGED",
     "CHANNEL_POSTING_DENIED", "REQUEST_QUOTA_EXCEEDED", "STALE_CHANNEL_MEMBERSHIP", "STALE_MEMBERSHIP" -> teamsErrorRes(reason)
     "TASK_REVOKED" -> R.string.teams_run_revoked
@@ -460,6 +468,8 @@ private fun chatScheduleError(failure: Exception): Int {
     val code = (failure as? TeamMessageFailure)?.code
     return when (code) {
         "SCHEDULE_REVISION_CONFLICT", "SCHEDULE_STATE_CONFLICT" -> R.string.teams_chat_schedule_changed
+        "SCHEDULE_MAINTAINER_CHANGED" -> R.string.teams_chat_schedule_reason_maintainer_changed
+        "SCHEDULE_INPUTS_CHANGED" -> R.string.teams_chat_schedule_reason_inputs_changed
         "SCHEDULE_MANAGEMENT_DENIED" -> R.string.teams_chat_schedule_denied
         "INVALID_INPUT", "INVALID_SCHEDULE_CRON", "INVALID_SCHEDULE_TIME_ZONE", "TIME_ZONE_REQUIRED" -> R.string.teams_chat_schedule_invalid
         null -> if (failure is org.json.JSONException) R.string.teams_error_invalid_data else R.string.teams_error

@@ -2622,6 +2622,11 @@
     <string name="teams_chat_schedule_reason_channel_post_required">此周期任务关联的频道帖子已不可用。</string>
     <string name="teams_chat_schedule_reason_host_unsupported">请更新 Bot 所在的桌面端以运行周期任务。</string>
     <string name="teams_chat_schedule_reason_source_changed">创建此周期任务的消息已被修改或撤回。</string>
+    <string name="teams_chat_schedule_hidden_title">周期任务</string>
+    <string name="teams_chat_schedule_reason_maintainer_changed">Bot 维护者已变更。请让 Bot 创建新的周期任务。</string>
+    <string name="teams_chat_schedule_reason_inputs_changed">Bot 已发布的输入已变更。请让 Bot 创建新的周期任务。</string>
+    <string name="teams_chat_schedule_reason_workspace_failed">Bot 所在的 Mac 无法安全地准备工作区。检查文件夹后再恢复任务。</string>
+    <string name="teams_chat_schedule_reason_workspace_retry">Bot 所在的 Mac 暂时无法准备工作区，将自动重试。</string>
     <string name="teams_chat_schedule_resume">恢复周期任务</string>
     <string name="teams_chat_schedule_run_busy">等待上次运行结束</string>
     <string name="teams_chat_schedule_run_failed">失败</string>

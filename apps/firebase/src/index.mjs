@@ -27,7 +27,6 @@ import { defineSecret } from 'firebase-functions/params';
 import { createPushHandler, PushStore } from './push.mjs';
 import { PAIR_CONVERSATION_ID, cleanTeamMembershipPage, createTeamsHandler, datasetBodyLimit, reconcileTeamMembershipCleanups, teamProfileBodyLimit, teamsHttpRequest, TeamsStore } from './teams.mjs';
 import { FriendsStore, friendNotifier } from './friends.mjs';
-import { dispatchChatSchedules, wakeChatSchedulesOnTaskChange } from './chat-schedules.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
 import { sweepUploads } from './team-attachments.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
@@ -102,14 +101,6 @@ export const prunePushRegistrations = onSchedule({ schedule: 'every 24 hours', t
 export const pruneTeamUploads = onSchedule({ schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
   region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1, concurrency: 1,
   serviceAccount: pushServiceAccount, retryCount: 3 }, async () => { await sweepUploads(teamsDb); });
-
-export const dispatchDueChatSchedules = onSchedule({ schedule: '* * * * *', timeZone: 'Etc/UTC',
-  region: 'us-central1', memory: '256MiB', timeoutSeconds: 240, maxInstances: 1, concurrency: 1,
-  serviceAccount: pushServiceAccount, retryCount: 2 }, async () => {
-  const result = await dispatchChatSchedules(teamsDb, new SharedBotsStore(teamsDb));
-  if (result.budgetExhausted || result.failures.length || result.wakeFailures || result.cleanupFailed)
-    warn('teams.scheduleDispatch', result);
-});
 
 const renderOrigin = process.env.LINGXI_DATASET_RENDER_ORIGIN;
 const useRenderSecret = datasetStaging || !!renderOrigin;
@@ -314,7 +305,6 @@ const taskTrigger = (collection, kind) =>
     };
     const work = [jobs.run({ type: 'task', uid: task.requester.uid, ref, taskId: e.params.taskId })];
     const before = e.data.before.data(), after = e.data.after.data();
-    if (kind === 'team') work.push(wakeChatSchedulesOnTaskChange(teamsDb, e.params.sourceId, e.params.taskId, before, after, Date.now()));
     if (kind === 'team' && (becameHeld(before, after) ||
         (before?.state === 'awaiting_approval' && after?.state !== 'awaiting_approval')))
       work.push(heldReplies.held(e.params.sourceId, e.params.taskId, after?.heldAt ? after : before));

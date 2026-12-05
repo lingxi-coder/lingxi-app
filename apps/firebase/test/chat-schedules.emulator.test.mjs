@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import { applyChatSchedule, dispatchChatSchedules, wakeChatSchedulesOnTaskChange } from '../src/chat-schedules.mjs';
+import { applyChatSchedule, claimChatSchedule } from '../src/chat-schedules.mjs';
+import { chatCron, dueChatScheduleSlot } from '../src/chat-schedule-cron.mjs';
 
 const emulator = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
 const start = Date.UTC(2026, 11, 4, 12), minute = 60_000, day = 24 * 60 * minute;
 const creator = { uid: 'creator', generation: 1 }, admin = { uid: 'mod', generation: 3 }, reader = { uid: 'reader', generation: 2 };
 const owner = { uid: 'publisher', generation: 1 }, sharedBotId = 'shared_bot_alpha', conversationId = 'channel_alpha';
-const host = { taskId: 'host_task_01', intentId: 'create_step', messageId: 'source_msg', sharedBotId };
+const host = { taskId: 'host_task_01', intentId: 'create_step', messageId: 'source_msg', sharedBotId,
+  readers: [creator, admin, reader, owner] };
 const create = { action: 'create', title: 'Daily report', prompt: 'Summarize the channel', cron: '* * * * *', timeZone: 'America/New_York' };
 let app, db, team, chat, command = 0;
 before(() => {
@@ -24,7 +26,7 @@ beforeEach(async () => {
   const batch = db.batch();
   batch.set(team, { state: 'active' });
   for (const person of [creator, admin, reader, owner]) batch.set(team.collection('members').doc(person.uid), { generation: person.generation, role: 'member' });
-  batch.set(team.collection('sharedBots').doc(sharedBotId), { identity: { sharedBotId, teamId: team.id, schemaVersion: 1,
+  batch.set(team.collection('sharedBots').doc(sharedBotId), { grants: [], identity: { sharedBotId, teamId: team.id, schemaVersion: 1,
     maintainer: owner, revision: 1, state: 'published', usePolicy: { mode: 'all' }, activeDeploymentId: 'deployment_alpha' } });
   batch.set(chat, { kind: 'channel', memberUids: [creator.uid, admin.uid, reader.uid, owner.uid],
     participants: ['user:creator', 'user:mod', 'user:reader', 'shared_bot:' + sharedBotId],
@@ -40,6 +42,18 @@ const createOne = (overrides = {}) => call({ ...create, ...overrides }, { host }
 const change = (s, action, fields = {}) => ({ action, expectedRevision: s.revision, scheduleId: s.id, ...fields });
 const stored = id => chat.collection('chatSchedules').doc(id);
 const list = identity => call({ action: 'list' }, { identity }).then(result => result.schedules);
+const feedRef = id => team.collection('sharedBots').doc(sharedBotId).collection('chatScheduleFeed').doc(id);
+const claim = async (schedule, store, now, scheduledFor) => {
+  const feed = (await feedRef(schedule.id).get()).data();
+  const slot = scheduledFor ?? dueChatScheduleSlot(feed, now, () => chatCron(feed.cron, feed.timeZone)) ?? null;
+  return db.runTransaction(async tx => {
+    const [root, bot, maintainer] = await tx.getAll(team, team.collection('sharedBots').doc(sharedBotId), team.collection('members').doc(owner.uid));
+    return claimChatSchedule(tx, team, { root, bot: bot.data(), maintainer, store, now,
+      payload: { conversationId: schedule.conversationId, scheduleId: schedule.id, expectedRevision: feed.revision,
+        expectedClockVersion: feed.clockVersion, scheduledFor: slot } });
+  });
+};
+
 
 test('create and management receipts are scoped, idempotent and recheck live authority', emulator, async () => {
   const original = await createOne();
@@ -83,6 +97,44 @@ test('scope, source and generation checks gate list and create', emulator, async
     { identity: creator, input: { action: 'list' }, conversationId })), { code: 'SERVICE_SCOPE_UNSUPPORTED' });
 });
 
+test('saved schedule text needs original readership, matching inputs and live Bot grants', emulator, async () => {
+  const botRef = team.collection('sharedBots').doc(sharedBotId);
+  const grant = { resourceId: 'sensitive_file', kind: 'file', revision: 1, digest: 'a'.repeat(64), publisher: owner,
+    usePolicy: { mode: 'all' }, sourceAudience: { mode: 'team' } };
+  await botRef.update({ grants: [grant] });
+  const { schedule } = await call(create, { host: { ...host, readers: [creator, owner, admin] } });
+  const selected = { action: 'list', scheduleId: schedule.id };
+  const [visible] = await list(admin);
+  assert.equal(visible.prompt, create.prompt);
+  for (const query of [selected, { action: 'list' }, { action: 'list', summary: true }]) {
+    const { schedules: [hidden] } = await call(query, { identity: reader });
+    assert.deepEqual([hidden.title, hidden.prompt], ['', '']);
+  }
+  await botRef.update({ grants: [{ ...grant, sourceAudience: { mode: 'listed', members: [creator, owner] } }] });
+  const { schedules: [revoked] } = await call(selected, { identity: admin });
+  assert.deepEqual([revoked.title, revoked.prompt, revoked.canDisable], ['', '', true]);
+  assert.equal((await list(creator))[0].prompt, create.prompt);
+  await botRef.update({ grants: [] });
+  const [ended] = await list(creator);
+  assert.deepEqual([ended.status, ended.prompt, ended.nextRunAt, ended.pauseReason], ['paused', '', undefined, 'SCHEDULE_INPUTS_CHANGED']);
+  await assert.rejects(call(change(ended, 'update', { prompt: 'Rewrite' })), { code: 'SCHEDULE_INPUTS_CHANGED' });
+});
+
+test('a Bot handover invalidates existing clocks even after that maintainer takes it back', emulator, async () => {
+  const schedule = await createOne();
+  const botRef = team.collection('sharedBots').doc(sharedBotId);
+  assert.equal((await feedRef(schedule.id).get()).get('ownerSince'), 0);
+  await botRef.update({ 'identity.maintainer': admin, 'identity.revision': 2, lastHandoverRevision: 2 });
+  for (const recipient of [admin, owner]) {
+    await botRef.update({ 'identity.maintainer': recipient, 'identity.revision': 3, lastHandoverRevision: 3 });
+    const [row] = await list(creator);
+    assert.deepEqual([row.status, row.nextRunAt, row.pauseReason, row.canManage, row.canDisable],
+      ['paused', undefined, 'SCHEDULE_MAINTAINER_CHANGED', false, true]);
+    await assert.rejects(call(change(row, 'update', { title: 'Rewrite' })), { code: 'SCHEDULE_MAINTAINER_CHANGED' });
+  }
+  assert.equal((await call(change(schedule, 'cancel'))).schedule.status, 'cancelled');
+});
+
 test('pair Bot DM supports schedules for its human participant and top-level messages keep no post anchor', emulator, async () => {
   await team.update({ kind: 'pair' });
   await chat.set({ kind: 'bot_dm', sharedBotId, participants: ['user:creator', 'shared_bot:' + sharedBotId], memberUids: ['creator', 'publisher'] });
@@ -92,7 +144,7 @@ test('pair Bot DM supports schedules for its human participant and top-level mes
   await assert.rejects(call({ action: 'list' }, { identity: owner, channelGeneration: undefined }), { code: 'CONVERSATION_REQUIRED' });
 });
 
-test('offline and busy ticks coalesce; duplicate scheduler invocations admit and charge one task per slot', emulator, async () => {
+test('offline and busy claims coalesce; duplicate host claims charge one task per slot', emulator, async () => {
   const schedule = await createOne(), ref = stored(schedule.id), charges = team.collection('fixture').doc('charges');
   let online = false;
   const engine = { async enqueueScheduledOccurrence(tx, team, _chat, schedule, scheduledFor, now) {
@@ -104,7 +156,7 @@ test('offline and busy ticks coalesce; duplicate scheduler invocations admit and
     tx.set(charges, { count: prior + 1 });
     return { state: 'queued', taskId };
   } };
-  const tick = time => dispatchChatSchedules(db, engine, time);
+  const tick = time => claim(schedule, engine, time);
   await tick(start + minute);
   assert.equal((await ref.get()).get('lastRun.state'), 'offline');
   await tick(start + 40 * minute);
@@ -122,12 +174,11 @@ test('offline and busy ticks coalesce; duplicate scheduler invocations admit and
   assert.deepEqual(busy.pendingRun, { scheduledFor: busyAt, state: 'busy', reason: 'SCHEDULE_ALREADY_RUNNING' });
   assert.equal(busy.lastRun.taskId, firstId);
   assert.deepEqual(busy.lastMissed, { from: start + minute, through: admittedAt - minute, reason: 'SCHEDULE_COALESCED' });
-  const running = team.collection('tasks').doc(firstId), before = (await running.get()).data();
+  const running = team.collection('tasks').doc(firstId);
   await running.update({ state: 'completed' });
   online = false;
-  const offlineAt = busyAt + 1000;
-  assert.ok((await ref.get()).get('dispatchAt') > offlineAt);
-  await wakeChatSchedulesOnTaskChange(db, team.id, firstId, before, (await running.get()).data(), offlineAt);
+  const offlineAt = (await ref.get()).get('dispatchAt');
+  assert.ok(offlineAt > busyAt);
   await tick(offlineAt);
   const [offline] = await list(creator);
   assert.equal(offline.pendingRun.state, 'offline');
@@ -147,12 +198,12 @@ test('offline and busy ticks coalesce; duplicate scheduler invocations admit and
 test('a delayed weekly tick outside the catch-up window does not charge; revoked thread root pauses later runs', emulator, async () => {
   const schedule = await createOne({ cron: '1 12 * * FRI', timeZone: 'UTC' }), ref = stored(schedule.id);
   const engine = { enqueueScheduledOccurrence: () => assert.fail('unexpected admission') };
-  await dispatchChatSchedules(db, engine, start + 2 * day);
+  await claim(schedule, engine, start + 2 * day);
   assert.equal((await ref.get()).get('lastRun.reason'), 'SCHEDULE_CATCHUP_EXPIRED');
   const expired = { from: start + minute, through: start + minute, reason: 'SCHEDULE_CATCHUP_EXPIRED' };
   assert.deepEqual((await list(creator))[0].lastMissed, expired);
   await chat.collection('messages').doc('post_root').update({ recalled: true });
-  await dispatchChatSchedules(db, engine, start + 7 * day + minute);
+  await claim(schedule, engine, start + 7 * day + minute);
   const value = (await ref.get()).data();
   assert.deepEqual([value.status, value.lastRun.reason, value.nextRunAt], ['paused', 'CHANNEL_POST_REQUIRED', undefined]);
   assert.deepEqual(value.lastMissed, expired);
@@ -161,7 +212,7 @@ test('a delayed weekly tick outside the catch-up window does not charge; revoked
 test('creator leave/rejoin invalidates creation-era management and pauses queued recurrence', emulator, async () => {
   const schedule = await createOne();
   await chat.update({ channelMemberGenerations: { 'user:creator': 2 } });
-  await dispatchChatSchedules(db, {}, start + minute);
+  await claim(schedule, {}, start + minute);
   const { schedules } = await call({ action: 'list' }, { channelGeneration: 2 });
   assert.equal(schedules[0].status, 'paused');
   assert.equal(schedules[0].lastRun.reason, 'STALE_CHANNEL_MEMBERSHIP');
@@ -196,7 +247,7 @@ test('automatic pause for a revoked source also retires an unstarted prior occur
   await task.set({ state: 'queued', epoch: 0, scheduledOccurrence: { scheduleId: schedule.id } });
   await ref.update({ activeTaskId: task.id });
   await chat.collection('messages').doc(host.messageId).update({ recalled: true });
-  await dispatchChatSchedules(db, {}, start + minute);
+  await claim(schedule, {}, start + minute);
   const paused = (await ref.get()).data();
   assert.deepEqual([paused.status, paused.activeTaskId, paused.lastRun.reason], ['paused', undefined, 'SCHEDULE_SOURCE_CHANGED']);
   assert.equal((await task.get()).get('state'), 'cancelled');
@@ -281,40 +332,28 @@ test('list pages sharing a creation timestamp have stable order and full prompt 
   await assert.rejects(call({ action: 'list', summary: true, after: firstCursor }, asReader), { code: 'CONVERSATION_REQUIRED' });
 });
 
-test('one scheduler dispatch drains 300 independently due teams and repeated ticks do not duplicate slots', emulator, async t => {
-  const bulkApp = initializeApp({ projectId: 'demo-sched-bulk-' + Date.now().toString(36) }, 'bulk-chat-schedules');
-  const bulkDb = getFirestore(bulkApp);
-  t.after(async () => { await bulkDb.terminate(); await deleteApp(bulkApp); });
-  const count = 300, schedule = await createOne();
-  const [plan, channelFixture, source, post, bot] = await db.getAll(stored(schedule.id), chat, chat.collection('messages').doc(host.messageId),
-    chat.collection('messages').doc('post_root'), team.collection('sharedBots').doc(sharedBotId));
-  for (let offset = 0; offset < count; offset += 50) {
-    const batch = bulkDb.batch();
-    for (let i = offset; i < Math.min(offset + 50, count); i++) {
-      const root = bulkDb.doc('teams/bulk_schedule_' + i), channel = root.collection('conversations').doc(conversationId);
-      batch.set(root, { state: 'active' });
-      for (const person of [creator, owner]) batch.set(root.collection('members').doc(person.uid), { generation: person.generation });
-      batch.set(root.collection('sharedBots').doc(sharedBotId), { identity: { ...bot.get('identity'), teamId: root.id } });
-      batch.set(channel, channelFixture.data());
-      batch.set(channel.collection('messages').doc(host.messageId), source.data());
-      batch.set(channel.collection('messages').doc(post.id), post.data());
-      batch.set(channel.collection('chatSchedules').doc(plan.id), plan.data());
-    }
-    await batch.commit();
-  }
-  const engine = { async enqueueScheduledOccurrence(tx, root, _chat, plan, scheduledFor) {
+test('only the requested plan clock advances and the active feed contains no prompt', emulator, async () => {
+  const a = await createOne();
+  await chat.collection('messages').doc('other_source').set({ author: { kind: 'user', uid: creator.uid }, changeId: 'other_change' });
+  const { schedule: b } = await call(create, { host: { ...host, messageId: 'other_source', intentId: 'other_intent' } });
+  const rule = (await feedRef(a.id).get()).data();
+  assert.deepEqual(rule, { id: a.id, conversationId, revision: 1, clockVersion: 1, cron: create.cron, timeZone: create.timeZone,
+    nextRunAt: a.nextRunAt, dispatchAt: a.nextRunAt, ownerUid: owner.uid, ownerGeneration: owner.generation, ownerSince: 0 });
+  const unrelated = await stored(b.id).get();
+  const store = { async enqueueScheduledOccurrence(tx, root, _chat, plan, scheduledFor) {
     const taskId = plan.id + scheduledFor;
-    tx.create(root.collection('tasks').doc(taskId), { state: 'completed', scheduledOccurrence: { scheduleId: plan.id }, scheduledFor });
+    tx.create(root.collection('tasks').doc(taskId), { state: 'queued', epoch: 0, deadline: scheduledFor + day,
+      scheduledOccurrence: { scheduleId: plan.id, scheduledFor } });
     return { state: 'queued', taskId };
   } };
-  let acceptedSlots = 0;
-  for (const tick of [start + minute, start + 2 * minute]) {
-    await dispatchChatSchedules(bulkDb, engine, tick);
-    acceptedSlots++;
-    const admissions = await bulkDb.collectionGroup('tasks').get();
-    assert.equal(admissions.size, acceptedSlots * count);
-    assert.equal(admissions.docs.filter(doc => doc.get('scheduledFor') === tick).length, count);
-  }
-  await dispatchChatSchedules(bulkDb, engine, start + 2 * minute);
-  assert.equal((await bulkDb.collectionGroup('tasks').get()).size, 2 * count);
+  await claim(a, store, start + minute, start + 2 * minute); // A caller cannot pre-claim a future slot.
+  assert.equal((await team.collection('tasks').get()).size, 0);
+  await claim(a, store, start + minute);
+  assert.equal((await team.collection('tasks').get()).size, 1);
+  assert.ok((await stored(b.id).get()).updateTime.isEqual(unrelated.updateTime));
+  assert.equal((await feedRef(a.id).get()).get('nextRunAt'), start + 2 * minute);
+  assert.equal((await feedRef(a.id).get()).get('clockVersion'), 2);
+  await call(change(a, 'pause'));
+  assert.equal((await feedRef(a.id).get()).exists, false);
+  assert.equal((await feedRef(b.id).get()).exists, true);
 });

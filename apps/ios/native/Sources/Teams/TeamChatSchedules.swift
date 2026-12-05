@@ -30,6 +30,7 @@ struct TeamChatSchedule: Decodable, Equatable, Identifiable, Sendable {
     let status: Status
     let revision: Int
     let nextRunAt: Double?
+    let pauseReason: String?
     let lastRun: Run?
     let pendingRun: Run?
     let lastMissed: Missed?

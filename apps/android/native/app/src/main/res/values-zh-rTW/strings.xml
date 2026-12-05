@@ -2622,6 +2622,11 @@
     <string name="teams_chat_schedule_reason_channel_post_required">此週期任務關聯的頻道貼文已無法使用。</string>
     <string name="teams_chat_schedule_reason_host_unsupported">請更新 Bot 所在的桌面端以執行週期任務。</string>
     <string name="teams_chat_schedule_reason_source_changed">建立此週期任務的訊息已被修改或收回。</string>
+    <string name="teams_chat_schedule_hidden_title">週期任務</string>
+    <string name="teams_chat_schedule_reason_maintainer_changed">Bot 維護者已變更。請讓 Bot 建立新的週期任務。</string>
+    <string name="teams_chat_schedule_reason_inputs_changed">Bot 已發佈的輸入已變更。請讓 Bot 建立新的週期任務。</string>
+    <string name="teams_chat_schedule_reason_workspace_failed">Bot 所在的 Mac 無法安全地準備工作區。請檢查資料夾後再恢復任務。</string>
+    <string name="teams_chat_schedule_reason_workspace_retry">Bot 所在的 Mac 暫時無法準備工作區，將自動重試。</string>
     <string name="teams_chat_schedule_resume">恢復週期任務</string>
     <string name="teams_chat_schedule_run_busy">等待上次執行結束</string>
     <string name="teams_chat_schedule_run_failed">失敗</string>

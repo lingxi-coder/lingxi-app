@@ -191,6 +191,9 @@ const payloads = {
     .strict().refine(value => !value.metadataOnly || value.index === 0),
   revokeAttachment: z.object({ attachmentId: executionId, changeId: executionId, channelGeneration: positive.optional() }).strict(),
   publishChannelMessage: z.object({ ...host, ...thread, text, channelMode: z.enum(['chat', 'posts']) }).strict(),
+  claimChatSchedule: z.object({ ...host, ...thread, scheduleId: executionId, expectedRevision: positive,
+    expectedClockVersion: positive, scheduledFor: positive.nullable(), releasedTaskId: executionId.optional() }).strict(),
+  failScheduledPreparation: z.object({ ...host, ...task, failure: z.enum(['retry', 'unsafe']) }).strict(),
   listHostTasks: z.object({ ...host, after: executionId.optional() }).strict(),
   startTask: z.object({ ...host, ...task, expectedLastChangeSeq: cursor, expectedMessageSeq: positive.optional(),
     permitNonce: permitNonce.optional() }).strict(),
@@ -269,7 +272,7 @@ const payloads = {
   hostChatSchedule: z.object({ ...host, ...task, permitId: executionId, logicalStepId: logicalStepId.optional(),
     action: z.enum(['list', 'create', 'update', 'pause', 'resume', 'cancel']), ...schedulePage,
     expectedRevision: positive.optional(), ...scheduleFields }).strict()
-    .refine(validScheduleChange).refine(value => value.action === 'list' || value.logicalStepId !== undefined),
+    .refine(validScheduleChange).refine(value => (value.action === 'list') === (value.logicalStepId === undefined)),
   readArtifact: z.object({ artifactId: executionId, revision: positive.optional() }).strict(),
   listArtifactRevisions: z.object({ artifactId: executionId }).strict(),
   // A member's edit of a shared document. `expectedRevision` is the revision the edit was made from.

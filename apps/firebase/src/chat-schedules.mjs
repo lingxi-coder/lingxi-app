@@ -1,25 +1,55 @@
 import { createHash } from 'node:crypto';
-import { FieldPath, FieldValue } from 'firebase-admin/firestore';
+import { FieldPath } from 'firebase-admin/firestore';
 import { channelGrant, requireChannelGeneration } from './team-duties.mjs';
 import { mayPost, liveChannelPostRoot } from './channel-settings.mjs';
-import { sharedBotPermits } from './team-execution-contract.mjs';
+import { publishedInputPermits, sameMember, sharedBotPermits } from './team-execution-contract.mjs';
 import { taskView } from './shared-bots.mjs';
 import { LingxiDataError } from './data-error.mjs';
-import { pooled } from './async-work.mjs';
-import { chatCron } from './chat-schedule-cron.mjs';
+import { chatCron, dueChatScheduleSlot } from './chat-schedule-cron.mjs';
 
 const minute = 60_000;
 export const chatScheduleCatchupWindow = 24 * 60 * minute;
 const pageSize = 20;
-const dispatchBatchSize = 64;
 const maxWaitBackoff = 30 * minute;
-const summaryFields = ['id', 'createdAt', 'conversationId', 'sharedBotId', 'creator', 'channelGeneration', 'title', 'cron',
+const summaryFields = ['id', 'createdAt', 'conversationId', 'sharedBotId', 'creator', 'maintainer', 'maintainerSince', 'instructionAccess',
+  'channelGeneration', 'title', 'cron',
   'timeZone', 'status', 'revision', 'nextRunAt', 'lastRun', 'pendingRun', 'lastMissed'];
 const activeTaskStates = ['queued', 'running', 'waiting', 'awaiting_approval', 'needs_reconciliation'];
 const mutableFields = ['title', 'prompt', 'cron', 'timeZone'];
 const fail = (status, code) => { throw new LingxiDataError(status, code); };
 const digest = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const supported = (c, teamKind) => c?.kind === 'bot_dm' || (c?.kind === 'channel' && teamKind !== 'pair');
+
+/** The owner's host watches only active clocks and loads the prompt at admission. */
+function hostPlan(schedule) {
+  if (schedule?.status !== 'active') return null;
+  const { id, conversationId, revision, clockVersion, cron, timeZone, nextRunAt, dispatchAt, pendingFor, quotaRevision, waitTaskId, maintainer } = schedule;
+  return { id, conversationId, revision, clockVersion, cron, timeZone, nextRunAt, dispatchAt,
+    ...(pendingFor === undefined ? {} : { pendingFor }), ...(quotaRevision === undefined ? {} : { quotaRevision }),
+    ...(waitTaskId === undefined ? {} : { waitTaskId }),
+    ownerUid: maintainer.uid, ownerGeneration: maintainer.generation, ownerSince: schedule.maintainerSince };
+}
+
+function updateHostPlan(tx, team, schedule) {
+  const ref = team.collection('sharedBots').doc(schedule.sharedBotId).collection('chatScheduleFeed').doc(schedule.id);
+  const plan = hostPlan(schedule);
+  if (plan) tx.set(ref, plan);
+  else tx.delete(ref);
+}
+
+function saveClock(tx, team, ref, schedule) {
+  schedule.clockVersion++;
+  tx.set(ref, schedule);
+  updateHostPlan(tx, team, schedule);
+}
+
+function clearPending(schedule) {
+  delete schedule.pendingFor;
+  delete schedule.pendingRun;
+  delete schedule.quotaRevision;
+  delete schedule.waitTaskId;
+  delete schedule.waitAttempts;
+}
 
 function rights(schedule, viewer) {
   const creator = schedule.creator.uid === viewer.identity.uid && schedule.creator.generation === viewer.identity.generation
@@ -28,26 +58,55 @@ function rights(schedule, viewer) {
     canDisable: (creator || viewer.moderator) && schedule.status !== 'cancelled' };
 }
 
-function row(schedule, viewer, task, resultText) {
-  const { id, conversationId, sharedBotId, title, prompt, cron, timeZone, status, revision, nextRunAt, lastRun } = schedule;
-  return { id, conversationId, sharedBotId, creatorUid: schedule.creator.uid, title, prompt: prompt ?? '', cron, timeZone, status, revision,
-    ...(nextRunAt === undefined ? {} : { nextRunAt }),
-    ...(lastRun ? { lastRun: { ...lastRun, ...(task ? { state: taskView(task, viewer.now).state } : {}),
-      ...(resultText ? { resultText } : {}) } } : {}),
-    ...(schedule.pendingRun ? { pendingRun: schedule.pendingRun } : {}),
-    ...(schedule.lastMissed ? { lastMissed: schedule.lastMissed } : {}),
-    ...rights(schedule, viewer) };
+// Grant IDs rotate on publication and handover. Compare the original input
+// identities and content, then check the viewer against today's policies.
+const inputSource = grant => digest([grant.resourceId, grant.kind, grant.revision, grant.digest]);
+
+function unavailableReason(schedule, bot) {
+  if (!bot) return 'BOT_USE_REQUIRED';
+  if (!sameMember(schedule.maintainer, bot.identity.maintainer) || schedule.maintainerSince !== (bot.lastHandoverRevision ?? 0))
+    return 'SCHEDULE_MAINTAINER_CHANGED';
+  const sources = new Set(bot.grants.map(inputSource));
+  if (schedule.instructionAccess.sources.some(source => !sources.has(source))) return 'SCHEDULE_INPUTS_CHANGED';
 }
 
-async function checkTarget(tx, team, conversation, c, schedule, creatorDoc, verifiedBot) {
+function mayReadInstruction(schedule, bot, viewer) {
+  return Boolean(bot && sharedBotPermits(bot.identity, viewer)
+    && schedule.instructionAccess.readers.some(reader => sameMember(reader, viewer))
+    && bot.grants.every(grant => publishedInputPermits(grant, viewer)));
+}
+
+function row(schedule, viewer, bot, task, resultText) {
+  const { id, conversationId, sharedBotId, title, prompt, cron, timeZone, status, revision, nextRunAt, lastRun } = schedule;
+  const reason = unavailableReason(schedule, bot);
+  const pauseReason = status === 'cancelled' ? undefined : reason;
+  const mayRead = reason !== 'SCHEDULE_INPUTS_CHANGED' && mayReadInstruction(schedule, bot, viewer.identity);
+  const { canManage, canDisable } = rights(schedule, viewer);
+  return { id, conversationId, sharedBotId, creatorUid: schedule.creator.uid,
+    title: mayRead ? title : '', prompt: mayRead ? prompt ?? '' : '', cron, timeZone,
+    status: pauseReason ? 'paused' : status, revision, canManage: canManage && mayRead && !pauseReason, canDisable,
+    ...(pauseReason ? { pauseReason } : {}),
+    ...(!pauseReason && nextRunAt !== undefined ? { nextRunAt } : {}),
+    ...(lastRun ? { lastRun: { ...lastRun, ...(task ? { state: taskView(task, viewer.now).state } : {}),
+      ...(resultText ? { resultText } : {}) } } : {}),
+    ...(!pauseReason && schedule.pendingRun ? { pendingRun: schedule.pendingRun } : {}),
+    ...(schedule.lastMissed ? { lastMissed: schedule.lastMissed } : {}),
+  };
+}
+
+async function checkTarget(tx, team, conversation, c, schedule, creatorDoc, verifiedBot, maintainerDoc) {
   const { creator, sharedBotId, postId } = schedule;
   if (!c.participants.includes('shared_bot:' + sharedBotId) || (c.kind === 'bot_dm' && c.sharedBotId !== sharedBotId)
     || (c.executionPolicy && !c.executionPolicy.targets.includes(sharedBotId))) fail(403, 'BOT_PARTICIPANT_REQUIRED');
   const bot = verifiedBot ?? (await tx.get(team.collection('sharedBots').doc(sharedBotId))).data();
   if (!bot || !sharedBotPermits(bot.identity, creator)) fail(403, 'BOT_USE_REQUIRED');
+  if (schedule.maintainer) {
+    const reason = unavailableReason(schedule, bot);
+    if (reason) fail(409, reason);
+    if (!mayReadInstruction(schedule, bot, creator)) fail(403, 'BOT_USE_REQUIRED');
+  }
   const owner = bot.identity.maintainer;
-  if ((schedule.maintainer && (schedule.maintainer.uid !== owner.uid || schedule.maintainer.generation !== owner.generation))
-    || (owner.uid === creatorDoc?.id ? creatorDoc : await tx.get(team.collection('members').doc(owner.uid))).get('generation') !== owner.generation
+  if ((owner.uid === creatorDoc?.id ? creatorDoc : maintainerDoc ?? await tx.get(team.collection('members').doc(owner.uid))).get('generation') !== owner.generation
     || !c.memberUids.includes(owner.uid)
     || (c.kind === 'bot_dm' && c.memberUids.some(uid => uid !== owner.uid && uid !== creator.uid))) fail(409, 'BOT_MAINTAINER_CHANGED');
   if (postId && (c.kind !== 'channel' || c.posting?.mode !== 'posts'
@@ -159,8 +218,13 @@ async function list(tx, team, schedules, viewer, host, { after, summary, schedul
       nextCursor = `${createdAt}:${id}`;
     }
   }
-  const results = await previews(tx, team, schedules.parent, values);
-  return { schedules: values.map((schedule, index) => row(schedule, viewer, results[index].task, results[index].resultText)), nextCursor };
+  const [results, bots] = await Promise.all([
+    previews(tx, team, schedules.parent, values),
+    host ? new Map([[host.sharedBotId, host.bot]])
+      : readFields(tx, team.collection('sharedBots'), values.map(value => value.sharedBotId), ['identity', 'grants', 'lastHandoverRevision']),
+  ]);
+  return { schedules: values.map((schedule, index) =>
+    row(schedule, viewer, bots.get(schedule.sharedBotId), results[index].task, results[index].resultText)), nextCursor };
 }
 
 /** Called inside the shared command transaction. Host scope is taken from its validated human task. */
@@ -189,7 +253,7 @@ export async function applyChatSchedule(tx, team, { identity, conversationId, ch
   const saved = (await tx.get(receipt)).data();
   if (saved && saved.fingerprint !== fingerprint) fail(409, 'COMMAND_ID_CONFLICT');
 
-  let schedule, preview;
+  let schedule, preview, bot;
   if (action === 'create') {
     if (!host) fail(403, 'SCHEDULE_HUMAN_REQUEST_REQUIRED');
     const source = (await tx.get(conversation.collection('messages').doc(host.messageId))).data();
@@ -201,22 +265,26 @@ export async function applyChatSchedule(tx, team, { identity, conversationId, ch
     const ref = schedules.doc(id);
     schedule = (await tx.get(ref)).data();
     if (schedule) {
-      await checkTarget(tx, team, conversation, c, schedule, member, host.bot);
+      bot = await checkTarget(tx, team, conversation, c, schedule, member, host.bot);
       [preview] = await previews(tx, team, conversation, [schedule]);
     } else {
       schedule = applyFields({ id, sharedBotId: host.sharedBotId, creator: identity, conversationId,
         sourceMessageId: host.messageId, sourceChangeId: source.changeId,
         ...(source.postId ? { postId: source.postId } : {}), ...(channelGeneration ? { channelGeneration } : {}) }, input);
-      const bot = await checkTarget(tx, team, conversation, c, schedule, member, host.bot);
+      bot = await checkTarget(tx, team, conversation, c, schedule, member, host.bot);
       schedule.maintainer = bot.identity.maintainer;
+      schedule.maintainerSince = bot.lastHandoverRevision ?? 0;
+      schedule.instructionAccess = { readers: host.readers, sources: bot.grants.map(inputSource) };
       const nextRunAt = chatCron(schedule.cron, schedule.timeZone).next(now);
-      schedule = { ...schedule, status: 'active', revision: 1, nextRunAt, dispatchAt: nextRunAt, createdAt: now };
+      schedule = { ...schedule, status: 'active', revision: 1, clockVersion: 1, nextRunAt, dispatchAt: nextRunAt, createdAt: now };
       tx.create(ref, schedule);
+      updateHostPlan(tx, team, schedule);
     }
   } else {
     const ref = schedules.doc(input.scheduleId);
     schedule = (await tx.get(ref)).data();
     if (!schedule || (host && host.sharedBotId !== schedule.sharedBotId)) fail(404, 'SCHEDULE_NOT_FOUND');
+    bot = host?.bot ?? (await tx.get(team.collection('sharedBots').doc(schedule.sharedBotId))).data();
     const disable = action === 'cancel' || action === 'pause';
     // Also check current membership and authority on receipt replay, including after a cancellation.
     const allowed = rights({ ...schedule, status: 'active' }, viewer);
@@ -229,7 +297,7 @@ export async function applyChatSchedule(tx, team, { identity, conversationId, ch
       if (!disable) {
         const source = await tx.get(conversation.collection('messages').doc(schedule.sourceMessageId));
         if (!sourceCurrent(source, schedule)) fail(403, 'SCHEDULE_SOURCE_CHANGED');
-        await checkTarget(tx, team, conversation, c, schedule, member, host?.bot);
+        bot = await checkTarget(tx, team, conversation, c, schedule, member, bot);
       }
       if (action === 'update' && !mutableFields.some(key => input[key] !== undefined)) fail(400, 'INVALID_INPUT');
       const next = applyFields(schedule, input);
@@ -242,12 +310,7 @@ export async function applyChatSchedule(tx, team, { identity, conversationId, ch
         if (retireUnstarted(tx, task, next, now) && next.lastRun?.taskId === task.id) preview = undefined;
       }
       // Changes invalidate a pending occurrence admitted under an older revision.
-      delete next.pendingFor;
-      delete next.pendingRun;
-      delete next.wakeKey;
-      delete next.waitingSince;
-      delete next.waitAttempts;
-      delete next.dispatchFailures;
+      clearPending(next);
       if (next.status === 'active') {
         next.nextRunAt = nextRunAt;
         next.dispatchAt = next.nextRunAt;
@@ -256,11 +319,11 @@ export async function applyChatSchedule(tx, team, { identity, conversationId, ch
         delete next.dispatchAt;
       }
       schedule = { ...next, revision: schedule.revision + 1 };
-      tx.set(ref, schedule);
+      saveClock(tx, team, ref, schedule);
     } else [preview] = await previews(tx, team, conversation, [schedule]);
   }
   if (!saved) tx.create(receipt, { scheduleId: schedule.id, fingerprint });
-  return { schedule: row(schedule, viewer, preview?.task, preview?.resultText) };
+  return { schedule: row(schedule, viewer, bot, preview?.task, preview?.resultText) };
 }
 
 // Keep the most recent contiguous interval of missed cron slots. Never join
@@ -279,87 +342,100 @@ export function chatScheduleDeadline(scheduledFor) {
   return scheduledFor + chatScheduleCatchupWindow + 1;
 }
 
-function waitKey(teamId, kind, id) {
-  return digest(['chat-schedule-wake', teamId, kind, id]);
+// The task has not spent a permit. Quota retries can reopen the same occurrence.
+export function deferScheduleQuota(tx, team, plan, task, now) {
+  const schedule = plan.data(), scheduledFor = task.scheduledOccurrence.scheduledFor;
+  clearPending(schedule);
+  delete schedule.activeTaskId;
+  schedule.lastRun = { scheduledFor, state: 'skipped', reason: 'REQUEST_QUOTA_EXCEEDED' };
+  schedule.pendingFor = scheduledFor;
+  schedule.quotaRevision = task.botRevision;
+  const day = 86_400_000;
+  schedule.dispatchAt = Math.min(now - now % day + day, chatScheduleDeadline(scheduledFor));
+  saveClock(tx, team, plan.ref, schedule);
 }
 
-export function recordChatScheduleWake(tx, team, kind, id, now) {
-  tx.set(team.firestore.collection('chatScheduleWakes').doc(waitKey(team.id, kind, id)), { at: now, retryAt: now });
-}
-
-function waitingSchedules(db, key, at) {
-  return db.collectionGroup('chatSchedules').where('wakeKey', '==', key).where('waitingSince', '<', at).orderBy('waitingSince');
-}
-
-export async function wakeChatSchedulesOnTaskChange(db, teamId, taskId, before, after, now) {
-  if (!before || !activeTaskStates.includes(before.state) || before.state === after?.state
-    || (before.state !== 'running' && activeTaskStates.includes(after?.state))) return;
-  const key = waitKey(teamId, 'task', taskId);
-  if (!(await waitingSchedules(db, key, now).limit(1).get()).empty)
-    await db.collection('chatScheduleWakes').doc(key).set({ at: now, retryAt: now });
-}
-
-async function dispatchWakes(db, now, deadline) {
-  const markers = await db.collection('chatScheduleWakes').where('retryAt', '<=', now).orderBy('retryAt').limit(32).get();
-  let failures = 0;
-  await pooled(markers.docs, async marker => {
-    if (performance.now() >= deadline) return;
-    try {
-      await db.runTransaction(async tx => {
-        const event = await tx.get(marker.ref);
-        if (!event.exists || event.get('retryAt') > now) return;
-        const waiting = await tx.get(waitingSchedules(db, marker.id, event.get('at')).limit(dispatchBatchSize));
-        // Only sleepers from before the event are covered. A blocked schedule
-        // may sleep again without using up another page in this wake.
-        for (const doc of waiting.docs) tx.update(doc.ref, { dispatchAt: Math.min(doc.get('dispatchAt'), now),
-          wakeKey: FieldValue.delete(), waitingSince: FieldValue.delete() });
-        if (waiting.size < dispatchBatchSize) tx.delete(marker.ref);
-      });
-    } catch {
-      failures++;
-      await marker.ref.update({ retryAt: now + minute * 5 }, { lastUpdateTime: marker.updateTime })
-        .catch(() => undefined);
-    }
-  }, 4);
-  return failures;
+export async function failScheduledPreparation(tx, team, taskDoc, failure, now) {
+  const task = taskDoc.data();
+  if (!task.scheduledOccurrence || task.state !== 'queued' || task.epoch !== 0) return { state: task.state };
+  if (task.deadline <= now) return { state: 'expired' };
+  const ref = team.collection('conversations').doc(task.conversationId).collection('chatSchedules').doc(task.scheduledOccurrence.scheduleId);
+  const schedule = (await tx.get(ref)).data();
+  if (!schedule || schedule.sharedBotId !== task.sharedBotId || schedule.activeTaskId !== taskDoc.id
+    || schedule.revision !== task.scheduleRevision || schedule.status !== 'active') fail(409, 'TASK_REVOKED');
+  if (failure === 'retry') {
+    if (schedule.lastRun?.taskId === taskDoc.id && schedule.lastRun.reason !== 'WORKSPACE_PREPARATION_RETRY')
+      tx.update(ref, { 'lastRun.reason': 'WORKSPACE_PREPARATION_RETRY' });
+    return { state: 'queued' };
+  }
+  retireUnstarted(tx, taskDoc, schedule, now, 'failed');
+  schedule.lastRun = { ...schedule.lastRun, reason: 'WORKSPACE_PREPARATION_FAILED' };
+  clearPending(schedule);
+  schedule.status = 'paused';
+  schedule.revision++;
+  delete schedule.nextRunAt;
+  delete schedule.dispatchAt;
+  saveClock(tx, team, ref, schedule);
+  return { state: 'failed' };
 }
 
 function retryDelay(attempts) {
   return Math.min(maxWaitBackoff, 2 ** Math.min(attempts - 1, 5) * minute);
 }
 
-async function dispatchOne(tx, ref, store, now) {
-  const chatRef = ref.parent.parent, team = chatRef.parent.parent;
-  if (team?.parent.id !== 'teams' || chatRef.parent.id !== 'conversations') return;
-  const [doc, root, chat] = await tx.getAll(ref, team, chatRef), schedule = doc.data();
-  if (!schedule || schedule.status !== 'active' || schedule.dispatchAt > now) return;
+/** Admission is driven by one authenticated host and one clock from its feed. */
+export async function claimChatSchedule(tx, team, { store, bot, deployment, maintainer, payload, now, root }) {
+  const chatRef = team.collection('conversations').doc(payload.conversationId);
+  const ref = chatRef.collection('chatSchedules').doc(payload.scheduleId);
+  const [doc, chat] = await tx.getAll(ref, chatRef);
+  const schedule = doc.data();
+  if (!schedule || schedule.sharedBotId !== bot.identity.sharedBotId
+    || !sameMember(schedule.maintainer, bot.identity.maintainer)
+    || schedule.maintainerSince !== (bot.lastHandoverRevision ?? 0)) return { plan: null, now };
+  const current = taskId => ({ plan: hostPlan(schedule), clockVersion: schedule.clockVersion, now, ...(taskId ? { taskId } : {}) });
+  if (schedule.status !== 'active' || schedule.revision !== payload.expectedRevision || schedule.clockVersion !== payload.expectedClockVersion)
+    return current();
+  const reconsiderQuota = schedule.quotaRevision !== undefined && schedule.quotaRevision !== bot.identity.revision;
+  let releasedLock, releasedActive;
+  if (!reconsiderQuota && schedule.dispatchAt > now) {
+    if (!schedule.waitTaskId || schedule.waitTaskId !== payload.releasedTaskId) return current();
+    releasedLock = await tx.get(team.collection('chatExecutionLocks').doc(digest([schedule.sharedBotId, chat.id])));
+    if (releasedLock.get('taskId') === schedule.waitTaskId && releasedLock.get('until') > now) return current();
+    if (schedule.waitTaskId === schedule.activeTaskId) {
+      releasedActive = await tx.get(team.collection('tasks').doc(schedule.activeTaskId));
+      const active = releasedActive.data();
+      if (active && activeTaskStates.includes(taskView(active, now).state)) return current();
+    }
+  }
   let cron;
   const calendar = () => cron ??= chatCron(schedule.cron, schedule.timeZone);
+  const scheduledFor = dueChatScheduleSlot(reconsiderQuota || releasedLock ? { ...schedule, dispatchAt: now } : schedule, now, calendar);
+  if (scheduledFor !== payload.scheduledFor) return current();
   let firstUnconsumed = schedule.pendingFor ?? schedule.nextRunAt;
-  let scheduledFor = schedule.pendingFor;
-  if (schedule.nextRunAt <= now) {
-    scheduledFor = calendar().latest(now);
-    schedule.nextRunAt = calendar().next(now);
-  }
-  if (scheduledFor === undefined) {
-    const task = schedule.activeTaskId ? await tx.get(team.collection('tasks').doc(schedule.activeTaskId)) : undefined;
+  if (schedule.nextRunAt <= now) schedule.nextRunAt = calendar().next(now);
+  const save = taskId => {
+    saveClock(tx, team, ref, schedule);
+    return current(taskId);
+  };
+  if (scheduledFor === null) {
+    const task = releasedActive ?? (schedule.activeTaskId ? await tx.get(team.collection('tasks').doc(schedule.activeTaskId)) : undefined);
     if (task?.exists && taskView(task.data(), now).state === 'expired'
       && retireUnstarted(tx, task, schedule, now, 'expired')) {
       const slot = task.get('scheduledOccurrence.scheduledFor');
       if (Number.isSafeInteger(slot)) recordMissed(schedule, calendar(), slot, slot, 'SCHEDULE_CATCHUP_EXPIRED');
     }
     schedule.dispatchAt = schedule.nextRunAt;
-    delete schedule.wakeKey;
-    delete schedule.waitingSince;
-    delete schedule.waitAttempts;
-    delete schedule.dispatchFailures;
-    tx.set(ref, schedule);
-    return;
+    clearPending(schedule);
+    return save();
   }
   const creator = schedule.creator;
-  const [member, source, task] = await tx.getAll(team.collection('members').doc(creator.uid),
+  const creatorMaintainsBot = creator.uid === maintainer.id;
+  const [source, ...related] = await tx.getAll(
     chatRef.collection('messages').doc(schedule.sourceMessageId),
-    ...(schedule.activeTaskId ? [team.collection('tasks').doc(schedule.activeTaskId)] : []));
+    ...(!creatorMaintainsBot ? [team.collection('members').doc(creator.uid)] : []),
+    ...(schedule.activeTaskId && !releasedActive ? [team.collection('tasks').doc(schedule.activeTaskId)] : []));
+  const [member, prior] = creatorMaintainsBot ? [maintainer, related[0]] : related;
+  const task = releasedActive ?? prior;
   const taskState = task?.exists && taskView(task.data(), now).state;
   const queuedFor = unstarted(task, schedule) ? task.get('scheduledOccurrence.scheduledFor') : undefined;
   const expiry = taskState === 'expired' && queuedFor !== undefined;
@@ -372,11 +448,11 @@ async function dispatchOne(tx, ref, store, now) {
     requireChannelGeneration(c, creator.uid, schedule.channelGeneration, fail);
     if (member.get('generation') !== creator.generation) fail(409, 'STALE_MEMBERSHIP');
     if (!sourceCurrent(source, schedule)) fail(403, 'SCHEDULE_SOURCE_CHANGED');
-    const bot = await checkTarget(tx, team, chatRef, c, schedule, member);
+    await checkTarget(tx, team, chatRef, c, schedule, member, bot, maintainer);
     if (now >= chatScheduleDeadline(scheduledFor)) result = { state: 'skipped', reason: 'SCHEDULE_CATCHUP_EXPIRED' };
     else if (activeTaskStates.includes(taskState) && !canReplace)
-      result = { state: 'busy', reason: 'SCHEDULE_ALREADY_RUNNING', waitFor: ['task', task.id] };
-    else result = await store.enqueueScheduledOccurrence(tx, team, chat, schedule, scheduledFor, now, bot);
+      result = { state: 'busy', reason: 'SCHEDULE_ALREADY_RUNNING', waitTaskId: task.id };
+    else result = await store.enqueueScheduledOccurrence(tx, team, chat, schedule, scheduledFor, now, bot, deployment, releasedLock);
   } catch (error) {
     // A schedule whose authority was revoked needs an explicit resolution. Database
     // or transport failures abort the transaction and can be retried safely.
@@ -388,7 +464,7 @@ async function dispatchOne(tx, ref, store, now) {
     if (canReplace) firstUnconsumed = Math.min(firstUnconsumed, queuedFor);
     retireUnstarted(tx, task, schedule, now, expiry ? 'expired' : 'cancelled');
   } else if (!activeTaskStates.includes(taskState)) delete schedule.activeTaskId;
-  const { waitFor, retryAt, ...outcome } = result;
+  const { retryAt, waitTaskId, ...outcome } = result;
   const attempt = { scheduledFor, ...outcome };
   if (result.state === 'skipped' && !retryAt) {
     const reason = firstUnconsumed === scheduledFor || result.reason === 'SCHEDULE_CATCHUP_EXPIRED'
@@ -397,9 +473,9 @@ async function dispatchOne(tx, ref, store, now) {
   } else if (firstUnconsumed < scheduledFor) {
     recordMissed(schedule, calendar(), firstUnconsumed, calendar().latest(scheduledFor - minute), 'SCHEDULE_COALESCED');
   }
-  delete schedule.pendingFor;
-  delete schedule.pendingRun;
   const waiting = result.state === 'offline' || result.state === 'busy';
+  const attempts = waiting ? (schedule.waitAttempts ?? 0) + 1 : 0;
+  clearPending(schedule);
   if (waiting) {
     schedule.pendingRun = attempt;
     if (!schedule.lastRun || ['busy', 'offline'].includes(schedule.lastRun.state)) schedule.lastRun = attempt;
@@ -407,23 +483,14 @@ async function dispatchOne(tx, ref, store, now) {
   } else {
     schedule.lastRun = attempt;
   }
-  const key = waitFor ? waitKey(team.id, ...waitFor) : undefined;
-  const attempts = schedule.wakeKey === key && schedule.waitAttempts ? schedule.waitAttempts + 1 : 1;
-  delete schedule.wakeKey;
-  delete schedule.waitingSince;
-  delete schedule.waitAttempts;
-  delete schedule.dispatchFailures;
-  if (key) {
-    schedule.wakeKey = key;
-    schedule.waitingSince = now;
-  }
   switch (outcome.state) {
     case 'offline':
     case 'busy':
       schedule.pendingFor = scheduledFor;
       schedule.waitAttempts = attempts;
+      if (waitTaskId) schedule.waitTaskId = waitTaskId;
       schedule.dispatchAt = Math.min(retryAt ?? Infinity, chatScheduleDeadline(scheduledFor),
-        Math.floor(now / minute) * minute + retryDelay(attempts));
+        now + retryDelay(attempts));
       break;
     case 'paused':
       retireUnstarted(tx, task, schedule, now);
@@ -437,104 +504,9 @@ async function dispatchOne(tx, ref, store, now) {
       schedule.dispatchAt = Math.min(schedule.nextRunAt, chatScheduleDeadline(scheduledFor));
       break;
     case 'skipped':
-      if (retryAt) {
-        // Quota is reconsidered at reset or on a publication wake, even for
-        // schedules whose next ordinary recurrence is days away.
-        schedule.pendingFor = scheduledFor;
-        schedule.dispatchAt = Math.min(retryAt, chatScheduleDeadline(scheduledFor));
-      } else {
-        schedule.dispatchAt = schedule.nextRunAt;
-      }
+      schedule.dispatchAt = schedule.nextRunAt;
       break;
     default: throw new Error('Invalid chat schedule admission result');
   }
-  tx.set(ref, schedule);
-}
-
-async function deferDispatchFailure(db, ref, now) {
-  await db.runTransaction(async tx => {
-    const doc = await tx.get(ref);
-    if (doc.get('status') !== 'active' || doc.get('dispatchAt') > now) return;
-    const dispatchFailures = Math.min((doc.get('dispatchFailures') ?? 0) + 1, 6);
-    tx.update(ref, { dispatchFailures, dispatchAt: now + retryDelay(dispatchFailures) });
-  });
-}
-
-// Older versions did not put a cleanup deadline on the schedule itself.
-// The sparse index also catches unclaimed rows whose parent was removed.
-async function expireUnclaimedOccurrences(db, now) {
-  const elapsed = await db.collectionGroup('tasks').where('state', '==', 'queued').where('epoch', '==', 0)
-    .where('scheduledOccurrence.scheduledFor', '<', now - chatScheduleCatchupWindow).limit(dispatchBatchSize).get();
-  await pooled(elapsed.docs, task => db.runTransaction(async tx => {
-    const team = task.ref.parent.parent;
-    if (team?.parent.id !== 'teams') return;
-    const current = await tx.get(task.ref);
-    const slot = current.get('scheduledOccurrence.scheduledFor');
-    if (current.get('state') === 'queued' && current.get('epoch') === 0
-      && Number.isSafeInteger(slot) && chatScheduleDeadline(slot) <= now) {
-      const scheduleRef = team.collection('conversations').doc(current.get('conversationId'))
-        .collection('chatSchedules').doc(current.get('scheduledOccurrence.scheduleId'));
-      const schedule = (await tx.get(scheduleRef)).data();
-      tx.update(task.ref, { state: 'expired', finishedAt: now });
-      if (schedule?.activeTaskId === current.id) {
-        delete schedule.activeTaskId;
-        if (schedule.lastRun?.taskId === task.id) {
-          schedule.lastRun.state = 'expired';
-          if (!schedule.lastMissed || schedule.lastMissed.through < slot) {
-            schedule.lastMissed = { from: slot, through: slot, reason: 'SCHEDULE_CATCHUP_EXPIRED' };
-            schedule.lastMissedRevision = schedule.revision;
-          }
-        }
-        tx.set(scheduleRef, schedule);
-      }
-    }
-  }));
-}
-
-/** Due documents are the durable queue. Unfinished rows remain due next tick. */
-export async function dispatchChatSchedules(db, store, now = Date.now(), budgetMs = 45_000) {
-  const started = performance.now(), deadline = started + budgetMs;
-  const wakeFailures = await dispatchWakes(db, now, Math.min(deadline, started + 6_000));
-  const query = db.collectionGroup('chatSchedules').where('status', '==', 'active')
-    .where('dispatchAt', '<=', now).orderBy('dispatchAt').limit(dispatchBatchSize);
-  const summary = { scanned: 0, deferred: 0, retryFailed: 0, wakeFailures, cleanupFailed: false,
-    budgetExhausted: false, oldestDueAt: null, failures: [] };
-  const finish = async () => {
-    if (Math.floor(now / minute) % 15 === 0 && performance.now() < deadline) {
-      try { await expireUnclaimedOccurrences(db, now); }
-      catch { summary.cleanupFailed = true; }
-    }
-    return summary;
-  };
-  let cursor;
-  while (performance.now() < deadline) {
-    const result = await (cursor ? query.startAfter(cursor) : query).get();
-    if (result.empty) return finish();
-    summary.oldestDueAt ??= result.docs[0].get('dispatchAt');
-    summary.scanned += result.size;
-    let pageFinished = true;
-    await pooled(result.docs, async doc => {
-      if (performance.now() >= deadline) {
-        pageFinished = false;
-        return;
-      }
-      try { await db.runTransaction(tx => dispatchOne(tx, doc.ref, store, now)); } catch (error) {
-        if (summary.failures.length < 10) {
-          const code = String(error?.code ?? error?.name ?? 'UNKNOWN').slice(0, 80);
-          summary.failures.push({ scheduleId: doc.id, code });
-        }
-        try {
-          await deferDispatchFailure(db, doc.ref, now);
-          summary.deferred++;
-        } catch {
-          summary.retryFailed++;
-        }
-      }
-    });
-    if (!pageFinished) break;
-    if (result.size < dispatchBatchSize) return finish();
-    cursor = result.docs.at(-1);
-  }
-  summary.budgetExhausted = true;
-  return summary;
+  return save(outcome.state === 'queued' ? outcome.taskId : undefined);
 }

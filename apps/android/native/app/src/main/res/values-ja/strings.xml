@@ -2622,6 +2622,11 @@
     <string name="teams_chat_schedule_reason_channel_post_required">このスケジュールに関連するチャンネルの投稿を利用できません。</string>
     <string name="teams_chat_schedule_reason_host_unsupported">スケジュールを実行するには、Bot のデスクトップアプリを更新してください。</string>
     <string name="teams_chat_schedule_reason_source_changed">このスケジュールを作成したメッセージが編集されたか、取り消されました。</string>
+    <string name="teams_chat_schedule_hidden_title">スケジュール済みタスク</string>
+    <string name="teams_chat_schedule_reason_maintainer_changed">Bot の管理者が変わりました。Bot に新しいスケジュールの作成を依頼してください。</string>
+    <string name="teams_chat_schedule_reason_inputs_changed">Bot の公開済み入力が変わりました。Bot に新しいスケジュールの作成を依頼してください。</string>
+    <string name="teams_chat_schedule_reason_workspace_failed">Bot の Mac で作業領域を安全に準備できませんでした。フォルダを確認してから再開してください。</string>
+    <string name="teams_chat_schedule_reason_workspace_retry">Bot の Mac で作業領域を準備できませんでした。自動的に再試行します。</string>
     <string name="teams_chat_schedule_resume">スケジュールを再開</string>
     <string name="teams_chat_schedule_run_busy">前回の実行の完了待ち</string>
     <string name="teams_chat_schedule_run_failed">失敗</string>

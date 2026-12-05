@@ -10,6 +10,7 @@ export type UsePolicy = { mode: 'all' } | { mode: 'listed'; members: MemberRef[]
 export interface RequestQuotas { team: number; member: number; bot: number }
 export interface BotComputer { name: string; platform: 'darwin' | 'win32' | 'linux' }
 export interface SharedBotCard {
+  scheduleOwnerSince?: number;
   sharedBotId: string; name: string; description: string; maintainer: MemberRef;
   revision: number; state: 'draft' | 'published' | 'paused' | 'retired';
   permitted: boolean; ready: boolean; onlineUntil: number; usePolicy: UsePolicy;
@@ -203,6 +204,7 @@ export interface ChatScheduleFields { title: string; prompt: string; cron: strin
 export interface ChatSchedule extends ChatScheduleFields {
   id: string; sharedBotId: string; conversationId: string; creatorUid: string;
   status: 'active' | 'paused' | 'cancelled'; revision: number; nextRunAt?: number;
+  pauseReason?: string;
   lastRun?: { scheduledFor: number; state: string; taskId?: string; reason?: string; resultText?: string };
   pendingRun?: { scheduledFor: number; state: 'offline' | 'busy'; reason?: string };
   lastMissed?: { from: number; through: number; reason: string };

@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { TeamsStore, createTeamsHandler } from '../src/teams.mjs';
 import { SharedBotsStore, deriveGrantPermit } from '../src/shared-bots.mjs';
-import { dispatchChatSchedules } from '../src/chat-schedules.mjs';
+import { chatCron, dueChatScheduleSlot } from '../src/chat-schedule-cron.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { createTeamVisualizations } from '../src/team-visualizations.mjs';
 import { markupPackage, putFixtureParts } from './visualization-fixture.mjs';
@@ -83,21 +83,20 @@ test('DM schedule catches up only the latest occurrence with fresh history and o
   const fresh = queued.tasks.find(task => task.messageId === 'message_new_task_update');
   const userTurn = await execute('startTask', { ...host, taskId: fresh.taskId });
   const last = await execute('completeTask', result(userTurn, { text: '已记录护照', document: undefined }));
-  await execute('heartbeatDeployment', { ...host, ready: false });
+  await scheduleHeartbeat(true, false);
   now += 180000;
-  await dispatchChatSchedules(db, store, now);
   assert.equal((await execute('listHostTasks', host)).tasks.length, 0);
   await execute('heartbeatDeployment', { ...host, ready: true, chatSchedules: true });
   now += 60000;
-  await Promise.all([dispatchChatSchedules(db, store, now), dispatchChatSchedules(db, store, now)]);
+  await Promise.all([runScheduling(schedule), runScheduling(schedule)]);
   const [task] = (await execute('listHostTasks', host)).tasks;
   const prepared = await execute('prepareTask', { ...host, taskId: task.taskId });
   assert.equal(prepared.messageId, last.replyId);
   assert.equal(prepared.scheduleManagement, undefined);
-  assert.deepEqual(prepared.scheduledOccurrence, { scheduleId: schedule.id, scheduledFor: now, prompt: schedule.prompt });
+  assert.deepEqual(prepared.scheduledOccurrence, { scheduleId: schedule.id, scheduledFor: now, prompt: schedule.prompt, title: schedule.title, timeZone: schedule.timeZone });
   const grant = await execute('startTask', { ...host, taskId: task.taskId });
   assert.deepEqual(grant.scheduledOccurrence, prepared.scheduledOccurrence);
-  await assert.rejects(execute('hostChatSchedule', { ...host, taskId: task.taskId, permitId: grant.permitId, logicalStepId: 'recur-again', action: 'list' }),
+  await assert.rejects(execute('hostChatSchedule', { ...host, taskId: task.taskId, permitId: grant.permitId, action: 'list' }),
     { code: 'SCHEDULE_DIRECT_REQUEST_REQUIRED' });
   const output = result(grant, { text: '本期待办：准备护照', document: undefined });
   const delivery = await execute('completeTask', output);
@@ -117,7 +116,16 @@ const scheduleMinute = 60_000, scheduleDay = 24 * 60 * scheduleMinute;
 const scheduleHeartbeat = (chatSchedules, ready = true) => execute('heartbeatDeployment',
   { ...host, ready, ...(chatSchedules === undefined ? {} : { chatSchedules }) });
 const listScheduled = async () => (await execute('listHostTasks', host)).tasks.filter(task => task.scheduledOccurrence);
-const runScheduling = () => dispatchChatSchedules(db, store, now);
+const runScheduling = async (schedule, actor = owner, releasedTaskId) => {
+  const plan = (await db.doc(`teams/${teamId}/sharedBots/sharedbot_01/chatScheduleFeed/${schedule.id}`).get()).data();
+  if (!plan) return;
+  const botRevision = (await db.doc(`teams/${teamId}/sharedBots/sharedbot_01`).get()).get('identity.revision');
+  const clock = releasedTaskId || plan.quotaRevision && plan.quotaRevision < botRevision ? { ...plan, dispatchAt: now } : plan;
+  const scheduledFor = dueChatScheduleSlot(clock, now, () => chatCron(plan.cron, plan.timeZone));
+  if (scheduledFor === undefined) return;
+  return execute('claimChatSchedule', { ...host, conversationId: plan.conversationId, scheduleId: schedule.id,
+    expectedRevision: plan.revision, expectedClockVersion: plan.clockVersion, scheduledFor, ...(releasedTaskId ? { releasedTaskId } : {}) }, actor);
+};
 const planRef = id => chatRef().collection('chatSchedules').doc(id);
 const scheduleCharges = async () => (await db.doc('teams/' + teamId).collection('requestQuotas').get()).docs
   .map(doc => doc.get('used')).sort();
@@ -132,21 +140,19 @@ test('an unstarted daily occurrence survives a six-minute disconnect and finishe
   const { schedule, target } = await requestSchedule(channel, { channelMode: 'posts', channelGeneration: 1 }, '1 16 * * *');
   now = schedule.nextRunAt;
   await scheduleHeartbeat(true);
-  await runScheduling();
+  await runScheduling(schedule);
   const [queued] = await listScheduled();
   assert.equal(queued.scheduledOccurrence.scheduledFor, now);
   assert.ok((await taskData(queued.taskId)).deadline >= now + scheduleDay);
-  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+  assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
 
-  // An occurrence already in Firestore at rollout can carry the old pickup deadline.
-  await taskRef(queued.taskId).update({ deadline: now + 5 * scheduleMinute });
   await scheduleHeartbeat(true, false);
   now += 6 * scheduleMinute;
   const messageId = 'reconnect_context';
   await messages.execute(member, { action: 'mutate', teamId, generation: 1, conversationId: channel, channelGeneration: 1,
     channelMode: 'posts', operation: 'create', messageId, changeId: 'reconnect_change', text: 'Include the revised plan.' });
   await scheduleHeartbeat(true);
-  await Promise.all([runScheduling(), runScheduling()]);
+  await Promise.all([runScheduling(schedule), runScheduling(schedule)]);
   assert.deepEqual((await listScheduled()).map(task => task.taskId), [queued.taskId]);
   const { schedules } = await execute('listChatSchedules', { conversationId: channel, channelGeneration: 1, scheduleId: schedule.id }, member);
   assert.equal(schedules[0].lastRun.state, 'queued');
@@ -171,37 +177,35 @@ test('a newer minute slot terminalizes the unstarted older occurrence', options,
   await scheduleHeartbeat(true);
   const { schedule } = await requestSchedule(conversationId);
   now = schedule.nextRunAt;
-  await runScheduling();
+  await runScheduling(schedule);
   const [queued] = await listScheduled();
   assert.equal(queued.scheduledOccurrence.scheduledFor, now);
   now += scheduleMinute;
   await scheduleHeartbeat(true);
-  await Promise.all([runScheduling(), runScheduling()]);
+  await Promise.all([runScheduling(schedule), runScheduling(schedule)]);
   const { state, epoch, finishedAt } = await taskData(queued.taskId);
   assert.deepEqual([state, epoch, finishedAt], ['cancelled', 0, now]);
   const pending = await listScheduled();
   assert.equal(pending.length, 1);
   assert.notEqual(pending[0].taskId, queued.taskId);
   assert.equal(pending[0].scheduledOccurrence.scheduledFor, now);
-  assert.deepEqual(await scheduleCharges(), [3, 3, 3]);
+  assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
 });
 
-test('an unstarted weekly occurrence, including the old queue shape, expires after its catch-up window', options, async () => {
+test('a host expires an unstarted weekly occurrence after its catch-up window', options, async () => {
   await scheduleHeartbeat(true);
   const { schedule } = await requestSchedule(conversationId, {}, '1 16 * * WED');
   now = schedule.nextRunAt;
   await scheduleHeartbeat(true);
-  await runScheduling();
+  await runScheduling(schedule);
   const [queued] = await listScheduled();
   assert.equal(queued.scheduledOccurrence.scheduledFor, now);
   const initialCharges = await scheduleCharges();
   const ref = planRef(schedule.id);
-  await ref.update({ dispatchAt: (await ref.get()).get('nextRunAt') });
-  await db.doc(`teams/${teamId}/tasks/${queued.taskId}`).update({ deadline: now + 5 * scheduleMinute });
 
   now += scheduleDay + 14 * scheduleMinute;
   await scheduleHeartbeat(true);
-  await runScheduling();
+  await runScheduling(schedule);
   const { state, epoch } = await taskData(queued.taskId);
   assert.deepEqual([state, epoch], ['expired', 0]);
   assert.deepEqual(await listScheduled(), []);
@@ -213,63 +217,37 @@ test('an unstarted weekly occurrence, including the old queue shape, expires aft
   assert.ok(plan.nextRunAt > now);
 });
 
-test('offline scheduling backs off, then a supported heartbeat wakes the same pending slot', options, async () => {
-  await scheduleHeartbeat(true);
-  const { schedule } = await requestSchedule(conversationId, {}, '1 16 * * WED');
-  const ref = planRef(schedule.id);
-  now = schedule.nextRunAt;
-  await scheduleHeartbeat(true, false);
-  await runScheduling();
-  let plan = await ref.get();
-  assert.equal(plan.get('status'), 'active');
-  assert.equal(plan.get('pendingRun.reason'), 'HOST_UNAVAILABLE');
-  assert.equal(plan.get('dispatchAt'), now + scheduleMinute);
-
-  now = plan.get('dispatchAt');
-  await runScheduling();
-  plan = await ref.get();
-  for (let retry = 0; retry < 8; retry++) {
-    const next = plan.get('dispatchAt');
-    assert.ok(next > now + scheduleMinute);
-    assert.ok(next <= now + 60 * scheduleMinute, 'offline retry delay remains bounded');
-    now = next;
-    await runScheduling();
-    plan = await ref.get();
-  }
-
-  now += scheduleMinute;
-  const stillSleeping = await ref.get();
-  assert.ok(stillSleeping.get('dispatchAt') > now);
-  await runScheduling();
-  assert.ok((await ref.get()).updateTime.isEqual(stillSleeping.updateTime));
-  await scheduleHeartbeat(true);
-  await runScheduling();
-  const [queued] = await listScheduled();
-  assert.equal(queued.scheduledOccurrence.scheduledFor, schedule.nextRunAt);
-  assert.equal((await ref.get()).get('pendingRun'), undefined);
-});
-
-test('missing, unknown and unsupported capability keep recurring work pending until a supported heartbeat', options, async () => {
+test('an asleep host leaves the plan untouched and claims the most recent slot after resuming', options, async () => {
   await scheduleHeartbeat(true);
   const { schedule } = await requestSchedule(conversationId);
-  const ref = planRef(schedule.id);
-  now = schedule.nextRunAt;
-  for (const [capability, reason] of [[undefined, 'HOST_UNAVAILABLE'], ['unknown', 'HOST_UNAVAILABLE'], [false, 'CHAT_SCHEDULE_HOST_UNSUPPORTED']]) {
-    await scheduleHeartbeat(capability);
-    await runScheduling();
-    const plan = (await ref.get()).data();
-    assert.equal(plan.status, 'active');
-    assert.equal(plan.pendingRun.state, 'offline');
-    assert.equal(plan.pendingRun.reason, reason);
-    assert.equal(plan.pendingFor, now);
-    assert.deepEqual(await listScheduled(), []);
-    now = plan.dispatchAt;
-  }
+  const ref = planRef(schedule.id), before = await ref.get();
+  await scheduleHeartbeat(true, false);
+  now = schedule.nextRunAt + 90 * scheduleMinute;
+  assert.ok((await ref.get()).updateTime.isEqual(before.updateTime));
+  assert.deepEqual(await listScheduled(), []);
   await scheduleHeartbeat(true);
-  await runScheduling();
+  await Promise.all([runScheduling(schedule), runScheduling(schedule)]);
   const [queued] = await listScheduled();
   assert.equal(queued.scheduledOccurrence.scheduledFor, now);
-  assert.equal((await ref.get()).get('status'), 'active');
+  assert.deepEqual((await ref.get()).get('lastMissed'),
+    { from: schedule.nextRunAt, through: now - scheduleMinute, reason: 'SCHEDULE_COALESCED' });
+});
+
+test('only the active, capable host may claim a recurring slot', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  const ref = planRef(schedule.id), before = await ref.get();
+  now = schedule.nextRunAt;
+  await assert.rejects(runScheduling(schedule, member), { code: 'DEPLOYMENT_REQUIRED' });
+  for (const capability of [undefined, 'unknown', false]) {
+    await scheduleHeartbeat(capability);
+    await assert.rejects(runScheduling(schedule), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
+  }
+  assert.ok((await ref.get()).updateTime.isEqual(before.updateTime));
+  await scheduleHeartbeat(true);
+  await runScheduling(schedule);
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
 });
 
 for (const [weekly, raiseLimit] of [[false, false], [true, false], [true, true]]) {
@@ -283,12 +261,17 @@ for (const [weekly, raiseLimit] of [[false, false], [true, false], [true, true]]
     const reset = (Math.floor(schedule.nextRunAt / scheduleDay) + 1) * scheduleDay;
     now = schedule.nextRunAt;
     await scheduleHeartbeat(true);
-    await runScheduling();
+    await runScheduling(schedule);
+    const [unstarted] = await listScheduled();
+    assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+    const denied = await execute('startTask', { ...host, taskId: unstarted.taskId });
+    assert.deepEqual([denied.execute, denied.state], [false, 'cancelled']);
+    assert.deepEqual(await listScheduled(), []);
     const plan = await ref.get();
     assert.equal(plan.get('dispatchAt'), reset);
     assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
     now += 30 * scheduleMinute;
-    await runScheduling();
+    await runScheduling(schedule);
     assert.ok((await ref.get()).updateTime.isEqual(plan.updateTime));
 
     if (raiseLimit) {
@@ -297,9 +280,12 @@ for (const [weekly, raiseLimit] of [[false, false], [true, false], [true, true]]
         deployment: { ...publication.deployment, revision: 2 }, quotas: { team: 2, member: 2, bot: 2 } });
     } else now = reset;
     await scheduleHeartbeat(true);
-    await Promise.all([runScheduling(), runScheduling()]);
+    await Promise.all([runScheduling(schedule), runScheduling(schedule)]);
     const [queued] = await listScheduled();
     assert.equal(queued.scheduledOccurrence.scheduledFor, weekly ? schedule.nextRunAt : now);
+    if (weekly) assert.equal(queued.taskId, unstarted.taskId, 'the same occurrence reopens after the quota reset or revision');
+    if (!raiseLimit) assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+    assert.equal((await execute('startTask', { ...host, taskId: queued.taskId })).execute, true);
     assert.deepEqual(await scheduleCharges(), raiseLimit ? [2, 2, 2] : [1, 1, 1, 1, 1, 1]);
   });
 }
@@ -309,7 +295,7 @@ test('a scheduled slot hidden during capability recovery does not block ordinary
   const { schedule } = await requestSchedule(conversationId, {}, '1 16 * * WED');
   now = schedule.nextRunAt;
   await scheduleHeartbeat(true);
-  await runScheduling();
+  await runScheduling(schedule);
   const [queued] = await listScheduled();
   await scheduleHeartbeat('unknown');
   const message = await execute('submit', { ...submit(), messageId: 'message_during_probe',
@@ -320,26 +306,100 @@ test('a scheduled slot hidden during capability recovery does not block ordinary
   assert.equal((await taskData(queued.taskId)).state, 'queued');
 });
 
-test('a quota-blocked replacement preserves the most recent task that already paid for admission', options, async () => {
+test('replacing an unstarted task uses no quota until the latest slot obtains a permit', options, async () => {
   await scheduleHeartbeat(true);
   const { schedule } = await requestSchedule(conversationId);
   await db.doc(`teams/${teamId}/sharedBots/sharedbot_01`).update({ quotas: { team: 2, member: 2, bot: 2 } });
   now = schedule.nextRunAt;
-  await runScheduling();
+  await runScheduling(schedule);
   const [queued] = await listScheduled();
 
   now += scheduleMinute;
   await scheduleHeartbeat(true);
   await assert.rejects(execute('prepareTask', { ...host, taskId: queued.taskId }), { code: 'SOURCE_CHANGED' });
-  await runScheduling();
-  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+  await runScheduling(schedule);
+  assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+  assert.equal((await taskData(queued.taskId)).state, 'cancelled');
   const [retained] = await listScheduled();
-  assert.equal(retained.taskId, queued.taskId);
+  assert.notEqual(retained.taskId, queued.taskId);
+  assert.equal(retained.scheduledOccurrence.scheduledFor, now);
   const staged = await execute('prepareTask', { ...host, taskId: retained.taskId });
   const claim = await execute('startTask', { ...host, taskId: retained.taskId,
     expectedLastChangeSeq: staged.sourceLastChangeSeq, expectedMessageSeq: staged.messageSeq });
   assert.equal(claim.execute, true);
   assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+});
+
+test('local completion only wakes the plan blocked by the released Bot chat lock', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  now = schedule.nextRunAt;
+  await scheduleHeartbeat(true);
+  const blocking = await start({ ...submit(), text: 'Work to finish first' });
+  await runScheduling(schedule);
+  const ref = planRef(schedule.id), busy = await ref.get();
+  assert.equal(busy.get('waitTaskId'), blocking.task.taskId);
+  assert.ok(busy.get('dispatchAt') > now);
+  for (const id of ['unrelated_task', blocking.task.taskId]) {
+    await runScheduling(schedule, owner, id);
+    assert.equal((await ref.get()).get('clockVersion'), busy.get('clockVersion'));
+  }
+  await execute('completeTask', result(blocking, { document: undefined }));
+  await runScheduling(schedule, owner, blocking.task.taskId);
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
+  assert.equal((await ref.get()).get('clockVersion'), busy.get('clockVersion') + 1);
+  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+});
+
+test('an unsafe local workspace pauses its plan before a grant or a charge', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  now = schedule.nextRunAt;
+  await runScheduling(schedule);
+  const [queued] = await listScheduled();
+  const payload = { ...host, taskId: queued.taskId };
+  const failure = { ...payload, failure: 'unsafe' };
+  await assert.rejects(execute('failScheduledPreparation', failure, member), { code: 'DEPLOYMENT_REQUIRED' });
+  assert.deepEqual(await execute('failScheduledPreparation', failure), { state: 'failed' });
+  assert.deepEqual(await execute('failScheduledPreparation', failure), { state: 'failed' });
+  assert.equal((await execute('startTask', payload)).execute, false);
+  assert.deepEqual(await listScheduled(), []);
+  assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+  const row = (await execute('listChatSchedules', { conversationId, scheduleId: schedule.id }, member)).schedules[0];
+  assert.deepEqual([row.status, row.lastRun.state, row.lastRun.reason], ['paused', 'failed', 'WORKSPACE_PREPARATION_FAILED']);
+});
+
+test('a local I/O failure keeps the occurrence queued without charging and clears its reason after start', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  now = schedule.nextRunAt;
+  const first = await runScheduling(schedule);
+  const payload = { ...host, taskId: first.taskId };
+  assert.deepEqual(await execute('failScheduledPreparation', { ...payload, failure: 'retry' }), { state: 'queued' });
+  const row = async () => (await execute('listChatSchedules', { conversationId, scheduleId: schedule.id }, member)).schedules[0];
+  const waiting = await row();
+  assert.deepEqual([waiting.status, waiting.lastRun.taskId, waiting.lastRun.reason], ['active', first.taskId, 'WORKSPACE_PREPARATION_RETRY']);
+  assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+  assert.equal((await execute('startTask', payload)).execute, true);
+  assert.equal((await row()).lastRun.reason, undefined);
+  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+});
+
+test('a lost schedule claim response replays one committed occurrence under the same command id', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  now = schedule.nextRunAt;
+  const payload = { ...host, conversationId, scheduleId: schedule.id, expectedRevision: schedule.revision,
+    expectedClockVersion: 1, scheduledFor: now };
+  const commandId = 'same_schedule_claim';
+  const first = await execute('claimChatSchedule', payload, owner, commandId);
+  assert.ok(first.taskId);
+  now++;
+  assert.deepEqual(await execute('claimChatSchedule', payload, owner, commandId), { ...first, now });
+  assert.deepEqual((await listScheduled()).map(task => task.taskId), [first.taskId]);
+  await scheduleHeartbeat(false);
+  await assert.rejects(execute('claimChatSchedule', payload, owner, commandId), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
 });
 
 for (const inThread of [false, true]) {
@@ -356,7 +416,7 @@ for (const inThread of [false, true]) {
     const { target, schedule } = await requestSchedule(chat, { channelMode: 'posts', channelGeneration: 1, ...(inThread ? { replyTo: 'original_post' } : {}) });
     await newPost('unrelated_latest');
     now += 60000;
-    await dispatchChatSchedules(db, store, now);
+    await runScheduling(schedule);
     const [task] = (await execute('listHostTasks', host)).tasks;
     assert.equal(task.messageId, 'unrelated_latest');
     const grant = await execute('startTask', { ...host, taskId: task.taskId, expectedLastChangeSeq: (await target.get()).get('lastChangeSeq') });
@@ -370,12 +430,19 @@ for (const inThread of [false, true]) {
   });
 }
 
-test('a host without schedule support still handles ordinary messages and explains an explicit schedule request', options, async () => {
-  await assert.rejects(execute('submit', { ...submit(), text: '每个工作日早上 9 点汇总待办' }, member), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
-  const grant = await start();
-  assert.equal(grant.scheduleManagement, undefined);
-  await assert.rejects(execute('hostChatSchedule', { ...host, taskId: grant.task.taskId, permitId: grant.permitId,
-    logicalStepId: 'old-host', action: 'list' }), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
+test('an unavailable schedule tool leaves ordinary chat messages and natural-language requests intact', options, async () => {
+  for (const capability of [false, 'unknown']) {
+    await scheduleHeartbeat(capability);
+    await assert.rejects(execute('submit', { ...submit(), text: '/cron list' }, member), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
+    for (const text of ['Please show the train schedule.', 'Summarize the logs. The checks ran every day last week.',
+      '总结一下上次发布事故，为什么每周都推送了测试报告？', '每个工作日早上 9 点汇总待办']) {
+      const grant = await start({ ...submit(), text });
+      assert.equal(grant.scheduleManagement, undefined);
+      await assert.rejects(execute('hostChatSchedule', { ...host, taskId: grant.task.taskId, permitId: grant.permitId,
+        action: 'list' }), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
+      await execute('completeTask', result(grant, { document: undefined }));
+    }
+  }
 });
 
 test('host schedule queries use live permit and requester authority without writing a receipt or task', options, async () => {
@@ -1789,6 +1856,7 @@ function approvalPause(started, step, write, override = {}) {
 const decide = (n, decision, actor = member, waitId = 'wait_0001') =>
   execute('decideWait', { conversationId, waitId, messageId: `decide_${n}`, changeId: `decidechg_${n}`, decision }, actor);
 const messageData = async id => (await chatRef().collection('messages').doc(id).get()).data();
+
 
 test('approval: a run changes the list only after its requester approved exactly that change', options, async () => {
   publication = 1;

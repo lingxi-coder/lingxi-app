@@ -1,12 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { link, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises';
-import type { TeamRunResult, BotChatScope, TeamTaskCheckpoint, ScheduledOccurrence, ScheduleManagement } from './process.js';
+import type { TeamRunResult, BotChatScope, TeamTaskCheckpoint, HostScheduledOccurrence, ScheduledOccurrence, ScheduleManagement } from './process.js';
 import type { TaskUsage } from '../../../../../packages/teams/execution.js';
 import { parseVisualizationArtifact, type VisualizationArtifact } from '../../../../../packages/teams/visualization.js';
 import { visualizationPartBytes, type PreparedVisualization } from '../../../../../packages/teams/visualization-transfer.js';
-import { dirname, join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { withProviderAccountLock } from '../provider-accounts.js';
+import { botScheduleWorkspacePath } from '../scheduled-workspaces.js';
 
 export interface TeamModelRoute {
   model_provider: string; model_protocol: string; model_id: string; model_endpoint: string;
@@ -38,7 +39,7 @@ export interface SavedExecution { schemaVersion: 2; scope: BotChatScope; teamId:
   grant?: SavedGrantIntent;
   scheduleManagement?: ScheduleManagement;
   scheduleUnsupported?: true | 'unknown';
-  scheduledOccurrence?: ScheduledOccurrence;
+  scheduledOccurrence?: HostScheduledOccurrence;
   visualizations?: true;
   /** End of the current attempt's active budget. */ deadlineAt: number; commandId: string;
   /** Host fields, the current permit and the input grants: the base of every host command for the task. */ payload: Record<string, unknown>;
@@ -131,11 +132,11 @@ async function directory(path: string, create = true): Promise<string> {
   if (!info.isDirectory() || (info.mode & 0o077) !== 0 || (process.getuid && info.uid !== process.getuid())) throw new Error('UNSAFE_TEAM_STORAGE');
   return path;
 }
-async function read(path: string, maxBytes: number): Promise<string> {
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+async function read(path: string, maxBytes: number, mode?: number): Promise<string> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await file.stat();
-    if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o077) !== 0 || info.size > maxBytes
+    if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o077) !== 0 || mode !== undefined && (info.mode & 0o777) !== mode || info.size > maxBytes
       || (process.getuid && info.uid !== process.getuid())) throw new Error('UNSAFE_TEAM_STORAGE');
     const bytes = Buffer.alloc(info.size + 1);
     let length = 0;
@@ -210,6 +211,66 @@ export class TeamPrivateStore {
       bindings: await directory(join(root, 'bindings')), transport: await directory(join(runtime, 'transport')),
       publications: await directory(join(root, 'publications')), executions: await directory(join(root, 'executions')), outbox: await directory(join(root, 'outbox')), appCalls: await directory(join(root, 'app-calls')), home: await directory(join(root, 'host-home')), tmp: await directory(join(root, 'host-tmp')) };
   }
+  private scheduledDirectories(workspace: string, taskId: string): string[] {
+    const bots = join(dirname(this.root), 'bots');
+    const parts = relative(bots, workspace).split(sep);
+    const [instance, kind, cron, schedule, runs, day, run] = parts;
+    if (!taskIdPattern.test(taskId) || parts.length !== 7 || !instance || !taskIdPattern.test(instance)
+      || kind !== 'workspace' || cron !== 'cron' || !schedule || !/^[a-f0-9]{64}$/u.test(schedule)
+      || runs !== 'runs' || !day || !/^\d{4}-\d{2}-\d{2}$/u.test(day) || !run || !run.endsWith('-' + taskId)
+      || join(bots, ...parts) !== workspace || /[\p{Cc}*?\[\]]/u.test(workspace) || Buffer.byteLength(workspace) > 4096)
+      throw new Error('UNSAFE_TEAM_STORAGE');
+    return [bots, ...parts.map((_, index) => join(bots, ...parts.slice(0, index + 1)))];
+  }
+
+  async bindScheduledWorkspace(runtime: string, botWorkspace: string, taskId: string, occurrence: HostScheduledOccurrence): Promise<void> {
+    const workspace = botScheduleWorkspacePath(botWorkspace, taskId, occurrence);
+    const paths = this.scheduledDirectories(workspace, taskId);
+    const manifest = join(runtime, 'scheduled-workspace');
+    // Persist the location before creating files so an interrupted preparation can be reaped.
+    try { await create(manifest, workspace); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    if (await read(manifest, 4096, 0o600) !== workspace) throw new Error('UNSAFE_TEAM_STORAGE');
+    for (const path of [...paths, join(workspace, 'work'), join(workspace, 'outputs')]) await directory(path);
+    await this.checkScheduledWorkspace(runtime);
+  }
+
+  async checkScheduledWorkspace(runtime: string): Promise<void> {
+    const workspace = await read(join(runtime, 'scheduled-workspace'), 4096, 0o600);
+    this.scheduledDirectories(workspace, basename(runtime));
+    for (const path of [workspace, join(workspace, 'work'), join(workspace, 'outputs')]) {
+      await directory(path, false);
+      if (((await lstat(path)).mode & 0o777) !== 0o700 || await realpath(path) !== path) throw new Error('UNSAFE_TEAM_STORAGE');
+    }
+  }
+
+  private async cleanScheduledWorkspace(occurrence: string, taskId: string): Promise<void> {
+    let workspace: string, paths: string[];
+    try {
+      await directory(occurrence, false);
+      workspace = await read(join(occurrence, 'scheduled-workspace'), 4096, 0o600);
+      paths = this.scheduledDirectories(workspace, taskId);
+    } catch (error) {
+      if (['ENOENT', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '') || (error instanceof Error && error.message === 'UNSAFE_TEAM_STORAGE')) return;
+      throw error;
+    }
+    const isRealDirectory = async (path: string) => {
+      try { return (await lstat(path)).isDirectory() && await realpath(path) === path; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+    };
+    const work = join(workspace, 'work');
+    if (await isRealDirectory(work)) await rm(work, { recursive: true, force: true });
+    // Outputs are user files. Remove their directory and the run's ancestors only when empty.
+    for (const path of [join(workspace, 'outputs'), ...paths.slice(4).reverse()]) {
+      if (!await isRealDirectory(path)) continue;
+      try { await rmdir(path); }
+      catch (error) {
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') break;
+      }
+    }
+  }
+
   private async occurrenceRoot(ownerRoot: string): Promise<string | undefined> {
     try { return await directory(join(ownerRoot, 'occurrences'), false); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
@@ -217,7 +278,9 @@ export class TeamPrivateStore {
   private async removeOccurrence(ownerRoot: string, taskId: string): Promise<void> {
     const root = await this.occurrenceRoot(ownerRoot);
     if (!root) return;
-    await rm(join(root, taskId), { recursive: true, force: true });
+    const occurrence = join(root, taskId);
+    await this.cleanScheduledWorkspace(occurrence, taskId);
+    await rm(occurrence, { recursive: true, force: true });
     await syncDirectory(root);
   }
   /** A preparation can fail before compareExecution writes anything. Never remove a directory claimed by a record or outbox. */

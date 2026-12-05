@@ -79,6 +79,23 @@ async function send(db, args = {}, parts) {
   return batch.commit();
 }
 
+test('only the current Bot maintainer can read the clock feed', options, async () => {
+  const path = `teams/team-test/sharedBots/${sharedBotId}/chatScheduleFeed`;
+  await admin.doc(path + '/schedule_01').set({ ownerUid: 'owner', ownerGeneration: 1, ownerSince: 0, id: 'schedule_01', nextRunAt: 2000 });
+  const plans = (db, uid, generation, since = 0) => query(collection(db, path), where('ownerUid', '==', uid),
+    where('ownerGeneration', '==', generation), where('ownerSince', '==', since));
+  assert.equal((await assertSucceeds(getDocs(plans(user('owner'), 'owner', 1)))).size, 1);
+  await assertFails(getDocs(collection(user('owner'), path)));
+  await assertFails(getDocs(plans(user('alice'), 'owner', 1)));
+  await assertFails(setDoc(doc(user('owner'), path + '/schedule_02'), { ownerUid: 'owner', ownerGeneration: 1 }));
+  const bot = admin.doc(`teams/team-test/sharedBots/${sharedBotId}`);
+  await bot.update({ 'identity.maintainer': { uid: 'alice', generation: 1 }, lastHandoverRevision: 2 });
+  await assertFails(getDocs(plans(user('owner'), 'owner', 1)));
+  await bot.update({ 'identity.maintainer': { uid: 'owner', generation: 1 }, lastHandoverRevision: 3 });
+  await assertFails(getDocs(plans(user('owner'), 'owner', 1)));
+  assert.equal((await assertSucceeds(getDocs(plans(user('owner'), 'owner', 1, 3)))).size, 0);
+});
+
 test('teams: only default opts into Team rules', () => {
   const config = JSON.parse(readFileSync(new URL('../../../firebase.json', import.meta.url), 'utf8'));
   assert.equal(config.firestore.find(db => db.database === '(default)').rules, 'infra/firebase/firestore.default.rules');

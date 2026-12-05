@@ -2,22 +2,6 @@
   "indexes": [
     {
       "collectionGroup": "chatSchedules",
-      "queryScope": "COLLECTION_GROUP",
-      "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "dispatchAt", "order": "ASCENDING" }
-      ]
-    },
-    {
-      "collectionGroup": "chatSchedules",
-      "queryScope": "COLLECTION_GROUP",
-      "fields": [
-        { "fieldPath": "wakeKey", "order": "ASCENDING" },
-        { "fieldPath": "waitingSince", "order": "ASCENDING" }
-      ]
-    },
-    {
-      "collectionGroup": "chatSchedules",
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "createdAt", "order": "DESCENDING" },
@@ -31,15 +15,6 @@
         { "fieldPath": "sharedBotId", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" },
         { "fieldPath": "__name__", "order": "ASCENDING" }
-      ]
-    },
-    {
-      "collectionGroup": "tasks",
-      "queryScope": "COLLECTION_GROUP",
-      "fields": [
-        { "fieldPath": "state", "order": "ASCENDING" },
-        { "fieldPath": "epoch", "order": "ASCENDING" },
-        { "fieldPath": "scheduledOccurrence.scheduledFor", "order": "ASCENDING" }
       ]
     },
     {
@@ -962,6 +937,7 @@
   ],
   "fieldOverrides": [
     { "collectionGroup": "chatSchedules", "fieldPath": "prompt", "indexes": [] },
+    { "collectionGroup": "chatSchedules", "fieldPath": "instructionAccess", "indexes": [] },
     { "collectionGroup": "tasks", "fieldPath": "scheduledOccurrence.prompt", "indexes": [] },
     { "collectionGroup": "chatScheduleReceipts", "fieldPath": "scheduleId", "indexes": [] },
     { "collectionGroup": "chatScheduleReceipts", "fieldPath": "fingerprint", "indexes": [] },

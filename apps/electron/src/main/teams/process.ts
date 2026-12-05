@@ -18,8 +18,9 @@ export interface TeamDataProof {
 }
 /** `continue` only. A waiting task continues with the reply to exactly its wait: the answer to its question, or (`approved`) the decision on the change it proposed. */
 export interface TeamContinuation { epoch: number; expected_checkpoint_digest: string; answer?: { wait_id: string; message_id: string; text: string; approved?: boolean } }
-export interface ScheduleManagement { timeZone?: string; readOnlyPaging?: true }
+export interface ScheduleManagement { timeZone?: string }
 export interface ScheduledOccurrence { scheduleId: string; scheduledFor: number; prompt: string; postId?: string }
+export interface HostScheduledOccurrence extends ScheduledOccurrence { title: string; timeZone: string }
 type ScheduleListArguments = { action: 'list'; after?: string; scheduleId?: string };
 type ScheduleChangeArguments = Pick<HostChatSchedulePayload, 'scheduleId' | 'expectedRevision' | 'title' | 'prompt' | 'cron' | 'timeZone'>
   & { action: Exclude<HostChatSchedulePayload['action'], 'list'> };
@@ -85,7 +86,7 @@ function wait(value: unknown): value is TeamTaskWait {
 /** One request of the running Bot to its shared list. A write names the durable step it belongs to, which is its identity in the operation ledger,
  * and on a list whose changes the requester approves also the wait in which they approved it. */
 export type TeamOperation = { tool: 'list_read' }
-  | { tool: 'chat_schedule'; logicalStepId?: string; arguments: ScheduleListArguments }
+  | { tool: 'chat_schedule'; logicalStepId?: never; arguments: ScheduleListArguments }
   | { tool: 'chat_schedule'; logicalStepId: string; arguments: ScheduleChangeArguments }
   | { tool: 'list_write'; logicalStepId: string; approvalRef?: string; arguments: Record<string, unknown> }
   | { tool: 'data_read'; offer: TeamDatasetOffer; arguments: Record<string, unknown> }
@@ -133,62 +134,42 @@ export async function resolveTeamBinaries(options: { isPackaged: boolean; resour
 }
 const probeBinary = promisify(execFile);
 export type ChatScheduleCapability = boolean | 'unknown';
-const capabilityFlags = {
-  schedules: { argument: '--chat-schedules-capability', token: 'chat-schedules-v1' },
-  pagedReads: { argument: '--chat-schedule-reads-capability', token: 'chat-schedule-reads-v1' },
-};
 const capabilityCache = new Map<string, { identity: string; result: Promise<ChatScheduleCapability>; retryAt: number; failures: number }>();
 
-async function probeChatScheduleBinary(path: string, role: 'host' | 'worker', flag: typeof capabilityFlags[keyof typeof capabilityFlags]): Promise<ChatScheduleCapability> {
+async function probeChatScheduleBinary(path: string): Promise<ChatScheduleCapability> {
   try {
-    const { stdout } = await probeBinary(path, [flag.argument], {
+    const { stdout } = await probeBinary(path, ['--chat-schedules-capability'], {
       encoding: 'buffer', timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 1024, env: { PATH: '/usr/bin:/bin', LANG: 'C' },
     });
-    return stdout.toString('utf8').trim() === flag.token ? true : 'unknown';
+    return stdout.toString('utf8').trim() === 'chat-schedules-v3';
   } catch (failure) {
-    const { code, signal, killed, stdout } = failure as { code?: number; signal?: string; killed?: boolean; stdout?: Buffer };
-    if (killed || signal || !Buffer.isBuffer(stdout)) return 'unknown';
-    // Earlier private binaries reject the extra argument before opening the runtime.
-    if (role === 'host' && code === 78 && !stdout.length) return false;
-    if (code !== (role === 'host' ? 70 : 78)) return 'unknown';
-    if (role === 'worker' && (stdout.length < 5 || stdout.readUInt32BE(0) !== stdout.length - 4)) return 'unknown';
-    try {
-      const frame = JSON.parse(stdout.toString('utf8', role === 'worker' ? 4 : 0));
-      if (role === 'host' && frame?.version === 3 && frame.type === 'error' && frame.code === 'ENVIRONMENT'
-        || role === 'worker' && frame?.type === 'failed' && frame.code === 'environment') return false;
-    } catch { /* A failed process did not identify itself as an older runtime. */ }
-    return 'unknown';
+    const { code, signal, killed } = failure as { code?: number; signal?: string; killed?: boolean };
+    return !killed && !signal && typeof code === 'number' ? false : 'unknown';
   }
 }
 
 /** Check the actual pair. Development overrides and partial binary upgrades can differ from the product pin. */
-async function chatScheduleCapability(binaries: { host: string; worker: string }, feature: keyof typeof capabilityFlags): Promise<ChatScheduleCapability> {
+export async function supportsChatSchedules(binaries: { host: string; worker: string }): Promise<ChatScheduleCapability> {
   const supports = async (role: 'host' | 'worker'): Promise<ChatScheduleCapability> => {
-    const path = binaries[role], key = JSON.stringify([role, path, feature]);
+    const path = binaries[role];
     const info = await lstat(path, { bigint: true }).catch(() => undefined);
     if (!info?.isFile() || (info.mode & 0o111n) === 0n) return 'unknown';
     const identity = [info.dev, info.ino, info.size, info.ctimeNs].join('/');
-    const cached = capabilityCache.get(key);
+    const cached = capabilityCache.get(path);
     if (cached?.identity === identity && cached.retryAt > performance.now()) return cached.result;
     const entry = { identity, retryAt: Infinity, failures: cached?.identity === identity ? cached.failures : 0,
-      result: probeChatScheduleBinary(path, role, capabilityFlags[feature]).then(result => {
+      result: probeChatScheduleBinary(path).then(result => {
         if (result === 'unknown') {
           entry.retryAt = performance.now() + Math.min(30_000, 1000 * 2 ** entry.failures);
           entry.failures = Math.min(5, entry.failures + 1);
         }
         return result;
       }) };
-    capabilityCache.set(key, entry);
+    capabilityCache.set(path, entry);
     return entry.result;
   };
   const results = await Promise.all([supports('host'), supports('worker')]);
   return results.includes(false) ? false : results.includes('unknown') ? 'unknown' : true;
-}
-export function supportsChatSchedules(binaries: { host: string; worker: string }): Promise<ChatScheduleCapability> {
-  return chatScheduleCapability(binaries, 'schedules');
-}
-export function supportsChatScheduleReads(binaries: { host: string; worker: string }): Promise<ChatScheduleCapability> {
-  return chatScheduleCapability(binaries, 'pagedReads');
 }
 
 const object = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -285,7 +266,7 @@ export async function runTeamHost(options: TeamHostProcessOptions): Promise<Team
                 || !['run', 'continue'].includes(options.bootstrap.type)) throw new Error('TEAM_HOST_PROTOCOL');
               const arguments_ = scheduleArguments(args);
               if (arguments_.action === 'list') {
-                if (step !== undefined && !stableStep) throw new Error('TEAM_HOST_PROTOCOL');
+                if (step !== undefined) throw new Error('TEAM_HOST_PROTOCOL');
                 operation = { tool, arguments: arguments_ };
               } else {
                 if (!stableStep) throw new Error('TEAM_HOST_PROTOCOL');

@@ -2,10 +2,10 @@ import { activeChannelGeneration, channelGrant, requireChannelGeneration } from 
 import { mentionFields, mentionMemberRefs } from './team-mentions.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
-import { admissionId, replyRoundId, sharedBotPermits } from './team-execution-contract.mjs';
+import { admissionId, publishedInputPermits, replyRoundId, sharedBotPermits } from './team-execution-contract.mjs';
 import { serviceBotCommand, sharedBotCommand } from './shared-bot-commands.mjs';
 import { serviceScope } from './hosted-bot-service.mjs';
-import { applyChatSchedule, chatScheduleDeadline, recordChatScheduleWake } from './chat-schedules.mjs';
+import { applyChatSchedule, chatScheduleDeadline, claimChatSchedule, deferScheduleQuota, failScheduledPreparation } from './chat-schedules.mjs';
 import { confirmShareDelivery } from './dataset-message-grant.mjs';
 import { confirmVisualizationDelivery, fail as visualizationError, visualizationChannelEnabled } from './team-visualization-contract.mjs';
 import { isMediaType } from './team-media-format.mjs';
@@ -44,7 +44,8 @@ const operationLimit = 64;
 const unverified = operation => !replaySafe.has(operation.category) && (operation.state === 'dispatched' || operation.state === 'unknown');
 // A task's operations are its own, whatever family it belongs to: the Desktop derives the id from the task alone (a task another Bot asked for has its own root).
 const operationIdOf = (task, logicalStepId, category) => hash([task.taskId, task.taskId, logicalStepId, category]);
-const liveReceiptActions = new Set(['recordOperation', 'writeTaskList', 'createUpload', 'hostChatSchedule', 'changeChatSchedule']);
+const liveReceiptActions = new Set(['recordOperation', 'writeTaskList', 'createUpload', 'hostChatSchedule', 'changeChatSchedule',
+  'claimChatSchedule', 'failScheduledPreparation']);
 readActions.add('listChatSchedules');
 const grantsCapability = action => action === 'startTask' || action === 'continueTask';
 const queueMs = 300000, minRunMs = 1000;
@@ -98,12 +99,6 @@ function recordListRevision(tx, listRef, list, log, author, operationId, now) {
     operationId, author, changes: log, createdAt: now });
   if (list.dataRevision > listHistoryKept) tx.delete(revisions.doc(id(list.dataRevision - listHistoryKept)));
 }
-function pickupDeadline(task) {
-  const slot = task.scheduledOccurrence?.scheduledFor;
-  return task.state === 'queued' && task.epoch === 0 && Number.isSafeInteger(slot)
-    ? chatScheduleDeadline(slot) : task.deadline;
-}
-
 async function recentScheduleMessage(tx, conversation) {
   const latest = await tx.get(conversation.ref.collection('messages').where('seq', '==', conversation.get('lastSeq')).limit(1));
   const message = latest.docs[0];
@@ -116,7 +111,7 @@ function scheduleMessageEndpoint(message) {
 }
 
 export function taskView(task, now) {
-  const deadline = pickupDeadline(task);
+  const deadline = task.deadline;
   const over = deadline <= now;
   // A held reply whose time is up is declined, whether or not the job that ends it has run.
   const state = over && task.state === 'awaiting_approval' ? (task.unverifiedOperations > 0 ? 'needs_reconciliation' : 'declined') : over && ['queued', 'waiting'].includes(task.state) ? 'expired'
@@ -168,11 +163,11 @@ function scheduleContext(task, deployment) {
   return {};
 }
 
-// Older hosts cannot offer the tool. Recognize common, explicit requests to explain that
-// limitation and to keep optional DM triage from treating a clear instruction as small talk.
-// The capable worker interprets all directed requests, including wording outside this fast path.
+const scheduleCommand = /^\s*(?:@\S+\s+)?\/(?:cron|schedule)(?=\s|$)/iu;
+// Scheduling language is a hint for optional DM triage. Only slash commands
+// identify a schedule request before the human message is committed.
 export function explicitScheduleRequest(text) {
-  if (/^\s*(?:@\S+\s+)?\/(?:cron|schedule)\b/iu.test(text)) return true;
+  if (scheduleCommand.test(text)) return true;
   if (/(?:创建|建立|新增|查看|列出|暂停|恢复|取消|停止|调整|調整|修改|显示|暫停|恢復).{0,12}(?:周期任务|週期任務|定时任务|定時任務|定时计划|排程)|\b(?:create|show|list|change|pause|resume|cancel|stop)\b.{0,24}\b(?:schedules?|scheduled tasks?|recurring (?:tasks?|reports?|reminders?))\b/iu.test(text)) return true;
   const calendarInstruction = /(?:每(?:个|個)?(?:工作日|星期|天|日|周|週|月|年|隔|小时|小時|分钟|分鐘)|毎(?:日|週|月)|매(?:일|주|월)).{0,80}(?:发送|發送|发给|發給|汇总|彙總|总结|總結|整理|提醒|推送|发.{0,5}(?:日报|周报|进展)|發.{0,5}(?:日報|週報|進展)|送って|送信|報告|まとめて|集計|보내|요약|알려)/iu;
   if (calendarInstruction.test(text)) return true;
@@ -222,12 +217,13 @@ export class SharedBotsStore {
     const scheduleWrite = !scheduleRead && ['hostChatSchedule', 'changeChatSchedule'].includes(action);
     if ((datasetShare || pageAuthority) && (service || action !== 'submit')) deny(400, 'INVALID_INPUT');
     if (visualizationOutput && (service || action !== 'completeTask')) deny(400, 'INVALID_INPUT');
-    const requestDigest = directRead ? undefined : hash(datasetShare ? { command, datasetShare }
+    const useReceipt = !directRead;
+    const requestDigest = !useReceipt ? undefined : hash(datasetShare ? { command, datasetShare }
       : visualizationOutput ? { command, artifactIntent: visualizationOutput.intent } : command);
     const now = this.clock();
     return this.db.runTransaction(async tx => {
       const team = service ? serviceScope.root(this.db, command.serviceId) : this.db.doc(`teams/${command.teamId}`);
-      const receiptRef = directRead ? undefined : team.collection('executionReceipts').doc(hash([user.uid, generation, command.commandId]));
+      const receiptRef = !useReceipt ? undefined : team.collection('executionReceipts').doc(hash([user.uid, generation, command.commandId]));
       const [teamDoc, selfDoc, receiptDoc] = await tx.getAll(team, team.collection('members').doc(user.uid), ...(receiptRef ? [receiptRef] : []));
       const self = selfDoc.data(), receipt = receiptDoc?.data();
       if (service) serviceScope.check(teamDoc.data(), self, user.uid);
@@ -279,6 +275,19 @@ export class SharedBotsStore {
         response = await applyChatSchedule(tx, team, { identity, conversationId, channelGeneration, input, commandId: command.commandId, now, verified });
       }
       else if (action === 'hostChatSchedule' && !service) response = await this.hostChatSchedule(context);
+      else if (action === 'claimChatSchedule' && !service) {
+        const { bot, deployment } = await this.checkHost(tx, team, identity, p);
+        if (deployment.chatSchedules !== true) deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
+        response = receipt ? { ...receipt.response, now }
+          : await claimChatSchedule(tx, team, { store: this, bot, deployment, maintainer: selfDoc, payload: p, now, root: teamDoc });
+      }
+      else if (action === 'failScheduledPreparation' && !service) {
+        const { deployment } = await this.checkHost(tx, team, identity, p);
+        if (deployment.chatSchedules !== true) deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
+        const task = await tx.get(team.collection('tasks').doc(p.taskId));
+        if (task.get('deploymentId') !== p.deploymentId || !task.get('scheduledOccurrence')) deny(404, 'TASK_REQUIRED');
+        response = await failScheduledPreparation(tx, team, task, p.failure, now);
+      }
       else if (action === 'listHostTasks') response = await this.hostTasks(context);
       else if (action === 'startTask') response = await this.start(context);
       else if (action === 'continueTask') response = await this.continueRun(context);
@@ -321,7 +330,8 @@ export class SharedBotsStore {
       else if (action === 'revokeAttachment') response = await revokeAttachment(this, context);
       else deny(400, 'INVALID_INPUT');
       leave?.(response);
-      if (!scheduleRead && !readActions.has(action) && !(receipt && (action === 'createUpload' || scheduleWrite))) {
+      if (receiptRef && !readActions.has(action) && !(receipt && (action === 'createUpload' || action === 'claimChatSchedule'
+        || action === 'failScheduledPreparation' || scheduleWrite))) {
         const saved = { schemaVersion: 1, requestDigest,
           response: grantsCapability(action) ? { execute: false, taskId: p.taskId }
             : scheduleWrite ? {} : response, at: now,
@@ -380,14 +390,13 @@ export class SharedBotsStore {
     // One data identity per Bot: publishing again never replaces the items.
     const listRef = team.collection('lists').doc(p.sharedBotId), newList = !!p.sharedList && !(await tx.get(listRef)).exists;
     tx.set(ref, { identity: identityRecord, name: p.name, description: p.description, examples: p.examples ?? [], grants, quotas: p.quotas,
+      ...(existing?.lastHandoverRevision === undefined ? {} : { lastHandoverRevision: existing.lastHandoverRevision }),
       sharedList: p.sharedList ?? null, autoReply: p.autoReply ?? null, scope, publishedAt: now,
       // Which Bots may hand this Bot part of a request, and which it may hand part of one to (Bot v3 B8). Part of the revision, like its scope.
       acceptDelegation: p.acceptDelegation ?? 'none', acceptFrom: p.acceptFrom ?? [], delegateTo: p.delegateTo ?? [], delegation: p.delegation ?? null });
     if (newList) tx.create(listRef, { schemaVersion: 1, listId: p.sharedBotId, dataRevision: 0, items: [], nextItem: 1, updatedAt: now });
     handover.end('cancelled', now, 'republished');
     tx.set(deploymentRef, { ...d, ready: false, onlineUntil: 0 });
-    if (!service && existing && !same(existing.quotas, p.quotas))
-      recordChatScheduleWake(tx, team, 'quota', p.sharedBotId, now);
     tx.set(team.collection('signals').doc(p.sharedBotId), { updatedAt: new Date(now) });
     return { sharedBotId: p.sharedBotId, revision: identityRecord.revision, grantIds: grants.map(g => g.grantId) };
   }
@@ -452,7 +461,7 @@ export class SharedBotsStore {
         ...(b.acceptDelegation && b.acceptDelegation !== 'none' ? { acceptDelegation: b.acceptDelegation, ...(b.acceptFrom?.length ? { acceptFrom: b.acceptFrom } : {}) } : {}),
         ...(b.delegateTo?.length ? { delegateTo: b.delegateTo, delegation: { daily: b.delegation.daily } } : {}),
         ...(handover ? { transfer: handover } : {}),
-        ...(owned && d ? { instanceId: d.instanceId } : {}) };
+        ...(owned && d ? { instanceId: d.instanceId, scheduleOwnerSince: b.lastHandoverRevision ?? 0 } : {}) };
     }) };
   }
   async pause({ tx, team, identity, command: { payload: p }, now }) {
@@ -615,6 +624,7 @@ export class SharedBotsStore {
     // The inputs are the ones published at `sourceRevision`: documents made from them since then stay readable.
     // What the earlier maintainer shared of their own Desktop does not go with the Bot: the new one publishes their own scope.
     tx.set(botRef, { ...kept, identity: { ...bot.identity, maintainer: identity, revision, activeDeploymentId: d.deploymentId }, grants, scope: emptyScope,
+      lastHandoverRevision: revision,
       sourceRevision: bot.sourceRevision ?? bot.identity.revision, publishedAt: now });
     tx.update(team.collection('deployments').doc(bot.identity.activeDeploymentId), { enabled: false, ready: false, onlineUntil: 0 });
     tx.set(deploymentRef, { ...d, ready: false, onlineUntil: 0 });
@@ -646,15 +656,12 @@ export class SharedBotsStore {
       || bot.identity.state !== 'published') deny(403, 'DEPLOYMENT_REQUIRED');
     return { ref, deployment, bot };
   }
-  async heartbeat({ tx, team, identity, command: { payload: p }, now, service, teamDirectory }) {
+  async heartbeat({ tx, team, identity, command: { payload: p }, now, teamDirectory }) {
     const { ref, deployment } = await this.checkHost(tx, team, identity, p);
     tx.update(ref, { ready: p.ready, onlineUntil: p.ready ? now + 90000 : 0, checkedAt: now, healthUntil: now + 90000,
       healthReason: p.healthReason ?? FieldValue.delete(), chatSchedules: p.chatSchedules ?? FieldValue.delete(),
       ...(teamDirectory && p.computer ? { computer: p.computer } : {}) });
     tx.set(team.collection('signals').doc(deployment.sharedBotId), { updatedAt: new Date(now) });
-    if (!service && p.ready && p.chatSchedules === true
-      && (!deployment.ready || deployment.onlineUntil <= now || deployment.chatSchedules !== true))
-      recordChatScheduleWake(tx, team, 'deployment', deployment.sharedBotId, now);
     return { onlineUntil: p.ready ? now + 90000 : 0 };
   }
   async hostChatSchedule({ tx, team, identity, command: { payload: p }, now, verified, replayed }) {
@@ -673,7 +680,7 @@ export class SharedBotsStore {
       input.timeZone = task.scheduleManagement.timeZone;
     const response = await applyChatSchedule(tx, team, { identity: task.requester, conversationId: task.conversationId,
       channelGeneration: task.channelGeneration, input, now, verified: { ...verified, member, chat },
-      host: { sharedBotId: task.sharedBotId, taskId, messageId: task.messageId, intentId: logicalStepId, bot } });
+      host: { sharedBotId: task.sharedBotId, taskId, messageId: task.messageId, intentId: logicalStepId, bot, readers: gate.readers } });
     if (response.schedule && !replayed && task.managedScheduleId !== response.schedule.id)
       tx.update(ref, { managedScheduleId: response.schedule.id });
     return response;
@@ -681,37 +688,29 @@ export class SharedBotsStore {
 
   /** Called by the schedule's transaction after the creator, original instruction, and delivery target
    * were revalidated. Capture the current Chat history endpoint without publishing a synthetic message. */
-  async enqueueScheduledOccurrence(tx, team, conversation, schedule, scheduledFor, now, bot) {
+  async enqueueScheduledOccurrence(tx, team, conversation, schedule, scheduledFor, now, bot, deployment, knownLock) {
     const taskId = hash(['chat-schedule-occurrence', schedule.id, scheduledFor]);
     const taskRef = team.collection('tasks').doc(taskId);
-    const deploymentId = bot.identity.activeDeploymentId;
     const lockRef = team.collection('chatExecutionLocks').doc(hash([schedule.sharedBotId, conversation.id]));
-    const [prior, host, lock] = await tx.getAll(taskRef, team.collection('deployments').doc(deploymentId), lockRef);
-    if (prior.exists) return { state: 'queued', taskId };
     if (!bot.grants.every(grant => this.grantPermits(grant, schedule.creator)))
       return { state: 'paused', reason: 'BOT_USE_REQUIRED' };
-    if (!host.get('enabled')) return { state: 'paused', reason: 'DEPLOYMENT_REQUIRED' };
-    if (!host.get('ready') || !(host.get('onlineUntil') > now) || host.get('chatSchedules') !== true)
-      return { state: 'offline', reason: host.get('chatSchedules') === false ? 'CHAT_SCHEDULE_HOST_UNSUPPORTED' : 'HOST_UNAVAILABLE',
-        waitFor: ['deployment', schedule.sharedBotId] };
+    if (!deployment.ready || !(deployment.onlineUntil > now) || deployment.chatSchedules !== true)
+      return { state: 'offline', reason: 'HOST_UNAVAILABLE' };
+    const [prior, lock] = knownLock ? [await tx.get(taskRef), knownLock] : await tx.getAll(taskRef, lockRef);
     if (lock.get('until') > now) return { state: 'busy', reason: 'SCHEDULE_ALREADY_RUNNING',
-      waitFor: ['task', lock.get('taskId')], retryAt: lock.get('until') };
-    let charge;
-    try { charge = await requestQuota(tx, team, schedule.creator, [bot], now); }
-    catch (error) {
-      if (error.code === 'REQUEST_QUOTA_EXCEEDED') {
-        const resetAt = Math.floor(now / 86_400_000) * 86_400_000 + 86_400_000;
-        return { state: 'skipped', reason: error.code, retryAt: resetAt, waitFor: ['quota', schedule.sharedBotId] };
-      }
-      throw error;
-    }
+      retryAt: lock.get('until'), waitTaskId: lock.get('taskId') };
+    const deferred = prior.get('state') === 'cancelled' && prior.get('scheduleQuotaDeferred') === true
+      && prior.get('scheduleRevision') === schedule.revision && schedule.pendingFor === scheduledFor;
+    if (prior.exists && !deferred) return { state: 'skipped', reason: 'SCHEDULE_MISSED' };
     const endpoint = scheduleMessageEndpoint(await recentScheduleMessage(tx, conversation));
-    const occurrence = { scheduleId: schedule.id, scheduledFor, prompt: schedule.prompt, ...(schedule.postId ? { postId: schedule.postId } : {}) };
+    const occurrence = { scheduleId: schedule.id, scheduledFor, title: schedule.title, timeZone: schedule.timeZone,
+      prompt: schedule.prompt, ...(schedule.postId ? { postId: schedule.postId } : {}) };
     const task = queuedTask({ sharedBotId: schedule.sharedBotId, taskId, conversationId: conversation.id, messageId: endpoint.messageId,
       changeId: endpoint.changeId, seq: endpoint.messageSeq, requester: schedule.creator, channelGeneration: schedule.channelGeneration,
       bot, lockUntil: 0, now, visibility: 'asked' });
-    tx.create(taskRef, { ...task, deadline: chatScheduleDeadline(scheduledFor), scheduledOccurrence: occurrence, scheduleRevision: schedule.revision });
-    charge();
+    const queued = { ...task, deadline: chatScheduleDeadline(scheduledFor), scheduledOccurrence: occurrence, scheduleRevision: schedule.revision };
+    if (deferred) tx.set(taskRef, queued);
+    else tx.create(taskRef, queued);
     tx.set(team.collection('signals').doc(schedule.sharedBotId), { updatedAt: FieldValue.serverTimestamp() });
     return { state: 'queued', taskId };
   }
@@ -812,7 +811,7 @@ export class SharedBotsStore {
     const canManageSchedules = !service && !delegation && !fromPage && !datasetShare && p.targets.length === 1
       && Boolean(p.text.trim()) && ['bot_dm', 'channel'].includes(c.kind);
     const explicitSchedule = canManageSchedules && explicitScheduleRequest(p.text);
-    if (explicitSchedule && !offlineHost[0] && deployments[0].get('chatSchedules') !== true)
+    if (canManageSchedules && scheduleCommand.test(p.text) && !offlineHost[0] && deployments[0].get('chatSchedules') !== true)
       deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
     // In a Bot DM every message asks the Bot; with auto-reply on there, the Bot may still decide that one needs no answer.
     const dmOptional = !hasMedia && !delegation && !datasetShare && !explicitSchedule && c.kind === 'bot_dm' && !!c.autoReply?.targets.includes(c.sharedBotId) && !!bots[0]?.data().autoReply;
@@ -914,12 +913,7 @@ export class SharedBotsStore {
     } };
   }
   grantPermits(grant, identity) {
-    // all-current-member grants remain usable after unrelated new members join,
-    // but the source restriction is still checked against each current identity.
-    const use = grant.usePolicy.mode === 'all' || grant.usePolicy.members.some(member => same(member, identity));
-    const source = grant.kind === 'persona' || (grant.sourceAudience.mode === 'owner'
-      ? same(identity, grant.publisher) : contains(grant.sourceAudience, identity));
-    return same(identity, grant.publisher) || (use && source);
+    return publishedInputPermits(grant, identity);
   }
   async hostTasks({ tx, team, identity, command: { payload: p }, now }) {
     const { deployment } = await this.checkHost(tx, team, identity, p);
@@ -931,7 +925,7 @@ export class SharedBotsStore {
     // host knows how sure its Bot was without judging again; only a chosen task may be started.
     return { tasks: tasks.docs.filter(doc => {
       const task = doc.data();
-      return (!task.scheduledOccurrence || deployment.chatSchedules === true) && (task.state === 'running' || pickupDeadline(task) > now);
+      return (!task.scheduledOccurrence || deployment.chatSchedules === true) && (task.state === 'running' || task.deadline > now);
     }).map(doc => ({ ...taskView(doc.data(), now),
       messageId: doc.data().messageId, messageSeq: doc.data().messageSeq, ...(doc.data().resume ? { resume: doc.data().resume } : {}),
       ...(doc.data().scheduledOccurrence ? { scheduledOccurrence: doc.data().scheduledOccurrence } : {}),
@@ -949,7 +943,7 @@ export class SharedBotsStore {
     if (action === 'validateTask' && (task.state !== 'running' || task.permitDigest !== (storedPermitDigest ?? hash(p.permitId)))) deny(403, 'EXECUTION_PERMIT_REQUIRED');
     if (action === 'validateTask' && task.cancelRequestedAt) deny(409, 'TASK_CANCELLED');
     if (action === 'prepareTask' && task.state !== 'queued') deny(409, 'TASK_ALREADY_STARTED');
-    if (pickupDeadline(task) <= now) deny(409, 'TASK_EXPIRED');
+    if (task.deadline <= now) deny(409, 'TASK_EXPIRED');
     if (!this.requesterAuthorized(bot, task)) deny(403, 'TASK_REVOKED');
     let endpoint, source;
     if (action === 'prepareTask' && task.epoch === 0 && task.scheduledOccurrence) {
@@ -964,7 +958,6 @@ export class SharedBotsStore {
       const latest = scheduleMessageEndpoint(message);
       endpoint = {
         ...(latest.changeId !== task.changeId || latest.messageId !== task.messageId || latest.messageSeq !== task.messageSeq ? latest : {}),
-        ...(task.deadline !== pickupDeadline(task) ? { deadline: pickupDeadline(task) } : {}),
       };
       task = { ...task, ...endpoint };
     }
@@ -1032,7 +1025,7 @@ export class SharedBotsStore {
     }
     return true;
   }
-  async validateTask(tx, team, task, { checkPost = true, member: knownMember, source: knownSource, pickupAt } = {}) {
+  async validateTask(tx, team, task, { checkPost = true, member: knownMember, source: knownSource, pickupAt, schedule } = {}) {
     const memberRef = team.collection('members').doc(task.requester.uid), chatRef = team.collection('conversations').doc(task.conversationId);
     const [member, conversation, message] = knownSource
       ? [knownMember ?? await tx.get(memberRef), knownSource.chat, knownSource.message]
@@ -1048,20 +1041,20 @@ export class SharedBotsStore {
       || (unasked(task, c) && !c.autoReply?.targets.includes(task.sharedBotId))
       || !source || (!task.scheduledOccurrence && source.recalled) || source.changeId !== task.changeId || source.seq !== task.messageSeq) deny(403, 'TASK_REVOKED');
     if (task.scheduledOccurrence) {
-      const plan = (await tx.get(conversation.ref.collection('chatSchedules').doc(task.scheduledOccurrence.scheduleId))).data();
+      const plan = (schedule ?? await tx.get(conversation.ref.collection('chatSchedules').doc(task.scheduledOccurrence.scheduleId))).data();
       if (!plan || !['channel','bot_dm'].includes(c.kind) || !same(plan.creator, task.requester)
         || plan.sharedBotId !== task.sharedBotId || !same(task.maintainer, plan.maintainer)
         || !c.memberUids.includes(task.maintainer.uid) || !c.participants.includes('user:' + task.requester.uid)
-        || (!task.epoch && (plan.status !== 'active' || plan.revision !== task.scheduleRevision))) deny(403, 'TASK_REVOKED');
+        || (!task.epoch && (plan.status !== 'active' || plan.revision !== task.scheduleRevision || plan.activeTaskId !== task.taskId)))
+        deny(403, 'TASK_REVOKED');
       if (!task.epoch && pickupAt !== undefined) {
         const slot = task.scheduledOccurrence.scheduledFor;
-        const quotaFallback = !plan.pendingRun && plan.lastRun?.reason === 'REQUEST_QUOTA_EXCEEDED' && plan.dispatchAt > pickupAt;
-        if (!quotaFallback && (plan.pendingFor > slot
-          || (plan.nextRunAt > slot && plan.nextRunAt <= pickupAt && plan.dispatchAt <= pickupAt)))
+        if (plan.pendingFor > slot || (plan.nextRunAt > slot && plan.nextRunAt <= pickupAt && plan.dispatchAt <= pickupAt))
           deny(409, 'SOURCE_CHANGED');
       }
-      const [original, owner] = await tx.getAll(conversation.ref.collection('messages').doc(plan.sourceMessageId),
-        team.collection('members').doc(task.maintainer.uid));
+      const originalRef = conversation.ref.collection('messages').doc(plan.sourceMessageId);
+      const [original, owner] = task.maintainer.uid === task.requester.uid ? [await tx.get(originalRef), member]
+        : await tx.getAll(originalRef, team.collection('members').doc(task.maintainer.uid));
       if (owner.get('generation') !== task.maintainer.generation || !original.exists || original.get('recalled')
         || original.get('changeId') !== plan.sourceChangeId || (c.kind === 'bot_dm' && (c.sharedBotId !== task.sharedBotId
           || c.memberUids.some(uid => uid !== task.maintainer.uid && uid !== task.requester.uid)))) deny(403, 'TASK_REVOKED');
@@ -1086,10 +1079,10 @@ export class SharedBotsStore {
   }
   /** Everything a model permit (first start or continue) needs: current deployment,
    * requester authority, source watermark, Bot×Chat lock ownership and message order. */
-  async admitRun(tx, team, task, bot, deployment, watermark, now, { first = false, answerMessageId } = {}) {
+  async admitRun(tx, team, task, bot, deployment, watermark, now, { first = false, answerMessageId, schedule } = {}) {
     if (task.scheduledOccurrence && deployment.chatSchedules !== true) deny(409, 'CHAT_SCHEDULE_HOST_UNSUPPORTED');
     if (!deployment.ready || deployment.onlineUntil <= now || !this.requesterAuthorized(bot, task)) deny(403, 'TASK_REVOKED');
-    const conversation = await this.validateTask(tx, team, task, { pickupAt: first ? now : undefined });
+    const conversation = await this.validateTask(tx, team, task, { pickupAt: first ? now : undefined, schedule });
     if (!await this.sourceWatermarkCurrent(tx, conversation, task, watermark)) deny(409, 'SOURCE_CHANGED');
     const lockRef = team.collection('chatExecutionLocks').doc(hash([task.sharedBotId, task.conversationId]));
     // A first start passes over earlier optional tasks of the Chat (`superseded`): it sees their messages too. Anything else queued earlier goes first.
@@ -1157,12 +1150,15 @@ export class SharedBotsStore {
     const ref = team.collection('tasks').doc(p.taskId), snapshot = await tx.get(ref), task = snapshot.data();
     if (!task || task.deploymentId !== p.deploymentId) deny(404, 'TASK_REQUIRED');
     if (task.state !== 'queued' || task.epoch >= 1) return { execute: false, taskId: p.taskId };
-    if (pickupDeadline(task) <= now) { tx.update(ref, { state: 'expired' }); return { execute: false, taskId: p.taskId }; }
+    if (task.deadline <= now) { tx.update(ref, { state: 'expired' }); return { execute: false, taskId: p.taskId }; }
     if (p.expectedMessageSeq !== undefined && p.expectedMessageSeq !== task.messageSeq) deny(409, 'SOURCE_CHANGED');
     if (task.botRevision !== bot.identity.revision) deny(403, 'TASK_REVOKED');
     // The task of a reply round starts only once its round has chosen it.
     if (task.roundId && !['won', 'promoted'].includes(task.round?.outcome)) deny(409, 'ROUND_OPEN');
-    const { lockRef, free, conversation, superseded, retired, staleLock } = await this.admitRun(tx, team, task, bot, deployment, p.expectedLastChangeSeq, now, { first: true });
+    const schedule = task.scheduledOccurrence && await tx.get(team.collection('conversations').doc(task.conversationId)
+      .collection('chatSchedules').doc(task.scheduledOccurrence.scheduleId));
+    const { lockRef, free, conversation, superseded, retired, staleLock } = await this.admitRun(tx, team, task, bot, deployment,
+      p.expectedLastChangeSeq, now, { first: true, schedule });
     if (!free) {
       this.retirePredecessors(tx, team, retired, now);
       if (staleLock) tx.delete(lockRef);
@@ -1170,8 +1166,23 @@ export class SharedBotsStore {
     }
     // The Bots this run may hand part of the request to (B8), read before anything is written.
     const delegates = await delegationOffers(this, { tx, team, task, bot, deployment, conversation });
+    if (schedule) {
+      let charge;
+      try { charge = await requestQuota(tx, team, task.requester, [bot], now); }
+      catch (error) {
+        if (error.code !== 'REQUEST_QUOTA_EXCEEDED') throw error;
+        tx.update(ref, { state: 'cancelled', finishedAt: now, scheduleQuotaDeferred: true });
+        deferScheduleQuota(tx, team, schedule, task, now);
+        tx.set(team.collection('signals').doc(task.sharedBotId), { updatedAt: new Date(now) });
+        return { execute: false, taskId: p.taskId, state: 'cancelled' };
+      }
+      charge();
+      const lastRun = schedule.get('lastRun');
+      if (lastRun?.taskId === task.taskId && lastRun.reason === 'WORKSPACE_PREPARATION_RETRY')
+        tx.update(schedule.ref, { 'lastRun.reason': FieldValue.delete() });
+    }
     // Unasked runs in groups and channels count against the Bot's own daily limit, not anyone's request quota.
-    if (unasked(task, conversation.data())) {
+    else if (unasked(task, conversation.data())) {
       const day = nowDay(now), quotaRef = team.collection('requestQuotas').doc(hash([day, 'auto', task.sharedBotId]));
       const used = (await tx.get(quotaRef)).data()?.used ?? 0, limit = bot.autoReply?.daily ?? 0;
       if (used + 1 > limit) {

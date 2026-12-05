@@ -16,7 +16,8 @@ import * as sdk from 'firebase/firestore';
 import { TeamsApiError } from '../../../packages/teams';
 import { createChatSourceReader } from '../../../packages/teams/chat-source';
 import { TeamPrivateStore } from '../src/main/teams/privateStore';
-import { TeamConnector } from '../src/main/teams/connector';
+import { TeamConnector, type TeamHostApi } from '../src/main/teams/connector';
+import { watchSharedBotScheduleFeed } from '../src/main/teams/service';
 import { supportsChatSchedules } from '../src/main/teams/process';
 import { botFixture } from './bot-helpers';
 
@@ -117,10 +118,12 @@ try {
   const store=new TeamPrivateStore(f.userData), bot=f.store.create({name:'Schedule QA',model:'anthropic/'+modelId});
   const context={uid:owner!.uid,epoch:1}; db=sdk.getFirestore(clients[0]!);
   const reader=createChatSourceReader(sdk,db,owner!.uid,()=>true);
-  const service={
+  const service: TeamHostApi={
     hostContext:()=>context,assertHostContext:(c:typeof context)=>assert.deepEqual(c,context),
     hostMessages:async<T>(c:typeof context,cmd:Record<string,unknown>)=>{assert.deepEqual(c,context);assert.ok(allowedTeams.has(String(cmd.teamId)));return await rpc(0,'/messages',cmd) as T;},
     hostReadChat:async(c:typeof context,q:Parameters<typeof reader.read>[0])=>{assert.deepEqual(c,context);assert.ok(allowedTeams.has(q.teamId));return reader.read(q);},
+    watchHostChatSchedules:async(c,bot,next,failed)=>{assert.deepEqual(c,context);assert.ok(allowedTeams.has(bot.teamId));
+      return watchSharedBotScheduleFeed(sdk,db!,c.uid,bot,next,failed,()=>true);},
     list:async()=>({teams:[{id:teamId,name:'Schedule acceptance',memberCount:2,generation:1,role:'owner' as const}]}),
     onChanged:()=>()=>{},onMessagesChanged:()=>()=>{},
   };
@@ -191,28 +194,23 @@ try {
     log('hosting_smoke_verified',{dmManagement:true,channelManagement:true,model:'loopback fixture'});
   } else {
   await connector.rest(30000);log('qa_host_offline');
-  const initial=await wait('first pending offline occurrence',async()=>{
-    const row=(await state(dm)).find((r:any)=>r.id===schedules.get(dm));
-    return row?.pendingRun?.state==='offline' ? row : undefined;
-  });
-  assert.equal(initial.lastRun.state,'completed');
-  log('offline_first',{slot:initial.pendingRun.scheduledFor,lastCompleted:initial.lastRun.scheduledFor});
-  const second=await wait('second distinct pending offline occurrence',async()=>{
-    const row=(await state(dm)).find((r:any)=>r.id===schedules.get(dm));
-    return row?.pendingRun?.state==='offline' && row.pendingRun.scheduledFor>initial.pendingRun.scheduledFor ? row : undefined;
-  });
-  assert.equal(second.lastRun.taskId,initial.lastRun.taskId);
-  assert.ok(second.lastMissed.from<=initial.pendingRun.scheduledFor && second.lastMissed.through>=initial.pendingRun.scheduledFor);
-  log('offline_second',{slot:second.pendingRun.scheduledFor,missed:second.lastMissed});
+  const asleep=(await state(dm)).find((r:any)=>r.id===schedules.get(dm));
+  const firstMissed=asleep.nextRunAt;
+  const secondSlot=firstMissed+60000;
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,secondSlot+2000-Date.now())));
+  const stillAsleep=(await state(dm)).find((r:any)=>r.id===schedules.get(dm));
+  assert.equal(stillAsleep.lastRun.taskId,asleep.lastRun.taskId);
+  assert.equal(stillAsleep.nextRunAt,firstMissed);
+  assert.equal(stillAsleep.pendingRun,undefined);
   connector.awake();
-  const caughtUp=await wait('natural reconnected tick',()=>completed(dm,second.pendingRun.scheduledFor-1));
+  const caughtUp=await wait('local clock resumes without a cloud tick',()=>completed(dm,firstMissed));
   const caughtRow=(await state(dm)).find((r:any)=>r.id===schedules.get(dm));
   assert.equal(caughtRow.pendingRun,undefined);
   const slotId=(scheduledFor:number)=>createHash('sha256').update(JSON.stringify(['chat-schedule-occurrence',schedules.get(dm),scheduledFor])).digest('hex');
   assert.equal(caughtUp.taskId,slotId(caughtUp.scheduledFor));
   const tasks=(await memberCall('listTasks',{conversationId:dm})).tasks;
   assert.ok(tasks.some((r:any)=>r.taskId===caughtUp.taskId));
-  for(let prior=initial.pendingRun.scheduledFor;prior<caughtUp.scheduledFor;prior+=60000)
+  for(let prior=firstMissed;prior<caughtUp.scheduledFor;prior+=60000)
     assert.ok(!tasks.some((r:any)=>r.taskId===slotId(prior)),'missed slot must not be replayed');
   log('reconnected',{scheduledFor:caughtUp.scheduledFor,taskId:caughtUp.taskId,priorSlotsSkipped:true,missed:caughtRow.lastMissed});
   // The two new Stage principals also exercise the friendship's pair Team, which is absent from the normal Team list.

@@ -110186,6 +110186,40 @@
         }
       }
     },
+    "teams_chat_schedule_hidden_title": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "周期任务"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "週期任務"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scheduled task"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スケジュール済みタスク"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "예약 작업"
+          }
+        }
+      }
+    },
     "teams_chat_schedule_invalid": {
       "localizations": {
         "zh-Hans": {
@@ -110900,6 +110934,74 @@
         }
       }
     },
+    "teams_chat_schedule_reason_inputs_changed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 已发布的输入已变更。请让 Bot 创建新的周期任务。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 已發佈的輸入已變更。請讓 Bot 建立新的週期任務。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Bot’s published inputs changed. Ask the Bot to create a new schedule."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot の公開済み入力が変わりました。Bot に新しいスケジュールの作成を依頼してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot의 게시된 입력이 변경되었습니다. Bot에게 새 일정을 만들어 달라고 요청하세요."
+          }
+        }
+      }
+    },
+    "teams_chat_schedule_reason_maintainer_changed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 维护者已变更。请让 Bot 创建新的周期任务。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 維護者已變更。請讓 Bot 建立新的週期任務。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Bot maintainer changed. Ask the Bot to create a new schedule."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot の管理者が変わりました。Bot に新しいスケジュールの作成を依頼してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 관리자가 변경되었습니다. Bot에게 새 일정을 만들어 달라고 요청하세요."
+          }
+        }
+      }
+    },
     "teams_chat_schedule_reason_source_changed": {
       "localizations": {
         "zh-Hans": {
@@ -110930,6 +111032,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "이 일정을 만든 메시지가 수정되었거나 회수되었습니다."
+          }
+        }
+      }
+    },
+    "teams_chat_schedule_reason_workspace_failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 所在的 Mac 无法安全地准备工作区。检查文件夹后再恢复任务。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 所在的 Mac 無法安全地準備工作區。請檢查資料夾後再恢復任務。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Bot’s Mac could not safely prepare the workspace. Check its folders before resuming."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot の Mac で作業領域を安全に準備できませんでした。フォルダを確認してから再開してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot의 Mac에서 작업 공간을 안전하게 준비하지 못했습니다. 폴더를 확인한 뒤 일정을 다시 시작하세요."
+          }
+        }
+      }
+    },
+    "teams_chat_schedule_reason_workspace_retry": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 所在的 Mac 暂时无法准备工作区，将自动重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 所在的 Mac 暫時無法準備工作區，將自動重試。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Bot’s Mac could not prepare the workspace. It will retry automatically."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot の Mac で作業領域を準備できませんでした。自動的に再試行します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot의 Mac에서 작업 공간을 준비하지 못했습니다. 자동으로 다시 시도합니다."
           }
         }
       }

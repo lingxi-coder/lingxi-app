@@ -1,3 +1,4 @@
+import { readHostSchedulePlan, type HostScheduleFeedUpdate } from './scheduleClock.js';
 import { validateHistoryPage } from './historyPage.js';
 import { EventEmitter } from 'node:events';
 import type { FirebaseOptions } from 'firebase/app';
@@ -40,6 +41,46 @@ export interface LocalTeamHost {
   stopBinding(teamId: string, sharedBotId: string): void;
   close(): void;
 }
+export function watchSharedBotScheduleFeed(sdk: Pick<typeof import('firebase/firestore'), 'collection' | 'onSnapshot' | 'query' | 'where'>,
+  db: Firestore, ownerUid: string,
+  bot: { teamId: string; sharedBotId: string; generation: number; ownerSince: number }, next: (update: HostScheduleFeedUpdate) => void,
+  failed: (error: unknown) => void, current: () => boolean, watchSnapshot?: typeof import('firebase/firestore').onSnapshot): () => void {
+  const { collection, onSnapshot, query, where } = sdk;
+  const plans = query(collection(db, 'teams', bot.teamId, 'sharedBots', bot.sharedBotId, 'chatScheduleFeed'),
+    where('ownerUid', '==', ownerUid), where('ownerGeneration', '==', bot.generation), where('ownerSince', '==', bot.ownerSince));
+  let synchronized = false;
+  return (watchSnapshot ?? onSnapshot)(plans, { includeMetadataChanges: true }, snapshot => {
+    if (!current()) return;
+    try {
+      if (snapshot.metadata.fromCache) {
+        if (synchronized) next({ kind: 'unavailable' });
+        synchronized = false;
+        return;
+      }
+      const readPlan = (doc: (typeof snapshot.docs)[number]) => {
+        const plan = readHostSchedulePlan(doc.data());
+        if (plan.id !== doc.id) throw new Error('INVALID_CHAT_SCHEDULE_FEED');
+        return plan;
+      };
+      if (!synchronized) {
+        next({ kind: 'reset', plans: snapshot.docs.map(readPlan) });
+        synchronized = true;
+        return;
+      }
+      const changed = snapshot.docChanges();
+      if (changed.length) {
+        const plans = [], removed = [];
+        for (const change of changed) {
+          const plan = readPlan(change.doc);
+          if (change.type === 'removed') removed.push({ id: plan.id, clockVersion: plan.clockVersion });
+          else plans.push(plan);
+        }
+        next({ kind: 'changes', plans, removed });
+      }
+    } catch (error) { failed(error); }
+  }, failed);
+}
+
 /** Main owns the credential and SDK; IPC carries only typed membership data. */
 export class TeamsService {
   private readonly events = new EventEmitter();
@@ -386,11 +427,19 @@ export class TeamsService {
     return result;
   }
 
+  async watchHostChatSchedules(context: TeamAccountContext, bot: { teamId: string; sharedBotId: string; generation: number; ownerSince: number },
+    next: (update: HostScheduleFeedUpdate) => void, failed: (error: unknown) => void): Promise<() => void> {
+    this.assertHostContext(context);
+    const session = await this.connect(context.uid); this.assertHostContext(context);
+    return watchSharedBotScheduleFeed(this.sdk!, session.db, context.uid, bot, next, failed,
+      () => context.epoch === this.epoch, this.watchSnapshot);
+  }
+
   async hostMessages<T>(context: TeamAccountContext, command: Record<string, unknown>, openVisualization?: OpenBotVisualization, signal?: AbortSignal): Promise<T> {
     this.assertHostContext(context);
     if (command.schemaVersion !== 1 || ![
       'listSharedBots', 'publishSharedBot', 'heartbeatDeployment', 'activateDeployment', 'listHostTasks', 'publishChannelMessage',
-      'prepareTask', 'validateTask', 'startTask', 'completeTask', 'holdReply', 'pauseTask', 'continueTask', 'getTask',
+      'claimChatSchedule', 'failScheduledPreparation', 'prepareTask', 'validateTask', 'startTask', 'completeTask', 'holdReply', 'pauseTask', 'continueTask', 'getTask',
       'readTaskList', 'hostChatSchedule', 'recordOperation', 'writeTaskList', 'readAttachmentParts',
       'putTransferPart', 'offerTransfer', 'acceptTransfer', 'readTransferPart', 'completeTransfer', 'declineTask', 'recordTriage', 'listTriage', 'bidReply', 'delegateTask', 'detachDelegation',
     ].includes(command.action as string)) throw new Error('INVALID_INPUT');

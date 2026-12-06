@@ -5,6 +5,8 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  renameSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -77,6 +79,7 @@ async function fixture(t: Parameters<typeof botFixture>[0]) {
     }),
   });
   const releases = new Map<string, PreparedBotPackage>();
+  const receipts = new Map<string, { listingId: string; versionId: string; releaseDigest: string; status: string; instanceId: string | null }>();
   const state = { account: 'own-account', downloads: 0, corrupt: false };
   const publish = async (
     id: string,
@@ -103,8 +106,24 @@ async function fixture(t: Parameters<typeof botFixture>[0]) {
       ),
     );
   };
-  const fetcher = (async (input: URL | RequestInfo) => {
+  const fetcher = (async (input: URL | RequestInfo, init?: RequestInit) => {
     const path = String(input);
+    const handoff = /\/bot-install-intents\/([^/]+)(?:\/(claim|start|complete))?$/.exec(path);
+    if (handoff) {
+      const receipt = receipts.get(handoff[1]!);
+      assert.ok(receipt);
+      if (handoff[2]) {
+        const request = JSON.parse(String(init?.body));
+        assert.equal(request.releaseDigest, receipt.releaseDigest);
+        if (handoff[2] === 'claim') receipt.status = 'claimed';
+        if (handoff[2] === 'start') receipt.status = 'committing';
+        if (handoff[2] === 'complete') {
+          receipt.status = 'installed';
+          receipt.instanceId = request.instanceId;
+        }
+      }
+      return Response.json({ data: receipt });
+    }
     if (path.includes('/versions?'))
       return Response.json({ data: [{ id: [...releases.keys()].at(-1) }] });
     const id = /\/versions\/([^/]+)/.exec(path)![1]!;
@@ -136,7 +155,7 @@ async function fixture(t: Parameters<typeof botFixture>[0]) {
     fetcher,
   );
   await publish('release1', '1.0.0', ['packing', 'budget']);
-  const installed = (await new BotMarketInstaller({
+  const installer = new BotMarketInstaller({
     store: f.store,
     createBot: (input, origin, prepare) =>
       service.createFromMarket(input, origin, prepare),
@@ -145,14 +164,19 @@ async function fixture(t: Parameters<typeof botFixture>[0]) {
     assertAvailable: () => {},
     confirm: async () => true,
     changed: () => {},
-  }).install('listing1'))!;
+  });
+  const installed = (await installer.install('listing1'))!;
+  const handoff = (receiptId: string, versionId: string, instanceId: string | null = null) => {
+    receipts.set(receiptId, { listingId: 'listing1', versionId, releaseDigest: releases.get(versionId)!.preview.digest,
+      status: instanceId ? 'installed' : 'pending', instanceId });
+  };
   const upgrader = new BotMarketUpgrader({
     store: f.store,
     api,
     accountId: () => state.account,
     assertAvailable: () => {},
-    upgradeBot: (botId, revision, release) =>
-      service.upgradeFromMarket(botId, revision, release),
+    upgradeBot: (botId, revision, release, files) =>
+      service.upgradeFromMarket(botId, revision, release, files),
   });
   const home = f.store.homeDir(installed.bot_id);
   const role = () => readFileSync(join(home, 'LINGXI.md'), 'utf8');
@@ -184,6 +208,8 @@ async function fixture(t: Parameters<typeof botFixture>[0]) {
     stopped,
     publish,
     installed,
+    installer,
+    handoff,
     upgrader,
     home,
     role,
@@ -193,6 +219,28 @@ async function fixture(t: Parameters<typeof botFixture>[0]) {
     state,
   };
 }
+
+test('after upgrade a completed handoff follows its instance and fresh handoffs select their requested release', async t => {
+  const f = await fixture(t);
+  f.handoff('completed_v1', 'release1', f.installed.bot_id);
+  writeFileSync(join(f.authorHome, 'LINGXI.md'), 'Use the new travel guide.');
+  await f.publish('release2', '1.1.0', ['packing', 'budget']);
+  const plan = (await f.upgrader.check(f.installed.bot_id))!;
+  await f.apply(plan);
+  const replay = await f.installer.install('listing1', 'release1', undefined, 'completed_v1');
+  assert.deepEqual([replay?.bot_id, replay?.marketOrigin?.releaseId], [f.installed.bot_id, 'release2']);
+  f.handoff('fresh_v2', 'release2');
+  const current = await f.installer.install('listing1', 'release2', undefined, 'fresh_v2');
+  assert.equal(current?.bot_id, f.installed.bot_id);
+  f.handoff('fresh_v1', 'release1');
+  const older = await f.installer.install('listing1', 'release1', undefined, 'fresh_v1');
+  assert.notEqual(older?.bot_id, f.installed.bot_id);
+  assert.equal(older?.marketOrigin?.releaseId, 'release1');
+  f.handoff('copy_v2', 'release2');
+  const copy = await f.installer.install('listing1', 'release2', 'separate_copy', 'copy_v2');
+  assert.notEqual(copy?.bot_id, current?.bot_id);
+  assert.equal(copy?.marketOrigin?.copyIntent, 'separate_copy');
+});
 
 test('a file follows the release only where the owner left it as installed', () => {
   assert.equal(upgradeState('a', 'a', 'a'), 'none');
@@ -399,7 +447,7 @@ test('a plan that no longer holds is refused, and so is another account, a tampe
   assert.equal(upgraded.name, 'Renamed');
 });
 
-test('a Skill the release drops goes only where the owner left it as installed; an interrupted upgrade finishes on the next try', async (t) => {
+test('a refused record commit leaves the previous role, manifest and Skills ready for retry', async (t) => {
   const f = await fixture(t);
   writeFileSync(join(f.home, 'skills', 'budget', 'notes.md'), 'My notes next to the Skill.');
   writeFileSync(join(f.authorHome, 'LINGXI.md'), 'A new role.');
@@ -407,7 +455,8 @@ test('a Skill the release drops goes only where the owner left it as installed; 
   const plan = (await f.upgrader.check(f.installed.bot_id))!;
   assert.deepEqual(f.states(plan), { role: 'update', 'skill:budget': 'remove', 'skill:packing': 'remove' });
 
-  // The files were written and the record was not (the app quit in between).
+  const manifest = join(f.store.botDir(f.installed.bot_id), 'market-package.json');
+  const before = readFileSync(manifest, 'utf8');
   const interrupted = new BotMarketUpgrader({
     store: f.store,
     api: (f.upgrader as unknown as { options: { api: MarketApiClient } }).options.api,
@@ -421,11 +470,13 @@ test('a Skill the release drops goes only where the owner left it as installed; 
     interrupted.apply({ botId: plan.botId, expectedRevision: plan.expectedRevision, releaseId: 'release2', plan: plan.digest, choices: {}, approveAccess: false }),
     /quit/,
   );
-  assert.equal(f.role(), 'A new role.');
+  assert.equal(f.role(), 'Use only published travel notes.');
+  assert.equal(readFileSync(manifest, 'utf8'), before);
+  assert.equal(f.skill('packing'), 'Prepare a packing list.');
   assert.equal(f.store.get(f.installed.bot_id).marketOrigin!.releaseId, 'release1');
 
   const again = (await f.upgrader.check(f.installed.bot_id))!;
-  assert.deepEqual(again.files, []);
+  assert.deepEqual(again.files, plan.files);
   const upgraded = await f.apply(again);
   assert.equal(upgraded.marketOrigin!.releaseId, 'release2');
   assert.equal(f.skill('packing'), null);
@@ -433,6 +484,44 @@ test('a Skill the release drops goes only where the owner left it as installed; 
   // The owner's file beside the dropped Skill is still there.
   assert.equal(f.skill('budget'), null);
   assert.equal(readFileSync(join(f.home, 'skills', 'budget', 'notes.md'), 'utf8'), 'My notes next to the Skill.');
+});
+
+test('a replaced Skills directory is refused on both review and commit', async (t) => {
+  if (process.platform === 'win32') return t.skip('fixture uses a POSIX symlink');
+  const f = await fixture(t);
+  writeFileSync(join(f.authorHome, 'LINGXI.md'), 'An updated role.');
+  await f.publish('release2', '1.1.0', []);
+  const plan = (await f.upgrader.check(f.installed.bot_id))!;
+  const skills = join(f.home, 'skills'), held = join(f.home, 'held-skills');
+  const outside = join(f.root, 'fixture-outside-bot');
+  mkdirSync(join(outside, 'packing'), { recursive: true });
+  const sentinel = join(outside, 'packing', 'SKILL.md');
+  writeFileSync(sentinel, 'Unrelated fixture file.');
+  renameSync(skills, held);
+  symlinkSync(outside, skills, 'dir');
+  await assert.rejects(f.upgrader.check(f.installed.bot_id), /BOT_UPGRADE_UNSAFE_FILE/);
+  await assert.rejects(f.apply(plan), /BOT_UPGRADE_UNSAFE_FILE/);
+  assert.equal(readFileSync(sentinel, 'utf8'), 'Unrelated fixture file.');
+  assert.equal(f.role(), 'Use only published travel notes.');
+  assert.equal(f.store.get(f.installed.bot_id).marketOrigin!.releaseId, 'release1');
+});
+
+test('a Market upgrade retains the full file contents above 24 MiB of transaction data', async (t) => {
+  const f = await fixture(t);
+  const previous = 'a'.repeat(1024 * 1024), next = 'b'.repeat(1024 * 1024);
+  const edits = Array.from({ length: 13 }, (_, index) => {
+    const name = `large-${index}`;
+    const folder = join(f.home, 'skills', name);
+    mkdirSync(folder, { mode: 0o700 });
+    writeFileSync(join(folder, 'SKILL.md'), previous);
+    return { path: `home/skills/${name}/SKILL.md`, before: previous, after: next };
+  });
+  const upgraded = f.store.upgradeFromMarket(f.installed.bot_id, f.installed.revision, {
+    releaseId: 'release2',
+    digest: 'e'.repeat(64),
+  }, edits);
+  assert.equal(upgraded.marketOrigin?.releaseId, 'release2');
+  assert.ok(f.store.marketFiles(f.installed.bot_id, edits.map(edit => edit.path)).every(text => text === next));
 });
 
 test('the review says what happens to each file, and cannot be carried out before every choice and agreement is given', () => {

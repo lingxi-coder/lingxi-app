@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { DelegationError, type DelegationErrorCode } from '../src/main/bots/routerTools.js';
-import { parseTask } from '../src/main/bots/tasks.js';
+import { parseTask, TaskStore, type TaskRecord } from '../src/main/bots/tasks.js';
 import { delegation, eventually, sessionId, setupTasks } from './bot-tasks-helpers.js';
 
 async function refused(promise: Promise<unknown>, code: DelegationErrorCode, message: RegExp): Promise<void> {
@@ -75,6 +75,43 @@ test('the Bot a task is for is named by its id or by its name', async (t) => {
   assert.equal((await s.tasks.delegate(caller, delegation('bob'))).bot, s.bots['Bob']!.bot_id);
   assert.equal((await s.tasks.delegate(caller, delegation(' CAROL '))).bot, s.bots['Carol']!.bot_id);
   assert.equal((await s.tasks.delegate(caller, delegation(s.bots['Dave']!.bot_id))).bot, s.bots['Dave']!.bot_id);
+});
+
+test('a text-only delegation requires a durable record before opening a session', async t => {
+  const s = setupTasks(t, ['Alice', 'Bob']);
+  const { Alice, Bob } = s.bots;
+  s.allow(Bob!, Alice!);
+  const caller = s.chat(Alice!);
+  const args = { ...delegation(Bob!), idempotencyKey: 'durable-task' };
+  const save = TaskStore.prototype.save;
+  let refused = true;
+  t.mock.method(TaskStore.prototype, 'save', function (this: TaskStore, task: TaskRecord, durable?: boolean) {
+    if (refused) throw new Error('disk write refused');
+    return save.call(this, task, durable);
+  });
+  await assert.rejects(s.tasks.delegate(caller, args), /disk write refused/);
+  assert.deepEqual(s.tasks.list(), []);
+  assert.deepEqual(s.runtimes.opened, []);
+  refused = false;
+  const retried = await s.tasks.delegate(caller, args);
+  assert.equal((await s.tasks.delegate(caller, args)).task_id, retried.task_id);
+  assert.equal(s.runtimes.opened.length, 1);
+});
+
+test('permission is checked again when a delegated session finishes opening', async t => {
+  const s = setupTasks(t, ['Alice', 'Bob']);
+  const { Alice, Bob } = s.bots;
+  s.allow(Bob!, Alice!);
+  const opening = Promise.withResolvers<void>();
+  s.runtimes.beforeOpen = () => opening.promise;
+  const caller = s.chat(Alice!);
+  const task = await s.tasks.delegate(caller, delegation(Bob!));
+  assert.equal(s.runtimes.opened.length, 1);
+  const target = s.store.get(Bob!.bot_id);
+  s.store.update(target.bot_id, target.revision, { acceptFrom: [] });
+  opening.resolve();
+  await eventually(() => s.record(task.task_id).state === 'rejected', 'revocation to be honored');
+  assert.deepEqual(s.sessionOf(task.task_id).turns, []);
 });
 
 test('a task is refused, with the reason, when the target is not one the sender can use', async (t) => {

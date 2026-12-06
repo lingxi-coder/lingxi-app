@@ -9,14 +9,14 @@ export type ChatSourceAuthor = { kind: 'user'; uid: string; displayName: string 
   | { kind: 'task'; taskId: string; logicalRun: string; displayName: string };
 export interface ChatSourceMessage {
   messageId: string; seq: number; changeSeq: number; changeId: string; author: ChatSourceAuthor;
-  createdAt: number; editedAt?: number; text: string; replyTo?: string; recalled?: boolean;
+  createdAt: number; editedAt?: number; text: string; replyTo?: string; postId?: string; recalled?: boolean;
   sourceTaskId?: string; deliveryId?: string; artifactId?: string; waitId?: string;
   /** The files the message carries, as it names them. Their bytes are read through the service, one file at a time. */
   attachments?: MessageAttachment[];
   resourceRef?: ResourceRef;
   visualization?: { title: string; reference: TeamVisualization['reference']; bindings: Omit<TeamVisualization['bindings'][number], 'grant'>[] };
 }
-export type ChatReadRequest = { teamId: string; generation: number; conversationId: string } & (
+export type ChatReadRequest = { teamId: string; generation: number; conversationId: string; postId?: string } & (
   | { mode: 'recent'; throughSeq: number }
   | { mode: 'range'; fromSeqExclusive: number; toSeqInclusive: number }
   | { mode: 'before'; beforeSeq: number; limit?: number }
@@ -52,6 +52,8 @@ export function chatSourceMessage(messageId: string, data: DocumentData): ChatSo
   if (!id(messageId) || !counter(data.seq, 1) || !counter(data.changeSeq, 1) || !id(data.changeId)
     || typeof data.text !== 'string' || (data.replyTo !== undefined && !id(data.replyTo))
     || (data.recalled !== undefined && typeof data.recalled !== 'boolean') || (data.recalled === true && data.text !== '')) return fail('INVALID_DATA');
+  const postId = data.channelPost === true ? messageId : data.postId;
+  if (postId !== undefined && !id(postId)) return fail('INVALID_DATA');
   const by: unknown = data.author;
   if (!by || typeof by !== 'object' || !('kind' in by)) return fail('INVALID_DATA');
   // Human-only Chats are retained business data. Their stable UID is always a
@@ -81,7 +83,8 @@ export function chatSourceMessage(messageId: string, data: DocumentData): ChatSo
       : data.sourceTaskId !== undefined ? { sourceTaskId: id(data.sourceTaskId) ? data.sourceTaskId : fail('INVALID_DATA') } : {}),
     ...(data.waitId !== undefined ? { waitId: id(data.waitId) ? data.waitId : fail('INVALID_DATA') } : {}),
     ...(data.deliveryId !== undefined ? { deliveryId: id(data.deliveryId) ? data.deliveryId : fail('INVALID_DATA') } : {}),
-    ...(data.artifactId !== undefined ? { artifactId: id(data.artifactId) ? data.artifactId : fail('INVALID_DATA') } : {}) };
+    ...(data.artifactId !== undefined ? { artifactId: id(data.artifactId) ? data.artifactId : fail('INVALID_DATA') } : {}),
+    ...(postId === undefined ? {} : { postId }) };
 }
 
 /** One instance per existing UID/project SDK session, shared by UI and all Bots.
@@ -155,9 +158,28 @@ export function createChatSourceReader(sdk: FirestoreReads, db: Firestore, uid: 
         return loaded;
       }));
       messages = values.flat().sort((a, b) => a.seq - b.seq);
+    } else if (request.postId && (request.mode === 'recent' || request.mode === 'before')) {
+      const through = request.mode === 'recent' ? request.throughSeq : request.beforeSeq - 1;
+      if (through > before.lastSeq) fail('INVALID_READ_CURSOR');
+      const size = request.mode === 'recent' ? 200 : request.limit ?? 200;
+      const query = sdk.query(sdk.collection(db, ...path), sdk.where('postId', '==', request.postId),
+        sdk.where('seq', '<=', through), sdk.orderBy('seq', 'desc'), sdk.limit(size + 1));
+      const [root, page] = await Promise.all([
+        sdk.getDocFromServer(sdk.doc(db, ...path, request.postId)),
+        queryPage(query, JSON.stringify(request), before.lastChangeSeq),
+      ]);
+      if (!root.exists() || root.data().channelPost !== true || root.data().recalled === true) return fail('CHANNEL_POST_REQUIRED');
+      const rows = page.docs.map(doc => chatSourceMessage(doc.id, doc.data()));
+      if (root.data().seq <= through) rows.push(chatSourceMessage(root.id, root.data()));
+      if (rows.some(row => row.postId !== request.postId)) fail('INVALID_DATA');
+      hasMore = rows.length > size;
+      messages = rows.slice(0, size).reverse();
     } else if (request.mode === 'byId') {
       const doc = await sdk.getDocFromServer(sdk.doc(db, ...path, request.messageId)); assertCurrent();
-      if (doc.exists()) messages = [chatSourceMessage(doc.id, doc.data())];
+      if (doc.exists()) {
+        const row = chatSourceMessage(doc.id, doc.data());
+        if (!request.postId || row.postId === request.postId) messages = [row];
+      }
     } else if (request.mode === 'before') {
       const size = request.limit ?? 200;
       const query = sdk.query(sdk.collection(db, ...path), sdk.where('seq', '<', request.beforeSeq), sdk.orderBy('seq', 'desc'), sdk.limit(size + 1));
@@ -199,6 +221,7 @@ export function createChatSourceReader(sdk: FirestoreReads, db: Firestore, uid: 
     read(request: ChatReadRequest): Promise<ChatReadResult> {
       assertCurrent();
       if (!id(request.teamId) || !id(request.conversationId) || !counter(request.generation, 1)
+        || (request.postId !== undefined && (!id(request.postId) || !['recent', 'before', 'byId'].includes(request.mode)))
         || (request.mode === 'recent' && !counter(request.throughSeq, 1))
         || (request.mode === 'range' && (!counter(request.fromSeqExclusive) || !counter(request.toSeqInclusive, 1)))
         || (request.mode === 'before' && (!counter(request.beforeSeq, 1) || (request.limit !== undefined && (!counter(request.limit, 1) || request.limit > 200))))

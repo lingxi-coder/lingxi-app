@@ -166,7 +166,9 @@ const payloads = {
   // The maintainer takes the offer back, or the member it was made to declines it.
   endTransfer: z.object({ transferId: executionId }).strict(),
   getTransfer: z.object({ transferId: executionId }).strict(),
-  listSharedBots: z.object({}).strict(),
+  listSharedBots: z.object({ after: executionId.optional(), sharedBotId: executionId.optional(),
+    sharedBotIds: z.array(executionId).min(1).max(50).refine(unique).optional() }).strict()
+    .refine(value => [value.after, value.sharedBotId, value.sharedBotIds].filter(Boolean).length <= 1),
   pauseSharedBot: z.object({ sharedBotId: executionId, expectedRevision: positive }).strict(),
   deleteSharedBot: z.object({ sharedBotId: executionId, expectedRevision: positive }).strict(),
   heartbeatDeployment: z.object({ ...host, ready: z.boolean(), healthReason: z.enum(['bot', 'runtime', 'model']).optional(), computer: botComputer.optional(), chatSchedules: z.union([z.boolean(), z.literal('unknown')]).optional() }).strict()
@@ -194,11 +196,13 @@ const payloads = {
   claimChatSchedule: z.object({ ...host, ...thread, scheduleId: executionId, expectedRevision: positive,
     expectedClockVersion: positive, scheduledFor: positive.nullable(), releasedTaskId: executionId.optional() }).strict(),
   failScheduledPreparation: z.object({ ...host, ...task, failure: z.enum(['retry', 'unsafe']) }).strict(),
-  listHostTasks: z.object({ ...host, after: executionId.optional() }).strict(),
+  listHostTasks: z.object({ ...host, after: z.string().regex(/^\d{1,16}:[A-Za-z0-9_-]{8,64}$/u)
+    .refine(value => Number.isSafeInteger(Number(value.split(':', 1)[0]))).optional() }).strict(),
   startTask: z.object({ ...host, ...task, expectedLastChangeSeq: cursor, expectedMessageSeq: positive.optional(),
-    permitNonce: permitNonce.optional() }).strict(),
+    expectedSessionPartition: z.string().regex(/^[a-f0-9]{64}$/u).optional(), permitNonce: permitNonce.optional() }).strict(),
   prepareTask: z.object({ ...host, ...task }).strict(),
   validateTask: z.object({ ...host, ...task, permitId: executionId, expectedLastChangeSeq: cursor }).strict(),
+  checkTask: z.object({ ...host, ...task, permitId: executionId }).strict(),
   completeTask: z.object({ ...result,
     // `declined`: the Bot of an optional task chose not to answer. Nothing is posted, so there is no text or document.
     outcome: z.enum(['completed', 'failed', 'declined']),
@@ -260,11 +264,12 @@ const payloads = {
   resolveOperation: z.object({ ...task, operationId: digest, resolution: z.enum(['succeeded', 'failed']) }).strict(),
   listOperations: z.object(task).strict(),
   answerWait: z.object({ ...thread, channelGeneration: positive.optional(), waitId: executionId, messageId: executionId, changeId: executionId, text, formats: messageFormatsSchema.optional() }).strict()
-    .refine(value => validMessageFormats(value.text, value.formats)),
+    .refine(value => value.text.trim().length > 0 && validMessageFormats(value.text, value.formats)),
   decideWait: z.object({ ...thread, channelGeneration: positive.optional(), waitId: executionId, messageId: executionId, changeId: executionId,
     decision: z.enum(['approve', 'deny']) }).strict(),
   cancelTask: z.object(task).strict(),
   getTask: z.object(task).strict(),
+  getHostTask: z.object({ ...host, ...task }).strict(),
   listTasks: z.object({ conversationId: executionId.optional(), after: executionId.optional() }).strict(),
   listChatSchedules: z.object({ ...thread, channelGeneration: positive.optional(), ...schedulePage, summary: z.literal(true).optional() })
     .strict().refine(validSchedulePage),

@@ -191,7 +191,7 @@ struct HostedServiceLog: Equatable, Sendable {
 
 /// The commands a caller sends in a service's scope. The service refuses every other one.
 enum HostedServiceCommands {
-    static let taskActions: Set<String> = ["createConversation", "submit", "answerWait", "decideWait", "cancelTask", "getTask", "listTasks"]
+    static let taskActions: Set<String> = ["createConversation", "submit", "answerWait", "decideWait", "cancelTask", "getTask", "listTasks", "readArtifact"]
     /// A session or request command: the same shape as its Team counterpart, checked the same way, with the scope named `serviceId`.
     static func task(serviceId: String, generation: Int, action: String, payload: [String: Any], commandId: String = UUID().uuidString) throws -> [String: Any] {
         guard HostedService.isServiceId(serviceId), taskActions.contains(action) else { throw TeamMessageFailure(code: "INVALID_INPUT") }

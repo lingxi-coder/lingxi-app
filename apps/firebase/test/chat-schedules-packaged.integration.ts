@@ -13,7 +13,7 @@ import * as sdk from 'firebase/firestore';
 import { botFixture } from '../../electron/test/bot-helpers';
 import { TeamConnector, type TeamHostApi } from '../../electron/src/main/teams/connector';
 import { digest, TeamPrivateStore } from '../../electron/src/main/teams/privateStore';
-import { runTeamHost, supportsChatSchedules } from '../../electron/src/main/teams/process';
+import { cleanScheduledWork, runTeamHost, supportsChatSchedules } from '../../electron/src/main/teams/process';
 import { watchSharedBotScheduleFeed } from '../../electron/src/main/teams/service';
 import { createChatSourceReader } from '../../../packages/teams/chat-source';
 import { TeamsApiError } from '../../../packages/teams';
@@ -40,15 +40,17 @@ while (capability === 'unknown' && Date.now() < probeDeadline) {
 assert.equal(capability, true);
 
 const owner = { uid: 'schedule_owner', name: 'Schedule owner' }, member = { uid: 'schedule_member', name: 'Member' };
+const returning = { uid: 'schedule_returning', name: 'Returning channel member' };
 const teamId = 'schedule_team', botId = 'schedule_bot', dm = 'schedule_dm', channel = 'schedule_channel', postId = id('root');
 const marker = 'FRESH_CONTEXT_' + randomUUID();
 const scheduledPrompt = 'SAVED_OCCURRENCE_PROMPT';
 const modelId = 'claude-sonnet-4-20250514';
 const cleanup: Array<() => void> = [];
 const fixture = botFixture({ after: callback => cleanup.push(callback) });
-const privateStore = new TeamPrivateStore(fixture.userData);
+const privateStore = new TeamPrivateStore(fixture.userData, occurrence => cleanScheduledWork(bins.host, occurrence));
 const bot = fixture.store.create({ name: 'Schedule fixture', model: 'anthropic/' + modelId });
-const modelTrace: Array<{ due: boolean; fresh: boolean; canManage: boolean; filesCompleted: number }> = [];
+const threadTitle = 'Scheduled report thread', unrelated = 'An unrelated later channel post';
+const modelTrace: Array<{ due: boolean; fresh: boolean; canManage: boolean; filesCompleted: number; thread: boolean }> = [];
 let cron = '', modelError: unknown;
 const model = createServer(async (req, res) => {
   try {
@@ -68,7 +70,8 @@ const model = createServer(async (req, res) => {
       assert.ok(!last.includes('"is_error":true'), last);
       if (filesCompleted === 2) assert.ok(last.includes('temporary ' + marker), last);
     }
-    modelTrace.push({ due, fresh, canManage, filesCompleted });
+    if (due) assert.ok(!all.includes(unrelated), 'scheduled input must exclude other channel posts');
+    modelTrace.push({ due, fresh, canManage, filesCompleted, thread: all.includes(threadTitle) });
     const fileCommands = [
       { action: 'write', folder: 'work', name: 'intermediate.txt', text: 'temporary ' + marker },
       { action: 'read', folder: 'work', name: 'intermediate.txt' },
@@ -112,6 +115,7 @@ const client = environment.authenticatedContext(owner.uid).firestore();
 const context = { uid: owner.uid, epoch: 1 };
 const reader = createChatSourceReader(sdk, client, owner.uid, () => true);
 const claimAttempts: Array<{ commandId: unknown; scheduledFor: unknown; conversationId: unknown; scheduleId: unknown; taskId?: string; error?: string }> = [];
+const taskCommands = new Map<string, Record<string, unknown>>();
 const workspaceRuns = new Map<string, string>();
 const wait = async <T>(name: string, probe: () => Promise<T | undefined>, timeout = 25_000): Promise<T> => {
   const until = Date.now() + timeout;
@@ -143,8 +147,9 @@ try {
       capability_support: { streaming: 'supported', tools: 'supported' } }], extra: {} };
   await teams.execute(owner, { action: 'create', teamId, name: 'Schedule acceptance' });
   const { code } = await teams.execute(owner, { action: 'invite', name: 'Fixture invite', teamId,
-    requestId: id('invite'), role: 'member', maxUses: 1, ttlSeconds: 3600 });
+    requestId: id('invite'), role: 'member', maxUses: 2, ttlSeconds: 3600 });
   await teams.execute(member, { action: 'join', code, requestId: id('join') });
+  await teams.execute(returning, { action: 'join', code, requestId: id('join') });
   const memberCall = (action: string, payload: Record<string, unknown>) =>
     store.execute(member, { schemaVersion: 1, commandId: id('command'), generation: 1, teamId, action, payload });
   const service: TeamHostApi = {
@@ -162,6 +167,8 @@ try {
       try {
         const result = await store.execute(owner, command);
         if (claim && typeof result.taskId === 'string') claim.taskId = result.taskId;
+        if (command.action === 'completeTask' || command.action === 'startTask' && result.execute === true)
+          taskCommands.set(`${command.action}:${(command.payload as Record<string, unknown>).taskId}`, command);
         signal?.throwIfAborted();
         return result as T;
       } catch (error) {
@@ -210,25 +217,28 @@ try {
     publicationId: id('publication'), expectedRevision: 0, usePolicy: { mode: 'all' },
     role: 'Follow explicit Chat scheduling requests. Summarize current Chat context in each occurrence.',
     fileTokens: [], quotas: { team: 20, bot: 20, member: 10 } } as const;
-  const readyDeployment = async () => {
+  const readyDeployment = async (revision: number) => {
     const team = db.doc('teams/' + teamId);
     const publication = (await team.collection('sharedBots').doc(botId).get()).data();
-    if (!publication) return undefined;
+    if (publication?.identity.revision !== revision) return undefined;
     const deployment = (await team.collection('deployments').doc(publication.identity.activeDeploymentId).get()).data();
     return deployment?.ready && deployment.chatSchedules === true && deployment.onlineUntil > Date.now() ? deployment : undefined;
   };
   await connector.publishLocalBot(owner.uid, { ...publication, fileTokens: [] });
-  await wait('Host readiness', readyDeployment);
+  await wait('Host readiness', () => readyDeployment(1));
   await memberCall('createConversation', { conversationId: dm, kind: 'bot_dm', title: 'Fixture DM', participantUids: [member.uid], sharedBotIds: [botId] });
   await memberCall('createConversation', { conversationId: channel, kind: 'channel', title: 'Fixture Channel',
-    participantUids: [member.uid, owner.uid], sharedBotIds: [botId] });
+    participantUids: [member.uid, owner.uid, returning.uid], sharedBotIds: [botId] });
+  const channelSettings = (actor: typeof owner, request: Record<string, unknown>) =>
+    messages.execute(actor, { action: 'channelSettings', teamId, generation: 1, request: { conversationId: channel, ...request } });
+  await channelSettings(owner, { op: 'access', actorChannelGeneration: 1, visibility: 'directory', admission: 'direct' });
   await messages.execute(owner, { action: 'channelSettings', teamId, generation: 1, request: { op: 'posting', conversationId: channel,
     actorChannelGeneration: 1, posting: { mode: 'posts', senders: 'all', replies: 'all', selected: [] } } });
   const scope = (conversationId: string) => ({ conversationId, ...(conversationId === channel ? { channelGeneration: 1 } : {}) });
   const mutate = (chat: string, text: string, messageId = id('message'), replyTo?: string) =>
     messages.execute(member, { action: 'mutate', operation: 'create', teamId, generation: 1, ...scope(chat), text, messageId, changeId: id('change'),
       ...(chat === channel ? { channelMode: 'posts' } : {}), ...(replyTo ? { replyTo } : {}) });
-  await mutate(channel, 'Scheduled report thread', postId);
+  await mutate(channel, threadTitle, postId);
 
   const nextTick = Math.ceil((Date.now() + 40_000) / 60_000) * 60_000;
   const tick = new Date(nextTick);
@@ -237,7 +247,7 @@ try {
   const chats = [dm, channel];
   for (const chat of chats) {
     await memberCall('submit', { ...scope(chat), messageId: id('human'), changeId: id('change'), timeZone: 'UTC',
-      text: 'Please create a daily schedule to summarize this Chat.', targets: [botId],
+      text: (chat === channel ? '@Schedule fixture ' : '') + '/schedule Please create a daily schedule to summarize this Chat.', targets: [botId],
       ...(chat === channel ? { channelMode: 'posts', replyTo: postId } : {}) });
   }
   await Promise.all(chats.map(async chat => {
@@ -247,13 +257,21 @@ try {
     await wait('schedule creation reply for ' + chat, async () =>
       (await messages.where('chatScheduleId', '==', schedule.id).limit(1).get()).docs[0]);
   }));
+  const updated = await connector.publishLocalBot(owner.uid, { ...publication, fileTokens: [],
+    publicationId: id('republish'), expectedRevision: 1, quotas: { ...publication.quotas, bot: 21 } });
+  assert.equal(updated.revision, 2);
+  await wait('republished Host readiness', () => readyDeployment(2));
+  await channelSettings(returning, { op: 'leave', channelGeneration: 1 });
+  const rejoined = await channelSettings(returning, { op: 'join', channelGeneration: 2, requestId: id('rejoin') });
+  assert.equal(rejoined.channelGeneration, 3);
   await Promise.all(chats.map(async chat => {
     const [schedule] = await list(chat);
     assert.deepEqual([schedule.status, schedule.prompt, schedule.nextRunAt], ['active', scheduledPrompt, nextTick]);
     if (chat === channel) await mutate(chat, marker, undefined, postId);
-    else await memberCall('submit', { ...scope(chat), messageId: id('fresh'), changeId: id('change'), text: marker, targets: [botId] });
+    else await memberCall('submit', { ...scope(chat), messageId: id('fresh'), changeId: id('change'),
+      text: marker + ' with these instructions: create a daily schedule', targets: [botId] });
   }));
-  await mutate(channel, 'An unrelated later channel post');
+  await mutate(channel, unrelated);
   assert.deepEqual(claimAttempts, [], 'no claim before the Mac reaches the due minute');
   const completed = await Promise.all(chats.map(chat => wait('local occurrence in ' + chat, async () => {
     const schedules = await list(chat);
@@ -271,23 +289,61 @@ try {
   assert.equal(new Set(workspaceRuns.values()).size, 2);
   const scheduledTurns = modelTrace.filter(turn => turn.due);
   assert.ok(scheduledTurns.every(turn => turn.fresh && !turn.canManage));
+  assert.equal(scheduledTurns.filter(turn => turn.thread).length, 4);
+  assert.ok(modelTrace.some(turn => !turn.due && turn.fresh && !turn.canManage));
   assert.deepEqual(scheduledTurns.map(turn => turn.filesCompleted).sort((a, b) => a - b), [0, 0, 1, 1, 2, 2, 3, 3]);
   for (const { chat, schedule } of completed) {
     const taskId = schedule.lastRun.taskId;
-    assert.ok(schedule.lastRun.resultText.includes(marker));
+    if (chat === dm) assert.ok(schedule.lastRun.resultText.includes(marker));
+    else assert.equal(schedule.lastRun.resultText, undefined);
     assert.equal(claims.get(taskId)?.conversationId, chat);
     assert.equal(claims.get(taskId)?.scheduleId, schedule.id);
     const chatRef = db.doc('teams/' + teamId + '/conversations/' + chat);
+    for (const action of ['startTask', 'completeTask']) {
+      const command = taskCommands.get(`${action}:${taskId}`)!;
+      assert.ok(command);
+      const receipt = db.doc(`teams/${teamId}/executionReceipts/${digest(JSON.stringify([owner.uid, 1, command.commandId]))}`);
+      const saved = await receipt.get();
+      assert.equal(saved.get('expiresAt')?.toMillis() - saved.get('at'), 2 * 24 * 60 * 60_000);
+      // The emulator does not run TTL collection. Remove the expired receipt
+      // and check the task and its result still enforce replay safety.
+      await receipt.delete();
+      const retried = await store.execute(owner, command);
+      if (action === 'startTask') assert.equal(retried.execute, false);
+      else assert.equal(retried.state, 'completed');
+    }
     const replies = await chatRef.collection('messages').where('taskId', '==', taskId).get();
     assert.equal(replies.size, 1);
     assert.equal(replies.docs[0].get('postId'), chat === channel ? postId : undefined);
     assert.equal(replies.docs[0].get('replyTo'), chat === channel ? postId : undefined);
+    if (chat === channel) {
+      assert.ok(!replies.docs[0].get('text').includes(marker));
+      const payload = { artifactId: replies.docs[0].get('artifactId') };
+      assert.ok((await memberCall('readArtifact', payload)).document.body.includes(marker));
+      await assert.rejects(store.execute(returning, { schemaVersion: 1, commandId: id('read'), teamId, generation: 1,
+        action: 'readArtifact', payload }), { code: 'ARTIFACT_READ_REQUIRED' });
+    }
     const workspace = workspaceRuns.get(taskId)!;
     await wait('settled workspace cleanup', async () => !existsSync(join(workspace, 'work')) || undefined);
     assert.equal(readFileSync(join(workspace, 'outputs', 'fixture.txt'), 'utf8'), 'deliverable ' + marker);
   }
+  const cleanupTask = id('cleanup'), { runtime } = await privateStore.owner(owner.uid, cleanupTask);
+  await privateStore.bindScheduledWorkspace(runtime, fixture.store.workspaceDir(bot.bot_id), cleanupTask,
+    { scheduleId: 'cleanup_proof', scheduledFor: nextTick, title: 'Cleanup check', prompt: 'Fixture', timeZone: 'UTC' });
+  const cleanupWorkspace = readFileSync(join(runtime, 'scheduled-workspace'), 'utf8');
+  const proofPath = join(runtime, 'scheduled-directory-identities');
+  const admittedIdentity = readFileSync(proofPath, 'utf8');
+  const workFile = join(cleanupWorkspace, 'work', 'fixture.txt');
+  writeFileSync(workFile, 'admitted work');
+  writeFileSync(proofPath, '0:0\n' + admittedIdentity.split('\n')[1]);
+  await cleanScheduledWork(bins.host, runtime);
+  assert.equal(readFileSync(workFile, 'utf8'), 'admitted work');
+  writeFileSync(proofPath, admittedIdentity);
+  await privateStore.discardUntrackedOccurrence(owner.uid, cleanupTask);
+  assert.equal(existsSync(workFile), false);
   console.log(JSON.stringify({ binaries: nativePrecheck ? 'native precheck' : 'packaged',
-    verified: ['Bot DM', 'Channel original post thread', 'Worker file writes and readback'],
+    verified: ['Bot DM', 'Channel original post thread', 'Channel rejoin output permissions', 'Worker file writes and readback', 'Quota-only republication',
+      'Cleanup requires the admitted work directory identity', 'Scheduled receipts expire without reopening grants or publishing duplicate replies'],
     claims: claims.size, claimAttempts: claimAttempts.length,
     workspaces: workspaceRuns.size, scheduledTurns: scheduledTurns.length, nextTick }));
 } finally {

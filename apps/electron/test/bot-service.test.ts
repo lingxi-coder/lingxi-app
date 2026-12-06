@@ -103,7 +103,8 @@ function setup(t: { after(fn: () => void): void }, options: Pick<BotServiceOptio
     setSandbox(next: BotSandboxAvailability) { sandbox = next; },
     /** A session that is open, in the folder it works in. */
     open(sessionId: string, projectPath: string, extra: Record<string, unknown> = {}) {
-      const runtime = { projectPath, sessionId, sessionMode: 'code', hasActiveWork: false, connectionState: { status: 'connected' }, ...extra };
+      const runtime = { projectPath, sessionId, sessionMode: 'code', hasActiveWork: false, connectionState: { status: 'connected' },
+        stop: async () => { calls.push(['stop', sessionId]); await hold; }, ...extra };
       liveRuntimes.set(sessionId, runtime);
       return runtime;
     },
@@ -440,7 +441,7 @@ test('where the computer cannot give a sandbox no Bot is made with one, and a Bo
 test('a Bot from the market is made with the sandbox on, so it is refused where the computer has none', (t) => {
   const s = setup(t);
   s.setSandbox(NO_BWRAP);
-  const origin = { market: 'https://market.example.com', accountId: 'acct', listingId: 'listing-1', releaseId: 'release-1', digest: 'a'.repeat(64), installIntent: 'b'.repeat(64) };
+  const origin = { market: 'https://market.example.com', accountId: 'acct', listingId: 'listing-1', releaseId: 'release-1', digest: 'a'.repeat(64), installIntent: 'b'.repeat(64), copyIntent: '' };
   let prepared = false;
   assert.throws(() => s.service.createFromMarket({ name: 'Market Bot' }, origin, () => { prepared = true; }), UNISOLATED);
   assert.equal(prepared, false, 'its files are not even put in place');
@@ -1122,6 +1123,27 @@ test('a folder is not taken away while a chat of the Bot is working in it, and n
   assert.deepEqual(s.store.get(bot.bot_id), before);
   assert.deepEqual(s.asked('closeSession'), []);
   assert.ok(s.settingsOf(bot.bot_id).permissions.additionalDirectories.includes(repo));
+});
+
+test('bound workspace removal and downgrade wait for engines running from the Bot’s own workspace', async (t) => {
+  const s = setup(t);
+  const { bot, repo, own, folder } = boundBot(s, 'write');
+  s.service.claimSession(bot.bot_id, SESSION);
+  const runtime = s.open(SESSION, own, { hasActiveWork: true });
+  await s.service.launchSettings(own, SESSION);
+  await assert.rejects(s.service.removeWorkspace(bot.bot_id, folder.id), /A chat is working/);
+  await assert.rejects(s.service.changeWorkspace(bot.bot_id, folder.id, { mode: 'read' }), /A chat is working/);
+  await assert.rejects(s.service.update(bot.bot_id, bot.revision, { workspaces: [{ path: repo, mode: 'read' }] }), /A chat is working/);
+  assert.equal(s.store.get(bot.bot_id).workspaces[0]!.mode, 'write');
+  runtime.hasActiveWork = false;
+  let release!: () => void;
+  s.holdClose(new Promise(resolve => { release = resolve; }));
+  const changing = s.service.changeWorkspace(bot.bot_id, folder.id, { mode: 'read' });
+  await assert.rejects(s.service.launchSettings(own, SESSION), /permissions are changing/);
+  assert.equal(s.store.get(bot.bot_id).workspaces[0]!.mode, 'write');
+  release();
+  assert.equal((await changing).workspaces[0]!.mode, 'read');
+  assert.deepEqual(s.asked('stop'), [['stop', SESSION]]);
 });
 
 test('a patch that leaves a folder out ends its chats the way removing it does, and one that keeps it does not', async (t) => {

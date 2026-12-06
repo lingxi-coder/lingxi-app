@@ -76,7 +76,7 @@ service cloud.firestore {
     }
     function isEdit(tid, cid, mid) {
       let m = request.resource.data;
-      return resource.data.get('recalled', false) == false
+      return resource.data.get('recalled', false) == false && resource.data.get('restrictedReply', false) == false
         // Messages with inline ranges are edited by the endpoint that also updates the ranges.
         && !('mentionEntities' in resource.data) && !('formats' in resource.data)
         && m.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt', 'changeSeq', 'changeId'])

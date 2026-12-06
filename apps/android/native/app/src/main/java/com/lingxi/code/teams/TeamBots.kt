@@ -230,11 +230,13 @@ internal object TeamDelegations {
     private fun names(ids: List<String>, cards: List<TeamBotCard>): List<String> = ids.mapNotNull { id -> cards.firstOrNull { it.sharedBotId == id }?.name }
 }
 /** One revision of a shared document. [currentRevision] is the document's newest revision; a revision below it is read-only history. */
-internal data class TeamArtifact(val artifactId: String, val revision: Long, val digest: String, val title: String, val body: String, val currentRevision: Long) {
+internal data class TeamArtifact(val artifactId: String, val revision: Long, val digest: String, val title: String, val body: String, val currentRevision: Long,
+    val replyText: String? = null, val readOnly: Boolean = false) {
     val old get() = revision < currentRevision
     companion object {
         fun parse(v: JSONObject) = TeamArtifact(v.getString("artifactId"), v.getLong("revision"), v.getString("digest"), v.getJSONObject("document").getString("title"),
-            v.getJSONObject("document").getString("body"), v.getLong("currentRevision"))
+            v.getJSONObject("document").getString("body"), v.getLong("currentRevision"), v.optString("replyText", "").takeIf { it.isNotEmpty() },
+            v.optBoolean("readOnly", false))
     }
 }
 internal fun staleTeamBotSelections(selected: Collection<String>, bots: List<TeamBotCard>, participants: Collection<String>? = null): Set<String> =
@@ -312,7 +314,12 @@ internal object TeamExecutionContract {
         }
         fun partIndex(value: Any?) = TeamAttachments.boundedInt(value, 0 until TeamAttachments.MAX_PARTS)
         when (v.opt("action")) {
-            "listSharedBots" -> shape(emptySet())
+            "listSharedBots" -> {
+                shape(emptySet(), setOf("after", "sharedBotId"))
+                if (p.has("after")) requireId("after")
+                if (p.has("sharedBotId")) requireId("sharedBotId")
+                if (p.has("after") && p.has("sharedBotId")) fail()
+            }
             "getTask" -> { shape(setOf("taskId")); requireId("taskId") }
             "readArtifact" -> { shape(setOf("artifactId"), setOf("revision")); requireId("artifactId"); if (p.has("revision") && !integer(p.opt("revision"), 1)) fail() }
             "listArtifactRevisions" -> { shape(setOf("artifactId")); requireId("artifactId") }

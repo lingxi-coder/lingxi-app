@@ -133,7 +133,8 @@ internal data class TeamListApproval(val title: String, val changes: List<TeamLi
         fun parse(value: Any?): TeamListApproval? {
             val request = value as? JSONObject ?: return null
             val title = request.opt("title") as? String ?: return null
-            val list = request.optJSONArray("changes")?.takeIf { it.length() > 0 } ?: return null
+            val list = request.optJSONArray("changes") ?: return null
+            if (list.length() == 0 && !request.optBoolean("privateReview", false)) return null
             val changes = (0 until list.length()).map { index ->
                 val change = list.optJSONObject(index) ?: return null
                 val op = change.opt("op") as? String

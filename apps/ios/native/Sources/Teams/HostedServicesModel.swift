@@ -18,6 +18,7 @@ final class HostedServicesModel {
     private(set) var sessions: [HostedServiceSession] = []
     private(set) var session: String?
     private(set) var messages: [TeamMessage] = []
+    var artifact: TeamArtifact?
     private(set) var tasks: [TeamTask] = []
     private(set) var hasOlder = false
     private(set) var loadingOlder = false
@@ -116,6 +117,7 @@ final class HostedServicesModel {
     }
     func closeService() {
         pause(); open = nil; sessions = []; session = nil; messages = []; tasks = []; log = HostedServiceLog()
+        artifact = nil
         verifiedSessionAt = nil
         hasOlder = false; loadingOlder = false
     }
@@ -125,6 +127,21 @@ final class HostedServicesModel {
             let _: HostedServiceAck = try await self.call("/v1/services", try HostedServiceCommands.service("leaveService", serviceId: open.serviceId))
             self.closeService(); try? await self.refresh()
         }
+    }
+    func openArtifact(_ artifactId: String) async {
+        guard !busy, let open, let generation = open.generation, let session,
+              canOpenArtifact(artifactId) else { return }
+        await attempt {
+            let result: TeamArtifact = try await self.call("/v1/teams/messages", try HostedServiceCommands.task(
+                serviceId: open.serviceId, generation: generation, action: "readArtifact", payload: ["artifactId": artifactId]))
+            guard self.open?.serviceId == open.serviceId, self.open?.generation == generation,
+                  self.session == session, self.canOpenArtifact(artifactId) else { return }
+            guard result.artifactId == artifactId else { throw TeamMessageFailure(code: "INVALID_DATA") }
+            self.artifact = result
+        }
+    }
+    private func canOpenArtifact(_ artifactId: String) -> Bool {
+        messages.contains { $0.artifactId == artifactId && $0.recalled != true }
     }
     func report(reason: String, text: String, withSession: Bool, reportId: String) async -> Bool {
         guard let open else { return false }
@@ -146,6 +163,7 @@ final class HostedServicesModel {
     func select(_ id: String) {
         guard id != session else { return }
         session = id; log = HostedServiceLog(); messages = []; tasks = []
+        artifact = nil
         verifiedSessionAt = nil
         hasOlder = false; loadingOlder = false
         watch()
@@ -245,6 +263,7 @@ final class HostedServicesModel {
                       self.session == session, !Task.isCancelled, !loadingOlder, next.after >= log.after else { return }
                 verifiedSessionAt = InboxPush.now
                 log = next; messages = next.messages; tasks = listed.tasks.sorted { $0.createdAt < $1.createdAt }
+                if let artifact, !canOpenArtifact(artifact.artifactId) { self.artifact = nil }
                 hasOlder = next.next != nil
             }
             switch try await call("/v1/services", try HostedServiceCommands.service("getService", serviceId: open.serviceId)) as HostedServiceLookup {

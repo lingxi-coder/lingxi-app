@@ -110157,31 +110157,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此会话还没有周期任务。告诉 Bot 要做什么、多久执行一次。在频道中请先 @Bot。"
+            "value": "此会话还没有周期任务。发送 /schedule，再写下 Bot 要做什么、多久执行一次。在频道中请先 @Bot。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此對話還沒有週期任務。告訴 Bot 要做什麼、多久執行一次。在頻道中請先 @Bot。"
+            "value": "此對話還沒有週期任務。傳送 /schedule，再寫下 Bot 要做什麼、多久執行一次。在頻道中請先 @Bot。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "There are no schedules in this conversation. To create one, tell the Bot what to do and when to repeat it. In a channel, @mention the Bot."
+            "value": "There are no schedules in this conversation. Send /schedule followed by what the Bot should do and when it should repeat. In a channel, @mention the Bot first."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "この会話にはまだスケジュールがありません。Bot に作業内容と繰り返す時刻を伝えてください。チャンネルでは Bot を @メンションしてください。"
+            "value": "この会話にはまだスケジュールがありません。/schedule に続けて、Bot に任せる作業と繰り返す時刻を入力してください。チャンネルでは最初に Bot を @メンションしてください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 대화에는 아직 일정이 없습니다. Bot에게 할 일과 반복할 시간을 알려 주세요. 채널에서는 Bot을 @멘션해 주세요."
+            "value": "이 대화에는 아직 일정이 없습니다. /schedule 뒤에 Bot이 할 일과 반복할 시간을 입력하세요. 채널에서는 먼저 Bot을 @멘션하세요."
           }
         }
       }

@@ -8,8 +8,8 @@
  * read strictly at startup, like `bot.json`.
  */
 
-import { lstatSync, readFileSync, readdirSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readFileSync, readdirSync, existsSync, rmdirSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { isSessionId } from '../sessionIdentity.js';
 import { writeFileAtomic } from './files.js';
@@ -242,9 +242,17 @@ export class TaskStore {
   }
 
   /** Write the task's file. Nothing is written for a Bot whose folder is gone, which would bring the folder back. */
-  save(task: TaskRecord): boolean {
+  save(task: TaskRecord, durable = false): boolean {
     if (!existsSync(this.store.recordPath(task.receiver.bot_id))) return false;
-    writeFileAtomic(this.path(task), serializeTask(task));
+    writeFileAtomic(this.path(task), serializeTask(task), durable);
     return true;
+  }
+
+  removeAdmission(task: TaskRecord): void {
+    const path = this.path(task);
+    try { unlinkSync(path); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; return; }
+    try { rmdirSync(dirname(path)); }
+    catch (error) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
   }
 }

@@ -76,17 +76,22 @@ struct TeamListApproval: Decodable, Equatable, Sendable {
     }
     let title: String
     let changes: [Change]
-    init(title: String, changes: [Change]) { self.title = title; self.changes = changes }
-    private enum CodingKeys: String, CodingKey { case title, changes }
+    let privateReview: Bool
+    init(title: String, changes: [Change], privateReview: Bool = false) {
+        self.title = title; self.changes = changes; self.privateReview = privateReview
+    }
+    private enum CodingKeys: String, CodingKey { case title, changes, privateReview }
     /// Never fails: one unreadable request must not hide the conversation it is in. It then has no changes and is not shown as a request.
     init(from decoder: Decoder) throws {
         let c = try? decoder.container(keyedBy: CodingKeys.self)
         title = (try? c?.decode(String.self, forKey: .title)) ?? ""
         changes = (try? c?.decode([Change].self, forKey: .changes)) ?? []
+        privateReview = (try? c?.decode(Bool.self, forKey: .privateReview)) ?? false
     }
     /// Every change is one the list knows, so each can be said in words.
     var readable: Bool {
-        !changes.isEmpty && changes.allSatisfy { ["add", "update", "remove"].contains($0.op) && ($0.op != "add" || $0.text != nil) && ($0.op != "update" || $0.text != nil || $0.done != nil) }
+        if changes.isEmpty { return privateReview && !title.isEmpty }
+        return changes.allSatisfy { ["add", "update", "remove"].contains($0.op) && ($0.op != "add" || $0.text != nil) && ($0.op != "update" || $0.text != nil || $0.done != nil) }
     }
 }
 /// The requester's reply to such a request. Anything but the two decisions reads as no decision.

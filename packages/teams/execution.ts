@@ -166,7 +166,7 @@ export function isAutomaticReplyCopy(document: TeamDocument, reply: string): boo
   return document.title === 'Shared Bot result' && document.body === reply;
 }
 /** One revision of a shared document. `currentRevision` is the newest one, so `revision < currentRevision` is history. */
-export interface TeamArtifact { artifactId: string; revision: number; digest: string; document: TeamDocument; currentRevision: number }
+export interface TeamArtifact { artifactId: string; revision: number; digest: string; document: TeamDocument; currentRevision: number; replyText?: string; readOnly?: boolean }
 export type RevisionAuthor = { kind: 'user'; uid: string; generation: number } | { kind: 'shared_bot'; sharedBotId: string };
 export interface ArtifactRevision { revision: number; parentRevision: number | null; digest: string; title: string; author: RevisionAuthor; createdAt: number; sourceTaskId?: string }
 export interface ArtifactRevisions { artifactId: string; currentRevision: number; revisions: ArtifactRevision[] }
@@ -226,7 +226,7 @@ export interface ChatScheduleListResult { schedules: ChatSchedule[]; nextCursor?
 export interface ChatScheduleChangeResult { schedule: ChatSchedule }
 export type HostChatScheduleResult = ChatScheduleListResult | ChatScheduleChangeResult;
 export interface MemberExecutionPayloads {
-  listSharedBots: Record<string, never>;
+  listSharedBots: { after?: string; sharedBotId?: string };
   createConversation: { conversationId: string; kind: 'bot_dm' | 'group' | 'channel'; title: string; participantUids: string[]; sharedBotIds: string[] };
   /** A message that asks Bots, carries files (`attachments`: checked uploads of this sender for this conversation), or both. */
   submit: { channelGeneration?: number; channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[]; timeZone?: string };

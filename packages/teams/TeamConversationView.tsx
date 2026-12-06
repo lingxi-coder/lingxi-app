@@ -760,7 +760,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         if (!participant) return;
         for (let i = messages.length - 1; i >= 0; i--) {
           const message = messages[i];
-          if (isMine(message) && !message.recalled) { edit(message); break; }
+          if (isMine(message) && !message.recalled && !(message.waitId && message.artifactId)) { edit(message); break; }
         }
       }} />;
   };
@@ -886,7 +886,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
             return <Fragment key={row.key}><MessageItem discussion={discussion} taskNotice={taskNoticeMessages.has(message.id)} message={localized(message)} grouped={grouped} author={author} mine={mine} owner={message.author.kind === 'shared_bot' ? nameOf(botsById.get(message.author.sharedBotId)?.maintainer.uid ?? '') : ''}
               quote={message.postId && message.replyTo === message.postId ? undefined : quoteOf(message)} locale={tag} now={minute * 60000} renderAvatar={renderAvatar} renderMarkdown={renderMarkdown} question={question && !approval} approval={!!approval} pending={delivery}
               read={showReceipt && message === tail && peerRead !== null && peerRead >= message.seq}
-              onReply={!canReply || message.channelPost ? undefined : answering ? () => startAnswer(answering) : answer} onEdit={!pending && mine && participant && !message.decision && message.kind !== 'visualization' ? edit : undefined} onRecall={!pending && mine && participant && !message.decision ? setRecall : undefined}>
+              onReply={!canReply || message.channelPost ? undefined : answering ? () => startAnswer(answering) : answer} onEdit={!pending && mine && participant && !message.decision && message.kind !== 'visualization' && !(message.waitId && message.artifactId) ? edit : undefined} onRecall={!pending && mine && participant && !message.decision ? setRecall : undefined}>
               {scheduleAvailable && message.chatScheduleId && !message.recalled && message.author.kind === 'shared_bot' ?
                 <div className="tw-embed"><ChatScheduleReceipt locale={locale} onOpen={() => setSchedules({ id: message.chatScheduleId })} /></div> : null}
               {message.readFiles?.length && !message.recalled ? <p className="tw-msg-sources" title={message.readFiles.map(file => file.name).join('\n')}>

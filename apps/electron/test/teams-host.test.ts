@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { PassThrough } from 'node:stream';
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, symlinkSync, linkSync, chmodSync, existsSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, symlinkSync, linkSync, chmodSync, existsSync, lstatSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { TeamsApiError } from '../../../packages/teams';
 import { ATTACHMENT_PART_BYTES, ATTACHMENT_READ_PARTS } from '../../../packages/teams/attachments';
@@ -13,7 +13,7 @@ import { TeamsService, type TeamAccountContext } from '../src/main/teams/service
 import { TeamConnector, DELIVERY_SKEW_MS, grantPermit, type TeamHostApi, type TeamLocalApps } from '../src/main/teams/connector';
 import { TeamPrivateStore, digest, type TeamModelRoute, type TeamPersonaSnapshot } from '../src/main/teams/privateStore';
 import { ChatScheduleClock, type HostSchedulePlan } from '../src/main/teams/scheduleClock';
-import { runTeamHost, supportsChatSchedules, TeamHostFailure, LOCAL_APPS_OFFERED, OPERATION_BYTES, type TeamHostProcessOptions, type TeamHostResult } from '../src/main/teams/process';
+import { cleanScheduledWork, runTeamHost, supportsChatSchedules, TeamHostFailure, LOCAL_APPS_OFFERED, OPERATION_BYTES, type TeamHostProcessOptions, type TeamHostResult } from '../src/main/teams/process';
 import { botFixture } from './bot-helpers';
 import type { PublishLocalBotInput } from '../../../packages/teams/execution';
 const teamId='team00001',sharedBotId='sharedbot001',conversationId='chat00001';
@@ -29,11 +29,13 @@ function fakeService(){
  const service:TeamHostApi={hostContext:()=>context,assertHostContext:c=>{if(!context||c.uid!==context.uid||c.epoch!==context.epoch)throw Error('INVALID_SESSION');},list:async()=>({teams:[{id:teamId,name:'Team',memberCount:1,role:'owner',generation:1}]}),onChanged:cb=>{events.on('change',cb);return()=>events.off('change',cb);},onMessagesChanged:cb=>{events.on('messages',cb);return()=>events.off('messages',cb);},
  watchHostChatSchedules:async()=>()=>undefined,
  hostMessages:async<T>(c,command)=>{service.assertHostContext(c);commands.push(command);const p=command.payload as any;let result:any={};
- if(command.action==='publishSharedBot'){if(publicationReceipts.has(command.commandId as string))return publicationReceipts.get(command.commandId as string) as T;deployment=p.deployment;inputs=p.inputs.map((v:any)=>({...v,grantId:digest(JSON.stringify([p.sharedBotId,p.expectedRevision+1,v.resourceId]))}));const previous=cards.findIndex(card=>card.sharedBotId===p.sharedBotId);if(previous>=0)cards.splice(previous,1);cards.push({sharedBotId:p.sharedBotId,name:p.name,description:p.description,state:'published',revision:p.expectedRevision+1,maintainer:{uid:'owner',generation:1}});result={sharedBotId:p.sharedBotId,revision:p.expectedRevision+1,grantIds:inputs.map(v=>v.grantId)};publicationReceipts.set(command.commandId as string,result);}
- else if(command.action==='listSharedBots')result={bots:cards};
+ if(command.action==='publishSharedBot'){if(publicationReceipts.has(command.commandId as string))return publicationReceipts.get(command.commandId as string) as T;deployment=p.deployment;inputs=p.inputs.map((v:any)=>({...v,grantId:digest(JSON.stringify([p.sharedBotId,p.expectedRevision+1,v.resourceId]))}));const previous=cards.findIndex(card=>card.sharedBotId===p.sharedBotId);if(previous>=0)cards.splice(previous,1);cards.push({sharedBotId:p.sharedBotId,name:p.name,description:p.description,state:'published',revision:p.expectedRevision+1,maintainer:{uid:'owner',generation:1},persona:p.inputs.find((input:any)=>input.kind==='persona')});result={sharedBotId:p.sharedBotId,revision:p.expectedRevision+1,grantIds:inputs.map(v=>v.grantId)};publicationReceipts.set(command.commandId as string,result);}
+ else if(command.action==='listSharedBots')result={bots:cards.filter(card => p.sharedBotId ? p.sharedBotId===card.sharedBotId
+  : p.sharedBotIds ? p.sharedBotIds.includes(card.sharedBotId) : true)};
+ else if(command.action==='checkTask')result={active:true};
  else if(command.action==='activateDeployment'){assert.equal(p.expectedAccountEpoch,deployment.accountEpoch);deployment.accountEpoch=p.newAccountEpoch;}
  else if(command.action==='listHostTasks')result={tasks:tasks.filter(t=>t.state==='queued')};
- else if(command.action==='getTask')result={...tasks.find(t=>t.taskId===p.taskId)};
+ else if(command.action==='getHostTask')result={...tasks.find(t=>t.taskId===p.taskId)};
  else if(command.action==='prepareTask'||command.action==='validateTask'||command.action==='startTask'){const task=tasks.find(t=>t.taskId===p.taskId);
   if(command.action==='validateTask'&&(task.state==='queued'||task._permit&&task._permit!==p.permitId))throw new TeamsApiError('EXECUTION_PERMIT_REQUIRED',403);
   result={task:{...task},messageId:task.messageId,messageSeq:task.messageSeq,inputs,deployment};if(command.action==='startTask'){if(task.state==='running')return {execute:false,taskId:task.taskId} as T;task.state='running';task.epoch=1;task._permit=commandPermit(command,1);result={...result,task:{...task},execute:true,permitId:task._permit};}}
@@ -45,7 +47,29 @@ function fakeService(){
  return {service,commands,tasks,reads,wake:()=>events.emit('messages'),flicker:()=>events.emit('change',{invalidated:true}),switch:(uid='other',epoch=1)=>{context={uid,epoch};events.emit('change',{invalidated:true});}};
 }
 function fixture(t:any,run?:TeamHostProcessOptions extends never?never:(o:TeamHostProcessOptions)=>Promise<TeamHostResult>,more:Partial<ConstructorParameters<typeof TeamConnector>[0]>={}){
- const f=botFixture(t),privateStore=new TeamPrivateStore(f.userData),mock=fakeService(),bot=f.store.create({name:'Personal',persona:'PRIVATE_ROLE_NOT_SHARED',model:'anthropic/synthetic'});let selected:string[]=[];
+ const f=botFixture(t),mock=fakeService(),bot=f.store.create({name:'Personal',persona:'PRIVATE_ROLE_NOT_SHARED',model:'anthropic/synthetic'});let selected:string[]=[];
+ const privateStore=new TeamPrivateStore(f.userData, async occurrence => {
+  const host = process.env.TEAM_V3_HOST_BIN;
+  if (host) return cleanScheduledWork(host, occurrence);
+  // The fixture's mocked Host owns only directories inside this temporary test root.
+  const workspace = readFileSync(join(occurrence, 'scheduled-workspace'), 'utf8');
+  const work = join(workspace, 'work');
+  if (!workspace.startsWith(join(f.userData, 'bots') + '/') || !existsSync(work) || realpathSync(work) !== work) return;
+  const info = lstatSync(work, { bigint: true });
+  const [workIdentity, outputsIdentity] = readFileSync(join(occurrence, 'scheduled-directory-identities'), 'utf8').split('\n');
+  if (workIdentity !== `${info.dev}:${info.ino}`) return;
+  rmSync(work, { recursive: true });
+  const outputs = join(workspace, 'outputs');
+  if (existsSync(outputs)) {
+   const outputInfo = lstatSync(outputs, { bigint: true });
+   if (outputsIdentity !== `${outputInfo.dev}:${outputInfo.ino}`) return;
+  }
+  for (let path = join(workspace, 'outputs'), depth = 0; depth < 5; path = path === join(workspace, 'outputs') ? workspace : dirname(path), depth++) {
+   if (!existsSync(path)) continue;
+   if (readdirSync(path).length) break;
+   rmdirSync(path);
+  }
+ });
  const connector=new TeamConnector({service:mock.service,store:f.store,privateStore,binaries:()=>({host:'/mock/host',worker:'/mock/worker'}),defaultModel:()=>undefined,modelRoute:async()=>({route:route(),profiles:[route().model_profile],assertCurrent:async()=>{}}),modelAccounts:async()=>accounts(),chooseFiles:async()=>selected,validateModel:async()=>{},isolation:()=>({available:true}),retryMs:60000,run:run??(async o=>o.bootstrap.type==='inspect_scope'?{status:'inspected',cursor}:{status:'completed',cursor,text:'Done',finishedAt:Date.now()}),...more});
  t.after(()=>connector.close());const input:PublishLocalBotInput={teamId,generation:1,publicationId:'publication001',sharedBotId,instanceId:bot.bot_id,expectedRevision:0,usePolicy:{mode:'all'},fileTokens:[],quotas:{team:100,bot:100,member:10},role:'Explicit published role'};
  return {...f,privateStore,mock,bot,connector,input,select:(paths:string[])=>{selected=paths;}};
@@ -87,7 +111,7 @@ test('local market Bots expose at most three examples from the verified manifest
   resources:[{id:'notes',binding:'installer',required:true}],capabilities:[],runtime:{minimumBotPackageVersion:1,requiresTeamExecutionVersion:2,hostingTargets:['macos'],memberClients:['desktop']},examples,
   files:['LINGXI.md','LICENSE'].map(path=>({path,sizeBytes:10,sha256:digest(path)}))};
  const installed=f.store.createFromMarket({name:'Market helper',persona:'PRIVATE_MARKET_PERSONA'},
-  {market:'https://market.example',accountId:'account1',listingId:'listing1',releaseId:'release1',digest:digest('release'),installIntent:digest('install')},
+  {market:'https://market.example',accountId:'account1',listingId:'listing1',releaseId:'release1',digest:digest('release'),installIntent:digest('install'),copyIntent:''},
   bot=>writeFileSync(join(f.store.botDir(bot.bot_id),'market-package.json'),JSON.stringify(manifest)));
  const bots=await f.connector.localBots('owner'),market=bots.find(bot=>bot.instanceId===installed.bot_id)!;
  assert.deepEqual(market.examples,examples.slice(0,3).map(example=>example.trim()));assert.deepEqual(market.requiredResources,['notes']);
@@ -185,7 +209,7 @@ test('the real private TeamsService forwards every connector command while rejec
  (service as any).connect=async()=>({db:{}});(service as any).sdk={collection:()=>({}),onSnapshot:()=>()=>{}};
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});let sent:any,moveAccount=false;
  globalThis.fetch=(async(_url,init)=>{requests++;sent=JSON.parse(String(init?.body));if(moveAccount){uid='other';epoch++;notify();}return new Response(JSON.stringify({forwarded:true}),{status:200});}) as typeof fetch;
- const context=service.hostContext()!,actions=['listSharedBots','publishSharedBot','heartbeatDeployment','activateDeployment','listHostTasks','prepareTask','validateTask','startTask','completeTask','pauseTask','continueTask','getTask',
+ const context=service.hostContext()!,actions=['listSharedBots','publishSharedBot','heartbeatDeployment','activateDeployment','listHostTasks','prepareTask','validateTask','checkTask','startTask','completeTask','pauseTask','continueTask','getHostTask',
   'readTaskList','hostChatSchedule','recordOperation','writeTaskList','readAttachmentParts','putTransferPart','offerTransfer','acceptTransfer','readTransferPart','completeTransfer','declineTask','holdReply','recordTriage','listTriage','bidReply','delegateTask','detachDelegation'];
  for(const action of actions){const command={schemaVersion:1,commandId:'command001',teamId,generation:1,action,payload:{synthetic:'preserved'}};assert.deepEqual(await service.hostMessages(context,command),{forwarded:true},action);assert.deepEqual(sent,command);}
  assert.equal(requests,actions.length);for(const action of ['submit','answerWait','decideWait','cancelTask','writeList','setCustomClaim','listHeldReplies','approveReply','rejectReply','unknown'])await assert.rejects(service.hostMessages(context,{schemaVersion:1,action}),/INVALID_INPUT/);
@@ -246,11 +270,11 @@ test('rejected republication preserves the active binding and running worker',as
  await assert.rejects(f.connector.publishLocalBot('owner',{...f.input,publicationId:'publication002',expectedRevision:1,role:'New role rejected'}),/BOT_REVISION_CONFLICT/);
  assert.deepEqual((await f.privateStore.bindings('owner'))[0],prior);assert.equal(runs[0]!.signal.aborted,false);f.connector.close();
 });
-test('host pagination continues past an empty stale page to a live task',async t=>{
+test('host pagination continues past an empty capability-filtered page to a live task',async t=>{
  let runs=0;const f=fixture(t,async o=>o.bootstrap.type==='inspect_scope'?{status:'inspected',cursor}:{status:'completed',cursor,text:`Done ${++runs}`,finishedAt:Date.now()});
  await f.connector.publishLocalBot('owner',f.input);const original=f.mock.service.hostMessages.bind(f.mock.service);
- f.mock.service.hostMessages=async(c,command)=>{if(command.action==='listHostTasks'&&!(command.payload as any).after)return {tasks:[],nextCursor:'page00001'} as any;return original(c,command);};
- f.mock.tasks.push({taskId:'task00001',conversationId,sharedBotId,requester:{uid:'member',generation:1},state:'queued',messageId:'message000001',messageSeq:1,createdAt:Date.now(),deadline:Date.now()+300000});f.mock.wake();await settle(()=>runs===1);assert.ok(f.mock.commands.some(c=>c.action==='listHostTasks'&&c.payload.after==='page00001'));
+ f.mock.service.hostMessages=async(c,command)=>{if(command.action==='listHostTasks'&&!(command.payload as any).after)return {tasks:[],nextCursor:'1700000000000:page00001'} as any;return original(c,command);};
+ f.mock.tasks.push({taskId:'task00001',conversationId,sharedBotId,requester:{uid:'member',generation:1},state:'queued',messageId:'message000001',messageSeq:1,createdAt:Date.now(),deadline:Date.now()+300000});f.mock.wake();await settle(()=>runs===1);assert.ok(f.mock.commands.some(c=>c.action==='listHostTasks'&&c.payload.after==='1700000000000:page00001'));
 });
 test('a fresh source watermark uses a new start command after a denied permit',async t=>{
  let runs=0,starts=0,watermark=1000;const commands:any[]=[];const f=fixture(t,async o=>o.bootstrap.type==='inspect_scope'?{status:'inspected',cursor}:{status:'completed',cursor,text:`Done ${++runs}`,finishedAt:Date.now()});(f.connector as any).options.retryMs=10;
@@ -543,10 +567,10 @@ test('a Bot edit stops only the shared-Bot runs bound to that Bot',async t=>{
  assert.equal(runs[0]!.signal.aborted,false);assert.equal(f.mock.commands.filter(c=>c.action==='activateDeployment').length,activations);
  f.connector.botChanged(f.bot.bot_id);await settle(()=>completions(f).length===1);assert.equal(runs[0]!.signal.aborted,true);assert.equal(completions(f)[0].payload.outcome,'failed');
 });
-test('validateTask polling keeps the run through transient errors and aborts it on a definitive refusal',async t=>{
+test('the light task poll survives a transient error and stops the run on definitive revocation',async t=>{
  const runs:TeamHostProcessOptions[]=[];const f=fixture(t,hold(runs));(f.connector as any).options.retryMs=10;await f.connector.publishLocalBot('owner',f.input);
  const original=f.mock.service.hostMessages.bind(f.mock.service);let validations=0,failure:Error|undefined=new TeamsApiError('SERVICE_UNAVAILABLE',503);
- f.mock.service.hostMessages=async(c,command)=>{if(command.action==='validateTask'){validations++;if(failure)throw failure;}return original(c,command);};
+ f.mock.service.hostMessages=async(c,command)=>{if(command.action==='checkTask'){validations++;if(failure)throw failure;}return original(c,command);};
  f.mock.tasks.push(queued());f.mock.wake();await settle(()=>runs.length===1);
  const until=async(check:()=>boolean)=>{for(let i=0;i<120&&!check();i++)await new Promise(r=>setTimeout(r,50));assert.ok(check(),'condition settled');};
  await until(()=>validations>=1);assert.equal(runs[0]!.signal.aborted,false);
@@ -926,6 +950,42 @@ test('a late start ACK cannot promote over a newer intent or launch its worker',
  const winner={...pending,epoch:2,payload:{...pending.payload,permitId:'winnerpermit'},grant:{...pending.grant!,action:'continueTask' as const,phase:'validated' as const,targetEpoch:2,nonce:'b'.repeat(64),commandId:'newergrant'}};
  assert.equal(await f.privateStore.compareExecution('owner',pending,winner),true);f.connector.close();release();await settle(()=>(f.connector as any).active.size===0);
  assert.deepEqual((await f.privateStore.executions('owner'))[0],winner);assert.equal(runs,0);assert.equal(completions(f).length,0);assert.ok(existsSync(winner.batch.path));
+});
+
+for (const replaced of [false, true]) test(replaced
+  ? 'republication collects a pending first grant from the retired revision'
+  : 'an orphaned first grant is collected after expiry even when no bindings remain', async t => {
+  let now = Date.now();
+  const f = fixture(t, undefined, { now: () => now });
+  await f.connector.publishLocalBot('owner', f.input);
+  await f.connector.idle();
+  f.connector.close();
+  const [binding] = await f.privateStore.bindings('owner');
+  const taskId = 'task00001', scope = { teamId, sharedBotId, conversationId, sessionEpoch: binding!.sessionEpoch };
+  const payload = { deploymentId: binding!.deploymentId, hostId: f.privateStore.hostId, accountEpoch: binding!.accountEpoch, taskId };
+  const base = await savedExecution(f, { scope, teamId, taskId, deadlineAt: now + 60_000, commandId: 'delivery001', payload });
+  await f.privateStore.compareExecution('owner', undefined, { ...base,
+    grant: { action: 'startTask', phase: 'pending', nonce: 'a'.repeat(64), commandId: 'grantcmd001', targetEpoch: 1,
+      payload, binding: binding!, messageId: 'message000001', requester: { uid: 'member', generation: 1 } } });
+  if (replaced) {
+    await f.privateStore.saveBinding('owner', { ...binding!, revision: binding!.revision + 1 });
+  } else {
+    const { bindings, publications } = await f.privateStore.owner('owner');
+    for (const directory of [bindings, publications]) {
+      for (const entry of readdirSync(directory)) rmSync(join(directory, entry));
+    }
+  }
+  const restarted = new TeamConnector({ ...(f.connector as any).options });
+  t.after(() => restarted.close());
+  await restarted.idle();
+  if (!replaced) {
+    assert.ok(existsSync(base.batch.path), 'an uncertain grant is retained during its delivery window');
+    now += 10 * 60_000;
+    f.mock.wake();
+    await restarted.idle();
+  }
+  assert.deepEqual(await f.privateStore.executions('owner'), []);
+  assert.equal(existsSync(base.batch.path), false);
 });
 test('a continuation intent disk failure sends no grant and keeps the original permit, answer and batch',async t=>{
  const f=durable(t,async o=>o.bootstrap.type==='inspect_task'?checkpoint({wait:theWait}):asked());
@@ -1724,6 +1784,37 @@ test('a file that cannot be read for another reason ends the try before a permit
  down=false;f.mock.wake();await settle(()=>f.mock.commands.some(c=>c.action==='completeTask'));
  const done=f.mock.commands.find(c=>c.action==='completeTask')!.payload;assert.equal(done.outcome,'failed');assert.equal('readFiles' in done,false);
 });
+test('fast Hosted discovery leaves Team directory, queue and schedules on their own cadence', async t => {
+  const f = fixture(t, undefined, { retryMs: undefined, supportsChatSchedules: async () => true });
+  const serviceId = 's_cadence_01';
+  await f.connector.publishLocalBot('owner', f.input);
+  await f.connector.idle();
+  await f.connector.publishLocalBot('owner', { ...f.input, teamId: serviceId, sharedBotId: 'hosted_bot01', publicationId: 'publication002' });
+  await f.connector.idle();
+  const connector = f.connector as unknown as {
+    wake(scope: 'all' | 'hosted'): void;
+    discoveryPlan(): { scope: 'all' | 'hosted'; delay: number };
+    nextFullDiscovery: number;
+  };
+  let directoryReads = 0;
+  const list = f.mock.service.list;
+  f.mock.service.list = async uid => { directoryReads++; return list(uid); };
+  f.mock.commands.length = 0;
+  assert.deepEqual(connector.discoveryPlan(), { scope: 'hosted', delay: 5000 });
+  connector.wake('hosted');
+  await f.connector.idle();
+  assert.equal(directoryReads, 0);
+  assert.deepEqual(f.mock.commands.filter(command => command.action === 'listHostTasks').map(command => command.serviceId), [serviceId]);
+  assert.ok(f.mock.commands.every(command => command.serviceId === serviceId));
+  assert.equal((await f.connector.status('owner')).bots.find(bot => bot.teamId === teamId)?.state, 'ready');
+  connector.nextFullDiscovery = performance.now();
+  assert.equal(connector.discoveryPlan().scope, 'all');
+  connector.wake('all');
+  await f.connector.idle();
+  assert.equal(directoryReads, 1);
+  assert.ok(f.mock.commands.some(command => command.action === 'listHostTasks' && command.teamId === teamId));
+});
+
 test('a Bot offered as a hosted service is served in the service scope and its reply is posted, whatever its own approval setting says',async t=>{
  const serviceId='s_service_0001';const f=fixture(t,async o=>o.bootstrap.type==='inspect_scope'?{status:'inspected',cursor}:{status:'completed',cursor,text:'Done',finishedAt:Date.now()});
  // A service has no Team and no maintainer to ask in one, and its command gate does not carry the command.
@@ -1782,12 +1873,15 @@ test('the Desktop service sends a page\'s service commands only when they are a 
  const scope={serviceId:'s_service_0001',generation:1},task={schemaVersion:1,commandId:'command00001',...scope};
  await service.serviceMessages({action:'list',...scope},'owner');
  await service.serviceMessages({...task,action:'submit',payload:{conversationId:'session001',messageId:'message000001',changeId:'change000001',text:'Hello',targets:['sharedbot001']}},'owner');
- assert.equal(sent.length,2);assert.ok(sent.every(c=>c.serviceId===scope.serviceId&&!('teamId' in c)));
+ await service.serviceMessages({...task,commandId:'command00002',action:'readArtifact',payload:{artifactId:'artifact00001'}},'owner');
+ assert.equal(sent.length,3);assert.ok(sent.every(c=>c.serviceId===scope.serviceId&&!('teamId' in c)));
+ assert.deepEqual(sent[2].payload,{artifactId:'artifact00001'});
  for(const command of [{action:'list',teamId:'team00001',generation:1},{action:'list',...scope,teamId:'team00001'},{action:'mutate',...scope},{action:'list',serviceId:'team00001',generation:1},
-  {...task,action:'publishSharedBot',payload:{}},{...task,action:'listSharedBots',payload:{}},{...task,action:'startTask',payload:{}},{...task,action:'submit',payload:{conversationId:'session001'}}])
+  {...task,action:'publishSharedBot',payload:{}},{...task,action:'listSharedBots',payload:{}},{...task,action:'startTask',payload:{}},
+  {...task,action:'readArtifact',payload:{}},{...task,action:'reviseArtifact',payload:{}},{...task,action:'submit',payload:{conversationId:'session001'}}])
   await assert.rejects(service.serviceMessages(command,'owner'),/INVALID_INPUT/);
  await assert.rejects(service.serviceMessages({action:'list',...scope},'other'),/INVALID_SESSION/);
- await assert.rejects(service.services({action:'deleteEverything'} as any,'owner'),/INVALID_INPUT/);assert.equal(sent.length,2);
+ await assert.rejects(service.services({action:'deleteEverything'} as any,'owner'),/INVALID_INPUT/);assert.equal(sent.length,3);
 });
 
 // ---- Auto-reply: unasked (optional) tasks are judged before they run ----
@@ -2052,7 +2146,7 @@ test('Dataset v2 normal Team Bot preparation stops when its Team task is cancell
   assert.equal(entered, true);
   const original = f.mock.service.hostMessages;
   f.mock.service.hostMessages = async (context, command) => {
-    if (command.action === 'validateTask') throw new TeamsApiError('TASK_CANCELLED', 409);
+    if (command.action === 'checkTask') throw new TeamsApiError('TASK_CANCELLED', 409);
     return original(context, command);
   };
   while (!cancelled && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 20));
@@ -2880,7 +2974,7 @@ test('the local clock claims due slots, sleeps without requests and coalesces on
 test('schedule feed deltas preserve claim progress and update the timer by the changed entries', t => {
   const now = Math.floor(Date.now() / 60_000) * 60_000, minute = 60_000;
   let considered = 0;
-  const clock = new ChatScheduleClock(() => now, () => {}, () => { considered++; return true; });
+  const clock = new ChatScheduleClock(() => now, () => {}, () => { considered++; return true; }, () => now);
   t.after(() => clock.clear());
   const first: HostSchedulePlan = { id: 'schedule01', conversationId, revision: 1, clockVersion: 1, cron: '* * * * *',
     timeZone: 'UTC', nextRunAt: now, dispatchAt: now };
@@ -2904,11 +2998,79 @@ test('schedule feed deltas preserve claim progress and update the timer by the c
   assert.deepEqual([targeted.entry.plan.id, targeted.scheduledFor, targeted.releasedTaskId], [waiting.id, now, waiting.waitTaskId]);
 });
 
+test('the local schedule timer adjusts to forward and backward wall-clock jumps without a feed event', t => {
+  let next: (() => void) | undefined, delay = 0;
+  const handle = { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number) => {
+    next = callback;
+    delay = ms;
+    return handle;
+  });
+  t.mock.method(globalThis, 'clearTimeout', () => undefined);
+  const minute = 60_000, first = 1_800_000_000_000;
+  let now = first - 60 * minute, wakes = 0;
+  const clock = new ChatScheduleClock(() => now, () => { wakes++; }, () => true, () => now);
+  t.after(() => clock.clear());
+  clock.apply(sharedBotId, 1, { kind: 'reset', plans: [{ id: 'schedule01', conversationId, revision: 1, clockVersion: 1,
+    cron: '* * * * *', timeZone: 'UTC', nextRunAt: first, dispatchAt: first }] });
+  assert.ok(delay <= 30_000, 'the isolated local check does not wait for the old one-hour delay');
+  now -= minute;
+  next!();
+  assert.equal(wakes, 0, 'the clock moved back and the check stays local');
+  now = first;
+  clock.capacityChanged();
+  assert.equal(delay, 250, 'an overdue head can be rearmed immediately');
+  next!();
+  assert.equal(wakes, 1);
+  assert.equal(clock.due(1)[0]?.scheduledFor, first);
+});
+
+test('a server time sample and schedule backoff survive a two-day Mac clock correction', t => {
+  const minute = 60_000, first = Math.floor(Date.now() / minute) * minute;
+  let elapsed = 0, wall = first + 2 * 24 * 60 * minute;
+  const clock = new ChatScheduleClock(() => wall, () => {}, () => true, () => elapsed);
+  t.after(() => clock.clear());
+  const plan = { id: 'schedule01', conversationId, revision: 1, clockVersion: 1,
+    cron: '* * * * *', timeZone: 'UTC', nextRunAt: first, dispatchAt: first };
+  assert.equal(clock.calibrate(first, elapsed), true);
+  clock.apply(sharedBotId, 1, { kind: 'reset', plans: [plan] });
+  const [{ entry }] = clock.due(1);
+  clock.claimed(entry, plan, plan.clockVersion, first, elapsed);
+  wall = first;
+  elapsed = 999;
+  assert.deepEqual(clock.due(1), []);
+  elapsed = 1_000;
+  assert.equal(clock.due(1)[0]?.scheduledFor, first);
+  clock.defer(entry);
+  wall -= 60 * minute;
+  elapsed = 5_999;
+  assert.deepEqual(clock.due(1), []);
+  elapsed = 6_000;
+  assert.equal(clock.due(1)[0]?.scheduledFor, first);
+});
+
+test('a serving Mac renews the heartbeat on elapsed time after its wall clock moves back', async t => {
+  let wall = Date.now(), elapsed = 0;
+  const f = fixture(t, undefined, { now: () => wall, monotonicNow: () => elapsed });
+  await f.connector.publishLocalBot('owner', f.input);
+  await f.connector.idle();
+  const initial = beats(f).length;
+  wall -= 2 * 24 * 60 * 60_000;
+  elapsed = 19_999;
+  f.mock.wake();
+  await f.connector.idle();
+  assert.equal(beats(f).length, initial);
+  elapsed = 20_000;
+  f.mock.wake();
+  await f.connector.idle();
+  assert.equal(beats(f).length, initial + 1);
+});
+
 test('pause and resume survive a lagging feed removal or a reconnect after a newer claim reply', t => {
   const first = Math.floor(Date.now() / 60_000) * 60_000, minute = 60_000;
   for (const reset of [false, true]) {
     let now = first;
-    const clock = new ChatScheduleClock(() => now, () => {}, () => true);
+    const clock = new ChatScheduleClock(() => now, () => {}, () => true, () => now);
     t.after(() => clock.clear());
     const active = { id: 'schedule01', conversationId, revision: 1, clockVersion: 1,
       cron: '* * * * *', timeZone: 'UTC', nextRunAt: now, dispatchAt: now };
@@ -2921,6 +3083,9 @@ test('pause and resume survive a lagging feed removal or a reconnect after a new
       clock.apply(sharedBotId, 1, { kind: 'reset', plans: [] });
     } else {
       clock.apply(sharedBotId, 1, { kind: 'changes', plans: [], removed: [{ id: active.id, clockVersion: 1 }] });
+      now += minute;
+      assert.equal(clock.due(1)[0]?.scheduledFor, now, 'the newer plan survives before the listener catches up');
+      now -= minute;
     }
     clock.apply(sharedBotId, 1, { kind: 'changes', plans: [resumed], removed: [] });
     assert.deepEqual(clock.due(1), []);
@@ -3240,6 +3405,23 @@ test('a Bot occurrence workspace preserves whole Unicode characters within the f
     assert.ok(Buffer.byteLength(name) <= 255);
     assert.equal(slug, index === 0 ? title : '𠀀'.repeat(47));
   }
+});
+
+test('a scheduled workspace is rejected if one of its admitted directories is missing', async t => {
+  const f = fixture(t);
+  f.connector.close();
+  await f.connector.idle();
+  const taskId = 'workspace_fixture_01';
+  const { runtime } = await f.privateStore.owner('owner', taskId);
+  const workspace = f.store.workspaceDir(f.input.instanceId);
+  const occurrence = { scheduleId: 'identity_fixture', scheduledFor: 1700000000000, timeZone: 'UTC', title: 'Fixture', prompt: 'Run' };
+  await f.privateStore.bindScheduledWorkspace(runtime, workspace, taskId, occurrence);
+  const outputs = join(readFileSync(join(runtime, 'scheduled-workspace'), 'utf8'), 'outputs');
+  await f.privateStore.checkScheduledWorkspace(runtime);
+  rmdirSync(outputs);
+  await assert.rejects(f.privateStore.checkScheduledWorkspace(runtime), /UNSAFE_TEAM_STORAGE/);
+  await assert.rejects(f.privateStore.bindScheduledWorkspace(runtime, workspace, taskId, occurrence), /UNSAFE_TEAM_STORAGE/);
+  assert.equal(existsSync(outputs), false);
 });
 
 test('private chat schedule frames permit paged reads without a step and require a stable step for changes', async () => {

@@ -2603,7 +2603,7 @@
     <string name="teams_chat_schedule_disable">일정 비활성화</string>
     <string name="teams_chat_schedule_disable_confirm">이 일정을 비활성화하고 이후 실행을 중단할까요?</string>
     <string name="teams_chat_schedule_edit">일정 편집</string>
-    <string name="teams_chat_schedule_empty">이 대화에는 아직 일정이 없습니다. Bot에게 할 일과 반복할 시간을 알려 주세요. 채널에서는 Bot을 @멘션해 주세요.</string>
+    <string name="teams_chat_schedule_empty">이 대화에는 아직 일정이 없습니다. /schedule 뒤에 Bot이 할 일과 반복할 시간을 입력하세요. 채널에서는 먼저 Bot을 @멘션하세요.</string>
     <string name="teams_chat_schedule_invalid">일정의 제목, 프롬프트, Cron 표현식, 시간대를 확인하세요.</string>
     <string name="teams_chat_schedule_last_missed_fmt">최근 놓친 실행 · %1$s</string>
     <string name="teams_chat_schedule_last_missed_range_fmt">최근 놓친 실행 · %1$s~%2$s</string>

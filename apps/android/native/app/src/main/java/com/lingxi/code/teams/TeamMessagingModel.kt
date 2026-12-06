@@ -873,7 +873,20 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                 }
                 if (botsDirty) {
                     botsDirty = false
-                    try { val bots = execute("listSharedBots", JSONObject(), life).getJSONArray("bots").objects().map(TeamBotCard::parse); mutable.update { it.copy(bots = TeamBotEntry.acceptSnapshot(it.bots, bots, System.currentTimeMillis()), botsLoaded = true, botsFailed = false) } }
+                    try {
+                        val bots = mutableListOf<TeamBotCard>()
+                        var after: String? = null
+                        do {
+                            val page = execute("listSharedBots", JSONObject().also { payload -> after?.let { payload.put("after", it) } }, life)
+                            val rows = page.getJSONArray("bots").objects().map(TeamBotCard::parse)
+                            val next = if (page.isNull("nextCursor")) null else page.getString("nextCursor")
+                            if (rows.size > 100 || next != null && (next != rows.lastOrNull()?.sharedBotId || after?.let { next <= it } == true))
+                                throw TeamMessageFailure("INVALID_DATA")
+                            bots.addAll(rows)
+                            after = next
+                        } while (after != null)
+                        mutable.update { it.copy(bots = TeamBotEntry.acceptSnapshot(it.bots, bots, System.currentTimeMillis()), botsLoaded = true, botsFailed = false) }
+                    }
                     catch (error: Exception) { botsDirty = true; throw error }
                 }
                 if (artifactNeedsValidation) {

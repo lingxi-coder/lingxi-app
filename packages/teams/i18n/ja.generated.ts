@@ -322,7 +322,7 @@ export const text: Readonly<Record<TeamsKey, string>> = {
   teams_chat_schedule_disable: 'スケジュールを無効にする',
   teams_chat_schedule_disable_confirm: 'このスケジュールを無効にして、今後の実行を停止しますか？',
   teams_chat_schedule_edit: 'スケジュールを編集',
-  teams_chat_schedule_empty: 'この会話にはまだスケジュールがありません。Bot に作業内容と繰り返す時刻を伝えてください。チャンネルでは Bot を @メンションしてください。',
+  teams_chat_schedule_empty: 'この会話にはまだスケジュールがありません。/schedule に続けて、Bot に任せる作業と繰り返す時刻を入力してください。チャンネルでは最初に Bot を @メンションしてください。',
   teams_chat_schedule_hidden_title: 'スケジュール済みタスク',
   teams_chat_schedule_invalid: 'タイトル、プロンプト、Cron 式、タイムゾーンを確認してください。',
   teams_chat_schedule_last_missed_fmt: '直近の未実行 · %1$s',

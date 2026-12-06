@@ -46,7 +46,7 @@ export const sourceMessage = z.object({
   'Recalled source must not retain text or a Dataset reference');
 export const chatInputBatch = z.object({
   schemaVersion: z.literal(1), batchId: id, teamId: id, sharedBotId: id, conversationId: id,
-  sessionEpoch: positive, expectedSessionRevision: cursor,
+  sessionEpoch: positive, sessionPartition: z.string().regex(/^[a-f0-9]{64}$/u).optional(), expectedSessionRevision: cursor,
   fromSeqExclusive: cursor, toSeqInclusive: positive, lastChangeSeq: cursor,
   bootstrap: z.boolean(), currentMessageId: id, messages: z.array(sourceMessage).min(1), changes: z.array(sourceMessage),
 }).strict().superRefine((value, ctx) => {

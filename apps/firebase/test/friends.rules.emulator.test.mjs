@@ -9,6 +9,7 @@ import { collection, collectionGroup, deleteDoc, doc, getDoc, getDocs, query, se
 import { FriendsStore, pairKey, pairTeamId } from '../src/friends.mjs';
 import { PAIR_CONVERSATION_ID, TeamsStore } from '../src/teams.mjs';
 import { messagePreview } from '../src/team-message-preview.mjs';
+import { TeamMessagesStore } from '../src/team-messages.mjs';
 
 const projectId = 'demo-lingxi-teams-t0';
 const emulator = process.env.FIRESTORE_EMULATOR_HOST;
@@ -186,7 +187,7 @@ test('friends rules: handles, handle search, friend codes, friendships, limits a
   assert.equal((await admin.doc(`friendCodes/${sha(code)}`).get()).data().code, code);
 });
 
-test('friends rules: a pair team follows the ordinary Team rules — both friends read it and speak in its one chat, no one else can, and unfriending closes all of it', options, async () => {
+test('friends rules: a pair team follows the ordinary Team rules — both friends read it and speak in its one chat through teamsApi, no one else can, and unfriending closes all of it', options, async () => {
   await befriend(bob, alice);
   await friends.profile(carol);
   const teamId = pairTeamId('alice', 'bob', 1), team = `teams/${teamId}`, chat = `${team}/conversations/${PAIR_CONVERSATION_ID}`;
@@ -203,7 +204,13 @@ test('friends rules: a pair team follows the ordinary Team rules — both friend
     await assertFails(getDocs(collection(outsider, `${team}/members`)));
     await assertFails(getDoc(doc(outsider, chat)));
   }
-  // The same message mutation the Team rules already allow works in the pair chat, from either friend.
+  // Either friend speaks through teamsApi, as in any Team. The direct SDK write below is denied for everyone.
+  async function say(uid, path, number, text) {
+    const [, teamId, , conversationId] = path.split('/');
+    const generation = (await admin.doc(`teams/${teamId}/members/${uid}`).get()).get('generation');
+    return new TeamMessagesStore(admin).execute({ uid }, { action: 'mutate', teamId, generation, conversationId, operation: 'create', text,
+      messageId: `message${String(number).padStart(2, '0')}`, changeId: `change${String(number).padStart(3, '0')}` });
+  }
   async function post(client, path, uid, number, text) {
     const conversation = doc(client, path), current = (await getDoc(conversation)).data();
     const seq = current.lastSeq + 1, changeSeq = current.lastChangeSeq + 1, author = { kind: 'user', uid };
@@ -216,12 +223,13 @@ test('friends rules: a pair team follows the ordinary Team rules — both friend
       at: serverTimestamp(), textDigest: createHash('sha256').update(text).digest('hex') });
     return batch.commit();
   }
-  await assertSucceeds(post(user('alice'), chat, 'alice', 1, 'Hello Bob'));
-  await assertSucceeds(post(user('bob'), chat, 'bob', 2, 'Hello Alice'));
+  await say('alice', chat, 1, 'Hello Bob');
+  await say('bob', chat, 2, 'Hello Alice');
   assert.equal((await assertSucceeds(getDoc(doc(user('bob'), `${chat}/messages/message01`)))).data().text, 'Hello Bob');
   assert.equal((await assertSucceeds(getDocs(collection(user('alice'), `${chat}/messages`)))).size, 2);
   await assertFails(post(user('carol'), chat, 'carol', 3, 'Let me in'));
-  await assertFails(post(user('alice'), chat, 'bob', 3, 'Forged author')); // an author must be the signed-in member
+  await assertFails(post(user('alice'), chat, 'alice', 3, 'Direct write'));
+  await assertFails(post(user('alice'), chat, 'bob', 3, 'Forged author'));
   assert.equal((await admin.doc(chat).get()).data().lastSeq, 2);
   // Structure is the backend's: no extra conversation, member, invite or state change from a member.
   await assertFails(setDoc(doc(user('alice'), `${team}/conversations/extra_chat`), { kind: 'dm', title: 'Extra', participants: ['user:alice', 'user:bob'], memberUids: ['alice', 'bob'],
@@ -243,13 +251,15 @@ test('friends rules: a pair team follows the ordinary Team rules — both friend
   }
   await assertFails(post(user('bob'), chat, 'bob', 3, 'Anyone there?'));
   await assertFails(post(user('alice'), chat, 'alice', 3, 'Anyone there?'));
+  await assert.rejects(say('alice', chat, 3, 'Anyone there?'));
   assert.equal((await admin.doc(chat).get()).data().lastSeq, 2, 'the conversation is retained, unreachable');
   // A brand-new friendship is a new team and a fresh chat; the old one stays closed.
   await befriend(alice, bob);
   const fresh = `teams/${pairTeamId('alice', 'bob', 2)}/conversations/${PAIR_CONVERSATION_ID}`;
   assert.equal((await assertSucceeds(getDoc(doc(user('bob'), fresh)))).data().lastSeq, 0);
   await assertFails(getDoc(doc(user('bob'), `${chat}/messages/message01`)));
-  await assertSucceeds(post(user('alice'), fresh, 'alice', 1, 'Fresh start'));
-  await assertSucceeds(post(user('bob'), fresh, 'bob', 2, 'Welcome back'));
+  await say('alice', fresh, 1, 'Fresh start');
+  await say('bob', fresh, 2, 'Welcome back');
+  assert.equal((await assertSucceeds(getDocs(collection(user('bob'), `${fresh}/messages`)))).size, 2);
   assert.equal((await admin.doc(chat).get()).data().lastSeq, 2, 'the old chat never moves again');
 });

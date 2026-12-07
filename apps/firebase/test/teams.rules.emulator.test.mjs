@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore as adminFirestore } from 'firebase-admin/firestore';
-import { collection, collectionGroup, deleteDoc, deleteField, doc, getDoc, getDocs, orderBy, query,
+import { collection, collectionGroup, deleteDoc, doc, getDoc, getDocs, orderBy, query,
   runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { createTeamConversation, prepareSharedConversation } from '../src/team-conversations.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
@@ -55,6 +55,7 @@ after(async () => {
 });
 
 const defined = value => Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined));
+// The message, change receipt and cursor write a client would have to make. Every combination is now denied.
 // `last` overrides lastMessage fields on create (undefined drops a field). `pointer` overrides the dotted lastMessage
 // updates of an edit/recall: by default the newest message gets the refreshed preview / the recall blanking; null writes none.
 function mutation(writer, db, current, { operation = 'create', mid = 'message01', changeId = 'change001', text = 'Synthetic message', author = { kind: 'user', uid: 'alice' }, changeSeq = current.lastChangeSeq + 1, seq = current.lastSeq + 1, cid = groupId, generation = 1, textDigest = createHash('sha256').update(operation === 'recall' ? '' : text).digest('hex'),
@@ -72,6 +73,10 @@ function mutation(writer, db, current, { operation = 'create', mid = 'message01'
   }
   if (parts.includes('change')) writer.set(ref(db, `${parent}/changes/${changeId}`), { seq: changeSeq, messageId: mid, operation, actorUid: author.kind === 'shared_bot' ? 'owner' : author.uid, generation, ...(current.kind === 'channel' ? { channelGeneration: current.channelMemberGenerations?.[`user:${author.uid}`] ?? 1 } : {}), at: serverTimestamp(), textDigest });
 }
+// Messages are written only through teamsApi; this is its transaction, used to seed the history the rules let members read.
+const post = (operation, messageId, changeId, text = 'Synthetic message', { uid = 'alice', cid = groupId } = {}) =>
+  new TeamMessagesStore(admin).execute({ uid }, { action: 'mutate', teamId: 'team-test', generation: 1, conversationId: cid,
+    messageId, changeId, operation, text: operation === 'recall' ? '' : text });
 async function send(db, args = {}, parts) {
   const current = (await getDoc(ref(db, `conversations/${args.cid ?? groupId}`))).data();
   const batch = writeBatch(db);
@@ -139,35 +144,35 @@ test('teams: trusted creation retries are idempotent, identity changes conflict'
 test('teams: unauthenticated, nonmember, removed member and deleted team cannot access history', options, async () => {
   await create();
   const alice = user('alice');
-  await send(alice);
+  await post('create', 'message01', 'change001');
+  await assertSucceeds(getDoc(ref(alice, `conversations/${groupId}/messages/message01`)));
   for (const db of [environment.unauthenticatedContext().firestore(), user('outsider')]) await assertFails(getDoc(ref(db, `conversations/${groupId}/messages/message01`)));
   await admin.doc('teams/team-test/members/alice').delete();
   await assertFails(getDoc(ref(alice, `conversations/${groupId}/messages/message01`)));
-  await assertFails(send(user('bob'), { author: { kind: 'user', uid: 'alice' }, mid: 'message02', changeId: 'change002' }));
   await admin.doc('teams/team-test').delete();
   await assertFails(getDoc(ref(user('bob'), `conversations/${groupId}/messages/message01`)));
 });
-test('teams: one real client transaction commits all three documents', options, async () => {
+test('teams: clients cannot write messages, change receipts or the conversation cursor', options, async () => {
+  // A direct write would skip the teamsApi transaction that retires held Bot replies and open reply rounds.
   await create();
+  await create({ ...conversation('channel01'), kind: 'channel' });
+  await createBotChat();
   const alice = user('alice');
-  await assertSucceeds(runTransaction(alice, async transaction => {
-    const current = await transaction.get(ref(alice, `conversations/${groupId}`));
-    mutation(transaction, alice, current.data());
-  }));
-  assert.equal((await getDoc(ref(alice, `conversations/${groupId}`))).data().lastSeq, 1);
-  assert.equal((await getDoc(ref(alice, `conversations/${groupId}/changes/change001`))).data().seq, 1);
-});
-test('teams: no orphan cursor, message or change receipt, skipped seq or duplicate ID', options, async () => {
-  await create();
-  const alice = user('alice');
-  for (const parts of [['conversation'], ['message'], ['change'], ['conversation', 'message'], ['conversation', 'change'], ['message', 'change']]) await assertFails(send(alice, {}, parts));
-  await assertFails(send(alice, { seq: 2 }));
-  await assertFails(send(alice, { changeSeq: 2 }));
-  await assertFails(send(alice, { textDigest: '0'.repeat(64) }));
-  await send(alice);
-  await assertFails(send(alice, { mid: 'message01', changeId: 'change002' }));
-  await assertFails(send(alice, { mid: 'message02', changeId: 'change001' }));
-  assert.equal((await getDoc(ref(alice, `conversations/${groupId}`))).data().lastSeq, 1);
+  for (const cid of [groupId, 'channel01', 'bot-chat']) {
+    await assertFails(runTransaction(alice, async transaction => {
+      const current = await transaction.get(ref(alice, `conversations/${cid}`));
+      mutation(transaction, alice, current.data(), { cid });
+    }));
+    for (const parts of [['conversation'], ['message'], ['change'], ['conversation', 'message'], ['conversation', 'change'], ['message', 'change'], undefined]) {
+      await assertFails(send(alice, { cid }, parts));
+    }
+  }
+  await post('create', 'message01', 'change001');
+  for (const operation of ['edit', 'recall']) await assertFails(send(alice, { operation, changeId: 'change002', text: 'Changed' }));
+  await assertFails(updateDoc(ref(alice, `conversations/${groupId}`), { lastMessage: null }));
+  await assertFails(deleteDoc(ref(alice, `conversations/${groupId}/messages/message01`)));
+  const current = (await admin.doc(`teams/team-test/conversations/${groupId}`).get()).data();
+  assert.equal(current.lastSeq, 1); assert.equal(current.lastChangeSeq, 1); assert.equal(current.lastMessage.preview, 'Synthetic message');
 });
 test('teams: Bot authorship cannot be forged or used outside the conversation', options, async () => {
   await create();
@@ -185,48 +190,22 @@ test('teams: Bot DM execution and policy writes require the authenticated transa
 });
 test('teams: offline catch-up includes edits and permanent recalls without adding unread', options, async () => {
   await create();
-  const alice = user('alice'), bob = user('bob');
-  await send(alice);
-  await send(alice, { operation: 'edit', text: 'Edited', changeId: 'change002' });
-  await send(alice, { operation: 'recall', changeId: 'change003' });
+  const bob = user('bob');
+  await post('create', 'message01', 'change001');
+  await post('edit', 'message01', 'change002', 'Edited');
+  await post('recall', 'message01', 'change003');
   const changes = await getDocs(query(collection(bob, `teams/team-test/conversations/${groupId}/changes`), where('seq', '>', 1), orderBy('seq')));
   assert.deepEqual(changes.docs.map(change => [change.data().seq, change.data().operation]), [[2, 'edit'], [3, 'recall']]);
   const message = (await getDoc(ref(bob, `conversations/${groupId}/messages/message01`))).data();
   assert.equal(message.text, ''); assert.equal(message.recalled, true); assert.equal(message.changeSeq, 3);
   const current = (await getDoc(ref(bob, `conversations/${groupId}`))).data();
   assert.equal(current.lastSeq, 1); assert.equal(current.lastChangeSeq, 3);
-  await assertFails(send(alice, { operation: 'edit', text: 'Revived', changeId: 'change004' }));
-  await assertFails(updateDoc(ref(alice, `conversations/${groupId}/messages/message01`), { recalled: false }));
+  assert.equal(current.lastMessage.preview, ''); assert.equal(current.lastMessage.recalled, true);
 });
-test('teams: direct recall of an attachment message requires the command endpoint', options, async () => {
+test('teams: change receipts are immutable', options, async () => {
   await create();
   const alice = user('alice');
-  await send(alice);
-  await environment.withSecurityRulesDisabled(async context => {
-    await updateDoc(ref(context.firestore(), `conversations/${groupId}/messages/message01`), {
-      attachments: [{ attachmentId: 'upload_001', name: 'voice.wav', mime: 'audio/wav', byteLength: 46, sha256: 'a'.repeat(64) }],
-    });
-  });
-  await assertFails(send(alice, { operation: 'recall', changeId: 'change002' }));
-  assert.equal((await getDoc(ref(alice, `conversations/${groupId}/messages/message01`))).data().attachments.length, 1);
-});
-
-test('teams: the author cannot edit a protected answer through the direct message writer', options, async () => {
-  await create();
-  const alice = user('alice'), messagePath = `conversations/${groupId}/messages/message01`;
-  await send(alice, { text: 'Open the document to read the answer.' });
-  await environment.withSecurityRulesDisabled(context => updateDoc(ref(context.firestore(), messagePath),
-    { restrictedReply: true, artifactId: 'protected_answer', waitId: 'wait_private' }));
-  await assertFails(send(alice, { operation: 'edit', text: 'Changed text', changeId: 'change002' }));
-  assert.equal((await getDoc(ref(alice, messagePath))).data().text, 'Open the document to read the answer.');
-});
-
-test('teams: another author cannot edit/recall and change receipts are immutable', options, async () => {
-  await create();
-  const alice = user('alice'), bob = user('bob');
-  await send(alice);
-  await assertFails(send(bob, { operation: 'edit', author: { kind: 'user', uid: 'bob' }, changeId: 'change002' }));
-  await assertFails(send(bob, { operation: 'recall', author: { kind: 'user', uid: 'bob' }, changeId: 'change002' }));
+  await post('create', 'message01', 'change001');
   await assertFails(updateDoc(ref(alice, `conversations/${groupId}/changes/change001`), { operation: 'recall' }));
   await assertFails(deleteDoc(ref(alice, `conversations/${groupId}/changes/change001`)));
 });
@@ -238,11 +217,10 @@ test('teams: self-only server-time heartbeat cannot change membership or generat
   await assertFails(updateDoc(ref(alice, 'members/alice'), { generation: 2, lastActiveAt: serverTimestamp() }));
   await assertFails(updateDoc(ref(alice, 'members/alice'), { lastActiveAt: new Date(0) }));
 });
-test('teams: text limit is UTF-8 bytes and read watermarks never move backwards', options, async () => {
+test('teams: read watermarks never move backwards or past the newest message', options, async () => {
   await create();
   const alice = user('alice');
-  await assertFails(send(alice, { text: '中'.repeat(2731) }));
-  await assertSucceeds(send(alice, { text: '中'.repeat(2730) }));
+  await post('create', 'message01', 'change001');
   await assertSucceeds(setDoc(ref(alice, `conversations/${groupId}/reads/alice`), { lastReadSeq: 1, generation: 1 }));
   await assertFails(updateDoc(ref(alice, `conversations/${groupId}/reads/alice`), { lastReadSeq: 0 }));
   await assertFails(updateDoc(ref(alice, `conversations/${groupId}/reads/alice`), { lastReadSeq: 2 }));
@@ -355,152 +333,10 @@ test('teams: both configured non-Team rule files compile and deny client access'
   }
 });
 
-test('teams: SDK message receipts and reads must match the current membership generation', options, async () => {
+test('teams: read watermarks must match the current membership generation', options, async () => {
   await create(); const alice = user('alice');
+  await post('create', 'message01', 'change001');
   await admin.doc('teams/team-test/members/alice').update({ generation: 2 });
-  await assertFails(send(alice));
-  await assertSucceeds(send(alice, { generation: 2 }));
   await assertFails(setDoc(ref(alice, `conversations/${groupId}/reads/alice`), { lastReadSeq: 1, generation: 1 }));
   await assertSucceeds(setDoc(ref(alice, `conversations/${groupId}/reads/alice`), { lastReadSeq: 1, generation: 2 }));
-});
-
-const lastOf = async (db, cid = groupId) => (await getDoc(ref(db, `conversations/${cid}`))).data().lastMessage;
-test('teams: lastMessage mirrors the created message with its author and a bounded preview', options, async () => {
-  await create();
-  const alice = user('alice');
-  for (const last of [
-    { preview: undefined }, { author: undefined }, { preview: 'x'.repeat(121) }, { preview: 7 }, { preview: null },
-    { author: { kind: 'user', uid: 'bob' } }, { author: { kind: 'shared_bot', sharedBotId, displayName: 'Bot' } }, { author: { kind: 'user', uid: 'alice', sharedBotId } },
-    { author: 'alice' }, { recalled: true }, { unexpected: 'field' },
-  ]) await assertFails(send(alice, { last }));
-  await assertSucceeds(send(alice, { text: 'Line one\n\n   line two' }));
-  const stored = await lastOf(alice);
-  assert.equal(stored.preview, 'Line one line two'); assert.deepEqual(stored.author, { kind: 'user', uid: 'alice' }); assert.ok(!('recalled' in stored));
-});
-test('teams: a client cannot publish Bot text through the newest-message pointer', options, async () => {
-  await createBotChat();
-  const owner = user('owner'), author = { kind: 'shared_bot', sharedBotId, displayName: 'Bot' };
-  for (const claimed of [author, { kind: 'user', uid: 'owner' }, { ...author, sharedBotId: 'different_bot' }]) {
-    await assertFails(send(owner, { cid: 'bot-chat', author, last: { author: claimed } }));
-  }
-  assert.equal(await lastOf(owner, 'bot-chat'), null);
-});
-test('teams: the preview limit is 120 code points, matching the backend cut', options, async () => {
-  await create();
-  const alice = user('alice');
-  // string.size() counts UTF-16 units, so the rule uses an RE2 repetition: a preview of 120 emoji is valid, 121 is not.
-  for (const preview of ['中'.repeat(121), '😀'.repeat(121), `${'a'.repeat(120)}😀`, 'a'.repeat(300), `${'a'.repeat(60)}\n${'😀'.repeat(61)}`]) await assertFails(send(alice, { last: { preview } }));
-  await assertSucceeds(send(alice, { text: '中'.repeat(120) })); // 360 UTF-8 bytes
-  await assertSucceeds(send(alice, { mid: 'message02', changeId: 'change002', text: '😀'.repeat(130) })); // 120 code points, 240 UTF-16 units
-  assert.equal(Array.from((await lastOf(alice)).preview).length, 120);
-  await assertSucceeds(send(alice, { mid: 'message03', changeId: 'change003', text: `${'a'.repeat(119)}😀😀` })); // 120 code points, 121 units
-  await assertSucceeds(send(alice, { mid: 'message04', changeId: 'change004', text: ' \n\t ' })); // whitespace-only text previews as ''
-  assert.equal((await lastOf(alice)).preview, '');
-});
-test('teams: editing the newest message may only refresh its preview and older messages never move the pointer', options, async () => {
-  await create();
-  const alice = user('alice');
-  await send(alice); await send(alice, { mid: 'message02', changeId: 'change002', text: 'Newest body' });
-  await assertFails(send(alice, { operation: 'edit', mid: 'message01', changeId: 'change003', text: 'Edit old', pointer: { 'lastMessage.preview': 'Edit old' } }));
-  await assertFails(send(alice, { operation: 'edit', mid: 'message01', changeId: 'change003', text: 'Edit old', pointer: { 'lastMessage.preview': '' } }));
-  await assertSucceeds(send(alice, { operation: 'edit', mid: 'message01', changeId: 'change003', text: 'Edit old' })); // the pointer stays on message02
-  assert.equal((await lastOf(alice)).id, 'message02'); assert.equal((await lastOf(alice)).preview, 'Newest body');
-  const edit = (pointer, changeId = 'change004') => send(alice, { operation: 'edit', mid: 'message02', changeId, text: 'Edited newest', pointer });
-  for (const pointer of [
-    { 'lastMessage.preview': 'x'.repeat(121) }, { 'lastMessage.preview': 5 }, { 'lastMessage.preview': deleteField() },
-    { 'lastMessage.preview': 'ok', 'lastMessage.seq': 9 }, { 'lastMessage.preview': 'ok', 'lastMessage.id': 'message01' },
-    { 'lastMessage.preview': 'ok', 'lastMessage.at': new Date(0) }, { 'lastMessage.preview': 'ok', 'lastMessage.recalled': true },
-    { 'lastMessage.preview': 'ok', 'lastMessage.author': { kind: 'user', uid: 'bob' } }, { 'lastMessage.preview': 'ok', 'lastMessage.extra': 1 },
-  ]) await assertFails(edit(pointer));
-  await assertSucceeds(edit(undefined, 'change004'));
-  assert.equal((await lastOf(alice)).preview, 'Edited newest');
-  await assertSucceeds(edit(null, 'change005')); // a stale excerpt cannot be proven wrong, so leaving it is accepted
-  assert.equal((await lastOf(alice)).preview, 'Edited newest');
-  await assertSucceeds(edit({ 'lastMessage.preview': 'x'.repeat(120) }, 'change006'));
-});
-test('teams: recalling the newest message must blank its preview and mark the pointer recalled', options, async () => {
-  await create();
-  const alice = user('alice');
-  await send(alice); await send(alice, { mid: 'message02', changeId: 'change002', text: 'Secret detail' });
-  await assertFails(send(alice, { operation: 'recall', mid: 'message01', changeId: 'change003', pointer: { 'lastMessage.preview': '', 'lastMessage.recalled': true } }));
-  await assertSucceeds(send(alice, { operation: 'recall', mid: 'message01', changeId: 'change003' })); // older: pointer untouched
-  assert.equal((await lastOf(alice)).preview, 'Secret detail');
-  const recall = pointer => send(alice, { operation: 'recall', mid: 'message02', changeId: 'change004', pointer });
-  for (const pointer of [
-    null, { 'lastMessage.recalled': true }, { 'lastMessage.preview': '' }, { 'lastMessage.preview': 'Secret detail', 'lastMessage.recalled': true },
-    { 'lastMessage.preview': '', 'lastMessage.recalled': false }, { 'lastMessage.preview': '', 'lastMessage.recalled': 'yes' },
-    { 'lastMessage.preview': '', 'lastMessage.recalled': true, 'lastMessage.seq': 1 }, { 'lastMessage.preview': '', 'lastMessage.recalled': true, 'lastMessage.extra': 1 },
-  ]) await assertFails(recall(pointer));
-  await assertSucceeds(recall(undefined));
-  const last = await lastOf(alice);
-  assert.equal(last.preview, ''); assert.equal(last.recalled, true); assert.equal(last.id, 'message02'); assert.equal(last.seq, 2);
-  assert.deepEqual(last.author, { kind: 'user', uid: 'alice' });
-  await assertFails(send(alice, { mid: 'message03', changeId: 'change005', last: { recalled: true } })); // the marker never rides on a new message
-  await assertSucceeds(send(alice, { mid: 'message03', changeId: 'change005', text: 'Fresh' }));
-  const next = await lastOf(alice);
-  assert.equal(next.preview, 'Fresh'); assert.ok(!('recalled' in next));
-});
-test('teams: a pointer that is not whole is never completed or recalled by a client write; the next message replaces it', options, async () => {
-  const partial = async (cid, pointer) => {
-    await create({ ...conversation(cid), kind: 'group' });
-    const parent = `teams/team-test/conversations/${cid}`;
-    await admin.doc(`${parent}/messages/message01`).set({ seq: 1, author: { kind: 'user', uid: 'alice' }, kind: 'text', text: 'Partial', createdAt: new Date(), changeSeq: 1, changeId: 'change001' });
-    await admin.doc(`${parent}/changes/change001`).set({ seq: 1, messageId: 'message01', operation: 'create', actorUid: 'alice', generation: 1, at: new Date(), textDigest: createHash('sha256').update('Partial').digest('hex') });
-    await admin.doc(parent).update({ lastSeq: 1, lastChangeSeq: 1, lastChange: { id: 'change001', seq: 1 }, lastMessage: pointer });
-  };
-  const alice = user('alice'), at = new Date();
-  await partial('no-author', { id: 'message01', seq: 1, at, preview: 'Partial' });
-  await partial('no-preview', { id: 'message01', seq: 1, at, author: { kind: 'user', uid: 'alice' } });
-  await partial('no-extras', { id: 'message01', seq: 1, at });
-  for (const cid of ['no-author', 'no-preview', 'no-extras']) {
-    await assertFails(send(alice, { cid, operation: 'edit', mid: 'message01', changeId: 'change002', text: 'Edited' })); // would refresh the preview of a partial pointer
-    await assertFails(send(alice, { cid, operation: 'recall', mid: 'message01', changeId: 'change002', pointer: null })); // a recall must blank the preview, so it cannot leave one out
-    await assertFails(send(alice, { cid, operation: 'recall', mid: 'message01', changeId: 'change002' }));
-    await assertFails(send(alice, { cid, operation: 'edit', mid: 'message01', changeId: 'change002', text: 'Edited', pointer: { 'lastMessage.author': { kind: 'user', uid: 'alice' }, 'lastMessage.preview': 'Edited' } })); // nor completed
-    await assertSucceeds(send(alice, { cid, mid: 'message02', changeId: 'change003' })); // a new message writes the whole pointer
-    assert.deepEqual(Object.keys(await lastOf(alice, cid)).sort(), ['at', 'author', 'id', 'preview', 'seq']);
-  }
-});
-test('teams: the trusted HTTP route and the rules-checked SDK write the same lastMessage shape and continue each other', options, async () => {
-  await create();
-  const alice = user('alice'), store = new TeamMessagesStore(admin);
-  const http = (operation, messageId, changeId, text) => store.execute({ uid: 'alice' }, { action: 'mutate', teamId: 'team-test', generation: 1, conversationId: groupId, messageId, changeId, operation, text });
-  const keys = async () => Object.keys(await lastOf(alice)).sort();
-  await http('create', 'message01', 'change001', 'First via HTTP');
-  const shape = await keys();
-  assert.deepEqual(shape, ['at', 'author', 'id', 'preview', 'seq']);
-  await assertSucceeds(send(alice, { mid: 'message02', changeId: 'change002', text: 'Second via SDK' })); // the SDK follows an HTTP-written pointer
-  assert.deepEqual(await keys(), shape); assert.deepEqual((await lastOf(alice)).author, { kind: 'user', uid: 'alice' });
-  await http('edit', 'message02', 'change003', 'Second, edited\nover HTTP'); // HTTP follows an SDK-written pointer
-  assert.equal((await lastOf(alice)).preview, 'Second, edited over HTTP'); assert.deepEqual(await keys(), shape);
-  await http('create', 'message03', 'change004', 'Third via HTTP');
-  await assertSucceeds(send(alice, { operation: 'edit', mid: 'message03', changeId: 'change005', text: 'Third, edited by SDK' })); // rules accept edits of an HTTP-written pointer
-  assert.equal((await lastOf(alice)).preview, 'Third, edited by SDK');
-  await assertSucceeds(send(alice, { operation: 'recall', mid: 'message03', changeId: 'change006' }));
-  const recalled = await lastOf(alice);
-  assert.equal(recalled.preview, ''); assert.equal(recalled.recalled, true); assert.deepEqual(Object.keys(recalled).sort(), [...shape, 'recalled'].sort());
-  await http('create', 'message04', 'change007', 'Fourth via HTTP'); // the next message replaces the recalled pointer
-  assert.deepEqual(await keys(), shape);
-});
-
-test('legacy SDK writes group replies to existing local messages', options, async () => {
-  await create();
-  const alice = user('alice');
-  await assertSucceeds(send(alice));
-  await assertSucceeds(send(alice, { mid: 'message02', changeId: 'change002', replyTo: 'message01', text: 'Following up' }));
-  const reply = await getDoc(ref(alice, `conversations/${groupId}/messages/message02`));
-  assert.equal(reply.data().replyTo, 'message01');
-});
-
-test('legacy channel writes are confined to unrestricted chat', options, async () => {
-  const cid = 'channel01';
-  await create({ ...conversation(cid), kind: 'channel' });
-  const alice = user('alice'), channel = admin.doc(`teams/team-test/conversations/${cid}`);
-  await assertSucceeds(send(alice, { cid }));
-  await channel.update({ posting: { mode: 'chat', senders: 'selected', selected: ['user:bob'], replies: 'all' } });
-  await assertFails(send(alice, { cid, mid: 'message02', changeId: 'change002' }));
-  await channel.update({ posting: { mode: 'posts', senders: 'all', selected: [], replies: 'all' } });
-  await assertFails(send(alice, { cid, mid: 'message03', changeId: 'change003' }));
-  await channel.update({ posting: { mode: 'chat', senders: 'all', selected: [], replies: 'none' } });
-  await assertSucceeds(send(alice, { cid, mid: 'message04', changeId: 'change004' }));
 });

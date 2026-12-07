@@ -222,9 +222,10 @@ An accepted friendship gives both participants access to the same private conver
 T2 writes human text messages. Bot DM execution and authenticated Bot triggers
 are covered by T3. Only the author may edit/recall a message. Replies reference an existing
 message in the same conversation. Recall permanently clears the server body;
-receipts keep the digest rather than the plaintext. The trusted API is the shared
-mutation implementation for all four clients, with the same three-document
-transaction invariants exercised by the client SDK rules. The message endpoint
+receipts keep the digest rather than the plaintext. The trusted API is the only
+message writer, for all four clients. Rules deny every client write to messages,
+change receipts and the conversation cursor, because a direct write would skip the
+held Bot replies and open reply rounds the API retires. The message endpoint
 accepts at most 64 KiB of JSON; membership endpoints retain their 16 KiB limit.
 
 All four clients listen to authorized conversation documents, the caller's read
@@ -302,15 +303,11 @@ Conversations have two independent cursors, both initialized to zero:
 Messages retain `seq` for life and carry the latest `changeSeq` and `changeId`.
 `changes/{changeId}` is an immutable receipt containing
 `{seq, messageId, operation: create|edit|recall, actorUid, generation, at, textDigest}`.
-`textDigest` is lowercase SHA-256 of the resulting UTF-8 body, checked by rules.
+`textDigest` is lowercase SHA-256 of the resulting UTF-8 body.
 It preserves retry evidence without retaining a recalled plaintext body. Message/change IDs
 are client-generated 8–64 character URL-safe IDs. Timestamps use server time.
 Text is at most 8192 UTF-8 bytes. Recall permanently blanks the body and leaves a
 tombstone; it cannot be edited back into a normal message.
-
-Rules use Firebase's [SHA-256 primitive](https://firebase.google.com/docs/reference/rules/rules.hashing#sha256).
-The [hexadecimal conversion](https://firebase.google.com/docs/reference/rules/rules.Bytes#toHexString)
-is normalized to lowercase to match the clients' canonical encoding.
 
 Each mutation is one transaction with exactly three coupled documents:
 
@@ -322,8 +319,8 @@ Each mutation is one transaction with exactly three coupled documents:
 2. Create/update the message and its latest change identity.
 3. Create the immutable change receipt. Its ID must not already exist.
 
-Rules use `getAfter` to require the other writes. Neither a cursor nor a receipt
-can be committed without its matching message mutation. Edits/recalls preserve
+The API commits all three or none, so neither a cursor nor a receipt exists
+without its matching message mutation. Edits/recalls preserve
 `lastSeq`, so they do not increase unread counts.
 
 `lastMessage` also feeds conversation lists (last activity time, sender and a
@@ -347,23 +344,15 @@ one-line excerpt), so a list never loads message history:
   pointer is always whole: `id, seq, at, author, preview` and, after a recall,
   `recalled: true`. Clients accept no other shape. A pointer that is not whole is a
   data error: the conversation listeners end with `INVALID_DATA`, and nothing is
-  shown half-parsed. A pointer is never completed by a client write.
+  shown half-parsed.
   `apps/firebase/scripts/teams-migrate-last-message.mjs` rebuilds the pointers
   written before previews existed from their messages (dry run by default; it
   refuses to run unless `FIRESTORE_EMULATOR_HOST` is set or a project is named with
   `--i-understand-this-writes-production`). Run it against a database before the
   clients that read it are released.
-- Rules accept exactly `id, seq, at, author, preview` on creation (`author` must
-  equal the created message's author) and, for an edit/recall, only a `preview` /
-  `recalled` change of the newest message, and only when its pointer is already
-  whole; a recall must blank the preview. The
-  120 limit is counted in code points with an RE2 repetition, because
-  `string.size()` counts UTF-16 units. Rules cannot recompute the excerpt from the
-  text, so a direct SDK write is held to shape and length only. The shipped
-  clients mutate through the HTTP route, which runs the same transaction as the
-  Admin SDK. A legacy SDK recall is available for plain messages without a Bot
-  reply round. The HTTP transaction handles recalls that must also withdraw
-  files or shares, update reply counts, or cancel queued Bot work.
+- Only the API writes the pointer, in the same transaction as the message. Its
+  recalls also withdraw files or shares, update reply counts and cancel queued Bot
+  work.
 
 Ordinary clients listen directly to the full selected message query. The SDK
 maintains its own persistent cache and resume state; there is no application
@@ -450,9 +439,9 @@ Bots/status messages and later edits/recalls never create work by themselves.
 
 The human message/change, immutable trigger and Admin-only `executionIntent`
 receipt are committed together. A trigger binds the source create, exact text,
-human UID/generation, team/conversation and Bot revision. SDK rules cannot create
+human UID/generation, team/conversation and Bot revision. Clients cannot create
 that authority or read/write execution state, and an HTTP retry cannot upgrade an
-ordinary SDK message into an invocation.
+ordinary message into an invocation.
 
 `botQueue`/`claimBot` use a server checkpoint and the earliest unresolved trigger
 per Bot/conversation. An ahead-of-server cursor is rejected. A 30-second claim can
@@ -471,7 +460,7 @@ one missed reply instead of executing.
 
 `finishBot` atomically writes a deterministic Bot reply, immutable change,
 terminal receipt and checkpoint. Trusted output IDs occupy the reserved `bot_`
-namespace; human HTTP and SDK writes cannot preoccupy them. A cursor alone never
+namespace; human messages cannot preoccupy them. A cursor alone never
 asserts exactly-once external effects.
 
 ### Owner tool approval and original-human questions

@@ -111,8 +111,8 @@ async function readStates(tx, db, team, uid, generation, ids, pair) {
   }) };
 }
 
-/** One canonical transaction protocol for all four clients. SDK writes remain
- * rules-checked; HTTP also binds queued mutations to the membership generation. */
+/** One canonical transaction protocol for all four clients, and the only message writer: rules deny
+ * client writes. HTTP also binds queued mutations to the membership generation. */
 export class TeamMessagesStore {
   constructor(db, clock = Date.now) { this.db = db; this.clock = clock; }
   async execute(user, raw, share, visualization) {

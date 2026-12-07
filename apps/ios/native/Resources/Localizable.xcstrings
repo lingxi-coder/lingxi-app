@@ -126926,6 +126926,40 @@
         }
       }
     },
+    "teams_settings_duties_reloaded": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "职责已变更，请核对最新权限后再保存。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "職責已變更，請核對最新權限後再儲存。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These duties have changed. Review the latest permissions before saving."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "権限設定が変更されました。最新の権限を確認してから保存してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "역할 권한이 변경되었습니다. 최신 권한을 확인한 후 저장하세요."
+          }
+        }
+      }
+    },
     "teams_settings_duty_access": {
       "localizations": {
         "zh-Hans": {

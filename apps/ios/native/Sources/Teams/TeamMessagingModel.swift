@@ -970,7 +970,7 @@ final class TeamMessagingModel {
     func chatSchedule(_ id: String, conversationId: String, channelGeneration: Int?) async throws -> TeamChatSchedule? {
         let result = try await readChatSchedules(conversationId: conversationId, channelGeneration: channelGeneration, scheduleId: id)
         guard result.nextCursor == nil, result.schedules.count <= 1,
-              result.schedules.allSatisfy({ $0.id == id && !$0.prompt.isEmpty }) else { throw TeamMessageFailure(code: "INVALID_DATA") }
+              result.schedules.allSatisfy({ $0.id == id }) else { throw TeamMessageFailure(code: "INVALID_DATA") }
         return result.schedules.first
     }
 
@@ -1005,7 +1005,7 @@ final class TeamMessagingModel {
             let result: TeamChatScheduleResult = try await execute("changeChatSchedule", payload: payload, commandId: commandId, life: life,
                                                                   sourceConversation: schedule.conversationId)
             guard result.schedule.conversationId == schedule.conversationId, result.schedule.id == schedule.id,
-                  result.schedule.revision > schedule.revision, !result.schedule.prompt.isEmpty else {
+                  result.schedule.revision > schedule.revision else {
                 throw TeamMessageFailure(code: "INVALID_DATA")
             }
             chatScheduleCommands.resolve(change, id: commandId)

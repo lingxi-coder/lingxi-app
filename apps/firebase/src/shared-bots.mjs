@@ -1895,8 +1895,12 @@ export class SharedBotsStore {
     if (task.state === 'declined') return { taskId: p.taskId, state: 'declined' };
     if (task.state !== 'queued' || task.epoch !== 0) deny(409, 'TASK_ALREADY_STARTED');
     // A judgement covers the earlier messages its host was shown with this one; a revoked task's message was never judged, so the earlier ones are.
-    const { superseded, retired } = p.reason === 'triage' && await this.activeRequester(tx, team, task, bot, now)
-      ? await this.earlierQueued(tx, team, task, bot, now, true) : { superseded: [], retired: [] };
+    // A task revoked or expired while its host judged it is still declined: only the earlier ones stay as they are.
+    const judged = p.reason === 'triage' && await this.activeRequester(tx, team, task, bot, now).then(() => true, error => {
+      if (error instanceof SharedBotError && ['TASK_CANCELLED', 'TASK_EXPIRED', 'TASK_REVOKED'].includes(error.code)) return false;
+      throw error;
+    });
+    const { superseded, retired } = judged ? await this.earlierQueued(tx, team, task, bot, now, true) : { superseded: [], retired: [] };
     const lockRef = team.collection('chatExecutionLocks').doc(hash([task.sharedBotId, task.conversationId]));
     const lock = retired.length ? (await tx.get(lockRef)).data() : undefined;
     this.retirePredecessors(tx, team, retired, now);

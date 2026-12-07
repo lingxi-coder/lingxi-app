@@ -3,7 +3,7 @@ import type { MentionEntity } from './mentions.js';
 import type { ResourceRef } from './dataset-resource.js';
 import type { TeamVisualization } from './visualization.js';
 import { validMessageFormats, type MessageFormat } from './message-format.js';
-import { isMemberExecutionCommand } from './execution-validation.js';
+import { isMemberExecutionCommand, isTeamTimeZone } from './execution-validation.js';
 import { executionCommand, type HumanMentionMode, type MemberExecutionCommand } from './execution.js';
 import { ATTACHMENT_MESSAGE_FILES, type MessageAttachment } from './attachments.js';
 import { sameBotScopes, type BotScopeEntry } from './bot-scope.js';
@@ -770,8 +770,10 @@ export class TeamMessaging {
     const changeId = crypto.randomUUID();
     const channelMode = conversation?.kind === 'channel' && operation === 'create' ? conversation.posting?.mode ?? 'chat' : undefined;
     const channel = { ...channelWriteScope(conversation, this.uid), ...(channelMode ? { channelMode } : {}) };
-    const timeZone = selectedTargets.length && supportsChatSchedules(conversation)
+    // The zone is only a hint for a schedule the Bot may create: one the service would refuse is left out, not the message.
+    const zone = selectedTargets.length && supportsChatSchedules(conversation)
       ? new Intl.DateTimeFormat().resolvedOptions().timeZone : undefined;
+    const timeZone = isTeamTimeZone(zone) ? zone : undefined;
     // Files alone carry no text: surrounding spaces are not a message.
     const command: OutboxCommand = operation === 'create' && (selectedTargets.length || attachments.length)
       ? executionCommand(this.scope, 'submit', { conversationId: this.selected, messageId, changeId, text: text.trim() ? text : '', targets: [...selectedTargets], ...channel,

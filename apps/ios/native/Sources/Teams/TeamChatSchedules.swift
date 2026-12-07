@@ -116,7 +116,7 @@ struct TeamChatScheduleEdit {
             let trimmed = JSText.trim(value)
             guard !trimmed.isEmpty, !value.contains("\0") else { return false }
             switch field {
-            case "title": return trimmed.utf8.count <= 120
+            case "title": return trimmed.utf16.count <= 120
             case "prompt": return trimmed.utf8.count <= 8192
             case "cron": return trimmed.utf8.count <= 160
             case "timeZone": return validTimeZone(value)

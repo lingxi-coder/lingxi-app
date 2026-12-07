@@ -489,7 +489,7 @@ export class DataProviders {
   private readonly start: SpawnHost;
   private readonly binary: string | undefined;
   private session?: Session;
-  private opening?: Promise<Session>;
+  private opening?: { uid: string; epoch: number; promise: Promise<Session> };
   private host?: HostRun;
   private starting?: Promise<void>;
   private restart?: NodeJS.Timeout;
@@ -914,7 +914,10 @@ export class DataProviders {
     this.teams.assertHostContext(context);
     const current = this.session;
     if (current && current.uid === context.uid && current.epoch === context.epoch) return Promise.resolve(current);
-    if (this.opening) return this.opening;
+    const pending = this.opening;
+    if (pending?.uid === context.uid && pending.epoch === context.epoch) return pending.promise;
+    // An opening for an account that has since moved on fails: this one opens after it has ended.
+    if (pending) return pending.promise.then(() => undefined, () => undefined).then(() => this.ensureSession(context));
     const opening = (async () => {
       await this.stop();
       const root = this.options.runtimeRoot ?? tmpdir();
@@ -925,13 +928,19 @@ export class DataProviders {
       const session: Session = { uid: context.uid, epoch: context.epoch, base, socket, authFile: join(base, 'token'),
         refresh: setInterval(() => { void this.refreshToken(); }, this.options.tokenRefreshMs ?? 3 * 60_000) };
       session.refresh.unref();
-      try { await this.writeToken(session, context); } catch (error) { clearInterval(session.refresh); throw error; }
-      this.teams.assertHostContext(context);
+      try {
+        await this.writeToken(session, context);
+        this.teams.assertHostContext(context);
+      } catch (error) {
+        clearInterval(session.refresh);
+        await rm(base, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
       this.session = session;
       return session;
     })();
-    this.opening = opening;
-    return opening.finally(() => { if (this.opening === opening) this.opening = undefined; });
+    this.opening = { uid: context.uid, epoch: context.epoch, promise: opening };
+    return opening.finally(() => { if (this.opening?.promise === opening) this.opening = undefined; });
   }
 
   private async writeToken(session: Session, context: TeamAccountContext): Promise<void> {

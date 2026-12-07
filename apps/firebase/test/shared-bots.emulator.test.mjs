@@ -2131,6 +2131,20 @@ test('auto-reply: a later unasked task ends the earlier ones when it starts or i
   await execute('declineTask', { ...host, taskId: autoTask(5), reason: 'triage' });
   assert.deepEqual([(await taskData(autoTask(3))).state, (await taskData(autoTask(3))).declineReason], ['declined', 'superseded']);
 });
+test('auto-reply: a task revoked or expired while its host judged it is still declined, and ends no earlier one', options, async () => {
+  await autoGroup();
+  await say(member, 1); await bidAuto(1); await say(other, 2); await bidAuto(2);
+  // Message 2 is edited while its host judges it: the judgement no longer covers what the Chat shows.
+  await new TeamMessagesStore(db, () => now).execute(other, { action: 'mutate', teamId, generation: 1, conversationId: autoChat,
+    messageId: 'auto_msg_2', changeId: 'auto_chg_2e', operation: 'edit', text: 'Never mind.' });
+  assert.deepEqual(await execute('declineTask', { ...host, taskId: autoTask(2), reason: 'triage' }), { taskId: autoTask(2), state: 'declined' });
+  assert.equal((await taskData(autoTask(1))).state, 'queued', 'a revoked judgement supersedes nothing');
+  await say(member, 3); await bidAuto(3);
+  now = (await taskData(autoTask(3))).deadline;
+  assert.deepEqual(await execute('declineTask', { ...host, taskId: autoTask(3), reason: 'triage' }), { taskId: autoTask(3), state: 'declined' });
+  assert.equal((await taskData(autoTask(3))).state, 'declined');
+  assert.equal((await taskData(autoTask(1))).state, 'queued', 'an expired judgement supersedes nothing');
+});
 test('auto-reply: a run whose Chat switches auto-reply off ends silently and frees the Chat at once', options, async () => {
   await autoGroup();
   await say(member, 1);

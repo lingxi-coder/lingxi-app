@@ -57,6 +57,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 @Composable
 internal fun ChatSchedulesDialog(
@@ -294,10 +295,12 @@ private fun ChatScheduleRow(
     onAction: (TeamChatScheduleAction) -> Unit,
 ) {
     val configuredZone = row.details.timeZone
-    val zone = remember(configuredZone) { runCatching { ZoneId.of(configuredZone) }.getOrElse { ZoneId.systemDefault() } }
+    // A zone this device cannot resolve is shown in UTC, and says so, never in the device's own zone under the configured name.
+    val resolvedZone = remember(configuredZone) { teamScheduleZone(configuredZone) }
+    val zone: ZoneId = resolvedZone ?: ZoneOffset.UTC
     val locale = LocalConfiguration.current.locales[0]
     val formatter = remember(zone, locale) { teamDateTimeFormatter(zone, locale, "yMMMdjm") }
-    fun time(value: Long) = formatter.format(Instant.ofEpochMilli(value))
+    fun time(value: Long) = formatter.format(Instant.ofEpochMilli(value)) + if (resolvedZone == null) " UTC" else ""
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("teams.schedule.row.${row.id}"),
         shape = RoundedCornerShape(12.dp),

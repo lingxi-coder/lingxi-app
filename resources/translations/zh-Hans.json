@@ -4729,6 +4729,7 @@
   "teams_settings_reject": "拒绝",
   "teams_settings_no_applications": "没有待审批申请",
   "teams_settings_duties_changed": "职责已变更。请重新打开编辑器，查看最新权限。",
+  "teams_settings_duties_reloaded": "职责已变更，请核对最新权限后再保存。",
   "teams_settings_channel_membership_changed": "频道成员资格已变更。请刷新后重试。",
   "teams_settings_channel_archive_changed": "此频道已不符合归档条件。请刷新后重试。",
   "teams_settings_channel_archive": "归档频道",

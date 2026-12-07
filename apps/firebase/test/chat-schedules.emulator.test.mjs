@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import { applyChatSchedule, claimChatSchedule } from '../src/chat-schedules.mjs';
+import { applyChatSchedule, claimChatSchedule, wakeChatSchedulesOnTaskChange } from '../src/chat-schedules.mjs';
 import { chatCron, dueChatScheduleSlot } from '../src/chat-schedule-cron.mjs';
 
 const emulator = { skip: !process.env.FIRESTORE_EMULATOR_HOST };
@@ -253,6 +253,16 @@ test('automatic pause for a revoked source also retires an unstarted prior occur
   assert.equal((await task.get()).get('state'), 'cancelled');
 });
 
+test('automatic pause keeps an expired unstarted prior occurrence expired', emulator, async () => {
+  const schedule = await createOne(), ref = stored(schedule.id), task = team.collection('tasks').doc('expired_task');
+  await task.set({ state: 'queued', epoch: 0, deadline: start, scheduledOccurrence: { scheduleId: schedule.id, scheduledFor: start - minute } });
+  await ref.update({ activeTaskId: task.id });
+  await chat.collection('messages').doc(host.messageId).update({ recalled: true });
+  await claim(schedule, {}, start + minute);
+  assert.equal((await ref.get()).get('status'), 'paused');
+  assert.equal((await task.get()).get('state'), 'expired');
+});
+
 test('latest result previews the current published reply in this chat, honoring edits, recalls, and task ownership', emulator, async () => {
   const schedule = await createOne();
   const task = team.collection('tasks').doc('scheduled_run'), reply = chat.collection('messages').doc('actual_reply');
@@ -356,4 +366,32 @@ test('only the requested plan clock advances and the active feed contains no pro
   await call(change(a, 'pause'));
   assert.equal((await feedRef(a.id).get()).exists, false);
   assert.equal((await feedRef(b.id).get()).exists, true);
+});
+
+test('a run the service ends makes the plans of its Chat that waited for it due at once, through the feed', emulator, async () => {
+  const schedule = await createOne(), ref = stored(schedule.id);
+  // Every admitted occurrence is held for approval, which only the service ends.
+  const engine = { async enqueueScheduledOccurrence(tx, team, _chat, schedule, scheduledFor, now) {
+    const taskId = schedule.id + scheduledFor;
+    tx.create(team.collection('tasks').doc(taskId), { state: 'awaiting_approval', deadline: now + day, conversationId, sharedBotId,
+      scheduledOccurrence: { scheduleId: schedule.id, scheduledFor } });
+    return { state: 'queued', taskId };
+  } };
+  await claim(schedule, engine, start + minute);
+  const heldId = (await ref.get()).get('activeTaskId'), busyAt = start + 2 * minute;
+  await claim(schedule, engine, busyAt);
+  const waiting = (await ref.get()).data();
+  assert.deepEqual([waiting.waitTaskId, waiting.pendingFor], [heldId, busyAt]);
+  assert.ok(waiting.dispatchAt > busyAt);
+  const held = team.collection('tasks').doc(heldId), before = (await held.get()).data(), wakeAt = busyAt + 1000;
+  await wakeChatSchedulesOnTaskChange(db, team.id, heldId, { ...before, state: 'running' }, before, wakeAt);
+  assert.equal((await ref.get()).get('dispatchAt'), waiting.dispatchAt, 'a run still active wakes nothing');
+  await held.update({ state: 'completed' });
+  await wakeChatSchedulesOnTaskChange(db, team.id, heldId, before, (await held.get()).data(), wakeAt);
+  const [woken, feed] = [(await ref.get()).data(), (await feedRef(schedule.id).get()).data()];
+  assert.deepEqual([woken.dispatchAt, feed.dispatchAt, feed.clockVersion], [wakeAt, wakeAt, waiting.clockVersion + 1]);
+  await claim(schedule, engine, wakeAt);
+  const admitted = (await ref.get()).data();
+  assert.equal(admitted.activeTaskId, schedule.id + busyAt, 'the slot that waited runs as soon as its Chat is free');
+  assert.equal(admitted.waitTaskId, undefined);
 });

@@ -4729,6 +4729,7 @@
   "teams_settings_reject": "拒絕",
   "teams_settings_no_applications": "沒有待審批申請",
   "teams_settings_duties_changed": "職責已變更。請重新開啟編輯器，查看最新權限。",
+  "teams_settings_duties_reloaded": "職責已變更，請核對最新權限後再儲存。",
   "teams_settings_channel_membership_changed": "頻道成員資格已變更。請重新整理後再試。",
   "teams_settings_channel_archive_changed": "這個頻道已不符合封存條件。請重新整理後再試。",
   "teams_settings_channel_archive": "封存頻道",

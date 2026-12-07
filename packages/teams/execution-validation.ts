@@ -37,6 +37,8 @@ export const isSharedListWrite = (value: unknown): value is SharedListWrite => s
 const withFormats = (fields: Record<string, Check>): Check => v => shape({ ...fields, formats: optional(Array.isArray) })(v)
   && record(v) && (v.formats === undefined || validMessageFormats(v.text, v.formats));
 const timeZone: Check = v => typeof v === 'string' && v.length <= 128 && /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/u.test(v);
+/** A time zone name as member commands carry it. Some hosts report an offset such as `+08:00` instead, which no command accepts. */
+export const isTeamTimeZone = (value: unknown): value is string => timeZone(value);
 const scheduleScope = { conversationId: id, channelGeneration: optional(positive) };
 const scheduleAfter: Check = v => typeof v === 'string' && /^[0-9]{1,16}:[A-Za-z0-9_-]{8,64}$/u.test(v)
   && Number.isSafeInteger(Number(v.split(':', 1)[0]));

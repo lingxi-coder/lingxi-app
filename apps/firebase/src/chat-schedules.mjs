@@ -383,6 +383,23 @@ function retryDelay(attempts) {
   return Math.min(maxWaitBackoff, 2 ** Math.min(attempts - 1, 5) * minute);
 }
 
+/**
+ * The owner's host hears only of the runs it ends itself. A run the service ends (a held reply approved, rejected or expired,
+ * a cancellation) makes the plans of its Chat that waited for it due at once, through the feed the owner's clock watches.
+ */
+export async function wakeChatSchedulesOnTaskChange(db, teamId, taskId, before, after, now) {
+  if (!before?.conversationId || !activeTaskStates.includes(before.state) || activeTaskStates.includes(after?.state)) return;
+  const team = db.collection('teams').doc(teamId);
+  const waiting = await team.collection('conversations').doc(before.conversationId).collection('chatSchedules')
+    .where('waitTaskId', '==', taskId).get();
+  await Promise.all(waiting.docs.map(doc => db.runTransaction(async tx => {
+    const schedule = (await tx.get(doc.ref)).data();
+    if (schedule?.status !== 'active' || schedule.waitTaskId !== taskId || !(schedule.dispatchAt > now)) return;
+    schedule.dispatchAt = now;
+    saveClock(tx, team, doc.ref, schedule);
+  })));
+}
+
 /** Admission is driven by one authenticated host and one clock from its feed. */
 export async function claimChatSchedule(tx, team, { store, bot, deployment, maintainer, payload, now, root }) {
   const chatRef = team.collection('conversations').doc(payload.conversationId);
@@ -493,7 +510,8 @@ export async function claimChatSchedule(tx, team, { store, bot, deployment, main
         now + retryDelay(attempts));
       break;
     case 'paused':
-      retireUnstarted(tx, task, schedule, now);
+      // An expired occurrence was already retired as expired above.
+      if (!expiry) retireUnstarted(tx, task, schedule, now);
       schedule.status = 'paused';
       schedule.revision++;
       delete schedule.nextRunAt;

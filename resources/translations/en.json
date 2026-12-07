@@ -4744,6 +4744,7 @@
   "teams_settings_reject": "Decline",
   "teams_settings_no_applications": "No pending requests",
   "teams_settings_duties_changed": "These duties have changed. Reopen the editor to review the latest permissions.",
+  "teams_settings_duties_reloaded": "These duties have changed. Review the latest permissions before saving.",
   "teams_settings_channel_membership_changed": "Channel membership changed. Refresh and try again.",
   "teams_settings_channel_archive_changed": "This channel is no longer eligible for archiving. Refresh and try again.",
   "teams_settings_channel_archive": "Archive channel",

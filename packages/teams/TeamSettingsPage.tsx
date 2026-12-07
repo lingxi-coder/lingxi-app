@@ -94,7 +94,9 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
     const ok = await workspace.execute(command);
     if (ok && command.action === 'revokeInvite') invitations.markRevoked(command.inviteId);
     else if (!ok) {
-      const code = workspace.getSnapshot().error || 'SERVICE_UNAVAILABLE';
+      // No code: the workspace ignored the result after an invalidation, and the refreshed page shows what was applied.
+      const code = workspace.getSnapshot().error;
+      if (!code) return ok;
       setError(code === 'TEAM_MEMBER_HAS_BOTS' && command.action === 'leave' ? 'TEAM_LEAVE_HAS_BOTS' : code);
       if (code === 'DUTIES_CHANGED') void workspace.refresh();
     }

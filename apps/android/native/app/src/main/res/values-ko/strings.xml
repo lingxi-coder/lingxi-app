@@ -3821,6 +3821,7 @@
     <string name="teams_settings_reject">거절</string>
     <string name="teams_settings_no_applications">대기 중인 요청 없음</string>
     <string name="teams_settings_duties_changed">역할 권한이 변경되었습니다. 편집기를 다시 열어 최신 권한을 확인하세요.</string>
+    <string name="teams_settings_duties_reloaded">역할 권한이 변경되었습니다. 최신 권한을 확인한 후 저장하세요.</string>
     <string name="teams_settings_channel_membership_changed">채널 멤버십이 변경되었습니다. 새로고침한 후 다시 시도하세요.</string>
     <string name="teams_settings_channel_archive_changed">이 채널은 더 이상 보관할 수 없습니다. 새로고침한 후 다시 시도하세요.</string>
     <string name="teams_settings_channel_archive">채널 보관</string>

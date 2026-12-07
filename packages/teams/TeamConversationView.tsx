@@ -654,12 +654,17 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     foreground.current = !readCovered;
     recheckRead.current?.();
   }, [readCovered]);
+  // A read acknowledges the pending action and failure revisions shown when it is sent, not those of when the Chat was opened.
+  const shownRevisions = useRef({ pending: conversation.pendingActionRevision, failure: conversation.failureRevision });
+  useIsoLayoutEffect(() => {
+    shownRevisions.current = { pending: conversation.pendingActionRevision, failure: conversation.failureRevision };
+  }, [conversation.pendingActionRevision, conversation.failureRevision]);
   // Capture the manual flag only on entry. A later flag set on another device survives old exposure callbacks.
   useEffect(()=>{
     const node=scroller.current;
     if(!node || typeof IntersectionObserver==='undefined')return;
     const frontier=durableReadFrontier(uid,'team:'+team.id+':'+conversation.id,team.generation,conversation.lastReadSeq,conversation.manualUnreadRevision??0,
-      (through,revision)=>{void model.visibleRead(conversation.id,through,revision,conversation.pendingActionRevision,conversation.failureRevision).then(()=>setReadError(false)).catch(()=>setReadError(true));},()=>setReadError(true));
+      (through,revision)=>{const shown=shownRevisions.current;void model.visibleRead(conversation.id,through,revision,shown.pending,shown.failure).then(()=>setReadError(false)).catch(()=>setReadError(true));},()=>setReadError(true));
     readFrontier.current=frontier;
     return observeTranscript(node,frontier, {
       isForeground: () => foreground.current,

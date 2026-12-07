@@ -41,6 +41,11 @@ internal fun TeamMessageConversation.chatScheduleScope(uid: String): TeamChatSch
     }
 }
 
+/** A schedule's zone as this device knows it. The service takes any name Intl knows, in any case, so names match without case. */
+internal fun teamScheduleZone(name: String): ZoneId? =
+    runCatching { ZoneId.of(name) }.getOrNull()
+        ?: ZoneId.getAvailableZoneIds().firstOrNull { it.equals(name, ignoreCase = true) }?.let { ZoneId.of(it) }
+
 internal fun teamSubmitTimeZone(conversation: TeamMessageConversation?, uid: String, targets: List<String>): String? {
     if (targets.isEmpty() || conversation?.chatScheduleScope(uid) == null) return null
     val zone = ZoneId.systemDefault().id

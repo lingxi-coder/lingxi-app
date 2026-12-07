@@ -28,6 +28,7 @@ import { createPushHandler, PushStore } from './push.mjs';
 import { PAIR_CONVERSATION_ID, cleanTeamMembershipPage, createTeamsHandler, datasetBodyLimit, reconcileTeamMembershipCleanups, teamProfileBodyLimit, teamsHttpRequest, TeamsStore } from './teams.mjs';
 import { FriendsStore, friendNotifier } from './friends.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
+import { wakeChatSchedulesOnTaskChange } from './chat-schedules.mjs';
 import { sweepUploads } from './team-attachments.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
 
@@ -305,6 +306,7 @@ const taskTrigger = (collection, kind) =>
     };
     const work = [jobs.run({ type: 'task', uid: task.requester.uid, ref, taskId: e.params.taskId })];
     const before = e.data.before.data(), after = e.data.after.data();
+    if (kind === 'team') work.push(wakeChatSchedulesOnTaskChange(teamsDb, e.params.sourceId, e.params.taskId, before, after, Date.now()));
     if (kind === 'team' && (becameHeld(before, after) ||
         (before?.state === 'awaiting_approval' && after?.state !== 'awaiting_approval')))
       work.push(heldReplies.held(e.params.sourceId, e.params.taskId, after?.heldAt ? after : before));

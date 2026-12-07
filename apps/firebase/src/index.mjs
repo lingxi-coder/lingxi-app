@@ -251,7 +251,7 @@ export const onDatasetTaskDelivery = onDocumentCreated(
   { ...triggerOpts, document: 'datasetV2Deliveries/{deliveryId}', retry: true },
   async event => (await import('./dataset-task-delivery.mjs')).deliverDatasetTaskOutput(teamsDb, event.params.deliveryId));
 
-// Both SDK rules and server writers advance the conversation ledger with each message commit.
+// Server message writers advance the conversation ledger with each message commit; clients cannot write messages.
 const conversationTrigger = (collection, kind) =>
   onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}' }, e => {
     return jobs.conversation(refOf(kind, e.params), e.data.before.data(), e.data.after.data(), e.data.after.updateTime, e.id);

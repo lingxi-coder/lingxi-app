@@ -112,7 +112,7 @@ function chatRef(path) {
 }
 
 // Bootstrap once from conversation heads. Then tail immutable change receipts
-// in commit-time order, including SDK writes whose Eventarc event never arrived.
+// in commit-time order, including server writes whose Eventarc event never arrived.
 async function recoverSources(jobs, { work, cutoff }) {
   const { db } = jobs.store;
   const progress = await db.doc('inboxMaintenance/sourceRecovery').get();

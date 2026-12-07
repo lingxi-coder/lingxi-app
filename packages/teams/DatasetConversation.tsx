@@ -9,6 +9,8 @@ import { LiveRecords } from './LiveDataset.js';
 import { dataText } from './data-text.js';
 import { partitionsOffered, shareModes } from './provider-model.js';
 import { channelWriteScope, type TeamConversation } from './messages.js';
+// Desktop IPC delivers refusals as `Error(code)` without `.code`; the shared reader accepts both shapes.
+import { codeOf } from './dataset-workspace-model.js';
 
 type Mode = 'pinned' | 'live' | 'edit';
 export type Destination = { team: string; conversation: string };
@@ -39,11 +41,6 @@ type ShareIntent = {
 
 function request(dataset: string, action: string, fields: Record<string, unknown> = {}, via?: string | null) {
   return { protocol: DATA_PROTOCOL_VERSION, dataset, ...(via ? { via } : {}), command: { action, ...fields } };
-}
-
-function codeOf(error: unknown): string {
-  if (error instanceof Error && error.message === 'STALE_CHANNEL_MEMBERSHIP') return error.message;
-  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : 'DATA_UNAVAILABLE';
 }
 
 export function PersonalDatasetPicker({ api, locale, disabled, onPick }: {
@@ -156,8 +153,9 @@ export function DatasetShareForm({ api, resource, destination, generation, chann
       if (current !== sequence.current) return;
       const code = codeOf(failure);
       setError(code);
-      // Only an unknown outcome keeps the operation for an idempotent retry; a refusal ends it and unlocks the form.
-      if (code !== 'DATA_UNAVAILABLE' && code !== 'SERVICE_UNAVAILABLE') setIntent(undefined);
+      // An unknown outcome or a quota stop keeps the operation for an idempotent retry: the share message may already be
+      // posted and only activation remain. Any other refusal ends the operation and unlocks the form.
+      if (code !== 'DATA_UNAVAILABLE' && code !== 'SERVICE_UNAVAILABLE' && code !== 'DATA_QUOTA') setIntent(undefined);
     }
     finally { if (current === sequence.current) setBusy(false); }
   }

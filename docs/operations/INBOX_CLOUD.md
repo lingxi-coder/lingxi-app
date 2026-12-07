@@ -29,7 +29,7 @@ admission with the Functions emulator.
 3. Deploy `inboxUnreadBackfill` first and verify its queue and access. Then deploy
    `inboxApi`, `inboxWork`, all `onInbox*` functions, `onNotificationOfferRemoved`, `pruneNotifications`, `teamsApi`, and
    `prunePushRegistrations`. When `onInboxTeamConversation` is active, retire the
-   old `onTeamMessage` trigger in that project. Both SDK rules and server writers
+   old `onTeamMessage` trigger in that project. The server message writers
    commit the message and conversation change together, so the conversation
    trigger handles both creates and updates. Each conversation starts one fold
    task immediately. One worker owns each pass, and the completed source version

@@ -101,7 +101,9 @@ test('handover: the Bot keeps its entry, its audience and its shared results; au
   assert.deepEqual((await card(member)).examples, before.bot.examples);
   assert.deepEqual(bot.grants.map(({ grantId, publisher, ...grant }) => grant), before.bot.grants.map(({ grantId, publisher, ...grant }) => grant), 'the same inputs for the same audience');
   assert.ok(bot.grants.every(grant => grant.publisher.uid === 'other'));
-  assert.equal(await partCount(), 0, 'the package is not kept'); assert.equal((await transferData('transfer_0001')).state, 'completed');
+  assert.equal(await partCount(), 2, 'only the two expiring staging slots remain');
+  await assert.rejects(execute('readTransferPart', { transferId: 'transfer_0001', index: 0 }, other), { code: 'TRANSFER_ENDED' });
+  assert.equal((await transferData('transfer_0001')).state, 'completed');
   const entry = await card(member);
   assert.deepEqual([entry.sharedBotId, entry.name, entry.maintainer.uid, entry.permitted, entry.ready, entry.revision], [botId, 'Travel assistant', 'other', true, true, 2], 'the same entry, now served by the new maintainer');
 
@@ -164,7 +166,7 @@ test('handover: every step has one answer that can be asked for again (E3)', opt
   await assert.rejects(execute('offerTransfer', { transferId: 'transfer_wrong', sharedBotId: botId, expectedRevision: 1, to: { uid: 'other', generation: 1 }, parts: 1, packageDigest: sha('x') }), { code: 'TRANSFER_PACKAGE_MISMATCH' });
 
   const offered = await offer('transfer_0001');
-  assert.equal(await partCount(), 2, 'parts of an offer that was never made are dropped');
+  assert.equal(await partCount(), 2, 'only the numbered staging slots are reused');
   const again = { transferId: 'transfer_0001', sharedBotId: botId, expectedRevision: 1, to: { uid: 'other', generation: 1 }, parts: parts.length, packageDigest: sha(packageBytes) };
   assert.deepEqual(await execute('offerTransfer', again), offered, 'the same offer again is the same offer');
   await assert.rejects(execute('offerTransfer', { ...again, to: { uid: 'member', generation: 1 } }), { code: 'TRANSFER_ID_CONFLICT' });
@@ -201,7 +203,7 @@ test('handover: taking an offer back, declining it, a new publication, a pause a
   const taken = await execute('endTransfer', { transferId: 'transfer_0001' });
   assert.equal(taken.state, 'cancelled'); assert.deepEqual(await execute('endTransfer', { transferId: 'transfer_0001' }), taken);
   assert.equal((await execute('getTransfer', { transferId: 'transfer_0001' }, other)).state, 'cancelled');
-  assert.equal(await partCount(), 0); assert.equal((await card(other)).transfer, undefined);
+  assert.equal(await partCount(), 2); assert.equal((await card(other)).transfer, undefined);
   await assert.rejects(execute('acceptTransfer', { transferId: 'transfer_0001' }, other), { code: 'TRANSFER_ENDED' });
   // Declined by the member it was offered to.
   await offer('transfer_0002');
@@ -214,10 +216,10 @@ test('handover: taking an offer back, declining it, a new publication, a pause a
   // A new publication or a pause is not what was offered.
   await offer('transfer_0004');
   await execute('publishSharedBot', publish({ expectedRevision: 1, deployment: { ...deployment(oldHost, owner), revision: 2 } }));
-  assert.deepEqual([(await transferData('transfer_0004')).state, (await transferData('transfer_0004')).reason, await partCount()], ['cancelled', 'republished', 0]);
+  assert.deepEqual([(await transferData('transfer_0004')).state, (await transferData('transfer_0004')).reason, await partCount()], ['cancelled', 'republished', 2]);
   await offer('transfer_0005', other, { expectedRevision: 2 }); await execute('acceptTransfer', { transferId: 'transfer_0005' }, other);
   await execute('pauseSharedBot', { sharedBotId: botId, expectedRevision: 2 });
-  assert.deepEqual([(await execute('getTransfer', { transferId: 'transfer_0005' }, other)).state, (await botData()).transfer, await partCount()], ['cancelled', undefined, 0]);
+  assert.deepEqual([(await execute('getTransfer', { transferId: 'transfer_0005' }, other)).state, (await botData()).transfer, await partCount()], ['cancelled', undefined, 2]);
   await assert.rejects(complete('transfer_0005'), { code: 'TRANSFER_ENDED' });
   await assert.rejects(offer('transfer_0006', other, { expectedRevision: 3 }), { code: 'BOT_PAUSED' });
   // Seven days.
@@ -229,6 +231,28 @@ test('handover: taking an offer back, declining it, a new publication, a pause a
   // An offer that ran out does not stand in the way of the next one.
   assert.equal((await offer('transfer_0008', member, { expectedRevision: 4 })).state, 'offered');
   assert.deepEqual([(await transferData('transfer_0007')).state, (await transferData('transfer_0007')).reason], ['cancelled', 'replaced']);
+});
+
+test('abandoned handovers share eight expiring slots and cannot block pause or deletion', options, async () => {
+  const uploads = db.collection(`teams/${teamId}/sharedBots/${botId}/transferParts`);
+  const data = Buffer.from('temporary part').toString('base64');
+  for (let index = 0; index < 8; index++) {
+    await execute('putTransferPart', { transferId: 'first_draft', sharedBotId: botId, index, data });
+  }
+  for (let attempt = 0; attempt < 10; attempt++) {
+    await execute('putTransferPart', { transferId: `abandoned_${attempt}`, sharedBotId: botId, index: 0, data });
+  }
+  const slots = (await uploads.get()).docs;
+  assert.equal(slots.length, 8);
+  assert.ok(slots.every(slot => slot.get('expiresAt').toMillis() > now));
+  assert.ok(slots.every(slot => ['first_draft', 'abandoned_9'].includes(slot.get('transferId'))));
+  await assert.rejects(execute('offerTransfer', { transferId: 'abandoned_9', sharedBotId: botId, expectedRevision: 1,
+    to: { uid: other.uid, generation: 1 }, parts: 8, packageDigest: sha('temporary part'.repeat(8)) }), { code: 'TRANSFER_PACKAGE_REQUIRED' });
+  await execute('pauseSharedBot', { sharedBotId: botId, expectedRevision: 1 });
+  assert.equal((await botData()).transferDraft, undefined);
+  await execute('deleteSharedBot', { sharedBotId: botId, expectedRevision: 2 });
+  assert.equal(await botData(), undefined);
+  assert.equal(await partCount(), 8, 'authority changes leave TTL to reap the bytes');
 });
 
 test('handover: a party who leaves the team ends the offer, and joining again does not bring it back (E3)', options, async () => {

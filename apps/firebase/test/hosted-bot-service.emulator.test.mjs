@@ -40,12 +40,13 @@ async function enter(actor) {
   return entered.generation;
 }
 /** The publisher's host answers a task. */
-async function answer(taskId, conversationId, text = 'Pack your passports.') {
+async function answer(taskId, conversationId, text = 'Pack your passports.', document) {
   const lastChangeSeq = (await db.doc(`services/${serviceId}/conversations/${conversationId}`).get()).data().lastChangeSeq;
   const started = await ledger('startTask', { ...host, taskId, expectedLastChangeSeq: lastChangeSeq }, publisher);
   assert.equal(started.execute, true);
   return ledger('completeTask', { ...host, taskId, permitId: started.permitId, outcome: 'completed', text, finishedAt: now,
-    inputGrantIds: started.inputs.map(grant => grant.grantId), outputAudience: { mode: 'published_inputs' }, usage: { status: 'missing' } }, publisher);
+    inputGrantIds: started.inputs.map(grant => grant.grantId), outputAudience: { mode: 'published_inputs' }, usage: { status: 'missing' },
+    ...(document ? { document } : {}) }, publisher);
 }
 before(async () => {
   if (!process.env.FIRESTORE_EMULATOR_HOST) return;
@@ -105,6 +106,35 @@ test('getService reads the deployment and applicable quotas in one transaction r
     await measured.execute(actor, { action: 'getService', serviceId });
     assert.deepEqual(reads.filter(batch => batch.includes('deployments') || batch.includes('requestQuotas')), expected);
   }
+});
+
+test('retired entries do not hide an active Hosted Bot past the first 200 entries', options, async () => {
+  await online();
+  await enter(alice);
+  const batch = db.batch();
+  for (let i = 0; i < 205; i++) {
+    const old = 's_retired_' + String(i).padStart(3, '0');
+    batch.set(db.doc(`serviceUsers/${alice.uid}/entered/${old}`), { enteredAt: now });
+    batch.set(db.doc(`services/${old}`), { state: 'withdrawn', publisher: publisher.uid });
+  }
+  await batch.commit();
+  const result = await service('listServices', {}, alice);
+  assert.deepEqual(result.entered.map(entry => entry.serviceId), [serviceId]);
+});
+
+test('leaving a Hosted Bot service releases its occupied concurrency slot', options, async () => {
+  await online({ limits: { userConcurrent: 1, serviceConcurrent: 1 } });
+  await enter(alice);
+  await enter(bob);
+  const inFlight = (await ledger('submit', ask('session_alice'), alice)).tasks[0].taskId;
+  const started = await ledger('startTask', { ...host, taskId: inFlight, expectedLastChangeSeq: 1 }, publisher);
+  assert.equal(started.execute, true);
+  await assert.rejects(ledger('submit', ask('session_bob'), bob), { code: 'SERVICE_BUSY' });
+  await service('leaveService', {}, alice);
+  await assert.rejects(ledger('checkTask', { ...host, taskId: inFlight, permitId: started.permitId }, publisher), { code: 'TASK_REVOKED' });
+  const admitted = (await ledger('submit', ask('session_bob'), bob)).tasks[0].taskId;
+  const totals = await db.doc(`services/${serviceId}/active/_service`).get();
+  assert.deepEqual(totals.get('taskIds'), [admitted]);
 });
 
 test('grant recovery: a service grant nonce uses the service scope and never replays a permit or authorizes a Team-domain candidate', options, async () => {
@@ -178,7 +208,7 @@ test('service: the scope takes only what it lists; nothing made for a Team reach
     ['listSharedBots', {}], ['readList', { sharedBotId }], ['heartbeatDeployment', { ...host, ready: true }], ['listHostTasks', { ...host }],
     ['getTransfer', { transferId: 'transfer_01' }], ['setConversationPolicy', { conversationId: 'session_alice', expectedRevision: 1, targets: [] }],
     ['setConversationBotScope', { conversationId: 'session_alice', sharedBotId, expectedRevision: 0, scope: null }],
-    ['readArtifact', { artifactId: 'artifact_01' }], ['acceptTransfer', { transferId: 'transfer_01' }]]) {
+    ['acceptTransfer', { transferId: 'transfer_01' }]]) {
     refused.push([action, await ledger(action, payload, alice, generation).then(() => 'accepted', error => error.code ?? error.name)]);
   }
   assert.deepEqual(refused.filter(([, code]) => code !== 'SERVICE_SCOPE_UNSUPPORTED'), []);
@@ -250,6 +280,81 @@ test('service: the off switch, the daily quota and the concurrency limits each s
   assert.equal(view.availability, 'user_quota_exhausted');
   assert.equal(view.limits.userDailyLeft, 0);
   assert.equal((await service('getService', {}, alice)).availability, 'available');
+  await service('leaveService', {}, bob);
+  const reentered = await service('enterService', { acknowledged: true }, bob);
+  assert.equal(reentered.generation, 2);
+  assert.equal(reentered.service.limits.userDailyLeft, 0);
+  await assert.rejects(ledger('submit', ask('session_bob'), bob, reentered.generation), { code: 'REQUEST_QUOTA_EXCEEDED' });
+});
+
+test('withdrawn services cannot hide active publications or reduce their count', options, async () => {
+  const collection = db.collection('services'), records = db.batch();
+  for (let i = 0; i < 45; i++) records.set(collection.doc(`s_archive_${i.toString().padStart(2, '0')}`),
+    { publisher: publisher.uid, state: 'withdrawn' });
+  for (let i = 0; i < 20; i++) {
+    const serviceId = `s_published_${i.toString().padStart(2, '0')}`;
+    records.set(collection.doc(serviceId), { serviceId, publisher: publisher.uid, state: 'active' });
+  }
+  await records.commit();
+  assert.equal((await service('listServices')).published.length, 20);
+  await assert.rejects(service('createService', definition()), { code: 'SERVICE_LIMIT' });
+  await collection.doc('s_published_00').update({ state: 'withdrawn' });
+  assert.equal((await service('createService', definition())).state, 'active');
+  assert.equal((await service('listServices')).published.length, 20);
+});
+
+test('a Hosted result document is readable with the reply by its current caller and publisher', options, async () => {
+  await online();
+  const generation = await enter(alice);
+  await enter(bob);
+  const submitted = await ledger('submit', ask('session_alice'), alice, generation);
+  const document = { title: 'Travel guide', body: 'Check passport validity before booking.\n'.repeat(500).trim() };
+  const delivered = await answer(submitted.tasks[0].taskId, 'session_alice', 'The full guide is attached.', document);
+  const transcript = await read('sync', { conversationId: 'session_alice', after: 0 }, alice, generation);
+  assert.equal(transcript.messages.find(message => message.id === delivered.replyId)?.artifactId, delivered.artifactId);
+  for (const actor of [alice, publisher]) {
+    assert.deepEqual((await ledger('readArtifact', { artifactId: delivered.artifactId }, actor)).document, document);
+  }
+  await assert.rejects(ledger('readArtifact', { artifactId: delivered.artifactId }, bob), { code: 'ARTIFACT_READ_REQUIRED' });
+  await service('leaveService', {}, alice);
+  await assert.rejects(ledger('readArtifact', { artifactId: delivered.artifactId }, alice, generation), { code: 'SERVICE_ENTRY_REQUIRED' });
+  const again = await enter(alice);
+  await assert.rejects(ledger('readArtifact', { artifactId: delivered.artifactId }, alice, again), { code: 'ARTIFACT_READ_REQUIRED' });
+});
+
+test('an interrupted Hosted audience cleanup resumes and the revoked reservation releases capacity immediately', options, async () => {
+  await online({ limits: { userConcurrent: 1, serviceConcurrent: 1 } });
+  await enter(alice);
+  await enter(bob);
+  const waiting = await ledger('submit', ask('session_alice'), alice);
+  const root = db.doc(`services/${serviceId}`), job = root.collection('maintenance').doc('audience');
+  const otherMembers = db.batch();
+  for (let index = 0; index < 100; index++) {
+    const uid = `abandoned_${String(index).padStart(3, '0')}`;
+    otherMembers.set(root.collection('members').doc(uid), { role: 'member', generation: 1, enteredAt: now });
+  }
+  await otherMembers.commit();
+  const sweep = services.sweepPage.bind(services);
+  services.sweepPage = async () => { throw new Error('interrupted'); };
+  const { revision } = await service('getService');
+  const narrowed = await service('updateService', { expectedRevision: revision, audience: { mode: 'users', uids: ['bob'] } });
+  services.sweepPage = sweep;
+  const page = { revision: narrowed.revision, page: 0 };
+  assert.deepEqual((await job.get()).data(), page);
+  assert.ok((await root.collection('members').doc(alice.uid).get()).exists);
+  await assert.rejects(ledger('startTask', { ...host, taskId: waiting.tasks[0].taskId, expectedLastChangeSeq: waiting.changeSeq }, publisher), { code: 'TASK_REVOKED' });
+  const accepted = await ledger('submit', ask('session_bob'), bob);
+  assert.equal(accepted.tasks.length, 1);
+  assert.equal(await sweep(root, page), true);
+  const nextPage = { ...page, page: 1 };
+  assert.equal(await sweep(root, page), false, 'a replay from the first page cannot advance the job');
+  assert.deepEqual((await job.get()).data(), nextPage);
+  assert.ok((await root.collection('members').doc(alice.uid).get()).exists);
+  assert.equal(await sweep(root, nextPage), false);
+  assert.equal((await job.get()).exists, false);
+  assert.equal((await root.collection('members').doc(alice.uid).get()).exists, false);
+  assert.equal((await root.collection('members').doc(bob.uid).get()).exists, true);
+  await answer(accepted.tasks[0].taskId, 'session_bob');
 });
 
 test('service: narrowing the audience ends access and what was waiting; coming back is a new entitlement', options, async () => {
@@ -292,6 +397,34 @@ test('service: narrowing the audience ends access and what was waiting; coming b
   await enter(eve);
   await service('updateService', { expectedRevision: reopened.revision, audience: { mode: 'users', uids: ['eve'] } });
   assert.deepEqual((await db.collection(`services/${serviceId}/members`).get()).docs.map(doc => doc.id).sort(), ['eve', 'publisher']);
+});
+
+test('service: a committed audience restriction immediately fences old permits and survives an interrupted sweep', options, async () => {
+  await online();
+  await enter(alice);
+  await enter(bob);
+  const { tasks: [task], changeSeq } = await ledger('submit', ask('session_alice'), alice);
+  const started = await ledger('startTask', { ...host, taskId: task.taskId, expectedLastChangeSeq: changeSeq }, publisher);
+  const proof = { ...host, taskId: task.taskId, permitId: started.permitId };
+  assert.deepEqual(await ledger('checkTask', proof, publisher), { active: true });
+  const original = services.sweepPage.bind(services);
+  services.sweepPage = async () => { throw new Error('interrupted audience cleanup'); };
+  const prior = await service('getService');
+  const restricted = await service('updateService', { expectedRevision: prior.revision, audience: { mode: 'users', uids: [bob.uid] } });
+  assert.equal(restricted.revision, prior.revision + 1);
+  assert.equal((await db.doc(`services/${serviceId}/members/${alice.uid}`).get()).exists, true);
+  await assert.rejects(ledger('checkTask', proof, publisher), { code: 'TASK_REVOKED' });
+  await assert.rejects(ledger('validateTask', { ...proof, expectedLastChangeSeq: changeSeq }, publisher), { code: 'TASK_REVOKED' });
+  await assert.rejects(ledger('completeTask', { ...proof, outcome: 'completed', text: 'Fixture reply', finishedAt: now,
+    inputGrantIds: started.inputs.map(grant => grant.grantId), outputAudience: { mode: 'published_inputs' }, usage: { status: 'missing' } },
+    publisher), { code: 'TASK_REVOKED' });
+  await assert.rejects(service('updateService', { expectedRevision: prior.revision + 1, audience: { mode: 'public' } }), /interrupted audience cleanup/);
+  assert.deepEqual((await service('getService')).audience, { mode: 'users', uids: [bob.uid] });
+  services.sweepPage = original;
+  await service('updateService', { expectedRevision: prior.revision + 1, audience: { mode: 'public' } });
+  assert.equal((await service('enterService', { acknowledged: true }, alice)).generation, 2);
+  assert.equal((await service('enterService', { acknowledged: true }, bob)).generation, 1);
+  await assert.rejects(ledger('checkTask', proof, publisher), { code: 'TASK_REVOKED' });
 });
 
 test('service: withdrawing ends it for everyone; a report goes to the platform and not to the publisher', options, async () => {

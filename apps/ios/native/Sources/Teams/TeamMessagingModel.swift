@@ -3,7 +3,10 @@ import FirebaseFirestore
 import Foundation
 import Observation
 
-private struct TeamBotList: Decodable { let bots: [TeamBotCard] }
+private struct TeamBotList: Decodable {
+    let bots: [TeamBotCard]
+    let nextCursor: String?
+}
 private struct TeamBotAck: Decodable {}
 private struct TeamUploadedPartsAck: Decodable { let index: Int }
 private struct TeamTaskList: Decodable, Sendable { let tasks: [TeamTask]; let next: String? }
@@ -779,7 +782,21 @@ final class TeamMessagingModel {
                 guard viewing else { return }
                 if botsDirty {
                     botsDirty = false
-                    do { let cards: TeamBotList = try await execute("listSharedBots", payload: [:], life: life); bots = TeamBotMemberRules.validatedCards(cards.bots, previous: bots, now: Date().timeIntervalSince1970 * 1000); botsLoaded = true; botsUnverified = false }
+                    do {
+                        var cards: [TeamBotCard] = []
+                        var after: String?
+                        repeat {
+                            let page: TeamBotList = try await execute("listSharedBots", payload: after.map { ["after": $0] } ?? [:], life: life)
+                            guard page.bots.count <= 100,
+                                  page.nextCursor.map({ next in next == page.bots.last?.sharedBotId && (after.map { next > $0 } ?? true) }) ?? true
+                            else { throw TeamMessageFailure(code: "INVALID_DATA") }
+                            cards.append(contentsOf: page.bots)
+                            after = page.nextCursor
+                        } while after != nil
+                        bots = TeamBotMemberRules.validatedCards(cards, previous: bots, now: Date().timeIntervalSince1970 * 1000)
+                        botsLoaded = true
+                        botsUnverified = false
+                    }
                     catch { botsDirty = true; botsUnverified = true; throw error }
                 }
                 if artifactNeedsValidation {
@@ -970,7 +987,8 @@ final class TeamMessagingModel {
     func chatSchedule(_ id: String, conversationId: String, channelGeneration: Int?) async throws -> TeamChatSchedule? {
         let result = try await readChatSchedules(conversationId: conversationId, channelGeneration: channelGeneration, scheduleId: id)
         guard result.nextCursor == nil, result.schedules.count <= 1,
-              result.schedules.allSatisfy({ $0.id == id }) else { throw TeamMessageFailure(code: "INVALID_DATA") }
+              result.schedules.allSatisfy({ $0.isDetail(id: id, conversationId: conversationId) })
+        else { throw TeamMessageFailure(code: "INVALID_DATA") }
         return result.schedules.first
     }
 
@@ -1004,8 +1022,7 @@ final class TeamMessagingModel {
         do {
             let result: TeamChatScheduleResult = try await execute("changeChatSchedule", payload: payload, commandId: commandId, life: life,
                                                                   sourceConversation: schedule.conversationId)
-            guard result.schedule.conversationId == schedule.conversationId, result.schedule.id == schedule.id,
-                  result.schedule.revision > schedule.revision else {
+            guard result.schedule.isDetail(id: schedule.id, conversationId: schedule.conversationId, afterRevision: schedule.revision) else {
                 throw TeamMessageFailure(code: "INVALID_DATA")
             }
             chatScheduleCommands.resolve(change, id: commandId)

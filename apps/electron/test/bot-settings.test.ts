@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync }
 import { join } from 'node:path';
 
 import { LOCAL_APP_RULE, MANAGED_FILE, applyManagedSettings, pathRule, writeAllBotSettings, writeBotSettings } from '../src/main/bots/botSettings.js';
+import { TASK_TRANSFER_DIRECTORY } from '../src/main/bots/files.js';
 import { LOCAL_APP_MCP_DESCRIPTOR } from '../src/main/local-apps/mcpGateway.js';
 import { projectDirName } from '../src/main/bots/projectDirName.js';
 import { routerToolRules } from '../src/main/bots/routerTools.js';
@@ -74,6 +75,7 @@ test('a Bot may use its bound folders and its own memory, and is walled off from
 
   const isolated = [
     f.store.botDir(sibling.bot_id),
+    join(f.store.botDir(bot.bot_id), TASK_TRANSFER_DIRECTORY),
     join(f.userData, 'bridge-runtime'), join(f.userData, 'logs'), join(f.userData, 'settings.v1.json'),
     f.defaultConfigHome, f.defaultWorkspaceRoot, join(f.home, '.lingxi.json'),
   ].sort();

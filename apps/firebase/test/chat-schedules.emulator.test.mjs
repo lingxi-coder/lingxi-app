@@ -10,7 +10,7 @@ const start = Date.UTC(2026, 11, 4, 12), minute = 60_000, day = 24 * 60 * minute
 const creator = { uid: 'creator', generation: 1 }, admin = { uid: 'mod', generation: 3 }, reader = { uid: 'reader', generation: 2 };
 const owner = { uid: 'publisher', generation: 1 }, sharedBotId = 'shared_bot_alpha', conversationId = 'channel_alpha';
 const host = { taskId: 'host_task_01', intentId: 'create_step', messageId: 'source_msg', sharedBotId,
-  readers: [creator, admin, reader, owner] };
+  readers: [creator, admin, reader, owner], channelReaders: [creator, admin, reader].map(({ uid }) => ({ uid, generation: 1 })) };
 const create = { action: 'create', title: 'Daily report', prompt: 'Summarize the channel', cron: '* * * * *', timeZone: 'America/New_York' };
 let app, db, team, chat, command = 0;
 before(() => {
@@ -133,6 +133,15 @@ test('a Bot handover invalidates existing clocks even after that maintainer take
     await assert.rejects(call(change(row, 'update', { title: 'Rewrite' })), { code: 'SCHEDULE_MAINTAINER_CHANGED' });
   }
   assert.equal((await call(change(schedule, 'cancel'))).schedule.status, 'cancelled');
+});
+
+test('leaving and rejoining the channel does not restore saved instructions', emulator, async () => {
+  const schedule = await createOne();
+  assert.equal((await list(reader))[0].prompt, create.prompt);
+  await chat.update({ [`channelMemberGenerations.user:${reader.uid}`]: 2 });
+  const { schedules: [row] } = await call({ action: 'list', scheduleId: schedule.id },
+    { identity: reader, channelGeneration: 2 });
+  assert.deepEqual([row.title, row.prompt], ['', '']);
 });
 
 test('pair Bot DM supports schedules for its human participant and top-level messages keep no post anchor', emulator, async () => {

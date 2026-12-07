@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { displayName } from './teams.mjs';
 
@@ -56,8 +57,10 @@ export class HostedBotServiceError extends Error {
 const deny = (status, code) => { throw new HostedBotServiceError(status, code); };
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const day = now => new Date(now).toISOString().slice(0, 10);
+export const serviceMemberQuotaId = (date, user) => hash([date, 'member', user]);
 const includes = (a, user) => a.mode === 'public' || a.uids.includes(user);
-const publisherLimit = 20, reportsPerDay = 5, sessionLimit = 50;
+const publisherLimit = 20, reportsPerDay = 5, sessionLimit = 50, enteredLimit = 200, enteredPageSize = 50;
+const audienceJob = root => root.collection('maintenance').doc('audience');
 
 /**
  * What each ledger command is in a service: the caller's, the publisher's (its host), or not offered. A command that is
@@ -66,10 +69,10 @@ const publisherLimit = 20, reportsPerDay = 5, sessionLimit = 50;
  */
 /** Reading a session's messages (`team-messages.mjs`): the caller reads their own, the publisher every one, as each caller was told on entering. */
 export const serviceMessageActions = new Set(['list', 'sync', 'history', 'read']);
-const callerActions = new Set(['createConversation', 'submit', 'answerWait', 'decideWait', 'cancelTask', 'getTask', 'listTasks']);
+const callerActions = new Set(['createConversation', 'submit', 'answerWait', 'decideWait', 'cancelTask', 'getTask', 'listTasks', 'readArtifact']);
 const publisherActions = new Set(['publishSharedBot', 'pauseSharedBot', 'listSharedBots', 'heartbeatDeployment', 'activateDeployment', 'listHostTasks',
-  'prepareTask', 'validateTask', 'startTask', 'continueTask', 'pauseTask', 'completeTask',
-  'recordOperation', 'settleOperation', 'resolveOperation', 'listOperations', 'getTask', 'listTasks']);
+  'getHostTask', 'prepareTask', 'validateTask', 'checkTask', 'startTask', 'continueTask', 'pauseTask', 'completeTask',
+  'recordOperation', 'settleOperation', 'resolveOperation', 'listOperations', 'getTask', 'listTasks', 'readArtifact']);
 /** Commands that give a run its next piece of work: refused while the service is off. */
 const admitting = new Set(['submit', 'startTask', 'continueTask']);
 const live = new Set(['queued', 'running', 'waiting']);
@@ -80,6 +83,9 @@ const live = new Set(['queued', 'running', 'waiting']);
  */
 export const serviceScope = {
   root: (db, serviceId) => db.doc(`services/${serviceId}`),
+  permitsRequester(service, user) {
+    return service?.state === 'active' && (service.publisher === user || includes(service.audience, user));
+  },
   /** Whether a root is in a state the ledger may work in, and the error when it is not. */
   check(service, self, user) {
     if (!service || service.kind !== 'service') deny(404, 'NOT_FOUND');
@@ -115,7 +121,10 @@ export const serviceScope = {
     const ownIds = mineDoc.data()?.taskIds ?? [], serviceIds = allDoc.data()?.taskIds ?? [];
     const taskIds = [...new Set([...ownIds, ...serviceIds])];
     const tasks = taskIds.length ? await tx.getAll(...taskIds.map(taskId => root.collection('tasks').doc(taskId))) : [];
-    const liveIds = new Set(tasks.filter(doc => doc.exists && live.has(liveState(doc.data()))).map(doc => doc.id));
+    const liveIds = new Set(tasks.filter(doc => {
+      const task = doc.data();
+      return task && serviceScope.permitsRequester(service, task.requester.uid) && live.has(liveState(task));
+    }).map(doc => doc.id));
     const own = ownIds.filter(id => liveIds.has(id)), everyone = serviceIds.filter(id => liveIds.has(id));
     return response => {
       const added = response.tasks.map(task => task.taskId);
@@ -134,38 +143,49 @@ export class HostedBotServices {
     const input = serviceCommand.parse(raw), now = this.clock();
     if (input.action === 'listServices') return this.list(user.uid, now);
     const root = serviceScope.root(this.db, input.serviceId);
-    const response = await this.db.runTransaction(async tx => {
-      const [serviceDoc, selfDoc] = await tx.getAll(root, root.collection('members').doc(user.uid));
-      const service = serviceDoc.data(), self = selfDoc.data();
-      if (input.action === 'createService') return this.create(tx, root, service, user, input, now);
-      // A service a person may not use does not exist for them: a guessed id tells nothing.
-      const mine = service?.publisher === user.uid;
-      if (!service || service.kind !== 'service' || (!mine && !includes(service.audience, user.uid))) deny(404, 'NOT_FOUND');
-      if (['updateService', 'setServiceOnline', 'withdrawService'].includes(input.action)) {
-        if (!mine) deny(403, 'PUBLISHER_REQUIRED');
+    for (;;) {
+      const response = await this.db.runTransaction(async tx => {
+        const [serviceDoc, selfDoc] = await tx.getAll(root, root.collection('members').doc(user.uid));
+        const service = serviceDoc.data(), self = selfDoc.data();
+        if (input.action === 'createService') return this.create(tx, root, service, user, input, now);
+        // A service a person may not use does not exist for them: a guessed id tells nothing.
+        const mine = service?.publisher === user.uid;
+        if (!service || service.kind !== 'service' || (!mine && !includes(service.audience, user.uid))) deny(404, 'NOT_FOUND');
+        if (['updateService', 'setServiceOnline', 'withdrawService'].includes(input.action)) {
+          if (!mine) deny(403, 'PUBLISHER_REQUIRED');
+          if (service.state !== 'active') deny(410, 'SERVICE_WITHDRAWN');
+          return this.manage(tx, root, service, input, now);
+        }
+        if (input.action === 'getService') return this.view(tx, root, service, self, user.uid, now);
+        if (input.action === 'reportService') return this.report(tx, root, service, user, input, now);
         if (service.state !== 'active') deny(410, 'SERVICE_WITHDRAWN');
-        return this.manage(tx, root, service, input, now);
+        if (input.action === 'leaveService') {
+          if (mine) deny(400, 'PUBLISHER_REQUIRED');
+          if (self) await this.revoke(tx, root, [selfDoc]);
+          return { left: true };
+        }
+        // enterService
+        if (mine) return { generation: self.generation, service: await this.view(tx, root, service, self, user.uid, now) };
+        if (self) return { generation: self.generation, service: await this.view(tx, root, service, self, user.uid, now) };
+        const before = (await tx.get(root.collection('entitlements').doc(user.uid))).data();
+        const entitled = { role: 'member', displayName: displayName(user), generation: (before?.generation ?? 0) + 1, enteredAt: now };
+        const entered = { generation: entitled.generation, service: await this.view(tx, root, service, entitled, user.uid, now) };
+        tx.create(root.collection('members').doc(user.uid), entitled);
+        tx.set(this.db.doc(`serviceUsers/${user.uid}/entered/${input.serviceId}`), { enteredAt: now });
+        return entered;
+      }, { maxAttempts: 20 });
+      if (response.retry) {
+        await this.sweep(root);
+        continue;
       }
-      if (input.action === 'getService') return this.view(tx, root, service, self, user.uid, now);
-      if (input.action === 'reportService') return this.report(tx, root, service, user, input, now);
-      if (service.state !== 'active') deny(410, 'SERVICE_WITHDRAWN');
-      if (input.action === 'leaveService') {
-        if (mine) deny(400, 'PUBLISHER_REQUIRED');
-        if (self) this.revoke(tx, root, user.uid, self);
-        return { left: true };
+      // Finish small sweeps immediately. The job was committed with the new
+      // audience and resumes independently if the request is interrupted.
+      if (response.sweep) {
+        await this.sweepPage(root).catch(() => undefined);
+        delete response.sweep;
       }
-      // enterService
-      if (mine) return { generation: self.generation, service: await this.view(tx, root, service, self, user.uid, now) };
-      if (self) return { generation: self.generation, service: await this.view(tx, root, service, self, user.uid, now) };
-      const before = (await tx.get(root.collection('entitlements').doc(user.uid))).data();
-      const entitled = { role: 'member', displayName: displayName(user), generation: (before?.generation ?? 0) + 1, enteredAt: now };
-      const entered = { generation: entitled.generation, service: await this.view(tx, root, service, entitled, user.uid, now) };
-      tx.create(root.collection('members').doc(user.uid), entitled);
-      tx.set(this.db.doc(`serviceUsers/${user.uid}/entered/${input.serviceId}`), { enteredAt: now });
-      return entered;
-    }, { maxAttempts: 20 });
-    if (response.sweep) { await this.sweep(root); delete response.sweep; }
-    return response;
+      return response;
+    }
   }
 
   async create(tx, root, existing, user, input, now) {
@@ -176,8 +196,8 @@ export class HostedBotServices {
       if (existing.requestDigest !== requestDigest) deny(409, 'SERVICE_ID_CONFLICT');
       return publisherView(existing);
     }
-    const owned = await tx.get(this.db.collection('services').where('publisher', '==', user.uid).limit(publisherLimit + 1));
-    if (owned.docs.filter(doc => doc.data().state === 'active').length >= publisherLimit) deny(409, 'SERVICE_LIMIT');
+    const owned = await tx.get(this.activePublications(user.uid).limit(publisherLimit));
+    if (owned.size >= publisherLimit) deny(409, 'SERVICE_LIMIT');
     // `state: 'active'` is what the ledger asks of the scope it works in. `online` is the publisher's switch, off at first:
     // a listing is not an online service until its publisher says so.
     const service = { schemaVersion: 1, kind: 'service', serviceId, state: 'active', online: false, publisher: user.uid,
@@ -199,36 +219,63 @@ export class HostedBotServices {
       return publisherView({ ...service, state: 'withdrawn', online: false, revision: service.revision + 1 });
     }
     if (service.revision !== input.expectedRevision) deny(409, 'SERVICE_REVISION_CONFLICT');
+    if (input.audience && service.audienceSweep) return { sweep: true, retry: true };
     const { action: _action, serviceId: _serviceId, expectedRevision: _expected, ...changes } = input;
     const next = { ...service, ...changes, revision: service.revision + 1, updatedAt: now };
-    tx.set(root, next);
     // Everyone the new audience leaves out loses their entitlement, and with it every task of theirs that has not ended.
     const narrowed = changes.audience && (service.audience.mode === 'public' ? changes.audience.mode !== 'public'
       : changes.audience.mode !== 'public' && service.audience.uids.some(user => !changes.audience.uids.includes(user)));
+    if (narrowed) {
+      next.audienceSweep = true;
+      tx.create(audienceJob(root), { revision: next.revision, page: 0 });
+    }
+    tx.set(root, next);
     return { ...publisherView(next), ...(narrowed ? { sweep: true } : {}) };
   }
 
   /** Ends an entitlement. The generation is remembered: entering again is a new one, and nothing admitted under the old one continues. */
-  revoke(tx, root, user, member) {
-    tx.delete(root.collection('members').doc(user));
-    tx.set(root.collection('entitlements').doc(user), { generation: member.generation });
-    tx.delete(this.db.doc(`serviceUsers/${user}/entered/${root.id}`));
+  async revoke(tx, root, members) {
+    if (!members.length) return;
+    const active = root.collection('active'), totals = active.doc('_service');
+    const [all, ...callerActivity] = await tx.getAll(totals, ...members.map(member => active.doc(member.id)));
+    // The membership change fences their old execution permits immediately.
+    // Remove those tasks' reservations in the same transaction.
+    const released = new Set(callerActivity.flatMap(entry => entry.get('taskIds') ?? []));
+    if (all.exists && released.size) tx.update(totals, { taskIds: (all.get('taskIds') ?? []).filter(id => !released.has(id)) });
+    for (const entry of callerActivity) if (entry.exists) tx.delete(entry.ref);
+    for (const member of members) {
+      tx.delete(member.ref);
+      tx.set(root.collection('entitlements').doc(member.id), { generation: member.get('generation') });
+      tx.delete(this.db.doc(`serviceUsers/${member.id}/entered/${root.id}`));
+    }
   }
 
-  /** After the audience was narrowed: removes the entitlements it no longer covers. The gate already refuses them; this ends their tasks. */
+  /** Finish the previous revocation before allowing the audience to expand. */
   async sweep(root) {
-    for (;;) {
-      const done = await this.db.runTransaction(async tx => {
-        const service = (await tx.get(root)).data();
-        if (!service || service.audience.mode === 'public') return true;
-        const members = await tx.get(root.collection('members').where('role', '==', 'member').limit(500));
-        const out = members.docs.filter(doc => !service.audience.uids.includes(doc.id)).slice(0, 100);
-        for (const doc of out) this.revoke(tx, root, doc.id, doc.data());
-        // At most 200 people can be named, so a page of 500 with nobody to remove is the end.
-        return out.length === 0;
-      });
-      if (done) return;
-    }
+    while (await this.sweepPage(root)) { /* The next page is durable. */ }
+  }
+
+  /** One committed page. A stale or duplicate trigger cannot advance a newer job. */
+  async sweepPage(root, expected) {
+    return this.db.runTransaction(async tx => {
+      const job = audienceJob(root);
+      const [serviceDoc, jobDoc] = await tx.getAll(root, job);
+      const service = serviceDoc.data(), page = jobDoc.data();
+      if (!service?.audienceSweep || !page
+        || expected && (expected.revision !== page.revision || expected.page !== page.page)) return false;
+      const members = await tx.get(root.collection('members').where('role', '==', 'member').limit(500));
+      const revoked = members.docs.filter(doc => !includes(service.audience, doc.id));
+      await this.revoke(tx, root, revoked.slice(0, 100));
+      // A restricted audience names at most 200 members. A full page may
+      // still have another page behind it.
+      const more = members.size === 500 || revoked.length > 100;
+      if (more) tx.update(job, { page: page.page + 1 });
+      else {
+        tx.update(root, { audienceSweep: FieldValue.delete() });
+        tx.delete(job);
+      }
+      return more;
+    });
   }
 
   /**
@@ -242,7 +289,7 @@ export class HostedBotServices {
     const [deploymentDoc, serviceQuota, memberQuota] = bot ? await tx.getAll(
       root.collection('deployments').doc(bot.identity.activeDeploymentId),
       quotas.doc(hash([today, 'team'])),
-      ...(self ? [quotas.doc(hash([today, 'member', user, self.generation]))] : []),
+      ...(self ? [quotas.doc(serviceMemberQuotaId(today, user))] : []),
     ) : [];
     const deployment = deploymentDoc?.data();
     const serviceUsed = serviceQuota?.data()?.used ?? 0;
@@ -278,27 +325,45 @@ export class HostedBotServices {
     return { reported: true };
   }
 
-  /** The services a person publishes and the ones they have entered. A service they may no longer use is left out. */
+  activePublications(user) {
+    return this.db.collection('services').where('publisher', '==', user).where('state', '==', 'active');
+  }
+
+  /** The services a person can manage and the ones they can still use. */
   async list(user, now) {
-    const [published, entered] = await Promise.all([this.db.collection('services').where('publisher', '==', user).limit(publisherLimit * 2).get(),
-      this.db.collection(`serviceUsers/${user}/entered`).limit(200).get()]);
+    const [published, entered] = await Promise.all([this.activePublications(user).get(), this.enteredServices(user, now)]);
+    return { published: published.docs.map(doc => publisherView(doc.data())), entered };
+  }
+
+  async enteredServices(user, now) {
+    const index = this.db.collection(`serviceUsers/${user}/entered`).orderBy(FieldPath.documentId());
     const services = [];
-    for (const doc of entered.docs) {
-      const root = serviceScope.root(this.db, doc.id);
-      const view = await this.db.runTransaction(async tx => {
-        const [serviceDoc, selfDoc] = await tx.getAll(root, root.collection('members').doc(user));
-        const service = serviceDoc.data();
-        if (!service || !selfDoc.exists || service.state !== 'active' || !includes(service.audience, user)) return null;
-        return this.view(tx, root, service, selfDoc.data(), user, now);
-      });
-      if (view) services.push(view);
+    let after;
+    while (services.length < enteredLimit) {
+      const size = Math.min(enteredPageSize, enteredLimit - services.length);
+      const query = (after ? index.startAfter(after) : index).limit(size);
+      const page = await this.db.runTransaction(async tx => {
+        const entries = await tx.get(query);
+        if (entries.empty) return { count: 0, views: [] };
+        const roots = entries.docs.map(doc => serviceScope.root(this.db, doc.id));
+        const docs = await tx.getAll(...roots.flatMap(root => [root, root.collection('members').doc(user)]));
+        const views = await Promise.all(roots.flatMap((root, i) => {
+          const service = docs[2 * i].data(), self = docs[2 * i + 1].data();
+          return service?.state === 'active' && self && includes(service.audience, user)
+            ? [this.view(tx, root, service, self, user, now)] : [];
+        }));
+        return { count: entries.size, last: entries.docs.at(-1), views };
+      }, { readOnly: true });
+      services.push(...page.views);
+      if (page.count < size) break;
+      after = page.last;
     }
-    return { published: published.docs.map(doc => publisherView(doc.data())), entered: services };
+    return services;
   }
 }
 
 /** The publisher's own view: everything they set. */
 function publisherView(service) {
-  const { requestDigest: _digest, schemaVersion: _schema, kind: _kind, ...view } = service;
+  const { requestDigest: _digest, schemaVersion: _schema, kind: _kind, audienceSweep: _sweep, ...view } = service;
   return view;
 }

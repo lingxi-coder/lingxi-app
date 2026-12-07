@@ -2603,7 +2603,7 @@
     <string name="teams_chat_schedule_disable">停用週期任務</string>
     <string name="teams_chat_schedule_disable_confirm">要停用此週期任務並停止後續執行嗎？</string>
     <string name="teams_chat_schedule_edit">編輯週期任務</string>
-    <string name="teams_chat_schedule_empty">此對話還沒有週期任務。告訴 Bot 要做什麼、多久執行一次。在頻道中請先 @Bot。</string>
+    <string name="teams_chat_schedule_empty">此對話還沒有週期任務。傳送 /schedule，再寫下 Bot 要做什麼、多久執行一次。在頻道中請先 @Bot。</string>
     <string name="teams_chat_schedule_invalid">請檢查週期任務的標題、提示詞、Cron 運算式和時區。</string>
     <string name="teams_chat_schedule_last_missed_fmt">最近錯過 · %1$s</string>
     <string name="teams_chat_schedule_last_missed_range_fmt">最近錯過 · %1$s 至 %2$s</string>

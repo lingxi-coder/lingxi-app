@@ -136,7 +136,7 @@ internal fun TeamArtifactViewer(artifact: TeamArtifact, model: TeamMessagingMode
                         DocumentReader(shown, error, Modifier.weight(1f))
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (shown.old) TextButton(enabled = !busy, onClick = { attempt { shown = model.readArtifact(shown.artifactId) } }, modifier = Modifier.testTag("teams.artifact.latest")) { Text(stringResource(R.string.teams_doc_show_latest)) }
-                            else TextButton(enabled = !busy, onClick = { error = ""; draft = TeamDocumentDraft(shown) }, modifier = Modifier.testTag("teams.artifact.edit")) { Text(stringResource(R.string.teams_doc_edit)) }
+                            else if (!shown.readOnly) TextButton(enabled = !busy, onClick = { error = ""; draft = TeamDocumentDraft(shown) }, modifier = Modifier.testTag("teams.artifact.edit")) { Text(stringResource(R.string.teams_doc_edit)) }
                             Box(Modifier.weight(1f))
                             TextButton(enabled = !busy, onClick = { attempt { history = model.listArtifactRevisions(shown.artifactId) } }, modifier = Modifier.testTag("teams.artifact.history")) { Text(stringResource(R.string.teams_doc_history)) }
                         }
@@ -153,6 +153,21 @@ internal fun TeamArtifactViewer(artifact: TeamArtifact, model: TeamMessagingMode
 }
 
 @Composable
+internal fun HostedArtifactViewer(artifact: TeamArtifact, onClose: () -> Unit) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
+        Surface(Modifier.fillMaxSize().testTag("teams.artifact.${artifact.artifactId}"), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.common_close)) }
+                    Text(stringResource(R.string.teams_artifact_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                }
+                DocumentReader(artifact, "", Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
 private fun DocumentFailure(error: String) {
     if (error.isNotEmpty()) Text(stringResource(teamsErrorRes(error)), Modifier.testTag("teams.artifact.error").semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
 }
@@ -163,6 +178,9 @@ private fun DocumentReader(shown: TeamArtifact, error: String, modifier: Modifie
         Text(shown.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
         Text(if (shown.old) stringResource(R.string.teams_doc_revision_old_fmt, shown.revision, shown.currentRevision) else stringResource(R.string.teams_doc_revision_fmt, shown.revision),
             Modifier.testTag("teams.artifact.revision"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        shown.replyText?.let { reply ->
+            SelectionContainer { AIText(markdown = reply, modifier = Modifier.fillMaxWidth(), onOpenLink = rememberTeamBotLinkOpener()) }
+        }
         SelectionContainer { AIText(markdown = shown.body, modifier = Modifier.fillMaxWidth().testTag("teams.artifact.body"), onOpenLink = rememberTeamBotLinkOpener()) }
         DocumentFailure(error)
     }

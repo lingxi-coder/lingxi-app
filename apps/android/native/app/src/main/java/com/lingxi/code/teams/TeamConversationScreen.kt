@@ -989,6 +989,7 @@ private fun MessageCell(
     val copy = stringResource(R.string.chat_message_copy)
     // A decision on a Bot's request is not text to rewrite or take back.
     val editable = canAct && own && message.kind == "text" && message.decision == null
+    val canEditText = editable && message.visualization == null && !(message.waitId != null && message.artifactId != null)
     val request = message.approvalRequest
     // The service writes an approval request and the reply to it in English; they are shown in the viewer's language.
     val body = when {
@@ -1032,7 +1033,7 @@ private fun MessageCell(
                             if (canAct) customActions = buildList {
                                 add(CustomAccessibilityAction(reply) { onReply(message); true })
                                 if (editable) {
-                                    if (message.visualization == null) add(CustomAccessibilityAction(edit) { onEdit(message); true })
+                                    if (canEditText) add(CustomAccessibilityAction(edit) { onEdit(message); true })
                                     add(CustomAccessibilityAction(recall) { onRecall(message); true })
                                 }
                                 if (message.text.isNotEmpty()) add(CustomAccessibilityAction(copy) { onCopy(message); true })
@@ -1135,7 +1136,9 @@ private fun MessageCell(
                     }
                     else TextButton(onClick = { onRefreshTask(taskId) }) { Text(stringResource(R.string.teams_task_view)) }
                 }
-                if (taskIds.isEmpty()) message.artifactId?.let { id -> TextButton(onClick = { onArtifact(id) }) { Text(stringResource(R.string.teams_artifact_open)) } }
+                message.artifactId?.takeUnless { id -> taskIds.any { tasksById[it]?.artifactId == id } }?.let { id ->
+                    TextButton(onClick = { onArtifact(id) }) { Text(stringResource(R.string.teams_artifact_open)) }
+                }
             }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -1143,7 +1146,7 @@ private fun MessageCell(
                 DropdownMenuItem(text = { Text(reply) }, onClick = { menu = false; onReply(message) })
             }
             if (editable) {
-                if (message.visualization == null) DropdownMenuItem(text = { Text(edit) }, onClick = { menu = false; onEdit(message) })
+                if (canEditText) DropdownMenuItem(text = { Text(edit) }, onClick = { menu = false; onEdit(message) })
                 DropdownMenuItem(text = { Text(recall, color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; onRecall(message) })
             }
             if (message.text.isNotEmpty()) DropdownMenuItem(text = { Text(copy) }, onClick = { menu = false; onCopy(message) })

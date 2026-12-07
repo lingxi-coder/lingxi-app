@@ -175,15 +175,25 @@ try {
     return row?.lastRun?.state==='completed' && row.lastRun.scheduledFor>after ? row.lastRun : undefined;
   };
   await Promise.all([dm,channel].map(async chat=>{
-    const run_=await wait('natural occurrence '+chat,async()=>{
-      const r=await completed(chat);
-      // A first tick can race insertion of the new Chat marker; wait for a tick that actually observed it.
-      return r?.resultText?.includes(marker)?r:undefined;
-    });
     const path=sdk.collection(db!,'teams',teamId,'conversations',chat,'messages');
-    const docs=await sdk.getDocsFromServer(sdk.query(path,sdk.where('taskId','==',run_.taskId)));
-    const posted=docs.docs.map(d=>d.data()).find(r=>r.text.includes(marker));
-    assert.ok(posted);assert.ok(run_.resultText?.includes(marker),'list result preview');assert.equal(posted.author.sharedBotId,botId);assert.equal(posted.postId??null,chat===channel&&!hostingSmoke?rootId:null);
+    const {run_,posted}=await wait('natural occurrence '+chat,async()=>{
+      const r=await completed(chat);
+      if(!r)return undefined;
+      // A first tick can race insertion of the new Chat marker; wait for a tick that actually observed it.
+      if(chat===dm && !r.resultText?.includes(marker))return undefined;
+      const docs=await sdk.getDocsFromServer(sdk.query(path,sdk.where('taskId','==',r.taskId)));
+      const message=docs.docs.map(d=>d.data()).find(m=>m.author?.sharedBotId===botId);
+      if(!message)return undefined;
+      if(chat===channel){
+        assert.equal(r.resultText,undefined);
+        assert.ok(message.artifactId);
+        assert.ok(!message.text.includes(marker));
+        const artifact=await memberCall('readArtifact',{artifactId:message.artifactId});
+        if(!artifact.document.body.includes(marker))return undefined;
+      } else assert.ok(message.text.includes(marker));
+      return {run_:r,posted:message};
+    });
+    assert.equal(posted.postId??null,chat===channel&&!hostingSmoke?rootId:null);
     if(chat===channel && hostingSmoke){assert.equal(posted.channelPost,true);assert.equal(posted.replyTo,undefined);}
     log('natural_occurrence',{chat,taskId:run_.taskId,scheduledFor:run_.scheduledFor,postId:posted.postId??null,channelPost:posted.channelPost??false,fresh:true});
   }));

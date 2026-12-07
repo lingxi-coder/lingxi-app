@@ -3,6 +3,26 @@ import XCTest
 @testable import LingxiCode
 
 final class TeamChatScheduleTests: XCTestCase {
+    func testRedactedScheduleDetailAndModeratorAcknowledgement() throws {
+        func read(revision: Int, status: String, canManage: Bool = false) throws -> TeamChatSchedule {
+            let json = """
+            {"id":"schedule_01","sharedBotId":"sharedbot_01","conversationId":"channel_0001","creatorUid":"owner",
+             "title":"","prompt":"","cron":"0 9 * * *","timeZone":"UTC",
+             "status":"\(status)","revision":\(revision),"canManage":\(canManage),"canDisable":true}
+            """
+            return try JSONDecoder().decode(TeamChatSchedule.self, from: Data(json.utf8))
+        }
+        let visible = try read(revision: 4, status: "active")
+        XCTAssertTrue(visible.isDetail(id: "schedule_01", conversationId: "channel_0001"))
+        XCTAssertTrue(visible.canPause && visible.canCancel)
+        XCTAssertFalse(visible.canEdit || visible.canResume)
+        let updated = try read(revision: 5, status: "paused")
+        XCTAssertTrue(updated.isDetail(id: visible.id, conversationId: visible.conversationId, afterRevision: 4))
+        XCTAssertFalse(updated.isDetail(id: visible.id, conversationId: visible.conversationId, afterRevision: 5))
+        XCTAssertFalse(updated.isDetail(id: "other_schedule", conversationId: visible.conversationId))
+        XCTAssertFalse(try read(revision: 5, status: "paused", canManage: true).isDetail(id: visible.id, conversationId: visible.conversationId))
+    }
+
     func testTimeZoneIsCapturedOnlyForEligibleBotTargetsAndSurvivesOutboxReplay() throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
         let targets = ["sharedbot_01"]

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServiceChatReader, isServiceId, newServiceId, servicesTransport } from '../../../packages/teams/hosted-service';
+import { createServiceChatReader, finishHostedPublication, isServiceId, newServiceId, readHostedPublication, servicesTransport, storeHostedPublication,
+  type HostedPublication, type HostedServicesApi, type ServiceCommand } from '../../../packages/teams/hosted-service';
 import { TeamsApiError } from '../../../packages/teams';
 
 const serviceId = 's_service_0001', conversationId = 'session001';
@@ -37,6 +38,39 @@ test('a service id is its own id space', () => {
   assert.ok(isServiceId(newServiceId()));
   assert.ok(isServiceId('s_service_0001'));
   for (const value of ['team00001', 'f_pair_0001', 's_short', 'S_service_0001', 's_bad/id_0001', undefined, 7]) assert.equal(isServiceId(value), false);
+});
+
+test('Hosted publishing resumes the same service and Bot after a lost response in either step', async () => {
+  const data = new Map<string, string>(), calls: ServiceCommand[] = [], publications: unknown[] = [];
+  const storage = { getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => { data.set(key, value); }, removeItem: (key: string) => { data.delete(key); } };
+  const draft: HostedPublication = { version: 1, publicationId: 'publication01', instanceId: 'localbot001', role: 'Travel assistant',
+    quotas: { team: 100, member: 10, bot: 100 },
+    create: { action: 'createService', serviceId, sharedBotId: 'sharedbot001', name: 'Travel', description: '',
+      audience: { mode: 'public' }, limits: { userConcurrent: 1, serviceConcurrent: 4 }, retention: 'Saved sessions' } };
+  const api: HostedServicesApi = {
+    async services<T>(command: ServiceCommand) {
+      calls.push(command);
+      if (calls.length === 1) throw new Error('create reply lost');
+      return { ...draft.create, state: 'active' } as T;
+    },
+    async serviceMessages() { throw new Error('unexpected message'); },
+    async publishLocalBot(input) {
+      publications.push(input);
+      if (publications.length === 1) throw new Error('publication reply lost');
+      return { sharedBotId: draft.create.sharedBotId, revision: 1 };
+    },
+  };
+  storeHostedPublication(storage, 'publisher', draft);
+  assert.equal(readHostedPublication(storage, 'another'), undefined);
+  await assert.rejects(finishHostedPublication(api, draft), /create reply lost/);
+  await assert.rejects(finishHostedPublication(api, readHostedPublication(storage, 'publisher')!), /publication reply lost/);
+  await finishHostedPublication(api, readHostedPublication(storage, 'publisher')!);
+  assert.deepEqual(calls, [draft.create, draft.create, draft.create]);
+  assert.equal(publications.length, 2);
+  assert.deepEqual(publications[0], publications[1]);
+  storeHostedPublication(storage, 'publisher');
+  assert.equal(readHostedPublication(storage, 'publisher'), undefined);
 });
 
 test('a session is read through the API with the Team reader\'s requests and answers', async () => {

@@ -211,6 +211,16 @@ test('teams: direct recall of an attachment message requires the command endpoin
   assert.equal((await getDoc(ref(alice, `conversations/${groupId}/messages/message01`))).data().attachments.length, 1);
 });
 
+test('teams: the author cannot edit a protected answer through the direct message writer', options, async () => {
+  await create();
+  const alice = user('alice'), messagePath = `conversations/${groupId}/messages/message01`;
+  await send(alice, { text: 'Open the document to read the answer.' });
+  await environment.withSecurityRulesDisabled(context => updateDoc(ref(context.firestore(), messagePath),
+    { restrictedReply: true, artifactId: 'protected_answer', waitId: 'wait_private' }));
+  await assertFails(send(alice, { operation: 'edit', text: 'Changed text', changeId: 'change002' }));
+  assert.equal((await getDoc(ref(alice, messagePath))).data().text, 'Open the document to read the answer.');
+});
+
 test('teams: another author cannot edit/recall and change receipts are immutable', options, async () => {
   await create();
   const alice = user('alice'), bob = user('bob');

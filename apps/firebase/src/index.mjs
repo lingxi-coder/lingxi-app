@@ -7,6 +7,7 @@ import { getMessaging } from 'firebase-admin/messaging';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onDocumentCreated, onDocumentUpdated, onDocumentWritten } from 'firebase-functions/v2/firestore';
+import { HostedBotServices } from './hosted-bot-service.mjs';
 import { getFunctions } from 'firebase-admin/functions';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import { info, warn } from 'firebase-functions/logger';
@@ -286,6 +287,12 @@ export const onTeamMembershipCleanup = onDocumentWritten(
   event => {
     const job = event.data.after.data();
     if (job) return cleanTeamMembershipPage(teamsDb, event.params.teamId, event.params.uid, job.generation, job.page);
+  });
+export const onHostedBotAudienceCleanup = onDocumentWritten(
+  { ...triggerOpts, document: 'services/{serviceId}/maintenance/audience', retry: true },
+  event => {
+    const page = event.data?.after.data();
+    if (page) return new HostedBotServices(teamsDb).sweepPage(teamsDb.doc(`services/${event.params.serviceId}`), page);
   });
 export const sweepTeamMembershipCleanups = onSchedule({
   schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',

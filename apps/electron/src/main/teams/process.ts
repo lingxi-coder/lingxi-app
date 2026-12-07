@@ -8,7 +8,7 @@ import type { HostChatSchedulePayload, TaskUsage } from '../../../../../packages
 import type { TeamDataRef, TeamModelRoute } from './privateStore.js';
 import { parseVisualizationArtifact, type VisualizationArtifact } from '../../../../../packages/teams/visualization.js';
 
-export interface BotChatScope { teamId: string; sharedBotId: string; conversationId: string; sessionEpoch: number }
+export interface BotChatScope { teamId: string; sharedBotId: string; conversationId: string; sessionEpoch: number; sessionPartition?: string }
 export interface BotChatCursor { scope: BotChatScope | null; sessionRevision: number; lastMessageSeq: number; lastChangeSeq: number; bootstrapFromSeq: number }
 export type TeamChatQuery = { kind: 'before'; before_seq: number; limit: number } | { kind: 'range'; from_seq_exclusive: number; to_seq_inclusive: number } | { kind: 'by_id'; message_id: string };
 export interface TeamDatasetOffer { dataset: string; version: number; write: boolean; reportReview?: true }
@@ -133,6 +133,12 @@ export async function resolveTeamBinaries(options: { isPackaged: boolean; resour
   return { host, worker };
 }
 const probeBinary = promisify(execFile);
+export async function cleanScheduledWork(host: string, occurrence: string): Promise<void> {
+  await probeBinary(host, ['--clean-scheduled-work', occurrence], {
+    timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 1024, env: { PATH: '/usr/bin:/bin', LANG: 'C' },
+  });
+}
+
 export type ChatScheduleCapability = boolean | 'unknown';
 const capabilityCache = new Map<string, { identity: string; result: Promise<ChatScheduleCapability>; retryAt: number; failures: number }>();
 

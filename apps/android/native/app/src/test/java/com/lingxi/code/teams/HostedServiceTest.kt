@@ -97,7 +97,10 @@ class HostedServiceTest {
         assertEquals(uid, made.getJSONArray("participantUids").getString(0)); assertEquals(sharedBotId, made.getJSONArray("sharedBotIds").getString(0))
         // What the service would refuse is not sent.
         assertThrows(TeamMessageFailure::class.java) { HostedServiceCommands.task(serviceId, 2, "publishSharedBot", JSONObject()) }
-        assertThrows(TeamMessageFailure::class.java) { HostedServiceCommands.task(serviceId, 2, "readArtifact", JSONObject().put("artifactId", "artifact_0001")) }
+        val read = HostedServiceCommands.task(serviceId, 2, "readArtifact", JSONObject().put("artifactId", "artifact_0001"))
+        assertEquals(serviceId, read.getString("serviceId"))
+        assertFalse(read.has("teamId"))
+        assertThrows(TeamMessageFailure::class.java) { HostedServiceCommands.task(serviceId, 2, "editArtifact", JSONObject().put("artifactId", "artifact_0001")) }
         assertThrows(TeamMessageFailure::class.java) { HostedServiceCommands.task("team_0001", 2, "cancelTask", JSONObject().put("taskId", "task_0001")) }
         assertThrows(TeamMessageFailure::class.java) { HostedServiceCommands.task(serviceId, 0, "cancelTask", JSONObject().put("taskId", "task_0001")) }
         assertThrows(TeamMessageFailure::class.java) { HostedServiceCommands.send(serviceId, 2, sharedBotId, "chat_0001", "", emptyList(), uid) }
@@ -196,6 +199,27 @@ class HostedServiceTest {
         }
     }
 
+    @Test fun aHostedDocumentUsesTheServiceScopeAndIsClearedWhenLeaving() = runBlocking {
+        Fake(entered = true).use { f ->
+            f.model.accountChanged()
+            f.model.refresh()
+            f.model.show(f.model.state.value.entered.single())
+            assertTrue(f.model.send("A long answer please"))
+            f.botDocument()
+            f.refresh()
+            f.model.openArtifact("artifact_0001")
+            assertEquals("The full reply", f.model.state.value.artifact?.body)
+            val command = f.sent.single { it.second.optString("action") == "readArtifact" }
+            assertEquals("/v1/teams/messages", command.first)
+            assertEquals(serviceId, command.second.getString("serviceId"))
+            assertFalse(command.second.has("teamId"))
+            assertTrue(f.model.leave())
+            assertNull(f.model.state.value.artifact)
+            f.model.openArtifact("artifact_0001")
+            assertEquals(1, f.sent.count { it.second.optString("action") == "readArtifact" })
+        }
+    }
+
     // A service as the API keeps it, for one caller.
     private inner class Fake(entered: Boolean = false) : AutoCloseable {
         var account: String? = uid
@@ -214,6 +238,11 @@ class HostedServiceTest {
             val id = "message_${sessionId.take(8)}_${list.size + 1}"
             list += message(id, list.size + 1L, list.size + 1L, text, bot).also { if (waitId != null) it.put("waitId", waitId) }
             return id
+        }
+        fun botDocument() {
+            val id = model.state.value.session!!
+            say(id, "Result saved as a shared document.", bot = true)
+            messages.getValue(id).last().put("artifactId", "artifact_0001")
         }
         fun botAsks(text: String) {
             val task = tasks.first { it.getString("state") == "queued" }
@@ -259,6 +288,9 @@ class HostedServiceTest {
                 }
                 "createConversation" -> { sessions += p.getString("conversationId") to p.getString("title"); messages[p.getString("conversationId")] = mutableListOf(); JSONObject() }
                 "listTasks" -> JSONObject().put("tasks", JSONArray().also { a -> tasks.filter { it.getString("conversationId") == p.getString("conversationId") }.forEach(a::put) })
+                "readArtifact" -> JSONObject().put("artifactId", p.getString("artifactId"))
+                    .put("revision", 1).put("currentRevision", 1).put("digest", "fixture")
+                    .put("readOnly", true).put("document", JSONObject().put("title", "Guide").put("body", "The full reply"))
                 "cancelTask" -> if (p.getString("taskId") == "task_none_0") throw TeamMessageFailure("TASK_FINISHED") else JSONObject()
                 else -> {
                     refuse?.let { throw TeamMessageFailure(it) }

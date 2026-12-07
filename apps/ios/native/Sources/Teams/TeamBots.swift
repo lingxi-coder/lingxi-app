@@ -328,6 +328,8 @@ struct TeamArtifact: Decodable, Equatable, Identifiable, Sendable {
     let revision: Int
     let digest: String
     let document: Document
+    var replyText: String? = nil
+    var readOnly: Bool? = nil
     /// The latest revision of this document; `revision` is older when an entry of the history is shown.
     let currentRevision: Int
     var id: String { artifactId }
@@ -397,7 +399,11 @@ enum TeamExecutionContract {
         }
         if let admission = payload["channelGeneration"], integer(admission, minimum: 1) == nil { try fail() }
         switch action {
-        case "listSharedBots": try shape([])
+        case "listSharedBots":
+            try shape([], ["after", "sharedBotId"])
+            if payload["after"] != nil { try id("after") }
+            if payload["sharedBotId"] != nil { try id("sharedBotId") }
+            guard payload["after"] == nil || payload["sharedBotId"] == nil else { try fail() }
         case "getTask": try shape(["taskId"]); try id("taskId")
         case "readArtifact":
             try shape(["artifactId"], ["revision"]); try id("artifactId")

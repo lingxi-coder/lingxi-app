@@ -70,17 +70,19 @@ function unavailableReason(schedule, bot) {
   if (schedule.instructionAccess.sources.some(source => !sources.has(source))) return 'SCHEDULE_INPUTS_CHANGED';
 }
 
-function mayReadInstruction(schedule, bot, viewer) {
-  return Boolean(bot && sharedBotPermits(bot.identity, viewer)
-    && schedule.instructionAccess.readers.some(reader => sameMember(reader, viewer))
-    && bot.grants.every(grant => publishedInputPermits(grant, viewer)));
+function mayReadInstruction(schedule, bot, { identity, channelGeneration }) {
+  return Boolean(bot && sharedBotPermits(bot.identity, identity)
+    && schedule.instructionAccess.readers.some(reader => sameMember(reader, identity))
+    && (channelGeneration === undefined || schedule.instructionAccess.channelReaders?.some(reader =>
+      reader.uid === identity.uid && reader.generation === channelGeneration))
+    && bot.grants.every(grant => publishedInputPermits(grant, identity)));
 }
 
 function row(schedule, viewer, bot, task, resultText) {
   const { id, conversationId, sharedBotId, title, prompt, cron, timeZone, status, revision, nextRunAt, lastRun } = schedule;
   const reason = unavailableReason(schedule, bot);
   const pauseReason = status === 'cancelled' ? undefined : reason;
-  const mayRead = reason !== 'SCHEDULE_INPUTS_CHANGED' && mayReadInstruction(schedule, bot, viewer.identity);
+  const mayRead = reason !== 'SCHEDULE_INPUTS_CHANGED' && mayReadInstruction(schedule, bot, viewer);
   const { canManage, canDisable } = rights(schedule, viewer);
   return { id, conversationId, sharedBotId, creatorUid: schedule.creator.uid,
     title: mayRead ? title : '', prompt: mayRead ? prompt ?? '' : '', cron, timeZone,
@@ -103,7 +105,7 @@ async function checkTarget(tx, team, conversation, c, schedule, creatorDoc, veri
   if (schedule.maintainer) {
     const reason = unavailableReason(schedule, bot);
     if (reason) fail(409, reason);
-    if (!mayReadInstruction(schedule, bot, creator)) fail(403, 'BOT_USE_REQUIRED');
+    if (!mayReadInstruction(schedule, bot, { identity: creator, channelGeneration: schedule.channelGeneration })) fail(403, 'BOT_USE_REQUIRED');
   }
   const owner = bot.identity.maintainer;
   if ((owner.uid === creatorDoc?.id ? creatorDoc : maintainerDoc ?? await tx.get(team.collection('members').doc(owner.uid))).get('generation') !== owner.generation
@@ -185,11 +187,11 @@ async function previews(tx, team, conversation, values) {
     && !['running', 'queued', 'waiting', 'awaiting_approval'].includes(task.state)
     && typeof task.replyId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(task.replyId) ? task.replyId : undefined;
   const messages = await readFields(tx, conversation.collection('messages'), values.map(s => publishedReply(scopedTask(s))),
-    ['author.kind', 'author.sharedBotId', 'taskId', 'recalled', 'text']);
+    ['author.kind', 'author.sharedBotId', 'taskId', 'recalled', 'restrictedReply', 'text']);
   return values.map(schedule => {
     const task = scopedTask(schedule), message = messages.get(publishedReply(task));
     let resultText;
-    if (message && !message.recalled && message.taskId === schedule.lastRun?.taskId
+    if (message && !message.recalled && !message.restrictedReply && message.taskId === schedule.lastRun?.taskId
       && message.author?.kind === 'shared_bot' && message.author.sharedBotId === schedule.sharedBotId
       && typeof message.text === 'string') {
       resultText = replyPreview(message.text);
@@ -274,7 +276,8 @@ export async function applyChatSchedule(tx, team, { identity, conversationId, ch
       bot = await checkTarget(tx, team, conversation, c, schedule, member, host.bot);
       schedule.maintainer = bot.identity.maintainer;
       schedule.maintainerSince = bot.lastHandoverRevision ?? 0;
-      schedule.instructionAccess = { readers: host.readers, sources: bot.grants.map(inputSource) };
+      schedule.instructionAccess = { readers: host.readers, sources: bot.grants.map(inputSource),
+        ...(c.kind === 'channel' ? { channelReaders: host.channelReaders } : {}) };
       const nextRunAt = chatCron(schedule.cron, schedule.timeZone).next(now);
       schedule = { ...schedule, status: 'active', revision: 1, clockVersion: 1, nextRunAt, dispatchAt: nextRunAt, createdAt: now };
       tx.create(ref, schedule);

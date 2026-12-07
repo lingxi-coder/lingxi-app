@@ -92,7 +92,7 @@ export async function delegationOffers(store, { tx, team, task, bot, deployment,
  * `{ ok: false, code }` is a refusal the delegating Bot is told in words (nothing was written); anything else that is wrong throws as every command does.
  * The caller has read everything it writes and writes only after this returns.
  */
-export async function delegate(store, { tx, team, task, bot, deployment, now, call, waitId }) {
+export async function delegate(store, { tx, team, task, bot, deployment, now, call, waitId, gate }) {
   const ref = team.collection('delegations').doc(delegationId(task.taskId, call.logicalStepId));
   const targetRef = team.collection('sharedBots').doc(call.target);
   const [existing, conversation, targetDoc] = await tx.getAll(ref, team.collection('conversations').doc(task.conversationId), targetRef);
@@ -114,9 +114,8 @@ export async function delegate(store, { tx, team, task, bot, deployment, now, ca
   if (await usedByRoot(tx, team, task.rootTaskId) >= delegationsPerRoot) return refused('DELEGATION_LIMIT');
   if (!bot.delegation?.daily) return refused('DELEGATION_NOT_ALLOWED');
   const messageId = botId(['delegation', ref.id]), changeId = botId(['delegation-change', ref.id]);
+  const replyTo = task.scheduledOccurrence ? gate.postId : task.messageId;
   const links = [...(task.delegation?.chain ?? chain.map((id, index) => ({ sharedBotId: id, name: index === chain.length - 1 ? bot.name : id }))), { sharedBotId: call.target, name: target.name }];
-  // A scheduled run answers no message: its `messageId` is only the Chat's latest one. Its request goes where its result does.
-  const replyTo = task.scheduledOccurrence ? task.scheduledOccurrence.postId : task.messageId;
   let receipt;
   try {
     receipt = await store.submit({ tx, team, identity: task.requester, self: {}, now,

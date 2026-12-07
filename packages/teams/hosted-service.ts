@@ -156,7 +156,7 @@ export interface ServiceScope { serviceId: string; generation: number }
 export interface ServiceSession { id: string; kind: 'bot_dm'; title: string; lastSeq: number; lastChangeSeq: number; lastReadSeq: number }
 /** A message of a session as the API's `sync` gives it. Times are ISO text. */
 export interface ServiceMessage {
-  id: string; seq: number; changeSeq: number; text: string; createdAt: string | null; recalled?: boolean; waitId?: string;
+  id: string; seq: number; changeSeq: number; text: string; createdAt: string | null; recalled?: boolean; waitId?: string; artifactId?: string;
   author: { kind: 'user'; uid: string; displayName?: string } | { kind: 'shared_bot'; sharedBotId: string; displayName?: string };
 }
 export interface ServiceSync { conversation: ServiceSession; changes: Array<{ seq: number; messageId: string }>; messages: ServiceMessage[]; hasMore: boolean }
@@ -170,9 +170,54 @@ export interface HostedServicesApi {
   publishLocalBot?(input: PublishLocalBotInput): Promise<{ sharedBotId: string; revision: number }>;
   hostStatus?(): Promise<SharedHostStatus>;
 }
+
+export interface HostedPublication {
+  version: 1;
+  create: Extract<ServiceCommand, { action: 'createService' }>;
+  publicationId: string;
+  instanceId: string;
+  role: string;
+  quotas: { team: number; member: number; bot: number };
+}
+
+const publicationStorageKey = (uid: string) => `lingxi.hosted-publication.v1.${uid}`;
+
+export function readHostedPublication(storage: Pick<Storage, 'getItem'>, uid: string): HostedPublication | undefined {
+  const text = storage.getItem(publicationStorageKey(uid));
+  if (!text) return undefined;
+  const draft = JSON.parse(text) as Partial<HostedPublication> | null;
+  if (!draft || draft.version !== 1 || draft.create?.action !== 'createService' || !isServiceId(draft.create.serviceId)
+    || typeof draft.create.sharedBotId !== 'string' || typeof draft.publicationId !== 'string' || typeof draft.instanceId !== 'string'
+    || typeof draft.role !== 'string' || !draft.quotas) throw new Error('INVALID_DATA');
+  return draft as HostedPublication;
+}
+
+export function storeHostedPublication(storage: Pick<Storage, 'setItem' | 'removeItem'>, uid: string, draft?: HostedPublication): void {
+  const key = publicationStorageKey(uid);
+  if (draft) storage.setItem(key, JSON.stringify(draft));
+  else storage.removeItem(key);
+}
+
+/** The server refused creation or the publisher already withdrew this service. */
+export class HostedPublicationClosed extends Error {}
+
+export async function finishHostedPublication(api: HostedServicesApi, draft: HostedPublication): Promise<void> {
+  if (!api.publishLocalBot) throw new Error('SERVICE_UNAVAILABLE');
+  const { create, publicationId, instanceId, role, quotas } = draft;
+  const service = await api.services<PublishedService>(create).catch((error: unknown) => {
+    if (error instanceof TeamsApiError && (error.status === 400 || error.code === 'SERVICE_LIMIT' || error.code === 'SERVICE_ID_CONFLICT'))
+      throw new HostedPublicationClosed(error.code);
+    throw error;
+  });
+  if (service.state === 'withdrawn') throw new HostedPublicationClosed('SERVICE_WITHDRAWN');
+  if (service.serviceId !== create.serviceId || service.sharedBotId !== create.sharedBotId) throw new Error('INVALID_DATA');
+  const published = await api.publishLocalBot({ teamId: create.serviceId, generation: 1, publicationId, sharedBotId: create.sharedBotId,
+    instanceId, expectedRevision: 0, usePolicy: { mode: 'all' }, fileTokens: [], quotas, role });
+  if (published.sharedBotId !== create.sharedBotId || published.revision < 1) throw new Error('INVALID_DATA');
+}
 /** The caller's actions in a service's scope; the service refuses every other one. */
 export const SERVICE_READ_ACTIONS = ['list', 'sync', 'history', 'read'] as const;
-export const SERVICE_TASK_ACTIONS = ['createConversation', 'submit', 'answerWait', 'decideWait', 'cancelTask', 'getTask', 'listTasks'] as const;
+export const SERVICE_TASK_ACTIONS = ['createConversation', 'submit', 'answerWait', 'decideWait', 'cancelTask', 'getTask', 'listTasks', 'readArtifact'] as const;
 /** Whether a value is a command a caller may send in a service's scope. Hosts check this before sending what a page asked for. */
 export function isServiceMessageCommand(value: unknown): value is Record<string, unknown> & { serviceId: string; generation: number; action: string } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -231,6 +276,7 @@ export function serviceErrorText(code: string, locale: string): string {
     SIGN_IN_REQUIRED: t('tw_service_error_sign_in'),
     TEAM_MODEL_UNAVAILABLE: t('tw_service_error_model'),
     RESOURCE_BINDING_REQUIRED: t('tw_service_error_files'),
+    ARTIFACT_READ_REQUIRED: t('tw_error_doc_access'),
     SERVICE_UNAVAILABLE: t('services_error_unavailable'),
   };
   return known[code] ?? code;

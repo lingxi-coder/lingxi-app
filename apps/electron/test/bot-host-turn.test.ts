@@ -115,6 +115,24 @@ async function fixture(t: TestContext, options: { notifier?: HostNotifier } = {}
   };
 }
 
+test('a host prompt is still subject to its pre-dispatch authorization', async t => {
+  const h = await fixture(t);
+  const hydration = Promise.withResolvers<void>();
+  h.internal.pendingCompaction = { done: hydration.promise };
+  let allowed = true;
+  const turn = h.runtime.runHostTurn('A delegated task', { authorize: () => {
+    if (!allowed) throw new Error('authorization changed');
+  } });
+  allowed = false;
+  h.internal.pendingCompaction = undefined;
+  hydration.resolve();
+  await assert.rejects(turn, /authorization changed/);
+  assert.deepEqual(h.prompts, []);
+  allowed = true;
+  h.onPrompt(goodTurn('authorized', 0));
+  assert.equal((await h.runtime.runHostTurn('Allowed task', { authorize: () => assert.ok(allowed) })).text, 'authorized');
+});
+
 /**
  * What an engine says for a turn that goes well: the text in pieces, the finished message, the cost, the end.
  * The fake engine opens the turn already, as the bridge does; one that says so a second time is no trouble.

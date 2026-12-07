@@ -47,6 +47,11 @@ struct TeamChatSchedule: Decodable, Equatable, Identifiable, Sendable {
     var canResume: Bool { status == .paused && canManage }
     var canEdit: Bool { status != .cancelled && canManage }
     var canCancel: Bool { status != .cancelled && (canManage || canDisable) }
+
+    func isDetail(id: String, conversationId: String, afterRevision: Int = 0) -> Bool {
+        self.id == id && self.conversationId == conversationId && revision > afterRevision
+            && ((!title.isEmpty && !prompt.isEmpty) || (title.isEmpty && prompt.isEmpty && !canManage))
+    }
 }
 
 enum TeamChatScheduleChange: String, Hashable, Sendable {

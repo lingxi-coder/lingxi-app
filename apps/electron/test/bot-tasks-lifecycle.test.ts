@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync
 import { join } from 'node:path';
 
 import { DelegationError, type DelegationErrorCode } from '../src/main/bots/routerTools.js';
-import { MAX_RESULT_CHARS } from '../src/main/bots/tasks.js';
+import { MAX_RESULT_CHARS, TaskStore, type TaskRecord } from '../src/main/bots/tasks.js';
 import { delegation, eventually, setupTasks } from './bot-tasks-helpers.js';
 
 const nobody = () => new AbortController().signal;
@@ -67,6 +67,26 @@ test('what comes back is bounded, and a task that ended with nothing to say has 
   s.sessionOf(quiet.task_id).last.finish({ status: 'completed', text: '  \n' });
   await eventually(() => s.record(quiet.task_id).state === 'completed', 'the quiet task');
   assert.equal('result' in (await s.tasks.getTask(s.caller, quiet.task_id, 0, nobody())), false);
+});
+
+test('a failed follow-up save leaves the original result and dispatches no turn', async t => {
+  const s = await started(t);
+  s.session().last.finish({ status: 'completed', text: 'Original reply' });
+  await s.reached('completed');
+  const original = s.record(s.task.task_id);
+  const save = TaskStore.prototype.save;
+  let rejectFollowUp = true;
+  t.mock.method(TaskStore.prototype, 'save', function (this: TaskStore, task: TaskRecord, durable?: boolean) {
+    if (rejectFollowUp && task.messages.length) throw new Error('disk write refused');
+    return save.call(this, task, durable);
+  });
+  await assert.rejects(s.tasks.messageBot(s.caller, s.task.task_id, 'Follow up'), /disk write refused/);
+  assert.equal(s.session().turns.length, 1);
+  assert.deepEqual(s.record(s.task.task_id), original);
+  rejectFollowUp = false;
+  await s.tasks.messageBot(s.caller, s.task.task_id, 'Follow up');
+  assert.equal(s.session().turns.length, 2);
+  assert.equal(s.record(s.task.task_id).messages.length, 1);
 });
 
 test('a task fails with a reason of one line, whether the engine says so, the turn is lost, or the session cannot start', async (t) => {
@@ -439,6 +459,8 @@ test('a task whose files cannot be handed over is refused, and nothing of it rem
   await refused(s.tasks.delegate(caller, delegation(Bob!, 'x', { inputs: [join(s.root, 'outside.txt')] })), 'files', /outside your workspace/);
   await refused(s.tasks.delegate(caller, delegation(Bob!, 'x', { inputs: ['link.txt'] })), 'files', /symbolic links are not copied/);
   await refused(s.tasks.delegate(caller, delegation(Bob!, 'x', { inputs: ['missing.txt'] })), 'files', /does not exist/);
+  const retry = delegation(Bob!, 'x', { inputs: ['missing.txt'], idempotencyKey: 'same-copy' });
+  await Promise.all([1, 2].map(() => refused(s.tasks.delegate(caller, retry), 'files', /does not exist/)));
   await refused(s.tasks.delegate(caller, delegation(Bob!, 'x', { inputs: Array.from({ length: 17 }, () => 'ok.txt') })), 'files', /at most 16 files/);
   assert.deepEqual(s.tasks.list(), []);
   assert.deepEqual(s.runtimes.opened, []);
@@ -501,12 +523,26 @@ test('a file that is not the Bot\'s own to hand over is refused', async (t) => {
   await refused(attach(''), 'files', /Name the file/);
   assert.equal(existsSync(join(s.store.workspaceDir(s.Alice.bot_id), 'inbox')), false, 'nothing reached the sender');
   assert.deepEqual((await s.view()).artifacts, []);
-  for (let index = 1; index <= 16; index += 1) {
+  for (let index = 1; index < 16; index += 1) {
     s.file(s.Bob, `part${index}.txt`, String(index));
     await attach(`part${index}.txt`);
   }
-  await refused(attach('ok.txt'), 'files', /at most 16 files back/);
+  s.file(s.Bob, 'extra.txt', 'overflow');
+  await Promise.all([attach('ok.txt'), refused(attach('extra.txt'), 'files', /at most 16 files back/)]);
   assert.equal(readdirSync(join(s.store.workspaceDir(s.Alice.bot_id), 'inbox', s.task.task_id)).length, 16);
+  assert.equal((await s.view()).artifacts.length, 16);
+});
+
+test('an in-flight attachment is discarded when its task is canceled', async (t) => {
+  const s = await started(t);
+  s.file(s.Bob, 'late.txt', 'must not be committed');
+  const attachment = s.tasks.attachArtifact(s.doing(s.task.task_id), s.task.task_id, 'late.txt');
+  const failed = refused(attachment, 'state', /task is canceled/);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await s.tasks.cancelTask(s.caller, s.task.task_id);
+  await failed;
+  assert.deepEqual((await s.view()).artifacts, []);
+  assert.equal(existsSync(join(s.store.workspaceDir(s.Alice.bot_id), 'inbox', s.task.task_id)), false);
 });
 
 test('a file cannot be handed back to a Bot that is being deleted, or one whose workspace is gone', async (t) => {

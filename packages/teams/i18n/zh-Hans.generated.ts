@@ -322,7 +322,7 @@ export const text: Readonly<Record<TeamsKey, string>> = {
   teams_chat_schedule_disable: '停用周期任务',
   teams_chat_schedule_disable_confirm: '要停用此周期任务并停止后续运行吗？',
   teams_chat_schedule_edit: '编辑周期任务',
-  teams_chat_schedule_empty: '此会话还没有周期任务。告诉 Bot 要做什么、多久执行一次。在频道中请先 @Bot。',
+  teams_chat_schedule_empty: '此会话还没有周期任务。发送 /schedule，再写下 Bot 要做什么、多久执行一次。在频道中请先 @Bot。',
   teams_chat_schedule_hidden_title: '周期任务',
   teams_chat_schedule_invalid: '请检查周期任务的标题、提示词、Cron 表达式和时区。',
   teams_chat_schedule_last_missed_fmt: '最近错过 · %1$s',

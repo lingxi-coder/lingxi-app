@@ -2777,7 +2777,7 @@
   "teams_chat_schedule_disable": "Disable schedule",
   "teams_chat_schedule_disable_confirm": "Disable this schedule and stop future runs?",
   "teams_chat_schedule_edit": "Edit schedule",
-  "teams_chat_schedule_empty": "There are no schedules in this conversation. To create one, tell the Bot what to do and when to repeat it. In a channel, @mention the Bot.",
+  "teams_chat_schedule_empty": "There are no schedules in this conversation. Send /schedule followed by what the Bot should do and when it should repeat. In a channel, @mention the Bot first.",
   "teams_chat_schedule_invalid": "Check the schedule title, prompt, cron expression, and time zone.",
   "teams_chat_schedule_last_missed %@": "Last missed · %@",
   "teams_chat_schedule_last_missed_fmt": "Last missed · %1$s",

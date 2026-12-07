@@ -38,6 +38,7 @@ interface Feed {
 
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/u.test(value);
 const instant = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
+const CLOCK_RECHECK_MS = 30_000;
 
 /** The owning Host receives clock metadata and uses the same calendar as the service. */
 export function readHostSchedulePlan(value: unknown): HostSchedulePlan {
@@ -57,13 +58,16 @@ export class ChatScheduleClock {
   private readonly waiting = new Map<string, Set<ClockEntry>>();
   private timer?: ReturnType<typeof setTimeout>;
   private armedAt = Infinity;
+  private armedDue = false;
   private head?: ClockEntry;
   private dirty = false;
-  private serverOffset = 0;
+  private serverEpoch?: number;
+  private localEpoch?: number;
   private offsetMeasuredAt = -Infinity;
 
   constructor(private readonly now: () => number, private readonly wake: () => void,
-    private readonly canClaim: (bot: string, plan: HostSchedulePlan) => boolean) {}
+    private readonly canClaim: (bot: string, plan: HostSchedulePlan) => boolean,
+    private readonly elapsed: () => number) {}
 
   apply(bot: string, botRevision: number, update: HostScheduleFeedUpdate): void {
     const feed = this.feeds.get(bot) ?? {
@@ -103,6 +107,7 @@ export class ChatScheduleClock {
   private removePlan(feed: Feed, id: string, clockVersion: number): void {
     // A deletion comes from the SDK's last visible document or a versioned
     // server reply. A later active version can have arrived first over HTTP.
+    if ((feed.entries.get(id)?.plan.clockVersion ?? 0) > clockVersion) return;
     if (clockVersion > (feed.removedAt.peek(id) ?? 0)) feed.removedAt.set(id, clockVersion);
     this.deleteEntry(feed, id);
   }
@@ -126,9 +131,9 @@ export class ChatScheduleClock {
     this.consider(entry);
   }
 
-  private consider(entry: ClockEntry): void {
+  private consider(entry: ClockEntry, epoch = this.epoch()): void {
     if (this.feeds.get(entry.bot)?.available && this.canClaim(entry.bot, entry.plan)
-      && (!this.head || this.when(entry) < this.when(this.head))) this.head = entry;
+      && (!this.head || this.when(entry, epoch) < this.when(this.head, epoch))) this.head = entry;
   }
 
   remove(bot: string): void {
@@ -145,9 +150,11 @@ export class ChatScheduleClock {
     this.releasedTasks.clear();
     this.head = undefined;
     this.dirty = false;
-    this.serverOffset = 0;
+    this.serverEpoch = undefined;
+    this.localEpoch = undefined;
     this.offsetMeasuredAt = -Infinity;
     this.armedAt = Infinity;
+    this.armedDue = false;
     clearTimeout(this.timer);
   }
 
@@ -165,19 +172,19 @@ export class ChatScheduleClock {
 
   due(limit: number): Array<{ entry: ClockEntry; scheduledFor: number | null; releasedTaskId?: string }> {
     if (limit <= 0) return [];
-    const now = this.now(), due: ClockEntry[] = [];
+    const now = this.elapsed(), epoch = this.epoch(), due: ClockEntry[] = [];
     for (const feed of this.feeds.values()) {
       if (!feed.available) continue;
       for (const entry of feed.entries.values()) {
-        if (this.when(entry) <= now && this.canClaim(entry.bot, entry.plan)) due.push(entry);
+        if (this.when(entry, epoch) <= now && this.canClaim(entry.bot, entry.plan)) due.push(entry);
       }
     }
-    due.sort((a, b) => this.when(a) - this.when(b));
+    due.sort((a, b) => this.when(a, epoch) - this.when(b, epoch));
     const selected = [], chats = new Set<string>();
     for (const entry of due) {
       const chat = JSON.stringify([entry.bot, entry.plan.conversationId]);
       if (chats.has(chat)) continue;
-      const scheduledFor = dueChatScheduleSlot({ ...entry.plan, dispatchAt: this.dispatchAt(entry) }, now + this.serverOffset, () => entry.calendar);
+      const scheduledFor = dueChatScheduleSlot({ ...entry.plan, dispatchAt: this.dispatchAt(entry) }, Math.floor(now + epoch), () => entry.calendar);
       if (scheduledFor === undefined) continue;
       chats.add(chat);
       selected.push({ entry, scheduledFor, releasedTaskId: this.releasedTask(entry) });
@@ -193,12 +200,7 @@ export class ChatScheduleClock {
     const { bot } = expected, feed = this.feeds.get(bot), id = expected.plan.id;
     const previous = feed?.entries.get(id);
     if (!feed || plan && !previous) return;
-    const localNow = this.now(), offset = serverNow - Math.floor((localNow + sentAt) / 2);
-    if (localNow - sentAt <= 10_000 && sentAt >= this.offsetMeasuredAt && Math.abs(offset - this.serverOffset) >= 1_000) {
-      this.offsetMeasuredAt = sentAt;
-      this.serverOffset = offset;
-      this.dirty = true;
-    }
+    this.calibrate(serverNow, sentAt);
     if (plan) {
       this.upsert(bot, expected.botRevision, feed, plan);
       const current = feed.entries.get(id);
@@ -207,7 +209,7 @@ export class ChatScheduleClock {
         if (this.head === current) this.dirty = true;
       }
       if (current === expected || current?.plan.clockVersion === plan.clockVersion) {
-        current.retryAt = this.now() + 1_000;
+        current.retryAt = this.elapsed() + 1_000;
         if (this.head === current) this.dirty = true;
       }
     } else {
@@ -217,10 +219,21 @@ export class ChatScheduleClock {
     this.arm();
   }
 
+  calibrate(serverNow: unknown, sentAt: number): boolean {
+    const receivedAt = this.elapsed();
+    if (!instant(serverNow) || receivedAt < sentAt || receivedAt - sentAt > 10_000 || sentAt < this.offsetMeasuredAt) return false;
+    const epoch = serverNow - (receivedAt + sentAt) / 2;
+    this.offsetMeasuredAt = sentAt;
+    if (this.serverEpoch !== undefined && Math.abs(epoch - this.serverEpoch) < 1_000) return false;
+    this.serverEpoch = epoch;
+    this.dirty = true;
+    return true;
+  }
+
   defer(entry: ClockEntry): void {
     if (this.feeds.get(entry.bot)?.entries.get(entry.plan.id) !== entry) return;
     entry.failures = Math.min(entry.failures + 1, 7);
-    entry.retryAt = this.now() + Math.min(300_000, 2 ** (entry.failures - 1) * 5_000);
+    entry.retryAt = this.elapsed() + Math.min(300_000, 2 ** (entry.failures - 1) * 5_000);
     if (this.head === entry) this.dirty = true;
     this.arm();
   }
@@ -235,27 +248,46 @@ export class ChatScheduleClock {
     return this.releasedTask(entry) || plan.quotaRevision !== undefined && plan.quotaRevision < botRevision ? 0 : plan.dispatchAt;
   }
 
-  private when(entry: ClockEntry): number {
-    return Math.max(this.dispatchAt(entry) - this.serverOffset, entry.retryAt);
+  /** Before the first server sample the Mac wall clock initializes the calendar. */
+  private epoch(): number {
+    if (this.serverEpoch !== undefined) return this.serverEpoch;
+    const local = this.now() - this.elapsed();
+    if (this.localEpoch === undefined || Math.abs(local - this.localEpoch) >= 1_000) {
+      this.localEpoch = local;
+      this.dirty = true;
+    }
+    return this.localEpoch;
+  }
+
+  private when(entry: ClockEntry, epoch: number): number {
+    return Math.max(this.dispatchAt(entry) - epoch, entry.retryAt);
   }
 
   private arm(): void {
+    const epoch = this.epoch();
     if (this.dirty) {
       this.head = undefined;
       for (const feed of this.feeds.values()) {
-        if (feed.available) for (const entry of feed.entries.values()) this.consider(entry);
+        if (feed.available) for (const entry of feed.entries.values()) this.consider(entry, epoch);
       }
       this.dirty = false;
     }
-    const at = this.head ? this.when(this.head) : Infinity;
-    if (at === this.armedAt) return;
+    const at = this.head ? this.when(this.head, epoch) : Infinity;
+    const delay = at - this.elapsed();
+    const due = delay <= 0;
+    if (at === this.armedAt && due === this.armedDue) return;
     clearTimeout(this.timer);
     this.armedAt = at;
+    this.armedDue = due;
     if (at === Infinity) return;
+    // Recheck the local calendar before a server sample, even if the feed is quiet.
     this.timer = setTimeout(() => {
       this.armedAt = Infinity;
-      this.wake();
-    }, Math.max(250, Math.min(at - this.now(), 2_147_483_647)));
+      this.armedDue = false;
+      const currentEpoch = this.epoch();
+      if (!this.dirty && this.head && this.when(this.head, currentEpoch) <= this.elapsed()) this.wake();
+      else this.arm();
+    }, Math.max(250, Math.min(delay, CLOCK_RECHECK_MS)));
     this.timer.unref();
   }
 }

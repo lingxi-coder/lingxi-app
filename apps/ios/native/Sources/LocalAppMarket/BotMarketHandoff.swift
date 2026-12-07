@@ -10,6 +10,7 @@ struct BotInstallReceipt: Decodable, Sendable {
     let releaseDigest: String
     let status: String
     let instanceId: String?
+    let replacementId: String?
 }
 
 /// Public identities and an authenticated receipt; never a mobile worker or model binding.
@@ -20,6 +21,7 @@ struct BotMarketHandoff: Codable, Equatable {
     var stage: String
     var requestID: String = UUID().uuidString
     var instanceID: String? = nil
+    var canRestart: Bool { intentID != nil && ["awaiting_desktop", "claimed", "replaced", "expired"].contains(stage) }
     static func validID(_ value: String) -> Bool { value.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil }
     static func validatedAPIRoot(_ value: String) -> URL? {
         guard let parts = URLComponents(string: value), parts.scheme == "https", parts.host?.isEmpty == false,
@@ -45,7 +47,7 @@ struct BotMarketHandoff: Codable, Equatable {
         guard let data = UserDefaults.standard.data(forKey: key()), let value = try? JSONDecoder().decode(Self.self, from: data), value.desktopURL != nil else { return nil }
         return value
     }
-    func resolve(botAPIURL: URL?, create: Bool) async throws -> Self {
+    func resolve(botAPIURL: URL?, create: Bool, restart: Bool = false, abandonCommit: Bool = false) async throws -> Self {
         guard let botAPIURL, let endpoint = Self.validatedAPIRoot(botAPIURL.absoluteString) else { throw MarketFailure("MARKET_NOT_CONFIGURED") }
         let api = try MarketAPI(baseURL: endpoint, followsRedirects: false)
         if intentID == nil && !create { return self }
@@ -54,9 +56,14 @@ struct BotMarketHandoff: Codable, Equatable {
         let token = try await user.getIDToken()
         guard BotMarketHandoff.currentUser?.uid == owner else { throw MarketFailure("ACCOUNT_CHANGED") }
         var captured = Self.pending().flatMap { $0.requestID == requestID ? $0 : nil } ?? self
-        let receipt: BotInstallReceipt
+        var receipt: BotInstallReceipt
         if let intentID = captured.intentID {
-            receipt = try await api.authenticatedValue("bot-install-intents/\(intentID)", bearer: token)
+            if restart {
+                receipt = try await api.authenticatedValue("bot-install-intents/\(intentID)/restart", bearer: token,
+                    body: abandonCommit ? ["abandonCommit": .bool(true)] : [:], idempotencyKey: captured.requestID)
+            } else {
+                receipt = try await api.authenticatedValue("bot-install-intents/\(intentID)", bearer: token)
+            }
         } else {
             if captured.versionID == nil {
                 struct Detail: Decodable { struct Version: Decodable { let id: String }; let currentVersion: Version? }
@@ -68,11 +75,23 @@ struct BotMarketHandoff: Codable, Equatable {
             captured.save() // Freeze command identity and release before POST, including ACK loss.
             receipt = try await api.authenticatedValue("bot-install-intents", bearer: token, body: ["listingId": .string(listingID), "versionId": .string(versionID)], idempotencyKey: captured.requestID)
         }
+        var followed = Set([receipt.id])
+        while let replacementID = receipt.replacementId {
+            guard Self.validID(replacementID), followed.count < 20, followed.insert(replacementID).inserted,
+                  receipt.listingId == listingID,
+                  captured.versionID == nil || captured.versionID == receipt.versionId,
+                  restart || captured.intentID == receipt.id,
+                  BotMarketHandoff.currentUser?.uid == owner else { throw MarketFailure("HANDOFF_CHANGED") }
+            let prior = receipt
+            receipt = try await api.authenticatedValue("bot-install-intents/\(replacementID)", bearer: token)
+            guard receipt.id == replacementID, receipt.versionId == prior.versionId, receipt.releaseDigest == prior.releaseDigest else { throw MarketFailure("HANDOFF_CHANGED") }
+            captured.intentID = replacementID
+        }
         guard BotMarketHandoff.currentUser?.uid == owner else { throw MarketFailure("ACCOUNT_CHANGED") }
         guard receipt.listingId == listingID, captured.versionID == nil || captured.versionID == receipt.versionId,
               Self.validID(receipt.id), Self.validID(receipt.versionId) else { throw MarketFailure("HANDOFF_CHANGED") }
-        guard captured.intentID == nil || captured.intentID == receipt.id,
-              ["awaiting_desktop", "installed"].contains(receipt.status),
+        guard restart || captured.intentID == nil || captured.intentID == receipt.id,
+              ["awaiting_desktop", "claimed", "committing", "replaced", "installed", "expired"].contains(receipt.status),
               receipt.status != "installed" || receipt.instanceId?.range(of: "^[A-Za-z0-9_-]{22}$", options: .regularExpression) != nil else { throw MarketFailure("INVALID_HANDOFF_RECEIPT") }
         captured.versionID = receipt.versionId; captured.intentID = receipt.id; captured.stage = receipt.status; captured.instanceID = receipt.instanceId
         captured.save()
@@ -91,6 +110,7 @@ struct BotMarketHandoffPage: View {
     @State private var handoff: BotMarketHandoff
     @State private var error: String?
     @State private var busy = false
+    @State private var confirmRecovery = false
     init(listingID: String, versionID: String?, intentID: String?, marketURL: URL?, botAPIURL: URL?) {
         self.listingID = listingID; self.versionID = versionID; self.intentID = intentID; self.marketURL = marketURL
         self.botAPIURL = botAPIURL
@@ -114,21 +134,38 @@ struct BotMarketHandoffPage: View {
                 if let detailURL { Button("bot_market_view") { handoff.save(); openURL(detailURL) { accepted in if !accepted { error = String(localized: "bot_market_browser_failed") } } } }
                 Button("bot_market_prepare_handoff") { Task { await refresh(create: true) } }.disabled(busy)
                 if handoff.intentID != nil, let desktopURL = handoff.desktopURL {
-                    ShareLink(item: desktopURL) { Label("bot_market_send_desktop", systemImage: "square.and.arrow.up") }
+                    if handoff.stage != "replaced" && handoff.stage != "expired" {
+                        ShareLink(item: desktopURL) { Label("bot_market_send_desktop", systemImage: "square.and.arrow.up") }
+                        Text(desktopURL.absoluteString).font(.caption).textSelection(.enabled)
+                    }
                     Button("bot_market_check_download") { Task { await refresh(create: false) } }.disabled(busy)
-                    Text(desktopURL.absoluteString).font(.caption).textSelection(.enabled)
+                    if handoff.canRestart {
+                        Button("Generate a new Desktop install link") { Task { await refresh(create: false, restart: true) } }.disabled(busy)
+                    }
+                }
+                if handoff.stage == "committing" {
+                    Text("Continue on the Desktop that started installation.").foregroundStyle(.secondary)
+                    Button("Original Desktop unavailable") { confirmRecovery = true }.disabled(busy)
+                }
+                if handoff.stage == "expired" {
+                    Text("The install link expired. Generate a new link to continue with the same release.").foregroundStyle(.secondary)
                 }
                 Text(handoff.stage == "installed" ? "bot_market_installed_note" : "bot_market_handoff_saved_note").foregroundStyle(.secondary)
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
         .navigationTitle("bot_market_title")
+        .confirmationDialog("Generate a new Desktop install link", isPresented: $confirmRecovery) {
+            Button("Confirm new install link") { Task { await refresh(create: false, restart: true, abandonCommit: true) } }
+        } message: {
+            Text("The original Desktop may already have created the Bot.")
+        }
         .task(id: scenePhase) { handoff.save(); if scenePhase == .active, handoff.intentID != nil { await refresh(create: false) } }
     }
-    private func refresh(create: Bool) async {
+    private func refresh(create: Bool, restart: Bool = false, abandonCommit: Bool = false) async {
         guard !busy else { return }
         busy = true; defer { busy = false }
-        do { handoff = try await handoff.resolve(botAPIURL: botAPIURL, create: create); error = nil }
+        do { handoff = try await handoff.resolve(botAPIURL: botAPIURL, create: create, restart: restart, abandonCommit: abandonCommit); error = nil }
         catch { self.error = error.localizedDescription }
     }
 }

@@ -193,7 +193,7 @@ export class TeamPrivateStore {
   private executionSerial<T>(uid:string,taskId:string,run:()=>Promise<T>):Promise<T>{
     return this.serial(async()=>withProviderAccountLock(await directory(join((await this.owner(uid)).root,'execution-locks')),digest(taskId),run));
   }
-  constructor(userData: string) {
+  constructor(userData: string, private readonly cleanScheduledWork?: (occurrence: string) => Promise<void>) {
     this.root = privateDirectory(join(realpathSync.native(userData), 'shared-bot-host-v2'));
     const path = join(this.root, 'host-id');
     try { createPrivate(path, randomBytes(16).toString('base64url')); }
@@ -231,44 +231,58 @@ export class TeamPrivateStore {
     try { await create(manifest, workspace); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     if (await read(manifest, 4096, 0o600) !== workspace) throw new Error('UNSAFE_TEAM_STORAGE');
-    for (const path of [...paths, join(workspace, 'work'), join(workspace, 'outputs')]) await directory(path);
+    const proofPath = join(runtime, 'scheduled-directory-identities');
+    if (!await exists(proofPath)) {
+      for (const path of [...paths, join(workspace, 'work'), join(workspace, 'outputs')]) await directory(path);
+      const proof = await this.scheduledIdentities(workspace);
+      try { await create(proofPath, proof); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    }
     await this.checkScheduledWorkspace(runtime);
+  }
+
+  private async scheduledIdentities(workspace: string): Promise<string> {
+    const identities = await Promise.all(['work', 'outputs'].map(async name => {
+      const path = join(workspace, name);
+      if (await realpath(path) !== path) throw new Error('UNSAFE_TEAM_STORAGE');
+      const file = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try {
+        const info = await file.stat({ bigint: true });
+        if ((info.mode & 0o777n) !== 0o700n || (process.getuid && info.uid !== BigInt(process.getuid())))
+          throw new Error('UNSAFE_TEAM_STORAGE');
+        return `${info.dev}:${info.ino}`;
+      } finally { await file.close(); }
+    }));
+    return identities.join('\n');
   }
 
   async checkScheduledWorkspace(runtime: string): Promise<void> {
     const workspace = await read(join(runtime, 'scheduled-workspace'), 4096, 0o600);
     this.scheduledDirectories(workspace, basename(runtime));
-    for (const path of [workspace, join(workspace, 'work'), join(workspace, 'outputs')]) {
-      await directory(path, false);
-      if (((await lstat(path)).mode & 0o777) !== 0o700 || await realpath(path) !== path) throw new Error('UNSAFE_TEAM_STORAGE');
+    const proof = await read(join(runtime, 'scheduled-directory-identities'), 128, 0o600);
+    try {
+      await directory(workspace, false);
+      if (((await lstat(workspace)).mode & 0o777) !== 0o700 || await realpath(workspace) !== workspace
+        || proof !== await this.scheduledIdentities(workspace)) throw new Error('UNSAFE_TEAM_STORAGE');
+    } catch (error) {
+      // A missing proof can be an interrupted preparation. Missing admitted
+      // directories cannot be recreated with the same filesystem identity.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('UNSAFE_TEAM_STORAGE');
+      throw error;
     }
   }
 
   private async cleanScheduledWorkspace(occurrence: string, taskId: string): Promise<void> {
-    let workspace: string, paths: string[];
     try {
       await directory(occurrence, false);
-      workspace = await read(join(occurrence, 'scheduled-workspace'), 4096, 0o600);
-      paths = this.scheduledDirectories(workspace, taskId);
+      this.scheduledDirectories(await read(join(occurrence, 'scheduled-workspace'), 4096, 0o600), taskId);
+      await read(join(occurrence, 'scheduled-directory-identities'), 128, 0o600);
     } catch (error) {
       if (['ENOENT', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '') || (error instanceof Error && error.message === 'UNSAFE_TEAM_STORAGE')) return;
       throw error;
     }
-    const isRealDirectory = async (path: string) => {
-      try { return (await lstat(path)).isDirectory() && await realpath(path) === path; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
-    };
-    const work = join(workspace, 'work');
-    if (await isRealDirectory(work)) await rm(work, { recursive: true, force: true });
-    // Outputs are user files. Remove their directory and the run's ancestors only when empty.
-    for (const path of [join(workspace, 'outputs'), ...paths.slice(4).reverse()]) {
-      if (!await isRealDirectory(path)) continue;
-      try { await rmdir(path); }
-      catch (error) {
-        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') break;
-      }
-    }
+    if (!this.cleanScheduledWork) throw new Error('TEAM_RUNTIME_UNAVAILABLE');
+    await this.cleanScheduledWork(occurrence);
   }
 
   private async occurrenceRoot(ownerRoot: string): Promise<string | undefined> {

@@ -38,6 +38,9 @@ const productionProject = 'lingxi-5e4b2';
 const firebaseProject = app.options.projectId ?? process.env.GCLOUD_PROJECT ?? productionProject;
 const inboxStaging = firebaseProject === inboxStageProject;
 if (inboxStaging) setGlobalOptions({ cpu: 'gcf_gen1', concurrency: 1 });
+// Triggers, task workers and schedules take a fractional CPU, one event per instance. The region allows 20 vCPU in all, and
+// every warm instance holds its CPU: at a full vCPU each, these idle instances alone filled it and new revisions could not start.
+const background = { cpu: 'gcf_gen1', concurrency: 1 };
 const datasetStaging = /^lingxi-dataset-v2-stg-[a-z0-9]+$/u.test(firebaseProject);
 const browserOrigins = [
   ...(firebaseProject === productionProject ? ['https://lingxios.net'] : []),
@@ -96,12 +99,12 @@ const friendsStore = new FriendsStore(teamsDb, Date.now, { auth: getAuth(app),
   notificationsStartAt,
   notify: friendNotifier({ db: teamsDb, pushStore, messaging: getMessaging(app) }) });
 
-export const prunePushRegistrations = onSchedule({ schedule: 'every 24 hours', timeZone: 'Etc/UTC',
+export const prunePushRegistrations = onSchedule({ ...background, schedule: 'every 24 hours', timeZone: 'Etc/UTC',
   region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1,
   serviceAccount: pushServiceAccount, retryCount: 3 }, () => waitForWork([pushStore.prune(), friendsStore.prune()]));
 
-export const pruneTeamUploads = onSchedule({ schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
-  region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1, concurrency: 1,
+export const pruneTeamUploads = onSchedule({ ...background, schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
+  region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1,
   serviceAccount: pushServiceAccount, retryCount: 3 }, async () => { await sweepUploads(teamsDb); });
 
 const renderOrigin = process.env.LINGXI_DATASET_RENDER_ORIGIN;
@@ -115,7 +118,7 @@ function loadTeamDataset() {
     createTeamDatasetRuntime({ app, db: teamsDb, verifyToken, renderOrigin,
       renderSecret: renderKey && (() => renderKey.value()) }));
 }
-export const pruneTeamVisualizations = onSchedule({ schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
+export const pruneTeamVisualizations = onSchedule({ ...background, schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
   region: 'us-central1', memory: '256MiB', timeoutSeconds: 240, maxInstances: 1,
   serviceAccount: pushServiceAccount }, async () => { await (await loadTeamDataset()).visualizations?.sweep(); });
 // Reuses an existing service identity. Default-database IAM and token-signing
@@ -159,6 +162,7 @@ const heldReplies = new HeldReplyJobs({ db: teamsDb, enqueue, notificationsStart
 const replyRounds = new ReplyRoundJobs({ db: teamsDb, enqueue });
 const jobs = new InboxJobs(inbox, delivery, enqueue, heldReplies, replyRounds);
 const triggerOpts = {
+  ...background,
   database: '(default)',
   region: 'us-central1',
   memory: '256MiB',
@@ -168,6 +172,7 @@ const triggerOpts = {
   retry: true
 };
 const inboxWorkerOpts = {
+  ...background,
   region: 'us-central1',
   memory: '512MiB',
   timeoutSeconds: 540,
@@ -295,7 +300,7 @@ export const onHostedBotAudienceCleanup = onDocumentWritten(
     if (page) return new HostedBotServices(teamsDb).sweepPage(teamsDb.doc(`services/${event.params.serviceId}`), page);
   });
 export const sweepTeamMembershipCleanups = onSchedule({
-  schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
+  ...background, schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
   memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3,
 }, async () => {
   const result = await reconcileTeamMembershipCleanups(teamsDb);
@@ -344,14 +349,14 @@ export const onNotificationOfferRemoved = onDocumentWritten({
   return retireRemovedInvitation(teamsDb, e.params.uid, e.params.offerId, previous.version, Date.now());
 });
 export const pruneNotifications = onSchedule({
-  schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
+  ...background, schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
   memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3
 }, async e => {
   const cutoff = Date.parse(e.scheduleTime);
   await waitForWork(['history', 'pending'].map(sweep => jobs.queueNotificationSweep(sweep, cutoff)));
 });
 export const sweepInboxWork = onSchedule({
-  schedule: '* * * * *', timeZone: 'Etc/UTC', region: 'us-central1',
+  ...background, schedule: '* * * * *', timeZone: 'Etc/UTC', region: 'us-central1',
   memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3
 }, e => scheduleInboxRecovery(enqueue, Date.parse(e.scheduleTime)));
 
@@ -412,7 +417,7 @@ export const onInboxTeamPolicy = scopePolicyTrigger('teams', 'team');
 // need no per-friend listener. The document paths name the pair chat itself, so ordinary Team conversations never invoke
 // these; the handlers still check the team (docs/FRIENDS.md). Idempotent, monotonic updates allow event retry.
 const friendChat = `teams/{teamId}/conversations/${PAIR_CONVERSATION_ID}`;
-const friendTrigger = { retry: true, database: '(default)', region: 'us-central1', memory: '256MiB', maxInstances: 2, serviceAccount: pushServiceAccount };
+const friendTrigger = { ...background, retry: true, database: '(default)', region: 'us-central1', memory: '256MiB', maxInstances: 2, serviceAccount: pushServiceAccount };
 export const onFriendChatUpdated = onDocumentUpdated({ document: friendChat, ...friendTrigger },
   event => mirrorFriendChat({ db: getFirestore(app), teamId: event.params.teamId, conversationId: PAIR_CONVERSATION_ID, after: event.data?.after.data() }));
 export const onFriendChatRead = onDocumentWritten({ document: `${friendChat}/reads/{uid}`, ...friendTrigger },

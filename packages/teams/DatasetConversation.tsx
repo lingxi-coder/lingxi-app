@@ -152,7 +152,13 @@ export function DatasetShareForm({ api, resource, destination, generation, chann
       const result = await api.datasets!<{ status: 'published' | 'building' }>({ ...next });
       if (current !== sequence.current) return;
       if (result.status === 'published') { setIntent(undefined); onPublished(); }
-    } catch (failure) { if (current === sequence.current) setError(codeOf(failure)); }
+    } catch (failure) {
+      if (current !== sequence.current) return;
+      const code = codeOf(failure);
+      setError(code);
+      // Only an unknown outcome keeps the operation for an idempotent retry; a refusal ends it and unlocks the form.
+      if (code !== 'DATA_UNAVAILABLE' && code !== 'SERVICE_UNAVAILABLE') setIntent(undefined);
+    }
     finally { if (current === sequence.current) setBusy(false); }
   }
 

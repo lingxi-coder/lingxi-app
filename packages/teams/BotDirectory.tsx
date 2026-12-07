@@ -115,14 +115,20 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
   };
   const deleteBot = async () => {
     if (!deleting) return;
-    const { bot, commandId } = deleting;
+    const { commandId } = deleting;
+    // The Bot as the directory shows it now: a refresh after a conflict carries its new revision.
+    const bot = bots.find(value => value.sharedBotId === deleting.bot.sharedBotId) ?? deleting.bot;
     setDeleteError('');
     try {
       await api.messages(executionCommand({ teamId: team.id, generation: team.generation }, 'deleteSharedBot',
         { sharedBotId: bot.sharedBotId, expectedRevision: bot.revision }, commandId));
     } catch (error) {
       setDeleteError(messageErrorText(error instanceof Error ? error.message : 'UNKNOWN', locale));
-      if (error instanceof Error && error.message === 'BOT_REVISION_CONFLICT') await onChanged();
+      if (error instanceof Error && error.message === 'BOT_REVISION_CONFLICT') {
+        // The refused command is spent; the next confirmation is a new one, against the refreshed revision.
+        setDeleting(current => current && { ...current, commandId: crypto.randomUUID() });
+        await onChanged();
+      }
       return;
     }
     setDeleted(previous => [...previous, bot]);
@@ -285,7 +291,12 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
       description={t('teams_bot_stop_detail')} onClose={() => setPausing(undefined)}>
       {errorNotice}
       <div className="tw-dialog-actions"><button type="button" data-autofocus onClick={() => setPausing(undefined)}>{t('common_cancel')}</button>
-        <button disabled={busy} className="tw-danger-btn" onClick={() => void attempt(async () => { await api.messages(executionCommand({ teamId: team.id, generation: team.generation }, 'pauseSharedBot', { sharedBotId: pausing.sharedBotId, expectedRevision: pausing.revision })); setPausing(undefined); await onChanged(); })}>{t('friends_share_bot_stop')}</button></div></Dialog> : null}
+        <button disabled={busy} className="tw-danger-btn" onClick={() => void attempt(async () => {
+          // The current revision, not the one the dialog opened with: a conflict refreshes the directory for the next try.
+          const bot = bots.find(value => value.sharedBotId === pausing.sharedBotId) ?? pausing;
+          try { await api.messages(executionCommand({ teamId: team.id, generation: team.generation }, 'pauseSharedBot', { sharedBotId: bot.sharedBotId, expectedRevision: bot.revision })); }
+          catch (error) { if (error instanceof Error && error.message === 'BOT_REVISION_CONFLICT') await onChanged(); throw error; }
+          setPausing(undefined); await onChanged(); })}>{t('friends_share_bot_stop')}</button></div></Dialog> : null}
     {deleting ? <Dialog title={t('tw_bot_delete_title_fmt', deleting.bot.name)} role="alertdialog"
       description={t('tw_bot_delete_detail')} onClose={() => { if (!busy) setDeleting(undefined); }}>
       {deleteError ? <p role="alert" className="tw-error">{deleteError}</p> : null}

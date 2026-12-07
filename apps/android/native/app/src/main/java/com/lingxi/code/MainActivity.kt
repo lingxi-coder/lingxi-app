@@ -42,9 +42,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lingxi.code.account.AccountViewModel
 import com.lingxi.code.cron.CronAlarmScheduler
 import com.lingxi.code.onboarding.SetupWizardOverlay
 import com.lingxi.code.settings.SettingsRoutes
@@ -268,6 +270,7 @@ class MainActivity : ComponentActivity() {
             val settingsStore: SettingsStore =
                 viewModel(factory = SettingsStore.factory(applicationContext))
             val settingsState by settingsStore.state.collectAsState()
+            val account by viewModel<AccountViewModel>().state.collectAsStateWithLifecycle()
             val canonicalLinks by linkInbox.links.collectAsState()
             val activityLifecycle by lifecycle.currentStateFlow.collectAsState()
             val requestedConversationLaunch by pendingConversationLaunch.collectAsState()
@@ -623,6 +626,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                     MainTabShell(
                         state = tabState,
+                        account = account.user,
                         messagesAtRoot = inboxOpen,
                         onMessages = ::showMessages,
                         chatsBadge = inbox.badge,

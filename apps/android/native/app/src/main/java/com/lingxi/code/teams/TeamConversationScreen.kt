@@ -166,8 +166,10 @@ internal fun TeamConversationScreen(
     var showBotScope by remember(conversationId) { mutableStateOf(false) }
     var triageBot by remember(conversationId, team.generation) { mutableStateOf<TeamBotCard?>(null) }
     val online = !messaging.offline
+    val scheduleDestination = conversation?.chatScheduleScope(uid)?.takeUnless { messaging.revoked }
+    var scheduleLink by remember(uid, team.id, team.generation, scheduleDestination) { mutableStateOf<String?>(null) }
     val visible = com.lingxi.code.inbox.inboxSurfaceVisible(covered || showDetails || manageChannel || showBotScope || triageBot != null ||
-        recalling != null || messaging.artifact != null)
+        recalling != null || messaging.artifact != null || scheduleLink != null)
     com.lingxi.code.inbox.InboxPresence(workspace.inbox, inboxRef.takeIf { visible && conversation != null && !messaging.revoked })
     LaunchedEffect(inboxRef, conversation?.kind) {
         if (conversation?.kind == "channel") workspace.inbox.prime(inboxRef)
@@ -222,6 +224,7 @@ internal fun TeamConversationScreen(
                 onMarkRead = if (friend == null && conversation != null && hasUnread && online) {
                     { workspace.messagingModel.markRead(conversation.id, conversation.lastSeq) }
                 } else null,
+                onSchedules = if (scheduleDestination != null) ({ scheduleLink = "" }) else null,
             )
         }
 
@@ -232,9 +235,15 @@ internal fun TeamConversationScreen(
             else -> ConversationBody(workspace, uid, team, teams, messaging, conversation, label, members, strings, online,
                 inboxRow, directoryRead, inboxRows.dmReceipts, onRecall = { recalling = it }, modifier = Modifier.weight(1f),
                 disclosure = friend == null, foreground = visible && !messaging.revoked,
-                notificationMessage = notificationMessage, onNotificationMessageHandled = onNotificationMessageHandled)
+                notificationMessage = notificationMessage, onNotificationMessageHandled = onNotificationMessageHandled,
+                onScheduleLink = if (scheduleDestination != null) ({ scheduleLink = it }) else null)
         }
     }
+
+    if (scheduleLink != null && scheduleDestination != null) ChatSchedulesDialog(
+        workspace.messagingModel, scheduleDestination, scheduleLink.orEmpty().takeIf { it.isNotEmpty() }, bots,
+        onClose = { scheduleLink = null },
+    )
 
     // The auto-reply switches wait for their own change: until the listener brings the next revision, another toggle would send the old one and conflict.
     var autoReplySent by remember(conversation?.id) { mutableStateOf<Long?>(null) }
@@ -357,7 +366,7 @@ private fun ConversationBody(
     label: String, members: List<TeamMember>, strings: TeamsListStrings, online: Boolean,
     inboxRow: com.lingxi.code.inbox.InboxItem?, directoryRead: TeamDirectoryRead?, dmReceipts: Boolean, onRecall: (TeamMessage) -> Unit, modifier: Modifier,
     disclosure: Boolean = true, foreground: Boolean, notificationMessage: String?,
-    onNotificationMessageHandled: () -> Unit,
+    onNotificationMessageHandled: () -> Unit, onScheduleLink: ((String) -> Unit)?,
 ) {
     val conversationId = conversation.id
     val cache = messaging.cache
@@ -813,6 +822,12 @@ private fun ConversationBody(
                                 onDecideWait = { waitId, taskId, approve, ids -> workspace.messagingModel.decideWait(waitId, taskId, approve, ids) },
                                 held = held,
                             )
+                            val scheduleId = item.message.chatScheduleId.takeIf { !item.message.recalled && item.message.authorKind == "shared_bot" }
+                            if (scheduleId != null && onScheduleLink != null) {
+                                TextButton(onClick = { onScheduleLink(scheduleId) }, modifier = Modifier.testTag("teams.schedule.receipt.$scheduleId")) {
+                                    Text(stringResource(R.string.teams_chat_schedule_open))
+                                }
+                            }
                             if (postId == null && item.message.channelPost) {
                                 TextButton(onClick = { showPost(item.message.id) }) { Text(stringResource(R.string.teams_settings_channel_open_thread)) }
                             }
@@ -974,6 +989,7 @@ private fun MessageCell(
     val copy = stringResource(R.string.chat_message_copy)
     // A decision on a Bot's request is not text to rewrite or take back.
     val editable = canAct && own && message.kind == "text" && message.decision == null
+    val canEditText = editable && message.visualization == null && !(message.waitId != null && message.artifactId != null)
     val request = message.approvalRequest
     // The service writes an approval request and the reply to it in English; they are shown in the viewer's language.
     val body = when {
@@ -1017,7 +1033,7 @@ private fun MessageCell(
                             if (canAct) customActions = buildList {
                                 add(CustomAccessibilityAction(reply) { onReply(message); true })
                                 if (editable) {
-                                    if (message.visualization == null) add(CustomAccessibilityAction(edit) { onEdit(message); true })
+                                    if (canEditText) add(CustomAccessibilityAction(edit) { onEdit(message); true })
                                     add(CustomAccessibilityAction(recall) { onRecall(message); true })
                                 }
                                 if (message.text.isNotEmpty()) add(CustomAccessibilityAction(copy) { onCopy(message); true })
@@ -1120,7 +1136,9 @@ private fun MessageCell(
                     }
                     else TextButton(onClick = { onRefreshTask(taskId) }) { Text(stringResource(R.string.teams_task_view)) }
                 }
-                if (taskIds.isEmpty()) message.artifactId?.let { id -> TextButton(onClick = { onArtifact(id) }) { Text(stringResource(R.string.teams_artifact_open)) } }
+                message.artifactId?.takeUnless { id -> taskIds.any { tasksById[it]?.artifactId == id } }?.let { id ->
+                    TextButton(onClick = { onArtifact(id) }) { Text(stringResource(R.string.teams_artifact_open)) }
+                }
             }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -1128,7 +1146,7 @@ private fun MessageCell(
                 DropdownMenuItem(text = { Text(reply) }, onClick = { menu = false; onReply(message) })
             }
             if (editable) {
-                if (message.visualization == null) DropdownMenuItem(text = { Text(edit) }, onClick = { menu = false; onEdit(message) })
+                if (canEditText) DropdownMenuItem(text = { Text(edit) }, onClick = { menu = false; onEdit(message) })
                 DropdownMenuItem(text = { Text(recall, color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; onRecall(message) })
             }
             if (message.text.isNotEmpty()) DropdownMenuItem(text = { Text(copy) }, onClick = { menu = false; onCopy(message) })

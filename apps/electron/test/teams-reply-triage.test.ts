@@ -268,3 +268,9 @@ test('reply triage: the cooldown asks for older messages only when the ones read
   assert.equal(cooldownUnseen(read([message(0, 'Here.', botAuthor, { createdAt: BASE - 900_000 }), ...busy]), true), false, 'one older than the window: covered');
   assert.equal(cooldownUnseen({ ...read(busy), messageId: 'message_missing' }, true), false);
 });
+
+test('DM triage recognizes direct requests to manage recurring work across languages', async () => {
+  const seen: DecisionInput[] = [];
+  await judge([message(1, '每天九点总结这个聊天')], answering(0.9,seen), 'bot_dm');
+  assert.match(seen[0]!.questions.reply.instructions, /in any language to set up or manage recurring work/u);
+});

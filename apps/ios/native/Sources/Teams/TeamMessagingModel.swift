@@ -3,7 +3,10 @@ import FirebaseFirestore
 import Foundation
 import Observation
 
-private struct TeamBotList: Decodable { let bots: [TeamBotCard] }
+private struct TeamBotList: Decodable {
+    let bots: [TeamBotCard]
+    let nextCursor: String?
+}
 private struct TeamBotAck: Decodable {}
 private struct TeamUploadedPartsAck: Decodable { let index: Int }
 private struct TeamTaskList: Decodable, Sendable { let tasks: [TeamTask]; let next: String? }
@@ -155,7 +158,7 @@ final class TeamMessagingModel {
 
     static let conversationFields: Set<String> = ["kind", "title", "participants", "lastSeq", "lastChangeSeq", "lastMessage", "sharedBotId", "autoReply", "botScopes",
                                                    "memberUids", "description", "channelGrants", "posting", "channelMemberGenerations", "inviteRevision", "applicationRevision"]
-    private static let messageFields: Set<String> = ["seq", "author", "kind", "text", "replyTo", "createdAt", "editedAt", "recalled", "changeSeq", "changeId", "mentions", "mentionEntities", "formats", "targets", "taskId", "taskIds", "artifactId", "waitId", "approval", "decision", "resourceRef", "resourceGrant", "visualization", "attachments", "readFiles", "channelPost", "postId", "postStats"]
+    private static let messageFields: Set<String> = ["seq", "author", "kind", "text", "replyTo", "createdAt", "editedAt", "recalled", "changeSeq", "changeId", "mentions", "mentionEntities", "formats", "targets", "taskId", "taskIds", "artifactId", "waitId", "approval", "decision", "resourceRef", "resourceGrant", "visualization", "attachments", "readFiles", "channelPost", "postId", "postStats", "chatScheduleId"]
     private var deniedThreads: [String: Int] = [:]
     @ObservationIgnored var onThreadDenied: ((String) -> Void)?
     private(set) var cache: TeamMessageProjection?
@@ -205,6 +208,7 @@ final class TeamMessagingModel {
     @ObservationIgnored private var historyUpdates: [String: TeamMessage] = [:]
     @ObservationIgnored private var consumedChanges: (conversation: String, sequence: Int)?
     @ObservationIgnored private var selectedRevision = 0
+    @ObservationIgnored private var chatScheduleCommands = TeamChatScheduleCommands()
     private(set) var loadingOlder = false
     private(set) var hasOlderMessages = false
     private static let messagePageSize = 50
@@ -467,6 +471,7 @@ final class TeamMessagingModel {
     }
     func stop() {
         active = false; viewing = false; lifecycle += 1; task?.cancel(); retry?.cancel(); deadline?.cancel(); deadline = nil; task = nil; retry = nil
+        chatScheduleCommands = TeamChatScheduleCommands()
         listenerRetryTask?.cancel(); listenerRetryTask = nil; listenerRetry.reset()
         pictures.removeAll()
         indexedDirectory = nil; indexedTasks = nil; indexedTranscript = nil; indexedDestinations = nil
@@ -777,7 +782,21 @@ final class TeamMessagingModel {
                 guard viewing else { return }
                 if botsDirty {
                     botsDirty = false
-                    do { let cards: TeamBotList = try await execute("listSharedBots", payload: [:], life: life); bots = TeamBotMemberRules.validatedCards(cards.bots, previous: bots, now: Date().timeIntervalSince1970 * 1000); botsLoaded = true; botsUnverified = false }
+                    do {
+                        var cards: [TeamBotCard] = []
+                        var after: String?
+                        repeat {
+                            let page: TeamBotList = try await execute("listSharedBots", payload: after.map { ["after": $0] } ?? [:], life: life)
+                            guard page.bots.count <= 100,
+                                  page.nextCursor.map({ next in next == page.bots.last?.sharedBotId && (after.map { next > $0 } ?? true) }) ?? true
+                            else { throw TeamMessageFailure(code: "INVALID_DATA") }
+                            cards.append(contentsOf: page.bots)
+                            after = page.nextCursor
+                        } while after != nil
+                        bots = TeamBotMemberRules.validatedCards(cards, previous: bots, now: Date().timeIntervalSince1970 * 1000)
+                        botsLoaded = true
+                        botsUnverified = false
+                    }
                     catch { botsDirty = true; botsUnverified = true; throw error }
                 }
                 if artifactNeedsValidation {
@@ -954,6 +973,81 @@ final class TeamMessagingModel {
         let result: TeamTaskOperations = try await execute("listOperations", payload: ["taskId": taskId], life: lifecycle)
         return result.operations
     }
+
+    func listChatSchedules(conversationId: String, channelGeneration: Int?, after: String?) async throws -> TeamChatSchedulesResult {
+        let result = try await readChatSchedules(conversationId: conversationId, channelGeneration: channelGeneration, after: after)
+        guard result.schedules.count <= TeamChatSchedulesResult.pageSize,
+              Set(result.schedules.map(\.id)).count == result.schedules.count,
+              result.nextCursor.map({ $0 != after && TeamChatSchedulesResult.validCursor($0) }) ?? true else {
+            throw TeamMessageFailure(code: "INVALID_DATA")
+        }
+        return result
+    }
+
+    func chatSchedule(_ id: String, conversationId: String, channelGeneration: Int?) async throws -> TeamChatSchedule? {
+        let result = try await readChatSchedules(conversationId: conversationId, channelGeneration: channelGeneration, scheduleId: id)
+        guard result.nextCursor == nil, result.schedules.count <= 1,
+              result.schedules.allSatisfy({ $0.isDetail(id: id, conversationId: conversationId) })
+        else { throw TeamMessageFailure(code: "INVALID_DATA") }
+        return result.schedules.first
+    }
+
+    private func readChatSchedules(conversationId: String, channelGeneration: Int?, after: String? = nil,
+                                   scheduleId: String? = nil) async throws -> TeamChatSchedulesResult {
+        let revision = selectedRevision
+        var payload = try chatSchedulePayload(conversationId, channelGeneration: channelGeneration, revision: revision)
+        payload["after"] = after
+        payload["scheduleId"] = scheduleId
+        if scheduleId == nil { payload["summary"] = true }
+        let result: TeamChatSchedulesResult = try await execute("listChatSchedules", payload: payload, life: lifecycle,
+                                                               sourceConversation: conversationId)
+        _ = try chatSchedulePayload(conversationId, channelGeneration: channelGeneration, revision: revision)
+        guard result.schedules.allSatisfy({ $0.conversationId == conversationId }) else { throw TeamMessageFailure(code: "INVALID_DATA") }
+        return result
+    }
+
+    func changeChatSchedule(_ schedule: TeamChatSchedule, action: TeamChatScheduleChange, changes: [String: String],
+                            channelGeneration: Int?) async throws -> TeamChatSchedule {
+        let revision = selectedRevision
+        var payload = try chatSchedulePayload(schedule.conversationId, channelGeneration: channelGeneration, revision: revision)
+        let life = lifecycle
+        let fields = changes.filter { ["title", "prompt", "cron", "timeZone"].contains($0.key) }
+        let change = TeamChatScheduleCommands.Change(conversationId: schedule.conversationId, channelGeneration: channelGeneration,
+                                                     scheduleId: schedule.id, revision: schedule.revision, action: action, fields: fields)
+        let commandId = chatScheduleCommands.id(for: change)
+        payload["scheduleId"] = schedule.id
+        payload["expectedRevision"] = schedule.revision
+        payload["action"] = action.rawValue
+        for (key, value) in fields { payload[key] = value }
+        do {
+            let result: TeamChatScheduleResult = try await execute("changeChatSchedule", payload: payload, commandId: commandId, life: life,
+                                                                  sourceConversation: schedule.conversationId)
+            guard result.schedule.isDetail(id: schedule.id, conversationId: schedule.conversationId, afterRevision: schedule.revision) else {
+                throw TeamMessageFailure(code: "INVALID_DATA")
+            }
+            chatScheduleCommands.resolve(change, id: commandId)
+            _ = try chatSchedulePayload(schedule.conversationId, channelGeneration: channelGeneration, revision: revision)
+            return result.schedule
+        } catch {
+            // A dropped response, malformed acknowledgement or server error may follow a committed change.
+            if life == lifecycle, let failure = error as? TeamMessageFailure,
+               (400..<500).contains(failure.statusCode ?? 0), failure.code != "SERVICE_UNAVAILABLE" {
+                chatScheduleCommands.resolve(change, id: commandId)
+            }
+            throw error
+        }
+    }
+
+    private func chatSchedulePayload(_ id: String, channelGeneration: Int?, revision: Int) throws -> [String: Any] {
+        guard admitsThread(id, revision: revision) else { throw CancellationError() }
+        guard let conversation = cache?.conversations.first(where: { $0.id == id }), TeamChatSchedule.supports(kind: conversation.kind),
+              conversation.participants.contains("user:\(uid)") else { throw TeamMessageFailure(code: "SCHEDULE_MANAGEMENT_DENIED") }
+        let current = try writingChannelGeneration(id)
+        guard current == channelGeneration else { throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP") }
+        var payload: [String: Any] = ["conversationId": id]
+        payload["channelGeneration"] = channelGeneration
+        return payload
+    }
     /// The maintainer states what happened to an action nobody could verify. The task is read again either way: a refusal often means it has moved.
     func resolveOperation(_ taskId: String, operationId: String, happened: Bool) async throws {
         do { let _: TeamOperationResolved = try await execute("resolveOperation", payload: ["taskId": taskId, "operationId": operationId, "resolution": happened ? "succeeded" : "failed"], life: lifecycle) }
@@ -1077,6 +1171,9 @@ final class TeamMessagingModel {
             throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP")
         }
         let resolvedTargets = operation == "create" ? conversation.map { Array(TeamBotSelection.targets(in: $0, selected: Set(targets))).sorted() } : nil
+        let timeZone = resolvedTargets.flatMap { targets in
+            conversation.flatMap { TeamChatSchedule.submitTimeZone(kind: $0.kind, targets: targets) }
+        }
         // A group or channel still takes a message for a Bot whose Desktop is off (rule 6); a Bot DM does not.
         if let blocked = TeamBotMemberRules.blockedAvailability(targets: Set(resolvedTargets ?? []), cards: bots, operation: operation, waitsForHost: conversation.map { $0.kind != "bot_dm" } ?? false) {
             throw TeamMessageFailure(code: blocked == .quota_exhausted ? "REQUEST_QUOTA_EXCEEDED" : "HOST_UNAVAILABLE")
@@ -1086,7 +1183,8 @@ final class TeamMessagingModel {
                                        attachments: carries ? files.map(\.uploadId) : nil, attachmentNames: carries ? files.map(\.name) : nil, mentionEntities: mentionEntities,
                                        formats: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : formats,
                                        channelMode: channelMode, channelGeneration: admission, channelModeCaptured: operation == "create",
-                                       recoveryFiles: carries ? files.map { .init(uploadId: $0.uploadId, name: $0.name, mime: $0.mime) } : nil)
+                                       recoveryFiles: carries ? files.map { .init(uploadId: $0.uploadId, name: $0.name, mime: $0.mime) } : nil,
+                                       timeZone: timeZone)
         try await commit { $0.outbox.append(intent) }; refresh()
     }
     func confirmChannelRetry(_ id: String, mode: String) async throws {
@@ -1412,13 +1510,15 @@ final class TeamMessagingModel {
         retryDelay = min(30, retryDelay * 2)
         retry = Task { [weak self] in do { try await Task.sleep(for: .seconds(delay)); self?.refresh() } catch {} }
     }
-    private func execute<T: Decodable>(_ action: String, payload: [String: Any], commandId: String = UUID().uuidString, life: Int, timeout: TimeInterval = 20) async throws -> T {
-        try await call(["schemaVersion": 1, "commandId": commandId, "action": action, "payload": payload], life: life, timeout: timeout)
+    private func execute<T: Decodable>(_ action: String, payload: [String: Any], commandId: String = UUID().uuidString, life: Int,
+                                       timeout: TimeInterval = 20, sourceConversation: String? = nil) async throws -> T {
+        try await call(["schemaVersion": 1, "commandId": commandId, "action": action, "payload": payload], life: life, timeout: timeout,
+                       sourceConversation: sourceConversation)
     }
-    private func call<T: Decodable>(_ body: [String: Any], life: Int, timeout: TimeInterval = 20) async throws -> T {
+    private func call<T: Decodable>(_ body: [String: Any], life: Int, timeout: TimeInterval = 20, sourceConversation: String? = nil) async throws -> T {
         let revision = selectedRevision
         do {
-            return try JSONDecoder().decode(T.self, from: await response(body, life: life, timeout: timeout))
+            return try JSONDecoder().decode(T.self, from: await response(body, life: life, timeout: timeout, sourceConversation: sourceConversation))
         } catch let failure as TeamMessageFailure where failure.code == "CONVERSATION_REQUIRED" {
             let payload = (body["payload"] as? [String: Any]) ?? body
             if life == lifecycle, revision == selectedRevision, body["action"] as? String != "createConversation",
@@ -1522,7 +1622,10 @@ final class TeamMessagingModel {
         let token = try await user.getIDToken()
         try checkSession(life)
         let selectedSource = sourceConversation ?? dataConversation
-        if let selectedSource, selectedSource != selected || dataSelection != selectedRevision { throw TeamMessageFailure(code: "CONVERSATION_REQUIRED") }
+        if let selectedSource, selectedSource != selected || dataSelection != selectedRevision {
+            if dataConversation == nil { throw CancellationError() }
+            throw TeamMessageFailure(code: "CONVERSATION_REQUIRED")
+        }
         let endpoint = dataConversation == nil ? apiRoot : apiRoot.deletingLastPathComponent().appendingPathComponent(
             visualization ? "visualizations" : "datasets")
         var request = URLRequest(url: endpoint)
@@ -1531,12 +1634,15 @@ final class TeamMessagingModel {
         request.httpBody = try prepare()
         let (data, response) = try await session.data(for: request)
         try checkSession(life)
-        if let selectedSource, selectedSource != selected || dataSelection != selectedRevision { throw TeamMessageFailure(code: "CONVERSATION_REQUIRED") }
+        if let selectedSource, selectedSource != selected || dataSelection != selectedRevision {
+            if dataConversation == nil { throw CancellationError() }
+            throw TeamMessageFailure(code: "CONVERSATION_REQUIRED")
+        }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             let code = (object?["error"] as? [String: Any])?["code"] as? String ?? "SERVICE_UNAVAILABLE"
             if TeamsErrors.isMembershipLoss(code) { invalidate() }
-            throw TeamMessageFailure(code: code)
+            throw TeamMessageFailure(code: code, statusCode: (response as? HTTPURLResponse)?.statusCode)
         }
         return data
     }

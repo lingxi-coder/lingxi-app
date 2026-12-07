@@ -192,7 +192,9 @@ private struct HostedServiceSessionView: View {
                             }
                             ForEach(model.messages) { message in
                                 let messageID = message.notificationObservationID(viewer: model.viewer)
-                                HostedServiceMessageCell(message: message, service: service)
+                                HostedServiceMessageCell(message: message, service: service, canReadArtifact: !model.busy) { artifactId in
+                                    Task { await model.openArtifact(artifactId) }
+                                }
                                     .onInboxExposure { exposed in
                                         if exposed { visibleMessages.insert(message.id) }
                                         else { visibleMessages.remove(message.id) }
@@ -284,6 +286,9 @@ private struct HostedServiceSessionView: View {
                 }
             }
             .sheet(isPresented: $reporting) { HostedServiceReportSheet(model: model) }
+            .sheet(item: $model.artifact) { artifact in
+                TeamArtifactViewer(artifact: artifact, model: nil, members: []) { model.artifact = nil }
+            }
             .alert(Text("services_leave_title \(service.name)"), isPresented: $leaving) {
                 Button("common_cancel", role: .cancel) {}
                 Button("services_leave", role: .destructive) { Task { _ = await model.leave() } }
@@ -403,6 +408,8 @@ private struct HostedServiceMessageCell: View {
     @Environment(\.locale) private var locale
     let message: TeamMessage
     let service: HostedServiceView
+    let canReadArtifact: Bool
+    let onArtifact: (String) -> Void
 
     var body: some View {
         let bot = message.author.kind != "user", recalled = message.recalled == true
@@ -428,6 +435,13 @@ private struct HostedServiceMessageCell: View {
                     AIText(markdown: message.text).teamBotLinkPolicy()
                 } else {
                     Text(message.text).textSelection(.enabled)
+                }
+                if bot, !recalled, let artifactId = message.artifactId {
+                    Button { onArtifact(artifactId) } label: {
+                        Label("teams_artifact_open", systemImage: "doc.text").font(.footnote).minimumHitTarget(minWidth: 0, alignment: .leading)
+                    }
+                    .disabled(!canReadArtifact)
+                    .accessibilityIdentifier("services.artifact.open.\(message.id)")
                 }
             }
             .padding(.horizontal, bot ? 0 : 12).padding(.vertical, bot ? 0 : 8)

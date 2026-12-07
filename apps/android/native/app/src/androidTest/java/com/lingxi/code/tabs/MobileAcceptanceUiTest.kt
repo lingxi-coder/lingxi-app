@@ -23,10 +23,12 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
@@ -59,7 +61,7 @@ class MobileAcceptanceUiTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private data class Case(val locale: String, val fontScale: Float, val width: Int, val dark: Boolean)
     private val labels = listOf(R.string.inbox_title, R.string.drawer_entry_projects, R.string.teams_title, R.string.friends_title,
-        R.string.drawer_remote_controllers, R.string.drawer_cron, R.string.drawer_notification, R.string.settings_title_main)
+        R.string.drawer_remote_controllers, R.string.settings_title_cron, R.string.notifications_title, R.string.settings_title_main)
 
     @Test fun fiveLocalesKeepAllDrawerLabelsReadableAtDefaultAndLargestText() {
         var current by mutableStateOf(Case("en", 1f, 320, false))
@@ -77,8 +79,8 @@ class MobileAcceptanceUiTest {
                     key(current) {
                         Box(Modifier.requiredSize(current.width.dp, 900.dp)) {
                             MainTabShell(rememberTabShellState(), false,
-                                chats = { MainDrawerButton() }, settings = { Text("fixture") },
-                                bots = { MainDrawerButton() }, teams = { Text("fixture") },
+                                chats = { MainDrawerTitle(localized.getString(AppTab.Chats.titleRes)) }, settings = { Text("fixture") },
+                                bots = { MainDrawerTitle(localized.getString(AppTab.Bots.titleRes)) }, teams = { Text("fixture") },
                                 botsBadge = MutableStateFlow(0), teamsBadge = MutableStateFlow(ConversationUnread(0)))
                         }
                     }
@@ -101,7 +103,7 @@ class MobileAcceptanceUiTest {
                 for (id in labels) {
                     val label = context.getString(id)
                     val layouts = mutableListOf<TextLayoutResult>()
-                    rule.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                    rule.onNode(hasAnyAncestor(hasTestTag("navigation.drawer")) and hasText(label), useUnmergedTree = true).assertIsDisplayed()
                         .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
                     // MultiParagraph retains available width when Text shrinks to intrinsic width.
                     // Check actual line extents and ellipsis, rather than didOverflowWidth.
@@ -137,8 +139,8 @@ class MobileAcceptanceUiTest {
         rule.setContent {
             LingXiTheme {
                 MainTabShell(rememberTabShellState(), false,
-                    chats = { MainDrawerButton() }, settings = { Text("fixture") },
-                    bots = { MainDrawerButton() }, teams = { Text("fixture") },
+                    chats = { MainDrawerTitle(rule.activity.getString(AppTab.Chats.titleRes)) }, settings = { Text("fixture") },
+                    bots = { MainDrawerTitle(rule.activity.getString(AppTab.Bots.titleRes)) }, teams = { Text("fixture") },
                     botsBadge = MutableStateFlow(125), teamsBadge = MutableStateFlow(ConversationUnread(3)))
             }
         }

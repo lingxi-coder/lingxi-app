@@ -31,7 +31,7 @@ struct CronRootView: View {
             } else if let route = repository.routePath.last {
                 destination(route)
             } else {
-                taskList.navigationTitle(String(localized: "settings_title_cron"))
+                taskList
             }
         }
         .navigationBarBackButtonHidden()
@@ -62,9 +62,8 @@ struct CronRootView: View {
 
     private var taskList: some View {
         CronListView(repository: repository)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { MainDrawerButton() }
-            }
+            .navigationTitle(AppTab.cron.title)
+            .mainDrawerToolbar(.cron)
     }
 
     @ViewBuilder

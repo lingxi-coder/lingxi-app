@@ -7,6 +7,7 @@ import { getMessaging } from 'firebase-admin/messaging';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onDocumentCreated, onDocumentUpdated, onDocumentWritten } from 'firebase-functions/v2/firestore';
+import { HostedBotServices } from './hosted-bot-service.mjs';
 import { getFunctions } from 'firebase-admin/functions';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import { info, warn } from 'firebase-functions/logger';
@@ -27,6 +28,8 @@ import { defineSecret } from 'firebase-functions/params';
 import { createPushHandler, PushStore } from './push.mjs';
 import { PAIR_CONVERSATION_ID, cleanTeamMembershipPage, createTeamsHandler, datasetBodyLimit, reconcileTeamMembershipCleanups, teamProfileBodyLimit, teamsHttpRequest, TeamsStore } from './teams.mjs';
 import { FriendsStore, friendNotifier } from './friends.mjs';
+import { SharedBotsStore } from './shared-bots.mjs';
+import { wakeChatSchedulesOnTaskChange } from './chat-schedules.mjs';
 import { sweepUploads } from './team-attachments.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
 
@@ -285,6 +288,12 @@ export const onTeamMembershipCleanup = onDocumentWritten(
     const job = event.data.after.data();
     if (job) return cleanTeamMembershipPage(teamsDb, event.params.teamId, event.params.uid, job.generation, job.page);
   });
+export const onHostedBotAudienceCleanup = onDocumentWritten(
+  { ...triggerOpts, document: 'services/{serviceId}/maintenance/audience', retry: true },
+  event => {
+    const page = event.data?.after.data();
+    if (page) return new HostedBotServices(teamsDb).sweepPage(teamsDb.doc(`services/${event.params.serviceId}`), page);
+  });
 export const sweepTeamMembershipCleanups = onSchedule({
   schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
   memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3,
@@ -304,6 +313,7 @@ const taskTrigger = (collection, kind) =>
     };
     const work = [jobs.run({ type: 'task', uid: task.requester.uid, ref, taskId: e.params.taskId })];
     const before = e.data.before.data(), after = e.data.after.data();
+    if (kind === 'team') work.push(wakeChatSchedulesOnTaskChange(teamsDb, e.params.sourceId, e.params.taskId, before, after, Date.now()));
     if (kind === 'team' && (becameHeld(before, after) ||
         (before?.state === 'awaiting_approval' && after?.state !== 'awaiting_approval')))
       work.push(heldReplies.held(e.params.sourceId, e.params.taskId, after?.heldAt ? after : before));

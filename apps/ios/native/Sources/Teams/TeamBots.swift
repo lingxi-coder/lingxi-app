@@ -328,6 +328,8 @@ struct TeamArtifact: Decodable, Equatable, Identifiable, Sendable {
     let revision: Int
     let digest: String
     let document: Document
+    var replyText: String? = nil
+    var readOnly: Bool? = nil
     /// The latest revision of this document; `revision` is older when an entry of the history is shown.
     let currentRevision: Int
     var id: String { artifactId }
@@ -397,7 +399,11 @@ enum TeamExecutionContract {
         }
         if let admission = payload["channelGeneration"], integer(admission, minimum: 1) == nil { try fail() }
         switch action {
-        case "listSharedBots": try shape([])
+        case "listSharedBots":
+            try shape([], ["after", "sharedBotId"])
+            if payload["after"] != nil { try id("after") }
+            if payload["sharedBotId"] != nil { try id("sharedBotId") }
+            guard payload["after"] == nil || payload["sharedBotId"] == nil else { try fail() }
         case "getTask": try shape(["taskId"]); try id("taskId")
         case "readArtifact":
             try shape(["artifactId"], ["revision"]); try id("artifactId")
@@ -465,13 +471,42 @@ enum TeamExecutionContract {
             // The scope is the whole narrowing or `null`; a key that is left out is not a lifted narrowing.
             try shape(["conversationId", "sharedBotId", "expectedRevision", "scope"]); try id("conversationId"); try id("sharedBotId")
             guard integer(payload["expectedRevision"], minimum: 0) != nil, TeamBotScopeRules.validNarrowing(payload["scope"]) else { try fail() }
+        case "listChatSchedules":
+            try shape(["conversationId"], ["channelGeneration", "after", "summary", "scheduleId"]); try id("conversationId")
+            if payload["scheduleId"] != nil {
+                try id("scheduleId")
+                guard payload["after"] == nil, payload["summary"] == nil else { try fail() }
+            }
+            if payload["after"] != nil {
+                guard let after = payload["after"] as? String, TeamChatSchedulesResult.validCursor(after) else { try fail() }
+            }
+            if let summary = payload["summary"] {
+                guard let flag = summary as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue else { try fail() }
+            }
+        case "changeChatSchedule":
+            let updates: Set<String> = ["title", "prompt", "cron", "timeZone"]
+            let change = payload["action"] as? String
+            let optional: Set<String> = ["channelGeneration"]
+            try shape(["conversationId", "scheduleId", "expectedRevision", "action"], change == "update" ? optional.union(updates) : optional)
+            try id("conversationId"); try id("scheduleId")
+            guard integer(payload["expectedRevision"], minimum: 1) != nil, let change,
+                  TeamChatScheduleChange(rawValue: change) != nil else { try fail() }
+            if change == "update" {
+                let supplied = updates.intersection(payload.keys)
+                let fields = Dictionary(uniqueKeysWithValues: supplied.compactMap { key in (payload[key] as? String).map { (key, $0) } })
+                guard supplied.count == fields.count, TeamChatScheduleEdit.valid(fields) else { try fail() }
+            }
         case "submit":
             // A message that asks Bots, carries files, or both.
-            try shape(["conversationId", "messageId", "changeId", "text", "targets"], ["replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration"])
+            try shape(["conversationId", "messageId", "changeId", "text", "targets"], ["replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration", "timeZone"])
             if let mode = payload["channelMode"] { guard let mode = mode as? String, ["chat", "posts"].contains(mode) else { try fail() } }
             for key in ["conversationId", "messageId", "changeId"] { try id(key) }
             let files = payload["attachments"] != nil
             try ids("targets", minimum: files ? 0 : 1)
+            if let zone = payload["timeZone"] {
+                guard let zone = zone as? String, TeamChatScheduleEdit.validTimeZone(zone),
+                      (payload["targets"] as? [String])?.isEmpty == false else { try fail() }
+            }
             if files { try ids("attachments", maximum: TeamAttachments.messageFiles) }
             if payload["replyTo"] != nil { try id("replyTo") }
             guard let text = payload["text"] as? String, files || !text.isEmpty, text.utf8.count <= 8192,

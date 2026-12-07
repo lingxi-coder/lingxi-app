@@ -61,7 +61,7 @@ struct ProjectsPage: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(t.windowBg.ignoresSafeArea())
-        .navigationTitle(String(localized: "drawer_entry_projects"))
+        .navigationTitle(AppTab.projects.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

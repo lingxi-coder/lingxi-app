@@ -3,6 +3,7 @@ package com.lingxi.code.friends
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -36,6 +37,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lingxi.code.R
+import com.lingxi.code.components.PageTopBar
 import com.lingxi.code.settings.SettingsRoutes
 import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.tabs.FriendsRequest
@@ -179,11 +181,13 @@ internal fun FriendsTab(
 
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.systemBars).imePadding().testTag(FriendsTags.ROOT)) {
         if (uid == null) {
-            com.lingxi.code.tabs.MainDrawerButton()
-            TeamsMessageState(
-                stringResource(R.string.friends_title), Modifier.testTag(FriendsTags.SIGN_IN), icon = Icons.Outlined.PersonOutline, body = stringResource(R.string.friends_signin),
-                action = { Button(onClick = { host.openSettings(SettingsRoutes.ACCOUNT, origin = AppTab.Friends) }) { Text(stringResource(R.string.remote_sign_in)) } },
-            )
+            Column(Modifier.fillMaxSize()) {
+                PageTopBar(stringResource(AppTab.Friends.titleRes), onBack = null)
+                TeamsMessageState(
+                    stringResource(R.string.remote_signed_out_title), Modifier.testTag(FriendsTags.SIGN_IN), icon = Icons.Outlined.PersonOutline, body = stringResource(R.string.friends_signin),
+                    action = { Button(onClick = { host.openSettings(SettingsRoutes.ACCOUNT, origin = AppTab.Friends) }) { Text(stringResource(R.string.remote_sign_in)) } },
+                )
+            }
         } else {
             val top = stack.lastOrNull().orEmpty()
             val chatUid = stack.lastOrNull { it.startsWith("chat:") }?.removePrefix("chat:").orEmpty()

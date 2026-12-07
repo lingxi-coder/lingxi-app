@@ -36,6 +36,14 @@ const listWrite = { expectedDataRevision: integer, changes: (v: unknown) => Arra
 export const isSharedListWrite = (value: unknown): value is SharedListWrite => shape(listWrite)(value) && record(value) && Object.keys(value).length === 2;
 const withFormats = (fields: Record<string, Check>): Check => v => shape({ ...fields, formats: optional(Array.isArray) })(v)
   && record(v) && (v.formats === undefined || validMessageFormats(v.text, v.formats));
+const timeZone: Check = v => typeof v === 'string' && v.length <= 128 && /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/u.test(v);
+/** A time zone name as member commands carry it. Some hosts report an offset such as `+08:00` instead, which no command accepts. */
+export const isTeamTimeZone = (value: unknown): value is string => timeZone(value);
+const scheduleScope = { conversationId: id, channelGeneration: optional(positive) };
+const scheduleAfter: Check = v => typeof v === 'string' && /^[0-9]{1,16}:[A-Za-z0-9_-]{8,64}$/u.test(v)
+  && Number.isSafeInteger(Number(v.split(':', 1)[0]));
+const trueFlag: Check = value => value === true;
+const scheduleText = (max: number): Check => v => typeof v === 'string' && v.trim().length > 0 && bytes(v.trim()) <= max && !v.includes('\0');
 const bool: Check = v => typeof v === 'boolean';
 // A Local App id and a dataset id, as the service accepts them. A dataset appears once: a grant names it by its id alone.
 const appId: Check = v => typeof v === 'string' && /^[A-Za-z0-9._:-]{1,128}$/u.test(v);
@@ -56,17 +64,25 @@ const partIndex: Check = v => integer(v) && (v as number) <= 14;
 const partData: Check = value => typeof value === 'string' && value.length >= 4 && value.length <= 955736 && /^[A-Za-z0-9+/]+={0,2}$/u.test(value);
 const uploadPage: Check = value => Array.isArray(value) && value.length >= 1 && value.length <= 3 && value.every(partData);
 const payloads: Record<string, Check> = {
-  listSharedBots: shape({}),
+  listSharedBots: v => shape({ after: optional(id), sharedBotId: optional(id) })(v)
+    && record(v) && !(v.after && v.sharedBotId),
   createConversation: shape({ conversationId: id, kind: v => ['bot_dm', 'group', 'channel'].includes(String(v)), title: v => typeof v === 'string' && v.trim().length >= 1 && v.trim().length <= 120, participantUids: list(uid, 1, 200), sharedBotIds: list(id, 1, 8) }),
   // Text for Bots, files, or both: a message with neither is an ordinary message and is not a command.
-  submit: v => withFormats({ channelGeneration: optional(positive), channelMode: optional(v => v === 'chat' || v === 'posts'), conversationId: id, messageId: id, changeId: id, text: t => typeof t === 'string' && bytes(t) <= 8192, targets: list(id, 0, 8), replyTo: optional(id), attachments: optional(list(id, 1, 5)), mentionEntities: optional(list(isMentionEntity, 0, MAX_MEMBER_MENTIONS)) })(v)
+  submit: v => withFormats({ channelGeneration: optional(positive), channelMode: optional(v => v === 'chat' || v === 'posts'), conversationId: id, messageId: id, changeId: id, text: t => typeof t === 'string' && bytes(t) <= 8192, targets: list(id, 0, 8), replyTo: optional(id), attachments: optional(list(id, 1, 5)), mentionEntities: optional(list(isMentionEntity, 0, MAX_MEMBER_MENTIONS)), timeZone: optional(timeZone) })(v)
     && record(v) && (v.attachments !== undefined || ((v.targets as unknown[]).length >= 1 && (v.text as string).length >= 1)),
+  listChatSchedules: v => shape({ ...scheduleScope, after: optional(scheduleAfter), summary: optional(trueFlag), scheduleId: optional(id) })(v)
+    && record(v) && (!v.scheduleId || (v.after === undefined && v.summary === undefined)),
+  changeChatSchedule: v => shape({ ...scheduleScope, scheduleId: id, expectedRevision: positive,
+    action: oneOf('update', 'pause', 'resume', 'cancel'), title: optional(v => typeof v === 'string' && v.trim().length >= 1 && v.trim().length <= 120 && !v.includes('\0')),
+    prompt: optional(scheduleText(8192)), cron: optional(scheduleText(160)), timeZone: optional(timeZone) })(v)
+    && record(v) && (v.action === 'update') === [v.title, v.prompt, v.cron, v.timeZone].some(field => field !== undefined),
   createUpload: shape({ channelGeneration: optional(positive), conversationId: id, uploadId: id, name: v => typeof v === 'string' && v.length >= 1 && v.length <= 120 && v === v.trim() && !/[/\\\u0000-\u001f\u007f]/u.test(v) && v !== '.' && v !== '..',
     mime: oneOf('image/png', 'image/jpeg', 'application/pdf', 'text/plain', 'audio/wav', 'video/mp4'), byteLength: v => positive(v) && (v as number) <= 10 * 1024 * 1024, sha256 }),
   putUploadParts: shape({ uploadId: id, index: partIndex, data: uploadPage }),
   finalizeUpload: shape({ uploadId: id }),
   cancelUpload: shape({ uploadId: id }),
-  readAttachmentParts: shape({ attachmentId: id, index: partIndex }),
+  readAttachmentParts: v => shape({ attachmentId: id, index: partIndex, metadataOnly: optional(trueFlag) })(v)
+    && record(v) && (!v.metadataOnly || v.index === 0),
   revokeAttachment: shape({ channelGeneration: optional(positive), attachmentId: id, changeId: id }),
   pauseSharedBot: shape({ sharedBotId: id, expectedRevision: positive }),
   deleteSharedBot: shape({ sharedBotId: id, expectedRevision: positive }),

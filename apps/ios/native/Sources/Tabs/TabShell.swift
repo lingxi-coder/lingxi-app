@@ -106,6 +106,23 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
     }
 
     private var menu: some View {
+        VStack(spacing: 8) {
+            destinations
+            DrawerAccountButton {
+                let selected = navigation.selectedTab
+                navigation.showSettings(.account, origin: selected == .settings ? nil : selected)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+        }
+        .frame(maxHeight: .infinity)
+        .background(Color(uiColor: .secondarySystemBackground).ignoresSafeArea())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("tabs_navigation_a11y")
+        .accessibilityIdentifier("navigation.drawer")
+    }
+
+    private var destinations: some View {
         ScrollView {
             VStack(spacing: 4) {
                 ForEach(AppTab.destinations, id: \.self) { tab in
@@ -116,7 +133,7 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
                     } label: {
                         HStack(spacing: 14) {
                             Image(systemName: tab.symbol).frame(width: 24)
-                            Text(tab.menuTitle)
+                            Text(tab.title)
                             Spacer(minLength: 0)
                             if tab == .teams {
                                 if teams.uid != nil {
@@ -142,11 +159,7 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
                 }
             }.padding(12)
         }
-        .frame(maxHeight: .infinity)
-        .background(Color(uiColor: .secondarySystemBackground).ignoresSafeArea())
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("tabs_navigation_a11y")
-        .accessibilityIdentifier("navigation.drawer")
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private var teamList: some View {
@@ -200,15 +213,68 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
     }
 }
 
+private struct DrawerAccountButton: View {
+    @ScaledMetric(relativeTo: .body) private var avatarScale: CGFloat = 100
+    let action: () -> Void
+
+    var body: some View {
+        let account = FirebaseAccount.shared.user
+        let title = account.map { $0.displayName ?? $0.email ?? String(localized: "settings_title_account") }
+            ?? String(localized: "drawer_account_signed_out_title")
+        let subtitle: LocalizedStringKey = account == nil ? "drawer_account_signed_out_subtitle" : "account_signed_in"
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let account {
+                    PersonAvatar(id: account.uid, name: title, size: 40)
+                } else {
+                    let side = AvatarScale.side(40, percent: avatarScale)
+                    Image(systemName: "person")
+                        .font(.system(size: side * 0.4, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: side, height: side)
+                        .background(Color(uiColor: .secondarySystemFill), in: Circle())
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Text(subtitle).font(.footnote).foregroundStyle(.secondary)
+                }
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .contentShape(.rect(cornerRadius: 12))
+        }
+        .buttonStyle(DrawerAccountButtonStyle())
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(subtitle))
+        .accessibilityIdentifier("navigation.account")
+    }
+}
+
+private struct DrawerAccountButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background(
+            Color(uiColor: configuration.isPressed ? .secondarySystemFill : .tertiarySystemFill),
+            in: .rect(cornerRadius: 12)
+        )
+    }
+}
+
 extension AppTab {
-    var menuTitle: LocalizedStringKey {
+    var title: LocalizedStringKey {
         switch self {
         case .chats: "inbox_title"
         case .projects: "drawer_entry_projects"
         case .friends: "friends_title"
         case .bots: "drawer_remote_controllers"
-        case .cron: "drawer_cron"
-        case .notifications: "drawer_notification"
+        case .cron: "settings_title_cron"
+        case .notifications: "notifications_title"
         case .settings: "settings_title_main"
         case .teams: "teams_title"
         }
@@ -227,20 +293,44 @@ extension AppTab {
     }
 }
 
-struct MainDrawerButton: View {
+private struct MainDrawerToolbar: ViewModifier {
     @Environment(AppNavigationModel.self) private var navigation
     @Environment(\.mainDrawerIsPersistent) private var persistent
-    var body: some View {
-        if !persistent {
-            Button("drawer_open_sidebar_a11y", systemImage: "line.3.horizontal", action: navigation.showSidebar)
-                .labelStyle(.iconOnly)
-                .accessibilityIdentifier("navigation.open")
-        }
+    let tab: AppTab
+    let titleDisplayMode: ToolbarTitleDisplayMode
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        let showsButton = enabled && !persistent
+        content
+            .toolbarTitleDisplayMode(showsButton ? .inline : titleDisplayMode)
+            .toolbar {
+                if showsButton {
+                    ToolbarItem(placement: .title) {
+                        Button(action: navigation.showSidebar) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.body.weight(.medium))
+                                Text(tab.title).font(.headline).lineLimit(1)
+                            }
+                            .minimumHitTarget(alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(tab.title))
+                        .accessibilityHint(Text("drawer_open_sidebar_a11y"))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("navigation.open")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
     }
 }
 
 extension View {
-    func mainDrawerToolbar() -> some View {
-        toolbar { ToolbarItem(placement: .topBarLeading) { MainDrawerButton() } }
+    func mainDrawerToolbar(
+        _ tab: AppTab, titleDisplayMode: ToolbarTitleDisplayMode = .automatic, enabled: Bool = true
+    ) -> some View {
+        modifier(MainDrawerToolbar(tab: tab, titleDisplayMode: titleDisplayMode, enabled: enabled))
     }
 }

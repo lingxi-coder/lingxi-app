@@ -45,7 +45,11 @@ final class FirebaseAccountUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        openAccount(app)
+        app.openMainNavigation()
+        let drawerAccount = app.buttons["navigation.account"]
+        let restoredAccount = NSPredicate(format: "label == %@ AND value == %@", email, "已登录")
+        wait(for: [XCTNSPredicateExpectation(predicate: restoredAccount, object: drawerAccount)], timeout: 15)
+        drawerAccount.tap()
         XCTAssertTrue(profile.waitForExistence(timeout: 15))
         XCTAssertEqual(profile.label, email)
         attach(app, name: "iOS-Firebase-restored")
@@ -54,6 +58,10 @@ final class FirebaseAccountUITests: XCTestCase {
         waitForEnabled(app.buttons["account.signout"])
         app.buttons["account.signout"].tap()
         XCTAssertTrue(app.textFields["account.email"].waitForExistence(timeout: 10))
+        app.settingsPageBackButton().tap()
+        app.openMainNavigation()
+        XCTAssertEqual(drawerAccount.label, "登录灵犀账户")
+        drawerAccount.tap()
         if app.buttons["account.submit"].label == "创建账户" { app.buttons["account.mode"].tap() }
         enterCredentials(app, email: email, password: "wrong-password-123")
         XCTAssertTrue(app.staticTexts["account.message"].waitForExistence(timeout: 30))

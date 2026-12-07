@@ -46,14 +46,16 @@ export function TeamMemberRemoval({ workspace, snapshot, team, member, locale, o
       onClose();
       return;
     }
-    const code = workspace.getSnapshot().error || 'SERVICE_UNAVAILABLE';
+    // No code: the workspace ignored the result after an invalidation.
+    const code = workspace.getSnapshot().error;
+    if (!code) return;
     setError(code);
     if (code === 'TEAM_MEMBER_HAS_BOTS') void check();
   };
   const stopBot = async (bot: TeamRemovalBot) => {
     setError('');
     const ok = await workspace.execute({ action: 'pauseRemovalBot', teamId, uid, generation, actorGeneration, botId: bot.id, revision: bot.revision });
-    if (!ok) setError(workspace.getSnapshot().error || 'SERVICE_UNAVAILABLE');
+    if (!ok) setError(workspace.getSnapshot().error);
     setPause(undefined);
     void check();
   };

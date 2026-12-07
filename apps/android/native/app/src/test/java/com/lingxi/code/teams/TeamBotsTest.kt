@@ -20,6 +20,64 @@ class TeamBotsTest {
             assertEquals(row.getString("name"), row.getBoolean("valid"), result.isSuccess)
         }
     }
+    @Test fun chatSchedulesAreScopedToBotDirectMessagesAndCurrentChannelAdmission() {
+        val dm = TeamMessageConversation("chat_0001", "bot_dm", "Helper",
+            listOf("user:alice", "shared_bot:sharedbot_01"), 0, 0, 0, listOf("sharedbot_01"))
+        assertEquals(TeamChatScheduleScope(dm.id, null), dm.chatScheduleScope("alice"))
+        assertNull(dm.chatScheduleScope("bob"))
+        for (kind in listOf("group", "dm")) {
+            val ordinary = dm.copy(kind = kind)
+            assertNull(ordinary.chatScheduleScope("alice"))
+            assertNull(teamSubmitTimeZone(ordinary, "alice", ordinary.sharedBotIds))
+        }
+        val channel = dm.copy(kind = "channel", channelMemberGenerations = mapOf("user:alice" to 5L))
+        assertEquals(TeamChatScheduleScope(channel.id, 5), channel.chatScheduleScope("alice"))
+        assertNull(teamSubmitTimeZone(channel, "alice", emptyList()))
+    }
+
+    @Test fun moderatorCanDisableAnotherCreatorsScheduleWithoutEditingOrResumingIt() {
+        val draft = TeamChatScheduleDraft("Summary", "Send me the report", "0 9 * * *", "America/New_York")
+        val row = TeamChatSchedule("schedule_01", "sharedbot_01", "chat_0001", draft, "active", 3, null, null,
+            canManage = false, canDisable = true)
+        assertEquals(listOf(TeamChatScheduleAction.Pause, TeamChatScheduleAction.Cancel), row.actions())
+        assertEquals(listOf(TeamChatScheduleAction.Cancel), row.copy(status = "paused").actions())
+        assertTrue(row.copy(status = "cancelled").actions().isEmpty())
+        assertEquals(listOf(TeamChatScheduleAction.Update, TeamChatScheduleAction.Resume, TeamChatScheduleAction.Cancel),
+            row.copy(status = "paused", canManage = true).actions())
+    }
+
+    @Test fun aVisibleBotReceiptMayLinkToASchedule() {
+        val receipt = JSONObject("""{"id":"message_01","seq":1,"changeId":"change_01","changeSeq":1,"kind":"text","text":"Scheduled",
+            "author":{"kind":"shared_bot","sharedBotId":"sharedbot_01"},"chatScheduleId":"schedule_01"}""")
+        assertEquals("schedule_01", TeamMessage.parse(receipt).chatScheduleId)
+        assertNull(TeamMessage.parse(JSONObject(receipt.toString()).put("recalled", true)).chatScheduleId)
+        assertNull(TeamMessage.parse(JSONObject(receipt.toString()).put("chatScheduleId", "/")).chatScheduleId)
+        receipt.put("author", JSONObject().put("kind", "user").put("uid", "alice"))
+        assertNull(TeamMessage.parse(receipt).chatScheduleId)
+    }
+
+    @Test fun aScheduleKeepsPendingAndMissedOccurrencesBesideItsCompletedRun() {
+        val wire = JSONObject("""{"id":"schedule_01","conversationId":"chat_0001","sharedBotId":"sharedbot_01","title":"Summary",
+            "prompt":"Send me the report","cron":"0 9 * * *","timeZone":"America/New_York","status":"active","revision":1,
+            "nextRunAt":1780419600000,"lastRun":{"scheduledFor":1780333200000,"state":"completed"},
+            "canManage":true,"canDisable":true}""")
+        val legacy = TeamChatSchedule.parse(wire)
+        assertNull(legacy.lastMissed)
+        assertNull(legacy.pendingRun)
+        assertNull(legacy.lastRun?.resultText)
+        wire.put("lastMissed", JSONObject("""{"from":1780160400000,"through":1780246800000,"reason":"SCHEDULE_COALESCED"}"""))
+        val waiting = JSONObject("""{"scheduledFor":1780419600000,"state":"offline","reason":"HOST_UNAVAILABLE"}""")
+        wire.put("pendingRun", waiting)
+        val summary = "**Summary**\nTwo reports were ready."
+        wire.getJSONObject("lastRun").put("resultText", summary)
+        val row = TeamChatSchedule.parse(wire)
+        assertEquals(TeamChatScheduleRun(1780333200000, "completed", null, summary), row.lastRun)
+        assertEquals(TeamChatScheduleMiss(1780160400000, 1780246800000, "SCHEDULE_COALESCED"), row.lastMissed)
+        assertEquals(TeamChatScheduleRun(1780419600000, "offline", "HOST_UNAVAILABLE"), row.distinctPendingRun)
+        wire.put("lastRun", waiting)
+        assertNull(TeamChatSchedule.parse(wire).distinctPendingRun)
+        assertEquals(R.string.teams_chat_schedule_reason_host_unsupported, teamsErrorRes("CHAT_SCHEDULE_HOST_UNSUPPORTED"))
+    }
     /** Bot v3 B6: the states and codes the contract lists are the ones this app can show and read from the log (`taskStates`, `approvalOutcomes`). */
     @Test fun everyStateOfTheContractIsOneThisAppKnows() {
         val root = vectors()

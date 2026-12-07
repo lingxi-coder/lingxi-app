@@ -769,6 +769,8 @@ function StructureTab({ call, uid, locale, dataset, described, onChanged }: {
   const next = useMemo((): ObjectShape | undefined => fieldProblem(fields) ? undefined : schemaOf(title, fields), [title, fields]);
   const change = next ? classify(before, next) : 'none';
   const needed = next ? defaultsNeeded(before, next) : [];
+  // A new row has no ID until `schemaOf` derives it from the label; look rows up by that same ID.
+  const resolved = useMemo(() => withIds(fields), [fields]);
   const dropped = next ? Object.keys(before.properties).filter(id => !(id in next.properties)) : [];
   const edited = <T,>(set: (value: T) => void) => (value: T) => { set(value); setPreview(undefined); setState(undefined); setError(''); setProblem(''); };
 
@@ -776,7 +778,7 @@ function StructureTab({ call, uid, locale, dataset, described, onChanged }: {
   function typedDefaults(): Record<string, unknown> | undefined {
     const result: Record<string, unknown> = {};
     for (const id of needed) {
-      const field = fields.find(item => item.id === id);
+      const field = resolved.find(item => item.id === id);
       const parsed = cellValue(field?.kind ?? 'other', defaults[id] ?? '', true);
       if (parsed.error || parsed.value === undefined) { setProblem(`${field?.label ?? id}: ${t(CELL_KEYS[parsed.error ?? 'required'])}`); return undefined; }
       result[id] = parsed.value;
@@ -853,7 +855,7 @@ function StructureTab({ call, uid, locale, dataset, described, onChanged }: {
       {change === 'migration' && needed.length > 0 && <fieldset disabled={busy}>
         <legend>{t('tw_dsw_structure_defaults')}</legend>
         {needed.map(id => {
-          const field = fields.find(item => item.id === id);
+          const field = resolved.find(item => item.id === id);
           return <label key={id}>{field?.label ?? id}
             <input value={defaults[id] ?? ''} onChange={event => edited(setDefaults)({ ...defaults, [id]: event.currentTarget.value })} /></label>;
         })}

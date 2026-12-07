@@ -39,6 +39,7 @@ import type { ProjectSessionCatalogRow } from '../session-catalog.js';
 import { isSessionId } from '../sessionIdentity.js';
 import { ENGINE_SANDBOX_REFUSAL } from '../host-utils.js';
 import { writeAllBotSettings, writeBotSettings } from './botSettings.js';
+import type { MarketFileEdit } from './marketFiles.js';
 import { ensureRouterEntry } from './mcpConfig.js';
 import { BotSandboxUnavailableError, sandboxAvailability } from './sandboxAvailability.js';
 import { ROUTER_TOKEN_ENV, ROUTER_URL_ENV } from './routerTools.js';
@@ -205,6 +206,7 @@ export class BotService {
   private readonly store: BotStore;
   private readonly catalogs = new Map<string, BotCatalog>();
   private readonly deleting = new Set<string>();
+  private readonly changingWorkspaceAccess = new Set<string>();
   /** Session id → the Bot that opened it. */
   private readonly claims = new Map<string, string>();
   /** Session and working directory pairs looked for in the Bots' records and not found. */
@@ -307,30 +309,28 @@ export class BotService {
     this.options.teamRevoking?.(botId);
     const before = this.store.get(botId);
     if (Number.isSafeInteger(expectedRevision) && expectedRevision >= 1 && before.revision !== expectedRevision) throw new BotConflictError();
-    const removed = patch.workspaces === undefined ? [] : this.leftOut(before, patch.workspaces);
-    this.assertNothingWorking(botId, removed);
-    const record = this.store.update(botId, expectedRevision, patch, (draft) => {
+    const nextFolders = patch.workspaces === undefined ? undefined : this.workspaceModes(patch.workspaces);
+    const removed = nextFolders ? before.workspaces.filter(folder => !nextFolders.has(folder.path)) : [];
+    const revoked = removed.length > 0 || before.workspaces.some(folder => folder.mode === 'write' && nextFolders?.get(folder.path) === 'read');
+    const record = await this.changeWorkspaceAccess(botId, revoked, removed, () => this.store.update(botId, expectedRevision, patch, (draft) => {
       // Only turning the sandbox on asks the computer for one: a Bot that has it on and cannot run can still be given up, or made free.
       if (!before.sandbox.enabled) this.assertSandboxPossible(draft);
       this.writeSettings(draft);
-    });
+    }));
     if (record.revision !== expectedRevision) {
       if (!sameApps(before.scope.localApps, record.scope.localApps)) await this.publishLocalApps(record);
-      await this.endChatsIn(botId, removed);
       this.syncSoon(botId);
       this.changed();
     }
     return record;
   }
 
-  /** The folders of the Bot that a replacement list no longer has. */
-  private leftOut(record: BotRecord, list: ReadonlyArray<BotWorkspaceInput>): BotWorkspace[] {
+  private workspaceModes(list: ReadonlyArray<BotWorkspaceInput>): Map<string, BotWorkspaceMode> {
     if (!Array.isArray(list)) throw new Error('invalid workspaces');
-    const kept = new Set(list.map((entry) => {
+    return new Map(list.map((entry) => {
       const input = parseWorkspaceInput(entry);
-      return this.store.workspace(input.path, input.mode).path;
+      return [this.store.workspace(input.path, input.mode).path, input.mode];
     }));
-    return record.workspaces.filter((workspace) => !kept.has(workspace.path));
   }
 
   /** Bind one more folder to a Bot. Its open chats are launched again, when they are not working, to be given it. */
@@ -363,7 +363,9 @@ export class BotService {
     this.assertNotDeleting(botId);
     this.options.teamRevoking?.(botId);
     const before = this.store.get(botId);
-    const record = this.store.changeWorkspace(botId, workspaceId, change, (draft) => { this.writeSettings(draft); });
+    const downgrade = change.mode === 'read' && before.workspaces.some(folder => folder.id === workspaceId && folder.mode === 'write');
+    const record = await this.changeWorkspaceAccess(botId, downgrade, [], () =>
+      this.store.changeWorkspace(botId, workspaceId, change, (draft) => { this.writeSettings(draft); }));
     if (record.revision !== before.revision) {
       this.syncSoon(botId);
       this.changed();
@@ -378,19 +380,19 @@ export class BotService {
     this.options.teamRevoking?.(botId);
     const before = this.store.get(botId);
     const folder = before.workspaces.find((workspace) => workspace.id === workspaceId);
-    this.assertNothingWorking(botId, folder === undefined ? [] : [folder]);
-    const record = this.store.removeWorkspace(botId, workspaceId, (draft) => { this.writeSettings(draft); });
-    await this.endChatsIn(botId, folder === undefined ? [] : [folder]);
+    const record = await this.changeWorkspaceAccess(botId, folder !== undefined, folder ? [folder] : [], () =>
+      this.store.removeWorkspace(botId, workspaceId, (draft) => { this.writeSettings(draft); }));
     this.syncSoon(botId);
     this.changed();
     return record;
   }
 
-  /** A market Bot's record moves to another release. The files were merged by the caller; conversations, memory and settings are not touched. */
-  upgradeFromMarket(botId: string, expectedRevision: number, release: { releaseId: string; digest: string; name?: string; description?: string }): BotRecord {
+  /** Applies a reviewed Market release when the Bot's chats are idle. */
+  upgradeFromMarket(botId: string, expectedRevision: number, release: { releaseId: string; digest: string; name?: string; description?: string }, files: MarketFileEdit[]): BotRecord {
     this.assertAvailable();
     this.assertNotDeleting(botId);
-    const record = this.store.upgradeFromMarket(botId, expectedRevision, release);
+    if (this.openChatsOf(botId).some(chat => this.working(chat.sessionId))) throw new Error('BOT_UPGRADE_BUSY');
+    const record = this.store.upgradeFromMarket(botId, expectedRevision, release, files);
     this.changed();
     return record;
   }
@@ -490,9 +492,12 @@ export class BotService {
 
   /** The sessions of a Bot that are open, whichever folder they work in. The hidden one that watches the clock is no chat. */
   private openChatsOf(botId: string): Array<{ projectPath: string; sessionId: string }> {
-    return this.options.runtimes.runtimeSummaries
-      .filter((summary) => this.botIdForSession(summary) === botId
-        && this.options.routines?.isControllerSession(this.store.workspaceDir(botId), summary.sessionId) !== true)
+    return this.sessionsOf(botId).filter(({ sessionId }) =>
+      this.options.routines?.isControllerSession(this.store.workspaceDir(botId), sessionId) !== true);
+  }
+
+  private sessionsOf(botId: string): Array<{ projectPath: string; sessionId: string }> {
+    return this.options.runtimes.runtimeSummaries.filter(summary => this.botIdForSession(summary) === botId)
       .map(({ projectPath, sessionId }) => ({ projectPath, sessionId }));
   }
 
@@ -506,26 +511,23 @@ export class BotService {
     this.forgetSession(chat.sessionId);
   }
 
-  /** A folder is not given up while a chat of the Bot is working in it. */
-  private assertNothingWorking(botId: string, folders: readonly BotWorkspace[]): void {
-    if (folders.length === 0) return;
-    const paths = new Set(folders.map((folder) => folder.path));
-    for (const chat of this.openChatsOf(botId)) {
-      if (paths.has(chat.projectPath) && this.working(chat.sessionId)) {
-        throw new Error(`A chat is working in ${basename(chat.projectPath)}. Wait for it to finish, or stop it, before removing the folder.`);
-      }
-    }
-  }
-
-  /** The Bot's chats in the folders it no longer has end. */
-  private async endChatsIn(botId: string, folders: readonly BotWorkspace[]): Promise<void> {
-    if (folders.length === 0) return;
-    const paths = new Set(folders.map((folder) => folder.path));
-    for (const chat of this.openChatsOf(botId)) {
-      if (!paths.has(chat.projectPath)) continue;
-      try { await this.closeChat(chat); } catch (error) {
-        this.warn(`Bot ${botId}: a chat in ${chat.projectPath} could not be ended: ${error instanceof Error ? error.message : String(error)}`);
-      }
+  /** Every engine of this Bot inherited its bound directories, regardless of its working directory. */
+  private async changeWorkspaceAccess(botId: string, revoked: boolean, removed: readonly BotWorkspace[], save: () => BotRecord): Promise<BotRecord> {
+    if (!revoked) return save();
+    const sessions = this.sessionsOf(botId);
+    const busy = sessions.find(chat => this.working(chat.sessionId));
+    if (busy) throw new Error(`A chat is working in ${basename(busy.projectPath)}. Wait for it to finish, or stop it, before reducing the Bot's folder permissions.`);
+    const removedPaths = new Set(removed.map(folder => folder.path));
+    this.changingWorkspaceAccess.add(botId);
+    try {
+      const stopped = await Promise.allSettled(sessions.map(chat => removedPaths.has(chat.projectPath)
+        ? this.closeChat(chat)
+        : this.options.runtimes.get?.(chat.sessionId)?.stop()));
+      const failed = stopped.find(result => result.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
+      return save();
+    } finally {
+      this.changingWorkspaceAccess.delete(botId);
     }
   }
 
@@ -997,6 +999,9 @@ export class BotService {
     const home = this.store.homeDir(botId);
     const base = await this.catalog(botId).workspaceSettings(folder.path);
     const globalConfigPath = join(home, '.lingxi.json');
+    const router = await this.routerEnvironment(botId, sessionId, globalConfigPath);
+    this.assertNotDeleting(botId);
+    if (launchKeyOf(this.store.get(botId)) !== launchKeyOf(record)) throw new Error('Bot settings changed during launch. Open the chat again.');
     const grants = this.grantsFor(record, bound, folder.path);
     if (sessionId !== undefined) {
       this.launched.set(sessionId.toLowerCase(), launchKeyOf(record));
@@ -1006,7 +1011,7 @@ export class BotService {
     return {
       // The engine reads some of its configuration from the environment only,
       // and what the Bot's own settings say must not move the home elsewhere.
-      environment: { ...base.environment, LINGXI_CONFIG_DIR: home, ...await this.routerEnvironment(botId, sessionId, globalConfigPath) },
+      environment: { ...base.environment, LINGXI_CONFIG_DIR: home, ...router },
       configHome: home,
       globalConfigPath,
       // A bound folder is someone's project: its own settings, hooks and permission rules must not
@@ -1082,5 +1087,6 @@ export class BotService {
 
   private assertNotDeleting(botId: string): void {
     if (this.deleting.has(botId)) throw new Error('This Bot is being deleted.');
+    if (this.changingWorkspaceAccess.has(botId)) throw new Error("The Bot's folder permissions are changing.");
   }
 }

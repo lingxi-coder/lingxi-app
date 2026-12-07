@@ -166,7 +166,7 @@ internal data class HostedServiceLog(
 
 /** The commands a caller sends. The service refuses every other one; these are not sent when it would. */
 internal object HostedServiceCommands {
-    private val TASK_ACTIONS = setOf("createConversation", "submit", "answerWait", "decideWait", "cancelTask", "getTask", "listTasks")
+    private val TASK_ACTIONS = setOf("createConversation", "submit", "answerWait", "decideWait", "cancelTask", "getTask", "listTasks", "readArtifact")
     private val SERVICE_ACTIONS = setOf("listServices", "getService", "enterService", "leaveService", "reportService")
     private fun fail(): Nothing = throw TeamMessageFailure("INVALID_INPUT")
     private fun uuid() = UUID.randomUUID().toString()

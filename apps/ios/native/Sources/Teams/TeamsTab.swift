@@ -5,6 +5,7 @@ import UIKit
 enum TeamsRoute: Hashable {
     case conversation(String)
     case details
+    case manageTeam
     case botDetails(String)
 }
 
@@ -22,6 +23,7 @@ struct TeamsTab: View {
     @Environment(TabCoordinator.self) private var tabs
     @Environment(TeamsWorkspace.self) private var workspace
     @Environment(\.isWideLayout) private var wide
+    @Environment(\.mainDrawerIsPersistent) private var persistentDrawer
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var path: [TeamsRoute] = []
@@ -176,6 +178,8 @@ struct TeamsTab: View {
         } else {
             NavigationStack(path: $path) {
                 root
+                    .navigationTitle(AppTab.teams.title)
+                    .mainDrawerToolbar(.teams, titleDisplayMode: .large, enabled: !tabs.teamsFromMessages)
                     .toolbar { teamsNavigationButton }
                     .navigationDestination(for: TeamsRoute.self) { destination($0) }
             }
@@ -189,6 +193,7 @@ struct TeamsTab: View {
             if let team = workspace.team {
                 TeamsListView(
                     uid: uid, team: team, scrollToTop: scrollToTop,
+                    teamSwitcherBelowTitle: !persistentDrawer && !tabs.teamsFromMessages,
                     onOpen: { open($0) }, onSwitchTeam: { sheet = .switcher }, onDetails: { showDetails() }, onNew: { sheet = $0 })
             } else if workspace.loading || !workspace.selectedTeamID.isEmpty {
                 loadingView
@@ -203,12 +208,10 @@ struct TeamsTab: View {
     }
 
     @ToolbarContentBuilder private var teamsNavigationButton: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            if tabs.teamsFromMessages {
+        if tabs.teamsFromMessages {
+            ToolbarItem(placement: .topBarLeading) {
                 Button("inbox_title", systemImage: "chevron.backward") { navigation.userSelectedTab(.chats) }
                     .accessibilityIdentifier("teams.back.messages")
-            } else {
-                MainDrawerButton()
             }
         }
     }
@@ -219,6 +222,8 @@ struct TeamsTab: View {
                 TeamsListView(
                     uid: uid, team: team, selectedConversation: paneConversation, scrollToTop: scrollToTop,
                     onOpen: { open($0) }, onSwitchTeam: { sheet = .switcher }, onDetails: { showDetails() }, onNew: { sheet = $0 })
+                    .navigationTitle(AppTab.teams.title)
+                    .navigationBarTitleDisplayMode(.large)
                     .toolbar { teamsNavigationButton }
             }
             .frame(width: 360)
@@ -264,12 +269,27 @@ struct TeamsTab: View {
     private func destination(_ route: TeamsRoute) -> some View {
         switch route {
         case let .conversation(id):
-            TeamConversationView(conversationID: id, sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID, notificationRequest: noticeRequest).id(id)
-        case .details:
-            TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { path = [] }, navigationRevision: activeNavigationRevision)
+            TeamConversationView(conversationID: id, onBack: { pop(route) },
+                                 sourceCovered: sourceCovered, verifiedMessageID: noticeMessageID, notificationRequest: noticeRequest)
+                .id(id)
+                .navigationBarBackButtonHidden()
+        case .details, .manageTeam:
+            TeamDetailsPage(
+                onOpenConversation: { open($0) }, onClose: { path = [] },
+                onBack: { pop(route) },
+                onManage: {
+                    guard path.last == .details else { return }
+                    path.append(.manageTeam)
+                },
+                managing: route == .manageTeam, navigationRevision: activeNavigationRevision)
         case let .botDetails(id):
             TeamDetailsPage(onOpenConversation: { open($0) }, onClose: { path = [] }, selectedBotID: id)
         }
+    }
+
+    private func pop(_ route: TeamsRoute) {
+        guard path.last == route else { return }
+        path.removeLast()
     }
 
     private var sourceCovered: Bool { sheet != nil || inboxService != nil || channelInvite != nil }
@@ -283,8 +303,6 @@ struct TeamsTab: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("teams.signin")
         }
-        .navigationTitle("teams_title")
-        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("teams.signedout")
     }
 
@@ -294,8 +312,6 @@ struct TeamsTab: View {
             Text("teams_loading").font(.footnote).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("teams_title")
-        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("teams.loading")
     }
 
@@ -305,8 +321,6 @@ struct TeamsTab: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("teams.retry")
         }
-        .navigationTitle("teams_title")
-        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("teams.failed")
     }
 
@@ -324,8 +338,6 @@ struct TeamsTab: View {
                     .accessibilityIdentifier("teams.empty.services")
             }
         }
-        .navigationTitle("teams_title")
-        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("teams.empty")
     }
 
@@ -334,8 +346,6 @@ struct TeamsTab: View {
             Button("teams_switch_team") { sheet = .switcher }
                 .buttonStyle(.borderedProminent)
         }
-        .navigationTitle("teams_title")
-        .navigationBarTitleDisplayMode(.large)
     }
 
     // MARK: Sheets
@@ -464,7 +474,9 @@ struct TeamsTab: View {
 
     /// After the process was killed: the conversation that was open comes back, once the directory says it is still there.
     private func restoreOpenConversation() {
-        guard !sceneSessionID.isEmpty, !restoredOpen, !storedOpen.isEmpty, let model = workspace.messaging, model.directoryReady,
+        guard !sceneSessionID.isEmpty, !restoredOpen, !storedOpen.isEmpty,
+              tabs.channelInvite == nil, tabs.teamsJoinCode == nil,
+              let model = workspace.messaging, model.directoryReady,
               let uid = workspace.uid, let team = workspace.team else { return }
         restoredOpen = true
         let parts = storedOpen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -482,6 +494,8 @@ struct TeamsTab: View {
 
     private func consumeChannelInvite() {
         guard let uid = workspace.uid, let invite = tabs.channelInvite else { return }
+        // Restoring an older conversation would dismiss the invitation.
+        restoredOpen = true
         tabs.channelInvite = nil
         channelInviteTeamCode = ""
         channelInvite = ChannelInvitePresentation(uid: uid, invite: invite)
@@ -490,6 +504,7 @@ struct TeamsTab: View {
     /// A `team/join` link opens the join sheet with its code, once someone is signed in. It never joins by itself.
     private func consumeJoinCode() {
         guard workspace.uid != nil, let code = tabs.teamsJoinCode else { return }
+        restoredOpen = true
         tabs.teamsJoinCode = nil
         if channelInvite != nil { channelInviteTeamCode = code; return }
         joinPrefill = code

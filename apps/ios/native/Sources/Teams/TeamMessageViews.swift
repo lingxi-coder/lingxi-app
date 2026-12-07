@@ -194,6 +194,7 @@ struct TeamMessageCell: View {
     let onEdit: ((TeamMessage) -> Void)?
     let onRecall: ((TeamMessage) -> Void)?
     var showsReadReceipt = false
+    var onOpenSchedule: ((String) -> Void)? = nil
 
     private var recalled: Bool { message.recalled == true }
 
@@ -294,6 +295,13 @@ struct TeamMessageCell: View {
                     Label { Text("teams_files_read \(read.map(\.name).joined(separator: ", "))") } icon: { Image(systemName: "paperclip") }
                         .font(.caption2).foregroundStyle(.secondary)
                         .accessibilityIdentifier("teams.message.read.\(message.id)")
+                }
+            }
+            if !recalled, message.author.kind != "user", let id = message.chatScheduleId, !id.isEmpty, let onOpenSchedule {
+                GridRow {
+                    Button("teams_chat_schedule_open", systemImage: "calendar") { onOpenSchedule(id) }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("teams.message.schedule.\(message.id)")
                 }
             }
             if edited || !clock.isEmpty {
@@ -434,7 +442,7 @@ struct TeamMessageCell: View {
                 }
             }
         }
-        if ids.isEmpty, let artifactId = message.artifactId {
+        if let artifactId = message.artifactId, !ids.contains(where: { context.model.taskIndex().tasksByID[$0]?.artifactId == artifactId }) {
             Button {
                 Task { try? await context.model.openArtifact(artifactId) }
             } label: {
@@ -527,7 +535,8 @@ struct TeamOutboxCell: View {
     let onDiscard: () -> Void
 
     var body: some View {
-        let status = intent.error.map(TeamsErrors.key) ?? (intent.attempted == true ? "teams_message_confirming" : "teams_message_pending")
+        let code = intent.error ?? intent.retryableError
+        let status = code.map(TeamsErrors.key) ?? (intent.attempted == true ? "teams_message_confirming" : "teams_message_pending")
         let inFlight = (intent.attempted == true && intent.error == nil) || (intent.leaseUntil ?? 0) > Date().timeIntervalSince1970 * 1000
         HStack {
             Spacer(minLength: 40)
@@ -535,7 +544,7 @@ struct TeamOutboxCell: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: TeamsText.you).font(.subheadline.weight(.semibold))
                     if !acknowledged {
-                        Text(LocalizedStringKey(status)).font(.caption).foregroundStyle(intent.error == nil ? Color.secondary : Color.orange)
+                        Text(LocalizedStringKey(status)).font(.caption).foregroundStyle(code == nil ? Color.secondary : Color.orange)
                     }
                     switch intent.operation {
                     case "recall": Text("teams_message_recall").foregroundStyle(.secondary)

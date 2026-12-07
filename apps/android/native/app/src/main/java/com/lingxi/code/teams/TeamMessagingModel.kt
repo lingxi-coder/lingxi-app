@@ -873,7 +873,20 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                 }
                 if (botsDirty) {
                     botsDirty = false
-                    try { val bots = execute("listSharedBots", JSONObject(), life).getJSONArray("bots").objects().map(TeamBotCard::parse); mutable.update { it.copy(bots = TeamBotEntry.acceptSnapshot(it.bots, bots, System.currentTimeMillis()), botsLoaded = true, botsFailed = false) } }
+                    try {
+                        val bots = mutableListOf<TeamBotCard>()
+                        var after: String? = null
+                        do {
+                            val page = execute("listSharedBots", JSONObject().also { payload -> after?.let { payload.put("after", it) } }, life)
+                            val rows = page.getJSONArray("bots").objects().map(TeamBotCard::parse)
+                            val next = if (page.isNull("nextCursor")) null else page.getString("nextCursor")
+                            if (rows.size > 100 || next != null && (next != rows.lastOrNull()?.sharedBotId || after?.let { next <= it } == true))
+                                throw TeamMessageFailure("INVALID_DATA")
+                            bots.addAll(rows)
+                            after = next
+                        } while (after != null)
+                        mutable.update { it.copy(bots = TeamBotEntry.acceptSnapshot(it.bots, bots, System.currentTimeMillis()), botsLoaded = true, botsFailed = false) }
+                    }
                     catch (error: Exception) { botsDirty = true; throw error }
                 }
                 if (artifactNeedsValidation) {
@@ -1000,6 +1013,48 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         if (conversationId != null) payload.put("conversationId", conversationId)
         if (cursor != null) payload.put("cursor", cursor)
         TeamTriagePage.parse(execute("listTriage", payload, lifecycle))
+    }
+    suspend fun listChatSchedules(destination: TeamChatScheduleScope, after: String? = null): TeamChatSchedulePage = onModel {
+        val payload = destination.payload().put("summary", true).apply { after?.let { put("after", it) } }
+        val result = chatScheduleRequest(destination, executionCommand("listChatSchedules", payload))
+        val rows = result.getJSONArray("schedules").objects().map(TeamChatSchedule::parse)
+        val next = result.opt("nextCursor").takeUnless { it == JSONObject.NULL }
+        if (rows.any { it.conversationId != destination.conversationId } ||
+            next != null && (!validTeamScheduleCursor(next) || next == after)) throw TeamMessageFailure("INVALID_DATA")
+        TeamChatSchedulePage(rows.map(TeamChatSchedule::summary), next as? String)
+    }
+    suspend fun readChatSchedule(destination: TeamChatScheduleScope, scheduleId: String): TeamChatSchedule? = onModel {
+        val payload = destination.payload().put("scheduleId", scheduleId)
+        val result = chatScheduleRequest(destination, executionCommand("listChatSchedules", payload))
+        val rows = result.getJSONArray("schedules")
+        if (rows.length() == 0) return@onModel null
+        if (rows.length() != 1) throw TeamMessageFailure("INVALID_DATA")
+        val schedule = TeamChatSchedule.parse(rows.getJSONObject(0))
+        if (schedule.id != scheduleId || schedule.conversationId != destination.conversationId) throw TeamMessageFailure("INVALID_DATA")
+        schedule
+    }
+    suspend fun changeChatSchedule(destination: TeamChatScheduleScope, schedule: TeamChatSchedule, action: TeamChatScheduleAction,
+        draft: TeamChatScheduleDraft? = null): TeamChatSchedule = onModel {
+        if (schedule.conversationId != destination.conversationId || action !in schedule.actions() ||
+            (action == TeamChatScheduleAction.Update) != (draft != null)) throw TeamMessageFailure("INVALID_INPUT")
+        val payload = destination.payload().put("scheduleId", schedule.id).put("expectedRevision", schedule.revision)
+            .put("action", action.wireValue)
+        draft?.writeTo(payload)
+        val commandId = teamScheduleChangeCommandId(uid, teamId, generation, payload)
+        val command = executionCommand("changeChatSchedule", payload, commandId)
+        val updated = TeamChatSchedule.parse(chatScheduleRequest(destination, command).getJSONObject("schedule"))
+        if (updated.id != schedule.id || updated.conversationId != destination.conversationId) throw TeamMessageFailure("INVALID_DATA")
+        updated
+    }
+    private suspend fun chatScheduleRequest(destination: TeamChatScheduleScope, command: JSONObject): JSONObject {
+        val id = destination.conversationId
+        val current = mutable.value.cache?.conversations?.find { it.id == id }?.chatScheduleScope(uid)
+        if (current != destination || !selectionCurrent(lifecycle, selectionEpoch, id)) throw TeamMessageFailure("CONVERSATION_REQUIRED")
+        val response = call(command, lifecycle, sourceConversation = id)
+        if (mutable.value.cache?.conversations?.find { it.id == id }?.chatScheduleScope(uid) != destination) {
+            throw TeamMessageFailure("CONVERSATION_REQUIRED")
+        }
+        return response
     }
     /**
      * Looks the verdicts of these tasks of a Bot DM up in the Bot's log, once each, for [TeamMessagingState.triageReasons]. The reason of a silence is a courtesy: a log
@@ -1131,6 +1186,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                     if (entities != null) payload.put("mentionEntities", entities)
                     if (runs != null) payload.put("formats", runs)
                     if (carries) payload.put("attachments", JSONArray(files.map { it.uploadId }))
+                    teamSubmitTimeZone(conversation, uid, targetsForSubmit)?.let { payload.put("timeZone", it) }
                     executionCommand("submit", payload, intent.getString("changeId")).also { command ->
                         if (carries) {
                             command.put("attachmentNames", JSONArray(files.map { it.name }))

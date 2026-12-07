@@ -1,6 +1,6 @@
-import { constants, promises as fs } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import type {
   BotPackageManifest,
   BotUpgradeFile,
@@ -12,7 +12,7 @@ import {
   marketApplicationId,
 } from '../local-apps/marketLinkInstaller.js';
 import { canonical, sha256 } from '../local-apps/sourcePackage.js';
-import { writeFileAtomic } from './files.js';
+import type { MarketFileEdit } from './marketFiles.js';
 import {
   checkedBotRelease,
   downloadBotRelease,
@@ -104,7 +104,7 @@ export interface BotUpgradeOptions {
   api: MarketApiClient;
   accountId(): string | undefined;
   assertAvailable(): void;
-  /** Commits the record once the files are in place. */
+  /** Commits the Bot record with all the reviewed files. */
   upgradeBot(
     botId: string,
     expectedRevision: number,
@@ -114,10 +114,9 @@ export interface BotUpgradeOptions {
       name?: string;
       description?: string;
     },
+    files: MarketFileEdit[],
   ): BotRecord;
 }
-
-const MAX_TEXT = 1024 * 1024;
 
 /**
  * Moves a Bot that was installed from the market to a newer release of its listing (design 16.4).
@@ -174,7 +173,7 @@ export class BotMarketUpgrader {
       throw new Error('Invalid Bot upgrade request');
     const choices = input.choices as Record<string, 'mine' | 'theirs'>;
     return this.guard.run(record.bot_id, async () => {
-      const { plan, items, checked, base } = await this.plan(
+      const { plan, items, checked, base, manifestText } = await this.plan(
         record.bot_id,
         account,
         releaseId,
@@ -190,28 +189,17 @@ export class BotMarketUpgrader {
       this.account(account);
       this.options.assertAvailable();
       const { store } = this.options;
-      if (store.get(record.bot_id).revision !== plan.expectedRevision)
-        throw new BotConflictError();
-      for (const item of items) {
+      const current = store.marketBot(record.bot_id);
+      if (current.revision !== plan.expectedRevision) throw new BotConflictError();
+      const files: MarketFileEdit[] = items.flatMap(item => {
         const take =
           item.state === 'update' ||
           item.state === 'add' ||
           item.state === 'remove' ||
           (item.state === 'conflict' && choices[item.key] === 'theirs');
-        if (!take) continue;
-        if (item.theirs !== null) writeFileAtomic(item.path, item.theirs);
-        else {
-          await fs.rm(item.path, { force: true });
-          // The Skill's folder goes with it only when nothing of the owner's is left in it.
-          await fs.rmdir(dirname(item.path)).catch(() => {});
-        }
-      }
-      // From here the Bot's files are the merged ones. The package it is compared with next time is the new release.
-      writeFileAtomic(
-        join(store.botDir(record.bot_id), 'market-package.json'),
-        canonical(checked.manifest),
-      );
-      const current = store.get(record.bot_id);
+        return take ? [{ path: item.path, before: item.mine, after: item.theirs }] : [];
+      });
+      files.push({ path: 'market-package.json', before: manifestText, after: canonical(checked.manifest) });
       const next = checked.manifest;
       return this.options.upgradeBot(record.bot_id, plan.expectedRevision, {
         releaseId,
@@ -224,7 +212,7 @@ export class BotMarketUpgrader {
         next.version !== base.version
           ? { description: installedDescription(next.version) }
           : {}),
-      });
+      }, files);
     });
   }
 
@@ -232,7 +220,7 @@ export class BotMarketUpgrader {
     if (typeof botIdValue !== 'string')
       throw new Error('Invalid Bot upgrade request');
     this.options.assertAvailable();
-    const record = this.options.store.get(botIdValue);
+    const record = this.options.store.marketBot(botIdValue);
     const origin = record.marketOrigin;
     if (!origin) throw new Error('This Bot was not installed from the market');
     const account = this.options.accountId();
@@ -253,16 +241,6 @@ export class BotMarketUpgrader {
     return result;
   }
 
-  /** The manifest of the release the Bot was installed as. */
-  private async installed(botId: string): Promise<BotPackageManifest> {
-    const text = await readPrivate(
-      join(this.options.store.botDir(botId), 'market-package.json'),
-    );
-    if (text === null || text === undefined)
-      throw new Error('INVALID_BOT_PACKAGE');
-    return validateBotManifest(JSON.parse(text));
-  }
-
   private async plan(
     botId: string,
     account: string,
@@ -273,11 +251,14 @@ export class BotMarketUpgrader {
     checked: CheckedBotRelease;
     /** The release the Bot is on. */
     base: BotPackageManifest;
+    manifestText: string;
   }> {
     const { store, api } = this.options;
-    const record = store.get(botId);
+    const record = store.marketBot(botId);
     const origin = record.marketOrigin!;
-    const base = await this.installed(botId);
+    const [manifestText] = store.marketFiles(botId, ['market-package.json']);
+    if (manifestText == null) throw new Error('INVALID_BOT_PACKAGE');
+    const base = validateBotManifest(JSON.parse(manifestText));
     const checked = await checkedBotRelease(
       (path) => this.request(account, path),
       origin.listingId,
@@ -285,12 +266,7 @@ export class BotMarketUpgrader {
     );
     const next = checked.manifest;
     // Each look unpacks in a folder of its own, gone afterwards: a look and an upgrade of the same Bot can overlap.
-    const directory = join(
-      store.locations.userData,
-      'bot-market-upgrades',
-      randomUUID(),
-    );
-    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    const directory = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'lingxi-bot-market-'));
     let downloaded: BotReleaseContent;
     try {
       downloaded = await downloadBotRelease(api, checked, directory);
@@ -300,33 +276,15 @@ export class BotMarketUpgrader {
     this.account(account);
     const hash = (m: BotPackageManifest, path: string) =>
       m.files.find((f) => f.path === path)?.sha256;
-    const home = store.homeDir(botId);
-    const items: Item[] = [];
-    const add = async (
-      item: Pick<Item, 'key' | 'kind' | 'name' | 'path' | 'base' | 'next' | 'theirs'>,
-    ) => {
-      const mine = await readPrivate(item.path);
-      // A file that is not a plain readable text is the owner's doing: it is never mistaken for the installed one.
-      const local =
-        mine === undefined
-          ? 'irregular'
-          : mine === null
-            ? undefined
-            : sha256(Buffer.from(mine));
-      const state = upgradeState(item.base, local, item.next);
-      if (mine === undefined && state === 'conflict')
-        throw new Error(`BOT_UPGRADE_FILE: ${item.name}`);
-      items.push({ ...item, local, mine: mine ?? null, state });
-    };
-    await add({
+    const proposed: Array<Omit<Item, 'local' | 'mine' | 'state'>> = [{
       key: 'role',
       kind: 'role',
       name: next.name,
-      path: join(home, 'LINGXI.md'),
+      path: 'home/LINGXI.md',
       base: hash(base, base.entry),
       next: hash(next, next.entry),
       theirs: downloaded.content.get(next.entry)!,
-    });
+    }];
     // A Skill is the same Skill across releases by its name, whatever the case of its folder.
     const skills = new Map<string, { name: string; base?: string; next?: string; theirs: string | null }>();
     for (const s of base.skills) {
@@ -343,15 +301,21 @@ export class BotMarketUpgrader {
       });
     }
     for (const [key, s] of [...skills].sort(([a], [b]) => (a < b ? -1 : 1)))
-      await add({
+      proposed.push({
         key: `skill:${key}`,
         kind: 'skill',
         name: s.name,
-        path: join(home, 'skills', s.name, 'SKILL.md'),
+        path: `home/skills/${s.name}/SKILL.md`,
         base: s.base,
         next: s.next,
         theirs: s.theirs,
       });
+    const contents = store.marketFiles(botId, proposed.map(item => item.path));
+    const items: Item[] = proposed.map((item, index) => {
+      const mine = contents[index] ?? null;
+      const local = mine === null ? undefined : sha256(Buffer.from(mine));
+      return { ...item, local, mine, state: upgradeState(item.base, local, item.next) };
+    });
     const files: BotUpgradeFile[] = items
       .filter((i) => i.state !== 'none' && i.state !== 'same')
       .map((i) => ({
@@ -369,6 +333,7 @@ export class BotMarketUpgrader {
           botId,
           revision: record.revision,
           from: origin.digest,
+          installedManifest: sha256(Buffer.from(manifestText)),
           to: checked.digest,
           files: items.map((i) => [i.key, i.state, i.local ?? null, i.next ?? null]),
           access,
@@ -392,31 +357,7 @@ export class BotMarketUpgrader {
       items,
       checked,
       base,
+      manifestText,
     };
-  }
-}
-
-/**
- * A private text file of the Bot: its text, `null` when it is not there, `undefined` when it is there but is not a plain
- * readable text (a link, a folder, too large, not UTF-8). Links are never followed.
- */
-async function readPrivate(path: string): Promise<string | null | undefined> {
-  let handle;
-  try {
-    handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === 'ENOENT' || code === 'ENOTDIR' ? null : undefined;
-  }
-  try {
-    const info = await handle.stat();
-    if (!info.isFile() || info.size > MAX_TEXT) return undefined;
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-      await handle.readFile(),
-    );
-  } catch {
-    return undefined;
-  } finally {
-    await handle.close();
   }
 }

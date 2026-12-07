@@ -438,7 +438,7 @@ private struct ChannelDutyEdit: View {
             baseline = (channelGeneration, actorChannelGeneration, grant)
             duties = grant?.duties ?? []; delegate = grant?.delegate ?? false
             needsReload = false
-            error = channelError(TeamMessageFailure(code: "DUTIES_CHANGED"))
+            error = "teams_settings_duties_reloaded"
         } catch is CancellationError {} catch { self.error = channelError(error) }
     }
 

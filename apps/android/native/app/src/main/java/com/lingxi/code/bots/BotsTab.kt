@@ -69,7 +69,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -109,6 +108,7 @@ import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.tabs.BotsRequest
 import com.lingxi.code.tabs.LocalTabHost
 import com.lingxi.code.tabs.LocalWideLayout
+import com.lingxi.code.tabs.MainDrawerTitle
 import com.lingxi.code.tabs.OnTabReselected
 import com.lingxi.code.tabs.TabLogic
 import com.lingxi.code.teams.TeamsMessageState
@@ -451,15 +451,7 @@ internal fun BotsRootContent(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            com.lingxi.code.tabs.MainDrawerButton()
-            Text(
-                stringResource(R.string.drawer_remote_controllers),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).semantics { heading() },
-            )
-        }
+        MainDrawerTitle(stringResource(AppTab.Bots.titleRes), Modifier.padding(horizontal = 16.dp).heightIn(min = 48.dp))
         when {
             state == RootState.SignedOut -> Box(Modifier.fillMaxSize().testTag(BotsTags.SIGNED_OUT)) { RemoteSignedOut(actions.onSignIn) }
             state == RootState.Loading || loading -> Box(Modifier.fillMaxSize().testTag(BotsTags.LOADING), contentAlignment = Alignment.Center) {

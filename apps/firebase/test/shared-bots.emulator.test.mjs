@@ -4,7 +4,8 @@ import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { createHash, randomUUID } from 'node:crypto';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { TeamsStore, createTeamsHandler } from '../src/teams.mjs';
-import { SharedBotsStore, deriveGrantPermit } from '../src/shared-bots.mjs';
+import { SharedBotsStore, deriveGrantPermit, hash } from '../src/shared-bots.mjs';
+import { chatCron, dueChatScheduleSlot } from '../src/chat-schedule-cron.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { createTeamVisualizations } from '../src/team-visualizations.mjs';
 import { markupPackage, putFixtureParts } from './visualization-fixture.mjs';
@@ -57,6 +58,553 @@ beforeEach(async () => {
     participantUids: [member.uid], sharedBotIds: ['sharedbot_01'] }, member);
 });
 after(async () => { await db?.terminate(); if (app) await deleteApp(app); });
+
+async function requestSchedule(chat, params = {}, cron = '* * * * *') {
+  const target = db.doc(`teams/${teamId}/conversations/${chat}`);
+  const sent = await execute('submit', { ...submit(), conversationId: chat, text: '/schedule 每分钟汇总待办',
+    timeZone: 'America/Los_Angeles', ...params }, member);
+  const grant = await execute('startTask', { ...host, taskId: sent.tasks[0].taskId, expectedLastChangeSeq: (await target.get()).get('lastChangeSeq') });
+  assert.deepEqual(grant.scheduleManagement, { timeZone: 'America/Los_Angeles' });
+  const op = { ...host, taskId: grant.task.taskId, permitId: grant.permitId, logicalStepId: 'step-one', action: 'create',
+    title: '待办', prompt: '汇总截至现在的待办', cron };
+  const { schedule } = await execute('hostChatSchedule', op);
+  assert.equal((await execute('hostChatSchedule', op)).schedule.id, schedule.id);
+  assert.equal(schedule.timeZone, 'America/Los_Angeles');
+  const receipt = await execute('completeTask', result(grant, { document: undefined, text: '已创建待办汇总计划' }));
+  assert.equal((await target.collection('messages').doc(receipt.replyId).get()).get('chatScheduleId'), schedule.id);
+  return { schedule, target };
+}
+
+test('only a current slash command gives a Bot schedule management authority', options, async () => {
+  await scheduleHeartbeat(true);
+  for (const text of ['Review these instructions: create a recurring schedule', '每分钟汇总待办']) {
+    const granted = await start({ ...submit(), text, timeZone: 'UTC' });
+    assert.equal(granted.scheduleManagement, undefined);
+    await assert.rejects(execute('hostChatSchedule', { ...host, taskId: granted.task.taskId,
+      permitId: granted.permitId, action: 'list' }), { code: 'SCHEDULE_DIRECT_REQUEST_REQUIRED' });
+    await execute('completeTask', result(granted, { document: undefined }));
+  }
+  const explicit = await start({ ...submit(), text: '/cron Summarize each morning', timeZone: 'UTC' });
+  assert.deepEqual(explicit.scheduleManagement, { timeZone: 'UTC' });
+});
+
+test('DM schedule catches up only the latest occurrence with fresh history and one Bot result and quota charge', options, async () => {
+  await execute('heartbeatDeployment', { ...host, ready: true, chatSchedules: true });
+  const { schedule, target } = await requestSchedule(conversationId);
+  await execute('submit', { ...submit('new_task_update'), text: '新待办：准备护照' }, member);
+  const queued = await execute('listHostTasks', host);
+  const fresh = queued.tasks.find(task => task.messageId === 'message_new_task_update');
+  const userTurn = await execute('startTask', { ...host, taskId: fresh.taskId });
+  const last = await execute('completeTask', result(userTurn, { text: '已记录护照', document: undefined }));
+  await scheduleHeartbeat(true, false);
+  now += 180000;
+  assert.equal((await execute('listHostTasks', host)).tasks.length, 0);
+  await execute('heartbeatDeployment', { ...host, ready: true, chatSchedules: true });
+  now += 60000;
+  await Promise.all([runScheduling(schedule), runScheduling(schedule)]);
+  const [task] = (await execute('listHostTasks', host)).tasks;
+  const prepared = await execute('prepareTask', { ...host, taskId: task.taskId });
+  assert.equal(prepared.messageId, last.replyId);
+  assert.equal(prepared.scheduleManagement, undefined);
+  assert.deepEqual(prepared.scheduledOccurrence, { scheduleId: schedule.id, scheduledFor: now, prompt: schedule.prompt, title: schedule.title, timeZone: schedule.timeZone });
+  const startPayload = { ...host, taskId: task.taskId };
+  const grant = await execute('startTask', startPayload, owner, 'scheduled_start_receipt');
+  assert.deepEqual(grant.scheduledOccurrence, prepared.scheduledOccurrence);
+  await assert.rejects(execute('hostChatSchedule', { ...host, taskId: task.taskId, permitId: grant.permitId, action: 'list' }),
+    { code: 'SCHEDULE_DIRECT_REQUEST_REQUIRED' });
+  const output = result(grant, { text: '本期待办：准备护照', document: undefined });
+  const delivery = await execute('completeTask', output, owner, 'scheduled_finish_receipt');
+  const receipts = db.collection(`teams/${teamId}/executionReceipts`);
+  for (const commandId of ['scheduled_start_receipt', 'scheduled_finish_receipt']) {
+    const receipt = receipts.doc(hash([owner.uid, 1, commandId]));
+    assert.equal((await receipt.get()).get('expiresAt').toMillis(), now + 2 * scheduleDay);
+    await receipt.delete();
+  }
+  assert.equal((await execute('startTask', startPayload, owner, 'scheduled_start_receipt')).execute, false);
+  assert.equal((await execute('completeTask', output, owner, 'scheduled_finish_receipt')).replyId, delivery.replyId);
+  assert.equal((await target.collection('messages').where('taskId', '==', task.taskId).get()).size, 1);
+  const posted = await target.collection('messages').doc(delivery.replyId).get();
+  assert.equal(posted.get('text'), output.text);
+  assert.equal(posted.get('author.sharedBotId'), 'sharedbot_01');
+  assert.equal(posted.get('replyTo'), undefined);
+  const rows = await execute('listChatSchedules', { conversationId }, member);
+  assert.equal(rows.schedules[0].lastRun.state, 'completed');
+  assert.equal(rows.schedules[0].lastRun.resultText, output.text);
+  const charged = await db.doc('teams/' + teamId).collection('requestQuotas').get();
+  assert.deepEqual(charged.docs.map(doc => doc.get('used')).sort(), [3, 3, 3]);
+});
+
+const scheduleMinute = 60_000, scheduleDay = 24 * 60 * scheduleMinute;
+const scheduleHeartbeat = (chatSchedules, ready = true) => execute('heartbeatDeployment',
+  { ...host, ready, ...(chatSchedules === undefined ? {} : { chatSchedules }) });
+const listScheduled = async () => (await execute('listHostTasks', host)).tasks.filter(task => task.scheduledOccurrence);
+const runScheduling = async (schedule, actor = owner, releasedTaskId) => {
+  const plan = (await db.doc(`teams/${teamId}/sharedBots/sharedbot_01/chatScheduleFeed/${schedule.id}`).get()).data();
+  if (!plan) return;
+  const botRevision = (await db.doc(`teams/${teamId}/sharedBots/sharedbot_01`).get()).get('identity.revision');
+  const clock = releasedTaskId || plan.quotaRevision && plan.quotaRevision < botRevision ? { ...plan, dispatchAt: now } : plan;
+  const scheduledFor = dueChatScheduleSlot(clock, now, () => chatCron(plan.cron, plan.timeZone));
+  if (scheduledFor === undefined) return;
+  return execute('claimChatSchedule', { ...host, conversationId: plan.conversationId, scheduleId: schedule.id,
+    expectedRevision: plan.revision, expectedClockVersion: plan.clockVersion, scheduledFor, ...(releasedTaskId ? { releasedTaskId } : {}) }, actor);
+};
+const planRef = id => chatRef().collection('chatSchedules').doc(id);
+const scheduleCharges = async () => (await db.doc('teams/' + teamId).collection('requestQuotas').get()).docs
+  .map(doc => doc.get('used')).sort();
+
+test('schedule claim receipts expire after the catch-up window and the plan still fences a replay', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  now += scheduleMinute;
+  const feed = (await db.doc(`teams/${teamId}/sharedBots/sharedbot_01/chatScheduleFeed/${schedule.id}`).get()).data();
+  const claim = { ...host, conversationId, scheduleId: schedule.id, expectedRevision: feed.revision,
+    expectedClockVersion: feed.clockVersion, scheduledFor: now };
+  const commandId = 'expiring_claim_receipt';
+  const first = await execute('claimChatSchedule', claim, owner, commandId);
+  assert.ok(first.taskId);
+  const receipt = db.collection(`teams/${teamId}/executionReceipts`).doc(hash([owner.uid, 1, commandId]));
+  assert.equal((await receipt.get()).get('expiresAt').toMillis(), now + 2 * scheduleDay);
+  const costs = await scheduleCharges();
+  await receipt.delete();
+  await execute('claimChatSchedule', claim, owner, commandId);
+  assert.deepEqual((await listScheduled()).map(task => task.taskId), [first.taskId]);
+  assert.deepEqual(await scheduleCharges(), costs);
+});
+
+test('an unstarted daily occurrence survives a six-minute disconnect and finishes once without recharging', options, async () => {
+  await scheduleHeartbeat(true);
+  const channel = 'recovery_channel', messages = new TeamMessagesStore(db, () => now);
+  await execute('createConversation', { conversationId: channel, kind: 'channel', title: 'Daily reports',
+    participantUids: [member.uid, owner.uid], sharedBotIds: ['sharedbot_01'] }, member);
+  await messages.execute(owner, { action: 'channelSettings', teamId, generation: 1, request: { op: 'posting', actorChannelGeneration: 1,
+    conversationId: channel, posting: { mode: 'posts', senders: 'all', selected: [], replies: 'all' } } });
+  const { schedule, target } = await requestSchedule(channel, { channelMode: 'posts', channelGeneration: 1 }, '1 16 * * *');
+  now = schedule.nextRunAt;
+  await scheduleHeartbeat(true);
+  await runScheduling(schedule);
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
+  assert.ok((await taskData(queued.taskId)).deadline >= now + scheduleDay);
+  assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+
+  await scheduleHeartbeat(true, false);
+  now += 6 * scheduleMinute;
+  const messageId = 'reconnect_context';
+  await messages.execute(member, { action: 'mutate', teamId, generation: 1, conversationId: channel, channelGeneration: 1,
+    channelMode: 'posts', operation: 'create', messageId, changeId: 'reconnect_change', text: 'Include the revised plan.' });
+  await scheduleHeartbeat(true);
+  await Promise.all([runScheduling(schedule), runScheduling(schedule)]);
+  assert.deepEqual((await listScheduled()).map(task => task.taskId), [queued.taskId]);
+  const { schedules } = await execute('listChatSchedules', { conversationId: channel, channelGeneration: 1, scheduleId: schedule.id }, member);
+  assert.equal(schedules[0].lastRun.state, 'queued');
+  const prepared = await execute('prepareTask', { ...host, taskId: queued.taskId });
+  assert.equal(prepared.messageId, messageId);
+  const startPayload = { ...host, taskId: queued.taskId, expectedLastChangeSeq: prepared.sourceLastChangeSeq,
+    expectedMessageSeq: prepared.messageSeq };
+  await assert.rejects(execute('startTask', { ...startPayload, expectedMessageSeq: queued.messageSeq }), { code: 'SOURCE_CHANGED' });
+  const grant = await execute('startTask', startPayload, owner, 'recovered_start');
+  assert.equal(grant.execute, true);
+  assert.equal(grant.messageId, messageId);
+  assert.equal((await execute('startTask', startPayload, owner, 'recovered_start')).execute, false);
+  const output = result(grant, { document: undefined, text: 'Report delivered after recovery' });
+  const delivery = await execute('completeTask', output);
+  assert.equal((await execute('completeTask', output)).replyId, delivery.replyId);
+  assert.deepEqual((await target.collection('messages').where('taskId', '==', queued.taskId).get()).docs.map(doc => doc.id), [delivery.replyId]);
+  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+  assert.equal((await target.collection('chatSchedules').doc(schedule.id).get()).get('nextRunAt'), schedule.nextRunAt + scheduleDay);
+});
+
+test('a newer minute slot terminalizes the unstarted older occurrence', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  now = schedule.nextRunAt;
+  await runScheduling(schedule);
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
+  now += scheduleMinute;
+  await scheduleHeartbeat(true);
+  await Promise.all([runScheduling(schedule), runScheduling(schedule)]);
+  const { state, epoch, finishedAt } = await taskData(queued.taskId);
+  assert.deepEqual([state, epoch, finishedAt], ['cancelled', 0, now]);
+  const pending = await listScheduled();
+  assert.equal(pending.length, 1);
+  assert.notEqual(pending[0].taskId, queued.taskId);
+  assert.equal(pending[0].scheduledOccurrence.scheduledFor, now);
+  assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+});
+
+test('a host expires an unstarted weekly occurrence after its catch-up window', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId, {}, '1 16 * * WED');
+  now = schedule.nextRunAt;
+  await scheduleHeartbeat(true);
+  await runScheduling(schedule);
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
+  const initialCharges = await scheduleCharges();
+  const ref = planRef(schedule.id);
+
+  now += scheduleDay + 14 * scheduleMinute;
+  await scheduleHeartbeat(true);
+  await runScheduling(schedule);
+  const { state, epoch } = await taskData(queued.taskId);
+  assert.deepEqual([state, epoch], ['expired', 0]);
+  assert.deepEqual(await listScheduled(), []);
+  assert.deepEqual(await scheduleCharges(), initialCharges);
+  const plan = (await ref.get()).data();
+  assert.equal(plan.activeTaskId, undefined);
+  assert.equal(plan.status, 'active');
+  assert.equal(plan.lastMissed.reason, 'SCHEDULE_CATCHUP_EXPIRED');
+  assert.ok(plan.nextRunAt > now);
+});
+
+test('an asleep host leaves the plan untouched and claims the most recent slot after resuming', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  const ref = planRef(schedule.id), before = await ref.get();
+  await scheduleHeartbeat(true, false);
+  now = schedule.nextRunAt + 90 * scheduleMinute;
+  assert.ok((await ref.get()).updateTime.isEqual(before.updateTime));
+  assert.deepEqual(await listScheduled(), []);
+  await scheduleHeartbeat(true);
+  await Promise.all([runScheduling(schedule), runScheduling(schedule)]);
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
+  assert.deepEqual((await ref.get()).get('lastMissed'),
+    { from: schedule.nextRunAt, through: now - scheduleMinute, reason: 'SCHEDULE_COALESCED' });
+});
+
+test('only the active, capable host may claim a recurring slot', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  const ref = planRef(schedule.id), before = await ref.get();
+  now = schedule.nextRunAt;
+  await assert.rejects(runScheduling(schedule, member), { code: 'DEPLOYMENT_REQUIRED' });
+  for (const capability of [undefined, 'unknown', false]) {
+    await scheduleHeartbeat(capability);
+    await assert.rejects(runScheduling(schedule), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
+  }
+  assert.ok((await ref.get()).updateTime.isEqual(before.updateTime));
+  await scheduleHeartbeat(true);
+  await runScheduling(schedule);
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
+});
+
+for (const [weekly, raiseLimit] of [[false, false], [true, false], [true, true]]) {
+  const wake = (weekly ? 'a weekly slot sees ' : 'a minute slot sees ') + (raiseLimit ? 'a quota increase' : 'the UTC reset');
+  test('exhausted quota keeps an occurrence asleep until ' + wake, options, async () => {
+    if (weekly) now = Date.UTC(2026, 10, 4, 19);
+    await scheduleHeartbeat(true);
+    const { schedule } = await requestSchedule(conversationId, {}, weekly ? '1 13 * * WED' : '* * * * *');
+    const ref = planRef(schedule.id);
+    await db.doc(`teams/${teamId}/sharedBots/sharedbot_01`).update({ quotas: { team: 1, member: 1, bot: 1 } });
+    const reset = (Math.floor(schedule.nextRunAt / scheduleDay) + 1) * scheduleDay;
+    now = schedule.nextRunAt;
+    await scheduleHeartbeat(true);
+    await runScheduling(schedule);
+    const [unstarted] = await listScheduled();
+    assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+    const denied = await execute('startTask', { ...host, taskId: unstarted.taskId });
+    assert.deepEqual([denied.execute, denied.state], [false, 'cancelled']);
+    assert.deepEqual(await listScheduled(), []);
+    const plan = await ref.get();
+    assert.equal(plan.get('dispatchAt'), reset);
+    assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+    now += 30 * scheduleMinute;
+    await runScheduling(schedule);
+    assert.ok((await ref.get()).updateTime.isEqual(plan.updateTime));
+
+    if (raiseLimit) {
+      const publication = publish();
+      await execute('publishSharedBot', { ...publication, expectedRevision: 1,
+        deployment: { ...publication.deployment, revision: 2 }, quotas: { team: 2, member: 2, bot: 2 } });
+    } else now = reset;
+    await scheduleHeartbeat(true);
+    await Promise.all([runScheduling(schedule), runScheduling(schedule)]);
+    const [queued] = await listScheduled();
+    assert.equal(queued.scheduledOccurrence.scheduledFor, weekly ? schedule.nextRunAt : now);
+    if (weekly) assert.equal(queued.taskId, unstarted.taskId, 'the same occurrence reopens after the quota reset or revision');
+    if (!raiseLimit) assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+    assert.equal((await execute('startTask', { ...host, taskId: queued.taskId })).execute, true);
+    assert.deepEqual(await scheduleCharges(), raiseLimit ? [2, 2, 2] : [1, 1, 1, 1, 1, 1]);
+  });
+}
+
+test('a scheduled slot hidden during capability recovery does not block ordinary Bot turns', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId, {}, '1 16 * * WED');
+  now = schedule.nextRunAt;
+  await scheduleHeartbeat(true);
+  await runScheduling(schedule);
+  const [queued] = await listScheduled();
+  await scheduleHeartbeat('unknown');
+  const message = await execute('submit', { ...submit(), messageId: 'message_during_probe',
+    changeId: 'change_during_probe', text: 'What should I pack for the train?' }, member);
+  const taskId = message.tasks[0].taskId;
+  const grant = await execute('startTask', { ...host, taskId });
+  assert.equal(grant.execute, true);
+  assert.equal((await taskData(queued.taskId)).state, 'queued');
+});
+
+test('replacing an unstarted task uses no quota until the latest slot obtains a permit', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  await db.doc(`teams/${teamId}/sharedBots/sharedbot_01`).update({ quotas: { team: 2, member: 2, bot: 2 } });
+  now = schedule.nextRunAt;
+  await runScheduling(schedule);
+  const [queued] = await listScheduled();
+
+  now += scheduleMinute;
+  await scheduleHeartbeat(true);
+  await assert.rejects(execute('prepareTask', { ...host, taskId: queued.taskId }), { code: 'SOURCE_CHANGED' });
+  await runScheduling(schedule);
+  assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+  assert.equal((await taskData(queued.taskId)).state, 'cancelled');
+  const [retained] = await listScheduled();
+  assert.notEqual(retained.taskId, queued.taskId);
+  assert.equal(retained.scheduledOccurrence.scheduledFor, now);
+  const staged = await execute('prepareTask', { ...host, taskId: retained.taskId });
+  const claim = await execute('startTask', { ...host, taskId: retained.taskId,
+    expectedLastChangeSeq: staged.sourceLastChangeSeq, expectedMessageSeq: staged.messageSeq });
+  assert.equal(claim.execute, true);
+  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+});
+
+test('local completion only wakes the plan blocked by the released Bot chat lock', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  now = schedule.nextRunAt;
+  await scheduleHeartbeat(true);
+  const blocking = await start({ ...submit(), text: 'Work to finish first' });
+  await runScheduling(schedule);
+  const ref = planRef(schedule.id), busy = await ref.get();
+  assert.equal(busy.get('waitTaskId'), blocking.task.taskId);
+  assert.ok(busy.get('dispatchAt') > now);
+  for (const id of ['unrelated_task', blocking.task.taskId]) {
+    await runScheduling(schedule, owner, id);
+    assert.equal((await ref.get()).get('clockVersion'), busy.get('clockVersion'));
+  }
+  await execute('completeTask', result(blocking, { document: undefined }));
+  await runScheduling(schedule, owner, blocking.task.taskId);
+  const [queued] = await listScheduled();
+  assert.equal(queued.scheduledOccurrence.scheduledFor, now);
+  assert.equal((await ref.get()).get('clockVersion'), busy.get('clockVersion') + 1);
+  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+});
+
+test('an unsafe local workspace pauses its plan before a grant or a charge', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  now = schedule.nextRunAt;
+  await runScheduling(schedule);
+  const [queued] = await listScheduled();
+  const payload = { ...host, taskId: queued.taskId };
+  const failure = { ...payload, failure: 'unsafe' };
+  await assert.rejects(execute('failScheduledPreparation', failure, member), { code: 'DEPLOYMENT_REQUIRED' });
+  assert.deepEqual(await execute('failScheduledPreparation', failure), { state: 'failed' });
+  assert.deepEqual(await execute('failScheduledPreparation', failure), { state: 'failed' });
+  assert.equal((await execute('startTask', payload)).execute, false);
+  assert.deepEqual(await listScheduled(), []);
+  assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+  const row = (await execute('listChatSchedules', { conversationId, scheduleId: schedule.id }, member)).schedules[0];
+  assert.deepEqual([row.status, row.lastRun.state, row.lastRun.reason], ['paused', 'failed', 'WORKSPACE_PREPARATION_FAILED']);
+});
+
+test('a local I/O failure keeps the occurrence queued without charging and clears its reason after start', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  now = schedule.nextRunAt;
+  const first = await runScheduling(schedule);
+  const payload = { ...host, taskId: first.taskId };
+  assert.deepEqual(await execute('failScheduledPreparation', { ...payload, failure: 'retry' }), { state: 'queued' });
+  const row = async () => (await execute('listChatSchedules', { conversationId, scheduleId: schedule.id }, member)).schedules[0];
+  const waiting = await row();
+  assert.deepEqual([waiting.status, waiting.lastRun.taskId, waiting.lastRun.reason], ['active', first.taskId, 'WORKSPACE_PREPARATION_RETRY']);
+  assert.deepEqual(await scheduleCharges(), [1, 1, 1]);
+  assert.equal((await execute('startTask', payload)).execute, true);
+  assert.equal((await row()).lastRun.reason, undefined);
+  assert.deepEqual(await scheduleCharges(), [2, 2, 2]);
+});
+
+test('a lost schedule claim response replays one committed occurrence under the same command id', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  now = schedule.nextRunAt;
+  const payload = { ...host, conversationId, scheduleId: schedule.id, expectedRevision: schedule.revision,
+    expectedClockVersion: 1, scheduledFor: now };
+  const commandId = 'same_schedule_claim';
+  const first = await execute('claimChatSchedule', payload, owner, commandId);
+  assert.ok(first.taskId);
+  now++;
+  assert.deepEqual(await execute('claimChatSchedule', payload, owner, commandId), { ...first, now });
+  assert.deepEqual((await listScheduled()).map(task => task.taskId), [first.taskId]);
+  await scheduleHeartbeat(false);
+  await assert.rejects(execute('claimChatSchedule', payload, owner, commandId), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
+});
+
+test('republishing a Bot with the same role and files preserves its schedule', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  const initial = publish();
+  const republish = { ...initial, expectedRevision: 1, quotas: { ...initial.quotas, bot: 99 },
+    deployment: { ...initial.deployment, revision: 2 } };
+  await execute('publishSharedBot', republish);
+  const targeted = await execute('listSharedBots', { sharedBotId: 'sharedbot_01' });
+  assert.deepEqual(targeted.bots[0].persona, { resourceId: 'persona_01', revision: 1, digest: initial.inputs[0].digest });
+  assert.equal((await execute('listSharedBots', { sharedBotId: 'sharedbot_01' }, member)).bots[0].persona, undefined);
+  const [row] = (await execute('listChatSchedules', { conversationId, scheduleId: schedule.id }, member)).schedules;
+  assert.deepEqual([row.status, row.prompt, row.nextRunAt], ['active', schedule.prompt, schedule.nextRunAt]);
+  await execute('publishSharedBot', { ...republish, expectedRevision: 2, deployment: { ...republish.deployment, revision: 3 },
+    inputs: [{ ...initial.inputs[0], revision: 2, digest: 'c'.repeat(64) }, initial.inputs[1]] });
+  const [changed] = (await execute('listChatSchedules', { conversationId, scheduleId: schedule.id }, member)).schedules;
+  assert.deepEqual([changed.status, changed.prompt, changed.pauseReason], ['paused', '', 'SCHEDULE_INPUTS_CHANGED']);
+});
+
+test('host lookup and member pagination reach a Bot after two hundred earlier entries', options, async () => {
+  const directory = db.doc(`teams/${teamId}`).collection('sharedBots');
+  const original = (await directory.doc('sharedbot_01').get()).data(), seed = db.batch();
+  for (let i = 0; i < 205; i++) {
+    const botId = `bot_${String(i).padStart(4, '0')}`;
+    seed.set(directory.doc(botId), { ...original, directoryReaders: i % 4 === 0
+      ? original.directoryReaders.filter(value => value !== 'public') : original.directoryReaders,
+    identity: { ...original.identity, sharedBotId: botId,
+      activeDeploymentId: `deployment_${botId}`, ...(i % 4 === 0 ? { state: 'draft' } : {}) } });
+  }
+  await seed.commit();
+  const first = await execute('listSharedBots', {}, member);
+  assert.equal(first.bots.length, 100);
+  assert.equal(first.nextCursor, first.bots.at(-1).sharedBotId);
+  const second = await execute('listSharedBots', { after: first.nextCursor }, member);
+  assert.deepEqual([second.bots.length, second.bots.at(-1).sharedBotId, second.nextCursor], [54, 'sharedbot_01', undefined]);
+  const direct = await execute('listSharedBots', { sharedBotIds: ['bot_0000', 'sharedbot_01'] }, member);
+  assert.deepEqual(direct.bots.map(card => card.sharedBotId), ['sharedbot_01']);
+});
+
+test('a new channel reader sees only the notice for a restricted scheduled reply', options, async () => {
+  const chat = 'channel_private', messages = new TeamMessagesStore(db, () => now);
+  const initial = publish();
+  await execute('publishSharedBot', { ...initial, expectedRevision: 1, deployment: { ...initial.deployment, revision: 2 },
+    usePolicy: { mode: 'listed', members: [owner, member].map(user => ({ uid: user.uid, generation: 1 })) } });
+  await scheduleHeartbeat(true);
+  await execute('createConversation', { conversationId: chat, kind: 'channel', title: 'Restricted report',
+    participantUids: [owner.uid, member.uid], sharedBotIds: ['sharedbot_01'] }, member);
+  await messages.execute(owner, { action: 'channelSettings', teamId, generation: 1, request: { op: 'access',
+    conversationId: chat, actorChannelGeneration: 1, visibility: 'directory', admission: 'direct' } });
+  const { target, schedule } = await requestSchedule(chat, { channelMode: 'chat', channelGeneration: 1 });
+  now = schedule.nextRunAt;
+  const claimed = await runScheduling(schedule);
+  const grant = await execute('startTask', { ...host, taskId: claimed.taskId, expectedLastChangeSeq: (await target.get()).get('lastChangeSeq') });
+  const text = 'Authorized readers only';
+  const document = { title: 'Restricted report', body: 'Details for original readers.' };
+  const reply = await execute('completeTask', result(grant, { text, document }));
+  const allowed = await execute('readArtifact', { artifactId: reply.artifactId }, member);
+  assert.equal(allowed.replyText, text);
+  assert.deepEqual(allowed.document, document);
+  const stored = (await target.collection('messages').doc(reply.replyId).get()).data();
+  assert.equal(stored.restrictedReply, true);
+  assert.notEqual(stored.text, text);
+  assert.notEqual((await target.get()).get('lastMessage.preview'), text);
+  const [scheduleRow] = (await execute('listChatSchedules', { conversationId: chat, channelGeneration: 1 }, member)).schedules;
+  assert.equal(scheduleRow.lastRun.resultText, undefined);
+  await messages.execute(other, { action: 'channelSettings', teamId, generation: 1, request: { op: 'join',
+    conversationId: chat, requestId: 'join_private_channel', channelGeneration: 0 } });
+  const history = await messages.execute(other, { action: 'history', teamId, generation: 1, conversationId: chat });
+  assert.ok(JSON.stringify(history).includes(reply.replyId));
+  assert.ok(!JSON.stringify(history).includes(text));
+  await assert.rejects(execute('readArtifact', { artifactId: reply.artifactId }, other), { code: 'ARTIFACT_READ_REQUIRED' });
+});
+
+for (const inThread of [false, true]) {
+  test('scheduled channel delivery uses its original ' + (inThread ? 'post thread' : 'top-level feed'), options, async () => {
+    const chat = 'channel_schedules', messages = new TeamMessagesStore(db, () => now);
+    const targetHost = { ...host, deploymentId: 'deployment_02' }, targetBot = 'sharedbot_02';
+    const initial = publish();
+    const capabilities = { ...initial.deployment.capabilities, delegation: true };
+    await execute('publishSharedBot', { ...initial, expectedRevision: 1,
+      deployment: { ...initial.deployment, revision: 2, capabilities },
+      delegateTo: [targetBot], delegation: { daily: 20 } });
+    await execute('publishSharedBot', { ...initial, sharedBotId: targetBot, name: 'Research',
+      deployment: { ...initial.deployment, ...targetHost, sharedBotId: targetBot, capabilities },
+      acceptDelegation: 'team_bots' });
+    await execute('heartbeatDeployment', { ...targetHost, ready: true });
+    await execute('heartbeatDeployment', { ...host, ready: true, chatSchedules: true });
+    await execute('createConversation', { conversationId: chat, kind: 'channel', title: 'Reports', participantUids: [member.uid,owner.uid],
+      sharedBotIds: ['sharedbot_01', targetBot] }, member);
+    await messages.execute(owner, { action: 'channelSettings', teamId, generation: 1, request: { op: 'posting', actorChannelGeneration: 1,
+      conversationId: chat, posting: { mode: 'posts', senders: 'all', selected: [], replies: 'all' } } });
+    const newPost = id => messages.execute(member, { action: 'mutate', teamId, generation: 1, conversationId: chat, channelGeneration: 1,
+      channelMode: 'posts', operation: 'create', messageId: id, changeId: 'change_' + id, text: id });
+    await newPost('original_post');
+    const { target, schedule } = await requestSchedule(chat, { channelMode: 'posts', channelGeneration: 1, ...(inThread ? { replyTo: 'original_post' } : {}) });
+    await newPost('unrelated_latest');
+    now += 60000;
+    await runScheduling(schedule);
+    const [task] = (await execute('listHostTasks', host)).tasks;
+    if (inThread) {
+      const source = await target.collection('messages').doc(task.messageId).get();
+      assert.equal(source.get('postId'), 'original_post');
+      assert.equal(source.get('chatScheduleId'), schedule.id);
+    } else assert.equal(task.messageId, 'unrelated_latest');
+    const grant = await execute('startTask', { ...host, taskId: task.taskId, expectedLastChangeSeq: (await target.get()).get('lastChangeSeq') });
+    const sent = await execute('delegateTask', { ...host, taskId: task.taskId, permitId: grant.permitId,
+      logicalStepId: task.taskId + '/research', target: targetBot, request: 'Verify the facts.',
+      outputAudience: { mode: 'published_inputs' }, inputGrantIds: grant.inputs.map(input => input.grantId) });
+    assert.deepEqual(sent, { sent: false, code: 'DELEGATION_WITHHELD' });
+    const delivery = await execute('completeTask', result(grant, { document: undefined }));
+    const posted = (await target.collection('messages').doc(delivery.replyId).get()).data();
+    assert.equal(posted.chatScheduleId, schedule.id);
+    assert.equal(posted.postId, inThread ? 'original_post' : undefined);
+    assert.equal(posted.replyTo, inThread ? 'original_post' : undefined);
+    assert.equal(posted.channelPost, inThread ? undefined : true);
+    assert.equal(posted.restrictedReply, true);
+    assert.equal((await execute('readArtifact', { artifactId: delivery.artifactId }, member)).document.body, 'Pack your passports.');
+    assert.equal((await target.collection('messages').doc('unrelated_latest').get()).get('postStats.replies'), 0);
+  });
+}
+
+test('an unavailable schedule tool leaves ordinary chat messages and natural-language requests intact', options, async () => {
+  for (const capability of [false, 'unknown']) {
+    await scheduleHeartbeat(capability);
+    await assert.rejects(execute('submit', { ...submit(), text: '/cron list' }, member), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
+    for (const text of ['Please show the train schedule.', 'Summarize the logs. The checks ran every day last week.',
+      '总结一下上次发布事故，为什么每周都推送了测试报告？', '每个工作日早上 9 点汇总待办']) {
+      const grant = await start({ ...submit(), text });
+      assert.equal(grant.scheduleManagement, undefined);
+      await assert.rejects(execute('hostChatSchedule', { ...host, taskId: grant.task.taskId, permitId: grant.permitId,
+        action: 'list' }), { code: 'CHAT_SCHEDULE_HOST_UNSUPPORTED' });
+      await execute('completeTask', result(grant, { document: undefined }));
+    }
+  }
+});
+
+test('host schedule queries use live permit and requester authority without writing a receipt or task', options, async () => {
+  await scheduleHeartbeat(true);
+  const { schedule } = await requestSchedule(conversationId);
+  const unrelated = planRef('another_bot_schedule');
+  await unrelated.set({ ...(await planRef(schedule.id).get()).data(), id: unrelated.id, sharedBotId: 'sharedbot_other' });
+  const grant = await start({ ...submit(), text: '/schedule 列出定时任务' });
+  const { taskId } = grant.task;
+  const selection = { ...host, taskId, permitId: grant.permitId, action: 'list' };
+  const listId = 'same_schedule_query';
+  const query = (fields = {}) => execute('hostChatSchedule', { ...selection, ...fields }, owner, listId);
+  const ref = taskRef(taskId), task = await ref.get();
+  const receipts = db.doc(`teams/${teamId}`).collection('executionReceipts');
+  const receiptCount = (await receipts.count().get()).data().count;
+
+  const { schedules } = await query();
+  assert.deepEqual(schedules.map(row => [row.id, row.prompt]), [[schedule.id, '']]);
+  const detail = await query({ scheduleId: schedule.id });
+  assert.deepEqual(detail.schedules.map(row => [row.id, row.prompt]), [[schedule.id, schedule.prompt]]);
+  assert.deepEqual((await query({ scheduleId: unrelated.id })).schedules, []);
+  const memberDetail = await execute('listChatSchedules', { conversationId, scheduleId: schedule.id }, member);
+  assert.deepEqual(memberDetail.schedules.map(row => [row.id, row.prompt]), [[schedule.id, schedule.prompt]]);
+  assert.ok((await ref.get()).updateTime.isEqual(task.updateTime));
+  assert.equal((await receipts.count().get()).data().count, receiptCount);
+  await assert.rejects(query({ permitId: 'incorrect_permit' }), { code: 'EXECUTION_PERMIT_REQUIRED' });
+  await db.doc(`teams/${teamId}/members/${member.uid}`).update({ generation: 2 });
+  await assert.rejects(query(), { code: 'TASK_REVOKED' });
+});
 
 test('channel visualization Bot publishes a typed artifact through its completion permit', options, async () => {
   const channel = 'viz_' + randomUUID();
@@ -173,6 +721,21 @@ test('execution 2: simultaneous duplicate submissions create one message, admiss
   assert.deepEqual((await signalRef.get()).get('updatedAt'), committed, 'replay does not send another signal');
   await assert.rejects(execute('submit', { ...payload, text: 'Changed' }, member), { code: 'MESSAGE_ID_CONFLICT' });
 });
+test('stable heartbeats renew only the deployment lease without receipts or directory signals', options, async () => {
+  const team = db.doc(`teams/${teamId}`), signals = team.collection('signals').doc('sharedbot_01');
+  const initial = (await signals.get()).get('updatedAt'), receipts = await team.collection('executionReceipts').count().get();
+  const deployment = team.collection('deployments').doc(host.deploymentId);
+  for (let count = 0; count < 3; count++) {
+    now += 20000;
+    const { onlineUntil } = await heartbeat();
+    assert.equal((await deployment.get()).get('onlineUntil'), onlineUntil);
+    assert.equal(onlineUntil, now + 90000);
+  }
+  assert.deepEqual((await signals.get()).get('updatedAt'), initial);
+  assert.equal((await team.collection('executionReceipts').count().get()).data().count, receipts.data().count);
+  await execute('heartbeatDeployment', { ...host, ready: false, healthReason: 'model' });
+  assert.notDeepEqual((await signals.get()).get('updatedAt'), initial);
+});
 test('directory: examples are pinned to publication, capabilities come from the active deployment, and metadata stays out of model inputs', options, async () => {
   const current = publish(), example = 'EXAMPLE-NOT-A-MODEL-INSTRUCTION';
   await execute('publishSharedBot', { ...current, expectedRevision: 1, examples: [`  ${example}  `],
@@ -262,23 +825,29 @@ test('directory: only visible Bots load deployment, membership and quota depende
   const [sample, running] = await Promise.all([bots.doc('sharedbot_01').get(), deployments.doc(host.deploymentId).get()]);
   const bot = sample.data(), deployment = running.data(), batch = db.batch();
   const visible = [], hidden = [];
+  const directoryReader = uid => createHash('sha256').update(JSON.stringify([uid, 1])).digest('hex');
   for (let i = 0; i < 199; i++) {
     const id = `directory_bot_${String(i).padStart(3, '0')}`, deploymentId = `directory_host_${i}`;
-    const allowed = i < 19;
+    const allowed = i >= 180;
     (allowed ? visible : hidden).push(id);
-    batch.set(bots.doc(id), { ...bot, identity: { ...bot.identity, sharedBotId: id, activeDeploymentId: deploymentId,
+    batch.set(bots.doc(id), { ...bot, directoryReaders: [directoryReader(owner.uid), directoryReader(allowed ? member.uid : other.uid)],
+      identity: { ...bot.identity, sharedBotId: id, activeDeploymentId: deploymentId,
       usePolicy: { mode: 'listed', members: [{ uid: allowed ? member.uid : other.uid, generation: 1 }] } } });
     if (allowed) batch.set(deployments.doc(deploymentId), { ...deployment, sharedBotId: id });
   }
   await batch.commit();
 
-  const dependentReads = new Map();
+  const dependentReads = new Map(), botReads = [];
   const metered = new SharedBotsStore({
     doc: path => db.doc(path),
     runTransaction: (work, transactionOptions) => {
       assert.equal(transactionOptions?.readOnly, true);
       return db.runTransaction(tx => work({
-        get: query => tx.get(query),
+        async get(query) {
+          const snapshot = await tx.get(query);
+          if (snapshot.docs?.[0]?.ref.parent.id === 'sharedBots') botReads.push(...snapshot.docs.map(doc => doc.id));
+          return snapshot;
+        },
         getAll(...refs) {
           for (const ref of refs) {
             const collection = ref.parent?.id;
@@ -294,6 +863,7 @@ test('directory: only visible Bots load deployment, membership and quota depende
   }, () => now);
   const cards = (await metered.execute(member, command('listSharedBots', {}))).bots;
   assert.deepEqual(cards.map(card => card.sharedBotId), [...visible, 'sharedbot_01']);
+  assert.deepEqual(botReads, cards.map(card => card.sharedBotId));
   assert.ok(cards.every(card => card.ready && card.instanceId === undefined));
   assert.equal(dependentReads.get('deployments').length, cards.length);
   assert.deepEqual(dependentReads.get('members'), [member.uid, owner.uid]);
@@ -548,7 +1118,7 @@ test('execution 2: conversation policy revocation after admission blocks model s
   await chatRef().update({ executionPolicy: { revision: 1, targets: [] } });
   await assert.rejects(execute('startTask', { ...host, taskId: receipt.tasks[0].taskId }), { code: 'TASK_REVOKED' });
 });
-test('execution 2: host discovery pages past more than one hundred expired tasks', options, async () => {
+test('execution 2: host discovery skips expired and running tasks before paging the live queue', options, async () => {
   const submitted = await execute('submit', submit(), member);
   const active = (await db.doc(`teams/${teamId}/tasks/${submitted.tasks[0].taskId}`).get()).data();
   const batch = db.batch();
@@ -559,10 +1129,21 @@ test('execution 2: host discovery pages past more than one hundred expired tasks
     const taskId = `000_stale_${String(index).padStart(3, '0')}`;
     batch.set(db.doc(`teams/${teamId}/tasks/${taskId}`), { ...active, taskId, deadline: now - 1 });
   }
+  batch.set(db.doc(`teams/${teamId}/tasks/running_01`), { ...active, taskId: 'running_01', state: 'running' });
   await batch.commit();
   const first = await execute('listHostTasks', host);
-  assert.equal(first.tasks.length, 0); assert.ok(first.nextCursor);
-  const second = await execute('listHostTasks', { ...host, after: first.nextCursor });
+  assert.deepEqual(first.tasks.map(task => task.taskId), [active.taskId]);
+  assert.equal(first.nextCursor, null);
+  const more = db.batch();
+  for (let index = 0; index < 100; index++) {
+    const taskId = `live_${String(index).padStart(3, '0')}`;
+    more.set(db.doc(`teams/${teamId}/tasks/${taskId}`), { ...active, taskId });
+  }
+  await more.commit();
+  const page = await execute('listHostTasks', host);
+  assert.equal(page.tasks.length, 100);
+  assert.ok(page.nextCursor);
+  const second = await execute('listHostTasks', { ...host, after: page.nextCursor });
   assert.deepEqual(second.tasks.map(task => task.taskId), [active.taskId]);
   assert.equal(second.nextCursor, null);
 });
@@ -609,6 +1190,34 @@ test('execution 2: prior-source edit after preparation refuses start and edit du
   const response = await execute('completeTask', result(started, { text: 'PRIVATE-DERIVED-OLD-DETAIL' })); assert.equal(response.state, 'failed');
   assert.ok(!(await chatRef().get()).data().lastMessage.preview.includes('PRIVATE-DERIVED'));
   assert.equal(response.artifactId, null);
+});
+
+test('schedule source validation reads the post root and at most one affected edit', options, async () => {
+  const ref = chatRef(), messages = ref.collection('messages'), store = new SharedBotsStore(db, () => now);
+  const batch = db.batch();
+  batch.update(ref, { lastChangeSeq: 300 });
+  batch.set(messages.doc('original_post'), { seq: 2, changeSeq: 2 });
+  batch.set(messages.doc('original_reply'), { seq: 5, changeSeq: 5, postId: 'original_post' });
+  batch.set(messages.doc('unrelated_edit'), { seq: 3, changeSeq: 201, editedAt: new Date(now), postId: 'unrelated_post' });
+  for (let i = 10; i < 200; i++) {
+    batch.set(messages.doc('append_' + i), { seq: i, changeSeq: i });
+  }
+  await batch.commit();
+  async function validate(expected, reads) {
+    await db.runTransaction(async tx => {
+      const conversation = await tx.get(ref), counts = [];
+      const tap = { async get(query) {
+        const snapshot = await tx.get(query);
+        counts.push(snapshot.size ?? 1);
+        return snapshot;
+      } };
+      assert.equal(await store.sourceWatermarkCurrent(tap, conversation, { messageSeq: 5, scheduledOccurrence: { postId: 'original_post' } }, 7), expected);
+      assert.deepEqual(counts, reads);
+    }, { readOnly: true });
+  }
+  await validate(true, [1, 0]);
+  await messages.doc('original_reply').update({ changeSeq: 300, editedAt: new Date(now) });
+  await validate(false, [1, 1]);
 });
 
 // ---- M2 / Q02: durable human waits, continue permits and cancellation ----
@@ -689,13 +1298,17 @@ test('grant recovery: a newer caller watermark cannot hide edits or recalls afte
   const receipt = await execute('submit', submit(), member), taskId = receipt.tasks[0].taskId, nonce = '61'.repeat(32);
   await execute('startTask', { ...host, taskId, expectedLastChangeSeq: 2, permitNonce: nonce });
   const permitId = deriveGrantPermit('team', teamId, host.deploymentId, taskId, 1, nonce);
+  assert.deepEqual(await execute('checkTask', { ...host, taskId, permitId }), { active: true });
   for (const [index, operation] of ['edit', 'recall'].entries()) {
     await messages.execute(member, { action: 'mutate', teamId, generation: 1, conversationId, messageId: 'source_msg01',
       changeId: `source_rewrite_${index}`, operation, text: operation === 'edit' ? 'Changed detail' : '' });
     const latest = (await chatRef().get()).data().lastChangeSeq;
+    assert.deepEqual(await execute('checkTask', { ...host, taskId, permitId }), { active: true });
     await assert.rejects(execute('validateTask', { ...host, taskId, permitId, expectedLastChangeSeq: latest }), { code: 'SOURCE_CHANGED' });
   }
   assert.equal((await taskData(taskId)).epoch, 1);
+  await execute('cancelTask', { taskId }, member);
+  await assert.rejects(execute('checkTask', { ...host, taskId, permitId }), { code: 'TASK_CANCELLED' });
 });
 const asContinued = (started, granted) => ({ task: started.task, permitId: granted.permitId, inputs: granted.inputs });
 
@@ -873,6 +1486,8 @@ test('wait: answerWait consumes no quota, creates no task and never admits a men
   const quotas = async () => JSON.stringify((await db.collection(`teams/${teamId}/requestQuotas`).get()).docs.map(doc => [doc.id, doc.data()]).sort());
   const tasksBefore = (await db.collection(`teams/${teamId}/tasks`).get()).size, usedBefore = await quotas();
   await db.doc(`teams/${teamId}/sharedBots/sharedbot_01`).update({ quotas: { team: 1, member: 1, bot: 1 } });
+  await assert.rejects(execute('answerWait', answerPayload(undefined, { text: ' \t\n' }), member), { name: 'ZodError' });
+  assert.equal(await messageCount(), 2);
   await execute('answerWait', answerPayload(undefined, { text: '@Travel assistant Lisbon please' }), member);
   assert.equal((await db.collection(`teams/${teamId}/tasks`).get()).size, tasksBefore);
   assert.equal(await quotas(), usedBefore);
@@ -901,6 +1516,82 @@ test('wait: pause behind a failing audience gate behaves like a refused result a
   assert.equal((await taskData(taskId)).state, 'authorization_required'); assert.equal((await lockRefFor().get()).exists, false);
   assert.deepEqual(await execute('pauseTask', pausePayload(started, { outputAudience: { mode: 'owner' }, question: 'PRIVATE-QUESTION-DO-NOT-SHARE' })), refused);
   assert.equal((await messageCount()), 2);
+});
+for (const maintainerParticipates of [true, false]) test(`wait: protected answers stay private and revocable with a ${maintainerParticipates ? 'participating' : 'non-participating'} maintainer`, options, async () => {
+  const channel = 'channel_private_wait', initial = publish(), secret = 'The private answer is Lisbon.';
+  const messages = new TeamMessagesStore(db, () => now);
+  const allowed = [owner, member, other].map(({ uid }) => ({ uid, generation: 1 }));
+  await execute('publishSharedBot', { ...initial, expectedRevision: 1, usePolicy: { mode: 'listed', members: allowed },
+    inputs: [initial.inputs[0], { ...initial.inputs[1], sourceAudience: { mode: 'listed', members: allowed } }],
+    deployment: { ...initial.deployment, revision: 2, capabilities: { ...initial.deployment.capabilities, durableWait: true } } });
+  await heartbeat();
+  await execute('createConversation', { conversationId: channel, kind: 'channel', title: 'Protected question',
+    participantUids: maintainerParticipates ? [owner.uid, member.uid] : [member.uid], sharedBotIds: ['sharedbot_01'] }, member);
+  await messages.execute(member, { action: 'channelSettings', teamId, generation: 1, request: { op: 'access',
+    conversationId: channel, actorChannelGeneration: 1, visibility: 'directory', admission: 'direct' } });
+  const submitted = await execute('submit', { ...submit(), conversationId: channel, channelGeneration: 1 }, member);
+  const taskId = submitted.tasks[0].taskId;
+  const started = await execute('startTask', { ...host, taskId, expectedLastChangeSeq: submitted.changeSeq });
+  const question = await execute('pauseTask', pausePayload(started));
+  const chat = db.doc(`teams/${teamId}/conversations/${channel}`);
+  assert.equal((await chat.collection('messages').doc(question.messageId).get()).get('restrictedReply'), true);
+  await messages.execute(other, { action: 'channelSettings', teamId, generation: 1, request: { op: 'join',
+    conversationId: channel, requestId: 'join_protected_question', channelGeneration: 0 } });
+  const payload = answerPayload(undefined, { conversationId: channel, channelGeneration: 1, text: secret });
+  const answered = await execute('answerWait', payload, member);
+  assert.deepEqual(await execute('answerWait', payload, member), answered);
+  await assert.rejects(execute('answerWait', { ...payload, text: 'A different answer' }, member), { code: 'MESSAGE_ID_CONFLICT' });
+  const answer = (await chat.collection('messages').doc(payload.messageId).get()).data();
+  const changes = (await chat.collection('changes').doc(payload.changeId).get()).data();
+  assert.equal(answer.restrictedReply, true);
+  assert.equal(changes.submissionDigest, undefined);
+  assert.equal(changes.textDigest, createHash('sha256').update(answer.text).digest('hex'));
+  assert.ok(!JSON.stringify([answer, changes, (await chat.get()).get('lastMessage')]).includes(secret));
+  const artifact = await execute('readArtifact', { artifactId: answer.artifactId }, member);
+  assert.equal(artifact.document.body, secret);
+  assert.equal(artifact.readOnly, true);
+  await assert.rejects(execute('readArtifact', { artifactId: answer.artifactId }, other), { code: 'ARTIFACT_READ_REQUIRED' });
+  if (!maintainerParticipates) await assert.rejects(execute('readArtifact', { artifactId: answer.artifactId }, owner), { code: 'ARTIFACT_READ_REQUIRED' });
+  const mutate = (operation, text) => messages.execute(member, { action: 'mutate', operation, text, teamId, generation: 1,
+    conversationId: channel, channelGeneration: 1, messageId: payload.messageId, changeId: `protected_${operation}` });
+  await assert.rejects(mutate('edit', 'Revised private answer'), { code: 'MESSAGE_IMMUTABLE' });
+  const [listed] = (await execute('listHostTasks', host)).tasks.filter(task => task.taskId === taskId);
+  assert.ok(!JSON.stringify(listed).includes(secret));
+  const prepared = await execute('prepareTask', { ...host, taskId });
+  assert.deepEqual(prepared.protectedAnswer, { waitId: question.waitId, answerMessageId: payload.messageId, answerSeq: answer.seq, text: secret });
+  const resumed = await execute('continueTask', continuePayload(taskId));
+  assert.equal(resumed.execute, true);
+  assert.equal(resumed.sessionPartition, undefined, 'continue the original checkpoint');
+  const delivery = await execute('completeTask', result(resumed, { text: secret, document: undefined }));
+  assert.equal(delivery.state, 'completed');
+  assert.equal((await execute('readArtifact', { artifactId: delivery.artifactId }, member)).document.body, secret);
+  await assert.rejects(execute('readArtifact', { artifactId: delivery.artifactId }, other), { code: 'ARTIFACT_READ_REQUIRED' });
+  assert.ok(!(await chat.collection('messages').doc(delivery.replyId).get()).get('text').includes(secret));
+  await mutate('recall', '');
+  assert.equal((await chat.collection('messages').doc(payload.messageId).get()).get('artifactId'), undefined);
+  await assert.rejects(execute('readArtifact', { artifactId: answer.artifactId }, member), { code: 'ARTIFACT_READ_REQUIRED' });
+
+  const next = await execute('submit', { ...submit(), conversationId: channel, channelGeneration: 1 }, member);
+  const args = { ...host, taskId: next.tasks[0].taskId, expectedLastChangeSeq: next.changeSeq };
+  const nextContext = await execute('prepareTask', { ...host, taskId: args.taskId });
+  assert.equal(nextContext.sessionPartition, answer.artifactId);
+  await assert.rejects(execute('startTask', args), { code: 'SOURCE_CHANGED' });
+  const nextStart = await execute('startTask', { ...args, expectedSessionPartition: nextContext.sessionPartition });
+  assert.equal(nextStart.execute, true);
+
+  const nextWait = await execute('pauseTask', pausePayload(nextStart, { waitId: 'wait_0002' }));
+  const nextAnswer = answerPayload(undefined, { conversationId: channel, channelGeneration: 1, waitId: nextWait.waitId });
+  await execute('answerWait', nextAnswer, member);
+  const nextRun = await execute('continueTask', continuePayload(args.taskId));
+  assert.equal(nextRun.sessionPartition, nextContext.sessionPartition);
+  const secondWait = await execute('pauseTask', pausePayload(nextRun, { waitId: 'wait_0003', dispatchedRequests: 4 }));
+  const secondAnswer = answerPayload(undefined, { conversationId: channel, channelGeneration: 1, waitId: secondWait.waitId });
+  await execute('answerWait', secondAnswer, member);
+  const resumedAgain = await execute('continueTask', continuePayload(args.taskId, { expectedEpoch: 2, dispatchedRequests: 5 }));
+  assert.equal(resumedAgain.execute, true);
+  await messages.execute(member, { action: 'mutate', operation: 'recall', text: '', teamId, generation: 1, conversationId: channel,
+    channelGeneration: 1, messageId: nextAnswer.messageId, changeId: 'recall_running_answer' });
+  await assert.rejects(execute('checkTask', { ...host, taskId: args.taskId, permitId: resumedAgain.permitId }), { code: 'TASK_CANCELLED' });
 });
 test('wait: pause with an extra Chat reader outside the input audience is refused', options, async () => {
   await enableWait();
@@ -1300,6 +1991,24 @@ async function recordWrite(started, step, write, permitId = started.permitId, ap
 const taskWrite = (started, operationId, write, permitId = started.permitId) =>
   execute('writeTaskList', { ...host, taskId: started.task.taskId, permitId, operationId, ...write });
 
+test('a prior source edit between recording and committing a Bot list write leaves the list intact', options, async () => {
+  publication = 1;
+  await republish();
+  await chatRef().update({ kind: 'group' });
+  const messages = new TeamMessagesStore(db, () => now);
+  const source = { action: 'mutate', teamId, generation: 1, conversationId, messageId: 'prior_list_source' };
+  await messages.execute(member, { ...source, changeId: 'prior_list_create', operation: 'create', text: 'Add bread to the list' });
+  const started = await start(), taskId = started.task.taskId;
+  const write = { expectedDataRevision: 0, changes: [add('Bread')] };
+  const { payload, recorded } = await recordWrite(started, `${taskId}/t0/c0`, write);
+  assert.equal(recorded.dispatch, true);
+  await messages.execute(member, { ...source, changeId: 'prior_list_edit', operation: 'edit', text: 'Add milk to the list' });
+  await assert.rejects(taskWrite(started, payload.operationId, write), { code: 'SOURCE_CHANGED' });
+  await assert.rejects(recordWrite(started, `${taskId}/t0/c1`, write), { code: 'SOURCE_CHANGED' });
+  const unchanged = await readList();
+  assert.deepEqual([unchanged.dataRevision, unchanged.items], [0, []]);
+});
+
 test('list: one list per Bot that members change in turn; an outdated change is refused and nothing is duplicated', options, async () => {
   publication = 1;
   await assert.rejects(readList(), { code: 'LIST_REQUIRED' });
@@ -1441,6 +2150,34 @@ function approvalPause(started, step, write, override = {}) {
 const decide = (n, decision, actor = member, waitId = 'wait_0001') =>
   execute('decideWait', { conversationId, waitId, messageId: `decide_${n}`, changeId: `decidechg_${n}`, decision }, actor);
 const messageData = async id => (await chatRef().collection('messages').doc(id).get()).data();
+
+test('approval: an authorized channel requester can review and decide a protected proposal', options, async () => {
+  const conversationId = 'channel_approval', initial = publish();
+  await execute('publishSharedBot', { ...initial, expectedRevision: 1,
+    usePolicy: { mode: 'listed', members: [member, owner].map(actor => ({ uid: actor.uid, generation: 1 })) },
+    deployment: { ...initial.deployment, revision: 2, capabilities: { durableWait: true, writeOperations: true, delegation: false } }, sharedList: asking });
+  await execute('heartbeatDeployment', { ...host, ready: true });
+  await execute('createConversation', { conversationId, kind: 'channel', title: 'Protected approvals',
+    participantUids: [owner.uid, member.uid], sharedBotIds: ['sharedbot_01'] }, member);
+  const submitted = await execute('submit', { ...submit(), conversationId, channelGeneration: 1 }, member);
+  const started = await execute('startTask', { ...host, taskId: submitted.tasks[0].taskId, expectedLastChangeSeq: submitted.changeSeq });
+  const step = started.task.taskId + '/t0/c0', secret = 'Private list item';
+  const paused = await execute('pauseTask', approvalPause(started, step, { expectedDataRevision: 0, changes: [add(secret)] }));
+  const chat = db.doc(`teams/${teamId}/conversations/${conversationId}`);
+  const message = (await chat.collection('messages').doc(paused.messageId).get()).data();
+  assert.deepEqual(message.approval, { title: 'Protected proposal', changes: [], privateReview: true });
+  assert.ok(!JSON.stringify(message).includes(secret));
+  const artifact = await execute('readArtifact', { artifactId: message.artifactId }, member);
+  assert.equal(artifact.readOnly, true);
+  assert.match(artifact.document.body, /Private list item/u);
+  await assert.rejects(execute('reviseArtifact', { artifactId: artifact.artifactId, expectedRevision: 1,
+    operationId: 'change_proposal', document: { title: 'New title', body: 'Changed details' } }, member), { code: 'ARTIFACT_READ_ONLY' });
+  await assert.rejects(execute('readArtifact', { artifactId: artifact.artifactId }, other), { code: 'ARTIFACT_READ_REQUIRED' });
+  const accepted = await execute('decideWait', { conversationId, channelGeneration: 1, waitId: paused.waitId,
+    decision: 'approve', messageId: 'protected_decision', changeId: 'protected_change' }, member);
+  assert.equal(accepted.taskId, started.task.taskId);
+  assert.equal((await waitData(paused.waitId)).decision, 'approve');
+});
 
 test('approval: a run changes the list only after its requester approved exactly that change', options, async () => {
   publication = 1;
@@ -1645,6 +2382,12 @@ test('auto-reply: the Chat switch needs a Bot that allows it, and a member messa
   assert.equal((await execute('prepareTask', { ...host, taskId: autoTask(1) })).conversationKind, 'group');
   // Members do not see a run nobody asked for until it answers.
   assert.deepEqual((await execute('listTasks', { conversationId: autoChat }, member)).tasks, []);
+  const hidden = { taskId: autoTask(1) };
+  for (const actor of [member, other, owner]) {
+    await assert.rejects(execute('getTask', hidden, actor), { code: 'TASK_REQUIRED' });
+  }
+  await assert.rejects(execute('getHostTask', { ...host, ...hidden }, member), { code: 'DEPLOYMENT_REQUIRED' });
+  assert.equal((await execute('getHostTask', { ...host, ...hidden })).taskId, hidden.taskId);
 
   // Turning the Chat switch off revokes the queued task and admits no more.
   await execute('setConversationAutoReply', { conversationId: autoChat, expectedRevision: 1, targets: [] }, member);
@@ -1714,6 +2457,20 @@ test('auto-reply: a later unasked task ends the earlier ones when it starts or i
   await say(member, 5); await bidAuto(5);
   await execute('declineTask', { ...host, taskId: autoTask(5), reason: 'triage' });
   assert.deepEqual([(await taskData(autoTask(3))).state, (await taskData(autoTask(3))).declineReason], ['declined', 'superseded']);
+});
+test('auto-reply: a task revoked or expired while its host judged it is still declined, and ends no earlier one', options, async () => {
+  await autoGroup();
+  await say(member, 1); await bidAuto(1); await say(other, 2); await bidAuto(2);
+  // Message 2 is edited while its host judges it: the judgement no longer covers what the Chat shows.
+  await new TeamMessagesStore(db, () => now).execute(other, { action: 'mutate', teamId, generation: 1, conversationId: autoChat,
+    messageId: 'auto_msg_2', changeId: 'auto_chg_2e', operation: 'edit', text: 'Never mind.' });
+  assert.deepEqual(await execute('declineTask', { ...host, taskId: autoTask(2), reason: 'triage' }), { taskId: autoTask(2), state: 'declined' });
+  assert.equal((await taskData(autoTask(1))).state, 'queued', 'a revoked judgement supersedes nothing');
+  await say(member, 3); await bidAuto(3);
+  now = (await taskData(autoTask(3))).deadline;
+  assert.deepEqual(await execute('declineTask', { ...host, taskId: autoTask(3), reason: 'triage' }), { taskId: autoTask(3), state: 'declined' });
+  assert.equal((await taskData(autoTask(3))).state, 'declined');
+  assert.equal((await taskData(autoTask(1))).state, 'queued', 'an expired judgement supersedes nothing');
 });
 test('auto-reply: a run whose Chat switches auto-reply off ends silently and frees the Chat at once', options, async () => {
   await autoGroup();

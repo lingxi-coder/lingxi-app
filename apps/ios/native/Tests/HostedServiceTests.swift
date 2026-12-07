@@ -118,12 +118,15 @@ final class HostedServiceTests: XCTestCase {
         XCTAssertNil(session["teamId"])
         // What the service would refuse is not sent: an action that is not a caller's, a Team's id, an empty request.
         XCTAssertThrowsError(try HostedServiceCommands.task(serviceId: serviceId, generation: 2, action: "publishSharedBot", payload: [:]))
-        XCTAssertThrowsError(try HostedServiceCommands.task(serviceId: serviceId, generation: 2, action: "readArtifact", payload: ["artifactId": "artifact_0001"]))
+        let read = try HostedServiceCommands.task(serviceId: serviceId, generation: 2, action: "readArtifact", payload: ["artifactId": "artifact_0001"])
+        XCTAssertEqual(read["serviceId"] as? String, serviceId)
+        XCTAssertNil(read["teamId"])
+        XCTAssertThrowsError(try HostedServiceCommands.task(serviceId: serviceId, generation: 2, action: "editArtifact", payload: ["artifactId": "artifact_0001"]))
         XCTAssertThrowsError(try HostedServiceCommands.task(serviceId: "team_0001", generation: 2, action: "cancelTask", payload: ["taskId": "task_0001"]))
         XCTAssertThrowsError(try HostedServiceCommands.task(serviceId: serviceId, generation: 0, action: "cancelTask", payload: ["taskId": "task_0001"]))
         XCTAssertThrowsError(try HostedServiceCommands.send(serviceId: serviceId, generation: 2, sharedBotId: sharedBotId, sessionId: "chat_0001", text: "", tasks: [], uid: uid))
         XCTAssertEqual(try HostedServiceCommands.sync(serviceId: serviceId, generation: 2, sessionId: "chat_0001", after: 4) as NSDictionary,
-                       ["action": "sync", "serviceId": serviceId, "generation": 2, "conversationId": "chat_0001", "after": 4])
+                       ["action": "sync", "serviceId": serviceId, "generation": 2, "conversationId": "chat_0001", "after": 4, "limit": 50])
         XCTAssertEqual(try HostedServiceCommands.sessions(serviceId: serviceId, generation: 2) as NSDictionary, ["action": "list", "serviceId": serviceId, "generation": 2])
         XCTAssertThrowsError(try HostedServiceCommands.sessions(serviceId: "team_0001", generation: 2))
     }

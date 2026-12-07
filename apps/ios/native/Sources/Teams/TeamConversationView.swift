@@ -21,6 +21,7 @@ struct TeamConversationView: View {
     /// Called when the conversation is gone (the viewer is not in it any more). By default the screen pops itself;
     /// the wide layout's pane clears its selection instead.
     var onGone: (() -> Void)?
+    var onBack: (() -> Void)?
     /// The wide layout opens the conversation details as a side pane; by default they are a sheet.
     var onShowDetails: (() -> Void)?
     var onShowProfile: (() -> Void)?
@@ -47,6 +48,7 @@ struct TeamConversationView: View {
     @State private var showDetails = false
     @State private var showDataset = false
     @State private var showVisualization = false
+    @State private var schedulePresentation: TeamChatSchedulePresentation?
     @State private var canPublishVisualization = false
     @State private var showNotice = false
     @State private var recalling: TeamMessage?
@@ -80,10 +82,16 @@ struct TeamConversationView: View {
             if let context = TeamConversationContext.make(workspace: workspace, conversationID: conversationID, held: held) {
                 loaded(context)
             } else {
+                let title = workspace.messaging?.cache?.creation.flatMap { $0.conversationId == conversationID ? $0.title : nil }
+                    ?? workspace.team?.name ?? ""
                 missing
-                    .navigationTitle(workspace.messaging?.cache?.creation.flatMap { $0.conversationId == conversationID ? $0.title : nil }
-                                     ?? workspace.team?.name ?? "")
+                    .navigationTitle(title)
                     .toolbar {
+                        if onBack != nil {
+                            ToolbarItem(placement: .principal) {
+                                conversationHeader { Text(title).font(.headline).lineLimit(1) }
+                            }
+                        }
                         if let model = workspace.messaging,
                            !model.error.isEmpty || (model.directoryReady && model.offline) {
                             ToolbarItem(placement: .topBarTrailing) {
@@ -130,6 +138,7 @@ struct TeamConversationView: View {
             resolvedNotification = nil
             showPost(nil)
             showDetails = false; showDataset = false; showVisualization = false
+            schedulePresentation = nil
             recalling = nil; editing = nil
             voice?.close()
         }
@@ -144,6 +153,7 @@ struct TeamConversationView: View {
             editing = nil; savedText = nil; savedMentions = nil; savedFormats = nil
             resolvedNotification = nil
             showPost(nil)
+            schedulePresentation = nil
             loadDraft()
         }
         .onChange(of: workspace.draft(for: conversationID)) { _, value in
@@ -169,7 +179,7 @@ struct TeamConversationView: View {
 
     private var activeInboxRef: InboxRef? {
         guard selectedTabIsVisible, !sourceCovered, !sourceCoverage.isCovered,
-              !showDetails, !showDataset, !showVisualization, recalling == nil,
+              !showDetails, !showDataset, !showVisualization, schedulePresentation == nil, recalling == nil,
               workspace.messaging?.artifact == nil, workspace.messaging?.revoked == false,
               scenePhase == .active, workspace.messaging?.selected == conversationID else { return nil }
         return inboxRef
@@ -177,6 +187,28 @@ struct TeamConversationView: View {
 
     private func openDetails() {
         if let onShowDetails { onShowDetails() } else { showDetails = true }
+    }
+
+    private func showsSchedules(_ context: TeamConversationContext) -> Bool {
+        TeamChatSchedule.supports(kind: context.conversation.kind) && context.conversation.participants.contains("user:\(context.uid)")
+            && context.channelAdmission != 0
+    }
+
+    private func conversationHeader<Header: View>(@ViewBuilder _ header: () -> Header) -> some View {
+        HStack(spacing: 4) {
+            if let onBack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.backward")
+                        .font(.body.weight(.semibold))
+                        .minimumHitTarget()
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("remote_back"))
+                .accessibilityIdentifier("teams.conversation.back")
+            }
+            header()
+        }
     }
 
     private func loadDraft() {
@@ -243,6 +275,7 @@ struct TeamConversationView: View {
         let canShareResources = channelCanCompose && openPostID == nil && !model.offline && editing == nil
         let connectionError = !model.error.isEmpty
         let connectionOffline = model.directoryReady && model.offline
+        let canShowSchedules = showsSchedules(context)
         let reasonBot = TeamTriageRules.reasonBot(conversation, cards: context.bots, viewer: context.viewer)
         let silent = reasonBot.map { TeamTriageRules.silentTasks(model.tasks, of: $0.sharedBotId) } ?? []
         let heldBots = context.heldBots.map(\.sharedBotId)
@@ -334,6 +367,13 @@ struct TeamConversationView: View {
         .sheet(isPresented: $showVisualization) {
             TeamVisualizationComposer(conversation: conversation.id, model: context.model, person: context.userName)
         }
+        .sheet(item: $schedulePresentation) { presentation in
+            TeamChatSchedulesSheet(conversation: conversation.id, channelGeneration: context.channelAdmission,
+                                   model: model, presentation: presentation, creatorName: context.userName,
+                                   botName: { context.card(forKey: $0)?.name })
+        }
+        .onChange(of: context.channelAdmission) { _, _ in schedulePresentation = nil }
+        .onChange(of: canShowSchedules) { _, allowed in if !allowed { schedulePresentation = nil } }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 let action: (() -> Void)? = context.pair == nil ? openDetails : onShowProfile
@@ -350,18 +390,20 @@ struct TeamConversationView: View {
                         if let subtitle = context.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                     }
                 }
-                Group {
-                    if let action {
-                        Button(action: action) { identity.padding(.horizontal, 5).minimumHitTarget(minWidth: 0) }
-                            .buttonStyle(ConversationRowButtonStyle())
-                            .clipShape(.rect(cornerRadius: 12))
-                            .accessibilityHint(Text(LocalizedStringKey(context.pair == nil ? "teams_conversation_details" : "friends_menu_view_profile")))
-                    } else {
-                        identity
+                conversationHeader {
+                    Group {
+                        if let action {
+                            Button(action: action) { identity.padding(.horizontal, 5).minimumHitTarget(minWidth: 0) }
+                                .buttonStyle(ConversationRowButtonStyle())
+                                .clipShape(.rect(cornerRadius: 12))
+                                .accessibilityHint(Text(LocalizedStringKey(context.pair == nil ? "teams_conversation_details" : "friends_menu_view_profile")))
+                        } else {
+                            identity
+                        }
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("teams.conversation.header")
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("teams.conversation.header")
             }
             if let link = TeamShareLinks.link(teamID: context.team.id, conversation: conversation) {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -374,9 +416,13 @@ struct TeamConversationView: View {
             }
             // A friendship's chats read themselves, but connection recovery still belongs in the top bar.
             let canMarkRead = unread.isUnread && context.pair == nil
-            if canMarkRead || connectionError || connectionOffline || (conversation.kind == "channel" && preferenceRow != nil) {
+            if canShowSchedules || canMarkRead || connectionError || connectionOffline || (conversation.kind == "channel" && preferenceRow != nil) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        if canShowSchedules {
+                            Button("teams_chat_schedules", systemImage: "calendar") { schedulePresentation = .list }
+                                .accessibilityIdentifier("teams.conversation.schedules")
+                        }
                         if conversation.kind == "channel", let preferenceRow {
                             InboxChannelNotificationMenu(row: preferenceRow)
                         }
@@ -602,9 +648,10 @@ struct TeamConversationView: View {
                             TeamMessageCell(
                                 message: message, grouped: grouped, context: context, quote: quote(of: message, byID: byID, context: context),
                                 onReply: locked || !canReply(to: message, context: context) ? nil : { startReply($0) },
-                                onEdit: context.isMine(message) && context.participant && message.decision == nil && message.kind != "visualization" ? { beginEdit($0) } : nil,
+                                onEdit: context.isMine(message) && context.participant && message.decision == nil && message.kind != "visualization" && !(message.waitId != nil && message.artifactId != nil) ? { beginEdit($0) } : nil,
                                 onRecall: context.isMine(message) && context.participant && message.decision == nil ? { recalling = $0 } : nil,
-                                showsReadReceipt: message.id == receiptID)
+                                showsReadReceipt: message.id == receiptID,
+                                onOpenSchedule: showsSchedules(context) ? { schedulePresentation = .receipt($0) } : nil)
                             .onInboxExposure { exposed in
                                 if exposed { visibleMessageIDs.insert(row.key) }
                                 else { visibleMessageIDs.remove(row.key) }

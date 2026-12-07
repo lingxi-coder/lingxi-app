@@ -10,6 +10,7 @@ export type UsePolicy = { mode: 'all' } | { mode: 'listed'; members: MemberRef[]
 export interface RequestQuotas { team: number; member: number; bot: number }
 export interface BotComputer { name: string; platform: 'darwin' | 'win32' | 'linux' }
 export interface SharedBotCard {
+  scheduleOwnerSince?: number;
   sharedBotId: string; name: string; description: string; maintainer: MemberRef;
   revision: number; state: 'draft' | 'published' | 'paused' | 'retired';
   permitted: boolean; ready: boolean; onlineUntil: number; usePolicy: UsePolicy;
@@ -165,7 +166,7 @@ export function isAutomaticReplyCopy(document: TeamDocument, reply: string): boo
   return document.title === 'Shared Bot result' && document.body === reply;
 }
 /** One revision of a shared document. `currentRevision` is the newest one, so `revision < currentRevision` is history. */
-export interface TeamArtifact { artifactId: string; revision: number; digest: string; document: TeamDocument; currentRevision: number }
+export interface TeamArtifact { artifactId: string; revision: number; digest: string; document: TeamDocument; currentRevision: number; replyText?: string; readOnly?: boolean }
 export type RevisionAuthor = { kind: 'user'; uid: string; generation: number } | { kind: 'shared_bot'; sharedBotId: string };
 export interface ArtifactRevision { revision: number; parentRevision: number | null; digest: string; title: string; author: RevisionAuthor; createdAt: number; sourceTaskId?: string }
 export interface ArtifactRevisions { artifactId: string; currentRevision: number; revisions: ArtifactRevision[] }
@@ -199,17 +200,44 @@ export interface SharedListRevision { dataRevision: number; author: SharedListAu
 /** A page of a list's history, newest first. The service keeps the latest 200 revisions. */
 export interface SharedListHistory { sharedBotId: string; dataRevision: number; hasMore: boolean; revisions: SharedListRevision[] }
 export interface ExecutionScope { teamId: string; generation: number }
+export interface ChatScheduleFields { title: string; prompt: string; cron: string; timeZone: string }
+export interface ChatSchedule extends ChatScheduleFields {
+  id: string; sharedBotId: string; conversationId: string; creatorUid: string;
+  status: 'active' | 'paused' | 'cancelled'; revision: number; nextRunAt?: number;
+  pauseReason?: string;
+  lastRun?: { scheduledFor: number; state: string; taskId?: string; reason?: string; resultText?: string };
+  pendingRun?: { scheduledFor: number; state: 'offline' | 'busy'; reason?: string };
+  lastMissed?: { from: number; through: number; reason: string };
+  canManage: boolean; canDisable: boolean;
+}
+export interface ChatScheduleScope { conversationId: string; channelGeneration?: number }
+export interface ChatScheduleQuery extends ChatScheduleScope {
+  after?: string; summary?: true; scheduleId?: string;
+}
+export type ChatScheduleChange = ChatScheduleScope & Partial<ChatScheduleFields> & {
+  scheduleId: string; expectedRevision: number; action: 'update' | 'pause' | 'resume' | 'cancel';
+};
+export interface HostChatSchedulePayload extends Partial<ChatScheduleFields> {
+  deploymentId: string; hostId: string; accountEpoch: number; taskId: string; permitId: string; logicalStepId?: string;
+  action: 'list' | 'create' | ChatScheduleChange['action']; scheduleId?: string; expectedRevision?: number;
+  after?: string;
+}
+export interface ChatScheduleListResult { schedules: ChatSchedule[]; nextCursor?: string | null }
+export interface ChatScheduleChangeResult { schedule: ChatSchedule }
+export type HostChatScheduleResult = ChatScheduleListResult | ChatScheduleChangeResult;
 export interface MemberExecutionPayloads {
-  listSharedBots: Record<string, never>;
+  listSharedBots: { after?: string; sharedBotId?: string };
   createConversation: { conversationId: string; kind: 'bot_dm' | 'group' | 'channel'; title: string; participantUids: string[]; sharedBotIds: string[] };
   /** A message that asks Bots, carries files (`attachments`: checked uploads of this sender for this conversation), or both. */
-  submit: { channelGeneration?: number; channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[] };
+  submit: { channelGeneration?: number; channelMode?: 'chat' | 'posts'; conversationId: string; messageId: string; changeId: string; text: string; targets: string[]; replyTo?: string; attachments?: string[]; mentionEntities?: import('./mentions.js').MentionEntity[]; formats?: MessageFormat[]; timeZone?: string };
+  listChatSchedules: ChatScheduleQuery;
+  changeChatSchedule: ChatScheduleChange;
   createUpload: { channelGeneration?: number; conversationId: string; uploadId: string; name: string; mime: AttachmentType; byteLength: number; sha256: string };
   putUploadParts: { uploadId: string; index: number; data: string[] };
   finalizeUpload: { uploadId: string };
   /** Take a file out of an unsent message. */
   cancelUpload: { uploadId: string };
-  readAttachmentParts: { attachmentId: string; index: number };
+  readAttachmentParts: { attachmentId: string; index: number; metadataOnly?: true };
   /** The sender takes a file back out of a sent message. */
   revokeAttachment: { channelGeneration?: number; attachmentId: string; changeId: string };
   pauseSharedBot: { sharedBotId: string; expectedRevision: number };

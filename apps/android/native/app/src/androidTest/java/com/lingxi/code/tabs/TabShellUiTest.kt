@@ -27,13 +27,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -42,6 +45,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.core.view.ViewCompat
@@ -50,6 +54,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lingxi.code.R
+import com.lingxi.code.account.AccountProfile
 import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.friends.FriendLink
@@ -98,6 +103,7 @@ class TabShellUiTest {
     ))
     private var widthDp by mutableStateOf(PHONE_WIDTH)
     private var overlayOpen by mutableStateOf(false)
+    private var account by mutableStateOf<AccountProfile?>(null)
 
     /**
      * [edgeToEdge] lets the content see the real system-bar and keyboard insets, as `MainActivity` does
@@ -120,7 +126,7 @@ class TabShellUiTest {
                             overlayOpen = overlayOpen,
                             chats = {
                                 Column {
-                                    MainDrawerButton()
+                                    MainDrawerTitle(stringResource(shell.selected.titleRes))
                                     Button(onClick = { shell.select(AppTab.Teams) }, modifier = Modifier.testTag("inbox.teams")) { Text("Teams") }
                                     com.lingxi.code.inbox.NotificationsSettingsButton {
                                         shell.openSettings(SettingsRoutes.MAIN, AppTab.Chats)
@@ -142,6 +148,7 @@ class TabShellUiTest {
                             botsBadge = botsBadge,
                             teamsBadge = teamsBadge,
                             friendsBadge = friendsBadge,
+                            account = account,
                         )
                     }
                 }
@@ -189,16 +196,47 @@ class TabShellUiTest {
 
     @Test fun compactDrawerOffersEightSectionsAndBackDismissesIt() {
         launch()
-        rule.onNodeWithTag("navigation.open").performClick()
-        AppTab.destinations.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
+        rule.onNodeWithTag("navigation.open")
+            .assertTextEquals(rule.activity.getString(AppTab.Chats.titleRes))
+            .performTouchInput { click(Offset(width * 0.8f, centerY)) }
+        AppTab.destinations.forEach {
+            rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed().assertTextEquals(rule.activity.getString(it.titleRes))
+        }
         rule.onNodeWithTag("navigation.team.alpha").assertDoesNotExist()
         pressBack()
         assertSelected(AppTab.Chats)
         for (destination in AppTab.destinations) {
             tap(destination)
             assertSelected(destination)
-            assertBarShown()
+            rule.onNodeWithTag("navigation.open").assertIsDisplayed().assertTextEquals(rule.activity.getString(destination.titleRes))
         }
+    }
+
+    @Test fun drawerAccountReflectsTheSessionAndReturnsToTheOrigin() {
+        launch()
+        tap(AppTab.Notifications)
+        rule.onNodeWithTag("navigation.open").performClick()
+        rule.runOnIdle {
+            directory = directory.copy(teams = List(24) { firstTeam.copy(id = "team-$it", name = "Team $it") })
+        }
+        rule.onNodeWithTag(UiTags.tab(AppTab.Teams.key)).performClick()
+        val row = rule.onNodeWithTag("navigation.account")
+        val signIn = rule.activity.getString(R.string.drawer_account_signed_out_title)
+        row.assertIsDisplayed().assertTextContains(signIn)
+
+        rule.runOnIdle { account = AccountProfile("test-user", "alex@example.test", "Alex", true) }
+        row.assertTextContains("Alex").assertTextContains(rule.activity.getString(R.string.account_signed_in))
+        rule.runOnIdle { account = account?.copy(name = null) }
+        row.assertTextContains("alex@example.test")
+        rule.runOnIdle { account = null }
+        row.assertTextContains(signIn).performClick()
+
+        assertSelected(AppTab.Settings)
+        val jump = rule.runOnIdle { state.settingsJump }
+        assertEquals(SettingsRoutes.ACCOUNT, jump?.route)
+        assertEquals(AppTab.Notifications, jump?.origin)
+        pressBack()
+        assertSelected(AppTab.Notifications)
     }
 
     @Test fun drawerTeamListExpandsSwitchesTeamsAndFollowsMembershipChanges() {
@@ -581,7 +619,7 @@ private fun StandInTab(tab: AppTab, modifier: Modifier, log: MutableList<String>
         }
     }
     Column(modifier.testTag("body.${tab.key}")) {
-        MainDrawerButton()
+        MainDrawerTitle(stringResource(tab.titleRes))
         Text("depth=$depth", Modifier.testTag("${tab.key}.depth"))
         Text("wide=${LocalWideLayout.current}", Modifier.testTag("${tab.key}.wide"))
         Button(onClick = { depth += 1 }, Modifier.testTag("${tab.key}.push")) { Text("push") }

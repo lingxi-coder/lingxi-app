@@ -55,6 +55,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lingxi.code.R
+import com.lingxi.code.tabs.AppTab
+import com.lingxi.code.tabs.MainDrawerTitle
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import com.lingxi.code.teams.ConversationListRow
@@ -136,8 +138,7 @@ internal fun InboxScreenContent(
     Surface(modifier.fillMaxSize().testTag("inbox.root")) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                com.lingxi.code.tabs.MainDrawerButton()
-                Text(stringResource(R.string.inbox_title), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                MainDrawerTitle(stringResource(AppTab.Chats.titleRes), Modifier.weight(1f))
                 val teamsUnread by com.lingxi.code.teams.TeamsBadge.unread.collectAsStateWithLifecycle()
                 androidx.compose.material3.TextButton(onClick = onTeams, modifier = Modifier.testTag("inbox.teams")) {
                     Text(stringResource(R.string.teams_title))

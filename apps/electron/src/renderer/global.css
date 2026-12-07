@@ -93,7 +93,16 @@ body {
 }
 .desktop-navigation[data-workspace='true'] { flex: 1; }
 .desktop-window-toolbar { display: flex; flex: 0 0 var(--desktop-toolbar-height); min-width: 0; }
-.desktop-chat-topbar-slot { display: flex; flex: 1; min-width: 0; }
+.desktop-chat-topbar-slot { display: flex; flex: 1; min-width: 0; user-select: none; }
+.desktop-chat-topbar-slot :is(button, a[href], select, summary) { -webkit-app-region: no-drag; }
+/* Keep the clickable identity from taking up the space used to drag the window. */
+.desktop-chat-topbar-slot .tw-conv-identity:has(> .tw-conv-identity-button) {
+  flex: 0 1 auto;
+  margin-inline-end: auto;
+}
+.desktop-chat-topbar-slot .tw-conv-identity:has(> .tw-conv-identity-button) + .tw-head-actions {
+  margin-inline-start: 24px;
+}
 .desktop-window-toolbar:has(.desktop-chat-topbar-slot) { position: relative; z-index: 4; }
 .desktop-body { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .desktop-sidebar-brand {

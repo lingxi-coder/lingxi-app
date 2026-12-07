@@ -76,7 +76,7 @@ service cloud.firestore {
     }
     function isEdit(tid, cid, mid) {
       let m = request.resource.data;
-      return resource.data.get('recalled', false) == false
+      return resource.data.get('recalled', false) == false && resource.data.get('restrictedReply', false) == false
         // Messages with inline ranges are edited by the endpoint that also updates the ranges.
         && !('mentionEntities' in resource.data) && !('formats' in resource.data)
         && m.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt', 'changeSeq', 'changeId'])
@@ -216,6 +216,18 @@ service cloud.firestore {
       // SharedBot configuration, deployments, grants, permits, tasks, receipts,
       // quotas and artifacts are private server-owned records. No SDK rule
       // grants access; authenticated endpoints return authorized projections.
+      // Only the current maintainer's own clock projection is readable.
+      // Prompts, execution state and all changes stay behind authenticated commands.
+      match /sharedBots/{bot}/chatScheduleFeed/{plan} {
+        function publishedBot() { return get(/databases/$(database)/documents/teams/$(tid)/sharedBots/$(bot)).data; }
+        allow get, list: if isMember(tid)
+          && resource.data.ownerUid == request.auth.uid
+          && resource.data.ownerGeneration == get(memberPath(tid, request.auth.uid)).data.generation
+          && resource.data.ownerSince == publishedBot().get('lastHandoverRevision', 0)
+          && publishedBot().identity.state == 'published'
+          && publishedBot().identity.maintainer.uid == request.auth.uid
+          && publishedBot().identity.maintainer.generation == resource.data.ownerGeneration;
+      }
       match /conversations/{cid} {
         // Create/participant mutation go through teamsApi, which derives memberUids
         // from authenticated participants and includes every Bot's owner.

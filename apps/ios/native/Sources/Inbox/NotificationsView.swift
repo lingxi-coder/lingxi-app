@@ -36,8 +36,8 @@ struct NotificationsView: View {
                 }
             }
             .listStyle(.plain)
-            .navigationTitle("notifications_title")
-            .mainDrawerToolbar()
+            .navigationTitle(AppTab.notifications.title)
+            .mainDrawerToolbar(.notifications)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("settings_title_main", systemImage: "gearshape") {

@@ -31,7 +31,7 @@ import { TeamConnector } from './teams/connector.js';
 import { TeamPrivateStore } from './teams/privateStore.js';
 import { DataProviders, dataBinary } from './teams/dataProviders.js';
 import { AgentDataError } from './teams/agentData.js';
-import { resolveTeamBinaries } from './teams/process.js';
+import { cleanScheduledWork, resolveTeamBinaries } from './teams/process.js';
 import { accountSessionStore } from './account-storage.js';
 import { accountSessionDiagnosticScope, brokerAccountSessionStore } from './account-broker-storage.js';
 import { desktopTeamEnvironment } from './teams/environment.js';
@@ -630,6 +630,9 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     getTelemetryConfig: () => settings.getTelemetryConfig(),
     // A Bot's working directory is not a project: it has its own configuration home and grants.
     workspaceSettings: async (projectPath, ref) => {
+      if (ref.expectedBotId !== undefined && bots?.botIdForSession(ref) !== ref.expectedBotId) {
+        throw new Error('paused: The Bot is unavailable.');
+      }
       if (bots?.ownsSession({ projectPath, sessionId: ref.sessionId })) return bots.launchSettings(projectPath, ref.sessionId);
       const startedAt = performance.now();
       const config = await sessionCatalog.workspaceSettings(projectPath);
@@ -1102,7 +1105,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     let teamBotStore: BotStore | undefined;
     // The Bots live beside the app's other data and keep clear of the default configuration home.
     try {
-      const botStore = new BotStore({ userData, home: app.getPath('home'), defaultConfigHome: productPaths.brandHome, defaultWorkspaceRoot: productPaths.workspaceRoot });
+      const botStore = new BotStore({ userData, home: app.getPath('home'), defaultConfigHome: productPaths.brandHome, defaultWorkspaceRoot: productPaths.workspaceRoot,
+        marketFileBinary: () => resolveServerBin({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }) });
       teamBotStore = botStore;
       const manager = bridge;
       const botWarn = (message: string): void => { diagnostics.add('warn', 'host', `bots: ${message}`); };
@@ -1202,10 +1206,12 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     // Where this computer cannot isolate a Bot (Windows, or Linux without bubblewrap) the connector serves nobody and says why when asked.
     if (teamBotStore) {
       try {
+        const teamBinaries = () => resolveTeamBinaries({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
         teamConnector = new TeamConnector({
           datasetTasks: () => datasetTasks,
-          service: teamsService, store: teamBotStore, privateStore: new TeamPrivateStore(userData),
-          binaries: () => resolveTeamBinaries({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
+          service: teamsService, store: teamBotStore,
+          privateStore: new TeamPrivateStore(userData, async occurrence => cleanScheduledWork((await teamBinaries()).host, occurrence)),
+          binaries: teamBinaries,
           defaultModel: () => settings.getPublic().model,
           modelRoute: selected => agentExecutor.teamModelRoute(selected),
           modelAccounts: async (credentialId, bindingId, profiles) => {

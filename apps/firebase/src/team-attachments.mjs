@@ -168,8 +168,13 @@ export async function readAttachmentParts(store, { tx, team, identity, command: 
   const chat = await store.conversation(tx, team, upload.conversationId, identity);
   const message = (await tx.get(chat.ref.collection('messages').doc(upload.messageId))).data();
   // A recalled message takes its files with it, however it was recalled.
-  if (upload.state === 'revoked' || !message || message.recalled
-      || !message.attachments?.some(file => file.attachmentId === p.attachmentId && !file.revoked)) deny(410, 'ATTACHMENT_REVOKED');
+  const file = message?.attachments?.find(file => file.attachmentId === p.attachmentId && !file.revoked);
+  if (upload.state === 'revoked' || !file || message.recalled) deny(410, 'ATTACHMENT_REVOKED');
+  if (p.metadataOnly) {
+    if (file.sha256 !== upload.sha256 || file.byteLength !== upload.byteLength) deny(410, 'ATTACHMENT_REVOKED');
+    return { attachmentId: p.attachmentId, conversationId: upload.conversationId, messageId: upload.messageId,
+      sha256: upload.sha256, byteLength: upload.byteLength };
+  }
   if (p.index >= upload.parts) deny(400, 'UPLOAD_PART_INVALID');
   const refs = partRefs(ref, p.index, Math.min(readParts, upload.parts - p.index));
   const parts = await tx.getAll(...refs);
@@ -196,7 +201,7 @@ export async function revokeAttachment(store, { tx, team, identity, command: { p
     const changeSeq = chat.value.lastChangeSeq + 1;
     if (!Number.isSafeInteger(changeSeq)) deny(409, 'CURSOR_LIMIT');
     const attachments = (message.attachments ?? []).map(a => a.attachmentId === p.attachmentId ? { ...a, revoked: true } : a);
-    tx.update(messageRef, { attachments, changeSeq, changeId: p.changeId });
+    tx.update(messageRef, { attachments, editedAt: new Date(now), changeSeq, changeId: p.changeId });
     tx.create(changeRef, { seq: changeSeq, messageId: upload.messageId, operation: 'edit', actorUid: identity.uid, generation: identity.generation,
       ...(channelGeneration ? { channelGeneration } : {}),
       textDigest: createHash('sha256').update(message.text, 'utf8').digest('hex'), at: FieldValue.serverTimestamp() });

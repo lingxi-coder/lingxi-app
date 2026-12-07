@@ -230,11 +230,13 @@ internal object TeamDelegations {
     private fun names(ids: List<String>, cards: List<TeamBotCard>): List<String> = ids.mapNotNull { id -> cards.firstOrNull { it.sharedBotId == id }?.name }
 }
 /** One revision of a shared document. [currentRevision] is the document's newest revision; a revision below it is read-only history. */
-internal data class TeamArtifact(val artifactId: String, val revision: Long, val digest: String, val title: String, val body: String, val currentRevision: Long) {
+internal data class TeamArtifact(val artifactId: String, val revision: Long, val digest: String, val title: String, val body: String, val currentRevision: Long,
+    val replyText: String? = null, val readOnly: Boolean = false) {
     val old get() = revision < currentRevision
     companion object {
         fun parse(v: JSONObject) = TeamArtifact(v.getString("artifactId"), v.getLong("revision"), v.getString("digest"), v.getJSONObject("document").getString("title"),
-            v.getJSONObject("document").getString("body"), v.getLong("currentRevision"))
+            v.getJSONObject("document").getString("body"), v.getLong("currentRevision"), v.optString("replyText", "").takeIf { it.isNotEmpty() },
+            v.optBoolean("readOnly", false))
     }
 }
 internal fun staleTeamBotSelections(selected: Collection<String>, bots: List<TeamBotCard>, participants: Collection<String>? = null): Set<String> =
@@ -312,7 +314,12 @@ internal object TeamExecutionContract {
         }
         fun partIndex(value: Any?) = TeamAttachments.boundedInt(value, 0 until TeamAttachments.MAX_PARTS)
         when (v.opt("action")) {
-            "listSharedBots" -> shape(emptySet())
+            "listSharedBots" -> {
+                shape(emptySet(), setOf("after", "sharedBotId"))
+                if (p.has("after")) requireId("after")
+                if (p.has("sharedBotId")) requireId("sharedBotId")
+                if (p.has("after") && p.has("sharedBotId")) fail()
+            }
             "getTask" -> { shape(setOf("taskId")); requireId("taskId") }
             "readArtifact" -> { shape(setOf("artifactId"), setOf("revision")); requireId("artifactId"); if (p.has("revision") && !integer(p.opt("revision"), 1)) fail() }
             "listArtifactRevisions" -> { shape(setOf("artifactId")); requireId("artifactId") }
@@ -361,6 +368,26 @@ internal object TeamExecutionContract {
                 if ((p.opt("decision") as? String) !in setOf("approve", "deny")) fail()
             }
             "listTasks" -> { shape(emptySet(), setOf("conversationId", "after")); p.keysSet().forEach(::requireId) }
+            "listChatSchedules" -> {
+                shape(setOf("conversationId"), setOf("channelGeneration", "after", "summary", "scheduleId"))
+                requireId("conversationId")
+                if (p.has("scheduleId")) {
+                    requireId("scheduleId")
+                    if (p.has("after") || p.has("summary")) fail()
+                }
+                if (p.has("after") && !validTeamScheduleCursor(p.opt("after"))) fail()
+                if (p.has("summary") && p.opt("summary") != true) fail()
+            }
+            "changeChatSchedule" -> {
+                val action = p.opt("action") as? String ?: fail()
+                if (TeamChatScheduleAction.entries.none { it.wireValue == action }) fail()
+                val fields = if (action == "update") setOf("title", "prompt", "cron", "timeZone") else emptySet()
+                shape(setOf("conversationId", "scheduleId", "expectedRevision", "action"), fields + "channelGeneration")
+                requireId("conversationId"); requireId("scheduleId")
+                val changes = fields.filter(p::has)
+                if (!integer(p.opt("expectedRevision"), 1) || action == "update" && changes.isEmpty() ||
+                    changes.any { !validChatScheduleField(it, p.opt(it)) }) fail()
+            }
             // The maintainer's read of a Bot's auto-reply log: newest first, optionally of one Chat, from a cursor, at most one page of rows.
             "listTriage" -> {
                 shape(setOf("sharedBotId"), setOf("conversationId", "cursor", "limit")); requireId("sharedBotId")
@@ -391,11 +418,12 @@ internal object TeamExecutionContract {
             }
             "submit" -> {
                 // A message that asks Bots, carries files, or both.
-                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration"))
+                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration", "timeZone"))
                 listOf("conversationId", "messageId", "changeId").forEach(::requireId)
                 if (p.has("channelMode") && p.optString("channelMode") !in setOf("chat", "posts")) fail()
                 val files = p.has("attachments")
                 ids("targets", if (files) 0 else 1)
+                if (p.has("timeZone") && !validTeamTimeZone(p.opt("timeZone"))) fail()
                 if (files) ids("attachments", maximum = TeamAttachments.MESSAGE_FILES)
                 if (p.has("replyTo")) requireId("replyTo")
                 val text = p.opt("text") as? String ?: fail(); if ((text.isEmpty() && !files) || text.toByteArray(Charsets.UTF_8).size > 8192) fail()

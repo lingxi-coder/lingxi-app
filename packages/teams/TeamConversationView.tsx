@@ -4,7 +4,7 @@ import {SourceNoticePreview} from '../inbox/SourceNoticePreview';
 import type {InboxNoticeTarget} from '../inbox/contracts';
 import { NotificationsContext } from '../inbox/notification-context.js';
 import { durableReadFrontier,observeTranscript,type VisibleReadFrontier } from '../inbox/visibility.js';
-import { Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Fragment, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { canChannelSend } from './channel-settings';
 import { ChatTopbarHeader, ChatTopbarTarget, TopbarConnection } from './ChatTopbar';
 import { useTeamTasks } from './bot-runs.js';
@@ -25,12 +25,13 @@ import { PostActions } from './PostActions';
 import { retainPostPages, updatePost, type CachedPostPage, type PostPage } from './post-history.js';
 import type { MessageAttachment } from './attachments.js';
 import { executionCommand, visibleTaskMessageIds } from './execution.js';
-import { channelWriteScope, createsMessage, pendingPayload, rememberTranscriptChanges, type TeamConversation, type TeamMessage,
+import { canRetryBotHostError, channelWriteScope, createsMessage, pendingPayload, rememberTranscriptChanges, supportsChatSchedules, type TeamConversation, type TeamMessage,
   type TranscriptChanges, type VisiblePendingMessage } from './messages.js';
 import { ArtifactButton, BotRun } from './BotRunCards';
 import { VisualizationComposer } from './VisualizationComposer.js';
 import { VisualizationMessage } from './VisualizationMessage.js';
 import { AutoReplyDialog, autoReplyBots } from './AutoReplyDialog';
+import { ChatScheduleReceipt } from './ChatScheduleReceipt';
 import { BotScopeDialog, scopedBots } from './BotScopeDialog';
 import { TriageLogDialog } from './TriageLogDialog';
 import { useTriageReasons } from './triage-hooks.js';
@@ -42,6 +43,20 @@ import { buildStreamRows, formatClock, formatPostTime, placeTasks, visibleStart,
 import { Avatar, ConversationLead, Dialog, Icon, PopupMenu, TeamMark, platformNotice, useDocumentShown, useIsoLayoutEffect, type MenuItem, type RenderAvatar, type RenderMarkdown } from './ui';
 import { conversationLabel, unreadCount, type Identity, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
 import { intlTag, teamsText, useTeamsText } from './i18n.js';
+
+const ChatSchedulesContent = lazy(() => import('./ChatSchedulesDialog.js').then(module => ({ default: module.ChatSchedulesContent })));
+
+function ChatSchedulesDialog({ onClose, conversationTitle, ...props }: Parameters<typeof ChatSchedulesContent>[0] & {
+  conversationTitle: string; onClose(): void;
+}): ReactElement {
+  const t = useTeamsText(props.locale);
+  const key = JSON.stringify([props.scope.teamId, props.scope.generation, props.conversationId, props.channelGeneration, props.initialScheduleId]);
+  return <Dialog title={t('teams_chat_schedules')} subtitle={conversationTitle} closeLabel={t('common_close')} onClose={onClose}>
+    <Suspense fallback={<div className="tw-form tw-schedules"><p role="status">{t('teams_loading')}</p></div>}>
+      <ChatSchedulesContent key={key} {...props} />
+    </Suspense>
+  </Dialog>;
+}
 
 /**
  * A friend chat (D9) uses a pair team and the friend's profile in its header. A friendship's Bot DM (D22) uses the regular Teams header.
@@ -142,9 +157,22 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
   }
   if (notificationTarget && token !== dismissed &&
     (!notificationTarget.key || notificationTarget.key === `team:${team.id}:${conversation.id}`)) {
-    return <SourceNoticePreview key={token} api={props.workspace.api} kind="team" sourceId={team.id}
+    const uid = snapshot.uid;
+    const canOpenSchedule = supportsChatSchedules(conversation) && conversation.participants.includes(`user:${uid}`);
+    return <SourceNoticePreview key={`${team.id}:${team.generation}:${conversation.id}:${token}`} api={props.workspace.api} kind="team" sourceId={team.id}
       generation={team.generation} conversationId={conversation.id} locale={locale} target={notificationTarget}
-      renderMarkdown={props.renderMarkdown} onReturn={() => setDismissed(token)} />;
+      renderMarkdown={props.renderMarkdown} onReturn={() => setDismissed(token)}
+      renderChatSchedule={canOpenSchedule ? (id, onClose) => {
+        const { channelGeneration } = channelWriteScope(conversation, uid);
+        const botsById = new Map(snapshot.bots.map(bot => [bot.sharedBotId, bot]));
+        const membersById = new Map(snapshot.directory.map(member => [member.uid, member]));
+        return <ChatSchedulesDialog api={props.workspace.api} scope={{ teamId: team.id, generation: team.generation }}
+          conversationId={conversation.id} conversationTitle={conversationLabel(conversation, snapshot.directory, uid, { bots: snapshot.bots, locale })}
+          channelGeneration={channelGeneration} initialScheduleId={id}
+          botName={id => botsById.get(id)?.name || t('teams_bot_tag')}
+          creatorName={id => membersById.get(id)?.displayName || (id === uid ? t('teams_you') : t('teams_member'))}
+          locale={locale} onClose={onClose} />;
+      } : undefined} />;
   }
   return <ConversationPane key={`${snapshot.uid}:${team.id}:${team.generation}:${conversation.id}:${props.sharedPostId ?? ''}`} {...props} conversation={conversation} model={model} team={team} />;
 }
@@ -229,6 +257,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
   const [datasetPickerOpen, setDatasetPickerOpen] = useState(false);
   const [takeBack, setTakeBack] = useState<{ file: MessageAttachment; conversation: TeamConversation; changeId: string; commandId: string }>();
   const [autoReplyOpen, setAutoReplyOpen] = useState(false), [botScopeOpen, setBotScopeOpen] = useState(false);
+  const [schedules, setSchedules] = useState<{ id?: string }>();
   /** The auto-reply log of this Chat, and the Bots the service said this person does not maintain after all. */
   const [triageOpen, setTriageOpen] = useState(false), [triageDenied, setTriageDenied] = useState<string[]>([]);
   const [answerWait, setAnswerWait] = useState<string>();
@@ -484,6 +513,8 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
 
   const lock = composerLock({ uid, conversation, bots: snapshot.bots, botsLoaded: snapshot.botsLoaded, botsUnverified: snapshot.botsUnverified }, locale);
   const participant = !conversation.participants.length || conversation.participants.includes(`user:${uid}`);
+  const scheduleAvailable = supportsChatSchedules(conversation) && conversation.participants.includes(`user:${uid}`);
+  const scheduleChannelGeneration = scheduleAvailable && schedules ? channelWriteScope(conversation, uid).channelGeneration : undefined;
   const conversationBot = conversation.kind === 'bot_dm' ?
     conversation.participants.find(id => id.startsWith('shared_bot:'))?.slice(11) : undefined;
   const maintainedBot = conversationBot && snapshot.bots.find(bot => bot.sharedBotId === conversationBot &&
@@ -559,7 +590,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     return <>
       {(intent.error === 'MENTION_TARGET_REQUIRED' || intent.error === 'STALE_CHANNEL_MEMBERSHIP') && text
         ? <button type="button" onClick={() => void workspace.attempt(() => navigator.clipboard.writeText(text))}>{t('chat_message_copy')}</button> : null}
-      {intent.error === 'HOST_UNAVAILABLE' ? <button type="button" onClick={() => void workspace.attempt(() => model.retryHostUnavailable(changeId))}>{t('common_retry')}</button> : null}
+      {canRetryBotHostError(intent.error) ? <button type="button" onClick={() => void workspace.attempt(() => model.retryHostUnavailable(changeId))}>{t('common_retry')}</button> : null}
       {!intent.attempted || intent.error ? <button type="button" disabled={(intent.leaseUntil ?? 0) > Date.now()} onClick={() => void workspace.attempt(() => model.discard(changeId))}>{t('teams_message_discard')}</button> : null}
     </>;
   };
@@ -623,12 +654,17 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
     foreground.current = !readCovered;
     recheckRead.current?.();
   }, [readCovered]);
+  // A read acknowledges the pending action and failure revisions shown when it is sent, not those of when the Chat was opened.
+  const shownRevisions = useRef({ pending: conversation.pendingActionRevision, failure: conversation.failureRevision });
+  useIsoLayoutEffect(() => {
+    shownRevisions.current = { pending: conversation.pendingActionRevision, failure: conversation.failureRevision };
+  }, [conversation.pendingActionRevision, conversation.failureRevision]);
   // Capture the manual flag only on entry. A later flag set on another device survives old exposure callbacks.
   useEffect(()=>{
     const node=scroller.current;
     if(!node || typeof IntersectionObserver==='undefined')return;
     const frontier=durableReadFrontier(uid,'team:'+team.id+':'+conversation.id,team.generation,conversation.lastReadSeq,conversation.manualUnreadRevision??0,
-      (through,revision)=>{void model.visibleRead(conversation.id,through,revision,conversation.pendingActionRevision,conversation.failureRevision).then(()=>setReadError(false)).catch(()=>setReadError(true));},()=>setReadError(true));
+      (through,revision)=>{const shown=shownRevisions.current;void model.visibleRead(conversation.id,through,revision,shown.pending,shown.failure).then(()=>setReadError(false)).catch(()=>setReadError(true));},()=>setReadError(true));
     readFrontier.current=frontier;
     return observeTranscript(node,frontier, {
       isForeground: () => foreground.current,
@@ -729,7 +765,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
         if (!participant) return;
         for (let i = messages.length - 1; i >= 0; i--) {
           const message = messages[i];
-          if (isMine(message) && !message.recalled) { edit(message); break; }
+          if (isMine(message) && !message.recalled && !(message.waitId && message.artifactId)) { edit(message); break; }
         }
       }} />;
   };
@@ -772,6 +808,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
           data-conversation-details={onOpenConversationSettings ? '' : undefined}
           aria-expanded={!!detailsOpen} aria-controls={detailsOpen ? panelId : undefined}
           aria-label={detailsLabel} title={detailsLabel} onClick={event => onToggleDetails(event.currentTarget)}><Icon name="panel" /></button> : null}
+        {scheduleAvailable ? <ChatScheduleMenu locale={locale} label={label} onOpen={() => setSchedules({})} /> : null}
       </div>
     </header></ChatTopbarHeader>
     {readError?<p role="status">{locale.startsWith('zh')?'已读状态暂时无法同步':'Read status could not sync'}</p>:null}
@@ -854,7 +891,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
             return <Fragment key={row.key}><MessageItem discussion={discussion} taskNotice={taskNoticeMessages.has(message.id)} message={localized(message)} grouped={grouped} author={author} mine={mine} owner={message.author.kind === 'shared_bot' ? nameOf(botsById.get(message.author.sharedBotId)?.maintainer.uid ?? '') : ''}
               quote={message.postId && message.replyTo === message.postId ? undefined : quoteOf(message)} locale={tag} now={minute * 60000} renderAvatar={renderAvatar} renderMarkdown={renderMarkdown} question={question && !approval} approval={!!approval} pending={delivery}
               read={showReceipt && message === tail && peerRead !== null && peerRead >= message.seq}
-              onReply={!canReply || message.channelPost ? undefined : answering ? () => startAnswer(answering) : answer} onEdit={!pending && mine && participant && !message.decision && message.kind !== 'visualization' ? edit : undefined} onRecall={!pending && mine && participant && !message.decision ? setRecall : undefined}>
+              onReply={!canReply || message.channelPost ? undefined : answering ? () => startAnswer(answering) : answer} onEdit={!pending && mine && participant && !message.decision && message.kind !== 'visualization' && !(message.waitId && message.artifactId) ? edit : undefined} onRecall={!pending && mine && participant && !message.decision ? setRecall : undefined}>
+              {scheduleAvailable && message.chatScheduleId && !message.recalled && message.author.kind === 'shared_bot' ?
+                <div className="tw-embed"><ChatScheduleReceipt locale={locale} onOpen={() => setSchedules({ id: message.chatScheduleId })} /></div> : null}
               {message.readFiles?.length && !message.recalled ? <p className="tw-msg-sources" title={message.readFiles.map(file => file.name).join('\n')}>
                 <Icon name="clip" size={12} /> {t('tw_conv_read_files_fmt', message.readFiles.map(file => file.name).join(t('tw_list_separator')))}</p> : null}
               {message.resourceRef && message.resourceRef.kind !== 'pageVersion' && message.resourceRef.kind !== 'provider' && message.resourceGrant && !message.recalled
@@ -920,6 +959,10 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       locale={locale} participantName={uid => snapshot.directory.find(member => member.uid === uid)?.displayName
         || (uid === snapshot.uid ? t('teams_you') : uid)} />}
     {autoReplyOpen ? <AutoReplyDialog workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} onClose={() => setAutoReplyOpen(false)} /> : null}
+    {scheduleAvailable && schedules ? <ChatSchedulesDialog
+      api={workspace.api} scope={scope} conversationId={conversation.id} conversationTitle={label}
+      channelGeneration={scheduleChannelGeneration} initialScheduleId={schedules.id}
+      botName={id => botsById.get(id)?.name || t('teams_bot_tag')} creatorName={nameOf} locale={locale} onClose={() => setSchedules(undefined)} /> : null}
     {botScopeOpen ? <BotScopeDialog workspace={workspace} snapshot={snapshot} conversation={conversation} scope={scope} locale={locale} onClose={() => setBotScopeOpen(false)} /> : null}
     {triageOpen && logBots.length ? <TriageLogDialog api={workspace.api} scope={scope} bots={logBots} conversation={{ id: conversation.id, title: label }} locale={locale} onClose={() => setTriageOpen(false)}
       onDenied={id => setTriageDenied(old => [...old, id])} /> : null}
@@ -943,6 +986,19 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, deta
       </div>
     </Dialog> : null}
   </section></>;
+}
+
+function ChatScheduleMenu({ locale, label, onOpen }: { locale: string; label: string; onOpen(): void }): ReactElement {
+  const t = useTeamsText(locale);
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return <div className="tw-schedule-menu">
+    <button ref={trigger} type="button" className="tw-icon-btn" aria-haspopup="menu" aria-expanded={open}
+      aria-label={t('tw_more')} title={t('tw_more')} onClick={() => setOpen(value => !value)}><Icon name="more" /></button>
+    {open ? <PopupMenu label={label} anchor={trigger} align="end" items={[
+      { id: 'schedules', label: t('teams_chat_schedules'), icon: 'clock', onSelect: onOpen },
+    ]} onClose={restore => { setOpen(false); if (restore) trigger.current?.focus(); }} /> : null}
+  </div>;
 }
 
 /** The row of a reply nobody asked for that waits for its Bot's maintainer: the service lists no task for it, so it is a row of its own, like a task's. */

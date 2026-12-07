@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { FileRefusal, transferFiles, type TransferLimits } from '../src/main/bots/taskFiles.js';
+import { FileRefusal, recoverTaskFileTransfers, transferFiles, TRANSFER_LIMITS, type TransferLimits } from '../src/main/bots/taskFiles.js';
+import { resolveServerBin } from '../src/main/bridgeDiscovery.js';
 
 const TASK = 'Task000000000000000001';
 
@@ -145,6 +147,56 @@ test('a link planted in the receiving workspace cannot send a copy elsewhere', a
   const copies = await transferFiles(s.from, ['a.txt'], s.to, TASK);
   assert.equal(copies[0]!.name, 'a (2).txt', 'a link in the way of the name is not written through');
   assert.deepEqual(readdirSync(s.outside), [], 'nothing reached the folder the links pointed at');
+});
+
+test('an authorized path cannot follow a re-pointed workspace ancestor', async (t) => {
+  const s = setup(t), root = join(s.root, 'owner'), workspace = join(root, 'workspace');
+  mkdirSync(workspace, { recursive: true });
+  s.write(join(workspace, 'a.txt'), 'intended');
+  s.write(join(s.outside, 'workspace', 'a.txt'), 'outside');
+  renameSync(root, join(s.root, 'former-owner'));
+  symlinkSync(s.outside, root);
+  const options = { rootsAreCanonical: true as const, binary: resolveServerBin() };
+  await assert.rejects(transferFiles(workspace, ['a.txt'], s.to, TASK, undefined, options));
+  s.write(join(s.from, 'a.txt'), 'source');
+  await refused(transferFiles(s.from, ['a.txt'], workspace, TASK, undefined, options), /in the way/);
+  assert.deepEqual(readdirSync(join(s.outside, 'workspace')), ['a.txt']);
+  assert.equal(readFileSync(join(s.outside, 'workspace', 'a.txt'), 'utf8'), 'outside');
+});
+
+test('discard keeps a file the workspace owner independently replaced during commit', async (t) => {
+  const s = setup(t), contents = 'same bytes';
+  s.write(join(s.from, 'a.txt'), contents);
+  await assert.rejects(transferFiles(s.from, ['a.txt'], s.to, TASK, undefined, {
+    rootsAreCanonical: true, binary: resolveServerBin(),
+    commit([file]) {
+      const target = join(s.to, file!.path), replacement = join(s.to, 'owner-save');
+      s.write(replacement, contents);
+      renameSync(replacement, target);
+      throw Error('task already closed');
+    },
+  }), /task already closed/);
+  assert.equal(readFileSync(join(s.to, 'inbox', TASK, 'a.txt'), 'utf8'), contents);
+});
+
+test('restart reconciles a published batch whose native receipt was lost', (t) => {
+  const s = setup(t), binary = resolveServerBin();
+  const contents = 'complete bytes';
+  s.write(join(s.from, 'a.txt'), contents);
+  s.write(join(s.from, 'b.txt'), contents);
+  const transfer = 'a'.repeat(32);
+  execFileSync(binary, ['--bot-task-files'], { input: JSON.stringify({
+    action: 'copy', from: s.from, to: s.to, task: TASK, transfer, limits: TRANSFER_LIMITS,
+    inputs: ['a.txt', 'b.txt'].map(name => ({ name, parts: [name] })),
+  }) });
+  const input = { name: 'a.txt', size: contents.length, sha256: sha256(contents), path: `inbox/${TASK}/a.txt` };
+  assert.equal(readFileSync(join(s.to, 'inbox', TASK, 'b.txt'), 'utf8'), contents);
+  const warnings: unknown[] = [];
+  recoverTaskFileTransfers(s.to, new Map([[TASK, [input]]]), () => binary, error => warnings.push(error));
+  assert.deepEqual(warnings, []);
+  assert.equal(readFileSync(join(s.to, input.path), 'utf8'), contents);
+  assert.equal(existsSync(join(s.to, 'inbox', TASK, 'b.txt')), false);
+  assert.deepEqual(readdirSync(join(s.root, '.bot-task-transfers')), []);
 });
 
 test('the name of a copy is one safe line', async (t) => {

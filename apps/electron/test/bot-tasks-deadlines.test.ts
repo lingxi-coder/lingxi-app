@@ -73,6 +73,25 @@ test('looking again, when nothing more is due, changes nothing and tells nobody'
   assert.equal(s.record(late.task_id).reason, 'deadline');
 });
 
+test('a follow-up cannot enter the session while a timed-out turn is still stopping', async (t) => {
+  const s = setup(t);
+  const task = await s.hand('Bob', 'Original', 5);
+  const runtime = s.sessionOf(task.task_id);
+  runtime.ignoreAbort = true;
+  s.clock.time += 6 * MINUTE;
+  s.tasks.checkDeadlines();
+  await assert.rejects(s.tasks.messageBot(s.caller, task.task_id, 'Follow up'), { code: 'busy' });
+  assert.equal(runtime.turns.length, 1);
+  runtime.last.finish({ status: 'completed', text: 'Late original result' });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(s.record(task.task_id).reason, 'deadline');
+  await s.tasks.messageBot(s.caller, task.task_id, 'Follow up');
+  assert.equal(runtime.turns.length, 2);
+  runtime.last.finish({ status: 'completed', text: 'New result' });
+  await eventually(() => s.record(task.task_id).state === 'completed', 'follow-up result');
+  assert.equal(s.record(task.task_id).result, 'New result');
+});
+
 test('the moment a task is due is the moment it can be failed, and not a moment before', async (t) => {
   const s = setup(t);
   const task = await s.hand('Bob', 'Exactly', 5);
@@ -132,7 +151,6 @@ test('a task whose turn never began, because its Bot could not start, is not fou
 });
 
 test('the timer of a turn that was interrupted on waking does not fail the turn that follows it', async (t) => {
-  // Short real minutes, so that the old timer really does fire while the follow-up is under way.
   const s = setup(t, { minuteMs: 40 });
   s.runtimes.ignoreAbort = true;
   const task = await s.hand('Bob', 'Stubborn', 1);
@@ -142,16 +160,16 @@ test('the timer of a turn that was interrupted on waking does not fail the turn 
   s.tasks.checkDeadlines();
   assert.equal(s.record(task.task_id).state, 'failed');
   assert.equal(first.options!.signal!.aborted, true);
-  // The turn took no notice of being interrupted. The Bot is asked again, and works.
+  first.finish({ status: 'cancelled', text: '' });
+  await new Promise<void>(resolve => setImmediate(resolve));
   await s.tasks.messageBot(s.caller, task.task_id, 'Once more, please.');
   assert.equal(s.record(task.task_id).state, 'working');
   const second = s.sessionOf(task.task_id).last;
   assert.notEqual(second, first);
-  // The timer of the first turn runs down now. It has nothing to answer for.
+  // The follow-up stays active past the original timer's expiry.
   await sleep(120);
   assert.equal(s.record(task.task_id).state, 'working');
   assert.equal(second.options!.signal!.aborted, false);
   second.finish({ status: 'completed', text: 'Second time lucky' });
-  first.finish({ status: 'cancelled', text: '' });
-  await sleep(20);
+  await eventually(() => s.record(task.task_id).state === 'completed', 'follow-up result');
 });

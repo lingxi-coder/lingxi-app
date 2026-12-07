@@ -279,14 +279,13 @@ struct SettingsHost: View {
     }
 
     private func navigationPage(for page: SettingsPage) -> some View {
-        pageContent(for: page)
+        let drawerRoot = page == .main && navigation.settingsOrigin == nil
+        return pageContent(for: page)
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .navigationTitle(title(of: page))
-            .navigationBarTitleDisplayMode(page == .main ? .large : .inline)
+            .mainDrawerToolbar(.settings, titleDisplayMode: page == .main ? .large : .inline, enabled: drawerRoot)
             .toolbar {
-                if page == .main && navigation.settingsOrigin == nil {
-                    ToolbarItem(placement: .topBarLeading) { MainDrawerButton() }
-                } else if page == .main {
+                if page == .main && !drawerRoot {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("settings_done", action: navigation.closeSettings)
                             .accessibilityIdentifier("settings.done")

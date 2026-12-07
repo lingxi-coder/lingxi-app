@@ -4,9 +4,10 @@ import { observeTranscript, VisibleReadFrontier } from '../inbox/visibility.js';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } from '../chat-ui/ComposerSurface';
 import { ChatConnectionStatus, ChatTopbarHeader, ChatTopbarTarget } from './ChatTopbar';
-import { visibleTaskMessageIds, type LocalPublishableBot, type SharedHostBot, type TeamTaskView } from './execution.js';
+import { visibleTaskMessageIds, type LocalPublishableBot, type SharedHostBot, type TeamArtifact, type TeamTaskView } from './execution.js';
 import { NotificationsContext } from '../inbox/notification-context.js';
-import { availabilityText, newServiceId, serviceCommand, serviceErrorText, serviceIdFrom, type HostedServicesApi, type PublishedService,
+import { availabilityText, finishHostedPublication, HostedPublicationClosed, newServiceId, readHostedPublication, serviceCommand, serviceErrorText, serviceIdFrom, storeHostedPublication,
+  type HostedPublication, type HostedServicesApi, type PublishedService,
   type ServiceList, type ServiceMessage, type ServiceReportReason, type ServiceScope, type ServiceSession, type ServiceSync, type ServiceView } from './hosted-service.js';
 import { Avatar, Dialog, Icon, PopupMenu, useIsoLayoutEffect, type RenderMarkdown } from './ui';
 import { intlTag, useTeamsText } from './i18n.js';
@@ -97,7 +98,7 @@ function HostedServicesForAccount({ notificationTarget,api, uid, locale, renderM
       <p>{service.description}</p><small>{t('tw_service_offered_by')}: {service.publisherName}</small>
       <div className="teams-row-actions"><button disabled={busy} onClick={() => setOpen(service)}>{t('common_open')}</button></div>
     </li>)}</ul>
-    {api.localBots && api.publishLocalBot ? <ServicePublisher api={api} locale={locale} busy={busy} attempt={attempt} published={list?.published ?? []} onChanged={refresh} link={link} people={people} /> : null}
+    {api.localBots && api.publishLocalBot ? <ServicePublisher api={api} uid={uid} locale={locale} busy={busy} attempt={attempt} published={list?.published ?? []} onChanged={refresh} link={link} people={people} /> : null}
   </section>;
 }
 
@@ -132,6 +133,7 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
   const [selection, setSelection] = useState({ id: initialSessionId });
   const sessionId = selection.id;
   const [messages, setMessages] = useState<ServiceMessage[]>([]), [tasks, setTasks] = useState<TeamTaskView[]>([]);
+  const [openedDocument, setOpenedDocument] = useState<{ messageId: string; artifact: TeamArtifact }>();
   const [text, setText] = useState(''), [status, setStatus] = useState(''), [busy, setBusy] = useState(false);
   const [syncErrors, setSyncErrors] = useState<Partial<Record<SessionCheck, string>>>({});
   const syncError = syncErrors.entitled ?? syncErrors.conversation ?? syncErrors.tasks;
@@ -164,6 +166,7 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
     updateChecks({ conversation: false, tasks: false });
     setSelection(next);
     setMessages([]);
+    setOpenedDocument(undefined);
     setTranscriptReady(false);
     setTasks([]);
     setOlder(null);
@@ -186,6 +189,12 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
     catch (error) { if (isCurrent(actionSelection()) && !loseAccess(code(error))) setStatus(serviceErrorText(code(error), locale)); return false; }
     finally { acting.current = false; if (mounted.current) setBusy(false); }
   };
+  const openDocument = (messageId: string, artifactId: string) => attempt(async () => {
+    const artifact = await api.serviceMessages<TeamArtifact>(serviceCommand(scope, 'readArtifact', { artifactId }));
+    if (isCurrent()) setOpenedDocument({ messageId, artifact });
+  });
+  const resultDocument = openedDocument && messages.some(message => message.id === openedDocument.messageId
+    && message.artifactId === openedDocument.artifact.artifactId && !message.recalled) ? openedDocument.artifact.document : undefined;
   async function loadOlder(){
     const at=cursor.current;
     if(!sessionId || !older || busy)return;
@@ -508,6 +517,8 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
               {message.createdAt ? <time className="tw-msg-time" dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleTimeString(intlTag(locale), { hour: '2-digit', minute: '2-digit' })}</time> : null}</div>
             {bot && renderMarkdown && !message.recalled ? <div className="tw-msg-body tw-md" data-markdown="true">{renderMarkdown(message.text)}</div>
               : <p className="tw-msg-body">{message.recalled ? <em>{t('teams_message_recalled')}</em> : message.text}</p>}
+            {bot && !message.recalled && message.artifactId ? <button type="button" disabled={busy || !checks.entitled || !checks.conversation}
+              onClick={() => void openDocument(message.id, message.artifactId!)}>{t('teams_artifact_open')}</button> : null}
           </div></li>; })}
       {tasks.filter(task => task.state !== 'completed').map(task => <li key={task.taskId} className="tw-msg hosted-service-task" data-state={task.state} role="status">
         <div className="tw-msg-lead" /><div className="tw-msg-main"><p className="tw-msg-body hosted-service-note">
@@ -529,6 +540,10 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
         <ComposerToolbar><button className="tw-primary tw-send" type="submit" aria-label={t('teams_message_send')} disabled={!canSend || !text.trim()}><ComposerActionIcon action="send" /></button></ComposerToolbar>
       </ComposerSurface>
     </form>
+    {resultDocument ? <Dialog title={resultDocument.title} closeLabel={t('common_close')} onClose={() => setOpenedDocument(undefined)}>
+      <article className="tw-artifact">{renderMarkdown ? <div className="tw-md">{renderMarkdown(resultDocument.body)}</div>
+        : <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{resultDocument.body}</div>}</article>
+    </Dialog> : null}
     {reporting ? <ServiceReport api={api} locale={locale} serviceId={scope.serviceId} sessionId={sessionId} onClose={() => setReporting(false)} /> : null}
     {leaving ? <Dialog title={t('services_leave_title_fmt', view.name)} role="alertdialog" onClose={() => setLeaving(false)}>
       <p>{t('services_leave_body')}</p>
@@ -563,8 +578,8 @@ function ServiceReport({ api, locale, serviceId, sessionId, onClose }: { api: Ho
 }
 
 /** The publisher's side, on the computer that hosts the Bot: offer a Bot, switch a service on and off, withdraw it. */
-function ServicePublisher({ api, locale, busy, attempt, published, onChanged, link, people }: {
-  api: HostedServicesApi; locale: string; busy: boolean; attempt(action: () => Promise<unknown>): Promise<void>; published: PublishedService[]; onChanged(): Promise<void>;
+function ServicePublisher({ api, uid, locale, busy, attempt, published, onChanged, link, people }: {
+  api: HostedServicesApi; uid: string; locale: string; busy: boolean; attempt(action: () => Promise<unknown>): Promise<void>; published: PublishedService[]; onChanged(): Promise<void>;
   link?(serviceId: string): string; people?: ReadonlyArray<{ uid: string; name: string }>;
 }): ReactElement {
   const t = useTeamsText(locale);
@@ -573,6 +588,9 @@ function ServicePublisher({ api, locale, busy, attempt, published, onChanged, li
   const [daily, setDaily] = useState({ user: 20, service: 200 }), [limits, setLimits] = useState({ userConcurrent: 1, serviceConcurrent: 4 });
   const [retention, setRetention] = useState(t('tw_service_sessions_note'));
   const [confirmed, setConfirmed] = useState(false), [withdrawing, setWithdrawing] = useState<PublishedService>(), [hosts, setHosts] = useState<SharedHostBot[]>([]), [copied, setCopied] = useState('');
+  const [pending, setPending] = useState<HostedPublication | undefined>(() => {
+    try { return readHostedPublication(window.localStorage, uid); } catch { return undefined; }
+  });
   const active = published.filter(service => service.state === 'active');
   useEffect(() => { if (!api.hostStatus || !active.length) return; let closed = false;
     const read = () => void api.hostStatus!().then(status => { if (!closed) setHosts(status.bots); }).catch(() => undefined);
@@ -580,18 +598,35 @@ function ServicePublisher({ api, locale, busy, attempt, published, onChanged, li
   }, [api, active.length]);
   const hostText = (state?: SharedHostBot['state']) => state === 'ready' ? t('tw_service_state_answering') : state === 'not_ready' ? t('tw_service_state_cannot_run')
     : state === 'unreachable' ? t('tw_service_state_offline') : state === 'stopped' ? t('tw_service_state_not_served') : t('tw_checking');
+  const remember = (draft: HostedPublication) => {
+    storeHostedPublication(window.localStorage, uid, draft);
+    setPending(draft);
+  };
+  const clearPublication = (publicationId: string) => {
+    const current = readHostedPublication(window.localStorage, uid);
+    if (current?.publicationId === publicationId) {
+      storeHostedPublication(window.localStorage, uid);
+      setPending(undefined);
+    } else setPending(current);
+  };
   const offer = () => attempt(async () => {
-    const bot = local?.find(value => value.instanceId === instanceId); if (!bot || !confirmed) throw new Error('PUBLICATION_CONFIRMATION_REQUIRED');
-    const serviceId = newServiceId(), sharedBotId = crypto.randomUUID();
-    await api.services({ action: 'createService', serviceId, sharedBotId, name: name.trim(), description: description.trim(),
-      audience: everyone ? { mode: 'public' } : { mode: 'users', uids }, limits, retention: retention.trim() });
-    try {
-      await api.publishLocalBot!({ teamId: serviceId, generation: 1, publicationId: crypto.randomUUID(), sharedBotId, instanceId, expectedRevision: 0, usePolicy: { mode: 'all' }, fileTokens: [],
-        quotas: { team: daily.service, member: daily.user, bot: daily.service }, role });
-    } catch (error) {
-      // A service with no Bot behind it can answer nobody: it is taken back, and the reason is shown.
-      await api.services({ action: 'withdrawService', serviceId }).catch(() => undefined); await onChanged().catch(() => undefined); throw error;
+    let draft = readHostedPublication(window.localStorage, uid);
+    if (!draft) {
+      if (!confirmed || !local?.some(bot => bot.instanceId === instanceId)) throw new Error('PUBLICATION_CONFIRMATION_REQUIRED');
+      draft = { version: 1, publicationId: crypto.randomUUID(), instanceId, role,
+        create: { action: 'createService', serviceId: newServiceId(), sharedBotId: crypto.randomUUID(), name: name.trim(), description: description.trim(),
+          audience: everyone ? { mode: 'public' } : { mode: 'users', uids }, limits, retention: retention.trim() },
+        quotas: { team: daily.service, member: daily.user, bot: daily.service } };
+      remember(draft);
     }
+    try {
+      await finishHostedPublication(api, draft);
+    } catch (error) {
+      if (error instanceof HostedPublicationClosed) clearPublication(draft.publicationId);
+      await onChanged().catch(() => undefined);
+      throw error;
+    }
+    clearPublication(draft.publicationId);
     setInstanceId(''); setName(''); setDescription(''); setRole(''); setConfirmed(false); setUids([]); await onChanged();
   });
   const number = (value: number, min: number, max: number, change: (next: number) => void, label: string) =>
@@ -608,11 +643,14 @@ function ServicePublisher({ api, locale, busy, attempt, published, onChanged, li
           {' '}{t('tw_service_concurrency_fmt', service.limits.userConcurrent, service.limits.serviceConcurrent)}</p>
         <p className="teams-hint"><code>{address}</code></p>
         <div className="teams-row-actions">
-          <button disabled={busy} onClick={() => void attempt(async () => { await api.services({ action: 'setServiceOnline', serviceId: service.serviceId, online: !service.online }); await onChanged(); })}>{service.online ? t('tw_turn_off') : t('tw_turn_on')}</button>
+          <button disabled={busy || pending?.create.serviceId === service.serviceId} onClick={() => void attempt(async () => { await api.services({ action: 'setServiceOnline', serviceId: service.serviceId, online: !service.online }); await onChanged(); })}>{service.online ? t('tw_turn_off') : t('tw_turn_on')}</button>
           <button disabled={busy} onClick={() => void attempt(async () => { await navigator.clipboard.writeText(address); setCopied(service.serviceId); })}>{copied === service.serviceId ? t('tw_copied') : t('friends_link_copy')}</button>
           <button disabled={busy} className="tw-danger-btn" onClick={() => setWithdrawing(service)}>{t('tw_service_withdraw')}</button>
         </div></li>; })}</ul>
-    <details><summary>{t('tw_service_offer_title')}</summary>
+    {pending ? <div className="teams-row-actions">
+      <span>{pending.create.name}</span>
+      <button type="button" disabled={busy} onClick={() => void offer()}>{t('common_retry')}</button>
+    </div> : <details><summary>{t('tw_service_offer_title')}</summary>
       <button disabled={busy} onClick={() => void attempt(async () => setLocal(await api.localBots!()))}>{t('tw_botdir_load_local')}</button>
       {local ? <form className="tw-form" onSubmit={event => { event.preventDefault(); void offer(); }}>
         <label>{t('tw_botdir_local_bot_model')}<select required disabled={busy} value={instanceId} onChange={event => { const bot = local.find(value => value.instanceId === event.target.value);
@@ -638,11 +676,16 @@ function ServicePublisher({ api, locale, busy, attempt, published, onChanged, li
           {t('tw_service_consent')}</label>
         <button disabled={busy || !instanceId || !name.trim() || !role.trim() || !retention.trim() || !confirmed || (!everyone && !uids.length)}>{t('tw_service_create')}</button>
       </form> : null}
-    </details>
+    </details>}
     {withdrawing ? <Dialog title={t('tw_service_withdraw_title_fmt', withdrawing.name)} role="alertdialog" onClose={() => setWithdrawing(undefined)}>
       <p>{t('tw_service_withdraw_body')}</p>
       <div className="tw-dialog-actions"><button type="button" data-autofocus onClick={() => setWithdrawing(undefined)}>{t('common_cancel')}</button>
-        <button type="button" className="tw-danger-btn" disabled={busy} onClick={() => void attempt(async () => { await api.services({ action: 'withdrawService', serviceId: withdrawing.serviceId }); setWithdrawing(undefined); await onChanged(); })}>{t('tw_service_withdraw')}</button></div>
+        <button type="button" className="tw-danger-btn" disabled={busy} onClick={() => void attempt(async () => {
+          await api.services({ action: 'withdrawService', serviceId: withdrawing.serviceId });
+          if (pending?.create.serviceId === withdrawing.serviceId) clearPublication(pending.publicationId);
+          setWithdrawing(undefined);
+          await onChanged();
+        })}>{t('tw_service_withdraw')}</button></div>
     </Dialog> : null}
   </>;
 }

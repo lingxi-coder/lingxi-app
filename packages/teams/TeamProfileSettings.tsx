@@ -111,7 +111,8 @@ export function TeamProfileSettings({ workspace, snapshot, team, locale }: {
       setDraft(undefined);
       setSaved(true);
     } else {
-      setError(workspace.getSnapshot().error || 'SERVICE_UNAVAILABLE');
+      // A result the workspace ignored after an invalidation is no failure: the refreshed form shows what was saved.
+      setError(workspace.getSnapshot().error);
     }
   };
 

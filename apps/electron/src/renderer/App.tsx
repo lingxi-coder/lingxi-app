@@ -352,11 +352,14 @@ export function App() {
   // Whether the sidebar is hidden. The View menu toggles it here, and the sidebar's own button reports its change here too.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const leaveBots = useCallback((go: () => void) => {
+    // The settings dialog shows over any page, but the New Bot form asks inside the Bots page: when a link has
+    // moved past that page, the question could not be seen, so the hidden form keeps its edits and `go` goes.
+    if (page !== 'bots' && bots.view.kind !== 'detail') { go(); return; }
     bots.guard.leave(() => {
       if (bots.view.kind === 'detail') bots.setView({ kind: 'list' });
       go();
     });
-  }, [bots.guard, bots.view.kind, bots.setView]);
+  }, [bots.guard, bots.view.kind, bots.setView, page]);
   /** The rail's Home, Apps, Bots and Teams: the sidebar lists what the mode is for, and the main area goes to the page that goes with it. `after` runs once it does. */
   const selectSidebarMode = useCallback((mode: SidebarMode, after?: () => void) => {
     if (sessionNavigationBlocked() || (mode === 'bots' && !bots.available)) return;
@@ -690,6 +693,11 @@ export function App() {
   const botDeleteRequests = useRef(0);
   const botSandboxRequests = useRef(0);
   const { available: botsAvailable, view: botsView, setView: setBotsView, guard: botsGuard } = bots;
+  /** Replace the Bots view once its unsaved edits are given up. The New Bot form asks inside the Bots page, so a hidden one brings that page forward to show its question. */
+  const replaceBotsView = useCallback((go: () => void) => {
+    botsGuard.leave(go);
+    if (botsGuard.getSnapshot().asking && page !== 'bots' && botsView.kind !== 'detail') { setSidebarMode('bots'); openPage('bots'); }
+  }, [botsGuard, botsView.kind, openPage, page, setSidebarMode]);
   /**
    * Open the settings dialog from the sidebar or chat, optionally showing deletion or sandbox settings.
    */
@@ -698,16 +706,16 @@ export function App() {
     const go = () => {
       setBotsView({ kind: 'detail', botId, ...(intent === 'delete' ? { deleteRequest: ++botDeleteRequests.current } : {}), ...(intent === 'sandbox' ? { sandboxRequest: ++botSandboxRequests.current } : {}) });
     };
-    if (botsView.kind === 'detail' && botsView.botId === botId) go(); else botsGuard.leave(go);
-  }, [botsAvailable, botsGuard, botsView, sessionNavigationBlocked, setBotsView]);
+    if (botsView.kind === 'detail' && botsView.botId === botId) go(); else replaceBotsView(go);
+  }, [botsAvailable, botsView, replaceBotsView, sessionNavigationBlocked, setBotsView]);
   const createBot = useCallback(() => {
     if (sessionNavigationBlocked() || !botsAvailable) return;
-    botsGuard.leave(() => {
+    replaceBotsView(() => {
       setBotsView({ kind: 'create' });
       setSidebarMode('bots');
       openPage('bots');
     });
-  }, [botsAvailable, botsGuard, openPage, sessionNavigationBlocked, setBotsView, setSidebarMode]);
+  }, [botsAvailable, openPage, replaceBotsView, sessionNavigationBlocked, setBotsView, setSidebarMode]);
   const openBotCreationChat = useCallback(async (request: string) => {
     if (sessionNavigationBlocked() || !botsAvailable) throw new Error(tr('bots_assist_open_failed'));
     const nonce = ++localAppNavigation.current;
@@ -726,12 +734,12 @@ export function App() {
   }, [botsAvailable, botsGuard, sessionNavigationBlocked, setBotsView, setSidebarMode]);
   const reviewBotProposal = useCallback((proposal: BotCreationProposal) => {
     if (sessionNavigationBlocked() || !botsAvailable) return;
-    botsGuard.leave(() => {
+    replaceBotsView(() => {
       setBotsView({ kind: 'create', proposal, requestId: ++localAppNavigation.current });
       setSidebarMode('bots');
       openPage('bots');
     });
-  }, [botsAvailable, botsGuard, openPage, sessionNavigationBlocked, setBotsView, setSidebarMode]);
+  }, [botsAvailable, openPage, replaceBotsView, sessionNavigationBlocked, setBotsView, setSidebarMode]);
   const sessionPickerProject = (botChat ? undefined : bridge.activeSession?.projectPath) ?? bridge.bootstrap?.settings.activeProject ?? (botChat ? undefined : workspace?.path) ?? bridge.bootstrap?.settings.projects[0];
   const closeSessionPicker = useCallback(() => {
     const request = sessionPickerRequest.current;

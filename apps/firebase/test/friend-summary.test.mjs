@@ -26,7 +26,7 @@ test('summary triggers: use the push service identity and literal friend_chat pa
     assert.deepEqual(endpoint.region, ['us-central1']);
     assert.match(endpoint.serviceAccountEmail, /^push-api@.+\.iam\.gserviceaccount\.com$/u);
     assert.equal(endpoint.availableMemoryMb, 256);
-    assert.equal(endpoint.maxInstances, 2);
+    assert.equal(endpoint.maxInstances, 6);
     assert.equal(endpoint.eventTrigger.eventType, `google.cloud.firestore.document.v1.${type}`);
     assert.deepEqual(endpoint.eventTrigger.eventFilters, { database: '(default)', namespace: '(default)' });
     // The conversation id is literal, so a conversation of an ordinary Team never starts the function.

@@ -171,6 +171,9 @@ const triggerOpts = {
   serviceAccount: pushServiceAccount,
   retry: true
 };
+// With one event per instance, maxInstances is a trigger's parallelism. Triggers that fire for every message, read mark and
+// Bot task step get more room so a burst does not back up behind retries; the rest stay at 4.
+const busyTriggerOpts = { ...triggerOpts, maxInstances: 12 };
 const inboxWorkerOpts = {
   ...background,
   region: 'us-central1',
@@ -186,19 +189,19 @@ function recordInboxDispatch({ data, scheduledTime, retryCount, queueName }) {
   if (Number.isFinite(scheduledAt))
     info('inbox.taskLag', { type: data.type, queue: queueName, lagMs: Math.max(0, Date.now() - scheduledAt), retryCount });
 }
-export const inboxWork = onTaskDispatched({ ...inboxWorkerOpts, rateLimits: { maxConcurrentDispatches: 16 } }, async req => {
+export const inboxWork = onTaskDispatched({ ...inboxWorkerOpts, maxInstances: 16, rateLimits: { maxConcurrentDispatches: 16 } }, async req => {
   recordInboxDispatch(req);
   // Allow tasks scheduled by the previous revision to drain through the new queues.
   if (inboxTaskQueue(req.data.type) !== 'inboxWork') return enqueue(req.data, req.id);
   return jobs.run(req.data);
 });
-export const inboxUnreadBackfill = onTaskDispatched({ ...inboxWorkerOpts,
+export const inboxUnreadBackfill = onTaskDispatched({ ...inboxWorkerOpts, maxInstances: 2,
   rateLimits: { maxConcurrentDispatches: 2, maxDispatchesPerSecond: 2 }
 }, req => {
   recordInboxDispatch(req);
   if (req.data.type === 'messageUnreadBackfill') return jobs.run(req.data);
 });
-export const inboxMaintenance = onTaskDispatched({ ...inboxWorkerOpts,
+export const inboxMaintenance = onTaskDispatched({ ...inboxWorkerOpts, maxInstances: 4,
   rateLimits: { maxConcurrentDispatches: 4, maxDispatchesPerSecond: 4 }
 }, async req => {
   recordInboxDispatch(req);
@@ -253,14 +256,14 @@ export const onDatasetTaskDelivery = onDocumentCreated(
 
 // Server message writers advance the conversation ledger with each message commit; clients cannot write messages.
 const conversationTrigger = (collection, kind) =>
-  onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}' }, e => {
+  onDocumentWritten({ ...busyTriggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}' }, e => {
     return jobs.conversation(refOf(kind, e.params), e.data.before.data(), e.data.after.data(), e.data.after.updateTime, e.id);
   });
 export const onInboxTeamConversation = conversationTrigger('teams', 'team');
 export const onInboxServiceConversation = conversationTrigger('services', 'service');
 const readTrigger = (collection, kind) =>
   onDocumentWritten(
-    { ...triggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}/reads/{uid}' },
+    { ...busyTriggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}/reads/{uid}' },
     async e => {
       const ref = refOf(kind, e.params),
         uid = e.params.uid;
@@ -307,7 +310,7 @@ export const sweepTeamMembershipCleanups = onSchedule({
   if (result.attempted) info('teams.membershipCleanup', result);
 });
 const taskTrigger = (collection, kind) =>
-  onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/tasks/{taskId}' }, async e => {
+  onDocumentWritten({ ...busyTriggerOpts, document: collection + '/{sourceId}/tasks/{taskId}' }, async e => {
     const task = e.data.after.data() ?? e.data.before.data();
     if (!task?.requester || !task.conversationId) return;
     const ref = {
@@ -338,7 +341,7 @@ const botNotificationPolicyTrigger = (collection, kind) =>
   });
 export const onInboxTeamBotPolicy = botNotificationPolicyTrigger('teams', 'team');
 export const onInboxServiceBotPolicy = botNotificationPolicyTrigger('services', 'service');
-export const onInboxNotice = onDocumentCreated({ ...triggerOpts, document: 'users/{uid}/inboxNotices/{id}' }, e =>
+export const onInboxNotice = onDocumentCreated({ ...busyTriggerOpts, document: 'users/{uid}/inboxNotices/{id}' }, e =>
   delivery.onNotice(e.params.uid, e.params.id)
 );
 export const onNotificationOfferRemoved = onDocumentWritten({
@@ -417,7 +420,7 @@ export const onInboxTeamPolicy = scopePolicyTrigger('teams', 'team');
 // need no per-friend listener. The document paths name the pair chat itself, so ordinary Team conversations never invoke
 // these; the handlers still check the team (docs/FRIENDS.md). Idempotent, monotonic updates allow event retry.
 const friendChat = `teams/{teamId}/conversations/${PAIR_CONVERSATION_ID}`;
-const friendTrigger = { ...background, retry: true, database: '(default)', region: 'us-central1', memory: '256MiB', maxInstances: 2, serviceAccount: pushServiceAccount };
+const friendTrigger = { ...background, retry: true, database: '(default)', region: 'us-central1', memory: '256MiB', maxInstances: 6, serviceAccount: pushServiceAccount };
 export const onFriendChatUpdated = onDocumentUpdated({ document: friendChat, ...friendTrigger },
   event => mirrorFriendChat({ db: getFirestore(app), teamId: event.params.teamId, conversationId: PAIR_CONVERSATION_ID, after: event.data?.after.data() }));
 export const onFriendChatRead = onDocumentWritten({ document: `${friendChat}/reads/{uid}`, ...friendTrigger },

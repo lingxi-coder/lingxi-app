@@ -120,6 +120,7 @@ export function App() {
   const [terminalLinkScope, setTerminalLinkScope] = useState<TerminalScope | null>(null);
   const [scheduledTarget, setScheduledTarget] = useState<ScheduledLinkRequest | undefined>();
   const [pageSidebar, setPageSidebar] = useState<HTMLDivElement | null>(null);
+  const [datasetsToolbar, setDatasetsToolbar] = useState<HTMLDivElement | null>(null);
   const [activityView, setActivityView] = useState(false);
   const [localAppDraft, setLocalAppDraft] = useState<LocalAppDraft>();
   const [localAppInstallStatus, setLocalAppInstallStatus] = useState('');
@@ -1110,7 +1111,8 @@ export function App() {
               {hasChatTopbar && <div ref={setChatTopbar} className="desktop-chat-topbar-slot" />}
               {page === 'scheduled' && <ScheduledTasksTopBar />}
               {page === 'apps' && <LocalAppsTopBar onOpenMarket={() => { void window.lingxi?.localApps?.marketBrowse().catch(error => setLocalAppNavigationError(error instanceof Error ? error.message : String(error))); }} />}
-              {page === 'datasets' && <LocalAppsTopBar title={tr('apps_datasets')} />}
+              {page === 'datasets' && <LocalAppsTopBar title={tr('apps_datasets')}
+                actions={<div className="no-drag" ref={setDatasetsToolbar} />} />}
               <div style={{ display: page === 'chat' && (sidebarMode === 'home' || sidebarMode === 'apps' || botChat) ? 'contents' : 'none' }}>
                 <BetaTopBar
                   bridge={bridge}
@@ -1160,7 +1162,7 @@ export function App() {
           {page === 'friends' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>}><FriendsPage friends={friends} locale={locale} notificationTarget={conversationNoticeTarget}
             addFriendOpen={!!addFriendWorkspace && addFriendWorkspace === friends.workspace} onAddFriend={openAddFriend} onCloseAddFriend={closeAddFriend} /></Suspense>}
           <div style={{ display: page === 'apps' ? 'contents' : 'none' }}><LocalApps sidebarTarget={pageSidebar} visible={page === 'apps'} onCreate={() => openLocalAppChat()} onDevelopmentBlocked={() => setLocalAppNavigationError(tr('local_app_development_requires_code'))} canDevelop={bridge.bootstrap?.conversationSpaces.activeMode === 'code' && !bridge.sessionLoading} /></div>
-          {page === 'datasets' && <LocalAppDatasets locale={locale} teamsTheme={teamsTheme} sidebarTarget={sidebarCollapsed ? null : pageSidebar}
+          {page === 'datasets' && <LocalAppDatasets locale={locale} teamsTheme={teamsTheme} sidebarTarget={sidebarCollapsed ? null : pageSidebar} toolbarTarget={datasetsToolbar}
             workspace={teams.workspace && teams.snapshot ? { uid: teams.snapshot.uid, api: teams.workspace.api, teams: teams.snapshot.teams } : undefined} />}
           {bots.available && botsApi && <Bots visible={page === 'bots'} bots={bots} api={botsApi} bridge={bridge}
               onAssist={openBotCreationChat}

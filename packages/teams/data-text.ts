@@ -3,12 +3,16 @@ import { fillText, teamsLocale, type TeamsLocale } from './i18n.js';
 /**
  * The text of the Data provider and live dataset views (Desktop and Web), in the five languages of the app. The rows are
  * `[en, zh-Hans, zh-Hant, ja, ko]`; zh-Hant uses Taiwan vocabulary. Text a view shares with the stored-dataset views keeps its
- * `tw_*` key in the shared catalog (`./i18n.ts`); these keys are only for providers, tables, live reads and reports. A placeholder
+ * `tw_*` key in the shared catalog (`./i18n.ts`); these keys cover the workspace, providers, tables, live reads and reports. A placeholder
  * is positional (`%1$s`), as in the shared catalog.
  */
 const ROWS = {
   // ---- the sidebar
+  providers_title: ['Data providers', '数据源', '資料來源', 'データプロバイダ', '데이터 제공자'],
   add_provider: ['Add provider', '添加数据源', '新增資料來源', 'プロバイダを追加', '제공자 추가'],
+  choose_dataset: ['Select a dataset or provider', '选择数据集或数据源', '選擇資料集或資料來源', 'データセットまたはプロバイダを選択', '데이터셋 또는 제공자 선택'],
+  dataset_open_failed: ['Could not open this dataset.', '无法打开此数据集。', '無法開啟這個資料集。', 'このデータセットを開けませんでした。', '이 데이터셋을 열 수 없습니다.'],
+  records_load_failed: ['Could not load records.', '无法加载记录。', '無法載入記錄。', 'レコードを読み込めませんでした。', '레코드를 불러올 수 없습니다.'],
   state_online: ['Online', '在线', '上線', 'オンライン', '온라인'],
   state_offline: ['Offline', '离线', '離線', 'オフライン', '오프라인'],
   state_disabled: ['Off', '已停用', '已停用', 'オフ', '꺼짐'],

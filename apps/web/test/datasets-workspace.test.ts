@@ -87,6 +87,36 @@ scenario('the workspace lists LingXi Cloud datasets by title and opens the first
   assert.deepEqual([list.dataset, list.command.limit], ['orders', 25]);
   // Field titles name the columns; the stored ID stays the key.
   assert.deepEqual(page.find(node => node.type === 'th' && node.props.scope === 'col').map(textOf).slice(0, 3), ['ID', 'Quantity', 'note']);
+  assert.equal(asked.filter(request => request.dataset === 'orders' && request.command.action === 'describe').length, 1);
+});
+
+scenario('a failed dataset read offers one retry, then opens records when the metadata arrives', async context => {
+  withDom(context);
+  const { api: base, actions } = fake();
+  let reads = 0;
+  let finishRetry!: (result: ReturnType<typeof described>) => void;
+  const api = { ...base, datasets: async (request: Req) => {
+    if (request.command.action !== 'describe' || request.dataset !== 'orders') return base.datasets!(request);
+    if (++reads === 1) throw new Error('DATA_UNAVAILABLE');
+    return new Promise<ReturnType<typeof described>>(resolve => { finishRetry = resolve; });
+  } } as unknown as TeamsApi;
+  const page = await mount(still, workspace(api));
+  assert.equal(reads, 1, 'the list does not independently open the selected dataset');
+  assert.match(page.text(), /Could not open this dataset/u);
+  assert.equal(page.find(node => node.props.role === 'tab').length, 0);
+  assert.equal(page.has('Delete'), false);
+
+  await page.click(page.button('Retry'));
+  assert.match(page.text(), /Opening dataset/u);
+  assert.equal(page.button('Retry').props['aria-disabled'], true);
+  await page.click(page.button('Retry'));
+  assert.equal(reads, 2, 'one metadata request stays in flight during retry');
+
+  await page.during(() => finishRetry(described('orders')));
+  assert.equal(page.has('Retry'), false);
+  assert.equal(page.button('Records').props['aria-selected'], true);
+  assert.equal(textOf(page.byClass('tw-dsw-item')[0]), 'Orders');
+  assert.ok(actions().includes('list'));
 });
 
 scenario('a host without the dataset service shows no workspace', async context => {
@@ -114,6 +144,30 @@ scenario('records page forward by cursor and an edit sends only the changed fiel
   const patch = asked.find(request => request.command.action === 'patch')!;
   assert.deepEqual(patch.command, { action: 'patch', record: 'r2', expectedRevision: 4, schemaVersion: 2, partition: 'main', changes: { qty: 5 } });
   assert.match(patch.operation ?? '', /^op_[0-9a-f]{32}$/u);
+});
+
+scenario('a failed next page preserves the current records and retries the same cursor', async context => {
+  withDom(context);
+  const { api: base } = fake();
+  const cursors: string[] = [];
+  const api = { ...base, datasets: async (request: Req) => {
+    if (request.command.action === 'list' && request.command.after) {
+      cursors.push(request.command.after);
+      if (cursors.length === 1) throw new Error('DATA_UNAVAILABLE');
+    }
+    return base.datasets!(request);
+  } } as unknown as TeamsApi;
+  const page = await mount(still, workspace(api));
+  await page.click(page.button('Next page'));
+  assert.match(page.text(), /Could not load records/u);
+  assert.equal(page.button('Previous page').props.disabled, true);
+  assert.deepEqual(page.byClass('tw-dsw-id').map(textOf), ['r1', 'r2']);
+
+  await page.click(page.button('Retry'));
+  assert.deepEqual(cursors, ['page-2', 'page-2']);
+  assert.deepEqual(page.byClass('tw-dsw-id').map(textOf), ['r3']);
+  await page.click(page.button('Previous page'));
+  assert.deepEqual(page.byClass('tw-dsw-id').map(textOf), ['r1', 'r2']);
 });
 
 scenario('a record is added with put at revision 0 and its schema version', async context => {

@@ -6,7 +6,7 @@ import { desktopHost } from '../bridge/bridgeConnection';
 import { localAppErrorMessage } from '../bridge/localAppErrors';
 import { useI18n } from '../i18n/useI18n';
 import { tr } from '../i18n/locale';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { DesktopLocalApp, LocalAppLog, LocalAppPhase, LocalAppVersion } from '../../shared/localApps';
 import { localAppDataSchemaVersion } from '../../shared/localApps';
 import type { ToolRunItem } from '../model/runItem';
@@ -20,7 +20,7 @@ const phaseLabels: Record<LocalAppPhase, string> = { stopped: 'desktop_apps_read
 export function AppsGlyph({ size = 20 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg>;
 }
-export function LocalAppsTopBar({ title = tr('apps_title'), onOpenMarket }: { title?: string; onOpenMarket?: () => void }) {
+export function LocalAppsTopBar({ title = tr('apps_title'), actions, onOpenMarket }: { title?: string; actions?: ReactNode; onOpenMarket?: () => void }) {
   const t = useT();
   return <header className="drag-region desktop-topbar local-app-topbar" style={{
     '--toolbar-material': t.sidebarBg, '--topbar-action-color': t.text3,
@@ -28,6 +28,7 @@ export function LocalAppsTopBar({ title = tr('apps_title'), onOpenMarket }: { ti
     '--topbar-action-ring': t.borderStrong,
   } as CSSProperties}>
     <span className="local-app-topbar-title">{title}</span>
+    {actions}
     {onOpenMarket && <button type="button" className="no-drag desktop-topbar-action local-app-market-button"
       aria-label="Market · Open in browser" title="Market · Open in browser" onClick={onOpenMarket}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" aria-hidden="true">

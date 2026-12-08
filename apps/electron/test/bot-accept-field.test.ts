@@ -164,8 +164,8 @@ test('the other Bots are listed by name with what they do, the ones allowed are 
   assert.match(html, /<legend class="bots-label">Tasks from other Bots<\/legend>/);
   assert.match(html, /Choose the Bots that may hand tasks to this one\./);
   assert.ok(html.indexOf('>Alice<') < html.indexOf('>Bob<'), 'by name');
-  assert.match(html, /<input type="checkbox"[^>]*checked=""[^>]*\/><span class="bots-accept-name">Bob<\/span><span class="bots-muted bots-accept-description">Reviews code<\/span>/);
-  assert.match(html, /<input type="checkbox"[^>]*\/><span class="bots-accept-name">Alice<\/span>/);
+  assert.match(html, /<input type="checkbox" aria-labelledby="([^"]+)" aria-describedby="([^"]+)" checked=""\/><span class="bots-accept-name" id="\1">Bob<\/span><span class="bots-muted bots-accept-description" id="\2">Reviews code<\/span>/);
+  assert.match(html, /<input type="checkbox" aria-labelledby="([^"]+)"\/><span class="bots-accept-name" id="\1">Alice<\/span>/);
   assert.equal([...html.matchAll(/checked=""/g)].length, 1, 'only Bob is allowed');
   assert.match(html, /With none chosen, no Bot may hand this one a task\./);
   assert.match(html, /A task runs in a chat of this Bot, with its permissions and folders\./);
@@ -189,8 +189,7 @@ test('before the list of Bots is read nothing can be chosen, and the field says 
 test('ticking and unticking change the list, keeping the order it was chosen in', () => {
   const others = [bot({ botId: ALICE, name: 'Alice' }), bot({ botId: BOB, name: 'Bob' })];
   const changes: Array<Partial<BotDraft>> = [];
-  const element = React.createElement(BotAcceptField, { draft: { ...emptyBotDraft(), acceptFrom: [BOB] }, problems: {}, peers: others, onChange: (change: Partial<BotDraft>) => changes.push(change) });
-  const tree = (element as unknown as { type: (props: unknown) => React.ReactElement }).type(element.props);
+  const props = { draft: { ...emptyBotDraft(), acceptFrom: [BOB] }, problems: {}, peers: others, onChange: (change: Partial<BotDraft>) => changes.push(change) };
   // Find the checkboxes in the element tree without a DOM.
   const boxes: Array<{ checked: boolean; onChange(event: { target: { checked: boolean } }): void }> = [];
   const walk = (node: React.ReactNode): void => {
@@ -199,7 +198,12 @@ test('ticking and unticking change the list, keeping the order it was chosen in'
     if (node.type === 'input' && props.type === 'checkbox') boxes.push(props as never);
     React.Children.forEach(props.children, walk);
   };
-  walk(tree);
+  function CaptureField() {
+    const field = BotAcceptField(props);
+    walk(field);
+    return field;
+  }
+  render(React.createElement(CaptureField));
   assert.equal(boxes.length, 2);
   boxes[0]!.onChange({ target: { checked: true } });
   boxes[1]!.onChange({ target: { checked: false } });

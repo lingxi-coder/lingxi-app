@@ -162,7 +162,7 @@ export function BotPermissionField({ draft, disabled = false, onChange }: Pick<F
   const [confirming, setConfirming] = useState(false);
   const options = permissionModeOptions(locale);
   const current = options.find((option) => option.id === draft.permissionMode);
-  return <div className="bots-fields">
+  return <div className="bots-fields bots-permission-mode">
     <Field label={tr('bots_permission_title')} hint={current?.description ?? tr('bots_permission_app_default_hint')}>
       {(control) => <select {...control} value={draft.permissionMode} disabled={disabled}
         onChange={(event) => {
@@ -379,6 +379,7 @@ export function BotFoldersField({ draft, problems, disabled = false, pickFolder,
 export function BotAcceptField({ draft, problems, peers, disabled = false, onChange }: Pick<FieldsProps, 'draft' | 'problems' | 'disabled' | 'onChange'> & {
   peers: readonly BotUi[] | undefined;
 }) {
+  const listId = useId();
   const chosen = new Set(draft.acceptFrom);
   const choose = (botId: string, on: boolean) => onChange({ acceptFrom: on ? [...draft.acceptFrom, botId] : draft.acceptFrom.filter((id) => id !== botId) });
   const sorted = [...(peers ?? [])].sort((left, right) => left.name.localeCompare(right.name) || left.botId.localeCompare(right.botId));
@@ -390,9 +391,12 @@ export function BotAcceptField({ draft, problems, peers, disabled = false, onCha
     {sorted.length > 0 ? <ul className="bots-accept-list">
       {sorted.map((peer) => <li key={peer.botId}>
         <label>
-          <input type="checkbox" checked={chosen.has(peer.botId)} onChange={(event) => choose(peer.botId, event.target.checked)} />
-          <span className="bots-accept-name">{peer.name}</span>
-          {peer.description ? <span className="bots-muted bots-accept-description">{peer.description}</span> : null}
+          <input type="checkbox" checked={chosen.has(peer.botId)}
+            aria-labelledby={`${listId}-${peer.botId}-name`}
+            aria-describedby={peer.description ? `${listId}-${peer.botId}-description` : undefined}
+            onChange={(event) => choose(peer.botId, event.target.checked)} />
+          <span className="bots-accept-name" id={`${listId}-${peer.botId}-name`}>{peer.name}</span>
+          {peer.description ? <span className="bots-muted bots-accept-description" id={`${listId}-${peer.botId}-description`}>{peer.description}</span> : null}
         </label>
       </li>)}
     </ul> : null}

@@ -686,10 +686,12 @@ test('the page outlines its controls at 3:1 against the page in both palettes, w
 
 test('in the stylesheets of the page controls keep the 3:1 outline, and frames, dividers and tags the hairline', () => {
   const css = ['Bots.css', 'BotCreation.css'].map((name) => readFileSync(join(process.cwd(), 'src/renderer/components', name), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
-  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({ selectors: match[1]!.split(',').map((part) => part.trim()), body: match[2]! }));
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({ selectors: match[1]!.split(/,(?![^()]*\))/).map((part) => part.trim()), body: match[2]! }));
   /** The color a rule gives the line it draws, in `border` or `border-top`, from the first rule for the selector that draws one. */
   const lineOf = (selector: string) => rules.filter((rule) => rule.selectors.includes(selector)).map((rule) => /\bborder(?:-top)?:\s*[^;]*var\((--bots-[a-z]+)\)/.exec(rule.body)?.[1]).find((variable) => variable !== undefined);
-  for (const control of ['.bots-page button', '.bots-page input', '.bot-create-mode', '.bots-accept-list label']) assert.equal(lineOf(control), '--bots-border', control);
+  for (const control of ['.bots-page button', ".bots-page input:not(:where([type='checkbox'], [type='radio'], [type='range']))", '.bot-create-mode']) assert.equal(lineOf(control), '--bots-border', control);
+  assert.ok(rules.some((rule) => rule.selectors.includes(".bots-page .bots-accept-list input[type='checkbox']")
+    && rule.body.includes('accent-color: var(--bots-accent)')), 'the task list uses the native checkbox for its control boundary');
   for (const frame of ['.bots-avatar', '.bots-row', '.bots-tag', '.bots-viewer', '.bots-folder-list li', '.bots-savebar', '.bot-create-intro']) assert.equal(lineOf(frame), '--bots-line', frame);
 });
 

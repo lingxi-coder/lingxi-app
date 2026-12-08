@@ -1,6 +1,16 @@
 .bots-page { flex: 1; min-height: 0; box-sizing: border-box; overflow: auto; padding: 38px clamp(24px, 5vw, 72px); color: var(--bots-text); background: var(--bots-background); }
+.tw-dialog.tw-settings-dialog.bots-settings-dialog {
+  --tw-settings-inset: clamp(1rem, 2.8cqi, 1.5rem);
+  --tw-settings-rail-width: 11.75rem;
+  block-size: 40rem;
+}
+.tw-dialog.tw-settings-dialog.bots-settings-dialog > .tw-dialog-panel > .tw-dialog-heading {
+  padding-block: .6875rem;
+}
 .bots-settings-dialog .bots-page--settings {
   --bots-settings-card-border: var(--bots-line);
+  --bots-field-focus: color-mix(in srgb, var(--bots-accent) 11%, var(--bots-surface));
+  accent-color: var(--bots-accent);
   display: flex;
   padding: 0;
   overflow: hidden;
@@ -76,13 +86,22 @@
   border-block-end: 1px solid var(--tw-line);
   background: var(--tw-settings-rail);
 }
-.bots-settings-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+.bots-settings-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding: .75rem var(--tw-settings-inset);
+  border-block-end: 1px solid var(--bots-line);
+}
+.bots-settings-heading h2 { overflow-wrap: anywhere; }
 .bots-detail-actions { display: flex; flex-wrap: wrap; gap: .25rem; }
 .bots-page .bots-detail-actions button { min-block-size: 2rem; padding: .3125rem .625rem; }
 .bots-page .bots-detail-actions button:focus-visible { background: var(--tw-settings-focus); }
 .bots-tabs { display: flex; gap: .1875rem; min-width: 0; overflow-x: auto; overscroll-behavior-inline: contain; }
 .bots-page .bots-tabs button {
-  display: flex; align-items: center; gap: .5rem; justify-content: flex-start; flex: none; min-block-size: 2.25rem; padding: .4375rem .625rem;
+  display: flex; align-items: center; gap: .5rem; justify-content: flex-start; flex: none; min-block-size: 2rem; padding: .3125rem .625rem;
   border: 0; border-radius: .625rem; color: var(--bots-muted); font-size: .8125rem; font-weight: 550; line-height: 1.35; text-align: start; white-space: nowrap;
   transition: none;
 }
@@ -93,28 +112,33 @@
   color: var(--tw-accent-text);
   background: color-mix(in srgb, var(--tw-accent) 16%, var(--tw-settings-focus));
 }
-.bots-settings-dialog :is(input, select, textarea):focus-visible { background: var(--bots-surface-hover); }
 
 @container teams-settings-dialog (min-width: 46rem) {
   .bots-settings-layout { grid-template: minmax(0, 1fr) / var(--tw-settings-rail-width) minmax(0, 1fr); }
   .bots-settings-nav { overflow: auto; overscroll-behavior: contain; border-block-end: 0; border-inline-end: 1px solid var(--tw-line); }
   .bots-tabs { flex-direction: column; padding: 0; overflow: visible; }
-  .bots-page .bots-tabs button { white-space: normal; }
+  .bots-page .bots-tabs button { white-space: normal; overflow-wrap: anywhere; }
   .bots-tabs button[data-section-start] { margin-block-start: .5rem; }
 }
 
 .bots-settings-content { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
 .bots-tabpanel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+.bots-settings-scroll {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
-  padding: 1.25rem var(--tw-settings-inset) 1.75rem;
+  gap: 1rem;
+  padding: 1rem var(--tw-settings-inset) 1.5rem;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
-.bots-tabpanel > * { flex-shrink: 0; }
+.bots-settings-scroll > * { flex-shrink: 0; }
 .bots-page .bots-detail-section-title { margin: 0; font-size: 1.375rem; line-height: 1.15; font-weight: 640; letter-spacing: -.024em; }
 /* How many folder requests wait, at the end of the Folders tab. */
 .bots-tab-badge { display: inline-block; min-width: 16px; margin-inline-start: auto; padding: 0 5px; border-radius: 8px; background: var(--bots-warn); color: var(--bots-background); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; }
@@ -129,7 +153,7 @@
 .bots-general-group { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .bots-tabpanel .bots-fields { max-width: none; }
 .bots-tabpanel :is(.bots-settings-card, .bots-general-group, .bots-market-card),
-.bots-tabpanel > :is(.bots-panel, .bots-requests, .bots-fields:not(.bots-general-fields)) {
+.bots-settings-scroll > :is(.bots-panel, .bots-requests, .bots-fields:not(.bots-general-fields)) {
   min-inline-size: 0;
   padding: clamp(1rem, 2.5cqi, 1.25rem);
   border: 1px solid var(--bots-settings-card-border);
@@ -137,7 +161,30 @@
   background: color-mix(in srgb, var(--bots-surface-hover) 45%, var(--bots-background));
 }
 .bots-tabpanel .bots-general-group .bots-label { font-weight: 600; }
-.bots-page input, .bots-page textarea, .bots-page select { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; font-size: 13px; color: inherit; background: var(--bots-surface); border: 1px solid var(--bots-border); border-radius: 9px; padding: 9px 11px; }
+.bots-page input:not(:where([type='checkbox'], [type='radio'], [type='range'])), .bots-page textarea, .bots-page select { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; font-size: 13px; color: inherit; background: var(--bots-surface); border: 1px solid var(--bots-border); border-radius: 9px; padding: 9px 11px; }
+.bots-settings-dialog .bots-page :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea, select) {
+  box-sizing: border-box;
+  padding: .4375rem .625rem;
+  border-radius: .5rem;
+  color: var(--bots-text);
+  background: var(--bots-surface);
+  border-color: var(--bots-border);
+  caret-color: var(--tw-accent-text);
+}
+.bots-settings-dialog .bots-page :is(input:not([type='checkbox'], [type='radio'], [type='range']), select) {
+  min-block-size: 2.125rem;
+}
+.bots-settings-dialog .bots-page :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea, select):focus {
+  background: var(--bots-field-focus);
+}
+.bots-settings-dialog .bots-field:has(:is(input, textarea, select):focus) > .bots-label { color: var(--tw-accent-text); }
+.bots-settings-dialog .bots-page :is(input, textarea)::placeholder { color: var(--bots-muted); opacity: 1; }
+.bots-settings-dialog .bots-page :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea, select):disabled {
+  color: var(--bots-muted);
+  background: var(--bots-surface-hover);
+  cursor: default;
+}
+.bots-settings-dialog .bots-page :is(input, textarea, select)[aria-invalid='true'] { border-color: var(--bots-error); }
 .bots-page textarea { resize: vertical; line-height: 1.55; }
 .bots-page .bots-persona, .bots-page .bots-memory-text { font-family: ui-monospace, monospace; font-size: 12px; }
 .bots-page [aria-invalid='true'] { border-color: var(--bots-error); }
@@ -151,18 +198,102 @@
 .bots-folder-name-text { font-size: 13px; font-weight: 560; overflow-wrap: anywhere; }
 .bots-folder-own-hint { grid-column: 1; margin: 0; }
 
-.bots-accept-list { display: flex; flex-direction: column; gap: 6px; padding: 0; margin: 0; list-style: none; }
-.bots-accept-list label { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: baseline; gap: 4px 10px; padding: 8px 10px; border: 1px solid var(--bots-border); border-radius: 9px; background: var(--bots-surface); cursor: pointer; }
-.bots-page .bots-accept-list input[type='checkbox'] { width: auto; }
-.bots-accept-name { font-size: 13px; font-weight: 560; overflow-wrap: anywhere; }
-.bots-accept-description { overflow-wrap: anywhere; }
+.bots-settings-scroll .bots-access-settings {
+  display: grid;
+  gap: .75rem;
+  padding: 1rem;
+}
+.bots-access-settings > .bots-fields { gap: .5rem; }
+.bots-access-settings .bots-remote { border-block-start: 1px solid var(--bots-line); padding-block-start: .75rem; }
+.bots-access-settings .bots-remote .bots-row { padding: 0; border: 0; background: transparent; }
+@container teams-settings-dialog (min-width: 46rem) {
+  .bots-access-settings .bots-permission-mode > .bots-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(9rem, 14rem);
+    align-items: center;
+    column-gap: 1rem;
+  }
+  .bots-access-settings .bots-permission-mode .bots-field > p { grid-column: 1 / -1; }
+}
+
+.bots-settings-dialog .bots-page button.settings-toggle {
+  --settings-toggle-width: 2.75rem;
+  --settings-toggle-height: 2rem;
+  --settings-toggle-thumb-inset: 5px;
+  --settings-toggle-background: transparent;
+  --bots-switch-track: color-mix(in srgb, var(--bots-border) 86%, var(--bots-surface));
+  min-block-size: 0;
+}
+.bots-settings-dialog .settings-toggle::before {
+  content: '';
+  position: absolute;
+  inset-inline: 2px;
+  inset-block-start: 50%;
+  block-size: 24px;
+  transform: translateY(-50%);
+  border-radius: inherit;
+  background: var(--bots-switch-track);
+  transition: background-color var(--settings-toggle-motion, 150ms);
+}
+.bots-settings-dialog .bots-page button.settings-toggle[aria-checked='true'] {
+  --bots-switch-track: var(--bots-accent);
+}
+.bots-settings-dialog .bots-page button.settings-toggle:focus-visible {
+  --settings-toggle-background: var(--tw-settings-focus);
+  filter: brightness(.86);
+}
+.bots-settings-dialog .bots-page button.settings-toggle:disabled { opacity: .6; }
+.bots-accept { gap: .625rem; }
+.bots-accept > legend { margin-block-end: .375rem; }
+.bots-accept-list {
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  list-style: none;
+  border: 1px solid var(--bots-settings-card-border);
+  border-radius: .625rem;
+  background: var(--bots-surface);
+}
+.bots-accept-list li + li { border-block-start: 1px solid var(--bots-line); }
+.bots-accept-list label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: .125rem .625rem;
+  min-block-size: 2.75rem;
+  box-sizing: border-box;
+  padding: .5625rem .75rem;
+  cursor: pointer;
+}
+.bots-page .bots-accept-list input[type='checkbox'],
+.bots-page .bots-sandbox-ack input[type='checkbox'] {
+  inline-size: 1rem;
+  block-size: 1rem;
+  margin: .125rem 0 0;
+  accent-color: var(--bots-accent);
+  cursor: inherit;
+}
+.bots-accept-list label:has(input:checked) { background: var(--bots-accent-bg); }
+.bots-accept-list label:has(input:enabled):hover { background: var(--bots-surface-hover); }
+.bots-accept-list label:has(input:enabled:checked):hover { background: color-mix(in srgb, var(--bots-accent) 13%, var(--bots-surface)); }
+.bots-accept-list label:has(input:enabled):active { background: var(--tw-settings-focus); }
+.bots-accept-list label:has(input:focus-visible),
+.bots-accept-list label:has(input:enabled:checked):focus-within:hover {
+  background: color-mix(in srgb, var(--bots-accent) 19%, var(--bots-surface));
+  color: var(--tw-accent-text);
+}
+.bots-accept-list label:has(input:disabled) { cursor: default; }
+.bots-accept-name { font-size: .8125rem; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.bots-accept-description { grid-column: 2; overflow-wrap: anywhere; }
+.bots-accept .bots-hint-list { margin-block-start: .25rem; }
 .bots-hint-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0 0 0 18px; }
 
 .bots-sandbox-why { color: var(--bots-warn); }
 .bots-sandbox-add, .bots-reply-add { display: flex; gap: 8px; align-items: center; }
 .bots-sandbox-add input, .bots-reply-add input { flex: 1 1 auto; }
 .bots-sandbox-ack { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.5; cursor: pointer; }
-.bots-page .bots-sandbox-ack input[type='checkbox'] { width: auto; margin-top: 3px; }
+.bots-settings-dialog .bots-sandbox-ack { padding: .5rem; border-radius: .5rem; }
+.bots-settings-dialog .bots-sandbox-ack:has(input:focus-visible) { background: var(--bots-field-focus); color: var(--tw-accent-text); }
 
 /* The Scope tab: the Local Apps and datasets a Bot may be given. What is gone is greyed and can only be removed. */
 .bots-scope { gap: 24px; }
@@ -267,11 +398,28 @@
 }
 .bots-page .bots-market .bots-market-option input:focus-visible { outline: none; }
 .bots-tabpanel:focus-visible, .bots-market-card h3[tabindex]:focus { outline: none; }
-.bots-tabpanel:focus-visible > .bots-detail-section-title,
+.bots-tabpanel:focus-visible > .bots-settings-heading .bots-detail-section-title,
 .bots-market-card h3[tabindex]:focus-visible { color: var(--bots-accent); }
 
 .bots-savebar { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; max-width: 720px; padding: 14px 0; background: var(--bots-background); border-top: 1px solid var(--bots-line); }
 .bots-settings-content > .bots-savebar { position: static; max-width: none; padding: .625rem var(--tw-settings-inset); }
+.bots-page .bots-savebar > [data-variant='primary'] {
+  margin-inline-start: auto;
+  min-inline-size: 4.5rem;
+  min-block-size: 2rem;
+  font-size: .8125rem;
+  font-weight: 600;
+  transition: none;
+}
+.bots-page .bots-savebar > [data-variant='primary']:disabled {
+  opacity: 1;
+  background: var(--bots-surface-hover);
+  color: var(--bots-muted);
+}
+.bots-page .bots-savebar > [data-variant='primary']:focus-visible {
+  background: color-mix(in srgb, var(--bots-accent) 62%, #000);
+}
+.bots-savebar .bots-save-status:empty { display: none; }
 .bots-save-status { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .tw-dialog.bots-prompt {
   --dialog-text: var(--tw-fg);
@@ -303,7 +451,9 @@
 .bots-dialog-body button:disabled { opacity: .55; cursor: default; }
 
 @media (pointer: coarse) {
-  .bots-page .bots-tabs button { min-block-size: 2.75rem; }
+  .bots-page :is(.bots-tabs button, .bots-detail-actions button, .bots-savebar > [data-variant='primary']) { min-block-size: 2.75rem; }
+  .bots-settings-dialog .bots-page :is(input:not([type='checkbox'], [type='radio'], [type='range']), select) { min-block-size: 2.75rem; }
+  .bots-settings-dialog .bots-page button.settings-toggle { --settings-toggle-height: 2.75rem; }
 }
 
 @media (max-width: 640px) {
@@ -323,4 +473,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .bots-page button { transition: none; }
+  .bots-settings-dialog .settings-toggle { --settings-toggle-motion: 0ms; }
+}
+
+@media (forced-colors: active) {
+  .bots-settings-dialog .settings-toggle::before { border: 1px solid ButtonText; }
+  .bots-settings-dialog .settings-toggle > span { background: ButtonText !important; }
 }

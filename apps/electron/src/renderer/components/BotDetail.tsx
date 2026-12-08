@@ -202,6 +202,9 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   // The window is told whether there are edits to lose, so that whatever takes the owner away from this page asks first.
   useEffect(() => { guard.hold(dirty); }, [guard, dirty]);
   useEffect(() => () => guard.hold(false), [guard]);
+  useEffect(() => {
+    if (state.save.kind === 'saved') onClose();
+  }, [state.save.kind, onClose]);
   const problems = botDraftProblems(state.draft, peers);
   // The Bot's sandbox is on and this device has none to give it: its chats cannot start until the owner turns the sandbox off.
   const sandbox = sandboxOf(known.availability);

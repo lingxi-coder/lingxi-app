@@ -245,10 +245,12 @@ export function App() {
     setLocalAppDraft(undefined);
     setLocalAppNavigationError('');
   }, [setLocalAppNavigationError]);
+  const [teamsOverlay, setTeamsOverlay] = useState<'memberHome' | 'services'>();
   const openPage = useCallback((next: AppPage) => {
     if (sessionNavigationBlocked()) return;
     clearInboxPreview();
     if (next === 'chat') setProjectBrowser(true);
+    if (next === 'teams') setTeamsOverlay(undefined);
     if (next !== 'chat' && localAppBridge.current.handoffPending) void localAppBridge.current.cancelSessionHandoff();
     cancelLocalAppNavigation();
     setPage(next);
@@ -388,20 +390,28 @@ export function App() {
   /** Bring Teams forward when its sidebar is shown beside a utility page. */
   const showTeams = useCallback(() => { if (page !== 'teams') openPage('teams'); }, [openPage, page]);
   // Bot services (Bots offered outside Teams) take the place of the Team's conversation in the Teams page.
-  const [botServices, setBotServices] = useState(false);
+  const botServices = teamsOverlay === 'services';
+  const memberHomeOpen = page === 'teams' && teamsOverlay === 'memberHome';
+  const selectedTeam = teams.snapshot?.selectedTeamId;
+  const selectedConversation = teams.snapshot?.selectedConversationId;
+  useEffect(() => {
+    setTeamsOverlay(current => current === 'memberHome' ? undefined : current);
+  }, [teams.workspace, selectedTeam, selectedConversation]);
+  const openMemberHome = () => { dismissTeamSurfaces(); setTeamsOverlay('memberHome'); };
+  const closeMemberHome = useCallback(() => setTeamsOverlay(current => current === 'memberHome' ? undefined : current), []);
   const [serviceInboxTarget, setServiceInboxTarget] = useState<{ serviceId: string; sessionId: string }>();
   const [visibleService, setVisibleService] = useState<{ serviceId: string; sessionId: string; generation: number }>();
   const [chatTopbar, setChatTopbar] = useState<HTMLDivElement | null>(null);
-  const openBotServices = useCallback(() => { dismissTeamSurfaces(); setBotServices(true); }, [dismissTeamSurfaces]);
-  const closeBotServices = useCallback(() => setBotServices(false), []);
+  const openBotServices = useCallback(() => { dismissTeamSurfaces(); setTeamsOverlay('services'); }, [dismissTeamSurfaces]);
+  const closeTeamsOverlay = useCallback(() => setTeamsOverlay(undefined), []);
   const onTeamConversationSelected = useCallback((id: string) => {
     cancelLocalAppNavigation();
     clearInboxPreview();
     dismissTeamSettings();
     if (id && teamId) followTeamDetails(teamId, id);
     else dismissTeamDetails();
-    closeBotServices();
-  }, [teamId, followTeamDetails, dismissTeamSettings, dismissTeamDetails, closeBotServices, clearInboxPreview, cancelLocalAppNavigation]);
+    closeTeamsOverlay();
+  }, [teamId, followTeamDetails, dismissTeamSettings, dismissTeamDetails, closeTeamsOverlay, clearInboxPreview, cancelLocalAppNavigation]);
   const navigateInbox = useCallback(async (navigate: (current: () => boolean) => Promise<void>) => {
     if (sessionNavigationBlocked()) throw new Error('NAVIGATION_BLOCKED');
     if (notificationOwner.current !== inboxOwner) throw new Error('INVALID_SESSION');
@@ -453,7 +463,7 @@ export function App() {
       presentTarget();
       dismissTeamSurfaces();
       setServiceInboxTarget({ serviceId: item.ref.sourceId, sessionId: item.ref.conversationId });
-      setBotServices(true); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
+      setTeamsOverlay('services'); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
     } else {
       const workspace = teams.workspace;
       if (!workspace || workspace.uid !== inbox.uid) throw new Error('WORKSPACE_NOT_READY');
@@ -465,7 +475,7 @@ export function App() {
       presentTarget();
       dismissTeamSurfaces();
       setTeamLink({ request: { kind: 'conversation', teamId: item.ref.sourceId, conversationId: item.ref.conversationId }, navigation: localAppNavigation.current, isCurrent: current });
-      setBotServices(false); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
+      setTeamsOverlay(undefined); setProjectBrowser(false); setSidebarMode('home'); setPage('teams');
     }
   }, [inbox.api, inbox.uid, friends.workspace, teams.workspace, locale, setSidebarMode, dismissTeamSurfaces]);
   const routeNoticeItem = useCallback(async (notice: InboxNotice, current: () => boolean) => {
@@ -649,14 +659,14 @@ export function App() {
       setSharedPost(request.kind === 'conversation' && request.postId
         ? { teamId: request.teamId, conversationId: next.conversationId, postId: request.postId } : undefined);
     }
-    else { closeBotServices(); if (teamId) showTeamSettings({ scope: 'team', teamId, section: 'bots' }); }
+    else { closeTeamsOverlay(); if (teamId) showTeamSettings({ scope: 'team', teamId, section: 'bots' }); }
     setTeamLink(undefined);
-  }, [teamLink, teams.workspace, teams.snapshot, friendsWorkspace, friends.snapshot, closeBotServices, showTeamSettings, teamId, dismissTeamSurfaces, setLocalAppNavigationError]);
+  }, [teamLink, teams.workspace, teams.snapshot, friendsWorkspace, friends.snapshot, closeTeamsOverlay, showTeamSettings, teamId, dismissTeamSurfaces, setLocalAppNavigationError]);
   const openTeamSettings = useCallback((opener?: HTMLButtonElement) => {
     showTeams();
-    closeBotServices();
+    closeTeamsOverlay();
     if (teamId) showTeamSettings({ scope: 'team', teamId }, opener);
-  }, [showTeams, closeBotServices, showTeamSettings, teamId]);
+  }, [showTeams, closeTeamsOverlay, showTeamSettings, teamId]);
   const showChat = useCallback(() => {
     cancelLocalAppNavigation();
     clearInboxPreview();
@@ -899,9 +909,9 @@ export function App() {
           setChannelInvite(invite);
           setChannelInviteVisible(true);
           setChannelTeamCode(undefined);
-          setBotServices(false); setSidebarMode('home'); setPage('teams'); setSidebarCollapsed(false);
+          setTeamsOverlay(undefined); setSidebarMode('home'); setPage('teams'); setSidebarCollapsed(false);
         } else if (route === 'team/join' || route === 'team/inbox') {
-          setBotServices(false); setPage('teams'); setSidebarCollapsed(false);
+          setTeamsOverlay(undefined); setPage('teams'); setSidebarCollapsed(false);
           if (route === 'team/join' && params.code) {
             if (activeChannelInvite.current && !teams.snapshot?.teams.some(team => team.id === activeChannelInvite.current?.teamId)) {
               setChannelTeamCode(params.code); setChannelInviteVisible(true);
@@ -920,7 +930,7 @@ export function App() {
           // Like a friend link, it waits for its workspace: on a cold start the account may still be loading, and a
           // signed-out viewer is asked to sign in on the page it opens.
           const request = teamLinkRequest(delivery.target)!;
-          setInboxSourceTarget(undefined); setTeamLink({ request, navigation: localAppNavigation.current }); setBotServices(false); setSidebarMode('home'); setPage(request.kind === 'pair' ? 'friends' : 'teams');
+          setInboxSourceTarget(undefined); setTeamLink({ request, navigation: localAppNavigation.current }); setTeamsOverlay(undefined); setSidebarMode('home'); setPage(request.kind === 'pair' ? 'friends' : 'teams');
         }
         else if (settingsTarget) { linkSurfacePending.current = true; openSettings(settingsTarget); }
         else if (kind === 'settings') {
@@ -1089,10 +1099,10 @@ export function App() {
               ? <FriendsPanel friends={friends} locale={locale} initialCode={friendTarget?.kind === 'add' ? friendTarget.code : undefined}
                   onCodeHandled={handledFriendCode} onShowFriends={showFriends} onAddFriend={openAddFriend} />
               : <TeamsSidebar teams={teams} locale={locale} query={search} initialInvite={teamInvite} onInviteHandled={handledTeamInvite} isCurrentInvite={isCurrentTeamInvite}
-                  onShowTeams={showTeams} onOpenSettings={openTeamSettings} onOpenServices={openBotServices} onConversationSelected={onTeamConversationSelected} onOpenDetails={(id, opener) => {
+                  onShowTeams={showTeams} onOpenSettings={openTeamSettings} onOpenServices={openBotServices} memberHome={{ open: memberHomeOpen, onOpen: openMemberHome }} onConversationSelected={onTeamConversationSelected} onOpenDetails={(id, opener) => {
                     showTeams();
                     cancelLocalAppNavigation();
-                    closeBotServices();
+                    closeTeamsOverlay();
                     if (teamId) {
                       if (id !== conversationId) followTeamDetails(teamId, id);
                       showTeamSettings({ scope: 'conversation', teamId, conversationId: id }, opener);
@@ -1146,13 +1156,13 @@ export function App() {
               emptyIcon={<DesktopIcon name="bell" size={26} />} />
           ) : null}
           {page === 'teams' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('desktop_teams_loading')}</p>}>
-            <TeamsMain onOpenFriendChat={() => { setProjectBrowser(false); setSidebarMode('home'); setPage('friends'); }} teams={teams} friends={friends} locale={locale} settings={teamSettings} details={teamDetails} drawer={teamsDrawer} services={botServices}
+            <TeamsMain onOpenFriendChat={() => { setProjectBrowser(false); setSidebarMode('home'); setPage('friends'); }} teams={teams} friends={friends} locale={locale} settings={teamSettings} details={teamDetails} drawer={teamsDrawer} services={botServices} memberHomeOpen={memberHomeOpen} onLeaveMemberHome={closeMemberHome}
               inboxTarget={serviceInboxTarget} notificationTarget={conversationNoticeTarget} sharedPost={sharedPost} onExitPost={() => setSharedPost(undefined)}
               channelInvite={channelInvite} channelInviteVisible={channelInviteVisible} channelTeamCode={channelTeamCode}
               isCurrentChannelInvite={invite => activeChannelInvite.current === invite}
               onChannelInviteDismissed={dismissChannelInvite} onChannelInviteHandled={completeChannelInvite}
               onResumeChannelInvite={() => setChannelInviteVisible(true)} onChannelTeamCodeUsed={() => setChannelTeamCode(undefined)}
-              onCloseServices={closeBotServices} onVisibleService={setVisibleService} />
+              onCloseServices={closeTeamsOverlay} onVisibleService={setVisibleService} />
           </Suspense>}
           <DesktopInboxToast notice={inboxNotice} onPresented={presentInboxNotice}
             api={inbox.api} uid={inbox.uid} locale={locale} onDismiss={dismissInboxNotice} onOpen={notice => {

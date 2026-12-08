@@ -76,6 +76,9 @@ export interface TeamConversationViewProps {
   snapshot: TeamsSnapshot;
   /** Whether the settings window or details drawer is open. */
   detailsOpen?: boolean;
+  /** When provided, the Bot directory is a separate, explicitly opened view. */
+  memberHomeOpen?: boolean;
+  onLeaveMemberHome?(): void;
   onOpenConversationSettings?(opener: HTMLButtonElement): void;
   onToggleDetails?(opener: HTMLButtonElement): void;
   panelId?: string;
@@ -135,9 +138,9 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
   const t = useTeamsText(locale);
   const conversation = snapshot.conversation, model = snapshot.messaging, team = snapshot.team;
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
-  if (!conversation || !model || !team) {
+  if (props.memberHomeOpen || !conversation || !model || !team) {
     const { title, body } = emptyState(snapshot, locale);
-    const openSettings = team && !snapshot.selectedConversationId && !snapshot.creation ? props.onOpenTeamSettings : undefined;
+    const openSettings = team && (props.memberHomeOpen || !snapshot.selectedConversationId) && !snapshot.creation ? props.onOpenTeamSettings : undefined;
     const chrome = hasTopbar || openSettings ? <ChatTopbarHeader><header className="tw-conv-head">
       <div className="tw-conv-identity tw-team-home-heading">
         {team && openSettings ? <TeamMark id={team.id} name={team.name} avatar={snapshot.detail?.team.id === team.id ? snapshot.detail.profile?.avatar : undefined} /> : null}
@@ -148,8 +151,10 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
       </div>
       <TopbarConnection snapshot={snapshot} workspace={props.workspace} locale={locale} />
     </header></ChatTopbarHeader> : null;
-    if (snapshot.loading) return <>{chrome}<section className="tw-scope tw-conv tw-conv-empty"><p className="tw-empty-line" role="status">{t('teams_loading')}</p></section></>;
-    if (team && !snapshot.selectedConversationId && !snapshot.creation) return <>{chrome}<MemberHome key={`${snapshot.uid}:${team.id}:${team.generation}`} workspace={props.workspace} snapshot={snapshot} locale={locale} renderAvatar={props.renderAvatar} renderMarkdown={props.renderMarkdown} /></>;
+    const openingConversation = props.memberHomeOpen === false && snapshot.selectedConversationId &&
+      snapshot.messagingConnecting && !snapshot.messagingError && !snapshot.creation;
+    if (snapshot.loading || openingConversation) return <>{chrome}<section className="tw-scope tw-conv tw-conv-empty"><p className="tw-empty-line" role="status">{t('teams_loading')}</p></section></>;
+    if (team && !snapshot.creation && (props.memberHomeOpen ?? !snapshot.selectedConversationId)) return <>{chrome}<MemberHome key={`${snapshot.uid}:${team.id}:${team.generation}`} workspace={props.workspace} snapshot={snapshot} locale={locale} renderAvatar={props.renderAvatar} renderMarkdown={props.renderMarkdown} onNavigate={props.onLeaveMemberHome} /></>;
     return <>{chrome}<section className="tw-scope tw-conv tw-conv-empty">
       <div className="tw-empty"><h2>{title}</h2><p>{body}</p><p className="tw-hint">{platformNotice(locale)}</p></div>
       {snapshot.creation ? <CreationBanner workspace={props.workspace} snapshot={snapshot} locale={locale} /> : null}

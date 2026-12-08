@@ -25,6 +25,7 @@ export interface TeamSidebarProps {
   /** A conversation was chosen, including the one already open. */
   onConversationSelected?(id: string): void;
   onTeamSelected?(id: string): void;
+  memberHome?: { open: boolean; onOpen(): void };
   /** Show a conversation's details. Without it the row menu has no such entry. */
   onOpenDetails?(id: string, opener?: HTMLElement): void;
   settingsInDialog?: boolean;
@@ -53,7 +54,7 @@ type DialogState = { kind: 'createTeam' } | { kind: 'joinTeam'; code: string } |
  * Channels, Direct messages and Bot chats. It owns only transient UI state (menus, dialogs, the
  * focused row); everything else comes from the workspace.
  */
-export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onTeamSelected, onOpenDetails, settingsInDialog, onOpenServices, initialInvite, isCurrentInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
+export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onTeamSelected, memberHome, onOpenDetails, settingsInDialog, onOpenServices, initialInvite, isCurrentInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
   const t = useTeamsText(locale);
   const tag = intlTag(locale);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -75,7 +76,7 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
   useEffect(() => { setMenuFor(''); setSwitcherOpen(false); }, [snapshot.authority, snapshot.selectedTeamId]);
 
   const groups = useMemo(() => groupConversations(snapshot.conversations, snapshot.uid), [snapshot.conversations, snapshot.uid]);
-  const selectedId = snapshot.selectedConversationId, uid = snapshot.uid;
+  const selectedId = memberHome?.open ? '' : snapshot.selectedConversationId, uid = snapshot.uid;
   const nowMs = now === undefined ? Date.now() : typeof now === 'number' ? now : now.getTime();
   const outbox = snapshot.messaging?.state.outbox;
   const latestLocal = useMemo(() => {
@@ -177,7 +178,7 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
           onClose={restore => { setSwitcherOpen(false); if (restore) switcherRef.current?.focus(); }} /> : null}
       </div>
     </header>
-    {team ? <button type="button" className="tw-home" aria-current={!selectedId ? 'page' : undefined} onClick={() => select('')}>{t('tw_sidebar_home')}</button> : null}
+    {team ? <button type="button" className="tw-home" aria-current={(memberHome?.open ?? !selectedId) ? 'page' : undefined} onClick={memberHome?.onOpen ?? (() => select(''))}>{t('tw_sidebar_home')}</button> : null}
     {status ? <div className="tw-conn" role="status" data-kind={status.kind} title={status.detail}>
       <span className="tw-dot" aria-hidden="true" />
       <span className="tw-conn-text"><span className="tw-conn-label">{status.label}</span>{status.kind !== 'ok' ? <span className="tw-conn-detail">{status.detail}</span> : null}</span>

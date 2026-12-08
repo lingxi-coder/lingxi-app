@@ -79,6 +79,7 @@ fake.threads.set('chan-general', [
   message(6, { text: 'Summary: three items are open and one is blocked.', author: { kind: 'shared_bot', sharedBotId: ownerBot.sharedBotId, displayName: ownerBot.name }, createdAt: ago(25) }),
   message(7, { text: 'Ship it', createdAt: ago(20) }),
 ]);
+if (params.get('emptyConversations') === '1') fake.conversations.clear();
 fake.threads.set('lunch-group', [message(1, { id: 'dm-1', text: 'Lunch?', author: { kind: 'user', uid: 'alice' }, createdAt: ago(10) })]);
 
 const calls: unknown[][] = [];

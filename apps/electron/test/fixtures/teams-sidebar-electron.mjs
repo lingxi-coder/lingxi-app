@@ -390,6 +390,7 @@ try {
     await setViewport(1280, 850);
     await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await wait(`document.querySelector('${row('chan-general')}')`);
+    await click(`${sidebar} .tw-home`);
     const homeCard = '.tw-member-home .bot-card-surface';
     const cardAvatar = selector => run(`document.querySelector('${selector} img[data-agent-avatar]')?.dataset.agentAvatar`);
     const cardRadius = selector => run(`getComputedStyle(document.querySelector('${selector}')).borderTopLeftRadius`);
@@ -569,6 +570,62 @@ try {
     return;
   }
 
+  if (process.env.LINGXI_TEST_TEAMS_RESTORE === '1') {
+    const query = '?saved=teams';
+    await load(query);
+    const empty = '.teams-page .tw-conv-empty h2';
+    const memberHome = '.teams-page .tw-member-home';
+    const key = 'lingxi.teams.last-conversation.v1:alice';
+    const expectEmpty = async title => {
+      await wait(`document.querySelector('${empty}')?.textContent === '${title}'`);
+      assert.equal(await shown(memberHome), false);
+    };
+    const expectConversation = async id => {
+      await wait(`document.querySelector('${row(id)}[aria-current="page"]') && document.querySelector('.teams-page .tw-message-editor')`);
+      assert.equal(await shown(memberHome), false);
+    };
+    await expectEmpty('Choose a conversation');
+    for (const id of ['chan-general', 'lunch-group', 'bot-chat']) {
+      await click(row(id));
+      await expectConversation(id);
+      await click(`${sidebar} .tw-home`);
+      await wait(`document.querySelector('${memberHome}')`);
+      await click(rail('Projects'));
+      await click(railTeams);
+      await expectConversation(id);
+      await wait(`JSON.parse(localStorage.getItem('${key}'))?.conversationId === '${id}'`);
+      await win.loadURL(`${url}${query}`);
+      await expectConversation(id);
+    }
+    // The directory can reopen the Bot chat even if it is already the remembered selection.
+    await click(`${sidebar} .tw-home`);
+    const startBot = `${memberHome} .tw-bot-card-actions button:enabled`;
+    await wait(`document.querySelector('${startBot}')`);
+    await click(startBot);
+    await expectConversation('bot-chat');
+    await click(`${sidebar} .tw-switcher`);
+    await click(`${sidebar} [role="menuitemradio"][aria-checked="false"]`);
+    await expectEmpty('Choose a conversation');
+    await click(row('chan-b'));
+    await expectConversation('chan-b');
+    await wait(`JSON.parse(localStorage.getItem('${key}'))?.teamId === 'team-bbbb'`);
+    await win.loadURL(`${url}${query}`);
+    await expectConversation('chan-b');
+    for (const [generation, conversationId] of [[2, 'removed-channel'], [1, 'chan-b']]) {
+      const saved = JSON.stringify({ teamId: 'team-bbbb', generation, conversationId });
+      await run(`localStorage.setItem('${key}', ${JSON.stringify(saved)})`);
+      await win.loadURL(`${url}${query}`);
+      await expectEmpty('Choose a conversation');
+      assert.equal(await shown(`${sidebar} [data-row][aria-current="page"]`), false);
+    }
+    await load(`${query}&emptyConversations=1`);
+    await expectEmpty('No conversations yet');
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ teamsRestore: true }));
+    win.destroy(); app.exit(0);
+    return;
+  }
+
   // This fixture has no Inbox preload. The Teams rail reports the selected team's unread directory.
   // The unified Inbox fixture covers the account-wide Chats badge across sources.
   await load();
@@ -588,7 +645,7 @@ try {
   // Teams mode: the workspace's own sidebar, the Teams page beside it, and the mode saved.
   await click(railTeams);
   await wait(`document.querySelectorAll('${sidebar} [data-row]').length === 4`);
-  await wait(`document.querySelector('.teams-page .tw-member-home')`);
+  await wait(`document.querySelector('.teams-page .tw-conv-empty h2')?.textContent === 'Choose a conversation'`);
   assert.deepEqual(await marked(), ['Teams']);
   assert.equal(await run(`document.querySelector('${sidebar} .tw-switcher-name').textContent`), 'Acme');
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} h3')).map(heading => heading.textContent)`), ['Channels', 'Group chats', 'Bot chats']);
@@ -606,7 +663,7 @@ try {
     return title.width > 100 && time.top >= title.bottom - 1 && item.scrollWidth === item.clientWidth;
   })()`);
   await run("document.documentElement.style.fontSize = ''");
-  assert.match(await run(`document.querySelector('.teams-page').textContent`), /Team Bots/);
+  assert.equal(await shown('.teams-page .tw-member-home'), false);
   assert.equal(await run(`Boolean(document.querySelector('.sidebar-new-chat'))`), false, 'the projects belong to their own view');
   assert.deepEqual((await writes()).at(-1), ['updateSettings', { sidebar: { mode: 'teams' } }]);
   // With no chat selected the topbar still owns the team's connection state.

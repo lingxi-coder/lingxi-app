@@ -301,6 +301,8 @@ export interface TeamsWorkspaceOptions {
   /** Team to open first when it is in the list. */
   initialTeamId?: string;
   initialConversationId?: string;
+  /** Membership generation associated with a saved initial conversation. */
+  initialTeamGeneration?: number;
   /** Delay between a change notification and the refetch it causes. */
   refreshDelay?: number;
   /** Teams (other than the selected one) that get a directory-only unread listener. */
@@ -403,6 +405,7 @@ export class TeamsWorkspace {
   private readonly maxWatchedTeams: number;
   private readonly pair: TeamsWorkspaceOptions['pair'];
   private initialTeamId: string;
+  private initialSavedConversation?: { teamId: string; generation: number; id: string };
   private readonly stops: (() => void)[] = [];
   private closed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -459,7 +462,10 @@ export class TeamsWorkspace {
     this.refreshDelay = options.refreshDelay ?? 80;
     this.maxWatchedTeams = options.maxWatchedTeams ?? 0;
     this.initialTeamId = options.initialTeamId ?? '';
-    if (this.initialTeamId && options.initialConversationId) this.conversationByTeam.set(this.initialTeamId,options.initialConversationId);
+    if (this.initialTeamId && options.initialConversationId) {
+      if (options.initialTeamGeneration === undefined) this.conversationByTeam.set(this.initialTeamId, options.initialConversationId);
+      else this.initialSavedConversation = { teamId: this.initialTeamId, generation: options.initialTeamGeneration, id: options.initialConversationId };
+    }
     this.pair = options.pair;
     if (this.pair) {
       const { team, members, conversationId } = this.pair;
@@ -986,7 +992,9 @@ export class TeamsWorkspace {
     this.messaging = messaging; this.messagingTeam = team; this.botCards = botCards;
     this.bots = EMPTY_BOTS; this.blockedBotIds = []; this.botsLoaded = false; this.botsUnverified = false; this.botsError = ''; this.actionError = '';
     void messaging.start().catch(() => { if (this.messaging === messaging) { this.actionError = 'STORAGE_FAILED'; this.publish(); } });
-    const remembered = this.conversationByTeam.get(team.id);
+    const saved = this.initialSavedConversation;
+    if (saved?.teamId === team.id) this.initialSavedConversation = undefined;
+    const remembered = this.conversationByTeam.get(team.id) ?? (saved?.teamId === team.id && saved.generation === team.generation ? saved.id : undefined);
     const admission = this.confirmedAdmissions.get(team.id);
     this.confirmedAdmissions.delete(team.id);
     if (remembered) messaging.select(remembered, admission?.id === remembered, admission?.generation);

@@ -30,7 +30,7 @@ const ChannelJoinDialog = lazy(() => import('../../../../../packages/teams/Chann
  * A member of the team can be added as a friend (D15) and, by a manager, friends can be invited to it (D26) once the window has a
  * Friends workspace. `locale` orders the friends of the picker as the Friends list is ordered (D5).
  */
-export function TeamsMain({ teams, friends, locale, settings, details, drawer, services, inboxTarget, notificationTarget, sharedPost, onExitPost,
+export function TeamsMain({ teams, friends, locale, settings, details, drawer, services, memberHomeOpen, onLeaveMemberHome, inboxTarget, notificationTarget, sharedPost, onExitPost,
   channelInvite, channelInviteVisible, channelTeamCode, isCurrentChannelInvite, onChannelInviteHandled, onChannelInviteDismissed,
   onChannelTeamCodeUsed, onResumeChannelInvite, onCloseServices, onVisibleService, onOpenFriendChat }: { teams: UseTeams; friends: UseFriends; locale: string;
   settings: TeamsPanel;
@@ -43,6 +43,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
   sharedPost?: ChannelPostTarget; onExitPost?(): void;
   channelInvite?: ChannelInvite; channelInviteVisible?: boolean; channelTeamCode?: string; isCurrentChannelInvite?(invite: ChannelInvite): boolean;
   onChannelInviteHandled?(): void; onChannelInviteDismissed?(): void; onChannelTeamCodeUsed?(): void; onResumeChannelInvite?(): void;
+  memberHomeOpen: boolean; onLeaveMemberHome(): void;
   /** Bot services are shown in place of the Team. */ services: boolean; onCloseServices(): void }) {
   const { workspace, snapshot, signedIn } = teams;
   const t = useTeamsText(locale);
@@ -104,7 +105,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
         <div className="teams-conversation" ref={settings.setSurface}>
           {!settings.open ? status : null}
           {channelInvite && !currentChannelInvite && onResumeChannelInvite ? <button type="button" className="tw-link" onClick={onResumeChannelInvite}>{t('teams_settings_resume_channel_invite')}</button> : null}
-          <DesktopTeamVoice><TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown}
+          <DesktopTeamVoice><TeamConversationView workspace={workspace} snapshot={snapshot} locale={locale} notificationTarget={notificationTarget} memberHomeOpen={memberHomeOpen} onLeaveMemberHome={onLeaveMemberHome} renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown}
             sharedPostId={sharedPost && sharedPost.teamId === snapshot.team?.id && sharedPost.conversationId === snapshot.conversation?.id ? sharedPost.postId : undefined} onExitPost={onExitPost}
             panelId={details.id} covered={details.covered || settings.open || !!addingCurrent || currentInvite || !!currentChannelInvite}
             onOpenTeamSettings={opener => settings.show({ scope: 'team', teamId: snapshot.selectedTeamId }, opener)}

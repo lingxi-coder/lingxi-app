@@ -1,6 +1,5 @@
 /** @jsxRuntime automatic */
 import type { ReactNode } from 'react';
-import './bot-card.css';
 
 export function BotCardSummary({ avatar, name, description, status, metadata, heading, compact }: {
   avatar: ReactNode;

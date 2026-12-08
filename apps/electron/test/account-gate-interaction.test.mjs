@@ -24,9 +24,10 @@ test('expired account uses an interactive full-screen sign-in and retains local 
     logLevel: 'error',
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     plugins: [react()],
+    optimizeDeps: { entries: ['account-gate-fixture.html'] },
     resolve: {
       alias: { '@renderer': resolve(electronRoot, 'src/renderer') },
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', 'qrcode-generator'],
     },
   });
   let child;

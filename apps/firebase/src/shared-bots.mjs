@@ -33,7 +33,8 @@ const grantPermit = (command, targetEpoch) => command.payload.permitNonce === un
 const nowDay = now => new Date(now).toISOString().slice(0, 10);
 const memberIdentity = (uid, member) => ({ uid, generation: member.generation });
 const directoryMember = member => hash([member.uid, member.generation]);
-const directoryReaders = bot => [...new Set([directoryMember(bot.maintainer),
+/** Who the paged directory query finds a Bot for: its maintainer, and everyone or each listed member of its use policy. */
+export const directoryReaders = bot => [...new Set([directoryMember(bot.maintainer),
   ...(bot.usePolicy.mode === 'all' ? ['public'] : bot.usePolicy.members.map(directoryMember))])];
 const readActions = new Set(['getTask', 'getHostTask', 'listTasks', 'listTriage', 'listHeldReplies', 'readArtifact', 'listArtifactRevisions', 'listSharedBots', 'listHostTasks', 'prepareTask', 'validateTask', 'listOperations', 'readTaskList', 'readList', 'listHistory', 'getTransfer', 'readTransferPart', 'readAttachmentParts']);
 /** An offer to hand a Bot over is open for seven days. */
@@ -485,7 +486,14 @@ export class SharedBotsStore {
     else {
       const query = collection.where('directoryReaders', 'array-contains-any', ['public', directoryMember(identity)])
         .orderBy('__name__').limit(pageSize + 1);
-      (await tx.get(p.after ? query.startAfter(p.after) : query)).docs.forEach(consider);
+      // Others' drafts and retired Bots still match the query but are not shown. Read on until a full page is
+      // visible or the Bots run out, so a page of hidden Bots never ends the listing early.
+      for (let after = p.after; ;) {
+        const { docs } = await tx.get(after ? query.startAfter(after) : query);
+        docs.forEach(consider);
+        if (visible.length > pageSize || docs.length <= pageSize) break;
+        after = docs.at(-1).id;
+      }
     }
     const nextCursor = visible.length > pageSize ? visible[pageSize - 1].id : undefined;
     if (nextCursor) visible.length = pageSize;
@@ -493,7 +501,9 @@ export class SharedBotsStore {
     const memberIds = new Set(visible.flatMap(({ bot, transfer }) => transfer
       ? [bot.identity.maintainer.uid, transfer.to.uid] : [bot.identity.maintainer.uid]));
     // Match submit's actual counters, never their cached limit. Only this membership's counter is read or projected.
-    const day = nowDay(now), quotaIds = [hash([day, 'team']), hash([day, 'member', identity.uid, identity.generation]),
+    const day = nowDay(now), memberQuotaId = team.parent.id === 'services' ? serviceMemberQuotaId(day, identity.uid)
+      : hash([day, 'member', identity.uid, identity.generation]);
+    const quotaIds = [hash([day, 'team']), memberQuotaId,
       ...visible.map(({ id }) => hash([day, 'bot', id]))];
     const [deployments, members, counters] = await Promise.all([
       tx.getAll(...visible.map(({ bot }) => team.collection('deployments').doc(bot.identity.activeDeploymentId)), { fieldMask: [

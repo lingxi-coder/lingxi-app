@@ -45,7 +45,8 @@ function input(spellings: string[], path: string) {
     if (!root) throw new FileRefusal(path + ' is outside your workspace.');
     below = relative(root, path);
   }
-  const parts = below.split(sep).filter(part => part !== '' && part !== '.');
+  // Windows accepts either separator; elsewhere a backslash is part of a file name.
+  const parts = below.split(process.platform === 'win32' ? /[\\/]+/ : sep).filter(part => part !== '' && part !== '.');
   if (!parts.length) throw new FileRefusal(path + ' is not a file.');
   const cleaned = basename(parts.at(-1)!).replace(CONTROL, '').replace(/[\\/]/g, '_').trim().slice(0, MAX_NAME_CHARS);
   return { parts, name: ['', '.', '..'].includes(cleaned) ? 'file' : cleaned };

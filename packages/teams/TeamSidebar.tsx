@@ -28,6 +28,7 @@ export interface TeamSidebarProps {
   /** Show a conversation's details. Without it the row menu has no such entry. */
   onOpenDetails?(id: string, opener?: HTMLElement): void;
   settingsInDialog?: boolean;
+  showTeamHomeShortcut?: boolean;
   /** Show Bot services (Bots offered outside Teams). Without it the sidebar has no such entry. */
   onOpenServices?(): void;
   /** An invitation opened from a link. The join dialog opens with it filled in, but never joins by itself. */
@@ -53,7 +54,7 @@ type DialogState = { kind: 'createTeam' } | { kind: 'joinTeam'; code: string } |
  * Channels, Direct messages and Bot chats. It owns only transient UI state (menus, dialogs, the
  * focused row); everything else comes from the workspace.
  */
-export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onTeamSelected, onOpenDetails, settingsInDialog, onOpenServices, initialInvite, isCurrentInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
+export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings, onConversationSelected, onTeamSelected, onOpenDetails, settingsInDialog, showTeamHomeShortcut = true, onOpenServices, initialInvite, isCurrentInvite, onInviteHandled, onInviteResolved, locale, now, query }: TeamSidebarProps): ReactElement {
   const t = useTeamsText(locale);
   const tag = intlTag(locale);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -177,7 +178,7 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
           onClose={restore => { setSwitcherOpen(false); if (restore) switcherRef.current?.focus(); }} /> : null}
       </div>
     </header>
-    {team ? <button type="button" className="tw-home" aria-current={!selectedId ? 'page' : undefined} onClick={() => select('')}>{t('tw_sidebar_home')}</button> : null}
+    {team && showTeamHomeShortcut ? <button type="button" className="tw-home" aria-current={!selectedId ? 'page' : undefined} onClick={() => select('')}>{t('tw_sidebar_home')}</button> : null}
     {status ? <div className="tw-conn" role="status" data-kind={status.kind} title={status.detail}>
       <span className="tw-dot" aria-hidden="true" />
       <span className="tw-conn-text"><span className="tw-conn-label">{status.label}</span>{status.kind !== 'ok' ? <span className="tw-conn-detail">{status.detail}</span> : null}</span>

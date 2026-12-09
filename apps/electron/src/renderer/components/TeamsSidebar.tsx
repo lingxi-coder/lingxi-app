@@ -32,7 +32,7 @@ export function TeamsSidebar({ teams, locale, query, initialInvite, isCurrentInv
     // The capture sees the press before the control does, so the page is already the Teams page when the control opens a dialog or the panel.
     <div className="no-drag teams-sidebar" style={hostStyle} onClickCapture={onShowTeams}>
       <TeamSidebar key={snapshot.uid} workspace={workspace} snapshot={snapshot} locale={locale} query={query} renderAvatar={renderTeamAvatar}
-        initialInvite={initialInvite} isCurrentInvite={isCurrentInvite} onInviteHandled={onInviteHandled} onOpenSettings={onOpenSettings}
+        initialInvite={initialInvite} isCurrentInvite={isCurrentInvite} onInviteHandled={onInviteHandled} onOpenSettings={onOpenSettings} showTeamHomeShortcut={false}
         onOpenServices={workspace.api.services && workspace.api.serviceMessages ? onOpenServices : undefined} onConversationSelected={onConversationSelected} onOpenDetails={onOpenDetails} settingsInDialog />
     </div>
   );

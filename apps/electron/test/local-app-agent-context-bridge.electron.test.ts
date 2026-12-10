@@ -5,9 +5,12 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { LOCAL_APP_SDK } from '../src/preload/localAppSdk.ts';
+import { CH_LOCAL_APP_NATIVE } from '../src/shared/localAppNative.ts';
+import { parseManifest } from '../src/main/local-apps/manifest.ts';
 
-test('Electron 43 serializes browser File as an official inline AG-UI DataSource before IPC', async t => {
+test('Electron 43 guest preload carries AG-UI files and gates voice input on user activation', async t => {
   if (process.platform !== 'darwin') { t.skip('the isolated Electron 43 smoke runs on macOS'); return; }
   const testDirectory = dirname(fileURLToPath(import.meta.url));
   const electronBinary = join(testDirectory, '../node_modules/electron/dist/Electron.app/Contents/MacOS/Electron');
@@ -15,21 +18,19 @@ test('Electron 43 serializes browser File as an official inline AG-UI DataSource
   const appDirectory = await fs.mkdtemp(join(tmpdir(), 'lingxi-electron-file-bridge-'));
   t.after(() => fs.rm(appDirectory, { recursive: true, force: true }));
   await fs.writeFile(join(appDirectory, 'package.json'), JSON.stringify({ name: 'local-app-file-bridge-smoke', version: '1.0.0', main: 'main.cjs' }));
-  await fs.writeFile(join(appDirectory, 'preload.cjs'), `
-    const { contextBridge, ipcRenderer } = require('electron');
-    contextBridge.exposeInMainWorld('__lingxiLocalAppBridge', {
-      info: async () => ({}), clipboard: { read: async () => '', write: async () => {} }, notify: async () => {},
-      process: { exec: async () => ({}) }, serviceSocketUrl: async () => '',
-      files: { pick: async options => ipcRenderer.invoke('files-pick', options), pickDirectory: async () => null,
-        read: async () => '', write: async () => {}, list: async () => [] },
-    agent: { tasks: { start: async input => ipcRenderer.invoke('agent-start', input), get: async () => ({}), list: async () => ({ tasks: [] }),
-        events: async () => ({ events: [], sequence: 0 }), cancel: async () => {} },
-        chats: { create: async () => ({}), open: async () => ({}), list: async () => [], archive: async () => {},
-          delete: async () => {}, history: async () => ({ messages: [] }), send: async () => ({}), cancel: async () => {} } }
-    });
-  `);
+  await build({ entryPoints: [join(testDirectory, '../src/preload/localApp.ts')], bundle: true, platform: 'node',
+    format: 'cjs', external: ['electron'], outfile: join(appDirectory, 'preload.cjs') });
+  const example = join(testDirectory, '../../../fixtures/local-apps/v2/voice-agent');
+  const manifest = parseManifest(JSON.parse(await fs.readFile(join(example, 'lingxi-app.json'), 'utf8')));
+  assert.deepEqual(manifest.capabilities?.toSorted(), ['agent', 'microphone']);
+  const html = await fs.readFile(join(example, 'index.html'), 'utf8');
+  await fs.writeFile(join(appDirectory, 'voice.html'), html.replace('<head>', () => `<head><script>${LOCAL_APP_SDK}</script>`));
+  await fs.copyFile(join(example, 'app.mjs'), join(appDirectory, 'app.mjs'));
   await fs.writeFile(join(appDirectory, 'index.html'), `<!doctype html><html><head></head><body><script>${LOCAL_APP_SDK}</script><script>
     window.localAppTest = (async () => {
+      const denied = await localApp.agent.voice.listen().then(() => 'unexpected', error => error.code);
+      if (denied !== 'user_gesture_required') throw new Error('Unprompted listen was admitted');
+      if (typeof localApp.agent.voice.openRealtime !== 'function' || localApp.agent.voice.record) throw new Error('Wrong voice API');
       const [file] = await localApp.files.pick({ multiple: false, accept: '.txt' });
       const part = await localApp.agent.file(file);
       part.id = 'file-part-one';
@@ -45,9 +46,28 @@ test('Electron 43 serializes browser File as an official inline AG-UI DataSource
     app.setPath('userData', path.join(__dirname, 'profile'));
     app.setPath('sessionData', path.join(__dirname, 'session'));
     app.commandLine.appendSwitch('disable-gpu');
-    ipcMain.handle('files-pick', () => ({ files: [{ name: 'picked.txt', mediaType: 'text/plain', size: 3, lastModified: 7,
-      bytes: new Uint8Array([4, 5, 6]).buffer }] }));
-    ipcMain.handle('agent-start', (_event, input) => {
+    const voiceCalls = [];
+    ipcMain.handle(${JSON.stringify(CH_LOCAL_APP_NATIVE)}, (_event, { method, args }) => {
+      if (method === 'files.pick') return { files: [{ name: 'picked.txt', mediaType: 'text/plain', size: 3, lastModified: 7,
+        bytes: new Uint8Array([4, 5, 6]).buffer }] };
+      if (method === 'agent.voice.capabilities') return { ok: true, value: { listen: true, speak: true, realtime: true } };
+      if (method.startsWith('agent.voice.')) {
+        voiceCalls.push([method, args]);
+        return method === 'agent.voice.listen' ? { ok: true, value: { text: '春天' } } : { ok: true };
+      }
+      if (method === 'agent.tasks.events') {
+        const { threadId, runId } = global.__submitted;
+        return { sequence: 5, events: [
+          { type: 'RUN_STARTED', threadId, runId, protocolVersion: '1.0' },
+          { type: 'TEXT_MESSAGE_START', messageId: 'reply', role: 'assistant' },
+          { type: 'TEXT_MESSAGE_CONTENT', messageId: 'reply', delta: Array.isArray(global.__submitted.messages[0].content)
+            ? '两个三声连在一起，「小」要往上扬。跟我读，小草。' : '春天到了，小草发芽了。' },
+          { type: 'TEXT_MESSAGE_END', messageId: 'reply' },
+          { type: 'RUN_FINISHED', threadId, runId, outcome: { type: 'success' } },
+        ] };
+      }
+      if (method !== 'agent.tasks.start') throw new Error('Unexpected guest request');
+      const input = args.input;
       const part = input.messages?.[0]?.content?.[0];
       global.__submitted = input;
       global.__fileWasSentDirectly = typeof File !== 'undefined' && part instanceof File;
@@ -68,6 +88,34 @@ test('Electron 43 serializes browser File as an official inline AG-UI DataSource
           && part?.metadata?.['com.lingxi.localApp']?.filename === 'picked.txt'
           && part?.source?.value instanceof ArrayBuffer === false
           && !global.__fileWasSentDirectly;
+        await window.loadFile(path.join(__dirname, 'voice.html'));
+        const run = (source, gesture = false) => window.webContents.executeJavaScript(source, gesture);
+        const waitFor = async source => {
+          for (let i = 0; i < 150; i++) {
+            if (await run(source)) return;
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
+          throw new Error(source + ' did not complete: ' + await run("document.getElementById('status').textContent"));
+        };
+        if (await run("!!document.getElementById('record')")) throw new Error('Obsolete recording control');
+        await waitFor("!document.getElementById('listen').disabled");
+        await run("document.getElementById('listen').click()", true);
+        await waitFor("document.getElementById('draft').value === '春天'");
+        if (submitted !== global.__submitted || voiceCalls.length !== 1) throw new Error('Dictation auto-submitted');
+        await run("document.getElementById('draft').value += '怎么造句？'; document.getElementById('send').click()", true);
+        await waitFor("document.getElementById('answer').textContent === '春天到了，小草发芽了。'");
+        if (global.__submitted.messages[0].content !== '春天怎么造句？' || voiceCalls.length !== 1) throw new Error('Wrong reviewed text or autoplay');
+        await run("document.getElementById('speak').click()", true);
+        await waitFor("document.getElementById('status').textContent === '朗读完成。'");
+        if (voiceCalls.length !== 2 || voiceCalls[0][0] !== 'agent.voice.listen' || voiceCalls[0][1].language !== 'zh-CN'
+          || voiceCalls[1][0] !== 'agent.voice.speak' || voiceCalls[1][1].text !== '春天到了，小草发芽了。' || voiceCalls[1][1].rate !== 0.9) {
+          throw new Error('Wrong voice IPC payload ' + JSON.stringify(voiceCalls));
+        }
+        if (process.env.LINGXI_TEST_ARTIFACT_DIR) {
+          await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+          const screenshot = await window.webContents.capturePage();
+          require('node:fs').writeFileSync(path.join(process.env.LINGXI_TEST_ARTIFACT_DIR, 'voice-example.png'), screenshot.toPNG());
+        }
         console.log('RESULT:' + JSON.stringify({ verified, result, contentPart: part,
           sourceValueWasArrayBuffer: part?.source?.value instanceof ArrayBuffer, fileWasSentDirectly: global.__fileWasSentDirectly }));
         app.exit(verified ? 0 : 1);

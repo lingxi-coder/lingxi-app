@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>语音问答</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.65 system-ui, sans-serif; }
+    body { margin: 0; background: light-dark(#f6f7f5, #181b19); color: light-dark(#172b25, #eff6f0); }
+    main { max-width: 36rem; margin: clamp(1.5rem, 6vh, 4rem) auto; padding-inline: 1.25rem; }
+    h1 { font-size: 1.75rem; margin: 0; }
+    h2, label { display: block; margin: 0 0 .65rem; font-weight: 600; font-size: 1rem; }
+    p { margin: .4rem 0 1.6rem; }
+    #help, #status { color: light-dark(#4e615a, #b6c9c0); font-size: .925rem; }
+    [hidden] { display: none !important; }
+    header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; margin-bottom: 1.35rem; }
+    textarea, button { font: inherit; border: 0; border-radius: .85rem; box-sizing: border-box; }
+    textarea { display: block; resize: vertical; width: 100%; min-height: 8rem; padding: 1rem 1.1rem;
+      color: inherit; background: light-dark(white, #2b302d); }
+    textarea:focus-visible { outline: none; background: light-dark(#e2f3e9, #25443a); }
+    .controls { display: flex; flex-wrap: wrap; gap: .65rem; margin-block: 1rem; }
+    button { cursor: pointer; padding: .55rem 1.1rem; min-height: 3rem;
+      background: light-dark(#e0ebe5, #304239); color: inherit; font-weight: 550; }
+    #send, #review, #record[data-active=true] { margin-inline-start: auto; background: #136650; color: white; }
+    #record[data-active=true] { margin-inline-start: 0; }
+    button:hover:enabled { filter: brightness(.94); }
+    button:focus-visible, #send:focus-visible, #review:focus-visible, #record:focus-visible, nav button:focus-visible { outline: none; color: white; background: #374ba9; }
+    button:disabled { opacity: .55; cursor: default; }
+    #status { min-height: 1.65rem; }
+    section { padding-block: 1.35rem; border-top: 1px solid light-dark(#dce2df, #414e47); }
+    #answer { overflow-wrap: anywhere; white-space: pre-wrap; }
+    @media (max-height: 680px) {
+      main { margin-block: 1.25rem; }
+      textarea { min-height: 6rem; }
+      p { margin-block-end: 1rem; }
+      section { padding-block: 1rem; }
+    }
+  </style>
+  <script type="module" src="app.mjs"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1 id="title">语音问答</h1>
+    </header>
+    <div id="question">
+    <p id="help">每次提问都是独立的。听写后可以修改，确认发送时只提交文字。</p>
+    <form method="post" action="./">
+      <label for="draft">想问什么？</label>
+      <textarea name="draft" id="draft" required aria-describedby="help" placeholder="例如，为什么天空是蓝色的？"></textarea>
+      <div class="controls">
+        <button id="listen" type="button" disabled>开始听写</button>
+        <button id="cancel" type="button" hidden>取消听写</button>
+        <button id="send" type="submit" disabled>确认发送</button>
+      </div>
+    </form>
+    </div>
+    <p role="status" id="status">正在检查语音权限…</p>
+    <section id="result" hidden>
+      <h2 id="answerTitle">回答</h2>
+      <p id="answer"></p>
+      <button id="speak" type="button">朗读回答</button>
+    </section>
+  </main>
+</body>
+</html>

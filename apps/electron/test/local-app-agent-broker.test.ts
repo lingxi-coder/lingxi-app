@@ -70,6 +70,15 @@ async function terminal(broker: LocalAppAgentBroker, caller: LocalAppAgentOwner,
   throw new Error('AG-UI task did not finish');
 }
 
+test('recordings cannot enter Agent task or document messages', () => {
+  const input = runInput('speech');
+  for (const type of ['audio','document'] as const) {
+    input.messages[0].content = [{ type: 'text', text: 'reading' },
+      { type, id: 'voice', source: { type: 'data', mimeType: 'audio/wav', value: 'YWJj' } }];
+    assert.throws(() => parseRunAgentInput(input), { code: 'unsupported_content_part' });
+  }
+});
+
 test('settlement subscribers observe success, failure and cancellation after active removal', async t => {
   for (const outcome of ['succeeded', 'failed', 'cancelled'] as const) {
     const started = deferred<void>(), notified = deferred<void>();

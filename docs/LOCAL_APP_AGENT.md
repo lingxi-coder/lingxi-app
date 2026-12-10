@@ -29,6 +29,79 @@ An app opts in through its immutable release manifest. Tool and Skill declaratio
 
 The creating chat can call `LocalApp({ action: "agent_catalog" })` to discover model and tool IDs before authoring a manifest. Discovery grants nothing. The native host separately approves the model, exact tool grants, and Skill IDs in Apps settings. A Skill declaration must point to `skills/<id>/SKILL.md` in that release.
 
+## Pronunciation practice, dictation and spoken replies
+
+The [Chinese voice sample](../fixtures/local-apps/v2/voice-agent/) supports
+dictation, text questions and spoken replies. For pronunciation practice, use
+a streaming speech model in a dedicated worker.
+
+The authoring tool's `agent_catalog` response describes the installed Desktop
+SDK under `sdk`. For a disposable text turn, `await localApp.agent.ask(text)`
+creates a fresh thread, run and user message and returns the official
+`RunAgentResult`. Use `tasks.start` with saved IDs for recoverable work.
+
+For macOS dictation, declare `"capabilities": ["agent", "microphone"]` and
+`"agent": {"tools": []}`. Enable Agent in Apps, choose a model, and grant
+microphone access. Readback alone requires only Agent access. Use automatic,
+system or installed offline voice settings. A provider-only setting disables
+that operation for Local Apps. No active conversation credentials are used.
+
+```js
+const { agent } = window.localApp;
+const voice = agent.voice;
+const support = await voice?.capabilities();
+
+// Call from the record button's click handler. Keep the returned text editable.
+async function dictate() {
+  if (!support?.listen) return;
+  const { text } = await voice.listen({ language: "zh-CN" });
+  draft.value = text;
+}
+
+// Call separately after the user reviews the draft and chooses Send.
+async function send() {
+  const { newMessages } = await agent.ask(draft.value);
+  const reply = newMessages.findLast(message => message.role === "assistant");
+  if (typeof reply?.content === "string") answer.textContent = reply.content;
+}
+
+// The read button can call this once an answer is available.
+async function readAnswer() {
+  if (support?.speak && answer.textContent) {
+    await voice.speak(answer.textContent, { language: "zh-CN", rate: 0.9 });
+  }
+}
+```
+
+The optional `voice` object is absent in remote browsers. Keep typing and
+displaying text available. `capabilities()` reports which operations the host
+supports with current grants and settings. Device permissions, an unavailable
+language or a busy microphone can still prevent a call. Handle rejected
+promises by checking `error.code` and preserving the draft.
+
+- `listen({language?})` requires a user gesture. Silence or `finishListening()`
+  ends capture. Await the original listen promise for `{text, language?}`.
+- `speak(text, {language?, rate?})` accepts up to 4,096 UTF-16 code units and
+  a rate from 0.5 to 2. Completion means playback ended.
+- `cancel()` stops the current window's recording, dictation or playback. Focus loss,
+  navigation, closure and revoked access also cancel it. Background tasks
+  confer no background voice access. Wait for completion before starting
+  another operation.
+
+### Live pronunciation practice
+
+Start a lesson with an explicit action and explain when the microphone will be active.
+Wait for the spoken example to finish. When `support.realtime` is available, pass
+a dedicated `MessagePort` to `await voice.openRealtime(port, {signal})`. Give its
+peer to the app's local speech model. The audio worklet transfers mono 16 kHz
+Float32 PCM, 640 samples per frame, without sending a file to an Agent task.
+
+Use the model's speech-end detection to call `session.close()` before speaking
+feedback. `session.done` resolves on closure. Stop detection on pause, navigation
+or loss of focus. Each turn has an eight-second microphone limit. Do not infer
+pronunciation or tone from a transcript alone. Ask for another attempt when
+the evidence is uncertain.
+
 ## Page API and files
 
 Use `localApp.agent.createClient()` to obtain the bundled official AG-UI
@@ -67,8 +140,8 @@ into private execution DTOs; no native filesystem references reach the page.
 The host accepts at most eight files, 25 MiB per file and 50 MiB per new user
 message. It verifies bytes independently of advertised MIME type. Supported
 inputs are valid UTF-8 text/JSON/XML/CSV/YAML, signed PDFs, and successfully decoded
-JPEG/PNG/GIF/WebP images. Images use the shared image budget. Model capabilities
-and size limits can be stricter; unsupported audio/video/archive/binary parts
+JPEG/PNG/GIF/WebP images. Images
+use the shared image budget. Unsupported audio/video/archive/binary parts
 fail explicitly. The AG-UI content type does not bypass host file validation.
 Generated output file parts are not supported in this release.
 

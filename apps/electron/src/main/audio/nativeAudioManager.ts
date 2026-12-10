@@ -141,6 +141,12 @@ interface AudioCloseBinding {
   onExactClose?: () => void;
 }
 
+interface UiAudioContext {
+  identities: Set<string>;
+  /** Only native Local App windows supply their own foreground check. */
+  localAppForeground?: () => boolean;
+}
+
 interface UiHostedAudioParent {
   request: AudioOperationRequestDto;
   identities: Set<string>;
@@ -535,14 +541,14 @@ export class NativeAudioManager {
     return sessionKey === JSON.stringify(this.opts.getAudioSessionContext?.()) ? snapshot : {};
   }
 
-  private async executeHostedRequest(request: AudioOperationRequestDto, configuration: AudioConfigurationV4, revision: number, onAdmission?: () => void | Promise<void>, shouldContinue?: () => boolean, onExactClose?: () => void, capturedSession?: { session?: ProviderAudioSession }, uiIdentities?: Set<string>): Promise<AudioOperationResultDto> {
+  private async executeHostedRequest(request: AudioOperationRequestDto, configuration: AudioConfigurationV4, revision: number, onAdmission?: () => void | Promise<void>, shouldContinue?: () => boolean, onExactClose?: () => void, capturedSession?: { session?: ProviderAudioSession }, ui?: UiAudioContext): Promise<AudioOperationResultDto> {
     const key = audioIdentityKey(request.identity);
     this.rememberAudioIdentity(key);
     const controller = new AbortController();
     let finishHosted!: () => void;
     const done = new Promise<void>(resolve => { finishHosted = resolve; });
-    const uiParent = uiIdentities && request.operation.type === 'listen'
-      ? { request, identities: uiIdentities, providerDispatched: false, settled: false } : undefined;
+    const uiParent = ui && request.operation.type === 'listen'
+      ? { request, identities: ui.identities, providerDispatched: false, settled: false } : undefined;
     if (uiParent) this.uiHostedAudioParents.set(key, uiParent);
     const hosted = { controller, owner: request.owner, request, done, finish: () => finishHosted(), captureExactClose: false, onExactClose, uiParent };
     this.hostedOperations.set(key, hosted);
@@ -567,7 +573,7 @@ export class NativeAudioManager {
       const abort = () => { void this.cancelOwnedAudioRequest(identity).catch(() => undefined); };
       controller.signal.addEventListener('abort', abort, { once: true });
       try { return await this.executeAudioRequest({ ...request, identity, operation }, { configuration: frozen, revision }, undefined,
-        () => !controller.signal.aborted && (!shouldContinue || shouldContinue()), undefined, undefined, undefined, undefined, undefined, uiIdentities); }
+        () => !controller.signal.aborted && (!shouldContinue || shouldContinue()), undefined, undefined, undefined, undefined, undefined, ui); }
       finally { controller.signal.removeEventListener('abort', abort); }
     };
     const execute = async (): Promise<AudioOperationResultDto> => {
@@ -954,7 +960,7 @@ export class NativeAudioManager {
     onExactClose?: () => void,
     admissionToken?: object,
     capturedSession?: { session?: ProviderAudioSession },
-    uiIdentities?: Set<string>,
+    ui?: UiAudioContext,
   ): Promise<AudioOperationResultDto> {
     const request = validateNativeAudioOperationRequest(value);
     const key = audioIdentityKey(request.identity);
@@ -969,7 +975,7 @@ export class NativeAudioManager {
       || this.seenAudioIdentities.has(key)) {
       return failedAudio('cancelled', 'the audio operation identity is stale');
     }
-    uiIdentities?.add(key);
+    ui?.identities.add(key);
     const ownerKey = audioOwnerKey(request.owner);
     const ownerClose = this.closingAudioOwners.get(ownerKey);
     if (ownerClose && request.operation.type !== 'status'
@@ -986,7 +992,7 @@ export class NativeAudioManager {
     this.preparingAudioIdentities.set(key, preparing);
     const stillCurrent = () => (this.audioOwnerEpochs.get(ownerKey) ?? 0) === ownerEpoch && (!shouldContinue || shouldContinue());
     try {
-      const result = await this.executeReservedAudioRequest(request, configurationSnapshot, onNativeAdmission, stillCurrent, onNeverAdmitted, onNativeClose, onExactClose, capturedSession, uiIdentities);
+      const result = await this.executeReservedAudioRequest(request, configurationSnapshot, onNativeAdmission, stillCurrent, onNeverAdmitted, onNativeClose, onExactClose, capturedSession, ui);
       if (result.type === 'failed_without_resource') this.rememberAudioIdentity(key);
       return result;
     } finally {
@@ -1007,8 +1013,9 @@ export class NativeAudioManager {
     onNativeClose?: () => void,
     onExactClose?: () => void,
     capturedSession?: { session?: ProviderAudioSession },
-    uiIdentities?: Set<string>,
+    ui?: UiAudioContext,
   ): Promise<AudioOperationResultDto> {
+    const isForeground = ui?.localAppForeground ?? this.opts.isForeground;
     const suspensionRevision = this.suspensionRevision;
     const identityKey = audioIdentityKey(request.identity);
     const control = request.operation.type === 'stop_recording' || request.operation.type === 'end_owner' || request.operation.type === 'status';
@@ -1061,7 +1068,7 @@ export class NativeAudioManager {
       }
       if (request.identity.service_epoch !== this.getCapabilities().service_epoch) return failedWithoutResource('cancelled', 'the audio service changed before this request started');
       const work = this.executeHostedRequest(request, earlyConfiguration ?? audioConfigurationDefaults(), configurationSnapshot?.revision ?? this.opts.getAudioConfigurationRevision?.() ?? 0, onNativeAdmission,
-        () => !ownerCleanupUncertain() && (!shouldContinue || shouldContinue()), onExactClose, capturedSession, uiIdentities);
+        () => !ownerCleanupUncertain() && (!shouldContinue || shouldContinue()), onExactClose, capturedSession, ui);
       const operation = this.hostedOperations.get(identityKey);
       if (operation) {
         const settled = () => {
@@ -1140,8 +1147,8 @@ export class NativeAudioManager {
     }
     if (
       (request.operation.type === 'start_recording' || request.operation.type === 'listen')
-      && this.opts.isForeground
-      && !this.opts.isForeground()
+      && isForeground
+      && !isForeground()
     ) {
       return failedWithoutResource('unavailable', 'a foreground desktop window is required to start microphone capture');
     }
@@ -1239,8 +1246,8 @@ export class NativeAudioManager {
         if (beforeNativeAdmission) return beforeNativeAdmission;
         if (
           (request.operation.type === 'start_recording' || request.operation.type === 'listen')
-          && this.opts.isForeground
-          && !this.opts.isForeground()
+          && isForeground
+          && !isForeground()
         ) {
           return failedWithoutResource('unavailable', 'a foreground desktop window is required to start microphone capture');
         }
@@ -1397,6 +1404,28 @@ export class NativeAudioManager {
     }
   }
 
+  async localAppVoiceCapabilities(): Promise<{ listen: boolean; speak: boolean }> {
+    await this.ensureCapabilities();
+    const operations = this.getCapabilities().supported_operations;
+    const configuration = this.opts.getAudioConfiguration?.() ?? audioConfigurationDefaults();
+    return {
+      listen: operations.includes('listen') && configuration.recognition.source !== 'provider',
+      speak: operations.includes('speak') && configuration.speech.source !== 'provider' && configuration.speech.voice?.source !== 'provider',
+    };
+  }
+
+  /** A guest has no access to the main window's session, cloud profile or audio snapshot. */
+  async executeLocalAppVoice(
+    operation: Extract<AudioOperationDto, { type: 'listen' | 'speak' }>,
+    instanceId: string,
+    isForeground: () => boolean,
+  ): Promise<AudioOperationResultDto> {
+    const { result } = await this.executeTrackedUiAudioOperation(operation, instanceId, undefined, undefined, {}, {
+      identities: new Set(), localAppForeground: isForeground,
+    });
+    return result;
+  }
+
   async executeUiAudioOperation(
     value: unknown,
     instanceId: string,
@@ -1407,7 +1436,7 @@ export class NativeAudioManager {
   ): Promise<{ snapshot: NativeAudioSnapshot; result: AudioOperationResultDto }> {
     const identities = new Set<string>();
     try {
-      return await this.executeTrackedUiAudioOperation(value, instanceId, requestedConfigurationRevision, configurationOverride, capturedSession, identities);
+      return await this.executeTrackedUiAudioOperation(value, instanceId, requestedConfigurationRevision, configurationOverride, capturedSession, { identities });
     } finally {
       if (releaseOwner) {
         this.uiAudioReleaseWaiters.add({ identities, release: releaseOwner });
@@ -1422,7 +1451,7 @@ export class NativeAudioManager {
     requestedConfigurationRevision: number | undefined,
     configurationOverride: unknown,
     capturedSession: { session?: ProviderAudioSession } | undefined,
-    identities: Set<string>,
+    ui: UiAudioContext,
   ): Promise<{ snapshot: NativeAudioSnapshot; result: AudioOperationResultDto }> {
     const operation: AudioOperationDto = validateNativeAudioOperation(value);
     const suspensionRevision = this.suspensionRevision;
@@ -1525,6 +1554,7 @@ export class NativeAudioManager {
       const result = await this.executeAudioRequest({
         identity,
         owner: { type: 'ui', instance_id: instanceId },
+        ...(ui.localAppForeground ? { route_policy: 'host_configured_local_only' } : {}),
         max_payload_bytes: capabilities.max_payload_bytes,
         operation,
       }, configurationSnapshot, listenOperation ? () => {
@@ -1534,7 +1564,7 @@ export class NativeAudioManager {
             this.opts.diagnostics.add('warn', 'host', `UI listen finish request failed: ${String(error)}`);
           });
         }
-      } : undefined, () => !cancellation.cancelled, undefined, undefined, undefined, undefined, capturedSession, identities);
+      } : undefined, () => !cancellation.cancelled && (ui.localAppForeground?.() ?? true), undefined, undefined, undefined, undefined, capturedSession, ui);
       return { snapshot: this.getSnapshot(), result };
     } finally {
       if (listenOperation) {

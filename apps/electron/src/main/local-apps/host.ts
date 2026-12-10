@@ -12,6 +12,7 @@ import { isDesktopAuthoringRef } from '../../shared/localApps.js';
 import type { AskQuestionDto } from '@lingxi/bridge-client';
 import { LOCAL_APP_AGENT_MAX_FILE_BYTES, LOCAL_APP_AGENT_MAX_FILES, LOCAL_APP_AGENT_MAX_TOTAL_FILE_BYTES, type LocalAppAgentCatalog, type LocalAppAgentSettings } from '../../shared/localAppAgent.js';
 import type { LocalAppAgentBroker, LocalAppAgentOwner, LocalAppAgentAuthorization } from './agentBroker.js';
+import { LocalAppVoice, type LocalAppVoiceDevice } from './agentVoice.js';
 import { canonicalJson, LocalAppAgentError, sameAgentGrant, validateAgentSettings } from './agentPolicy.js';
 import { CH_LOCAL_APPS, CH_LOCAL_APPS_CHANGED, LOCAL_APP_SCHEME } from '../../shared/localApps.js';
 import { localAppDataRequest, parseLocalAppDataBinding } from './dataBinding.js';
@@ -29,7 +30,7 @@ import { LOCAL_APP_CREDENTIALS_HEADER, serviceCookieHeader, storeServiceCookies 
 import { LocalAppRuntime, type RuntimeOptions } from './runtime.js';
 import { relativePath } from './manifest.js';
 import { isAppUrl, permissionCapabilities } from './permissions.js';
-import { LOCAL_APP_SDK, REMOTE_LOCAL_APP_SDK } from '../../preload/localAppSdk.js';
+import { LOCAL_APP_PCM_WORKLET, LOCAL_APP_SDK, REMOTE_LOCAL_APP_SDK } from '../../preload/localAppSdk.js';
 import { LocalAppRemoteGateway, type RemoteOwner, type RemoteRun } from './remoteGateway.js';
 import type { LocalAppRtc } from './remoteRtc.js';
 import { LOCAL_APP_RTC_BROWSER_SOURCE } from './remoteRtcBrowser.js';
@@ -468,6 +469,7 @@ export interface LocalAppHostOptions extends RuntimeOptions {
   mainWindow: () => BrowserWindow | undefined;
   edit: (request: LocalAppEditRequest) => Promise<void>;
   agentCatalog?: () => Promise<LocalAppAgentCatalog>;
+  voice?: LocalAppVoiceDevice;
   onMcpChanged?: () => void;
   /** Every Bot and the applications it may use, asked once when the MCP gateway starts; later changes come through {@link LocalAppHost.publishBot}. */
   bots?: () => LocalAppBotAudience[];
@@ -528,6 +530,7 @@ export class LocalAppHost {
   private shuttingDown = false;
   private unavailable?: Error;
   private agentBroker?: LocalAppAgentBroker;
+  private readonly voice: LocalAppVoice;
   private unsubscribeAgentSettlement?: () => void;
   private readonly blockedAgentApps = new Set<string>();
   private readonly agentEpochs = new Map<string, number>();
@@ -545,6 +548,7 @@ export class LocalAppHost {
   private readonly mcp: LocalAppMcpManager;
   private readonly mcpGateway: LocalAppMcpGateway;
   constructor(private readonly options: LocalAppHostOptions) {
+    this.voice = new LocalAppVoice(options.voice);
     this.store = new CoreLocalAppStore(join(options.configHome, 'local-apps', 'v2'), options.core);
     this.authoringSourceIntents = new AuthoringSourceIntents(this.store.root);
     this.authoringSessionIntents = new AuthoringSessionIntents(this.store.root);
@@ -569,6 +573,7 @@ export class LocalAppHost {
       onRunEnded: (appId, runId, reason) => this.runEnded(appId, runId, reason) });
     options.core.onDisconnected?.(error => {
       this.unavailable = error;
+      void this.voice.dispose();
       void Promise.allSettled([this.mcp.dispose(), this.mcpGateway.dispose()]);
       void this.agentBroker?.dispose().catch(() => undefined);
       this.remoteRevokeAll();
@@ -906,7 +911,11 @@ export class LocalAppHost {
     this.blockedAgentApps.add(id);
     this.backgroundAgentOwners.delete(id);
     for (const pending of this.agentQuestions.values()) if (pending.appId === id) pending.resolve(null);
-    await this.agentBroker?.cancelApp(id, reason);
+    const window = this.windows.get(id);
+    await Promise.all([
+      this.agentBroker?.cancelApp(id, reason),
+      window && !window.isDestroyed() ? this.voice.cancel(window.webContents.id) : undefined,
+    ]);
     return epoch;
   }
   registerMainWindow(window: BrowserWindow, url: string): void {
@@ -1605,7 +1614,16 @@ export class LocalAppHost {
     if (action === 'agent_catalog') {
       const catalog = await this.options.agentCatalog?.();
       if (!catalog) throw new Error('Application Agent host is unavailable');
-      return catalog;
+      return { ...catalog, sdk: {
+        ask: 'await localApp.agent.ask(text) returns the official {result, newMessages} for one independent text turn.',
+        ...(this.options.voice ? { voice: {
+          api: 'localApp.agent.voice', capabilities: 'await voice.capabilities() returns {listen, speak, realtime}.',
+          realtime: 'Use voice.openRealtime(port) to stream live mono PCM to a local audio model over a MessagePort. Close the returned session on speech end, pause or navigation.',
+          input: 'From a user click call await voice.listen({language}) for {text, language?}. voice.finishListening() ends capture. Requires agent and microphone grants.',
+          output: 'await voice.speak(text, {language, rate}) reads a reply. voice.cancel() stops this window’s operation.',
+          scope: 'Foreground desktop, system/offline dictation and playback. Use direct speech evidence for pronunciation and tone.',
+        } } : {}),
+      } };
     }
     const id = appId(input.id);
     if (action === 'data-binding' || action === 'set-data-binding') {
@@ -1956,13 +1974,23 @@ export class LocalAppHost {
     this.windowRuns.set(window, invocation!);
     const accountUid = this.options.accountId?.();
     if (accountUid) this.dataWindowOwners.set(window, accountUid);
-    window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) this.navigationEpoch.set(window.webContents.id, (this.navigationEpoch.get(window.webContents.id) ?? 0) + 1); });
     const contentsId = window.webContents.id;
+    const stopVoice = () => { void this.voice.cancel(contentsId).catch(() => undefined); };
+    window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+      if (!mainFrame || inPlace) return;
+      this.navigationEpoch.set(contentsId, (this.navigationEpoch.get(contentsId) ?? 0) + 1);
+      stopVoice();
+    });
+    window.webContents.on('render-process-gone', stopVoice);
+    window.on('blur', stopVoice);
+    window.on('hide', stopVoice);
+    window.on('minimize', stopVoice);
     const origin = `${LOCAL_APP_SCHEME}://${id}`;
     window.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(origin + '/')) { event.preventDefault(); void this.external(url); } });
     window.webContents.setWindowOpenHandler(({ url }) => { void this.external(url); return { action: 'deny' }; });
     window.webContents.on('will-attach-webview', event => event.preventDefault());
     window.on('closed', () => {
+      stopVoice();
       const closingInvocation = this.runtime.invocationId(id), closingRevision = this.runtime.revision(id);
       this.navigationEpoch.delete(contentsId);
       if (this.windows.get(id) === window) this.windows.delete(id);
@@ -2019,6 +2047,9 @@ export class LocalAppHost {
         const window = this.windows.get(id);
         if (!window || window.isDestroyed() || this.windowRuns.get(window) !== this.runtime.invocationId(id) || !workspace || !revision || this.runtime.phase(id) !== 'running') return new Response('Application run is unavailable', { status: 410 });
         const manifest = this.runtime.manifest(id)!;
+        if (url.pathname === '/__lingxi_local_app_pcm.js') {
+          return new Response(LOCAL_APP_PCM_WORKLET, { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+        }
         if (url.pathname === '/__lingxi_local_app_sdk.js') {
           return new Response(LOCAL_APP_SDK, { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
         }
@@ -2085,10 +2116,26 @@ export class LocalAppHost {
     const agentEpoch = this.agentEpochs.get(id) ?? 0;
     const accountUid = this.dataWindowOwners.get(pair[1]);
     if (!revision) throw new Error('Application operation is no longer active');
-    const row = await this.store.getRevision(id, revision);
     const current = () => {
       if (!invocation || this.windows.get(id) !== pair[1] || pair[1].isDestroyed() || event.senderFrame !== event.sender.mainFrame || !isAppUrl(id, event.senderFrame?.url ?? '') || this.navigationEpoch.get(event.sender.id) !== epoch || this.runtime.invocationId(id) !== invocation || this.runtime.phase(id) !== 'running') throw new Error('Application operation is no longer active');
     };
+    if (input.method.startsWith('agent.voice.')) {
+      current();
+      const window = pair[1];
+      const valid = () => {
+        try { current(); } catch { return false; }
+        return !this.shuttingDown && !this.unavailable && !this.blockedAgentApps.has(id)
+          && (this.agentEpochs.get(id) ?? 0) === agentEpoch && this.runtime.revision(id) === revision;
+      };
+      return this.voice.invoke(event.sender.id, input.method.slice('agent.voice.'.length), args, async () => {
+        const row = await this.store.getRevision(id, revision);
+        const granted = (cap: LocalAppCapability) => !!(row.grants.includes(cap) && this.launchGrants.get(id)?.includes(cap));
+        const agent = valid() && !!row.agent?.enabled && granted('agent')
+          && !!row.releaseDigest && this.runtime.owner(id)?.releaseDigest === row.releaseDigest;
+        return { agent: agent && valid(), microphone: granted('microphone') };
+      }, () => valid() && window.isVisible() && window.isFocused());
+    }
+    const row = await this.store.getRevision(id, revision);
     current();
     const need = (cap: LocalAppCapability) => { current(); if (!row.grants.includes(cap) || !this.launchGrants.get(id)?.includes(cap)) throw new Error(`Application capability not granted: ${cap}`); };
     if (input.method === 'info') return { id, name: row.name, runId: invocation, revision: this.runtime.revision(id), platform: process.platform, dataDirectory: this.store.dataPath(id) };
@@ -2301,6 +2348,7 @@ export class LocalAppHost {
   }
   async dispose(): Promise<void> {
     this.shuttingDown = true;
+    await this.voice.dispose();
     const mcpCleanup = Promise.allSettled([this.mcp.dispose(), this.mcpGateway.dispose()]);
     this.unsubscribeAgentSettlement?.(); this.unsubscribeAgentSettlement = undefined;
     this.invalidateRemoteOpenings();

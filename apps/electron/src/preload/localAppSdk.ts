@@ -446,7 +446,115 @@ const localAppBootstrap = String.raw`(() => {
     status: ({runId}) => bridge.agent.tasks.get(runId),
     cancel: ({runId}) => bridge.agent.tasks.cancel(runId),
   };
-  agent = agui.installBrowserAgent({transport, tasks, chats, isPersistentThread: threadId => chatIds.has(threadId)});
+  const client = agui.installBrowserAgent({transport, tasks, chats, isPersistentThread: threadId => chatIds.has(threadId)});
+  async function ask(text) {
+    if (arguments.length > 1) throw makeError('Use a live voice session for speech.', 'unsupported_content_part');
+    if (typeof text !== 'string' || !text.trim() || text.includes('\0') || textEncoder.encode(text).byteLength > 256 * 1024) {
+      throw makeError('Provide a non-empty Agent message up to 256 KiB.', 'invalid_input');
+    }
+    return client.run({
+      protocolVersion: '1.0', threadId: crypto.randomUUID(), runId: crypto.randomUUID(),
+      messages: [{id: crypto.randomUUID(), role: 'user', content:text}],
+    });
+  }
+  async function voiceRequest(method, ...args) {
+    let response;
+    try { response = await bridge.agent.voice[method](...args); }
+    catch { throw makeError('The voice host is unavailable.', 'host_unavailable'); }
+    if (response?.ok === true) return response.value;
+    const code = typeof response?.code === 'string' ? response.code : 'unavailable';
+    const messages = {
+      permission_denied: 'Enable Agent access and allow microphone access for dictation.',
+      user_gesture_required: 'Start dictation from a user action.',
+      foreground_required: 'Bring this application window to the foreground.',
+      busy: 'Another voice operation is active.',
+      cancelled: 'The voice operation was cancelled.',
+      no_speech: 'No speech was recognized.',
+      not_recording: 'No dictation is active.',
+      unsupported: 'This voice operation is not supported on this device.',
+      invalid_request: 'Check the voice arguments and select system or offline voice settings.',
+      timeout: 'The voice operation timed out.',
+    };
+    throw makeError(messages[code] || 'Check voice settings in LingXi.', code);
+  }
+  // Each port is a single foreground listening turn. The model receives frames
+  // directly from the worklet, never through task content or the chat journal.
+  let live;
+  async function openRealtime(port, options = {}) {
+    if (!(port instanceof MessagePort)) throw makeError('Pass a dedicated model port.', 'invalid_request');
+    if (live) throw makeError('The microphone is busy.', 'busy');
+    let context, stream, source, node, timer, stopped = false, resolveDone;
+    const signal = options.signal;
+    const done = new Promise(resolve => { resolveDone = resolve; });
+    const close = () => {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(timer);
+      if (live === close) live = undefined;
+      window.removeEventListener('pagehide', close);
+      window.removeEventListener('blur', close);
+      document.removeEventListener('visibilitychange', visibility);
+      signal?.removeEventListener('abort', close);
+      stream?.getTracks().forEach(track => track.stop());
+      source?.disconnect();
+      node?.disconnect();
+      node?.port.close();
+      port.close();
+      if (context) void context.close().catch(() => {});
+      resolveDone();
+    };
+    const visibility = () => { if (document.hidden) close(); };
+    const check = () => {
+      if (stopped || signal?.aborted || document.hidden || !document.hasFocus()) {
+        throw makeError('This live turn is no longer active.', 'cancelled');
+      }
+    };
+    live = close;
+    try {
+      check();
+      window.addEventListener('pagehide', close);
+      window.addEventListener('blur', close);
+      document.addEventListener('visibilitychange', visibility);
+      signal?.addEventListener('abort', close, {once:true});
+      timer = setTimeout(close, 20000);
+      const caps = await voiceRequest('capabilities');
+      check();
+      if (!caps?.realtime) throw makeError('Enable Agent and microphone access.', 'permission_denied');
+      context = new AudioContext({sampleRate:16000});
+      if (context.sampleRate !== 16000) throw makeError('Unexpected audio format.', 'unsupported');
+      await context.audioWorklet.addModule('/__lingxi_local_app_pcm.js');
+      check();
+      node = new AudioWorkletNode(context, 'lingxi-pcm', {numberOfInputs:1, numberOfOutputs:1, outputChannelCount:[1]});
+      node.onprocessorerror = close;
+      node.port.postMessage(null, [port]);
+      const capture = await navigator.mediaDevices.getUserMedia({video:false, audio:{
+        channelCount:1, echoCancellation:true, noiseSuppression:true, autoGainControl:true
+      }});
+      if (stopped) { capture.getTracks().forEach(track => track.stop()); check(); }
+      stream = capture;
+      check();
+      const track = stream.getAudioTracks()[0];
+      if (!track || track.readyState === 'ended') throw makeError('No audio input.', 'unavailable');
+      track.onended = close;
+      source = context.createMediaStreamSource(stream);
+      source.connect(node);
+      node.connect(context.destination);
+      await context.resume();
+      check();
+      clearTimeout(timer);
+      timer = setTimeout(close, 8000);
+      return Object.freeze({close, done});
+    } catch (error) { close(); throw error; }
+  }
+  const voice = bridge.agent.voice && Object.freeze({
+    openRealtime,
+    capabilities: () => voiceRequest('capabilities'),
+    listen: (options = {}) => voiceRequest('listen', options.language),
+    finishListening: () => voiceRequest('finishListening'),
+    speak: (text, options = {}) => voiceRequest('speak', text, options.language, options.rate),
+    cancel: () => { live?.(); return voiceRequest('cancel'); },
+  });
+  agent = Object.freeze({ ...client, ask, ...(voice ? {voice} : {}) });
 
   function serviceUrl(name, path = '/') {
     if (typeof name !== 'string' || !name || typeof path !== 'string' || !path.startsWith('/')
@@ -495,6 +603,29 @@ const localAppBootstrap = String.raw`(() => {
   });
 })();`;
 
+export const LOCAL_APP_PCM_WORKLET = String.raw`
+class LingXiPCM extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.port.onmessage = ({ports}) => { this.sink = ports[0]; };
+    this.frame = new Float32Array(640);
+    this.offset = this.count = 0;
+  }
+  process(inputs) {
+    const mono = inputs[0]?.[0];
+    if (!mono || !this.sink) return true;
+    for (const value of mono) {
+      this.frame[this.offset++] = value;
+      if (this.offset !== 640) continue;
+      this.sink.postMessage(this.frame, [this.frame.buffer]);
+      if (++this.count === 200) { this.sink.close(); return false; }
+      this.frame = new Float32Array(640);
+      this.offset = 0;
+    }
+    return true;
+  }
+}
+registerProcessor('lingxi-pcm', LingXiPCM);`;
 export const LOCAL_APP_SDK = `${credentialsBootstrap}\n${browserAgentSource}\n${localAppBootstrap}`;
 
 // Browser-only bridge: all privileged operations stay on the Desktop host. Native

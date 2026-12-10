@@ -39,6 +39,8 @@ or hand-written TypeScript interfaces as the normative contract.
 - Text, images and documents use the official content-part and source types.
   A browser `File` helper may read a selected file and construct that standard
   part; application authors do not need to handle base64 or native paths.
+- Live microphone samples flow to a local speech model through a separate
+  foreground device stream. They do not enter chat messages or task storage.
 - Output uses the standard run, message, tool, state and error events. Use the
   official SDK's assembled messages/result; do not introduce another
   `AgentReply` envelope as the cross-platform communication standard.
@@ -63,6 +65,11 @@ conformance.
 
 ## Application SDK
 
+Desktop's optional [live speech, dictation and readback helpers](LOCAL_APP_AGENT.md#live-pronunciation-practice)
+operate on the foreground device. The Desktop text shortcut `agent.ask` constructs one ordinary
+`RunAgentInput` and returns the official SDK result. These helpers add no
+message types, events or permissions to AG-UI.
+
 Use the bundled official client with a custom authenticated host transport:
 
 ```ts
@@ -80,7 +87,7 @@ const { result, newMessages } = await agent.runAgent({
 
 `createClient` returns an official `AbstractAgent` subclass; message accumulation
 and `RunAgentResult` (`result`, `newMessages`) come from the SDK. A `File` helper
-constructs the official image/document `ContentPart`, including its `DataSource`;
+constructs the official image or document `ContentPart`, including its `DataSource`.
 application authors do not encode bytes or supply native paths. Supported media
 is a host capability, not a promise to support every part in the AG-UI schema.
 

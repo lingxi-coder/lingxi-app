@@ -528,7 +528,7 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
         const raw = await boundedBody(request, 3 * 1024 * 1024);
         let body;
         try { body = JSON.parse(raw); } catch { fail(400, 'INVALID_JSON'); }
-        return reply(await visualizations.execute(user, bearer[1], body));
+        return reply(await visualizations.execute(user, bearer[1], body, request.signal));
       }
       // Core authenticates forwarded commands. Product-side operations still
       // require the full verified identity before touching product resources.
@@ -593,6 +593,10 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
       if (path === '/v1/friends') return reply(await friends.execute(user, body));
       return reply(await store.execute(user, body));
     } catch (error) {
+      if (request.signal?.aborted && error === request.signal.reason
+          && new URL(request.url).pathname === '/v1/teams/visualizations') {
+        return reply({ error: { code: 'DATA_CANCELLED' } }, 499);
+      }
       if (error instanceof z.ZodError) return reply({ error: { code: 'INVALID_INPUT' } }, 400);
       if (error instanceof ChannelError || error instanceof TeamMessageError) return reply({ error: { code: error.code } }, error.status);
       if (error instanceof SharedBotError) return reply({ error: { code: error.code } }, error.status);
@@ -611,8 +615,8 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
   };
 }
 
-export function teamsHttpRequest(url, method, headers, bytes) {
-  if (!bytes || method === 'GET' || method === 'HEAD') return new Request(url, { method, headers });
+export function teamsHttpRequest(url, method, headers, bytes, signal) {
+  if (!bytes || method === 'GET' || method === 'HEAD') return new Request(url, { method, headers, signal });
   // Cloud Functions already holds the request bytes. Expose them without an additional Request body copy.
   const body = new ReadableStream({
     start(controller) {
@@ -620,5 +624,5 @@ export function teamsHttpRequest(url, method, headers, bytes) {
       controller.close();
     }
   });
-  return new Request(url, { method, headers, body, duplex: 'half' });
+  return new Request(url, { method, headers, body, duplex: 'half', signal });
 }

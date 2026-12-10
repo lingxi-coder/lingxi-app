@@ -4,6 +4,7 @@ import { TeamMessagesStore } from './team-messages.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
 import { sharedBotCommand } from './shared-bot-commands.mjs';
 import { LingxiDataError } from './data-error.mjs';
+import { createDatasetChangeWaiter, runDatasetWatchCheck } from './team-visualization-watch.mjs';
 import { activeChannelGeneration } from './team-duties.mjs';
 import { reservationMs, rowRef, scheduleVisualizationCleanup, sweepVisualizations, trackVisualization, visualizationPart, visualizationQuota } from './team-visualization-storage.mjs';
 import {
@@ -47,7 +48,8 @@ const request = z.discriminatedUnion('action', [
   z.object({ action: z.literal('data'), ...locator, ...alias, operation: id.optional(), request: z.discriminatedUnion('action', [
     z.object({ action: z.literal('read'), after: z.string().max(320).optional(), block: z.number().int().nonnegative().optional(), record: id.optional(),
       watch: z.boolean().optional() }).strict(),
-    z.object({ action: z.literal('changes'), cursors: z.array(z.string().max(320)).length(16) }).strict(),
+    z.object({ action: z.literal('changes'), cursors: z.array(z.string().max(320)).length(16),
+      schemaVersion: z.number().int().positive().optional(), wait: z.boolean().optional() }).strict(),
     z.object({ action: z.literal('patch'), record: id, expectedRevision: z.number().int().positive(),
       schemaVersion: z.number().int().positive(), partition: z.string().min(1).max(160), changes: z.record(id, z.json()) }).strict(),
   ]) }).strict(),
@@ -64,6 +66,7 @@ const uploadPlan = (location, message, version, row) => ({
 });
 
 export function createTeamVisualizations({ db, bucket, core, channels = '', clock = Date.now }) {
+  const waitForDatasetChanges = createDatasetChangeWaiter();
   const canPublish = input => visualizationChannelEnabled(channels, input.teamId, input.conversationId);
   const stateRef = (input, uid) => rowRef(db, input.message, input.version).collection('viewerState')
     .doc(key([uid, input.generation]));
@@ -289,7 +292,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
     }
   }
 
-  async function execute(user, token, raw) {
+  async function execute(user, token, raw, signal) {
     const input = request.parse(raw);
     if (input.action === 'settings' || input.action === 'setLimit') return settings(input, user);
     if (!bucket) fail(404, 'VISUALIZATION_UNAVAILABLE');
@@ -360,13 +363,36 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       const state = viewerState((await tx.get(stateRef(input, user.uid))).data());
       return { package: row.package, bindings: descriptor.bindings, state };
     });
-    const { row } = await db.runTransaction(tx => authority(tx, input, user));
+    const checkAuthority = readSignal => db.runTransaction(tx => {
+      readSignal?.throwIfAborted();
+      return authority(tx, input, user);
+    });
+    const changesRequest = input.action === 'data' && input.request.action === 'changes';
+    const { row, descriptor: delivered } = await (changesRequest
+      ? runDatasetWatchCheck(signal, checkAuthority) : checkAuthority());
     if (input.action === 'data') {
+      const binding = delivered.bindings.find(item => item.alias === input.alias);
+      if (!binding) fail(403, 'DATA_ACCESS_REQUIRED');
       if (!core) fail(503, 'DATA_UNAVAILABLE');
-      return core(token, { protocol: DATA_PROTOCOL_VERSION, operation: input.operation, command: {
-        action: 'visualization', destination: target(input), message: input.message, version: input.version,
-        alias: input.alias, request: input.request,
-      } });
+      const command = (dataRequest, operation, readSignal) => {
+        readSignal?.throwIfAborted();
+        return core(token, { protocol: DATA_PROTOCOL_VERSION, operation, command: {
+          action: 'visualization', destination: target(input), message: input.message, version: input.version,
+          alias: input.alias, request: dataRequest,
+        } }, readSignal);
+      };
+      if (input.request.action === 'changes') {
+        const { wait, ...changes } = input.request;
+        if (!wait || binding.reference.kind !== 'dataset') {
+          return runDatasetWatchCheck(signal, checkSignal => command(changes, input.operation, checkSignal));
+        }
+        const source = db.collection(`datasetV2/${binding.reference.dataset}/visualizationChanges`);
+        return waitForDatasetChanges(source, changes.cursors, async (cursors, schemaVersion, check) => {
+          if (!check.initial) await checkAuthority(check.signal);
+          return command({ ...changes, cursors, schemaVersion }, input.operation, check.signal);
+        }, signal, changes.schemaVersion);
+      }
+      return command(input.request, input.operation, input.request.action === 'read' ? signal : undefined);
     }
     const expected = row.package?.parts[input.index];
     if (!expected) fail(400, 'INVALID_DATA_REQUEST');

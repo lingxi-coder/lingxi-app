@@ -46,8 +46,10 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -178,7 +180,25 @@ private fun send(reply: JavaScriptReplyProxy, packet: JSONObject) {
 
 private data class PatchProposal(val alias: String, val record: String, val previous: JSONObject, val updates: JSONObject,
     val conflict: Boolean, val answer: CompletableDeferred<Boolean>)
-private class WatchSubscription(val guestId: Long)
+private fun pageChanged(previous: JSONObject, fresh: JSONObject, value: Any): Boolean {
+    if (previous.optString("access") != fresh.optString("access")
+        || previous.optLong("schemaVersion") != fresh.optLong("schemaVersion")) return true
+    val oldVersion = previous.stringOrNull("pageVersion")
+    val newVersion = fresh.stringOrNull("pageVersion")
+    return if (oldVersion != null && newVersion != null) oldVersion != newVersion
+    else previous.get("data").toString() != value.toString()
+}
+
+private class WatchSubscription(val guestId: Long) {
+    var snapshot: JSONObject? = null
+    var task: Job? = null
+    val ready = CompletableDeferred<JSONObject>()
+
+    fun cancel() {
+        task?.cancel()
+        ready.cancel()
+    }
+}
 
 @Composable
 internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conversation: String, model: TeamMessagingModel,
@@ -199,18 +219,81 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
     var emit by remember(reference) { mutableStateOf<((JSONObject) -> Unit)?>(null) }
     var proposal by remember(reference) { mutableStateOf<PatchProposal?>(null) }
     var submitting by remember(reference) { mutableStateOf(false) }
-    val watches = remember(reference) { linkedMapOf<String, JSONObject>() }
     val subscriptions = remember(reference) { mutableMapOf<String, WatchSubscription>() }
-    val refreshRequested = remember(reference) { mutableSetOf<String>() }
 
     fun approve(value: Boolean) {
         proposal?.answer?.complete(value)
         proposal = null
     }
+    fun retire() {
+        opened = null
+        emit?.invoke(surfacePacket("suspend"))
+        emit = null
+        subscriptions.values.forEach(WatchSubscription::cancel)
+        subscriptions.clear()
+        approve(false)
+    }
+
     suspend fun request(action: String, fields: JSONObject = JSONObject()): JSONObject =
         model.visualization(conversation, fields.put("action", action).put("message", reference.page).put("version", reference.version))
     suspend fun data(alias: String, action: String, fields: JSONObject = JSONObject(), operation: String? = null): JSONObject =
         request("data", objectOf("alias" to alias, "request" to fields.put("action", action), "operation" to operation))
+
+    suspend fun poll(alias: String, viewer: JSONObject, subscription: WatchSubscription) {
+        var retryMs = 250L
+        var waitBeforeRead = true
+        while (currentCoroutineContext().isActive && opened === viewer && subscriptions[alias] === subscription) {
+            val last = subscription.snapshot
+            val cursors = last?.optJSONArray("cursors")
+            try {
+                if (last != null && cursors == null && waitBeforeRead) {
+                    waitBeforeRead = false
+                    delay(30_000)
+                }
+                val started = TimeSource.Monotonic.markNow()
+                val response = if (last == null || cursors == null) null else {
+                    try {
+                        data(alias, "changes", objectOf("cursors" to cursors, "schemaVersion" to last.getLong("schemaVersion"), "wait" to true))
+                    } catch (error: TeamMessageFailure) {
+                        if (error.code != "DATA_BACKFILL_REQUIRED") throw error
+                        null
+                    }
+                }
+                currentCoroutineContext().ensureActive()
+                if (opened !== viewer || subscriptions[alias] !== subscription) return
+                if (last != null && response?.getBoolean("changed") == false) {
+                    if (response.getLong("schemaVersion") != last.getLong("schemaVersion")) throw TeamMessageFailure("DATA_UNAVAILABLE")
+                    last.put("cursors", response.getJSONArray("cursors"))
+                    retryMs = 250
+                    if (!response.optBoolean("hasMore") && started.elapsedNow().inWholeMilliseconds < 200) delay(200)
+                    continue
+                }
+                val fresh = response ?: data(alias, "read", objectOf("watch" to true))
+                val value = fresh.get("data")
+                currentCoroutineContext().ensureActive()
+                if (opened !== viewer || subscriptions[alias] !== subscription) return
+                subscription.snapshot = fresh
+                if (last == null) subscription.ready.complete(fresh)
+                else if (pageChanged(last, fresh, value)) {
+                    emit?.invoke(surfacePacket("data", objectOf("alias" to alias, "subscription" to subscription.guestId, "value" to value)))
+                }
+                retryMs = 250
+                waitBeforeRead = true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (opened !== viewer || subscriptions[alias] !== subscription) return
+                val code = (error as? TeamMessageFailure)?.code
+                if (code in authorizationErrors || code == "INVALID_DATA_REQUEST" || code == "CONVERSATION_REQUIRED") {
+                    retire()
+                    failed = true
+                    return
+                }
+                delay(Random.nextLong(retryMs * 4 / 5, retryMs + 1))
+                retryMs = (retryMs * 2).coerceAtMost(2_000)
+            }
+        }
+    }
 
     suspend fun approvePatch(alias: String, raw: JSONObject): JSONObject {
         val viewer = opened ?: throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
@@ -230,7 +313,6 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                     val result = data(alias, "patch", objectOf("record" to record, "changes" to changes,
                         "schemaVersion" to now.getLong("schemaVersion"), "expectedRevision" to row.getJSONObject("reference").getLong("revision"),
                         "partition" to row.getString("partition")), UUID.randomUUID().toString())
-                    if (alias in watches) refreshRequested.add(alias)
                     return result
                 } catch (error: TeamMessageFailure) {
                     if (error.code != "DATA_CONFLICT" || retry != 0) throw error
@@ -241,7 +323,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
     }
 
     suspend fun handle(packet: JSONObject): Any {
-        if (opened == null) throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
+        val viewer = opened ?: throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
         val action = packet.getString("action")
         if (action == "expand") { expanded = true; return JSONObject.NULL }
         if (action == "state") return request("state", objectOf("expected" to packet.getLong("expected"), "state" to packet.getJSONObject("state")))
@@ -252,28 +334,21 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                 "block" to packet.opt("block")?.takeUnless { it == JSONObject.NULL })).get("data")
             "watch" -> {
                 val guestId = packet.getLong("subscription")
-                val existing = watches[alias]?.takeIf { subscriptions[alias]?.guestId == guestId }
-                if (existing != null) return existing.get("data")
-                val subscription = WatchSubscription(guestId)
-                subscriptions[alias] = subscription
-                watches.remove(alias)
-                try {
-                    val snapshot = data(alias, "read", objectOf("watch" to true))
-                    if (subscriptions[alias] == subscription) {
-                        watches[alias] = snapshot
-                        refreshRequested.add(alias)
+                val existing = subscriptions[alias]
+                val subscription = if (existing != null && existing.guestId == guestId) existing else {
+                    existing?.cancel()
+                    WatchSubscription(guestId).also {
+                        subscriptions[alias] = it
+                        it.task = coroutines.launch { poll(alias, viewer, it) }
                     }
-                    snapshot.get("data")
-                } catch (error: Exception) {
-                    if (subscriptions[alias] == subscription) subscriptions.remove(alias)
-                    throw error
                 }
+                val snapshot = subscription.snapshot ?: subscription.ready.await()
+                if (opened !== viewer || subscriptions[alias] !== subscription) throw TeamMessageFailure("DATA_CANCELLED")
+                snapshot.get("data")
             }
             "unwatch" -> {
                 if (subscriptions[alias]?.guestId == packet.getLong("subscription")) {
-                    subscriptions.remove(alias)
-                    watches.remove(alias)
-                    refreshRequested.remove(alias)
+                    subscriptions.remove(alias)?.cancel()
                 }
                 JSONObject.NULL
             }
@@ -282,71 +357,33 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
         }
     }
 
-    LaunchedEffect(reference, online, foreground, attempt) {
+    LaunchedEffect(reference, conversation, model, online, foreground, attempt) {
         failed = false
-        if (!online || !foreground) { opened = null; approve(false); return@LaunchedEffect }
+        if (!online || !foreground) { retire(); return@LaunchedEffect }
         var detach: (() -> Unit)? = null
         try {
             val mounted = TeamVisualizationTransfer.open { fields ->
                 request(fields.getString("action"), fields)
             }
+            currentCoroutineContext().ensureActive()
             opened = mounted
             detach = model.observeVisualization(conversation, reference.page, reference.version)
-            val clock = TimeSource.Monotonic.markNow()
-            val nextPoll = mutableMapOf<String, Long>()
             while (currentCoroutineContext().isActive && opened === mounted) {
-                delay(Random.nextLong(3000, 3501))
+                delay(3_000)
                 if (opened !== mounted) break
-                model.checkVisualization(conversation, reference.page, reference.version)
-                val due = watches.mapNotNull { (alias, last) ->
-                    subscriptions[alias]?.takeIf {
-                        alias in refreshRequested || (nextPoll[alias] ?: 0) <= clock.elapsedNow().inWholeMilliseconds
-                    }?.let { Triple(alias, last, it) }
-                }
-                for ((alias, last, subscription) in due) {
-                    if (subscriptions[alias] != subscription) continue
-                    refreshRequested.remove(alias)
-                    val cursors = last.optJSONArray("cursors")
-                    if (cursors != null) {
-                        val changes = try { data(alias, "changes", objectOf("cursors" to cursors)) }
-                        catch (error: TeamMessageFailure) {
-                            if (subscriptions[alias] != subscription) continue
-                            if (error.code !in setOf("DATA_BACKFILL_REQUIRED", "INVALID_DATA_REQUEST")) throw error
-                            null
-                        }
-                        if (subscriptions[alias] != subscription) continue
-                        if (changes != null && !changes.getBoolean("changed")
-                            && changes.optLong("schemaVersion") == last.optLong("schemaVersion")) {
-                            last.put("cursors", changes.getJSONArray("cursors"))
-                            nextPoll[alias] = clock.elapsedNow().inWholeMilliseconds + 12000
-                            continue
-                        }
-                    }
-                    val fresh = try { data(alias, "read", objectOf("watch" to true)) }
-                    catch (error: TeamMessageFailure) {
-                        if (subscriptions[alias] != subscription) continue
-                        throw error
-                    }
-                    if (subscriptions[alias] != subscription) continue
-                    if (fresh.get("data").toString() != last.get("data").toString()) {
-                        emit?.invoke(surfacePacket("data", objectOf("alias" to alias, "subscription" to subscription.guestId, "value" to fresh.get("data"))))
-                    }
-                    watches[alias] = fresh
-                    nextPoll[alias] = clock.elapsedNow().inWholeMilliseconds +
-                        if (fresh.optJSONArray("cursors") != null) 3000 else 30000
+                try {
+                    model.checkVisualization(conversation, reference.page, reference.version)
+                } catch (error: TeamMessageFailure) {
+                    if (error.code in authorizationErrors || error.code == "CONVERSATION_REQUIRED") throw error
+                } catch (_: java.io.IOException) {
+                    // Each live binding independently retries transient transport errors.
                 }
             }
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) { failed = true }
         finally {
             detach?.invoke()
-            opened = null
-            emit?.invoke(surfacePacket("suspend"))
-            emit = null
-            watches.clear()
-            subscriptions.clear()
-            refreshRequested.clear()
-            approve(false)
+            retire()
         }
     }
     LaunchedEffect(expanded, dark) {
@@ -373,7 +410,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                 TeamVisualizationSurface(load, height.coerceIn(32, if (expanded) 880 else 520), { emit = it }) { packet ->
                     when (packet.optString("type")) {
                         "height" -> height = packet.optInt("height", 44)
-                        "error" -> { failed = true; opened = null }
+                        "error" -> { retire(); failed = true }
                         "request" -> {
                             val id = packet.optLong("id", -1)
                             if (id >= 0) coroutines.launch {
@@ -382,7 +419,10 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                                 catch (cancel: CancellationException) { throw cancel }
                                 catch (error: Exception) {
                                     val code = (error as? TeamMessageFailure)?.code ?: "DATA_UNAVAILABLE"
-                                    if (opened === value && code in authorizationErrors) { failed = true; opened = null }
+                                    if (opened === value && (code in authorizationErrors || code == "CONVERSATION_REQUIRED")) {
+                                        retire()
+                                        failed = true
+                                    }
                                     objectOf("id" to id, "error" to code)
                                 }
                                 if (opened === value) emit?.invoke(surfacePacket("result", result))

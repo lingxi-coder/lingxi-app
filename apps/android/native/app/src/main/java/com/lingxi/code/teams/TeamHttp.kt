@@ -24,6 +24,8 @@ internal const val TEAMS_API_ROOT = BuildConfig.TEAMS_API_ORIGIN
 internal object TeamHttp {
     private val threads = ThreadFactory { action -> Thread(action, "teams-http").apply { isDaemon = true } }
     private val requests = ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, ArrayBlockingQueue(32), threads)
+    // Park change watches in their own bounded executor so a full card leaves command slots free.
+    private val watches = ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, ArrayBlockingQueue(32), threads)
     private val closing = ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, ArrayBlockingQueue(32), threads)
     private val deadlines = ScheduledThreadPoolExecutor(1, threads).apply { removeOnCancelPolicy = true }
 
@@ -35,12 +37,13 @@ internal object TeamHttp {
     }
 
     /** [seconds] bounds the whole request; a part of a file gets longer than a command does. */
-    suspend fun request(url: String, token: String, body: JSONObject?, seconds: Long = 20): JSONObject = suspendCancellableCoroutine { continuation ->
+    suspend fun request(url: String, token: String, body: JSONObject?, seconds: Long = 20, waitForChanges: Boolean = false): JSONObject = suspendCancellableCoroutine { continuation ->
+        val executor = if (waitForChanges) watches else requests
         val finished = AtomicBoolean(false)
         val connection = AtomicReference<HttpURLConnection?>()
         val job = AtomicReference<Future<*>?>()
         fun cancelTransport() {
-            job.get()?.let { it.cancel(true); requests.remove(it as Runnable) }
+            job.get()?.let { it.cancel(true); executor.remove(it as Runnable) }
             connection.get()?.let { socket ->
                 // disconnect can wait for a platform socket lock; keep it off Main.
                 try { closing.execute { socket.disconnect() } } catch (_: java.util.concurrent.RejectedExecutionException) { /* The request's finally and read deadline still close it. */ }
@@ -54,7 +57,7 @@ internal object TeamHttp {
         }, seconds, TimeUnit.SECONDS)
         continuation.invokeOnCancellation { finished.set(true); deadline.cancel(false); cancelTransport() }
         try {
-            val task = requests.submit {
+            val task = executor.submit {
                 var socket: HttpURLConnection? = null
                 try {
                     if (finished.get()) return@submit

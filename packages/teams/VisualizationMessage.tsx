@@ -2,15 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TeamsApi } from './index.js';
 import { type SurfaceRequest, type SurfaceValue, VisualizationSurface } from './VisualizationSurface.js';
 import { VisualizationComposer } from './VisualizationComposer.js';
+import { readVisualizationWatch, type VisualizationSnapshot, visualizationPageChanged, visualizationWatchEnded, watchVisualization } from './visualization-watch.js';
 import { openVisualization } from './visualization-transfer.js';
 import { type TeamVisualization, type VisualizationBundle, type VisualizationScope, observeVisualization, visualizationAccessLost, visualizationLabels, visualizationRequest } from './visualization.js';
 
-interface PageData {
-  data: { records?: { reference: { revision: number; schemaVersion: number }; value: Record<string, unknown>; partition: string; archived: boolean }[] };
-  access: 'pinned' | 'live' | 'edit';
-  schemaVersion: number;
-  cursors?: string[] | null;
-}
+type PageData = VisualizationSnapshot<{
+  records?: { reference: { revision: number; schemaVersion: number }; value: Record<string, unknown>; partition: string; archived: boolean }[];
+}>;
+type Watch = {
+  subscription: number;
+  lifetime: AbortController;
+  initial: Promise<PageData>;
+  snapshot?: PageData;
+  polling?: AbortController;
+};
 type Patch = { record: string; changes: Record<string, unknown> };
 type Pending = { alias: string; patch: Patch; previous: Record<string, unknown>; changed: boolean; resolve(answer: boolean): void };
 const code = (error: unknown) => error instanceof Error ? error.message : 'DATA_UNAVAILABLE';
@@ -36,13 +41,20 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
   const channel = useRef<(message: SurfaceValue) => void>();
   const viewer = useRef<symbol>();
   const proposal = useRef<Pending>();
-  const watches = useRef(new Map<string, { subscription: number; snapshot?: PageData; next: number }>());
+  const watches = useRef(new Map<string, Watch>());
+  const stopWatches = useCallback(() => {
+    for (const watch of watches.current.values()) {
+      watch.lifetime.abort();
+      watch.polling?.abort();
+    }
+    watches.current.clear();
+  }, []);
   const aliases = useMemo(() => visualization.bindings.map(binding => binding.alias), [visualization.bindings]);
   const call = useCallback(<T,>(body: Record<string, unknown>, signal?: AbortSignal) => visualizationRequest<T>(api, { teamId, conversationId, generation },
     { ...body, message, version }, signal), [api, teamId, conversationId, generation, message, version]);
-  const data = useCallback(<T,>(alias: string, request: Record<string, unknown>, operation?: string) => call<T>({
+  const data = useCallback(<T,>(alias: string, request: Record<string, unknown>, operation?: string, signal?: AbortSignal) => call<T>({
     action: 'data', alias, request, ...(operation ? { operation } : {}),
-  }), [call]);
+  }, signal), [call]);
 
   useEffect(() => {
     const element = root.current;
@@ -64,86 +76,70 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
     return () => {
       transfer.abort();
       viewer.current = undefined;
-      watches.current.clear();
+      stopWatches();
       proposal.current?.resolve(false);
       proposal.current = undefined;
       setPending(undefined);
       setOpen(undefined);
     };
-  }, [attempt, visible, online, call]);
+  }, [attempt, visible, online, call, stopWatches]);
 
   const closeCard = useCallback((error: string) => {
     viewer.current = undefined;
     proposal.current?.resolve(false);
     proposal.current = undefined;
     setPending(undefined);
-    watches.current.clear();
+    stopWatches();
+    channel.current?.({ type: 'suspend' });
     setOpen(undefined);
     setError(error);
-  }, []);
+  }, [stopWatches]);
   useEffect(() => {
     if (!open) return;
     return observeVisualization(api, { teamId, conversationId, generation }, { message, version, close: closeCard });
   }, [open, api, teamId, conversationId, generation, message, version, closeCard]);
 
+  const startWatch = useCallback((alias: string, watch: Watch) => {
+    const mounted = viewer.current;
+    const snapshot = watch.snapshot;
+    if (!mounted || !snapshot || watch.lifetime.signal.aborted || watch.polling || document.hidden) return;
+    const polling = new AbortController();
+    watch.polling = polling;
+    const signal = AbortSignal.any([watch.lifetime.signal, polling.signal]);
+    const current = () => viewer.current === mounted && watches.current.get(alias) === watch && !signal.aborted;
+    void watchVisualization(snapshot, signal, (body, signal) => data(alias, body, undefined, signal), fresh => {
+      if (!current()) return;
+      const previous = watch.snapshot;
+      watch.snapshot = fresh;
+      if (visualizationPageChanged(previous, fresh)) {
+        channel.current?.({ type: 'data', value: { alias, subscription: watch.subscription, value: fresh.data } });
+      }
+    }, failure => {
+      if (current()) closeCard(failure.message);
+    }).finally(() => {
+      if (watch.polling === polling) watch.polling = undefined;
+    });
+  }, [data, closeCard]);
+
   useEffect(() => {
     if (!open) return;
-    let alive = true, polling = false;
-    async function tick() {
-      if (polling || document.hidden) return;
-      polling = true;
-      try {
-        const due = [...watches.current].filter(([, watch]) => watch.next <= performance.now());
-        for (const [alias, watch] of due) {
-          if (!alive) return;
-          const previous = watch.snapshot;
-          if (!previous || watches.current.get(alias) !== watch) continue;
-          const cursors = previous.cursors;
-          if (cursors && watch.next !== 0) {
-            try {
-              const result = await data<{ cursors: string[]; changed: boolean; schemaVersion: number }>(alias, { action: 'changes', cursors });
-              if (!alive) return;
-              if (watches.current.get(alias) !== watch) continue;
-              if (!result.changed && result.schemaVersion === previous.schemaVersion) {
-                previous.cursors = result.cursors;
-                watch.next = performance.now() + 12000;
-                continue;
-              }
-            } catch (failure) {
-              if (watches.current.get(alias) !== watch) continue;
-              if (!['DATA_BACKFILL_REQUIRED', 'INVALID_DATA_REQUEST'].includes(code(failure))) throw failure;
-            }
-          }
-          const fresh = await data<PageData>(alias, { action: 'read', watch: true }).catch(failure => {
-            if (watches.current.get(alias) === watch) throw failure;
-          });
-          if (!fresh) continue;
-          if (!alive) return;
-          if (watches.current.get(alias) !== watch) continue;
-          if (JSON.stringify(fresh.data) !== JSON.stringify(previous.data) || fresh.access !== previous.access) {
-            channel.current?.({ type: 'data', value: { alias, subscription: watch.subscription, value: fresh.data } });
-          }
-          watch.snapshot = fresh;
-          watch.next = performance.now() + (fresh.cursors ? 3000 : 30000);
-        }
-      } catch (failure) {
-        if (alive && visualizationAccessLost(failure)) closeCard(code(failure));
-      } finally { polling = false; }
-    }
-    let timer: number;
-    async function schedule() {
-      await tick();
-      if (alive) timer = window.setTimeout(() => void schedule(), 3000 + Math.random() * 500);
-    }
-    timer = window.setTimeout(() => void schedule(), 3000 + Math.random() * 500);
-    const refresh = () => {
-      if (document.hidden) return;
-      for (const watch of watches.current.values()) watch.next = Math.min(watch.next, performance.now());
-      void tick();
+    const pause = () => {
+      for (const watch of watches.current.values()) {
+        watch.polling?.abort();
+        watch.polling = undefined;
+      }
     };
-    document.addEventListener('visibilitychange', refresh);
-    return () => { alive = false; window.clearTimeout(timer); document.removeEventListener('visibilitychange', refresh); };
-  }, [open, data, closeCard]);
+    const resume = () => {
+      if (document.hidden) { pause(); return; }
+      for (const [alias, watch] of watches.current) startWatch(alias, watch);
+    };
+    document.addEventListener('visibilitychange', resume);
+    resume();
+    return () => {
+      document.removeEventListener('visibilitychange', resume);
+      pause();
+    };
+  }, [open, startWatch]);
 
   useEffect(() => {
     if (pending && !dialog.current?.open) dialog.current?.showModal();
@@ -175,8 +171,6 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
         try {
           const result = await data(alias, { action: 'patch', ...patch, partition: row.partition,
             expectedRevision: row.reference.revision, schemaVersion: current.schemaVersion }, crypto.randomUUID());
-          const watch = watches.current.get(alias);
-          if (watch) watch.next = 0;
           return result;
         } catch (failure) {
           if (code(failure) !== 'DATA_CONFLICT' || attempt === 1) throw failure;
@@ -188,6 +182,17 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
   async function request(message: SurfaceRequest) {
     const mounted = viewer.current;
     if (!mounted) throw new Error('VISUALIZATION_UNAVAILABLE');
+    try {
+      const result = await respond(message, mounted);
+      if (viewer.current !== mounted) throw new Error('DATA_CANCELLED');
+      return result;
+    } catch (failure) {
+      if (viewer.current === mounted && visualizationAccessLost(failure)) closeCard(code(failure));
+      throw failure;
+    }
+  }
+
+  async function respond(message: SurfaceRequest, mounted: symbol) {
     if (message.action === 'expand') { setExpanded(true); return; }
     if (message.action === 'state' && Number.isSafeInteger(message.expected) && object(message.state)) {
       return call({ action: 'state', expected: message.expected, state: message.state });
@@ -203,21 +208,32 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
     if ((message.action === 'watch' || message.action === 'unwatch') && typeof subscription === 'number' && Number.isSafeInteger(subscription)) {
       const existing = watches.current.get(alias);
       if (message.action === 'unwatch') {
-        if (existing?.subscription === subscription) watches.current.delete(alias);
+        if (existing?.subscription === subscription) {
+          existing.lifetime.abort();
+          watches.current.delete(alias);
+        }
         return;
       }
-      if (existing?.subscription === subscription && existing.snapshot) return existing.snapshot.data;
-      const watch: { subscription: number; snapshot?: PageData; next: number } = { subscription, next: Infinity };
+      if (existing?.subscription === subscription) {
+        const result = existing.snapshot ?? await existing.initial;
+        if (viewer.current !== mounted || watches.current.get(alias) !== existing) throw new Error('DATA_CANCELLED');
+        return result.data;
+      }
+      existing?.lifetime.abort();
+      const lifetime = new AbortController();
+      const initial = readVisualizationWatch<PageData['data']>((body, signal) => data(alias, body, undefined, signal), lifetime.signal);
+      const watch: Watch = { subscription, lifetime, initial };
       watches.current.set(alias, watch);
       try {
-        const result = await data<PageData>(alias, { action: 'read', watch: true });
-        if (viewer.current === mounted && watches.current.get(alias) === watch) {
-          watch.snapshot = result;
-          watch.next = performance.now() + (result.cursors ? 3000 : 30000);
-        }
+        const result = await initial;
+        if (viewer.current !== mounted || watches.current.get(alias) !== watch) throw new Error('DATA_CANCELLED');
+        watch.snapshot = result;
+        startWatch(alias, watch);
         return result.data;
       } catch (failure) {
-        if (watches.current.get(alias) === watch) watches.current.delete(alias);
+        if (watches.current.get(alias) !== watch) throw new Error('DATA_CANCELLED');
+        watches.current.delete(alias);
+        if (visualizationWatchEnded(failure)) closeCard(failure.message);
         throw failure;
       }
     }

@@ -1506,7 +1506,9 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             dataConversation != null -> "datasets"
             else -> "messages"
         }
-        val result = TeamHttp.request("$apiRoot/v1/teams/$path", token, body, seconds)
+        val bindingRequest = if (visualization && body.optString("action") == "data") body.optJSONObject("request") else null
+        val waitForChanges = bindingRequest != null && bindingRequest.optString("action") == "changes" && bindingRequest.optBoolean("wait")
+        val result = TeamHttp.request("$apiRoot/v1/teams/$path", token, body, seconds, waitForChanges = waitForChanges)
         if (!active || life != lifecycle || auth.currentUser?.uid != owner) throw TeamMessageFailure("INVALID_SESSION")
         if (sourceConversation != null && !selectionCurrent(life, dataSelection, sourceConversation)) throw TeamMessageFailure("CONVERSATION_REQUIRED")
         return result

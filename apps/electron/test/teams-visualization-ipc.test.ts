@@ -9,7 +9,9 @@ import { isVisualizationRead } from '../src/shared/teamVisualizationRead';
 import { desktopTeamsApi } from '../src/renderer/bridge/desktopTeamsApi';
 
 const read = { action: 'teamVisualization', request: { action: 'readPart', index: 1 } };
-const write = { action: 'teamVisualization', request: { action: 'publish' } };
+const watch = { action: 'teamVisualization', request: { action: 'data', request: { action: 'changes', wait: true } } };
+const initial = { action: 'teamVisualization', request: { action: 'data', request: { action: 'read', watch: true } } };
+const write = { action: 'teamVisualization', request: { action: 'data', request: { action: 'patch' } } };
 
 test('renderer cancellation targets the outstanding visualization read and leaves write calls alone', async () => {
   let active: { uid: string; id?: string; reject(error: Error): void } | undefined;
@@ -25,13 +27,15 @@ test('renderer cancellation targets the outstanding visualization read and leave
     },
   } as DesktopTeamsApi;
   const api = desktopTeamsApi(desktop, 'alice');
-  const controller = new AbortController();
-  const running = api.datasets!(read, controller.signal);
-  assert.match(active!.id!, /^[a-f0-9-]{36}$/u);
-  assert.deepEqual(await api.datasets!(write, controller.signal), { ok: true });
-  controller.abort(new Error('viewer closed'));
-  await assert.rejects(running, /viewer closed/);
-  await assert.rejects(api.datasets!(read, controller.signal), /viewer closed/);
+  for (const request of [read, initial, watch]) {
+    const controller = new AbortController();
+    const running = api.datasets!(request, controller.signal);
+    assert.match(active!.id!, /^[a-f0-9-]{36}$/u);
+    assert.deepEqual(await api.datasets!(write, controller.signal), { ok: true });
+    controller.abort(new Error('viewer closed'));
+    await assert.rejects(running, /viewer closed/);
+    await assert.rejects(api.datasets!(request, controller.signal), /viewer closed/);
+  }
 });
 
 test('Team IPC scopes cancellation to window and account, and aborts reads on navigation and teardown', async () => {
@@ -66,7 +70,7 @@ test('Team IPC scopes cancellation to window and account, and aborts reads on na
   }, () => windows);
   const invoke = (command: Record<string, unknown>, index = 0) => handle(windows[index]!.event, command);
   const scope = { uid: 'alice', readId: 'read-0001' };
-  const command = { ...scope, type: 'datasets', request: read };
+  const command = { ...scope, type: 'datasets', request: watch };
   const cancel = { ...scope, type: 'cancelVisualizationRead' };
   try {
     assert.equal((await invoke({ ...command, request: write })).error, 'INVALID_INPUT');

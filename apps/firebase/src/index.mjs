@@ -135,11 +135,14 @@ export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxI
     res.status(413).json({ error: { code: 'REQUEST_TOO_LARGE' } });
     return;
   }
-  const request = teamsHttpRequest(url, req.method, headers, req.rawBody);
+  const visualizationRead = url.pathname === '/v1/teams/visualizations' ? new AbortController() : undefined;
+  if (visualizationRead) res.once('close', () => { if (!res.writableFinished) visualizationRead.abort(); });
+  const request = teamsHttpRequest(url, req.method, headers, req.rawBody, visualizationRead?.signal);
   const dataset = await loadTeamDataset();
   teamsHandler ??= createTeamsHandler({ store: new TeamsStore(teamsDb), friends: friendsStore,
     ...dataset.teams, verifyToken, createCustomToken: uid => getAuth(app).createCustomToken(uid), origins: browserOrigins });
   const output = await dataset.browser?.(request) ?? await teamsHandler(request);
+  if (visualizationRead?.signal.aborted) return;
   output.headers.forEach((value, key) => res.set(key, value));
   res.status(output.status).send(Buffer.from(await output.arrayBuffer()));
 });

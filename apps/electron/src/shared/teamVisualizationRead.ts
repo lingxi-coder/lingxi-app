@@ -1,4 +1,7 @@
 export function isVisualizationRead(request: Record<string, unknown>): boolean {
-  const action = (request.request as { action?: unknown } | null)?.action;
-  return request.action === 'teamVisualization' && (action === 'open' || action === 'readPart');
+  if (request.action !== 'teamVisualization') return false;
+  const visualization = request.request as { action?: unknown; request?: { action?: unknown } | null } | null;
+  if (visualization?.action === 'open' || visualization?.action === 'readPart') return true;
+  const action = visualization?.request?.action;
+  return visualization?.action === 'data' && (action === 'read' || action === 'changes');
 }

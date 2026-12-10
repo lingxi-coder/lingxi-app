@@ -25,6 +25,7 @@ extension View {
     }
 }
 
+@MainActor
 struct TeamVisualizationView: View {
     let reference: TeamVisualizationReference
     let conversation: String
@@ -43,9 +44,7 @@ struct TeamVisualizationView: View {
     @State private var attempt = 0
     @State private var mountID = UUID()
     @State private var ship: (([String: Any]) -> Void)?
-    @State private var watches: [String: [String: Any]] = [:]
     @State private var watchSubscriptions: [String: WatchSubscription] = [:]
-    @State private var refreshRequested: Set<String> = []
     @State private var edit: Edit?
     @State private var handlingEdit = false
 
@@ -85,7 +84,8 @@ struct TeamVisualizationView: View {
         }
         .visualizationPanel()
         .accessibilityIdentifier("teams.visualization." + (reference.page?.id ?? "unavailable"))
-        .task(id: TaskKey(offline: model.offline, attempt: attempt, foreground: scenePhase == .active)) { await mount() }
+        .task(id: TaskKey(reference: reference, conversation: conversation, offline: model.offline, attempt: attempt,
+                          foreground: scenePhase == .active)) { await mount() }
         .onChange(of: expanded) { _, value in ship?(["type": "layout", "value": ["expanded": value]]) }
         .onChange(of: colorScheme) { _, _ in ship?(["type": "layout", "value": ["theme": theme]]) }
         .onDisappear { retire() }
@@ -98,20 +98,43 @@ struct TeamVisualizationView: View {
         .sheet(item: $edit) { proposal in editSheet(proposal).interactiveDismissDisabled() }
     }
 
-    private struct TaskKey: Equatable { let offline: Bool; let attempt: Int; let foreground: Bool }
-    private struct WatchSubscription: Equatable {
-        let guestID: Int
-        let token = UUID()
+    private struct TaskKey: Equatable {
+        let reference: TeamVisualizationReference
+        let conversation: String
+        let offline: Bool
+        let attempt: Int
+        let foreground: Bool
     }
+
+    @MainActor
+    private final class WatchSubscription {
+        let guestID: Int
+        var snapshot: [String: Any]?
+        var bootstrap: Task<Void, Error>?
+        var task: Task<Void, Never>?
+
+        init(guestID: Int) { self.guestID = guestID }
+
+        func cancel() {
+            bootstrap?.cancel()
+            bootstrap = nil
+            task?.cancel()
+            task = nil
+        }
+    }
+
+    private static let authorizationFailures: Set<String> = [
+        "DATA_ACCESS_REQUIRED", "STALE_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED",
+        "DATA_NOT_FOUND", "CONVERSATION_REQUIRED",
+    ]
 
     private func retire() {
         mountID = UUID()
         ship?(["type": "suspend"])
         ship = nil
         payload = nil
-        watches.removeAll()
+        for subscription in watchSubscriptions.values { subscription.cancel() }
         watchSubscriptions.removeAll()
-        refreshRequested.removeAll()
         cancelEdit()
     }
 
@@ -139,6 +162,7 @@ struct TeamVisualizationView: View {
         retire()
         guard !model.offline, scenePhase == .active, let page = reference.page else { return }
         let mounted = mountID
+        defer { if mountID == mounted { retire() } }
         error = nil
         do {
             let opened = try await TeamVisualizationTransfer.open { input in
@@ -155,57 +179,125 @@ struct TeamVisualizationView: View {
             defer { detach() }
             payload = ["bundle": bundle, "aliases": reference.bindings.map(\.alias),
                        "state": state, "theme": theme, "locale": locale.identifier(.bcp47), "expanded": expanded]
-            let clock = ContinuousClock()
-            var nextPoll: [String: ContinuousClock.Instant] = [:]
             while !Task.isCancelled && mountID == mounted {
-                try await Task.sleep(for: .milliseconds(Int.random(in: 3_000...3_500)))
-                guard mountID == mounted else { return }
-                try await model.checkVisualization(conversation: conversation, message: page.id, version: page.version)
-                let due = watches.compactMap { alias, snapshot -> (String, [String: Any], WatchSubscription)? in
-                    guard let subscription = watchSubscriptions[alias],
-                          refreshRequested.contains(alias) || (nextPoll[alias].map { $0 <= clock.now } ?? true) else { return nil }
-                    return (alias, snapshot, subscription)
-                }
-                for (alias, snapshot, subscription) in due {
-                    guard watchSubscriptions[alias] == subscription else { continue }
-                    refreshRequested.remove(alias)
-                    do {
-                        let (next, changed) = try await refresh(alias: alias, previous: snapshot)
-                        try Task.checkCancellation()
-                        guard watchSubscriptions[alias] == subscription else { continue }
-                        if changed, let values = next["data"] as? NSDictionary, !values.isEqual(snapshot["data"]) {
-                            ship?(["type": "data", "value": ["alias": alias, "subscription": subscription.guestID, "value": values]])
-                        }
-                        watches[alias] = next
-                        nextPoll[alias] = clock.now.advanced(by: .seconds(next["cursors"] is [String] ? changed ? 3 : 12 : 30))
-                    } catch {
-                        if watchSubscriptions[alias] == subscription { throw error }
-                    }
+                try await Task.sleep(for: .seconds(3))
+                guard mountID == mounted else { break }
+                do {
+                    try await model.checkVisualization(conversation: conversation, message: page.id, version: page.version)
+                } catch let failure as TeamMessageFailure where !Self.authorizationFailures.contains(failure.code) {
+                    // The individual binding requests also check access and retry transport failures.
+                } catch is URLError {
+                    try Task.checkCancellation()
                 }
             }
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, mountID == mounted else { return }
             retire()
             self.error = String(localized: "teams_data_unavailable")
         }
     }
 
-    private func refresh(alias: String, previous: [String: Any]) async throws -> ([String: Any], Bool) {
-        if let cursors = previous["cursors"] as? [String] {
+    private func watchEnded(_ error: Error) -> Bool {
+        guard let code = (error as? TeamMessageFailure)?.code else { return false }
+        return Self.authorizationFailures.contains(code) || code == "INVALID_DATA_REQUEST"
+    }
+
+    private func startWatch(alias: String, subscription: WatchSubscription, mounted: UUID) async throws {
+        var retryMs = 250
+        while mountID == mounted, watchSubscriptions[alias] === subscription {
+            try Task.checkCancellation()
             do {
-                let response = try await data(alias, "changes", fields: ["cursors": cursors])
-                if response["changed"] as? Bool == false && response["schemaVersion"] as? Int == previous["schemaVersion"] as? Int {
-                    var snapshot = previous
-                    snapshot["cursors"] = response["cursors"]
-                    return (snapshot, false)
+                let snapshot = try await data(alias, "read", fields: ["watch": true])
+                try Task.checkCancellation()
+                guard mountID == mounted, watchSubscriptions[alias] === subscription else {
+                    throw CancellationError()
                 }
-            } catch let failure as TeamMessageFailure where ["DATA_BACKFILL_REQUIRED", "INVALID_DATA_REQUEST"].contains(failure.code) {
-                // The next read establishes a new cursor under the current grant.
+                guard snapshot["data"] is NSDictionary else { throw TeamMessageFailure(code: "DATA_UNAVAILABLE") }
+                subscription.snapshot = snapshot
+                subscription.task = Task { await poll(alias: alias, subscription: subscription, mounted: mounted) }
+                return
+            } catch {
+                try Task.checkCancellation()
+                guard mountID == mounted, watchSubscriptions[alias] === subscription else { throw CancellationError() }
+                if watchEnded(error) { throw error }
+                try await Task.sleep(for: .milliseconds(Int.random(in: (retryMs * 4 / 5)...retryMs)))
+                retryMs = min(2 * retryMs, 2_000)
             }
         }
-        return (try await data(alias, "read", fields: ["watch": true]), true)
+        throw CancellationError()
+    }
+
+    private func poll(alias: String, subscription: WatchSubscription, mounted: UUID) async {
+        let clock = ContinuousClock()
+        var retryMs = 250
+        var waitBeforeRead = true
+        while !Task.isCancelled, mountID == mounted, watchSubscriptions[alias] === subscription,
+              var previous = subscription.snapshot {
+            do {
+                let cursors = previous["cursors"] as? [String]
+                if cursors == nil, waitBeforeRead {
+                    waitBeforeRead = false
+                    try await Task.sleep(for: .seconds(30))
+                }
+                let started = clock.now
+                var response: [String: Any]?
+                if let cursors, let schemaVersion = previous["schemaVersion"] as? Int {
+                    do {
+                        response = try await data(alias, "changes", fields: [
+                            "cursors": cursors, "schemaVersion": schemaVersion, "wait": true,
+                        ])
+                    } catch let failure as TeamMessageFailure where failure.code == "DATA_BACKFILL_REQUIRED" {
+                        // Resume with a new checkpoint under the same binding.
+                    }
+                }
+                try Task.checkCancellation()
+                guard mountID == mounted, watchSubscriptions[alias] === subscription else { return }
+                if let response, response["changed"] as? Bool == false {
+                    guard response["schemaVersion"] as? Int == previous["schemaVersion"] as? Int,
+                          let next = response["cursors"] as? [String] else {
+                        throw TeamMessageFailure(code: "DATA_UNAVAILABLE")
+                    }
+                    previous["cursors"] = next
+                    subscription.snapshot = previous
+                    retryMs = 250
+                    if response["hasMore"] as? Bool != true, started.duration(to: clock.now) < .milliseconds(200) {
+                        try await Task.sleep(for: .milliseconds(200))
+                    }
+                    continue
+                }
+                let fresh: [String: Any]
+                if let response { fresh = response }
+                else { fresh = try await data(alias, "read", fields: ["watch": true]) }
+                try Task.checkCancellation()
+                guard mountID == mounted, watchSubscriptions[alias] === subscription else { return }
+                guard let values = fresh["data"] as? NSDictionary else { throw TeamMessageFailure(code: "DATA_UNAVAILABLE") }
+                subscription.snapshot = fresh
+                let pageChanged: Bool
+                if let oldVersion = previous["pageVersion"] as? String, let newVersion = fresh["pageVersion"] as? String {
+                    pageChanged = oldVersion != newVersion
+                } else {
+                    pageChanged = !values.isEqual(previous["data"])
+                }
+                if pageChanged || fresh["access"] as? String != previous["access"] as? String
+                    || fresh["schemaVersion"] as? Int != previous["schemaVersion"] as? Int {
+                    ship?(["type": "data", "value": ["alias": alias, "subscription": subscription.guestID, "value": values]])
+                }
+                retryMs = 250
+                waitBeforeRead = true
+            } catch {
+                guard !Task.isCancelled, mountID == mounted, watchSubscriptions[alias] === subscription else { return }
+                if watchEnded(error) {
+                    retire()
+                    self.error = String(localized: "teams_data_unavailable")
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(Int.random(in: (retryMs * 4 / 5)...retryMs))) }
+                catch { return }
+                retryMs = min(2 * retryMs, 2_000)
+            }
+        }
     }
 
     private func handle(_ packet: [String: Any]) {
@@ -226,7 +318,14 @@ struct TeamVisualizationView: View {
                     ship?(["type": "result", "value": ["id": id, "value": result]])
                 } catch {
                     guard mountID == receiver else { return }
-                    ship?(["type": "result", "value": ["id": id, "error": (error as? TeamMessageFailure)?.code ?? "DATA_UNAVAILABLE"]])
+                    let code = (error as? TeamMessageFailure)?.code ?? "DATA_UNAVAILABLE"
+                    if Self.authorizationFailures.contains(code)
+                        || ((packet["action"] as? String) == "watch" && code == "INVALID_DATA_REQUEST") {
+                        retire()
+                        self.error = String(localized: "teams_data_unavailable")
+                        return
+                    }
+                    ship?(["type": "result", "value": ["id": id, "error": code]])
                 }
             }
         default: break
@@ -245,25 +344,32 @@ struct TeamVisualizationView: View {
         if (action == "watch" || action == "unwatch"), let guestID = packet["subscription"] as? Int {
             if action == "unwatch" {
                 if watchSubscriptions[alias]?.guestID == guestID {
-                    watchSubscriptions[alias] = nil
-                    watches[alias] = nil
-                    refreshRequested.remove(alias)
+                    watchSubscriptions.removeValue(forKey: alias)?.cancel()
                 }
                 return NSNull()
             }
-            if watchSubscriptions[alias]?.guestID == guestID, let saved = watches[alias]?["data"] { return saved }
-            let subscription = WatchSubscription(guestID: guestID)
-            watchSubscriptions[alias] = subscription
-            watches[alias] = nil
+            let mounted = mountID
+            let existing = watchSubscriptions[alias]
+            let subscription: WatchSubscription
+            if let existing, existing.guestID == guestID {
+                subscription = existing
+            } else {
+                existing?.cancel()
+                subscription = WatchSubscription(guestID: guestID)
+                watchSubscriptions[alias] = subscription
+                subscription.bootstrap = Task { try await startWatch(alias: alias, subscription: subscription, mounted: mounted) }
+            }
             do {
-                let snapshot = try await data(alias, "read", fields: ["watch": true])
-                if watchSubscriptions[alias] == subscription {
-                    watches[alias] = snapshot
-                    refreshRequested.insert(alias)
+                try await subscription.bootstrap?.value
+                guard mountID == mounted, watchSubscriptions[alias] === subscription else {
+                    throw TeamMessageFailure(code: "DATA_CANCELLED")
                 }
-                return snapshot["data"] ?? NSNull()
+                guard let value = subscription.snapshot?["data"] else { throw TeamMessageFailure(code: "DATA_UNAVAILABLE") }
+                subscription.bootstrap = nil
+                return value
             } catch {
-                if watchSubscriptions[alias] == subscription { watchSubscriptions[alias] = nil }
+                guard watchSubscriptions[alias] === subscription else { throw TeamMessageFailure(code: "DATA_CANCELLED") }
+                watchSubscriptions.removeValue(forKey: alias)?.cancel()
                 throw error
             }
         }
@@ -301,7 +407,6 @@ struct TeamVisualizationView: View {
             do {
                 let result = try await data(alias, "patch", fields: ["record": record, "changes": updates,
                     "expectedRevision": revision, "schemaVersion": schema, "partition": partition], operation: UUID().uuidString)
-                if watches[alias] != nil { refreshRequested.insert(alias) }
                 return result
             } catch let failure as TeamMessageFailure where failure.code == "DATA_CONFLICT" && attempt == 0 {
                 continue

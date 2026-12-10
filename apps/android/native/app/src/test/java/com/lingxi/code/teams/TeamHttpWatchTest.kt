@@ -16,10 +16,12 @@ import org.junit.Test
 
 class TeamHttpWatchTest {
     @Test
-    fun fullWatchExecutorLeavesCapacityForACommand(): Unit = runBlocking {
-        val watching = CountDownLatch(4)
+    fun everyWatchWaitsAtOnceAndLeavesCapacityForACommand(): Unit = runBlocking {
+        // Three cards with two live data sources each, and more: none may wait behind another.
+        val watchCount = 12
+        val watching = CountDownLatch(watchCount)
         val release = CountDownLatch(1)
-        val workers = Executors.newFixedThreadPool(5)
+        val workers = Executors.newFixedThreadPool(watchCount + 1)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             executor = workers
             createContext("/watch") { request ->
@@ -38,7 +40,7 @@ class TeamHttpWatchTest {
         }
         val origin = "http://127.0.0.1:" + server.address.port
         try {
-            val polls = List(4) { async { TeamHttp.request("$origin/watch", "test", null, waitForChanges = true) } }
+            val polls = List(watchCount) { async(Dispatchers.IO) { TeamHttp.request("$origin/watch", "test", null, waitForChanges = true) } }
             try {
                 assertTrue(withContext(Dispatchers.IO) { watching.await(5, TimeUnit.SECONDS) })
                 val response = withTimeout(3_000) { TeamHttp.request("$origin/command", "test", null) }

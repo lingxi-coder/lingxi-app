@@ -1501,13 +1501,15 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             body.put("teamId", teamId).put("generation", generation)
         }
         if (body.has("schemaVersion")) TeamExecutionContract.validate(body)
+        val bindingRequest = if (visualization && body.optString("action") == "data") body.optJSONObject("request") else null
+        val waitForChanges = bindingRequest != null && bindingRequest.optString("action") == "changes" && bindingRequest.optBoolean("wait")
         val path = when {
+            // A waiting `changes` check is held open by the server, so it has its own route and function.
+            waitForChanges -> "visualization-watch"
             visualization -> "visualizations"
             dataConversation != null -> "datasets"
             else -> "messages"
         }
-        val bindingRequest = if (visualization && body.optString("action") == "data") body.optJSONObject("request") else null
-        val waitForChanges = bindingRequest != null && bindingRequest.optString("action") == "changes" && bindingRequest.optBoolean("wait")
         val result = TeamHttp.request("$apiRoot/v1/teams/$path", token, body, seconds, waitForChanges = waitForChanges)
         if (!active || life != lifecycle || auth.currentUser?.uid != owner) throw TeamMessageFailure("INVALID_SESSION")
         if (sourceConversation != null && !selectionCurrent(life, dataSelection, sourceConversation)) throw TeamMessageFailure("CONVERSATION_REQUIRED")

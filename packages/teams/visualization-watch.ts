@@ -13,6 +13,8 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise(resolve => waiting.addEventListener('abort', () => resolve(), { once: true }));
 }
 
+const restartsFromRead = new Set(['DATA_BACKFILL_REQUIRED', 'INVALID_DATA_REQUEST']);
+
 export const visualizationWatchEnded = (error: unknown): error is Error =>
   error instanceof Error && (visualizationAccessLost(error) || error.message === 'INVALID_DATA_REQUEST');
 
@@ -71,13 +73,15 @@ export async function watchVisualization<T>(initial: VisualizationSnapshot<T>, s
           if (result.changed) {
             if (result.data === undefined) throw new Error('DATA_UNAVAILABLE');
             next = result;
-          } else {
-            if (result.schemaVersion !== snapshot.schemaVersion) throw new Error('DATA_UNAVAILABLE');
+          } else if (result.schemaVersion === snapshot.schemaVersion) {
             next = { ...snapshot, cursors: result.cursors };
             empty = !result.hasMore;
           }
+          // A new schema version falls through to a fresh read.
         } catch (error) {
-          if (!(error instanceof Error) || error.message !== 'DATA_BACKFILL_REQUIRED') throw error;
+          // The cursors no longer open (for example the grant's fields or partitions changed):
+          // read again under the current grant, and end only if that read is refused too.
+          if (!(error instanceof Error) || !restartsFromRead.has(error.message)) throw error;
         }
       }
       signal.throwIfAborted();

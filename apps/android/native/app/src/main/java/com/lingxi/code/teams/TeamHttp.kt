@@ -8,6 +8,7 @@ import java.net.URL
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -24,8 +25,10 @@ internal const val TEAMS_API_ROOT = BuildConfig.TEAMS_API_ORIGIN
 internal object TeamHttp {
     private val threads = ThreadFactory { action -> Thread(action, "teams-http").apply { isDaemon = true } }
     private val requests = ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, ArrayBlockingQueue(32), threads)
-    // Park change watches in their own bounded executor so a full card leaves command slots free.
-    private val watches = ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, ArrayBlockingQueue(32), threads)
+    // Change watches get their own executor, so they leave command slots free. A watch thread mostly
+    // waits on the network, so every watch gets one at once: up to 32, about a full screen of live
+    // data sources. A watch past that fails as unavailable and retries with backoff.
+    private val watches = ThreadPoolExecutor(0, 32, 30, TimeUnit.SECONDS, SynchronousQueue(), threads)
     private val closing = ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, ArrayBlockingQueue(32), threads)
     private val deadlines = ScheduledThreadPoolExecutor(1, threads).apply { removeOnCancelPolicy = true }
 

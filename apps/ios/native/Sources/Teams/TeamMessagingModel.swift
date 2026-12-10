@@ -1597,8 +1597,11 @@ final class TeamMessagingModel {
     }
 
     private func response(_ body: [String: Any], life: Int, timeout: TimeInterval = 20, dataConversation: String? = nil, visualization: Bool = false, sourceConversation: String? = nil) async throws -> Data {
-        try await post(action: body["action"] as? String, life: life, timeout: timeout, dataConversation: dataConversation,
-                       visualization: visualization, sourceConversation: sourceConversation) {
+        // A waiting `changes` check is held open by the server, so it has its own route and function.
+        let binding = body["action"] as? String == "data" ? body["request"] as? [String: Any] : nil
+        let watch = visualization && binding?["action"] as? String == "changes" && binding?["wait"] as? Bool == true
+        return try await post(action: body["action"] as? String, life: life, timeout: timeout, dataConversation: dataConversation,
+                       visualization: visualization, watch: watch, sourceConversation: sourceConversation) {
             var body = body
             if let dataConversation {
                 if visualization { body["teamId"] = teamId; body["generation"] = generation; body["conversationId"] = dataConversation }
@@ -1616,7 +1619,8 @@ final class TeamMessagingModel {
     }
 
     private func post(action: String?, life: Int, timeout: TimeInterval, dataConversation: String? = nil,
-                      visualization: Bool = false, sourceConversation: String? = nil, prepare: () throws -> Data) async throws -> Data {
+                      visualization: Bool = false, watch: Bool = false, sourceConversation: String? = nil,
+                      prepare: () throws -> Data) async throws -> Data {
         guard active, life == lifecycle, let user = auth.currentUser, user.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
         let dataSelection = selectedRevision
         let token = try await user.getIDToken()
@@ -1627,7 +1631,7 @@ final class TeamMessagingModel {
             throw TeamMessageFailure(code: "CONVERSATION_REQUIRED")
         }
         let endpoint = dataConversation == nil ? apiRoot : apiRoot.deletingLastPathComponent().appendingPathComponent(
-            visualization ? "visualizations" : "datasets")
+            visualization ? (watch ? "visualization-watch" : "visualizations") : "datasets")
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"; request.timeoutInterval = timeout; request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization"); request.setValue("application/json", forHTTPHeaderField: "Content-Type")

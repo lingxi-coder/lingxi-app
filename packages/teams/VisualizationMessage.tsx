@@ -187,7 +187,9 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
       if (viewer.current !== mounted) throw new Error('DATA_CANCELLED');
       return result;
     } catch (failure) {
-      if (viewer.current === mounted && visualizationAccessLost(failure)) closeCard(code(failure));
+      // A guest read or patch of a missing record is the guest's error, not lost access.
+      if (viewer.current === mounted && visualizationAccessLost(failure)
+          && (code(failure) !== 'DATA_NOT_FOUND' || message.action === 'watch')) closeCard(code(failure));
       throw failure;
     }
   }

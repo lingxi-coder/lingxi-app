@@ -4,7 +4,7 @@ import { TeamMessagesStore } from './team-messages.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
 import { sharedBotCommand } from './shared-bot-commands.mjs';
 import { LingxiDataError } from './data-error.mjs';
-import { createDatasetChangeWaiter, runDatasetWatchCheck } from './team-visualization-watch.mjs';
+import { createDatasetChangeWaiter, initialWatchCheckMs, runDatasetWatchCheck } from './team-visualization-watch.mjs';
 import { activeChannelGeneration } from './team-duties.mjs';
 import { reservationMs, rowRef, scheduleVisualizationCleanup, sweepVisualizations, trackVisualization, visualizationPart, visualizationQuota } from './team-visualization-storage.mjs';
 import {
@@ -367,8 +367,10 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       readSignal?.throwIfAborted();
       return authority(tx, input, user);
     });
-    const changesRequest = input.action === 'data' && input.request.action === 'changes';
-    const { row, descriptor: delivered } = await (changesRequest
+    // Only a waiting check has a short deadline: clients that do not wait (including installed
+    // mobile builds) treat its 503 as final, so they keep the ordinary command timeout.
+    const waitingChanges = input.action === 'data' && input.request.action === 'changes' && input.request.wait === true;
+    const { row, descriptor: delivered } = await (waitingChanges
       ? runDatasetWatchCheck(signal, checkAuthority) : checkAuthority());
     if (input.action === 'data') {
       const binding = delivered.bindings.find(item => item.alias === input.alias);
@@ -383,8 +385,9 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', cloc
       };
       if (input.request.action === 'changes') {
         const { wait, ...changes } = input.request;
-        if (!wait || binding.reference.kind !== 'dataset') {
-          return runDatasetWatchCheck(signal, checkSignal => command(changes, input.operation, checkSignal));
+        if (!wait) return command(changes, input.operation, signal);
+        if (binding.reference.kind !== 'dataset') {
+          return runDatasetWatchCheck(signal, checkSignal => command(changes, input.operation, checkSignal), initialWatchCheckMs);
         }
         const source = db.collection(`datasetV2/${binding.reference.dataset}/visualizationChanges`);
         return waitForDatasetChanges(source, changes.cursors, async (cursors, schemaVersion, check) => {

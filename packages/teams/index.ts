@@ -114,11 +114,20 @@ export interface DesktopTeamsApi {
 export class TeamsApiError extends Error {
   constructor(public readonly code: string, public readonly status: number) { super(code); }
 }
+const visualizationWatchPath = '/visualization-watch';
+/** A waiting `changes` check is held open by the server, so it has its own route and function. */
+export function teamVisualizationPath(body: unknown): string {
+  const request = (body as { action?: unknown; request?: { action?: unknown; wait?: unknown } | null } | null);
+  return request?.action === 'data' && request.request?.action === 'changes' && request.request.wait === true
+    ? visualizationWatchPath : '/visualizations';
+}
 export function teamsTransport(base: string, token: () => Promise<string>, fetcher: typeof fetch = fetch) {
   return async <T>(path = '', body?: unknown, signal?: AbortSignal): Promise<T> => {
     signal?.throwIfAborted();
     const action = path === '/messages' && body && typeof body === 'object' && 'action' in body ? body.action : undefined;
-    const timeout = AbortSignal.timeout(action === 'putUploadParts' || action === 'readAttachmentParts' || action === 'finalizeUpload' ? 90_000 : 20_000);
+    // A waiting check can take its first check (10 s), the wait (20 s) and one more check (4 s).
+    const timeout = AbortSignal.timeout(action === 'putUploadParts' || action === 'readAttachmentParts' || action === 'finalizeUpload' ? 90_000
+      : path === visualizationWatchPath ? 45_000 : 20_000);
     const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     requestSignal.throwIfAborted();
     let abortCredential!: () => void;

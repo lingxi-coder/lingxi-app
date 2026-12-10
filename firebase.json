@@ -224,6 +224,13 @@
         }
       },
       {
+        "source": "/v1/teams/visualization-watch",
+        "function": {
+          "functionId": "teamsWatchApi",
+          "region": "us-central1"
+        }
+      },
+      {
         "source": "/v1/teams/**",
         "function": {
           "functionId": "teamsApi",

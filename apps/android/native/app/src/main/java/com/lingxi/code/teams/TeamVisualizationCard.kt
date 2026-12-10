@@ -254,15 +254,18 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                 val response = if (last == null || cursors == null) null else {
                     try {
                         data(alias, "changes", objectOf("cursors" to cursors, "schemaVersion" to last.getLong("schemaVersion"), "wait" to true))
+                            // A new schema version falls through to a fresh read.
+                            .takeUnless { it.getBoolean("changed") == false && it.getLong("schemaVersion") != last.getLong("schemaVersion") }
                     } catch (error: TeamMessageFailure) {
-                        if (error.code != "DATA_BACKFILL_REQUIRED") throw error
+                        // The cursors no longer open (for example the grant changed): read again under
+                        // the current grant, and end only if that read is refused too.
+                        if (error.code != "DATA_BACKFILL_REQUIRED" && error.code != "INVALID_DATA_REQUEST") throw error
                         null
                     }
                 }
                 currentCoroutineContext().ensureActive()
                 if (opened !== viewer || subscriptions[alias] !== subscription) return
                 if (last != null && response?.getBoolean("changed") == false) {
-                    if (response.getLong("schemaVersion") != last.getLong("schemaVersion")) throw TeamMessageFailure("DATA_UNAVAILABLE")
                     last.put("cursors", response.getJSONArray("cursors"))
                     retryMs = 250
                     if (!response.optBoolean("hasMore") && started.elapsedNow().inWholeMilliseconds < 200) delay(200)
@@ -419,7 +422,9 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, conver
                                 catch (cancel: CancellationException) { throw cancel }
                                 catch (error: Exception) {
                                     val code = (error as? TeamMessageFailure)?.code ?: "DATA_UNAVAILABLE"
-                                    if (opened === value && (code in authorizationErrors || code == "CONVERSATION_REQUIRED")) {
+                                    // A guest read or patch of a missing record is the guest's error, not lost access.
+                                    val guestMiss = code == "DATA_NOT_FOUND" && packet.optString("action") != "watch"
+                                    if (opened === value && !guestMiss && (code in authorizationErrors || code == "CONVERSATION_REQUIRED")) {
                                         retire()
                                         failed = true
                                     }

@@ -121,7 +121,7 @@ test('a disconnected viewer cannot receive an in-flight snapshot and a second vi
   pending.resolve(snapshot);
 });
 
-test('an idle watch uses one initial and one deadline authorization check', async () => {
+test('an idle watch makes one check and returns its cursors when the wait runs out', async () => {
   const wait = createDatasetChangeWaiter({ waitMs: 30 });
   const source = markers();
   const starts = [];
@@ -129,15 +129,25 @@ test('an idle watch uses one initial and one deadline authorization check', asyn
     starts.push({ cursors, version, initial: check.initial });
     return { changed: false, hasMore: false, schemaVersion: 1, cursors: [String(starts.length)] };
   });
-  assert.deepEqual(starts, [
-    { cursors: ['old'], version: undefined, initial: true },
-    { cursors: ['1'], version: 1, initial: false },
-  ]);
-  assert.deepEqual(result.cursors, ['2']);
+  assert.deepEqual(starts, [{ cursors: ['old'], version: undefined, initial: true }]);
+  assert.deepEqual(result.cursors, ['1']);
+});
+
+test('a client that leaves during the wait gets no response', async () => {
+  const wait = createDatasetChangeWaiter({ waitMs: 2_000 });
+  const client = new AbortController();
+  const checked = Promise.withResolvers();
+  const response = wait(markers(), ['old'], async () => {
+    checked.resolve();
+    return { changed: false, hasMore: false, schemaVersion: 1, cursors: ['1'] };
+  }, client.signal);
+  await checked.promise;
+  client.abort(new Error('client gone'));
+  await assert.rejects(response, { message: 'client gone' });
 });
 
 test('the Core check deadline aborts a stalled request', async () => {
-  const wait = createDatasetChangeWaiter({ checkTimeoutMs: 30 });
+  const wait = createDatasetChangeWaiter({ initialCheckTimeoutMs: 30 });
   let upstream;
   await assert.rejects(wait(markers(), [], (_, __, check) => {
     upstream = check.signal;
@@ -168,7 +178,7 @@ test('a visible update following repeated irrelevant markers is checked before t
   assert.equal(calls, 6);
 });
 
-test('the gateway reuses only the initial card authorization and rechecks authority after the marker', async () => {
+function gatewayFixture() {
   const viewer = { uid: 'viewer' };
   const team = 'teams/test_team', thread = team + '/conversations/test_channel';
   const message = 'viz_test', version = 'a'.repeat(64);
@@ -187,7 +197,7 @@ test('the gateway reuses only the initial card authorization and rechecks author
   const ref = path => ({ path, get parent() { return ref(path.slice(0, path.lastIndexOf('/'))); },
     collection: name => ref(path + '/' + name), doc: name => ref(path + '/' + name) });
   const feed = markers();
-  let transactions = 0, reads = 0, coreCalls = 0;
+  let transactions = 0, reads = 0;
   const db = { doc: ref, collection: () => feed, runTransaction(work) {
     transactions += 1;
     return work({ getAll(...paths) {
@@ -195,6 +205,12 @@ test('the gateway reuses only the initial card authorization and rechecks author
       return paths.map(({ path }) => ({ exists: documents.has(path), data: () => documents.get(path) }));
     } });
   } };
+  return { viewer, locator, conversation, feed, db, counts: () => ({ transactions, reads }) };
+}
+
+test('the gateway reuses only the initial card authorization and rechecks authority after the marker', async () => {
+  const { viewer, locator, conversation, feed, db, counts } = gatewayFixture();
+  let coreCalls = 0;
   const first = Promise.withResolvers();
   const cursors = Array(16).fill('cursor');
   const api = createTeamVisualizations({ db, bucket: {}, core: async (_token, body, signal) => {
@@ -210,14 +226,51 @@ test('the gateway reuses only the initial card authorization and rechecks author
   { code: 'DATA_ACCESS_REQUIRED' });
   try {
     await first.promise;
-    assert.equal(transactions, 1);
-    assert.equal(reads, 5);
+    assert.equal(counts().transactions, 1);
+    assert.equal(counts().reads, 5);
     conversation.memberUids = [];
     feed.notify();
     await response;
-    assert.equal(transactions, 2);
+    assert.equal(counts().transactions, 2);
     assert.equal(coreCalls, 1);
   } finally { client.abort(); }
+});
+
+test('a later check that misses its deadline hands back the last accepted cursors', async () => {
+  const wait = createDatasetChangeWaiter({ waitMs: 2_000, checkTimeoutMs: 30 });
+  const source = markers();
+  const initial = Promise.withResolvers();
+  let later;
+  const response = wait(source, ['old'], (_, __, check) => {
+    if (check.initial) {
+      initial.resolve();
+      return { changed: false, hasMore: false, schemaVersion: 1, cursors: ['checked'] };
+    }
+    later = check.signal;
+    return new Promise(() => {});
+  });
+  await initial.promise;
+  source.notify();
+  assert.deepEqual(await response, { changed: false, hasMore: false, schemaVersion: 1, cursors: ['checked'] });
+  assert.equal(later.aborted, true);
+});
+
+test('a check that does not wait keeps the command timeout and the client signal', async () => {
+  const { viewer, locator, db } = gatewayFixture();
+  const cursors = Array(16).fill('cursor');
+  const client = new AbortController();
+  let upstream;
+  const slow = Promise.withResolvers();
+  const api = createTeamVisualizations({ db, bucket: {}, core: async (_token, body, signal) => {
+    assert.deepEqual(body.command.request, { action: 'changes', cursors });
+    upstream = signal;
+    setTimeout(() => slow.resolve({ changed: false, hasMore: false, schemaVersion: 1, cursors }), 4_200);
+    return slow.promise;
+  } });
+  const result = await api.execute(viewer, 'fixture-token', { ...locator, action: 'data', alias: 'report',
+    request: { action: 'changes', cursors } }, client.signal);
+  assert.deepEqual(result.cursors, cursors);
+  assert.equal(upstream, client.signal);
 });
 
 test('the Teams HTTP adapter passes visualization disconnects to the handler', async () => {
@@ -236,4 +289,23 @@ test('the Teams HTTP adapter passes visualization disconnects to the handler', a
   client.abort();
   assert.equal(upstream.aborted, true);
   assert.equal((await response).status, 499);
+});
+
+test('waiting checks use only the watch route, and the watch route serves only them', async () => {
+  const served = [];
+  const handler = createTeamsHandler({ verifyToken: async () => ({ uid: 'viewer' }), visualizations: {
+    execute: async (_viewer, _token, body) => { served.push(body.request.action); return {}; },
+  } });
+  const headers = new Headers({ Authorization: 'Bearer fixture-token', 'Content-Type': 'application/json' });
+  const send = (path, request) => handler(teamsHttpRequest('https://teams.test' + path, 'POST', headers,
+    Buffer.from(JSON.stringify({ action: 'data', request }))));
+  const waiting = { action: 'changes', cursors: [], wait: true };
+  const status = async (path, request) => (await send(path, request)).status;
+  assert.equal(await status('/v1/teams/visualization-watch', waiting), 200);
+  assert.equal(await status('/v1/teams/visualizations', { action: 'changes', cursors: [] }), 200);
+  assert.equal(await status('/v1/teams/visualizations', { action: 'read' }), 200);
+  assert.equal(await status('/v1/teams/visualizations', waiting), 400);
+  assert.equal(await status('/v1/teams/visualization-watch', { action: 'changes', cursors: [] }), 400);
+  assert.equal(await status('/v1/teams/visualization-watch', { action: 'read' }), 400);
+  assert.deepEqual(served, ['changes', 'changes', 'read']);
 });

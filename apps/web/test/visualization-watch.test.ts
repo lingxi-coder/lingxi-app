@@ -160,3 +160,30 @@ test('cursor progress and resealed pagination do not repaint an unchanged versio
   }, noRetire);
   assert.deepEqual(received, ['opaque-3']);
 });
+
+test('cursors refused after a grant change re-read under the current grant instead of retiring', async () => {
+  const controller = new AbortController();
+  const requests: Record<string, unknown>[] = [];
+  await watchVisualization(initial, controller.signal, async <R>(request: Record<string, unknown>) => {
+    requests.push(request);
+    if (requests.length === 1) throw new Error('INVALID_DATA_REQUEST');
+    if (requests.length === 2) return reply(4) as R;
+    assert.deepEqual(request.cursors, ['4']);
+    return reply(5) as R;
+  }, snapshot => { if (snapshot.data === 5) controller.abort(); }, noRetire);
+  assert.deepEqual(requests.map(request => request.action), ['changes', 'read', 'changes']);
+});
+
+test('a new schema version on an unchanged page re-reads instead of retrying the same cursors', async () => {
+  const controller = new AbortController();
+  const requests: Record<string, unknown>[] = [];
+  await watchVisualization(initial, controller.signal, async <R>(request: Record<string, unknown>) => {
+    requests.push(request);
+    if (requests.length === 1) return { changed: false, hasMore: false, cursors: ['2'], schemaVersion: 2 } as R;
+    return reply(3, 2) as R;
+  }, snapshot => {
+    assert.equal(snapshot.schemaVersion, 2);
+    controller.abort();
+  }, noRetire);
+  assert.deepEqual(requests.map(request => request.action), ['changes', 'read']);
+});

@@ -458,9 +458,15 @@ export class TeamsStore {
 const datasetPath = '/v1/teams/datasets';
 const capturePath = '/v1/teams/dataset-captures';
 const pagesPath = '/v1/teams/dataset-pages';
+const visualizationsPath = '/v1/teams/visualizations';
+// Waiting `changes` checks hold their request open, so they have their own route and function
+// (teamsWatchApi) and cannot use up teamsApi's instances.
+export const visualizationWatchPath = '/v1/teams/visualization-watch';
+const waitingChanges = body => body?.action === 'data' && body.request?.action === 'changes' && body.request.wait === true;
 
 export function datasetBodyLimit(path) {
-  if (path === capturePath || path === pagesPath || path === '/v1/teams/visualizations') return 3 * 1024 * 1024;
+  if (path === capturePath || path === pagesPath || path === visualizationsPath) return 3 * 1024 * 1024;
+  if (path === visualizationWatchPath) return 65536;
   if (path === datasetPath || path === '/v2/dataset-runs' || path.startsWith('/v1/dataset-browser/')) return 131072;
   return undefined;
 }
@@ -522,12 +528,14 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
         if (!uid.safeParse(user?.uid).success) fail(401, 'INVALID_SESSION');
         return user;
       }
-      if (path === '/v1/teams/visualizations' && request.method === 'POST') {
+      if ((path === visualizationsPath || path === visualizationWatchPath) && request.method === 'POST') {
         if (!visualizations) fail(404, 'VISUALIZATION_UNAVAILABLE');
         const user = await identity();
-        const raw = await boundedBody(request, 3 * 1024 * 1024);
+        const raw = await boundedBody(request, datasetBodyLimit(path));
         let body;
         try { body = JSON.parse(raw); } catch { fail(400, 'INVALID_JSON'); }
+        // Each route serves only its own kind of request.
+        if (waitingChanges(body) !== (path === visualizationWatchPath)) fail(400, 'INVALID_INPUT');
         return reply(await visualizations.execute(user, bearer[1], body, request.signal));
       }
       // Core authenticates forwarded commands. Product-side operations still
@@ -594,7 +602,7 @@ export function createTeamsHandler({ store, friends, inbox, botData, datasets, d
       return reply(await store.execute(user, body));
     } catch (error) {
       if (request.signal?.aborted && error === request.signal.reason
-          && new URL(request.url).pathname === '/v1/teams/visualizations') {
+          && [visualizationsPath, visualizationWatchPath].includes(new URL(request.url).pathname)) {
         return reply({ error: { code: 'DATA_CANCELLED' } }, 499);
       }
       if (error instanceof z.ZodError) return reply({ error: { code: 'INVALID_INPUT' } }, 400);

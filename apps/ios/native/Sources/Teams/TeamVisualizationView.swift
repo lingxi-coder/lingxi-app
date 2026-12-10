@@ -248,15 +248,20 @@ struct TeamVisualizationView: View {
                         response = try await data(alias, "changes", fields: [
                             "cursors": cursors, "schemaVersion": schemaVersion, "wait": true,
                         ])
-                    } catch let failure as TeamMessageFailure where failure.code == "DATA_BACKFILL_REQUIRED" {
-                        // Resume with a new checkpoint under the same binding.
+                    } catch let failure as TeamMessageFailure
+                        where failure.code == "DATA_BACKFILL_REQUIRED" || failure.code == "INVALID_DATA_REQUEST" {
+                        // The cursors no longer open (for example the grant changed): read again under
+                        // the current grant, and end only if that read is refused too.
                     }
+                }
+                if let changes = response, changes["changed"] as? Bool == false,
+                   changes["schemaVersion"] as? Int != previous["schemaVersion"] as? Int {
+                    response = nil  // A new schema version falls through to a fresh read.
                 }
                 try Task.checkCancellation()
                 guard mountID == mounted, watchSubscriptions[alias] === subscription else { return }
                 if let response, response["changed"] as? Bool == false {
-                    guard response["schemaVersion"] as? Int == previous["schemaVersion"] as? Int,
-                          let next = response["cursors"] as? [String] else {
+                    guard let next = response["cursors"] as? [String] else {
                         throw TeamMessageFailure(code: "DATA_UNAVAILABLE")
                     }
                     previous["cursors"] = next
@@ -319,8 +324,10 @@ struct TeamVisualizationView: View {
                 } catch {
                     guard mountID == receiver else { return }
                     let code = (error as? TeamMessageFailure)?.code ?? "DATA_UNAVAILABLE"
-                    if Self.authorizationFailures.contains(code)
-                        || ((packet["action"] as? String) == "watch" && code == "INVALID_DATA_REQUEST") {
+                    let action = packet["action"] as? String
+                    // A guest read or patch of a missing record is the guest's error, not lost access.
+                    if (Self.authorizationFailures.contains(code) && (code != "DATA_NOT_FOUND" || action == "watch"))
+                        || (action == "watch" && code == "INVALID_DATA_REQUEST") {
                         retire()
                         self.error = String(localized: "teams_data_unavailable")
                         return

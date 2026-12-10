@@ -177,5 +177,5 @@ export function createDatasetGateway(origin, fetchRequest = fetch, verifyIdentit
     if (!Object.hasOwn(browserPaths, action)) throw new LingxiDataError(400, 'INVALID_DATA_REQUEST');
     return forward(browserPaths[action], authorization, body, undefined, action === 'host');
   }
-  return { command: (token, body) => command(token, body, undefined, true), datasets, run, browser };
+  return { command: (token, body, signal) => command(token, body, signal, true), datasets, run, browser };
 }

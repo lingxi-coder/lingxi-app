@@ -63,3 +63,27 @@ test('Team ingress checks the attachment request budget before constructing the 
     assert.deepEqual(res.body, { error: { code: 'REQUEST_TOO_LARGE' } });
   `], { env: { ...process.env, FIREBASE_CONFIG: JSON.stringify({ projectId: 'lingxi-5e4b2' }), GCLOUD_PROJECT: 'lingxi-5e4b2' } });
 });
+
+test('waiting visualization checks have their own many-request function and Hosting route', () => {
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { EventEmitter } from 'node:events';
+    import { readFileSync } from 'node:fs';
+    const { teamsApi, teamsWatchApi } = await import(${JSON.stringify(entry.href)});
+    assert.equal(teamsWatchApi.__endpoint.concurrency, 500);
+    assert.equal(teamsWatchApi.__endpoint.availableMemoryMb, 512);
+    assert.equal(teamsWatchApi.__endpoint.cpu, 1);
+    assert.equal(teamsWatchApi.__endpoint.serviceAccountEmail, teamsApi.__endpoint.serviceAccountEmail);
+    const res = Object.assign(new EventEmitter(), {
+      status(value) { this.code = value; return this; },
+      json(value) { this.body = value; },
+    });
+    await teamsWatchApi({ method: 'POST', url: '/v1/teams/messages', headers: {}, rawBody: Buffer.from('{}') }, res);
+    assert.equal(res.code, 404);
+    const config = JSON.parse(readFileSync(new URL('../../../firebase.json', ${JSON.stringify(entry.href)}), 'utf8'));
+    const sources = config.hosting.rewrites.map(rewrite => rewrite.source);
+    const watch = sources.indexOf('/v1/teams/visualization-watch');
+    assert.ok(watch >= 0 && watch < sources.indexOf('/v1/teams/**'));
+    assert.equal(config.hosting.rewrites[watch].function.functionId, 'teamsWatchApi');
+  `], { env: { ...process.env, FIREBASE_CONFIG: JSON.stringify({ projectId: 'lingxi-5e4b2' }), GCLOUD_PROJECT: 'lingxi-5e4b2' } });
+});

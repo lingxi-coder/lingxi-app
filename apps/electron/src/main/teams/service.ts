@@ -3,7 +3,7 @@ import { validateHistoryPage } from './historyPage.js';
 import { EventEmitter } from 'node:events';
 import type { FirebaseOptions } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
-import { TeamsApiError, teamCommandPath, teamsTransport, type TeamCommand, type TeamDetail, type TeamResult, type TeamRosterSnapshot, type TeamSummary } from '../../../../../packages/teams';
+import { TeamsApiError, teamCommandPath, teamsTransport, teamVisualizationPath, type TeamCommand, type TeamDetail, type TeamResult, type TeamRosterSnapshot, type TeamSummary } from '../../../../../packages/teams';
 import { watchFirestoreTeamRoster } from '../../../../../packages/teams/firestore.js';
 import type { MessageSignal, MessageSnapshot, MessageCommand, MessageScope, TeamMessage } from '../../../../../packages/teams/messages';
 import type { AcceptSharedBotInput, LocalPublishableBot, OfferSharedBotInput, PublishLocalBotInput, PublishedKnowledge, SharedHostStatus, SelectedSharedFile, TriageLogPage, TriageLogRequest, TriageTarget } from '../../../../../packages/teams/execution';
@@ -276,7 +276,7 @@ export class TeamsService {
   /** The gateway route of dataset commands: the URL the provider host and `live-query` call as the signed-in account. */
   get datasetsUrl(): string { return `${this.base}/v1/teams/datasets`; }
   async datasets<T>(expectedUid: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-    if (request.action === 'teamVisualization') return this.checked<T>(expectedUid, '/visualizations', request.request, signal);
+    if (request.action === 'teamVisualization') return this.checked<T>(expectedUid, teamVisualizationPath(request.request), request.request, signal);
     if (request.action === 'page') return this.checked<T>(expectedUid, '/dataset-pages', request.request);
     // A signed report is larger than a dataset command, so it has its own route.
     const command = request.command as { action?: unknown } | undefined;

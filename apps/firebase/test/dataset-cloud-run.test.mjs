@@ -109,3 +109,20 @@ test('Dataset limits apply to bytes before JSON parsing', async () => {
   assert.equal((await handle(new Request('https://team.test/v1/teams/datasets', init))).status, 413);
   assert.equal((await handle(new Request('https://team.test/v1/teams/dataset-captures', init))).status, 400);
 });
+
+test('the gateway command passes the caller signal to the Core request', async () => {
+  let upstream;
+  const gateway = createDatasetGateway('https://core.test', async (url, init) => {
+    if (url.pathname === '/v2/contract') return Response.json({ protocol: DATA_PROTOCOL_VERSION, contractSha256: DATA_CONTRACT_SHA256 });
+    if (url.pathname.includes('/auth-v1/')) return Response.json({ error: 'business missing' }, { status: 404, headers: { 'x-lingxi-auth-version': '1' } });
+    upstream = init.signal;
+    return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+  });
+  const client = new AbortController();
+  const pending = gateway.command('active', {}, client.signal);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(upstream.aborted, false);
+  client.abort(new Error('client gone'));
+  await assert.rejects(pending, { message: 'client gone' });
+  assert.equal(upstream.aborted, true);
+});

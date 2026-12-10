@@ -3,12 +3,18 @@ import { LingxiDataError } from './data-error.mjs';
 
 const keepSubscribedMs = 8000;
 const defaultCheckTimeoutMs = 4000;
+// A first check may scan every shard after a long idle period. With the wait and one later check it
+// stays inside the clients' 45 s timeout for waiting requests: 10 + 20 + 4 s.
+export const initialWatchCheckMs = 10_000;
+
+const deadlineExpired = error => error instanceof LingxiDataError && error.watchDeadline === true;
 
 export async function runDatasetWatchCheck(signal, check, timeoutMs = defaultCheckTimeoutMs) {
   const deadline = new AbortController();
   const budget = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
   budget.throwIfAborted();
-  const timeout = setTimeout(() => deadline.abort(new LingxiDataError(503, 'DATA_UNAVAILABLE')), timeoutMs);
+  const timeout = setTimeout(() => deadline.abort(
+    Object.assign(new LingxiDataError(503, 'DATA_UNAVAILABLE'), { watchDeadline: true })), timeoutMs);
   let abort;
   try {
     const cancelled = new Promise((_, reject) => {
@@ -29,8 +35,9 @@ export async function runDatasetWatchCheck(signal, check, timeoutMs = defaultChe
 
 // Keep one private marker listener per Dataset while widgets reissue their
 // long polls. Every viewer still uses its own Core cursors and authorization.
-export function createDatasetChangeWaiter({ waitMs = 2500, minWakeIntervalMs = 500,
-  checkTimeoutMs = defaultCheckTimeoutMs } = {}) {
+// A marker wakes the wait at once, so its length sets only how often an idle watch costs a check.
+export function createDatasetChangeWaiter({ waitMs = 20_000, minWakeIntervalMs = 500,
+  initialCheckTimeoutMs = initialWatchCheckMs, checkTimeoutMs = defaultCheckTimeoutMs } = {}) {
   const feeds = new Map();
 
   return async function waitForDatasetChanges(source, cursors, check, signal, schemaVersion) {
@@ -40,6 +47,7 @@ export function createDatasetChangeWaiter({ waitMs = 2500, minWakeIntervalMs = 5
       feed = { revision: 0, active: 0, listeners: new Set() };
       const current = feed;
       const publish = () => {
+        // The first snapshot counts too: a marker written during the first read may be only in it.
         current.revision += 1;
         for (const listener of current.listeners) listener();
       };
@@ -65,7 +73,8 @@ export function createDatasetChangeWaiter({ waitMs = 2500, minWakeIntervalMs = 5
       feed.listeners.add(finish);
     });
     const read = (current, version, initial) => runDatasetWatchCheck(signal,
-      checkSignal => check(current, version, { signal: checkSignal, initial }), checkTimeoutMs);
+      checkSignal => check(current, version, { signal: checkSignal, initial }),
+      initial ? initialCheckTimeoutMs : checkTimeoutMs);
 
     try {
       let observed = feed.revision;
@@ -74,6 +83,9 @@ export function createDatasetChangeWaiter({ waitMs = 2500, minWakeIntervalMs = 5
       let nextWakeAt = 0;
       while (!response.changed && !response.hasMore && !budget.aborted) {
         if (observed === feed.revision) await pause();
+        signal?.throwIfAborted();
+        // The wait ran out with no marker: return the cursors as they are. The next request checks again.
+        if (observed === feed.revision) break;
         const delay = nextWakeAt - performance.now();
         if (delay > 0 && !budget.aborted) {
           // Coalesce bursts while ensuring the last marker gets a check.
@@ -84,7 +96,14 @@ export function createDatasetChangeWaiter({ waitMs = 2500, minWakeIntervalMs = 5
         signal?.throwIfAborted();
         observed = feed.revision;
         nextWakeAt = performance.now() + minWakeIntervalMs;
-        response = await read(response.cursors, version, false);
+        try {
+          response = await read(response.cursors, version, false);
+        } catch (error) {
+          // The last response's cursors are still valid: hand them back, and the next request's
+          // initial check redoes this one with the longer budget.
+          if (deadlineExpired(error) && !signal?.aborted) return response;
+          throw error;
+        }
       }
       return response;
     } finally {

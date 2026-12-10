@@ -26,7 +26,7 @@ import { mirrorFriendChat, mirrorFriendRead } from './friend-summary.mjs';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret } from 'firebase-functions/params';
 import { createPushHandler, PushStore } from './push.mjs';
-import { PAIR_CONVERSATION_ID, cleanTeamMembershipPage, createTeamsHandler, datasetBodyLimit, reconcileTeamMembershipCleanups, teamProfileBodyLimit, teamsHttpRequest, TeamsStore } from './teams.mjs';
+import { PAIR_CONVERSATION_ID, cleanTeamMembershipPage, createTeamsHandler, datasetBodyLimit, reconcileTeamMembershipCleanups, teamProfileBodyLimit, teamsHttpRequest, TeamsStore, visualizationWatchPath } from './teams.mjs';
 import { FriendsStore, friendNotifier } from './friends.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
 import { wakeChatSchedulesOnTaskChange } from './chat-schedules.mjs';
@@ -123,9 +123,7 @@ export const pruneTeamVisualizations = onSchedule({ ...background, schedule: 'ev
   serviceAccount: pushServiceAccount }, async () => { await (await loadTeamDataset()).visualizations?.sweep(); });
 // Reuses an existing service identity. Default-database IAM and token-signing
 // permission require a deployment preflight; no resource is provisioned here.
-export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
-  timeoutSeconds: 60, invoker: 'public', serviceAccount: pushServiceAccount,
-  ...(useRenderSecret ? { secrets: [renderKey] } : {}) }, async (req, res) => {
+async function serveTeams(req, res) {
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
   const url = new URL(req.url, 'https://teams.internal');
@@ -135,7 +133,8 @@ export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxI
     res.status(413).json({ error: { code: 'REQUEST_TOO_LARGE' } });
     return;
   }
-  const visualizationRead = url.pathname === '/v1/teams/visualizations' ? new AbortController() : undefined;
+  const visualizationRead = url.pathname === '/v1/teams/visualizations' || url.pathname === visualizationWatchPath
+    ? new AbortController() : undefined;
   if (visualizationRead) res.once('close', () => { if (!res.writableFinished) visualizationRead.abort(); });
   const request = teamsHttpRequest(url, req.method, headers, req.rawBody, visualizationRead?.signal);
   const dataset = await loadTeamDataset();
@@ -145,6 +144,21 @@ export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxI
   if (visualizationRead?.signal.aborted) return;
   output.headers.forEach((value, key) => res.set(key, value));
   res.status(output.status).send(Buffer.from(await output.arrayBuffer()));
+}
+export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
+  timeoutSeconds: 60, invoker: 'public', serviceAccount: pushServiceAccount,
+  ...(useRenderSecret ? { secrets: [renderKey] } : {}) }, serveTeams);
+// Waiting visualization checks (Hosting routes /v1/teams/visualization-watch here). Each visible live
+// binding holds one request open, mostly idle, so one instance serves many at once and they never
+// take teamsApi's instances. More than one request per instance needs a full vCPU.
+export const teamsWatchApi = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, cpu: 1,
+  memory: '512MiB', concurrency: 500, timeoutSeconds: 60, invoker: 'public', serviceAccount: pushServiceAccount,
+  ...(useRenderSecret ? { secrets: [renderKey] } : {}) }, async (req, res) => {
+  if (!['POST', 'OPTIONS'].includes(req.method) || new URL(req.url, 'https://teams.internal').pathname !== visualizationWatchPath) {
+    res.status(404).json({ error: { code: 'NOT_FOUND' } });
+    return;
+  }
+  await serveTeams(req, res);
 });
 
 // The source change receipts are committed with the conversation transaction by

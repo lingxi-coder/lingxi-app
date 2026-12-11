@@ -94,7 +94,18 @@ export interface NotificationItems {
 export interface NotificationPage extends NotificationItems {
   next?: InboxCursor | null;
 }
+export interface LocalNotificationSession {
+  unread: boolean;
+  pending: string[];
+  latestUnread?: InboxCursor;
+}
+export interface CloudNotificationSession {
+  unseen: InboxCursor[];
+  pending: string[];
+}
 export interface NotificationCount {
+  localSessions?: Record<string, LocalNotificationSession>;
+  cloudSessions?: Record<string, CloudNotificationSession>;
   count: number;
   partialOffline?: boolean;
   localCount?: number;

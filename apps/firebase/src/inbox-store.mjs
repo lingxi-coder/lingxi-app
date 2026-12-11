@@ -588,7 +588,9 @@ export class InboxStore {
         { readOnly: true }
       );
     if (p.action === 'notificationCount')
-      return this.db.runTransaction(async tx => ({ count: await notificationCount(tx, account) }), { readOnly: true });
+      return this.db.runTransaction(tx => p.includeSessions
+        ? this.notificationSessions(tx, uid, account)
+        : notificationCount(tx, account).then(count => ({ count })), { readOnly: true });
     if (p.action === 'inboxItems')
       return this.db.runTransaction(async tx => {
         const docs = await tx.getAll(...[...new Set(p.keys)].map(key => account.collection('inbox').doc(key)));
@@ -745,6 +747,40 @@ export class InboxStore {
       at: millis(failure ? task.finishedAt ?? task.createdAt : task.deliveredAt ?? task.finishedAt ?? task.createdAt)
     };
   }
+  async notificationSessions(tx, uid, account) {
+    const base = notifications(account).where('notificationVersion', '==', notificationVersion);
+    const [unseen, pending, failures] = await Promise.all([
+      tx.get(base.where('seenAt', '==', null).orderBy('lastActivityAt', 'desc').orderBy('__name__', 'asc')),
+      tx.get(base.where('result', '==', 'pending').orderBy('lastActivityAt')),
+      tx.get(account.collection('inbox').where('attentionKind', '==', 'failure')),
+    ]);
+    const reader = batchDocumentReads(tx);
+    const sessions = new Map();
+    const sessionFor = key => {
+      if (!sessions.has(key)) sessions.set(key, { unseen: [], pending: new Set() });
+      return sessions.get(key);
+    };
+    const notices = new Map([...unseen.docs, ...pending.docs].map(doc => [doc.id, doc]));
+    const authorized = await Promise.all([...notices.values()].map(async doc =>
+      await this.notificationAccess(reader, uid, doc) ? doc : null));
+    for (const doc of authorized) {
+      if (!doc) continue;
+      const notice = doc.data();
+      const session = sessionFor(notice.key);
+      if (notice.seenAt === null) session.unseen.push({ key: doc.id, lastActivityAt: notice.lastActivityAt });
+      if (notice.result === 'pending') session.pending.add(notice.kind);
+    }
+    const failed = await Promise.all(failures.docs.map(doc => this.inboxItem(reader, uid, doc)));
+    for (const item of failed) {
+      if (item?.ref.kind === 'assistant') sessionFor(item.key).pending.add('failure');
+    }
+    return {
+      count: [...sessions.values()].filter(session => session.unseen.length > 0).length,
+      cloudSessions: Object.fromEntries([...sessions].map(([key, session]) =>
+        [key, { unseen: session.unseen, pending: [...session.pending] }])),
+    };
+  }
+
   async notificationAccess(tx, uid, d, pruning = false) {
     const v = d.data();
     if (!isNotification(v) || millis(v.retainUntil) <= this.clock()) return null;

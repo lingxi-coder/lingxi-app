@@ -1,6 +1,6 @@
 {
   "name": "lingxi-code-desktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "LingXi Code — desktop application (Electron + Vite + React + TypeScript)",
   "main": "out/main/index.js",
   "author": "axielix",

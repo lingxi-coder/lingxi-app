@@ -69,6 +69,116 @@ test('collapsed notification groups skip child rows and keep expansion when a ne
   assert.equal(rows().length, 0);
 });
 
+test('local sessions show the latest notice and retain a pending action after reading', async context => {
+  const { NotificationCenter } = loadTeamsModule<typeof import('../../../packages/inbox/NotificationCenter')>('../inbox/NotificationCenter');
+  const { act, create } = reactTestRenderer();
+  const first = 'assistant:host:one', second = 'assistant:host:two';
+  const latest = row(4, 'reply', first);
+  const older = row(1, 'input', first);
+  const sameTitle = row(3, 'failure', second);
+  const items = [latest, sameTitle, row(2, 'failure', first), older];
+  let unread = true;
+  let pending = ['input'];
+  let state = { items, sessions: {
+    [first]: { unread, pending }, [second]: { unread: false, pending: [] },
+  } };
+  const listeners = new Set<() => void>();
+  const controller = {
+    getSnapshot: () => state, setActive() {},
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async open(id: string) {
+      assert.equal(id, latest.id);
+      unread = false;
+      publish();
+      return latest;
+    },
+  } as unknown as NotificationsController;
+  const publish = () => {
+    state = { ...state, sessions: { ...state.sessions, [first]: { unread, pending } } };
+    for (const listener of listeners) listener();
+  };
+  const opened: InboxNotice[] = [];
+  const screen = create(createElement(NotificationCenter, { controller, locale: 'en', onOpen: notice => { opened.push(notice); } }));
+  context.after(() => screen.unmount());
+  await act(() => {});
+  const rows = () => screen.root.findAllByProps({ className: 'lx-notification-row' });
+  const unreadDots = () => screen.root.findAllByProps({ className: 'lx-notification-dot' });
+  const firstSummary = () => rows()[0]!.findByProps({ className: 'lx-notification-text' }).findAllByType('span').at(-1)!.children.join('');
+  assert.equal(rows().length, 2);
+  assert.equal(firstSummary(), 'Team · Replied to you · Waiting for a reply');
+  assert.equal(unreadDots().length, 1);
+  await act(async () => { rows()[0]!.props.onClick(); });
+  assert.deepEqual(opened, [latest]);
+  assert.equal(unreadDots().length, 0);
+  assert.equal(firstSummary(), 'Team · Replied to you · Waiting for a reply');
+  await act(() => { pending = []; publish(); });
+  assert.equal(firstSummary(), 'Team · Replied to you');
+});
+
+test('the Desktop badge unions local and cloud unread keys and opens a merged row through its timestamp', async context => {
+  const key = 'assistant:host:shared', other = 'assistant:other:separate';
+  const local = row(2, 'reply', key), displayed = row(4, 'reply', key);
+  const older = row(1, 'approval', key), newer = row(5, 'reply', key), otherNotice = row(3, 'reply', other);
+  const position = (item: InboxNotice) => ({ key: item.id, lastActivityAt: item.lastActivityAt });
+  const rows = [local, displayed, older, newer, otherNotice];
+  const queue: Awaited<ReturnType<NotificationStorage['read']>>['queue'] = [];
+  const receipts: string[] = [];
+  const storage: NotificationStorage = {
+    async read() { return { queue: [] }; },
+    async cache() {},
+    async admit(_uid, intents) { queue.push(...intents); },
+    async claim() { return { items: [...queue] }; },
+    async finish(_uid, _owner, consumed = []) {
+      for (let i = queue.length - 1; i >= 0; i--) if (consumed.includes(queue[i]!.id)) queue.splice(i, 1);
+    },
+  };
+  const localPage = async () => ({ items: [{ ...local }], localIds: [local.id], next: null });
+  const request: InboxRequest = async <T>(command: InboxCommand) => {
+    let result: object;
+    switch (command.action) {
+      case 'notice':
+        result = { item: displayed };
+        break;
+      case 'notices':
+        result = { items: [displayed, otherNotice, local, older], localIds: [local.id], next: null };
+        break;
+      case 'notificationCount':
+        result = { count: 2, localCount: Number(local.seenAt === null), localSessions: {
+          [key]: { unread: local.seenAt === null, latestUnread: local.seenAt === null ? position(local) : undefined, pending: [] },
+        }, cloudSessions: {
+          [key]: { unseen: [newer, displayed, older].filter(item => item.seenAt === null).map(position), pending: ['approval'] },
+          [other]: { unseen: [position(otherNotice)], pending: [] },
+        } };
+        break;
+      case 'notificationSeen':
+        receipts.push(...command.ids);
+        result = { seen: rows.filter(item => command.ids.includes(item.id)).map(item => ({ id: item.id, seenAt: (item.seenAt ??= 100) })) };
+        break;
+      default: throw new Error('unexpected request');
+    }
+    return structuredClone(result) as T;
+  };
+  const controller = new NotificationsController('desktop', request, undefined, storage, localPage);
+  context.after(() => controller.close());
+  await controller.start();
+  controller.changed({ count: 5, localCount: 1, localSessions: {
+    [key]: { unread: true, latestUnread: position(local), pending: [] },
+  }, shards: { local: { revision: 1 }, '0': { revision: 1 } } });
+  assert.equal(controller.getCount(), 1);
+  controller.setActive(true);
+  await until(() => controller.getCount() === 2 && controller.getSnapshot().items.length === 4);
+  assert.deepEqual(controller.getSnapshot().sessions?.[key], { unread: true, pending: ['approval'] });
+  await controller.open(displayed.id);
+  await until(() => receipts.length === 3 && queue.length === 0);
+  assert.deepEqual(new Set(receipts), new Set([displayed.id, older.id, local.id]));
+  assert.equal(newer.seenAt, null);
+  assert.equal(otherNotice.seenAt, null);
+  assert.equal(controller.getCount(), 2);
+});
+
 test('consecutive ordinary notifications fold across pages and only exact entries update seen state', async () => {
   const notifications: InboxNotice[] = scenario.kindsNewestFirst.map((kind: string, i: number) => row(scenario.initialCount - i, kind));
   const byId = new Map(notifications.map(n => [n.id, n]));

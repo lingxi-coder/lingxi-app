@@ -143,15 +143,17 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
   );
   const label = (notice: InboxNotice) => [notice.sourceLabel, kinds[notice.kind] ? t(kinds[notice.kind]!) : '',
     notice.result && results[notice.result] ? t(results[notice.result]!) : ''].filter(Boolean).join(' · ');
-  const row = (notice: InboxNotice) => (
-    <li key={notice.id}>
+  const row = (notice: InboxNotice, session?: NonNullable<typeof snapshot.sessions>[string]) => (
+    <li key={session ? notice.key : notice.id}>
       <button type="button" className="lx-notification-row" disabled={opening === notice.id} onClick={() => { void open(notice.id); }}>
         <span className="lx-notification-text">
           <strong>{notice.title}</strong>
-          <span>{label(notice)}</span>
+          <span>{[label(notice), ...(session?.pending ?? []).flatMap(kind =>
+            kind !== notice.kind && kinds[kind] ? [t(kinds[kind]!)] : [],
+          )].filter(Boolean).join(' · ')}</span>
         </span>
         <time dateTime={new Date(notice.lastActivityAt).toISOString()}>{date.format(notice.lastActivityAt)}</time>
-        {notice.seenAt === null ? <span className="lx-notification-dot" role="img" aria-label={t('notifications_unseen')} /> : null}
+        {(session?.unread ?? notice.seenAt === null) ? <span className="lx-notification-dot" role="img" aria-label={t('notifications_unseen')} /> : null}
       </button>
     </li>
   );
@@ -159,7 +161,9 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
   if (groupState.controller !== controller || groupState.items !== snapshot.items) {
     setGroups(reconcileGroups(controller, snapshot.items, groupState));
   }
+  const sessions = snapshot.sessions;
   const { groups } = groupState;
+  const seenSessions = new Set<string>();
   const cachedItem = cached && snapshot.items.find(notice => notice.id === cached.item.id &&
     notice.key === cached.item.key && notice.generation === cached.item.generation);
   return (
@@ -182,7 +186,13 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
           </p>
         ) : null}
         {groups.length ? <ul className="lx-notification-list">
-          {groups.map(group => <NotificationGroup key={group.key} items={group.items} locale={locale} row={row} />)}
+          {groups.map(group => {
+            const notice = group.items[0]!;
+            if (!sessions || notice.offerId) return <NotificationGroup key={group.key} items={group.items} locale={locale} row={notice => row(notice)} />;
+            if (seenSessions.has(notice.key)) return null;
+            seenSessions.add(notice.key);
+            return row(notice, sessions[notice.key] ?? { unread: false, pending: [] });
+          })}
         </ul> : null}
         {snapshot.hasMore ? <button className="lx-notification-more" type="button" disabled={snapshot.busy} onClick={() => { void controller.more(); }}>
           {t('tw_dsw_activity_more')}

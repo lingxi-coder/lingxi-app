@@ -673,7 +673,7 @@ test('signed-in local notifications are independently visible while cloud is blo
   assert.deepEqual((await service.request<NotificationPage>('owner', { action: 'notificationItems', ids: [local.id] })).items, [local]);
   release();
   assert.deepEqual(await request, { items: [local], next: null, localIds: [local.id], partialOffline: true });
-  assert.deepEqual(await service.request('owner', { action: 'notificationCount' }), { count: 1, localCount: 1, partialOffline: true });
+  assert.deepEqual(await service.request('owner', { action: 'notificationCount' }), { count: 1, localCount: 1, localSessions: { [local.key]: { unread: true, latestUnread: { key: local.id, lastActivityAt: local.lastActivityAt }, pending: ['input'] } }, cloudSessions: undefined, partialOffline: true });
   denied = true;
   await assert.rejects(service.request('owner', { action: 'notices' }), /INVALID_SESSION/);
   await assert.rejects(service.request('owner', { action: 'notificationCount' }), /INVALID_SESSION/);
@@ -681,6 +681,34 @@ test('signed-in local notifications are independently visible while cloud is blo
   await service.request('owner', { action: 'notificationSeen', ids: [local.id] });
   assert.equal((await service.notificationSnapshot('owner')).count, 0);
   await assert.rejects(service.localNotificationPage('another-user'), /INVALID_SESSION/);
+});
+
+test('desktop notification count de-duplicates a local session also present in the cloud tally', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-notification-union-'));
+  const now = Date.now(), uid = 'owner';
+  const history = new LocalNotifications(dir, now);
+  const local: InboxNotice = { id: 'a'.repeat(64), key, generation: 1, kind: 'reply',
+    through: 12, lastActivityAt: now, seenAt: null, title: 'Session', sourceLabel: '' };
+  history.record(JSON.stringify(uid), local, now);
+  history.close();
+  const other = 'assistant:other:separate';
+  const cloudSessions = {
+    [key]: { unseen: [{ key: 'b'.repeat(64), lastActivityAt: now - 1 }], pending: ['approval'] },
+    [other]: { unseen: [{ key: 'c'.repeat(64), lastActivityAt: now }], pending: [] },
+  };
+  const { service } = fixture(uid, [row('session')], dir, {
+    fetcher: async (_, init) => {
+      assert.deepEqual(JSON.parse(String(init?.body)), { action: 'notificationCount', includeSessions: true });
+      return Response.json({ count: 2, cloudSessions });
+    },
+  });
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  const tally = await service.request<import('../../../packages/inbox/contracts.js').NotificationCount>(
+    uid, { action: 'notificationCount' });
+  assert.equal(tally.count, 2);
+  assert.equal(tally.localCount, 1);
+  assert.deepEqual(tally.cloudSessions, cloudSessions);
+  assert.equal(tally.localSessions?.[key]?.latestUnread?.key, local.id);
 });
 
 test('SQLite retention rejects an evicted event across restart including same-time ordering', t => {
@@ -697,7 +725,8 @@ test('SQLite retention rejects an evicted event across restart including same-ti
   t.after(() => second.close());
   assert.equal(second.record(scope, event(1000), now), false);
   assert.equal(second.record(scope, event(1002), now), false);
-  assert.equal(second.count(scope, now), 1000);
+  assert.equal(second.page(scope, undefined, 1001, now).length, 1000);
+  assert.deepEqual(second.sessions(scope, now), new Map([[key, { key: event(0).id, lastActivityAt: now }]]));
   assert.deepEqual(second.trim(scope), []);
   assert.equal(second.record(JSON.stringify('another-user'), event(1000), now), true);
 });
@@ -767,11 +796,19 @@ test('Assistant keeps separate pending notices and sends only the retained priva
   const second = both.find(item => item.kind === 'input')!;
   assert.equal(both.find(item => item.id === first.id)?.seenAt, null);
   assert.ok(second.id !== first.id);
-  assert.equal((await service.notificationSnapshot(uid)).localCount, 2);
+  const snapshot = await service.notificationSnapshot(uid);
+  assert.equal(snapshot.localCount, 1);
+  assert.deepEqual(snapshot.localSessions[second.key], { unread: true, latestUnread: { key: second.id, lastActivityAt: second.lastActivityAt }, pending: ['approval', 'input'] });
+  await service.request(uid, { action: 'notificationSeen', ids: [first.id] });
+  assert.deepEqual((await service.notificationSnapshot(uid)).localSessions[second.key],
+    { unread: true, latestUnread: { key: second.id, lastActivityAt: second.lastActivityAt }, pending: ['approval', 'input'] });
   publish(3, [b]);
   const remaining = await until(rows => rows.find(item => item.id === first.id)?.result === 'processed');
   assert.equal(remaining.find(item => item.id === second.id)?.seenAt, null);
   assert.equal((await service.notificationSnapshot(uid)).localCount, 1);
+  await service.request(uid, { action: 'notificationSeen', ids: [second.id] });
+  assert.deepEqual((await service.notificationSnapshot(uid)).localSessions[second.key],
+    { unread: false, pending: ['input'] });
   await service.setSummarySync(uid, true);
   const upload = calls.find(command => command.action === 'assistantPublish');
   const bID = createHash('sha256').update(b.key).digest('hex');
@@ -779,7 +816,9 @@ test('Assistant keeps separate pending notices and sends only the retained priva
   assert.deepEqual(upload?.privateNoticeVersions, { pendingActionIds: [bID] });
   publish(4, []);
   await until(rows => rows.every(item => item.result === 'processed') && rows.length === 2);
-  assert.equal((await service.notificationSnapshot(uid)).localCount, 0);
+  const resolved = await service.notificationSnapshot(uid);
+  assert.equal(resolved.localCount, 0);
+  assert.deepEqual(resolved.localSessions[second.key], { unread: false, pending: [] });
 });
 
 test('local result notifications fence cutover history, preserve muted records and cancel popups after reading', async (t) => {
@@ -814,8 +853,9 @@ test('local result notifications fence cutover history, preserve muted records a
   assert.deepEqual(received, []);
   const { items } = await f.service.request<import('../../../packages/inbox/contracts.js').NotificationPage>(null, { action: 'notices' });
   assert.deepEqual(items.map(item => item.through), [14, 13]);
+  assert.equal((await f.service.notificationSnapshot(null)).count, 1);
   await f.service.request(null, { action: 'notificationSeen', ids: [items[0]!.id] });
-  assert.deepEqual(await f.service.request(null, { action: 'notificationCount' }), { count: 1 });
+  assert.equal((await f.service.request<{ count: number }>(null, { action: 'notificationCount' })).count, 0);
   assert.equal(f.service.allowsNotifications('session'), false);
 });
 

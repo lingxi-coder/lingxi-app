@@ -10,6 +10,7 @@ import {
   type InboxCursor,
   type InboxItem,
   type InboxNotice,
+  type NotificationCount,
   type InboxPage,
   type NotificationMutationResult,
   type NotificationPage,
@@ -353,10 +354,20 @@ export class InboxService {
   private emitNotificationSnapshot(snapshot: NotificationBadgeSnapshot) {
     if (!this.closed) this.events.emit('signal', { uid: this.uid, type: 'notifications', snapshot } satisfies InboxSignal);
   }
-  private localSnapshot(): NotificationBadgeSnapshot {
-    const localCount = this.localNotices.count(JSON.stringify(this.uid), Date.now());
+  private localSnapshot() {
+    const sessions = this.localNotices.sessions(JSON.stringify(this.uid), Date.now());
+    const localCount = [...sessions.values()].filter(Boolean).length;
+    const localSessions = Object.fromEntries([...sessions].map(([key, latestUnread]) => {
+      const entry = this.localSources?.get(key);
+      const pending = new Set(entry?.summary.pendingActions?.map(action => action.kind) ?? []);
+      if (entry?.item.state === 'waiting_for_approval') pending.add('approval');
+      if (entry?.item.state === 'waiting_for_input') pending.add('input');
+      return [key, { unread: Boolean(latestUnread), ...(latestUnread ? { latestUnread } : {}), pending: [
+        ...pending, ...(entry?.item.attentionKind === 'failure' ? ['failure'] : []),
+      ] }];
+    }));
     const cloud = this.notificationBadge;
-    return { count: (cloud?.count ?? 0) + localCount, localCount,
+    return { count: (cloud?.count ?? 0) + localCount, localCount, localSessions,
       ...(this.uid && !cloud ? { partialOffline: true } : {}),
       shards: { ...cloud?.shards, local: this.localShard } };
   }
@@ -457,6 +468,7 @@ export class InboxService {
       return;
     const now = Date.now();
     const scope = JSON.stringify(uid);
+    const sourcesChanged = this.localSources !== entries;
     this.ensureNoticeSources(scope, entries);
     const changes: BadgeChange[] = [];
     let due = Infinity, inserted = false;
@@ -469,7 +481,7 @@ export class InboxService {
         if (!actions) continue;
         const current = actions.map(action => localNotificationID(scope, key, 'action:' + action.id));
         for (const id of this.localNotices.resolvePending(scope, key, current, now))
-          changes.push({ id, state: 'seen', seenAt: now });
+          changes.push({ id, state: 'changed' });
       }
       for (const [key, row] of projection.local) {
         const signature = JSON.stringify([row.sourceRevision, row.sourceCursor, row.state, row.readThrough,
@@ -491,7 +503,7 @@ export class InboxService {
       }));
       if (actions && updated.has(key)) {
         for (const id of this.localNotices.resolvePending(scope, key, actions.map(action => action.id), now))
-          changes.push({ id, state: 'seen', seenAt: now });
+          changes.push({ id, state: 'changed' });
       }
       const failure =
         entry.item.attentionKind === 'failure' &&
@@ -552,6 +564,8 @@ export class InboxService {
     }
     if (inserted || this.nextExpiry <= now) this.nextExpiry = this.localNotices.nextExpiry();
     this.localNoticesChanged(changes);
+    if (!changes.length && (sourcesChanged || updated.size))
+      this.emitNotificationSnapshot(this.localSnapshot());
     due = Math.min(due, this.nextExpiry);
     if (Number.isFinite(due)) this.queueLocalAlerts(Math.min(2_147_483_647, Math.max(1, due - Date.now())));
   }
@@ -1026,7 +1040,7 @@ export class InboxService {
         }
         const localIds = local.map(item => item.id);
         if (c.action === 'notificationSeen') {
-          const changed = this.localNotices.seen(scope, localIds, now);
+          const changed = this.localNotices.seen(scope, local, now);
           this.localNoticesChanged(changed.map(id => ({ id, state: 'seen', seenAt: now })));
           const seen = local.map(item => ({ id: item.id, seenAt: item.seenAt ?? now }));
           if (uid && remote.length) {
@@ -1046,11 +1060,14 @@ export class InboxService {
         return { items: [...items, ...cloud.value.items], localIds: items.map(row => row.id),
           ...(cloud.offline ? { partialOffline: true } : {}) } as T;
       } else if (c.action === 'notificationCount') {
-        const cloud = await this.cloudResult(uid, epoch, c, { count: 0 });
+        const cloud = await this.cloudResult<NotificationCount>(uid, epoch, { ...c, includeSessions: true }, { count: 0 });
         this.check(uid, epoch);
         const snapshot = await this.notificationSnapshot(uid);
-        return { count: cloud.value.count + snapshot.localCount!, ...(uid ? { localCount: snapshot.localCount } : {}),
-          ...(cloud.offline ? { partialOffline: true } : {}) } as T;
+        const cloudSessions = uid ? cloud.value.cloudSessions : {};
+        const overlap = cloudSessions ? Object.entries(snapshot.localSessions)
+          .filter(([key, session]) => session.unread && cloudSessions[key]?.unseen.length).length : 0;
+        return { count: cloud.value.count + snapshot.localCount - overlap, localCount: snapshot.localCount,
+          localSessions: snapshot.localSessions, cloudSessions, ...(cloud.offline ? { partialOffline: true } : {}) } as T;
       } else {
         if (c.after && (!validNoticeId(c.after.key) || !ordinal(c.after.lastActivityAt))) throw new Error('INVALID_INPUT');
         const cloud = await this.cloudResult<NotificationPage>(uid, epoch, c, { items: [], next: null });

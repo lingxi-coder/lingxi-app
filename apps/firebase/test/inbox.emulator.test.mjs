@@ -1388,6 +1388,29 @@ test('overlapping Assistant actions keep exact pending history and process only 
   assert.equal(await unseen(), 1);
 });
 
+test('cloud notification sessions count a source once and keep seen actions pending', options, async () => {
+  const source = { sourceId: 'cloud_sessions', sourceSecret: 'a'.repeat(40) };
+  const sessionKey = 'assistant:cloud_sessions:session';
+  const a = { id: 'c'.repeat(64), kind: 'approval' }, b = { id: 'd'.repeat(64), kind: 'input' };
+  const publish = { action: 'assistantPublish', ...source, conversationId: 'session', generation: 1,
+    baseline: 0, sourceCursor: 0, previewKind: null, state: 'waiting_for_approval', sourceRevision: 1,
+    pendingActionRevision: 1, pendingActionCount: 2, pendingActions: [a, b], pendingActionAt: now, lastActivityAt: now };
+  await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
+  await store.execute('me', publish);
+  const summary = () => store.execute('me', { action: 'notificationCount', includeSessions: true });
+  const first = await summary();
+  assert.equal(first.count, 1);
+  assert.equal(first.cloudSessions[sessionKey].unseen.length, 2);
+  assert.deepEqual(new Set(first.cloudSessions[sessionKey].pending), new Set(['input', 'approval']));
+  await store.execute('me', { action: 'notificationSeen', ids: first.cloudSessions[sessionKey].unseen.map(x => x.key) });
+  const seen = await summary();
+  assert.equal(seen.count, 0);
+  assert.deepEqual(new Set(seen.cloudSessions[sessionKey].pending), new Set(['input', 'approval']));
+  await store.execute('me', { ...publish, state: 'idle', sourceRevision: 2, pendingActionRevision: 2,
+    pendingActionCount: 0, pendingActions: [] });
+  assert.deepEqual(await summary(), { count: 0, cloudSessions: {} });
+});
+
 test('an incomplete Assistant action sidecar preserves pending history, and an exact replay repairs only an unconfirmed revision', options, async () => {
   const source = { sourceId: 'action_sidecar', sourceSecret: 'a'.repeat(40) };
   const key = 'assistant:action_sidecar:session';

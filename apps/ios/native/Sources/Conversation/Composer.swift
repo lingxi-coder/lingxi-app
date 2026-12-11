@@ -747,6 +747,7 @@ struct Composer: View {
             && !isWaitingForSlashCatalog
             && !(streaming
                 && draft.split(whereSeparator: { $0.isWhitespace }).first?.lowercased() != "/compact"
+                && !SlashCommandMatcher.isGoalClear(draft)
                 && SideChatCommand.input(draft) == nil
                 && slashCommandsLoaded
                 && SlashCommandMatcher.exactCommand(

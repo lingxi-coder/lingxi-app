@@ -1,5 +1,6 @@
 import { isCompactTurnRejection } from './compactRejection';
 import { spawnResultAgentId } from '../components/transcriptAgentPlacement';
+import { isGoalClearCommand } from '../../shared/clientCommands.js';
 /**
  * Live-conversation reducer (M10 A1 — C3).
  *
@@ -330,8 +331,8 @@ export function appendUserPrompt(state: ConversationState, text: string, images:
   const trimmed = text.trim();
   if (!hasVisibleText(trimmed)) return state;
   const items = state.items.slice();
-  // A new user turn closes any previously-open streaming lines.
-  closeThinking(items, state.openThinkingIndex);
+  const keepStreaming = state.running && isGoalClearCommand(trimmed);
+  if (!keepStreaming) closeThinking(items, state.openThinkingIndex);
   items.push({
     type: 'narration',
     id: itemId(state.nextId),
@@ -347,8 +348,8 @@ export function appendUserPrompt(state: ConversationState, text: string, images:
   return {
     ...state,
     items,
-    openAssistantIndex: -1,
-    openThinkingIndex: -1,
+    openAssistantIndex: keepStreaming ? state.openAssistantIndex : -1,
+    openThinkingIndex: keepStreaming ? state.openThinkingIndex : -1,
     nextId: state.nextId + 1,
   };
 }
@@ -447,6 +448,15 @@ export function beginLocalSlashCommand(state: ConversationState, raw: string): C
   return {
     ...next, pendingSlashName: name, pendingSlashPrompt: null,
     pendingSlashWasRunning: state.running, commandResult: null,
+  };
+}
+
+export function applyGoalClearResult(state: ConversationState, raw: string, output: string, isError: boolean): ConversationState {
+  const next = isError ? state : appendUserPrompt(state, raw);
+  return {
+    ...next,
+    items: [...next.items, { type: 'command', id: itemId(next.nextId), name: '/goal', output, isError }],
+    nextId: next.nextId + 1,
   };
 }
 

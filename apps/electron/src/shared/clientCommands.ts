@@ -590,4 +590,11 @@ export const CLIENT_COMMAND_REMOTE_DISPOSITIONS = {
 } as const satisfies Record<ClientCommand['type'], RemoteCommandDisposition>;
 
 /** The slash commands a viewer may run (as the text of `prompt.send`). */
-export const REMOTE_SLASH_COMMANDS = ['/compact', '/model', '/effort', '/plan'] as const;
+export const REMOTE_SLASH_COMMANDS = ['/compact', '/model', '/effort', '/plan', '/goal'] as const;
+
+const GOAL_CLEAR_ALIASES = new Set(['clear', 'stop', 'off', 'reset', 'none', 'cancel']);
+
+export function isGoalClearCommand(raw: string): boolean {
+  const match = /^\/goal\s+(\S+)$/u.exec(raw.trim());
+  return match?.[1] !== undefined && GOAL_CLEAR_ALIASES.has(match[1].toLowerCase());
+}

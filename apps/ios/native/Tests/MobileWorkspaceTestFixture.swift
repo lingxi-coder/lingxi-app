@@ -97,11 +97,13 @@ final class MobileWorkspaceNativeTestFixture: @unchecked Sendable {
 
     func launchConfiguration(apiBase: String, model: String, sessionMode: SessionModeDto = .code,
                              initialSessionId: String? = nil, initialSessionTranscriptPath: String? = nil,
-                             schedulerController: Bool = false, projectCwd: String? = nil) throws -> IosEngineLaunchConfigFfi {
+                             schedulerController: Bool = false, projectCwd: String? = nil,
+                             providerConfig: IosProviderConfigFfi? = nil) throws -> IosEngineLaunchConfigFfi {
         try mobileWorkspaceTestLaunchConfiguration(sandboxRoot: sandboxRoot, apiBase: apiBase, model: model,
             sessionMode: sessionMode, initialSessionId: initialSessionId,
             initialSessionTranscriptPath: initialSessionTranscriptPath, schedulerController: schedulerController,
-            projectCwd: projectCwd ?? (schedulerController ? nil : guestCwd(sessionMode)))
+            projectCwd: projectCwd ?? (schedulerController ? nil : guestCwd(sessionMode)),
+            providerConfig: providerConfig)
     }
 
     @discardableResult
@@ -175,7 +177,8 @@ func mobileWorkspaceTestLaunchConfiguration(sandboxRoot: URL, apiBase: String, m
                                             initialSessionId: String? = nil,
                                             initialSessionTranscriptPath: String? = nil,
                                             schedulerController: Bool = false,
-                                            projectCwd: String? = nil) throws -> IosEngineLaunchConfigFfi {
+                                            projectCwd: String? = nil,
+                                            providerConfig: IosProviderConfigFfi? = nil) throws -> IosEngineLaunchConfigFfi {
     let directories = MobileUserStorage.directories(managedRoot: sandboxRoot.appendingPathComponent("runtime").path)
     return IosEngineLaunchConfigFfi(
         appVersion: nil, appAgentHost: false,
@@ -184,7 +187,7 @@ func mobileWorkspaceTestLaunchConfiguration(sandboxRoot: URL, apiBase: String, m
         apiBase: apiBase, model: model, sessionMode: sessionMode, initialSessionId: initialSessionId,
         initialSessionTranscriptPath: initialSessionTranscriptPath, schedulerController: schedulerController,
         visionDelegationEnabled: false, appSandboxRoot: sandboxRoot.path, projectCwd: projectCwd,
-        projectAdditionalDirectories: [], projectMountGrants: [], providerConfig: nil,
+        projectAdditionalDirectories: [], projectMountGrants: [], providerConfig: providerConfig,
         mobileLinux: try mobileWorkspaceTestConfiguration(sandboxRoot: sandboxRoot),
         physicalMemoryBytes: 0, hostEnvironment: nil)
 }

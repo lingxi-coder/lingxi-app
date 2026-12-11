@@ -5,6 +5,7 @@ import { prependRuntimeHistory } from './runtimeCenterState.js';
 import { desktopCommandIsShadowed } from './slashDispatch';
 import type { ProviderAccountsApi } from '../../shared/providerAccounts';
 import { COMPACT_DURING_TURN, isCompactTurnRejection } from './compactRejection';
+import { isGoalClearCommand } from '../../shared/clientCommands.js';
 import type { NativeRealtimeAudioCommand, NativeRealtimeAudioState } from '../../shared/realtimeAudio.js';
 import type {
   AudioOperationDto,
@@ -105,6 +106,7 @@ import {
   appendPendingUserPrompt,
   appendRemoteUserPrompt,
   appendUserPrompt,
+  applyGoalClearResult,
   beginCompaction,
   beginLocalSlashCommand,
   beginSlashCommand,
@@ -298,6 +300,7 @@ export function useBridge(): UseBridge {
   const sideQuestionTurns = useRef(new Map<string, Set<number>>());
   const nextSideQuestionTurn = useRef(Date.now());
   const slashCommandTerminals = useRef(new SlashCommandTerminalRegistry());
+  const goalClearTerminals = useRef(new SlashCommandTerminalRegistry());
   const cancellingRefs = useRef(new Map<string, { current: boolean }>());
   const cancellationTasks = useRef(new Map<string, { current: Promise<void> | null }>());
   const bootstrapRef = useRef<BootstrapState | null>(null);
@@ -933,8 +936,12 @@ export function useBridge(): UseBridge {
         if (activeSessionIdRef.current === sessionId) setError(COMPACT_DURING_TURN);
         return;
       }
+      if (goalClearTerminals.current.observe(sessionId, event)) return;
       slashCommandTerminals.current.observe(sessionId, event);
-      if (event.type === 'session_ended') slashCommandTerminals.current.clearSession(sessionId);
+      if (event.type === 'session_ended') {
+        slashCommandTerminals.current.clearSession(sessionId);
+        goalClearTerminals.current.clearSession(sessionId);
+      }
       // Side envelopes belong solely to the RAM-only side controller.
       if (event.type.startsWith('side_chat_')) return;
       const eventProjectPath = bootstrapRef.current?.runtimes.find((runtime) => runtime.sessionId === sessionId)?.projectPath
@@ -1214,6 +1221,7 @@ export function useBridge(): UseBridge {
         bootstrapRequest += 1;
         removedRuntimeIds.current.add(sessionId);
         slashCommandTerminals.current.clearSession(sessionId);
+        goalClearTerminals.current.clearSession(sessionId);
         setBootstrap((previous) => {
           if (!previous) return previous;
           const previousActiveSession = previous.activeSession ?? previous.settings.activeSession;
@@ -1398,6 +1406,7 @@ export function useBridge(): UseBridge {
       disposed = true;
       offEvent();
       slashCommandTerminals.current.clear();
+      goalClearTerminals.current.clear();
       offState();
       offPermission();
       offComputerAccess();
@@ -1589,6 +1598,25 @@ export function useBridge(): UseBridge {
     const sessionId = activeSessionIdRef.current;
     if (sessionLoadingRef.current || !host || !sessionId || !command.startsWith('/')) return false;
     const catalog = runtimeStatesRef.current.get(sessionId)?.desktop.slashCommands ?? [];
+    if (isGoalClearCommand(command) && !desktopCommandIsShadowed(command, catalog)) {
+      if (images.length) return false;
+      const turnId = ++nextSideQuestionTurn.current;
+      goalClearTerminals.current.register(sessionId, turnId, (result) => {
+        updateRuntime(sessionId, (state) => ({
+          ...state, conversation: applyGoalClearResult(state.conversation, command, result.display, result.isError),
+        }));
+        onTerminal?.(result);
+      });
+      try {
+        await host.command(sessionId, { type: 'run_slash_command', raw: command, images, turn_id: turnId });
+        return true;
+      } catch (cause) {
+        goalClearTerminals.current.observe(sessionId, {
+          type: 'slash_command_result', turn_id: turnId, display: messageFrom(cause), is_error: true,
+        });
+        return false;
+      }
+    }
     if (isSideQuestionCommand(command, catalog)) {
       const turnId = ++nextSideQuestionTurn.current;
       if (onTerminal) slashCommandTerminals.current.register(sessionId, turnId, onTerminal);

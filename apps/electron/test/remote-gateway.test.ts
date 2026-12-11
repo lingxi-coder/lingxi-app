@@ -678,6 +678,23 @@ test('a slash command from a viewer: the allowed few run as commands, the rest a
   assert.equal(runtime.callsOf('sendPrompt').length, 1);
 });
 
+test('remote Goal commands preserve their text and turn ID across retries', async () => {
+  const { f, runtime } = await attached({ turnIds: [21, 22, 23] });
+  const inputs = ['/goal ship café 🦀', '/goal', '/goal off'];
+  for (const [index, raw] of inputs.entries()) {
+    const turnId = 21 + index;
+    const input = { session_id: SESSION_A, text: raw, client_request_id: String(turnId) };
+    assert.deepEqual(await f.call('prompt.send', input), { turn_id: turnId });
+    assert.deepEqual(await f.call('prompt.send', input), { turn_id: turnId });
+    assert.deepEqual(runtime.callsOf('dispatchCommand')[index], [
+      { type: 'run_slash_command', raw, images: [], turn_id: turnId },
+      { origin: 'device', deviceName: 'Test phone' },
+    ]);
+  }
+  assert.equal(runtime.callsOf('dispatchCommand').length, inputs.length);
+  assert.equal(runtime.callsOf('sendPrompt').length, 0);
+});
+
 test('turn.cancel, controls and models.list reach the runtime; models are reference strings', async () => {
   const { f, runtime } = await attached();
   await f.call('turn.cancel', { session_id: SESSION_A, turn_id: 5 });

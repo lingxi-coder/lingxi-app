@@ -23,6 +23,7 @@ import { ComposerSlashArgumentHint } from './ComposerSlashArgumentHint';
 import { defaultNativeAudioSnapshot } from '../../shared/nativeAudio';
 import { SESSION_PICKER_EVENT, type SessionMetadataSelection, type SessionOpenSelection } from '../../shared/sessionWorkspace';
 import { composerGoalState } from './goalPresentation';
+import { isGoalClearCommand } from '../../shared/clientCommands.js';
 import { GoalStatus } from './GoalStatus';
 import { SessionStorageNotice } from './SessionStorageNotice';
 import { createPortal } from 'react-dom';
@@ -3090,7 +3091,9 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
       return;
     }
     const isSlashCommand = /^\/[^\s/]+(?:\s|$)/.test(slashCommand);
-    if (bridge.running && isSlashCommand && !isSideQuestionCommand(slashCommand, bridge.desktop.slashCommands)) {
+    const isGoalClear = isGoalClearCommand(slashCommand) && !desktopCommandIsShadowed(slashCommand, bridge.desktop.slashCommands);
+    if (bridge.running && isSlashCommand && !isGoalClear
+      && !isSideQuestionCommand(slashCommand, bridge.desktop.slashCommands)) {
       notifySendFailure(tr('desktop_chat_slash_wait'));
       return;
     }

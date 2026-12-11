@@ -1,6 +1,15 @@
 package com.lingxi.code.conversation
 
 class SlashCommandPresentationTest {
+    @org.junit.Test fun goalClearRecognizesOnlyNativeClearAliases() {
+        for (alias in listOf("clear", "STOP", "off", "reset", "none", "cancel")) {
+            org.junit.Assert.assertTrue(alias, isGoalClearCommand("\uFEFF/goal\u2002$alias\r"))
+        }
+        for (raw in listOf("/goal", "/goal clear now", "/Goal clear", "/goal\u0085clear")) {
+            org.junit.Assert.assertFalse(raw, isGoalClearCommand(raw))
+        }
+    }
+
     @org.junit.Test fun commandPlacementAndSuggestionsRespectRuntimeMetadata() {
         org.junit.Assert.assertFalse(slashCommandEchoesRequest("/usage"))
         org.junit.Assert.assertFalse(slashCommandEchoesRequest("/plan open"))

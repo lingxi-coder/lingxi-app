@@ -36,7 +36,9 @@ export function composerGoalState(items: readonly RunItem[]): { active: boolean;
     }
     if (
       item.type === 'narration'
-      && item.text.includes('Goal cleared after an unrecoverable error')
+      && (item.text.includes('Goal cleared after an unrecoverable error')
+        || item.text.startsWith('✔ Goal achieved (')
+        || item.text.startsWith("✘ Goal couldn't be achieved ("))
     ) active = false;
   }
   return { active, objective };

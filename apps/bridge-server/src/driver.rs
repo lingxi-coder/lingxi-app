@@ -116,6 +116,10 @@ impl orchestrator::prompt::mid_turn_input::MidTurnInputSource for MsgQueueMidTur
         Ok(())
     }
 
+    async fn has_queued_manual_goal(&self) -> bool {
+        self.queue.has_queued_manual_goal().await
+    }
+
     fn supports_goal_retries(&self) -> bool {
         true
     }

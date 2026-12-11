@@ -324,6 +324,27 @@ test('a real runtime: scheduled prompts are journaled as scheduled, slash comman
   await runtime.dispose();
 });
 
+test('a remote Goal clear forwards its exact display while the main turn stays active', async () => {
+  const { runtime, client } = connectedRuntime();
+  client.emitEvent({ type: 'session_resumed', session_id: SESSION_A, messages: [] });
+  const channel = new RecordingChannel();
+  const clock = newClock();
+  const attachment = new SessionAttachment({ runtime, channel, clock });
+  attachment.attach(undefined);
+  client.emitEvent({ type: 'turn_started', turn_id: 100 });
+  const commands = new RemoteCommands({ allowAlwaysAllow: () => false, echo: () => undefined, clock, randomTurnId: () => 101 });
+  await commands.promptSend(runtime, viewer(), { session_id: SESSION_A, text: '/goal clear', client_request_id: 'clear-goal' });
+  assert.deepEqual(client.sent.at(-1), { type: 'run_slash_command', raw: '/goal clear', images: [], turn_id: 101 });
+  const result = { type: 'slash_command_result', turn_id: 101, display: 'Goal cleared: finish café 🦀', is_error: false };
+  client.emitEvent(result);
+  clock.advance(LIVE_BATCH_MS);
+  const displays = channel.records().flatMap(({ record }) =>
+    record.type === 'event' && record.event.type === result.type ? [record.event] : []);
+  assert.deepEqual(displays, [result]);
+  assert.equal(runtime.turnActive, true);
+  attachment.close();
+});
+
 test('a real runtime: the first answer to a permission request wins, whichever side it is', async () => {
   const { runtime, client } = connectedRuntime();
   (runtime as any).activeTurn = true;

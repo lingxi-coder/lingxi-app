@@ -67,7 +67,7 @@ test('commands a viewer can send are a short list; shell, file and credential co
 });
 
 test('only a short list of slash commands may be run from a viewer', () => {
-  assert.deepEqual([...REMOTE_SLASH_COMMANDS], ['/compact', '/model', '/effort', '/plan']);
+  assert.deepEqual([...REMOTE_SLASH_COMMANDS], ['/compact', '/model', '/effort', '/plan', '/goal']);
 });
 
 test('the host decides which slash commands echo as a prompt exactly as the window does', () => {

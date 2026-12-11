@@ -210,7 +210,7 @@ object LinuxRuntimeBridge {
      * fresh staging directory. Activation remains owned by the Rust runtime,
      * which renames staged -> active atomically.
      */
-    private fun stageBundledRootfs(
+    internal fun stageBundledRootfs(
         context: Context,
         config: AndroidMobileLinuxConfigFfi,
     ) {

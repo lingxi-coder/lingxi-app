@@ -3120,6 +3120,19 @@ impl ChatWidget {
             return Some(ChatOutcome::Continue);
         }
         let input_units = input.string_units("")?;
+        if let Some(parsed) = command_api::parse_slash_command(&input) {
+            if parsed.name.string_at("") == Some("goal")
+                && self.bottom_pane.is_registry_command(&parsed.name)
+                && parsed
+                    .raw_args
+                    .string_units("")
+                    .is_some_and(|units| !units.is_empty())
+                && !command_api::builtins::is_goal_clear_command(&input)
+            {
+                self.invoked_slash = "/goal".to_owned();
+                return Some(self.dispatch_registry_slash(input));
+            }
+        }
         if let Ok(display_input) = String::from_utf16(&input_units) {
             if let Some((command, args)) = crate::command::resolve(&display_input) {
                 self.invoked_slash = display_input
@@ -5122,7 +5135,7 @@ impl ChatWidget {
                     })
                 });
                 match self.shell_expansion.clone() {
-                    Some(provider) if has_embedded => {
+                    Some(provider) if has_embedded && name != "goal" => {
                         let allowed: Vec<String> = handler
                             .allowed_tools()
                             .iter()

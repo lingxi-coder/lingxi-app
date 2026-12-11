@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { beginLocalSlashCommand, beginSlashCommand, failSlashCommand, emptyConversation, reduceEvent, reduceEventWithPendingFusion } from '../src/renderer/bridge/conversation';
+import { applyGoalClearResult, beginLocalSlashCommand, beginSlashCommand, failSlashCommand, emptyConversation, reduceEvent, reduceEventWithPendingFusion } from '../src/renderer/bridge/conversation';
 import {
   commandDefaultOpen,
   commandDiagnosticTone,
@@ -50,6 +50,21 @@ test('Fusion empty responses add no blank reply and do not release an existing t
   assert.equal(state.nextId, started.nextId);
   assert.equal(state.commandResult, null);
   assert.equal(state.running, true);
+});
+
+test('a local Goal clear displays its result without splitting the open model response', () => {
+  const started = reduceEvent(emptyConversation(), { type: 'turn_started', turn_id: 12 });
+  const streaming = reduceEvent(started, { type: 'text_delta', text: 'Before ' });
+  const cleared = applyGoalClearResult(streaming, '/goal off', 'Goal cleared: ship café 🦀', false);
+  assert.equal(cleared.running, true);
+  assert.equal(cleared.openAssistantIndex, streaming.openAssistantIndex);
+  const result = cleared.items.at(-1);
+  assert.equal(result?.type, 'command');
+  assert.equal(result?.type === 'command' && result.output, 'Goal cleared: ship café 🦀');
+  const continued = reduceEvent(cleared, { type: 'text_delta', text: 'after' });
+  const message = continued.items[streaming.openAssistantIndex];
+  assert.equal(message?.type === 'narration' && message.text, 'Before after');
+  assert.equal(continued.items.length, cleared.items.length);
 });
 
 test('a display command result stays outside the transcript', () => {

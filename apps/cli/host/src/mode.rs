@@ -87,6 +87,10 @@ impl orchestrator::prompt::mid_turn_input::MidTurnInputSource for TuiMsgQueueInp
         Ok(())
     }
 
+    async fn has_queued_manual_goal(&self) -> bool {
+        self.queue.has_queued_manual_goal().await
+    }
+
     fn supports_goal_retries(&self) -> bool {
         true
     }
@@ -1189,18 +1193,38 @@ async fn drain_teammate_prompts(
             if !orchestrator.claim_goal_proposal(&command.uuid).await {
                 continue;
             }
-            let Some(dispatcher) = pending_slashes.mod_dispatcher.get() else {
-                continue;
-            };
             let origin_kind = if command.source == msgqueue::QueueSource::TaskCompletion {
                 "task-notification"
             } else {
                 "auto-continuation"
             };
             mod_origin = Some(serde_json::json!({"kind":origin_kind}));
-            match dispatcher.dispatch(text.clone(), cancel.clone()).await {
+            let dispatch = if command.is_slash_command() {
+                let Some(dispatcher) = pending_slashes.mod_dispatcher.get() else {
+                    continue;
+                };
+                dispatcher.dispatch(text.clone(), cancel.clone()).await
+            } else {
+                lingxi_core::host::SlashDispatchResult::RunAsTurn {
+                    prompt: text.clone(),
+                }
+            };
+            match dispatch {
                 lingxi_core::host::SlashDispatchResult::RunAsTurn { prompt } => {
                     mod_prompt = Some(prompt);
+                }
+                lingxi_core::host::SlashDispatchResult::RunSkillAsTurn {
+                    command,
+                    body,
+                    hook_messages,
+                    skill,
+                } => {
+                    queued_inputs = Some(orchestrator::skill_prompt_inputs(
+                        command,
+                        body,
+                        hook_messages,
+                        skill,
+                    ));
                 }
                 lingxi_core::host::SlashDispatchResult::Handled { display } => {
                     let _ = turn_tx.send(tui::TurnEvent::SystemNotice {
@@ -1413,11 +1437,14 @@ async fn drain_teammate_prompts(
                 let turn_result = if let Some(inputs) = queued_inputs {
                     let runner = source_batch_runner
                         .expect("batch runner availability was checked before turn admission");
-                    orchestrator::native_user_message_source::with_source(
-                        orchestrator::native_user_message_source::human(),
-                        orchestrator::mod_prompt_origin::with_origin(
-                            origin,
-                            runner.run_prompt_batch(inputs, cancel, Box::new(|| {})),
+                    orchestrator::native_user_message_source::with_queued_turn_authority(
+                        in_human_turn,
+                        orchestrator::native_user_message_source::with_source(
+                            native_source,
+                            orchestrator::mod_prompt_origin::with_origin(
+                                origin,
+                                runner.run_prompt_batch(inputs, cancel, Box::new(|| {})),
+                            ),
                         ),
                     )
                     .await

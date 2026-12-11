@@ -343,6 +343,16 @@ internal fun isSlashCommandLine(raw: String): Boolean {
     return raw.getOrNull(index) == '/'
 }
 
+internal fun isGoalClearCommand(raw: String): Boolean {
+    val text = raw.trim { it.isJavascriptWhitespace() }
+    val boundary = text.indexOfFirst { it.isJavascriptWhitespace() }
+    if (boundary < 0 || text.substring(0, boundary) != "/goal") return false
+    return when (text.substring(boundary).trim { it.isJavascriptWhitespace() }.lowercase()) {
+        "clear", "stop", "off", "reset", "none", "cancel" -> true
+        else -> false
+    }
+}
+
 private fun Char.isJavascriptWhitespace(): Boolean =
     this == '\u0009' || this == '\u000A' || this == '\u000B' || this == '\u000C' ||
         this == '\u000D' || this == '\u0020' || this == '\u00A0' || this == '\uFEFF' ||

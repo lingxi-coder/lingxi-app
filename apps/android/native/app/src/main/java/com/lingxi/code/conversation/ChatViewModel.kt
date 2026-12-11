@@ -110,6 +110,7 @@ class ChatViewModel(
 ) : ViewModel() {
     private data class PendingSlash(val raw: String, val prompt: Message, val turnId: Long, val echoed: Boolean)
     private var pendingSlash: PendingSlash? = null
+    private val pendingGoalClears = mutableMapOf<ULong, Pair<String, String>>()
     private var settledSlashToken: Long? = null
     private var selectedModeWrite: Job? = null
     private var pendingReconnectRelease: String? = null
@@ -894,6 +895,20 @@ class ChatViewModel(
         if (event is ClientEvent.Error && isCompactTurnRejection(event.message.displayText())) {
             showCompactRejection()
             return
+        }
+        if (event is ClientEvent.SlashCommandResult) {
+            val request = event.turnId?.let(pendingGoalClears::remove)
+            if (request != null) {
+                val (session, raw) = request
+                val output = event.display.displayText()
+                _state.update { state ->
+                    if (state.session.id != session) state else state.copy(
+                        messages = state.messages + Message(role = Role.User, text = raw) +
+                            listOfNotNull(output.takeIf(String::isNotBlank)?.let { Message(role = Role.Ai, text = it) }),
+                    )
+                }
+                return
+            }
         }
         if (source is ExternalTurnConversationSource && event is ClientEvent.SlashCommandResult) {
             // A remote configuration command has no locally owned turn. Its result
@@ -2257,6 +2272,7 @@ class ChatViewModel(
         val previous = source
         reconnectGeneration = generation
         sourceGeneration++
+        pendingGoalClears.clear()
 
         abandonLocalTurn()?.cancel()
         explicitCancellation?.cancel()
@@ -2440,6 +2456,7 @@ class ChatViewModel(
         }
 
         sourceGeneration++
+        pendingGoalClears.clear()
         sourceBindingJob?.cancel()
         sideChats.release()
         source = replacement
@@ -3119,6 +3136,7 @@ class ChatViewModel(
         }
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
+        if (current.streaming && hasImages && isGoalClearCommand(text)) return false
         if (trimmed.split(Regex("\\s+"), limit = 2).first().equals("/compact", ignoreCase = true) && current.streaming) {
             showCompactRejection()
             return false
@@ -3186,6 +3204,29 @@ class ChatViewModel(
         if (!_state.value.sessionReady || _state.value.sessionTransitioning) { onNotAdmitted?.invoke(); return }
         if (explicitCancellation?.isActive == true) { onNotAdmitted?.invoke(); return }
         if (_state.value.compaction?.status == CompactionProgressStatus.Running) { onNotAdmitted?.invoke(); return }
+
+        if (_state.value.streaming && isGoalClearCommand(text) &&
+            (source is EngineConversationSource || source is RecoveringConversationSource)
+        ) {
+            val goalSource = source
+            val generation = sourceGeneration
+            val session = _state.value.session.id
+            val requestId = DurableConversationTurnIds.next().toULong()
+            pendingGoalClears[requestId] = session to trimmed
+            savedState?.set(KEY_DRAFT, "")
+            viewModelScope.launch {
+                try {
+                    goalSource.submitClientCommand(ClientCommand.RunSlashCommand(text.toClientTextDto(), emptyList(), requestId))
+                } catch (failure: Exception) {
+                    pendingGoalClears.remove(requestId)
+                    if (failure is CancellationException) throw failure
+                    if (source !== goalSource || sourceGeneration != generation || _state.value.session.id != session) return@launch
+                    reportHostError(failure.message ?: failure::class.simpleName.orEmpty())
+                    onNotAdmitted?.invoke()
+                }
+            }
+            return
+        }
 
         if (isManualCompactCommand(trimmed)) {
             if (images.isNotEmpty() || _state.value.streaming) { onNotAdmitted?.invoke(); return }

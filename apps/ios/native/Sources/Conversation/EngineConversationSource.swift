@@ -173,6 +173,7 @@ final class EngineConversationSource: ConversationSource {
     private var activeRunItemIndex: Int?
     /// Original user spelling for a slash command awaiting dispatch.
     private var pendingSlashRaw: String?
+    private var pendingGoalClears: [UInt64: String] = [:]
     private var pendingSlashPrompt: Message?
     private var testCommandSubmitter: ((ClientCommand) async throws -> Void)?
     private var testResumeSubmitter: ((String, String) async throws -> Void)?
@@ -966,6 +967,7 @@ final class EngineConversationSource: ConversationSource {
             }
         }
         sessionEpoch &+= 1
+        pendingGoalClears.removeAll()
         streamingIndex = nil
         streamingItemIndex = nil
         currentResponseMessageIDs = []
@@ -2629,6 +2631,26 @@ final class EngineConversationSource: ConversationSource {
         let currentOwner = canonicalSessionID(model.activeSessionId)
         if durableOwnerIsBlocked(currentOwner) { return nil }
         if model.streaming {
+            if !isBashInput && SlashCommandMatcher.isGoalClear(text) {
+                guard images.isEmpty else { return nil }
+                let id = nextTurnId
+                nextTurnId = id == UInt64.max ? 1 : id + 1
+                pendingGoalClears[id] = trimmed
+                do {
+                    try await submitCommand(.runSlashCommand(
+                        raw: ClientTextDto(codeUnits: sourceUnits), images: [], turnId: id
+                    ))
+                    guard sessionEpoch == admissionEpoch else { return nil }
+                    return ConversationTurnToken(clientTurnId: id, sessionEpoch: admissionEpoch)
+                } catch {
+                    guard sessionEpoch == admissionEpoch else { return nil }
+                    pendingGoalClears.removeValue(forKey: id)
+                    if !(error is CancellationError) {
+                        model.error = ConversationError(kind: .host, message: "\(error)")
+                    }
+                    return nil
+                }
+            }
             guard exactSlashCommand == nil, let token = activeConversationTurnToken else { return nil }
             await waitForNativeSubmission(turnID: token.clientTurnId, epoch: token.sessionEpoch)
             guard admissionEpoch == sessionEpoch, admissionGeneration == promptAdmissionGeneration,
@@ -4631,6 +4653,15 @@ final class EngineConversationSource: ConversationSource {
 
         case let .slashCommandResult(turnId, display, isError):
             let displayText = display.displayText
+            if let id = turnId, let raw = pendingGoalClears.removeValue(forKey: id) {
+                appendMessage(Message(role: .user, text: raw))
+                if !displayText.isEmpty {
+                    model.items.append(.commandOutput(ConversationCommandOutput(
+                        id: "slash-\(sessionEpoch)-\(id)", command: raw, text: displayText, isError: isError
+                    )))
+                }
+                return
+            }
             guard let token = activeConversationTurnToken,
                   turnId == nil || turnId == token.clientTurnId
             else { return }

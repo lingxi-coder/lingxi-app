@@ -2707,8 +2707,8 @@ async fn drain_main_thread(
             match command {
                 Some(cmd) => {
                     let goal_proposal = cmd.uuid.starts_with("goal-proposal:");
-                    if (cmd.source == QueueSource::PromptInput || goal_proposal)
-                        && cmd.is_slash_command()
+                    if goal_proposal
+                        || (cmd.source == QueueSource::PromptInput && cmd.is_slash_command())
                     {
                         let (generation, cancel) =
                             owned_turn.expect("claimed raw slash command owns a turn");
@@ -2736,14 +2736,26 @@ async fn drain_main_thread(
                             .as_ref()
                             .and_then(|payload| payload.trace_context.clone());
                         telemetry::otel::with_trace_context_future(trace_context.as_ref(), async {
-                            let turn = match mod_drain {
-                                Some(mod_drain) => {
-                                    dispatch_queued_bridge_slash(
-                                        raw, images, turn_id, generation, cancel, mod_drain,
-                                    )
-                                    .await
-                                }
-                                None => None,
+                            let turn = if goal_proposal && !cmd.is_slash_command() {
+                                Some(QueuedModTurn {
+                                    prompt: raw.clone(),
+                                    prompt_inputs: Some(vec![orchestrator::QueuedPromptInput {
+                                        text: raw,
+                                        ..Default::default()
+                                    }]),
+                                    as_user: false,
+                                    origin: serde_json::Value::Null,
+                                    generation,
+                                    cancel,
+                                    owns_generation: true,
+                                })
+                            } else if let Some(mod_drain) = mod_drain {
+                                dispatch_queued_bridge_slash(
+                                    raw, images, turn_id, generation, cancel, mod_drain,
+                                )
+                                .await
+                            } else {
+                                None
                             };
                             if let Some(mut turn) = turn {
                                 if let Some(origin) = goal_origin {
@@ -4541,6 +4553,46 @@ impl BridgeConnection {
 
                 let _handoff = self.turn_handoff.lock().await;
                 if self.turn_running.load(Ordering::SeqCst) {
+                    if let Some(router) = self
+                        .router
+                        .as_ref()
+                        .filter(|_| command_api::builtins::is_goal_clear_command(&raw_source))
+                    {
+                        // Goal clear retires the evaluator immediately and owns no turn.
+                        // Release the handoff before running the router or publishing events.
+                        drop(_handoff);
+                        if self.reject_if_policy_refused(turn_id).await {
+                            return;
+                        }
+                        let context = command_api::ModCommandRunContext {
+                            origin: serde_json::json!({"kind":"bridge"}),
+                            is_fullscreen: false,
+                            columns: 80,
+                        };
+                        let outcome = command_api::with_mod_command_context(
+                            context,
+                            router.dispatch_slash(raw_source, CancellationToken::new()),
+                        )
+                        .await;
+                        let (display, is_error) = match outcome.map(|outcome| outcome.result) {
+                            Some(lingxi_core::host::SlashDispatchResult::Handled { display }) => {
+                                (display, false)
+                            }
+                            Some(lingxi_core::host::SlashDispatchResult::Failed { diagnostic }) => {
+                                (crate::router::slash_failure_display(&diagnostic), true)
+                            }
+                            _ => ("Goal clear was not handled".into(), true),
+                        };
+                        self.unscoped_event_sink()
+                            .emit(ClientEvent::SlashCommandResult {
+                                turn_id,
+                                display: ClientTextDto::from_projection(&display)
+                                    .expect("slash display is a root string"),
+                                is_error,
+                            })
+                            .await;
+                        return;
+                    }
                     let requires_idle_turn = match self.router.as_ref() {
                         Some(router) => router.requires_idle_turn_for_slash(&raw_source).await,
                         None => false,
@@ -7296,14 +7348,18 @@ mod tests {
             }
         }
 
-        for (origin, expected_kind) in [
+        for (origin, expected_kind, queued_text, model_text) in [
             (
                 lingxi_core::session::GoalOrigin::ProposalDirect,
                 "task-notification",
+                "/goal tests pass",
+                "native goal kickoff",
             ),
             (
                 lingxi_core::session::GoalOrigin::ProposalApproved,
                 "auto-continuation",
+                "Goal set: tests pass",
+                "Goal set: tests pass",
             ),
         ] {
             let recorded = Arc::new(GoalDriver {
@@ -7326,7 +7382,7 @@ mod tests {
                 .queue
                 .enqueue_goal_proposal(
                     id.clone(),
-                    "/goal tests pass".into(),
+                    queued_text.into(),
                     origin,
                     cancel.clone(),
                 )
@@ -7356,7 +7412,7 @@ mod tests {
             assert_eq!(*authority, Some(false));
             assert_eq!(inputs.len(), 1);
             assert!(!inputs[0].is_meta, "the confirmed kickoff remains visible");
-            assert_eq!(inputs[0].text.string_at(""), Some("native goal kickoff"));
+            assert_eq!(inputs[0].text.string_at(""), Some(model_text));
             assert_eq!(
                 inputs[0]
                     .message_origin
@@ -7479,6 +7535,33 @@ mod tests {
             "claim-time dispatch receives the original raw slash source"
         );
         connection.turn_running.store(false, Ordering::SeqCst);
+    }
+
+    #[tokio::test]
+    async fn busy_goal_clear_dispatches_without_taking_the_active_turn() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(StdMutex::new(None));
+        let router = Arc::new(CountingSlashRouter {
+            calls: calls.clone(),
+            raw: seen.clone(),
+        });
+        let gate = Arc::new(AdapterPermissionGate::new(Arc::new(NoopPermissionSink)));
+        let connection = BridgeConnection::new()
+            .bind(gate, Arc::new(NoTurn))
+            .bind_router(router);
+        connection.turn_running.store(true, Ordering::SeqCst);
+        let raw: Utf16JsonProjection = "/goal CLEAR".into();
+        connection
+            .dispatch(ClientCommand::RunSlashCommand {
+                raw: ClientTextDto::from_projection(&raw).unwrap(),
+                images: Vec::new(),
+                turn_id: Some(77),
+            })
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(seen.lock().unwrap().as_ref(), Some(&raw));
+        assert!(connection.queue.snapshot().await.is_empty());
+        assert!(connection.turn_running.load(Ordering::SeqCst));
     }
 
     struct BlockingHandledSlashRouter {

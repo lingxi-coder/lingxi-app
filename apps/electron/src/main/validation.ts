@@ -15,7 +15,7 @@ import type {
 } from '@lingxi/bridge-client';
 import { validateNativeUiControlRequest, validateUiClientOperation } from '@lingxi/bridge-client';
 import { detectImageMediaType, isSupportedImageMediaType, MAX_IMAGE_ATTACHMENTS, MAX_IMAGE_BYTES } from '../shared/imageInput.js';
-import { ALLOWED_CLIENT_COMMAND_TYPES, ALLOWED_REFRESH_LISTING_KINDS } from '../shared/clientCommands.js';
+import { ALLOWED_CLIENT_COMMAND_TYPES, ALLOWED_REFRESH_LISTING_KINDS, isGoalClearCommand } from '../shared/clientCommands.js';
 import { isBase64 } from '../shared/base64.js';
 import { isPermissionModeId } from '../shared/permission.js';
 
@@ -643,7 +643,7 @@ export function assertCommandAllowedDuringTurn(command: ClientCommand, turnActiv
     turnActive
     && (
       command.type === 'set_fast_mode'
-      || (command.type === 'run_slash_command' && !/^\/btw(?:\s|$)/.test(command.raw))
+      || (command.type === 'run_slash_command' && !/^\/btw(?:\s|$)/.test(command.raw) && !isGoalClearCommand(command.raw))
       || command.type === 'force_compact'
       || command.type === 'new_session'
       || command.type === 'resume_session'

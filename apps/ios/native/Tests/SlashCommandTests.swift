@@ -644,6 +644,41 @@ import XCTest
             XCTAssertEqual(source.model.turnCompletion?.outcome, .completed)
         }
 
+        func testGoalClearReturnsDuringStreamingWithoutSettlingTheMainTurn() async throws {
+            let source = makeSource()
+            source.model.activeSessionId = "session-a"
+            source.applyForTesting(.slashCommandCatalog(commands: [
+                command(name: "goal", description: "Set a session goal"),
+                command(name: "review", description: "Review")
+            ]))
+            var submitted: [ClientCommand] = []
+            source.setCommandSubmitterForTesting { submitted.append($0) }
+
+            let mainSubmission = await source.send("/review")
+            let main = try XCTUnwrap(mainSubmission)
+            await flushTasks()
+            source.applyForTesting(.turnStarted(turnId: main.clientTurnId))
+            let raw = "/goal\u{2002}OFF"
+            let clearSubmission = await source.send(raw)
+            let clear = try XCTUnwrap(clearSubmission)
+            XCTAssertNotEqual(main, clear)
+            guard case let .runSlashCommand(text, images, turnID) = try XCTUnwrap(submitted.last) else {
+                return XCTFail("expected an independent slash command")
+            }
+            XCTAssertEqual(text.codeUnits, Array(raw.utf16))
+            XCTAssertTrue(images.isEmpty)
+            XCTAssertEqual(turnID, clear.clientTurnId)
+            source.applyForTesting(.slashCommandResult(
+                turnId: clear.clientTurnId, display: "Goal cleared: ship café 🦀".clientTextDto, isError: false
+            ))
+            XCTAssertTrue(source.model.streaming)
+            XCTAssertEqual(source.model.activeTurnToken, main)
+            XCTAssertTrue(source.model.items.contains { item in
+                guard case let .commandOutput(output) = item else { return false }
+                return output.text == "Goal cleared: ship café 🦀"
+            })
+        }
+
         func testSelectedSlashCommandSendsOriginalUtf16Identity() async throws {
             let source = makeSource()
             source.model.activeSessionId = "session-a"

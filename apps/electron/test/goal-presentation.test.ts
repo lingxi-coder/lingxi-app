@@ -15,6 +15,9 @@ test('goal state follows delivery, rejection, replacement, and clearing', () => 
   assert.deepEqual(composerGoalState([user('/goal first'), user('/goal second')]), { active: true, objective: 'second' });
   assert.equal(composerGoalState([user('/goal ship'), result('Only available in trusted workspaces', true)]).active, false);
   assert.equal(composerGoalState([user('/goal ship'), result('Goal cleared: ship')]).active, false);
+  for (const text of ['✔ Goal achieved (0s · 1 turn · 48 tokens)', "✘ Goal couldn't be achieved (0s · 1 turn · 48 tokens)"]) {
+    assert.equal(composerGoalState([user('/goal ship'), { type: 'narration', id: 'notice', role: 'assistant', text }]).active, false);
+  }
   assert.equal(composerGoalState([result('Goal active: ship (2 turns)\nLast check: Still working')]).objective, 'ship');
 });
 

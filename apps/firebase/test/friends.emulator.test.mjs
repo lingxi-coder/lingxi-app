@@ -7,6 +7,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { z } from 'zod';
+import { backfillHandleGrams } from '../scripts/friends-backfill-handle-grams.mjs';
 import { FRIEND_LIMIT, INCOMING_LIMIT, FriendsStore, LOOKUP_LIMIT, LOOKUP_WINDOW_MS, OFFER_GRACE_MS, OFFER_LIMIT, OFFER_TTL_MS, OUTGOING_LIMIT, friendNotifier, pairKey, pairTeamId } from '../src/friends.mjs';
 import { PAIR_CONVERSATION_ID, TEAM_MEMBER_LIMIT, TeamsStore, USER_TEAM_LIMIT, createTeamsHandler } from '../src/teams.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
@@ -40,7 +41,7 @@ beforeEach(async () => {
     if (!found) throw Object.assign(new Error('There is no user record'), { code: 'auth/user-not-found' });
     return found;
   } };
-  friends = new FriendsStore(db, () => now, { auth, notify: async event => { events.push(event); } });
+  friends = new FriendsStore(db, () => now, { auth, useHandleGrams: true, notify: async event => { events.push(event); } });
   teams = new TeamsStore(db, () => now); messages = new TeamMessagesStore(db, () => now);
 });
 after(async () => { await environment?.cleanup(); await db?.terminate(); if (app) await deleteApp(app); });
@@ -183,6 +184,40 @@ test('username search ranks the exact match and only discovers opted-in, unblock
   assert.deepEqual(await search('ake'), []);
   assert.deepEqual(await search('maker'), ['maker']);
   await assert.rejects(act(alice, { action: 'searchHandles', query: '.*' }), z.ZodError);
+});
+
+test('backfill restores legacy substring results and handles repeated grams, renames and opt-outs', options, async () => {
+  const handle = 'banan_anaan';
+  await act(bob, { action: 'profile', handle, findByHandlePart: true });
+  const legacy = new FriendsStore(db, () => now);
+  const shard = db.doc('friendHandleGrams/ana/postings_ana/banan_anaan');
+  assert.deepEqual((await shard.get()).get('interiorParts'), ['ana', 'anan', 'anan_', 'anan_a', 'anan_an', 'anan_ana', 'anan_anaa', 'anan_anaan', 'anaa', 'anaan']);
+  // An old profile has the legacy index but none of the new shard entries.
+  await shard.delete();
+  const search = (store, query) => store.execute(alice, { action: 'searchHandles', query }).then(response => response.results.map(value => value.handle));
+  assert.deepEqual(await search(legacy, 'anaan'), [handle]);
+  assert.deepEqual(await search(friends, 'anaan'), []);
+  assert.deepEqual(await backfillHandleGrams(db, { apply: false }), { scanned: 1, indexed: 0 });
+  assert.equal((await shard.get()).exists, false);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await backfillHandleGrams(db, { apply: true }), { scanned: 1, indexed: 1 });
+    assert.deepEqual(await search(friends, 'anaan'), [handle]);
+  }
+  await act(bob, { action: 'profile', handle: 'cana_berry' });
+  assert.deepEqual(await search(friends, 'anaan'), []);
+  assert.equal((await shard.get()).exists, false);
+  const renamed = db.doc('friendHandleGrams/ana/postings_ana/cana_berry');
+  assert.equal((await renamed.get()).exists, true);
+  assert.deepEqual(await search(friends, 'ana_'), ['cana_berry']);
+  await act(bob, { action: 'profile', findByHandlePart: false });
+  assert.equal((await renamed.get()).exists, false);
+  assert.deepEqual(await search(friends, 'ana_'), []);
+  assert.deepEqual(await search(friends, 'cana_berry'), ['cana_berry']);
+  await act(carol, { action: 'profile', handle: 'abc_abcx', findByHandlePart: true });
+  const overlapping = await data('friendHandleGrams/abc/postings_abc/abc_abcx');
+  assert.deepEqual(overlapping.interiorParts, ['abcx']);
+  assert.deepEqual(await search(friends, 'abc'), ['abc_abcx']);
+  assert.deepEqual(await search(friends, 'abcx'), ['abc_abcx']);
 });
 
 test('exact and prefix username search can accept a current incoming friend request', options, async () => {

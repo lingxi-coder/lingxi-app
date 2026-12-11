@@ -96,6 +96,7 @@ export const pushApi = onRequest({ region: 'us-central1', minInstances: 0, maxIn
 const teamsDb = getFirestore(app);
 const notificationsStartAt = notificationStartTime(process.env.NOTIFICATIONS_START_AT);
 const friendsStore = new FriendsStore(teamsDb, Date.now, { auth: getAuth(app),
+  useHandleGrams: process.env.FRIEND_HANDLE_GRAMS_READY === 'true',
   notificationsStartAt,
   notify: friendNotifier({ db: teamsDb, pushStore, messaging: getMessaging(app) }) });
 

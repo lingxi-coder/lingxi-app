@@ -1,7 +1,8 @@
 import { hasTeamDuty } from './team-duties.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { FieldValue, Filter } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, Filter } from 'firebase-admin/firestore';
 import { z } from 'zod';
+import { handleGramEntries, writeHandleGrams } from './friend-handle-index.mjs';
 import { FRIEND_COPY, sendFriendPush } from './push.mjs';
 import { TEAM_MEMBER_LIMIT, TeamsError, admitMember, createPairTeam, displayName, endTeam } from './teams.mjs';
 import { deleteExpiredSnapshots } from './firestore-expiry.mjs';
@@ -61,6 +62,7 @@ const HANDLE_CANDIDATE_LIMIT = 25;
 const HANDLE_SUBSTRING_RESERVE = 8;
 const HANDLE_RESULT_LIMIT = 10;
 const HANDLE_BATCH_SIZE = 12;
+const handleIndexUnavailable = error => [4, 8, 9, 13, 14].includes(error?.code);
 
 // Handles are capped at 24 ASCII characters. At most 253 distinct substrings
 // make exact substring matching a single bounded Firestore index lookup.
@@ -111,8 +113,8 @@ const view = (owner, p, value) => ({ uid: owner, displayName: p.displayName, ...
  * so every transition that changes it commits the team, both `users/{uid}/friends` cards and `friendships/{pairKey}`
  * in one transaction. The friendship document serializes everything between two users. */
 export class FriendsStore {
-  constructor(db, clock = Date.now, { auth, notify, notificationsStartAt = 0 } = {}) {
-    Object.assign(this, { db, clock, auth, notify, notificationsStartAt });
+  constructor(db, clock = Date.now, { auth, notify, notificationsStartAt = 0, useHandleGrams = false } = {}) {
+    Object.assign(this, { db, clock, auth, notify, notificationsStartAt, useHandleGrams });
   }
   profileRef(owner) { return this.db.doc(`profiles/${owner}`); }
   friendRef(owner, peer) { return this.db.doc(`users/${owner}/friends/${peer}`); }
@@ -185,6 +187,8 @@ export class FriendsStore {
       }
       if (next.findByHandlePart !== current?.findByHandlePart || (next.findByHandlePart && next.handleLower !== current?.handleLower)) {
         const index = this.db.doc(`friendHandleSearch/${user.uid}`);
+        writeHandleGrams(this.db, tx, user.uid, current?.findByHandlePart ? current.handleLower : undefined,
+          next.findByHandlePart ? next.handleLower : undefined);
         if (next.findByHandlePart) tx.set(index, { handleLower: next.handleLower, parts: handleParts(next.handleLower) });
         else if (current?.findByHandlePart) tx.delete(index);
       }
@@ -267,19 +271,25 @@ export class FriendsStore {
     await this.take(user.uid, 'handleSearch');
     const lower = query.toLowerCase();
     const upper = `${lower}\uf8ff`;
-    const index = this.db.collection('friendHandleSearch');
-    const ordered = index.orderBy('handleLower').select('handleLower');
-    const substring = ordered.where('parts', 'array-contains', lower).where(Filter.or(
-      Filter.where('handleLower', '<', lower),
-      Filter.where('handleLower', '>=', upper),
-    ));
+    let ordered, substring;
+    if (this.useHandleGrams) {
+      ordered = handleGramEntries(this.db, lower.slice(0, 3)).orderBy(FieldPath.documentId()).select('uid');
+      // Postings contain only interior matches. This needs one array index scan,
+      // with no range disjunction over the handle.
+      substring = ordered.where('interiorParts', 'array-contains', lower);
+    } else {
+      // Until the backfill is complete, the global index still covers older profiles.
+      ordered = this.db.collection('friendHandleSearch').orderBy('handleLower').select('handleLower');
+      substring = ordered.where('parts', 'array-contains', lower).where(Filter.or(
+        Filter.where('handleLower', '<', lower),
+        Filter.where('handleLower', '>=', upper),
+      ));
+    }
     const prefix = ordered.startAt(lower).endBefore(upper);
-    const [exact, prefixes] = await Promise.allSettled([
-      this.handleRef(lower).get(),
-      prefix.limit(HANDLE_BATCH_SIZE - 1).get(),
-    ]);
-    if (exact.status === 'rejected') throw exact.reason;
-    const exactUid = exact.value.data()?.uid;
+    const prefixSize = HANDLE_BATCH_SIZE - 1;
+    const settlePage = promise => promise.then(value => ({ value }), error => ({ error }));
+    const legacyPrefix = this.useHandleGrams ? undefined : settlePage(prefix.limit(prefixSize).get());
+    const exactUid = (await this.handleRef(lower).get()).data()?.uid;
     const seen = new Set([user.uid, exactUid]);
     const results = [];
     let remaining = HANDLE_CANDIDATE_LIMIT;
@@ -302,39 +312,72 @@ export class FriendsStore {
       }
     };
 
-    const scan = async (query, page, exactCandidate) => {
-      let size = page ? HANDLE_BATCH_SIZE - 1 : Math.min(HANDLE_BATCH_SIZE, remaining, HANDLE_RESULT_LIMIT - results.length + 2);
+    const candidateOf = doc => this.useHandleGrams
+      ? { uid: doc.get('uid'), handleLower: doc.id }
+      : { uid: doc.id, handleLower: doc.get('handleLower') };
+    const addCandidates = (docs, candidates) => {
+      for (const doc of docs) {
+        const candidate = candidateOf(doc);
+        if (seen.has(candidate.uid)) continue;
+        seen.add(candidate.uid);
+        candidates.push(candidate);
+      }
+    };
+    const scan = async (query, initialPage, size, candidates = []) => {
       while (remaining > 0 && results.length < HANDLE_RESULT_LIMIT) {
-        const { docs } = page ?? await query.limit(size).get();
-        const candidates = exactCandidate ? [exactCandidate] : [];
-        exactCandidate = undefined;
-        for (const doc of docs) {
-          if (seen.has(doc.id)) continue;
-          seen.add(doc.id);
-          candidates.push({ uid: doc.id, handleLower: doc.data().handleLower });
-        }
-        remaining -= docs.length;
+        const { docs } = initialPage ?? await query.limit(size).get();
+        const bounded = docs.slice(0, size);
+        addCandidates(bounded, candidates);
+        remaining -= bounded.length;
         await collect(candidates);
-        if (docs.length < size || remaining <= 0 || results.length >= HANDLE_RESULT_LIMIT) break;
-        query = query.startAfter(docs.at(-1));
-        page = undefined;
+        if (bounded.length < size || remaining <= 0 || results.length >= HANDLE_RESULT_LIMIT) break;
+        query = query.startAfter(bounded.at(-1));
+        initialPage = undefined;
+        candidates = [];
         size = Math.min(HANDLE_BATCH_SIZE, remaining, HANDLE_RESULT_LIMIT - results.length);
       }
     };
 
-    const exactCandidate = exactUid && exactUid !== user.uid ? { uid: exactUid, handleLower: lower, exact: true } : undefined;
-    if (prefixes.status === 'rejected') {
-      await collect(exactCandidate ? [exactCandidate] : []);
-      if (!results.length) throw prefixes.reason;
+    const exactCandidates = exactUid && exactUid !== user.uid ? [{ uid: exactUid, handleLower: lower, exact: true }] : [];
+    if (this.useHandleGrams && exactUid) {
+      // Full handles rarely have many other matches. One query can fetch the
+      // complete ranked set when it fits on the first page.
+      const page = await settlePage(ordered.where('parts', 'array-contains', lower).limit(HANDLE_RESULT_LIMIT + 1).get());
+      if ('error' in page) {
+        if (!handleIndexUnavailable(page.error)) throw page.error;
+      } else if (page.value.docs.length <= HANDLE_RESULT_LIMIT) {
+        const { docs } = page.value;
+        addCandidates(docs.filter(doc => doc.id.startsWith(lower)), exactCandidates);
+        addCandidates(docs.filter(doc => !doc.id.startsWith(lower)), exactCandidates);
+        await collect(exactCandidates);
+        return { results };
+      }
+    }
+
+    const prefixPage = legacyPrefix ?? settlePage(prefix.limit(prefixSize).get());
+    // The short prefixes commonly fill the page by themselves. Larger queries
+    // can overlap the two independent index reads without changing their rank.
+    const substringPage = this.useHandleGrams && lower.length > 3
+      ? settlePage(substring.limit(HANDLE_BATCH_SIZE).get())
+      : undefined;
+    const prefixes = await prefixPage;
+    if ('error' in prefixes) {
+      await collect(exactCandidates);
+      if (!results.length) throw prefixes.error;
       return { results };
     }
-    await scan(prefix, prefixes.value, exactCandidate);
+    await scan(prefix, prefixes.value, prefixSize, exactCandidates);
     // A dense prefix window must leave room to look for visible substring matches.
     remaining = Math.max(remaining, HANDLE_SUBSTRING_RESERVE);
-    try { await scan(substring); }
-    catch (error) {
-      // Preserve already verified matches when the secondary index is unavailable.
-      if (!results.length || ![4, 8, 9, 13, 14].includes(error.code)) throw error;
+    if (results.length < HANDLE_RESULT_LIMIT) {
+      try {
+        const first = await substringPage;
+        if (first && 'error' in first) throw first.error;
+        await scan(substring, first?.value, Math.min(HANDLE_BATCH_SIZE, remaining, HANDLE_RESULT_LIMIT - results.length + 2));
+      } catch (error) {
+        // Preserve already verified matches when the secondary index is unavailable.
+        if (!results.length || !handleIndexUnavailable(error)) throw error;
+      }
     }
     return { results };
   }

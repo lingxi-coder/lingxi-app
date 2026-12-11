@@ -193,9 +193,12 @@ const PAGE_BLOCK_STATUSES: readonly PageBlockStatusDto[] = ['pending', 'ready', 
 
 function conversationMessage(value: unknown): MessageDto {
   const input = object(value, 'session agent message');
-  exactKeys(input, ['transcript_uuid', 'role', 'blocks', 'images', 'loop_wakeup', 'visualization_context', 'sent_at_ms'], 'session agent message');
+  exactKeys(input, ['transcript_uuid', 'role', 'blocks', 'images', 'loop_wakeup', 'visualization_context', 'sent_at_ms', 'skill_name'], 'session agent message');
   if (input['transcript_uuid'] !== undefined && input['transcript_uuid'] !== null) {
     string(input['transcript_uuid'], 'session agent transcript UUID');
+  }
+  if (input['skill_name'] !== undefined && input['skill_name'] !== null) {
+    string(input['skill_name'], 'session agent skill name');
   }
   string(input['role'], 'session agent message role');
   if (input['sent_at_ms'] !== undefined && input['sent_at_ms'] !== null
@@ -1724,9 +1727,13 @@ export function validateRuntimeSnapshot(value: unknown): ClientEvent[] {
         for (const value of event['agents']) {
           const agent = object(value, 'session agent');
           exactKeys(agent, ['agent_id', 'name', 'agent_type', 'model', 'model_profile', 'status',
-            'latest_activity', 'updated_at_ms'], 'session agent');
+            'latest_activity', 'updated_at_ms', 'report_delivery'], 'session agent');
           string(agent['agent_id'], 'agent id');
           string(agent['status'], 'agent status');
+          const delivery = agent['report_delivery'];
+          if (delivery !== undefined && !['delivered', 'flagged', 'withheld', 'pending'].some(status => status === delivery)) {
+            throw new Error('invalid agent report delivery');
+          }
           for (const key of ['name', 'agent_type']) {
             if (typeof agent[key] !== 'string') throw new Error(`invalid agent ${key}`);
           }

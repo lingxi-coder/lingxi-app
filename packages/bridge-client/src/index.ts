@@ -13,6 +13,7 @@ export * from './workspace.js';
 export { versionCompatible } from './version.js';
 export {
   BridgeClient,
+  BridgeEventValidationError,
   SessionMetadataUnconfirmedError,
   type BridgeClientOptions,
   type BridgeClientEvents,

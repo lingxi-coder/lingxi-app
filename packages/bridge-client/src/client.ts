@@ -110,6 +110,14 @@ export class SessionMetadataUnconfirmedError extends Error {
   }
 }
 
+/** An inbound event was rejected before delivery to any consumer. */
+export class BridgeEventValidationError extends Error {
+  constructor(readonly eventType: string | undefined, cause: unknown) {
+    super(`bridge: invalid inbound client event (${cause instanceof Error ? cause.message : String(cause)})`, { cause });
+    this.name = 'BridgeEventValidationError';
+  }
+}
+
 function mediaServiceError(error: MediaErrorDto): Error {
   const result = new Error(`${error.kind}: ${error.message}`);
   result.name = `MediaServiceError:${error.kind}`;
@@ -954,9 +962,18 @@ export class BridgeClient extends EventEmitter {
     }
 
     switch (frame.type) {
-      case 'event':
+      case 'event': {
+        let event: ClientEvent;
         try {
-          const event = validateClientEvent(frame.payload);
+          event = validateClientEvent(frame.payload);
+        } catch (error) {
+          const eventType = frame.payload?.type;
+          this.emit('error', new BridgeEventValidationError(
+            typeof eventType === 'string' ? eventType : undefined, error,
+          ));
+          break;
+        }
+        try {
           if (event.type === 'media_service_response') {
             this.acceptMediaServiceResponse(event.response);
             break;
@@ -976,9 +993,10 @@ export class BridgeClient extends EventEmitter {
           this.pushEvent(event);
           this.emit('event', event);
         } catch (error) {
-          this.emit('error', new Error(`bridge: invalid inbound client event (${error instanceof Error ? error.message : String(error)})`));
+          this.emit('error', new Error(`bridge: inbound client event handler failed (${error instanceof Error ? error.message : String(error)})`, { cause: error }));
         }
         break;
+      }
       case 'permission_request':
         this.emit('permission', frame.payload);
         break;

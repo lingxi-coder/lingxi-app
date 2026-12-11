@@ -1007,6 +1007,7 @@ function validateCommand(name: string, v: unknown): void {
       assert.ok(isBool(o['configured']));
       break;
     case 'decision_response':
+    case 'data_response':
       exactObjectKeys(o, ['type', 'request_id', 'result_json']);
       assert.ok(isString(o['request_id']) && isString(o['result_json']));
       break;
@@ -1612,7 +1613,14 @@ function validateEvent(name: string, v: unknown): void {
       assert.ok(Number.isSafeInteger(o['timeout_ms']) && (o['timeout_ms'] as number) >= 0);
       assert.deepEqual(validateClientEvent(v), v);
       break;
+    case 'data_request':
+      exactObjectKeys(o, ['type', 'request_id', 'call_json', 'timeout_ms']);
+      assert.ok(isString(o['request_id']) && isString(o['call_json']));
+      assert.ok(Number.isSafeInteger(o['timeout_ms']) && (o['timeout_ms'] as number) >= 0);
+      assert.deepEqual(validateClientEvent(v), v);
+      break;
     case 'decision_cancel':
+    case 'data_cancel':
       exactObjectKeys(o, ['type', 'request_id']);
       assert.ok(isString(o['request_id']));
       assert.deepEqual(validateClientEvent(v), v);

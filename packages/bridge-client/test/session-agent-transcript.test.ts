@@ -107,3 +107,18 @@ test('session-agent messages validate native transcript UUIDs without accepting 
     ...row, message: { ...message, unsupported_field: true },
   }), /unsupported fields/);
 });
+
+test('live and restored child transcript rows retain the host Skill companion identity', () => {
+  const skillMessage = { ...message, role: 'user', skill_name: 'verify' };
+  const row = { message_index: 0, message_uuid: message.transcript_uuid, message: skillMessage };
+  const owner = { session_id: 'session-a', agent_id: 'agent-a' };
+  const live = { type: 'session_agent_message', ...owner, ...row };
+  const snapshot = {
+    type: 'session_agent_transcript', ...owner, messages: [row], next_message_index: 1, revision: 3,
+  };
+  assert.deepEqual(validateClientEvent(live), live);
+  assert.deepEqual(validateClientEvent(snapshot), snapshot);
+  assert.throws(() => validateClientEvent({
+    ...live, message: { ...skillMessage, skill_name: {} },
+  }), /skill name/);
+});

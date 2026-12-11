@@ -13,6 +13,7 @@ import { protectBridgeTelemetryEnvironment, resolveDesktopTelemetry, telemetryPr
 import { assertComputerAccessSubset } from './computerAccessApproval.js';
 import {
   BridgeClient,
+  BridgeEventValidationError,
   SessionMetadataUnconfirmedError,
   SessionEventCorrelator,
   buildNativeUiControlCommand,
@@ -3378,6 +3379,14 @@ export class SessionRuntime {
     });
     client.on('error', (error) => {
       if (generation !== this.generation || client !== this.client || this.disposed) return;
+      // Child transcript rows are auxiliary. A rejected row cannot invalidate
+      // the live transport or release the foreground turn's command state.
+      if (error instanceof BridgeEventValidationError && error.eventType === 'session_agent_message') {
+        this.diagnostics.add('warn', 'bridge', diagnosticEvent('session_agent_message_rejected', {
+          sessionId: this.sessionId, generation, message: sanitizeDiagnostic(error),
+        }));
+        return;
+      }
       // WebSocket errors can precede close. Preserve the established state so
       // the error notification cannot suppress the ensuing reconnect.
       connectedBeforeError ||= this.state.status === 'connected';

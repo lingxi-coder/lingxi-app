@@ -338,6 +338,48 @@ test('session runtime replay resets at resume and reconstructs later transcript 
   assert.equal((runtime.replaySnapshot()[2]!.event as { text: string }).text, 'hello');
 });
 
+test('child Skill messages and rejected child rows leave the foreground session connected through compaction', async () => {
+  const sessionId = '12121212-3434-4567-8899-aaaaaaaaaaaa';
+  const client = new BridgeClient();
+  const sent: string[] = [];
+  client.sendPrompt = prompt => { sent.push(prompt); };
+  const runtime = new SessionRuntime({
+    sessionId,
+    projectPath: '/workspace',
+    launchConfig: () => ({ workspace: '/workspace', sessionId, trusted: true }),
+  });
+  const internal = runtime as any;
+  internal.client = client;
+  internal.activeWorkspace = '/workspace';
+  internal.activeWorkspaceTrusted = true;
+  internal.wireClient(client, internal.generation);
+  internal.setState({ status: 'connected' });
+  function deliver(payload: unknown) {
+    (client as unknown as { onMessage(data: Buffer): void }).onMessage(
+      Buffer.from(JSON.stringify({ type: 'event', payload })),
+    );
+  }
+  const row = {
+    type: 'session_agent_message', session_id: sessionId, agent_id: 'agent-a',
+    message_index: 0, message_uuid: 'dddddddd-4444-4444-8444-dddddddddddd',
+    message: { role: 'user', blocks: [{ type: 'text', text: 'fixture' }], skill_name: 'verify' },
+  };
+  const emitted: ClientEvent[] = [];
+  client.on('event', event => emitted.push(event));
+  deliver(row);
+  assert.deepEqual(emitted, [row]);
+  assert.equal(runtime.connectionState.status, 'connected');
+
+  deliver({ ...row, message: { ...row.message, unsupported_field: true } });
+  assert.deepEqual(emitted, [row], 'invalid child rows never reach consumers');
+  assert.equal(runtime.connectionState.status, 'connected');
+
+  deliver({ type: 'compaction_completed', messages_before: 12, messages_after: 3, bytes_saved: 500, summary: 'fixture summary' });
+  await runtime.sendPrompt('follow-up');
+  assert.deepEqual(sent, ['follow-up']);
+  assert.equal(emitted.at(-1)?.type, 'compaction_completed');
+});
+
 test('SideChat events reach renderer without entering the parent transcript replay', () => {
   const sessionId = '12121212-3434-4567-8899-aaaaaaaaaaaa';
   const client = new EventEmitter() as EventEmitter & { sendCommand(command: unknown): void };

@@ -7,6 +7,7 @@ import type { ClientEvent, Frame } from '../src/protocol.js';
 const snapshot: { events: ClientEvent[] } = { events: [
   { type: 'session_agent_list', session_id: 'session-a', agents: [
     { agent_id: 'agent:a', name: 'research', agent_type: 'general-purpose', status: 'running' },
+    { agent_id: 'agent:b', name: 'report', agent_type: 'general-purpose', status: 'completed', report_delivery: 'delivered' },
   ] },
   { type: 'coordinator_worker', worker: { agent_id: 'worker:a', name: 'review', agent_type: 'teammate', status: 'idle' } },
   { type: 'coordinator_status', active_workers: 1, team: 'team-a' },
@@ -91,6 +92,16 @@ test('snapshot rejects partial, malformed and unrelated data', () => {
   ]) assert.throws(() => validateRuntimeSnapshot(value));
   const warning = { type: 'error', kind: { type: 'io' }, message: 'historical transcript was unavailable' };
   assert.deepEqual(validateRuntimeSnapshot({ events: [...snapshot.events, warning] }), [...snapshot.events, warning]);
+});
+
+test('the restore snapshot requires a valid report delivery status when supplied', () => {
+  const [roster, ...rest] = snapshot.events;
+  assert.ok(roster?.type === 'session_agent_list');
+  for (const report_delivery of [null, true, 'unexpected']) {
+    const agents = [{ ...roster.agents[0], report_delivery }];
+    assert.throws(() => validateRuntimeSnapshot({ events: [{ ...roster, agents }, ...rest] }),
+      /invalid agent report delivery/);
+  }
 });
 
 test('complete task snapshot validates rows and rejects duplicate or malformed ownership', () => {

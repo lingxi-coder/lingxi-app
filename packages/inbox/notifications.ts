@@ -47,6 +47,7 @@ type Watch = (change: (snapshot?: NotificationBadgeSnapshot) => void, error: (er
 export interface NotificationSnapshot {
   items: InboxNotice[];
   count: number;
+  sessions?: NotificationCount['localSessions'];
   busy: boolean;
   loaded: boolean;
   hasMore: boolean;
@@ -64,7 +65,7 @@ export class NotificationsController {
   private readonly confirming = new Map<string, number>();
   private readonly countUnverified = new Set<string>();
   private readonly observations = new Map<string, NotificationIntent>();
-  private projection?: { items: InboxNotice[]; locallySeen: number };
+  private projection?: { items: InboxNotice[]; locallySeen: number; sessions?: NotificationCount['localSessions'] };
   private readonly listeners = new Set<() => void>();
   private readonly owner = crypto.randomUUID();
   private readonly lifetime = new AbortController();
@@ -74,6 +75,9 @@ export class NotificationsController {
   private epoch = 0;
   private cloudCount = 0;
   private localCount = 0;
+  private localSessions?: NotificationCount['localSessions'];
+  private cloudSessions?: NotificationCount['cloudSessions'];
+  private badgeVersion = 0;
   private countAt = 0;
   private revisions?: Record<string, number>;
   private liveCount = false;
@@ -126,16 +130,30 @@ export class NotificationsController {
       let locallySeen = 0;
       const items = [...this.rows.values()].map(({ item }) => {
         const pending = item.seenAt === null && this.awaiting(item, this.pending);
-        if ((pending || this.confirming.has(item.id)) && !this.countUnverified.has(item.id)) locallySeen++;
+        // Desktop counts use the session summaries and their read receipts below.
+        if (!this.localPage && (pending || this.confirming.has(item.id)) &&
+            !this.countUnverified.has(item.id)) locallySeen++;
         return pending ? { ...item, seenAt: 0 } : item;
       }).sort((a, b) => compare(a, b.lastActivityAt, b.id));
-      this.projection = { items, locallySeen };
+      const sessions = this.localSessions && { ...this.localSessions };
+      if (sessions) for (const [key, cloud] of Object.entries(this.cloudSessions ?? {})) {
+        const local = sessions[key];
+        const unread = cloud.unseen.some(({ key: id }) => !this.pending.has(seenKey(id)) && !this.confirming.has(id));
+        sessions[key] = {
+          unread: !!local?.unread || unread,
+          pending: [...new Set([...(local?.pending ?? []), ...cloud.pending])],
+        };
+      }
+      this.projection = { items, locallySeen, sessions };
     }
-    const count = Math.max(0, this.cloudCount + this.localCount - this.projection.locallySeen);
+    const count = this.cloudSessions && this.projection.sessions
+      ? Object.values(this.projection.sessions).filter(session => session.unread).length
+      : Math.max(0, this.cloudCount + this.localCount - this.projection.locallySeen);
     const offline = patch.offline ?? this.state.offline;
-    const next = { ...this.state, ...patch, items: this.projection.items, offline, count,
+    const next = { ...this.state, ...patch, items: this.projection.items, offline, count, sessions: this.projection.sessions,
       hasMore: Boolean(offline ? this.localNext : this.next) };
-    if (next.items === this.state.items && next.count === this.state.count && next.offline === this.state.offline &&
+    if (next.items === this.state.items && next.count === this.state.count &&
+        next.sessions === this.state.sessions && next.offline === this.state.offline &&
         next.busy === this.state.busy && next.loaded === this.state.loaded && next.hasMore === this.state.hasMore && next.error === this.state.error) return;
     this.state = next;
     this.listeners.forEach(fn => fn());
@@ -151,7 +169,7 @@ export class NotificationsController {
     const epoch = this.epoch;
     return this.storage.cache(this.uid, { upsert, remove, metadata: {
       next: this.next, paged: this.paged,
-      cloudCount: this.cloudCount, localCount: this.localCount, countAt: this.countAt, revisions: this.revisions,
+      cloudCount: this.cloudCount, localCount: this.localCount, localSessions: this.localSessions, cloudSessions: this.cloudSessions, countAt: this.countAt, revisions: this.revisions,
       countUnverifiedIds: this.countUnverified.size ? [...this.countUnverified] : undefined,
       confirmingIds: this.confirming.size ? [...this.confirming.keys()] : undefined,
       invalidated: this.invalidated.size
@@ -184,6 +202,8 @@ export class NotificationsController {
     }
     if (this.countAt && this.countAt <= stale) {
       this.cloudCount = this.countAt = 0;
+      this.cloudSessions = undefined;
+      this.projection = undefined;
       this.countNeeded ||= !this.liveCount;
     }
     this.emit();
@@ -215,9 +235,11 @@ export class NotificationsController {
         this.revisions = cache.revisions;
         if (cache.countAt + cacheLease > Date.now()) {
           this.countAt = cache.countAt;
-          this.cloudCount = cache.cloudCount;
+          this.cloudSessions = cache.cloudSessions;
+          this.cloudCount = !this.localPage || this.cloudSessions ? cache.cloudCount : 0;
         }
         this.localCount = cache.localCount;
+        this.localSessions = cache.localSessions;
         this.projection = undefined;
         this.emit({ offline: true, loaded: true });
         this.keepUntil();
@@ -304,6 +326,7 @@ export class NotificationsController {
       this.projection = undefined;
       this.revisions = undefined;
       this.cloudCount = this.localCount = this.countAt = 0;
+      this.localSessions = this.cloudSessions = undefined;
       this.next = this.localNext = undefined;
       this.paged = false;
       this.emit({ loaded: false });
@@ -366,6 +389,11 @@ export class NotificationsController {
       }
     }
     this.revisions = revisions;
+    const changedShards = [...new Set([...Object.keys(previous ?? {}), ...Object.keys(revisions)])]
+      .filter(key => previous?.[key] !== revisions[key]);
+    if (changedShards.length) this.badgeVersion++;
+    if (this.localPage && !snapshot.partialOffline &&
+        (!this.cloudSessions || changedShards.some(key => key !== 'local'))) this.countNeeded = true;
     if (cloudGap || localGap) {
       this.epoch++;
       for (const [id, { local }] of this.invalidated)
@@ -384,7 +412,7 @@ export class NotificationsController {
         this.countUnverified.clear();
         this.projection = undefined;
       }
-      this.countNeeded = false;
+      if (!this.localPage) this.countNeeded = false;
       clearTimeout(this.countFallback);
       this.countFallback = undefined;
     } else {
@@ -429,8 +457,14 @@ export class NotificationsController {
 
   private setCount(value: NotificationCount) {
     const local = value.localCount ?? 0;
-    const cloud = value.partialOffline ? this.cloudCount : Math.max(0, value.count - local);
-    const changed = local !== this.localCount || cloud !== this.cloudCount;
+    const sessions = value.cloudSessions ?? this.cloudSessions;
+    const cloud = sessions ? Object.values(sessions).filter(session => session.unseen.length).length
+      : this.localPage ? 0 : value.partialOffline ? this.cloudCount : Math.max(0, value.count - local);
+    const changed = local !== this.localCount || cloud !== this.cloudCount ||
+      value.localSessions !== this.localSessions || sessions !== this.cloudSessions;
+    if (value.localSessions !== this.localSessions || sessions !== this.cloudSessions) this.projection = undefined;
+    this.localSessions = value.localSessions;
+    this.cloudSessions = sessions;
     this.localCount = local;
     this.cloudCount = cloud;
     if (!value.partialOffline) this.countAt = Date.now();
@@ -468,6 +502,7 @@ export class NotificationsController {
       ? [...this.invalidated].filter(([, item]) => this.canRefreshItem(item)).slice(0, INBOX_PAGE_SIZE).map(([id]) => id)
       : [];
     const count = this.countNeeded;
+    const badgeVersion = this.badgeVersion;
     const epoch = this.epoch, sequence = this.sequence;
     if (head) this.headNeeded = false;
     if (count) this.countNeeded = false;
@@ -493,7 +528,8 @@ export class NotificationsController {
           if (item && item.sequence <= sequence && (!updates.partialOffline || item.local)) this.invalidated.delete(id);
         }
       }
-      if (tally && !this.liveCount) {
+      if (tally && this.localPage && badgeVersion !== this.badgeVersion) this.countNeeded = true;
+      if (tally && (this.localPage ? badgeVersion === this.badgeVersion : !this.liveCount)) {
         this.setCount(tally);
         for (const [id, confirmedAt] of this.confirming) {
           if (confirmedAt <= sequence && (!tally.partialOffline || this.rows.get(id)?.local)) {
@@ -520,7 +556,7 @@ export class NotificationsController {
         if (!signedOut(error)) {
           this.nextReadAt = Date.now() + 5000;
           this.headNeeded ||= head;
-          this.countNeeded ||= count && !this.liveCount;
+          this.countNeeded ||= count && (!!this.localPage || !this.liveCount);
         }
         this.failed(error);
       }
@@ -603,6 +639,20 @@ export class NotificationsController {
     if (this.closed || this.epoch !== epoch || this.live.get(id)?.change === 'removed')
       throw new Error('NOTICE_MISSING');
   }
+  private readNoticeIds(item: InboxNotice) {
+    const ids = new Set<string>();
+    if (item.seenAt === null || (this.rows.get(item.id)?.local && this.localSessions?.[item.key]?.unread))
+      ids.add(item.id);
+    // Capture exact cloud receipts and a local receipt bounded by the selected row.
+    const through = (cursor: InboxCursor) => cursor.lastActivityAt < item.lastActivityAt ||
+      (cursor.lastActivityAt === item.lastActivityAt && cursor.key >= item.id);
+    const local = this.localSessions?.[item.key]?.latestUnread;
+    if (local && through(local)) ids.add(local.key);
+    for (const cursor of this.cloudSessions?.[item.key]?.unseen ?? [])
+      if (through(cursor)) ids.add(cursor.key);
+    return [...ids].filter(id => !this.pending.has(seenKey(id)));
+  }
+
   async open(id: string, includeRoute = false, isCurrent = () => true): Promise<OpenedNotification> {
     await this.start();
     const epoch = this.epoch, sequence = this.sequence;
@@ -637,18 +687,23 @@ export class NotificationsController {
       }
       this.verifyOpen(id, epoch, isCurrent);
       if (!item) throw new Error('NOTICE_MISSING');
-      if (item.seenAt === null && !this.pending.has(seenKey(id))) {
+      const ids = this.readNoticeIds(item);
+      if (ids.length) {
         try {
-          await this.admit([{ id: seenKey(id), action: 'notificationSeen', noticeId: id }]);
+          await this.admit(ids.map(noticeId => ({ id: seenKey(noticeId), action: 'notificationSeen', noticeId })));
         } catch (error) {
           this.verifyOpen(id, epoch, isCurrent);
           // The online receipt can still be committed before opening if local storage is disabled.
           if (!verified) throw error;
-          const result = await this.send<NotificationMutationResult>({ action: 'notificationSeen', ids: [id] });
-          this.verifyOpen(id, epoch, isCurrent);
-          const receipts = this.seenReceipts(result, new Set([id]));
-          this.applyReceipts(receipts, new Set([id]));
-          if (!receipts.has(id)) throw new Error('NOTICE_MISSING');
+          for (let start = 0; start < ids.length; start += INBOX_PAGE_SIZE) {
+            const batch = ids.slice(start, start + INBOX_PAGE_SIZE);
+            const result = await this.send<NotificationMutationResult>({ action: 'notificationSeen', ids: batch });
+            this.verifyOpen(id, epoch, isCurrent);
+            const expected = new Set(batch);
+            const receipts = this.seenReceipts(result, expected);
+            this.applyReceipts(receipts, expected);
+            if (expected.has(id) && !receipts.has(id)) throw new Error('NOTICE_MISSING');
+          }
         }
       }
       this.verifyOpen(id, epoch, isCurrent);
@@ -725,6 +780,11 @@ export class NotificationsController {
     return seen;
   }
   private applyReceipts(seen: ReadonlyMap<string, number>, expected: ReadonlySet<string>) {
+    if (this.cloudSessions && seen.size) {
+      this.badgeVersion++;
+      this.cloudSessions = Object.fromEntries(Object.entries(this.cloudSessions).map(([key, session]) =>
+        [key, { ...session, unseen: session.unseen.filter(cursor => !seen.has(cursor.key)) }]));
+    }
     for (const id of expected) {
       const row = this.rows.get(id), seenAt = seen.get(id);
       if (seenAt === undefined) {
@@ -739,7 +799,7 @@ export class NotificationsController {
       }
     }
     this.projection = undefined;
-    if (!this.liveCount) this.countNeeded = true;
+    if (!this.liveCount || this.localPage) this.countNeeded = true;
     this.scheduleRefresh();
     this.emit();
     return this.saveCache();

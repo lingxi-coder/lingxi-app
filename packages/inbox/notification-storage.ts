@@ -1,4 +1,4 @@
-import { INBOX_PAGE_SIZE, type InboxCursor, type InboxNotice } from './contracts.js';
+import { INBOX_PAGE_SIZE, type InboxCursor, type InboxNotice, type NotificationCount } from './contracts.js';
 
 export type NotificationIntent =
   | { id: string; action: 'notificationSeen'; noticeId: string }
@@ -16,6 +16,8 @@ export interface NotificationCache {
   paged: boolean;
   cloudCount: number;
   localCount: number;
+  localSessions?: NotificationCount['localSessions'];
+  cloudSessions?: NotificationCount['cloudSessions'];
   countAt: number;
   countUnverifiedIds?: string[];
   confirmingIds?: string[];

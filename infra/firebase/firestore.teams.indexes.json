@@ -550,6 +550,15 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "notificationVersion", "order": "ASCENDING" },
+        { "fieldPath": "result", "order": "ASCENDING" },
+        { "fieldPath": "lastActivityAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxNotices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "notificationVersion", "order": "ASCENDING" },
         { "fieldPath": "retainUntil", "order": "ASCENDING" }
       ]
     },

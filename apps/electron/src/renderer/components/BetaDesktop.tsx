@@ -3808,8 +3808,8 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
       {bridge.desktop.storagePaused ? <SessionStorageNotice key={activeSessionId}
         disabled={!ready || bridge.sessionLoading || bridge.running}
         onRetry={() => bridge.sendPrompt('继续之前因磁盘空间不足而暂停的任务，沿用此会话和已有历史。')} /> : null}
-      {goalActive && <GoalStatus key={`${activeSessionId}:${goal.objective}`} objective={goal.objective} disabled={!ready || bridge.sessionLoading} running={bridge.running} cancelling={bridge.isCancelling} onClear={async () => { await bridge.runSlashCommand('/goal clear', []); }} onPause={() => bridge.cancel()} onResume={() => bridge.sendPrompt('Continue pursuing the current goal.')} />}
       {!ready && accountUnavailableReason && <div className="provider-account-unavailable" role="status" aria-live="polite" style={{ color: t.warn, fontSize: 12, padding: '4px 2px 8px' }}>{accountUnavailableReason}</div>}
+      {goalActive && <GoalStatus key={`${activeSessionId}:${goal.objective}`} objective={goal.objective} disabled={!ready || bridge.sessionLoading} running={bridge.running} cancelling={bridge.isCancelling} turnStartedAt={bridge.conversation.turnStartedAt} onClear={async () => { await bridge.runSlashCommand('/goal clear', []); }} onPause={() => bridge.cancel()} onResume={() => bridge.sendPrompt('Continue pursuing the current goal.')} />}
       <ComposerSurface
         className="beta-composer"
         onDragOver={(event) => {

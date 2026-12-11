@@ -18,21 +18,24 @@ test('goal state follows delivery, rejection, replacement, and clearing', () => 
   assert.equal(composerGoalState([result('Goal active: ship (2 turns)\nLast check: Still working')]).objective, 'ship');
 });
 
-test('goal toolbar orders delete, pause or resume, and expand; cancellation disables mutations', async () => {
+test('goal toolbar orders delete, pause or resume, and expand; cancellation disables mutations', async ({ mock }) => {
   const React = await import('react');
   (globalThis as { React?: typeof React }).React = React;
   const { renderToStaticMarkup } = await import('react-dom/server');
   const { GoalStatus } = await import('../src/renderer/components/GoalStatus');
   const { Theme } = await import('../src/renderer/theme/ThemeContext');
   const { tokens } = await import('../src/renderer/theme/tokens');
+  mock.method(Date, 'now', () => 39_000);
   const render = (running: boolean, cancelling = false) => withDesktopLocale('en', () => renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(false) }, React.createElement(GoalStatus, {
-    objective: 'Ship the desktop', disabled: false, running, cancelling,
+    objective: 'Ship the desktop', disabled: false, running, cancelling, turnStartedAt: 0,
     onClear: async () => {}, onPause: async () => {}, onResume: async () => {},
   }))));
   const active = render(true);
   assert.match(active, /Clear goal[\s\S]*Pause goal[\s\S]*Expand goal/);
   assert.match(active, />Pursuing goal<\/span>/);
+  assert.match(active, /role="timer"[^>]*>39s<\/span>/);
   assert.match(render(false), /Resume goal/);
+  assert.doesNotMatch(render(false), /role="timer"/);
   const cancelling = render(true, true);
   assert.match(cancelling, /Pausing goal/);
   assert.equal((cancelling.match(/disabled=""/g) ?? []).length, 2);

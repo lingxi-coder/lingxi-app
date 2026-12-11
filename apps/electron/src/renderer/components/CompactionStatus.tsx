@@ -1,26 +1,10 @@
 import { useI18n } from '../i18n/useI18n';
-import { memo, useEffect, useState, type CSSProperties } from 'react';
+import { memo, type CSSProperties } from 'react';
 
 import type { CompactionRunItem } from '../model/runItem';
 import { useT } from '../theme/ThemeContext';
 import { Icon } from './Icon';
-import { formatElapsed } from './ToolCall';
-
-function CompactionElapsed({ startedAt }: { startedAt: number }) {
-  const { tr } = useI18n();
-  const [elapsed, setElapsed] = useState(() => Date.now() - startedAt);
-  useEffect(() => {
-    const update = () => setElapsed(Date.now() - startedAt);
-    update();
-    const timer = setInterval(update, 1_000);
-    return () => clearInterval(timer);
-  }, [startedAt]);
-
-  return <span className="compact-status-elapsed" role="timer" aria-live="off"
-    aria-label={tr('desktop_ui_elapsed', Math.max(0, Math.floor(elapsed / 1_000)))}>
-    {formatElapsed(elapsed)}
-  </span>;
-}
+import { ElapsedTime } from './ElapsedTime';
 
 export const CompactionStatus = memo(function CompactionStatus({ item }: { item: CompactionRunItem }) {
   const t = useT();
@@ -51,7 +35,7 @@ export const CompactionStatus = memo(function CompactionStatus({ item }: { item:
         <div className="compact-status-heading">
           <span className={running ? 'compact-status-title running-sweep' : 'compact-status-title'}
             role={item.status === 'error' ? undefined : 'status'}>{title}</span>
-          {running && item.startedAt !== undefined && <CompactionElapsed startedAt={item.startedAt} />}
+          {running && item.startedAt !== undefined && <ElapsedTime className="compact-status-elapsed" startedAt={item.startedAt} />}
         </div>
         {detail && <div className="compact-status-detail">{detail}</div>}
       </div>

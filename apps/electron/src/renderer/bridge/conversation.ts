@@ -104,6 +104,7 @@ export interface ConversationState {
   readonly items: RunItem[];
   /** True while a turn is in flight (between `turn_started` and `turn_ended`). */
   readonly running: boolean;
+  readonly turnStartedAt?: number;
   /** Most recent error message surfaced by an `error` event, else `null`. */
   readonly lastError: string | null;
   /** Index of the open (still-streaming) assistant narration line, or -1. */
@@ -506,7 +507,8 @@ export function appendPendingUserPrompt(state: ConversationState, text: string, 
   // name and take the slash release path, clearing running state while this
   // prompt's turn is still starting.
   return next === state ? state : {
-    ...next, running: true, pendingSlashName: null, pendingSlashPrompt: null, commandResult: null,
+    ...next, running: true, turnStartedAt: state.running ? state.turnStartedAt : undefined,
+    pendingSlashName: null, pendingSlashPrompt: null, commandResult: null,
     items: next.items.map((item, index) => index === next.items.length - 1
       ? { ...item, delivery: 'pending' as const } : item),
   };
@@ -654,6 +656,7 @@ export function reduceEvent(state: ConversationState, event: ClientEvent, now = 
           ...next,
           items: settlePendingPrompts(next.items, event.turn_id),
           running: true,
+          turnStartedAt: now,
           promptSuggestion: undefined,
           suggestionTurn: (state.suggestionTurn ?? 0) + 1,
           pendingSlashName: null,
@@ -701,6 +704,7 @@ export function reduceEvent(state: ConversationState, event: ClientEvent, now = 
         ...state,
         items,
         running: false,
+        turnStartedAt: undefined,
         turnToolIds: [],
         openAssistantIndex: -1,
         openThinkingIndex: -1,

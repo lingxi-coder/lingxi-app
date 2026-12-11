@@ -97,10 +97,12 @@ test('empty conversation is not running and has no items', () => {
 
 test('turn_started flips running on; turn_ended flips it off and appends a meta row', () => {
   let s = emptyConversation();
-  s = reduceEvent(s, { type: 'turn_started', turn_id: 1 });
+  s = reduceEvent(s, { type: 'turn_started', turn_id: 1 }, 1_000);
   assert.equal(s.running, true);
+  assert.equal(s.turnStartedAt, 1_000);
   s = reduceEvent(s, { type: 'turn_ended', outcome: { type: 'end_turn' }, cost: COST });
   assert.equal(s.running, false);
+  assert.equal(s.turnStartedAt, undefined);
   const meta = s.items.at(-1) as Meta;
   assert.equal(meta.type, 'meta');
   assert.equal(meta.dur, COST.formatted);

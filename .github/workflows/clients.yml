@@ -389,12 +389,12 @@ jobs:
         working-directory: apps/ios/native
         run: xcodegen generate
 
-      # Pick a specific device in the newest installed iOS runtime, so its
-      # name and runtime cannot be mismatched by an OS=latest destination.
+      # Prefer the SDK's simulator runtime over a newer, preinstalled beta.
       - name: Resolve an available iPhone simulator
         id: sim
         run: |
-          device="$(xcrun simctl list --json | jq -er '
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          device="$(xcrun simctl list --json | jq -er --arg sdk "$sdk" '
             .devices as $devices
             | [.runtimes[]
               | select(.isAvailable and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))
@@ -402,7 +402,7 @@ jobs:
               | $devices[$runtime.identifier][]?
               | select(.isAvailable and (.name | startswith("iPhone")))
               | {runtime: $runtime.identifier, version: $runtime.version, name, udid}]
-            | sort_by(.version | split(".") | map(tonumber))
+            | sort_by(.version == $sdk, (.version | split(".") | map(tonumber)))
             | last // empty')"
           echo "Using simulator: $device"
           echo "id=$(jq -r '.udid' <<< "$device")" >> "$GITHUB_OUTPUT"
@@ -410,4 +410,6 @@ jobs:
       - name: Test iOS simulator round-trip and full Goal lifecycle
         env:
           GOAL_SIMULATOR: ${{ steps.sim.outputs.id }}
-        run: python3 scripts/tests/run_goal_mobile_ci.py ios --simulator "$GOAL_SIMULATOR"
+        run: |
+          xcrun simctl bootstatus "$GOAL_SIMULATOR" -b
+          python3 scripts/tests/run_goal_mobile_ci.py ios --simulator "$GOAL_SIMULATOR" --include-regressions

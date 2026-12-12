@@ -19,6 +19,7 @@ from goal_mobile_oracle import GoalOracle
 ROOT = Path(__file__).resolve().parents[2]
 ANDROID = ROOT / "apps/android/native"
 IOS = ROOT / "apps/ios/native"
+IOS_GOAL_TEST = "LingxiCodeTests/GoalNativeLifecycleTests/testWorkspaceTrustAndGoalLifecycle"
 
 
 def android(address, port, rootfs_evidence, variant, include_regressions):
@@ -59,11 +60,11 @@ def android(address, port, rootfs_evidence, variant, include_regressions):
         subprocess.run(command, cwd=ANDROID, check=True)
 
 
-def ios(address, simulator):
+def ios(address, simulator, include_regressions):
     destination = ["-destination", f"platform=iOS Simulator,id={simulator}"]
     with tempfile.TemporaryDirectory(prefix="goal-ios-", dir=os.environ.get("RUNNER_TEMP")) as tmp:
         derived = Path(tmp) / "build"
-        result = Path(tmp) / "results.xcresult"
+        result = Path(tmp) / "goal.xcresult"
         subprocess.run([
             "xcodebuild", "build-for-testing", "-scheme", "LingxiCode",
             "-derivedDataPath", str(derived), *destination,
@@ -81,32 +82,53 @@ def ios(address, simulator):
         if not unit_tests:
             raise RuntimeError("Xcode generated no LingxiCodeTests target")
         for target in unit_tests:
-            target.setdefault("EnvironmentVariables", {})["GOAL_ORACLE"] = address
-        with run_file.open("wb") as output:
+            target.setdefault("EnvironmentVariables", {}).update({
+                "GOAL_ORACLE": address,
+                "LINGXI_ISOLATED_SIM_TEST": "1",
+            })
+        goal_run_file = run_file.with_name("Goal.xctestrun")
+        with goal_run_file.open("wb") as output:
             plistlib.dump(test_run, output)
-        execution = subprocess.run([
-            "xcodebuild", "test-without-building", "-xctestrun", str(run_file),
-            "-resultBundlePath", str(result), *destination,
+        command = [
+            "xcodebuild", "test-without-building", *destination,
+        ]
+        goal = subprocess.run([
+            *command, "-xctestrun", str(goal_run_file),
+            "-parallel-testing-enabled", "NO", f"-only-testing:{IOS_GOAL_TEST}",
+            "-resultBundlePath", str(result),
         ], cwd=IOS, check=False)
-        if not result.exists():
-            execution.check_returncode()
-            raise RuntimeError("Xcode produced no test result bundle")
-        report = json.loads(subprocess.check_output([
-            "xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(result),
-        ]))
-        nodes = list(report["testNodes"])
-        outcomes = []
-        while nodes:
-            node = nodes.pop()
-            nodes.extend(node.get("children", []))
-            if node.get("nodeIdentifier", "").endswith(
-                "GoalNativeLifecycleTests/testWorkspaceTrustAndGoalLifecycle()"
-            ) or node.get("name") == "testWorkspaceTrustAndGoalLifecycle()":
-                outcomes.append(node.get("result"))
-        if not outcomes or any(outcome != "Passed" for outcome in outcomes):
-            raise RuntimeError(f"iOS Goal lifecycle test did not pass: {outcomes}")
-        print("iOS Goal testWorkspaceTrustAndGoalLifecycle passed", flush=True)
+        try:
+            verify_ios_goal(result, goal)
+        finally:
+            if include_regressions:
+                regressions = subprocess.run([
+                    *command, "-xctestrun", str(run_file), f"-skip-testing:{IOS_GOAL_TEST}",
+                    "-resultBundlePath", str(Path(tmp) / "regressions.xcresult"),
+                ], cwd=IOS, check=False)
+        if include_regressions:
+            regressions.check_returncode()
+
+
+def verify_ios_goal(result, execution):
+    if not result.exists():
         execution.check_returncode()
+        raise RuntimeError("Xcode produced no test result bundle")
+    report = json.loads(subprocess.check_output([
+        "xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(result),
+    ]))
+    nodes = list(report["testNodes"])
+    outcomes = []
+    while nodes:
+        node = nodes.pop()
+        nodes.extend(node.get("children", []))
+        if node.get("nodeIdentifier", "").endswith(
+            "GoalNativeLifecycleTests/testWorkspaceTrustAndGoalLifecycle()"
+        ) or node.get("name") == "testWorkspaceTrustAndGoalLifecycle()":
+            outcomes.append(node.get("result"))
+    if not outcomes or any(outcome != "Passed" for outcome in outcomes):
+        raise RuntimeError(f"iOS Goal lifecycle test did not pass: {outcomes}")
+    execution.check_returncode()
+    print("iOS Goal testWorkspaceTrustAndGoalLifecycle passed", flush=True)
 
 
 def main():
@@ -116,7 +138,9 @@ def main():
     android_parser.add_argument("--rootfs-evidence", required=True)
     android_parser.add_argument("--variant", choices=("play", "direct"), default="play")
     android_parser.add_argument("--include-regressions", action="store_true")
-    subcommands.add_parser("ios").add_argument("--simulator", required=True)
+    ios_parser = subcommands.add_parser("ios")
+    ios_parser.add_argument("--simulator", required=True)
+    ios_parser.add_argument("--include-regressions", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), GoalOracle) as server:
         worker = threading.Thread(target=server.serve_forever)
@@ -127,7 +151,7 @@ def main():
             if args.platform == "android":
                 android(address, port, args.rootfs_evidence, args.variant, args.include_regressions)
             else:
-                ios(address, args.simulator)
+                ios(address, args.simulator, args.include_regressions)
         finally:
             server.shutdown()
             worker.join()

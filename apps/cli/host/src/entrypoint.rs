@@ -339,6 +339,16 @@ pub async fn run_cli(args: Vec<OsString>) -> i32 {
             eprintln!("lingxi-cli: --betas is only supported by the Anthropic provider.");
             return exit_codes::RUNTIME_ERROR;
         }
+        if parsed.print {
+            let supported = llm_runtime::model::betas::CONTEXT_1M;
+            raw_betas.retain(|beta| {
+                if beta == supported {
+                    return true;
+                }
+                eprintln!("Warning: Beta header '{beta}' is not allowed. Only the following betas are supported: {supported}");
+                false
+            });
+        }
     }
 
     // `--cwd <dir>` must apply BEFORE the subcommand dispatch, not just for

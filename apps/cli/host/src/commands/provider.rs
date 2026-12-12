@@ -231,7 +231,7 @@ fn mutation(
             execution_binding_id: a
                 .execution_binding
                 .clone()
-                .unwrap_or_else(|| default_key_binding(&a.provider)),
+                .unwrap_or_else(|| a.provider.clone()),
             auth_kind: AccountAuthKind::ApiKey,
             account_id: None,
         },
@@ -299,13 +299,6 @@ fn mutation(
         operation_id: None,
         action,
     })
-}
-
-fn default_key_binding(provider: &str) -> String {
-    match provider {
-        "anthropic" => "anthropic-api-key".into(),
-        other => other.into(),
-    }
 }
 
 fn authority_error(error: String) -> CommandError {
@@ -490,7 +483,7 @@ async fn connect_account_in_store(
                     execution_binding_id: if oauth {
                         "openai-chatgpt".into()
                     } else {
-                        default_key_binding(&provider_id)
+                        provider_id.clone()
                     },
                     auth_kind: if oauth {
                         AccountAuthKind::OAuth
@@ -1183,6 +1176,29 @@ mod tests {
             "--json"
         ])
         .is_ok());
+    }
+
+    #[test]
+    fn anthropic_api_key_account_defaults_to_the_execution_profile() {
+        let snapshot = fixture();
+        for (binding, expected) in [(None, "anthropic"), (Some("custom"), "custom")] {
+            let args = AccountsCli {
+                json: true,
+                expected_revision: None,
+                command: AccountSub::Add(AddArgs {
+                    provider: "anthropic".into(),
+                    name: "Fixture".into(),
+                    api_key_stdin: true,
+                    api_key_secret_ref: None,
+                    execution_binding: binding.map(str::to_owned),
+                }),
+            };
+            assert!(matches!(
+                mutation(&args, &snapshot).unwrap().action,
+                ProviderAccountAction::Add { execution_binding_id, .. }
+                    if execution_binding_id == expected
+            ));
+        }
     }
 
     #[test]

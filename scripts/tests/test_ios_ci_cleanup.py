@@ -179,7 +179,7 @@ class CleanupTests(unittest.TestCase):
         ios = workflow.split("  ios:\n", 1)[1]
         self.assertIn("CARGO_TARGET_DIR: ${{ runner.temp }}/lingxi-ios-cargo-${{ github.run_id }}-${{ github.run_attempt }}", ios)
         self.assertLess(ios.index("Build XCFramework + Swift bindings"), ios.index("Reclaim completed iOS build intermediates"))
-        self.assertLess(ios.index("Reclaim completed iOS build intermediates"), ios.index("xcodebuild test (simulator round-trip)"))
+        self.assertLess(ios.index("Reclaim completed iOS build intermediates"), ios.index("python3 scripts/tests/run_goal_mobile_ci.py ios"))
         self.assertIn("x86_64-apple-ios", ios)
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("xcrun") and shutil.which("xcodebuild"),

@@ -1,5 +1,6 @@
 import { SendFailureNotice } from '../../../../../packages/chat-ui/SendFailureNotice';
 import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } from '../../../../../packages/chat-ui/ComposerSurface';
+import { PermissionMenuChoice } from '../../../../../packages/chat-ui/PermissionMenuChoice';
 import { CommandResultPanel } from './CommandResultPanel';
 import './CommandResultPanel.css';
 import { providerAccountSummary } from '../../shared/providerAccounts';
@@ -151,7 +152,7 @@ import {
   MODEL_PICKER_SUBMENU_GAP,
   type ModelPickerSubmenuBounds,
   type ModelPickerSubmenuPlacement,
-} from './modelPickerPlacement';
+} from '../../../../../packages/chat-ui/modelPickerPlacement';
 import { permissionModeOptions } from '../model/permissionModes';
 import type { RunItem, VisualizationContextChip } from '../model/runItem';
 import { VisualizationContextBadge } from './VisualizationCard';
@@ -4054,37 +4055,26 @@ export function BetaComposer({ localAppDraft, onLocalAppDraftConsumed, bridge, r
                   <strong style={{ color: t.text, fontSize: 12.5, fontWeight: 650 }}>{tr('desktop_chat_approval_question')}</strong>
                   <span style={{ marginLeft: 'auto', color: t.text4, fontSize: 10.5 }}>{tr('chat_agent_primary_status')}</span>
                 </div>
-                {permissionModes.map((mode) => {
-                  const selected = mode.id === bridge.desktop.permissionMode;
-                  const color = mode.danger ? t.danger : t.text2;
-                  return (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={selected}
+                <div role="group" aria-label={tr('desktop_permission_modes')} style={{
+                  '--composer-permission-ink': t.text2,
+                  '--composer-permission-muted': t.text3,
+                  '--composer-permission-hover': t.surfaceHover,
+                  '--composer-permission-selected': t.accentBg,
+                  '--composer-permission-accent': t.accent,
+                  '--composer-permission-danger': t.danger,
+                } as CSSProperties}>
+                  {permissionModes.map((mode) => {
+                    const selected = mode.id === bridge.desktop.permissionMode;
+                    return <PermissionMenuChoice key={mode.id} selected={selected} danger={mode.danger}
+                      label={mode.label} description={mode.description}
+                      icon={<Icon name={mode.icon} size={19} stroke={1.65} />}
+                      check={<Icon name="check" size={16} stroke={2.2} />}
                       onClick={() => {
                         if (!selected) invoke(() => bridge.setPermissionMode(mode.id));
                         setPermissionOpen(false);
-                      }}
-                      style={{
-                        width: '100%', display: 'grid', gridTemplateColumns: '28px minmax(0, 1fr) 18px',
-                        alignItems: 'center', gap: 9, padding: '8px 9px', border: 0, borderRadius: 9,
-                        background: selected ? t.surfaceActive : 'transparent', color, textAlign: 'left',
-                        cursor: 'pointer', font: 'inherit',
-                      }}
-                    >
-                      <span style={{ width: 28, height: 28, display: 'grid', placeItems: 'center', color }}>
-                        <Icon name={mode.icon} size={19} color="currentColor" stroke={1.65} />
-                      </span>
-                      <span style={{ minWidth: 0 }}>
-                        <span style={{ display: 'block', color, fontSize: 13, fontWeight: 570, lineHeight: 1.25 }}>{mode.label}</span>
-                        <span style={{ display: 'block', marginTop: 2, color: mode.danger ? t.danger : t.text3, fontSize: 11, lineHeight: 1.35 }}>{mode.description}</span>
-                      </span>
-                      {selected && <Icon name="check" size={16} color={color} stroke={2.2} />}
-                    </button>
-                  );
-                })}
+                      }} />;
+                  })}
+                </div>
                 {proactivity && (proactivity.opt_in_available || proactivity.opted_in) && (
                   <div role="group" aria-label={tr('desktop_chat_proactivity')} style={{ marginTop: 7, paddingTop: 8, borderTop: `1px solid ${t.border}` }}>
                     <div style={{ padding: '2px 9px 6px', display: 'flex', alignItems: 'baseline', gap: 9 }}>

@@ -704,7 +704,10 @@ test('a Bot-aware viewer attaches to a chat, sends prompts, answers questions an
   await w.call('turn.cancel', { session_id: SESSION_A, turn_id: 5 });
   assert.deepEqual(runtime.callsOf('cancelTurn'), [[5]]);
   await w.call('controls.set_model', { session_id: SESSION_A, model: 'model-two' });
-  assert.equal(runtime.callsOf('dispatchCommand').length, 1);
+  assert.deepEqual(runtime.callsOf('dispatchCommand'), [
+    [{ type: 'get_conversation_controls' }, undefined],
+    [{ type: 'set_model', model: 'model-two' }, { origin: 'device', deviceName: 'Test phone' }],
+  ]);
   assert.deepEqual((await w.call('models.list', { session_id: SESSION_A })).models, ['model-one', 'model-two']);
   assert.deepEqual((await w.call('session.history', { session_id: SESSION_A, before_index: 0, limit: 5 })).messages, []);
   assert.equal(w.fx.gateway.attachedViewers(SESSION_A), 1);

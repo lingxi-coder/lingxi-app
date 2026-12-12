@@ -446,7 +446,7 @@ export class SessionRuntime {
     const model = this.opts.getSavedModel?.();
     if (!model || model === this.selectedModelReference) return;
     try {
-      await this.switchModel(model, false, undefined, undefined, false);
+      await this.switchModel(model, { persist: false, hydrateCredentials: false });
     } catch (error) {
       const message = `Could not restore model: ${sanitizeDiagnostic(error)}`;
       this.diagnostics.add('warn', 'host', message);
@@ -454,7 +454,19 @@ export class SessionRuntime {
     }
   }
 
-  private switchModel(model: string, persist = true, slashCommand?: Extract<ClientCommand, { type: 'run_slash_command' }>, authorize?: () => void, hydrateCredentials = true): Promise<void> {
+  private switchModel(model: string, {
+    persist = true,
+    slashCommand,
+    authorize,
+    hydrateCredentials = true,
+    source,
+  }: {
+    persist?: boolean;
+    slashCommand?: Extract<ClientCommand, { type: 'run_slash_command' }>;
+    authorize?: () => void;
+    hydrateCredentials?: boolean;
+    source?: PromptSource;
+  } = {}): Promise<void> {
     if (this.pendingModelSwitch) return Promise.reject(new Error('A model switch is already in progress.'));
     const generation = this.generation;
     const client = this.requireClient();
@@ -499,7 +511,7 @@ export class SessionRuntime {
       },
       complete: (selected = model) => {
         try {
-          if (persist) this.opts.onModelSelected?.(selected);
+          if (persist) this.opts.onModelSelected?.(selected, source);
           finish();
         } catch (error) {
           finish(new Error(`Could not save model: ${sanitizeDiagnostic(error)}`));
@@ -4088,7 +4100,7 @@ export class SessionRuntime {
     // Preserve slash hook provenance and confirm the actual model before saving.
     if (validated.type === 'run_slash_command' && this.opts.onModelSelected) {
       const model = /^\/model\s+([\s\S]+)$/.exec(validated.raw.trim())?.[1]?.trim();
-      if (model) return this.switchModel(model, true, validated, authorize);
+      if (model) return this.switchModel(model, { slashCommand: validated, authorize, source });
     }
     if (validated.type === 'set_permission_mode' && validated.mode === 'bypassPermissions') {
       const accepted = (await this.opts.confirmBypassPermissions?.()) ?? false;
@@ -4097,7 +4109,7 @@ export class SessionRuntime {
       }
     }
     if (validated.type === 'set_model' && (this.opts.resolveProviderAccounts || this.opts.onModelSelected)) {
-      return this.switchModel(validated.model);
+      return this.switchModel(validated.model, { source, authorize });
     }
     if (validated.type === 'set_permission_mode' && (this.opts.getSavedPermissionMode || this.opts.onPermissionModeSelected)) {
       return this.applyPermissionMode(validated.mode, true);

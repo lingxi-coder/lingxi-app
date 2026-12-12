@@ -613,15 +613,15 @@ export class SettingsStore {
       entry.sessionId === ref.sessionId && entry.projectPath === ref.projectPath)?.model;
   }
 
-  /** Save the session choice and the default for new sessions atomically. */
-  setSessionModel(ref: SessionRef, model: string): void {
+  /** Save the session choice, optionally making it the default for new sessions. */
+  setSessionModel(ref: SessionRef, model: string, { updateDefault = true }: { updateDefault?: boolean } = {}): void {
     const validated = validateString(model, 'model', 256);
     const previous = this.settings;
     const entries = (previous.sessionModels ?? []).filter(entry =>
       entry.sessionId !== ref.sessionId || entry.projectPath !== ref.projectPath);
     this.settings = {
       ...previous,
-      model: validated,
+      ...(updateDefault ? { model: validated } : {}),
       sessionModels: [...entries, { ...ref, model: validated }],
     };
     try {

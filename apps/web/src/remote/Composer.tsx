@@ -1,5 +1,5 @@
-import { useRef, useState, type ReactNode } from 'react';
-import { ComposerEditor, ComposerImageThumbnail, ComposerSurface, ComposerToolbar } from '../../../../packages/chat-ui/ComposerSurface';
+import { useId, useRef, useState, type ReactNode } from 'react';
+import { ComposerActionIcon, ComposerEditor, ComposerImageThumbnail, ComposerSurface, ComposerToolbar } from '../../../../packages/chat-ui/ComposerSurface';
 import type { ImageRefDto } from '@lingxi/bridge-client';
 import type { FileReceipt } from '@lingxi/bridge-client/remote';
 import type { Locale } from '../utils/locale';
@@ -14,6 +14,7 @@ interface ComposerProps {
   disabled: boolean;
   files?: readonly FileReceipt[];
   onRemoveFile?(ref: string): void;
+  fileActions?: ReactNode;
   controls?: ReactNode;
   onSend(text: string, images: ImageRefDto[]): boolean;
   onStop(): void;
@@ -58,7 +59,7 @@ function ImageAttachment({ image, locale, onRemove }: { image: ImageRefDto; loca
   );
 }
 
-export function Composer({ locale, running, disabled, files, onRemoveFile, controls, onSend, onStop }: ComposerProps) {
+export function Composer({ locale, running, disabled, files, onRemoveFile, fileActions, controls, onSend, onStop }: ComposerProps) {
   const [text, setText] = useState('');
   const [images, setImages] = useState<DraftImage[]>([]);
   const nextImageId = useRef(0);
@@ -66,6 +67,12 @@ export function Composer({ locale, running, disabled, files, onRemoveFile, contr
   const [shrinking, setShrinking] = useState(false);
   const preparingImages = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const attachmentButton = useRef<HTMLButtonElement>(null);
+  const attachmentMenu = useRef<HTMLDivElement>(null);
+  const attachmentMenuId = useId();
+  const [inlineMenuOpen, setInlineMenuOpen] = useState(false);
+  const nativePopover = typeof HTMLElement !== 'undefined' && 'showPopover' in HTMLElement.prototype;
+  const attachmentLabel = t(locale, 'addAttachment');
   const hasFiles = Boolean(files?.length);
   const canSend = !disabled && !shrinking && (text.trim().length > 0 || (!running && (hasFiles || images.length > 0)));
 
@@ -156,33 +163,41 @@ export function Composer({ locale, running, disabled, files, onRemoveFile, contr
           />
         </ComposerEditor>
         <ComposerToolbar>
-          {controls}
-          <button
-            type="button"
-            className="rc-chat-action"
-            aria-label={t(locale, 'attachImage')}
-            title={t(locale, 'attachImage')}
-            disabled={disabled || running || shrinking || images.length >= MAX_IMAGE_ATTACHMENTS}
-            onClick={() => fileInput.current?.click()}
-          >
-            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-              <path d="M10 4v12M4 10h12" />
+          <button type="button" ref={attachmentButton} className="rc-chat-action rc-add-attachment"
+            aria-label={attachmentLabel} title={attachmentLabel} disabled={disabled}
+            {...(nativePopover ? { popovertarget: attachmentMenuId } : {
+              'aria-controls': attachmentMenuId,
+              'aria-expanded': inlineMenuOpen,
+              onClick: () => setInlineMenuOpen(open => !open),
+            })}>
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
             </svg>
           </button>
-          <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(event) => {
-            void pick(Array.from(event.target.files ?? []));
-            event.target.value = '';
-          }} />
+          <div id={attachmentMenuId} ref={attachmentMenu} className="rc-attachment-menu" role="group" aria-label={attachmentLabel}
+            {...(nativePopover ? { popover: 'auto' } : { hidden: !inlineMenuOpen, 'data-inline': true })}>
+            <button type="button" className="rc-attachment-option" disabled={disabled || running || shrinking || images.length >= MAX_IMAGE_ATTACHMENTS}
+              onClick={() => {
+                if (nativePopover) attachmentMenu.current?.hidePopover();
+                else setInlineMenuOpen(false);
+                attachmentButton.current?.focus();
+                fileInput.current?.click();
+              }}>{t(locale, 'attachImage')}</button>
+            {fileActions}
+            <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(event) => {
+              void pick(Array.from(event.target.files ?? []));
+              event.target.value = '';
+            }} />
+          </div>
+          {controls}
           <div className="rc-composer-actions">
-            {running ? (
+            {running && !canSend ? (
               <button type="button" className="rc-chat-action rc-composer-stop" aria-label={t(locale, 'stop')} title={t(locale, 'stop')} disabled={disabled} onClick={onStop}>
-                <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2" /></svg>
+                <ComposerActionIcon action="stop" />
               </button>
             ) : null}
-            <button type="submit" className="rc-chat-action rc-composer-send" aria-label={t(locale, 'send')} title={t(locale, 'send')} disabled={!canSend}>
-              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M10 16V4m-5 5 5-5 5 5" />
-              </svg>
+            <button type="submit" hidden={!canSend} className="rc-chat-action rc-composer-send" aria-label={t(locale, 'send')} title={t(locale, 'send')} disabled={!canSend}>
+              <ComposerActionIcon action="send" />
             </button>
           </div>
         </ComposerToolbar>

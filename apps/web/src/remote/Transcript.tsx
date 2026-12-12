@@ -135,6 +135,12 @@ function Narration({ locale, item, meta, deviceName, fetchImage }: { locale: Loc
     );
   }
   if (item.role === 'assistant') {
+    // Older Desktop builds replay this diagnostic as an ordinary assistant text block.
+    if (/^all provider accounts are unavailable: \[.*\]; earliest recovery \(unix ms\): (?:None|Some\(\d+\))$/u.test(item.text.trim())) {
+      return <p className="rc-note rc-danger" role="status" data-inbox-uuids={transcriptRowUuids(item).join(' ') || undefined}>
+        {t(locale, 'providerAccountsUnavailable')}
+      </p>;
+    }
     return (
       <div className="rc-assistant" data-inbox-uuids={transcriptRowUuids(item).join(' ') || undefined}>
         <Markdown text={item.text} />

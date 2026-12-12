@@ -130,6 +130,13 @@ export class TranscriptBuilder {
     // Snapshot bases already own the transcript. Lifecycle records only
     // confirm identity/mode and must not replace previously replayed rows.
     if (event.type === 'session_started' || event.type === 'session_resumed') return;
+    if (event.type === 'turn_ended' && event.cost) {
+      const { total_usd, formatted } = event.cost;
+      // Unpriced models report zero, and a tiny positive total can round to zero.
+      if (!Number.isFinite(total_usd) || total_usd <= 0 || /^\$0(?:\.0+)?$/u.test(formatted.trim())) {
+        event = { ...event, cost: { ...event.cost, formatted: '' } };
+      }
+    }
     if (truncated && event.type === 'tool_use_result') {
       this.truncatedTools = new Set(this.truncatedTools).add(event.id);
     }

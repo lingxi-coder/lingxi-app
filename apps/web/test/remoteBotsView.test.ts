@@ -4,6 +4,7 @@ import test from 'node:test';
 import { Fragment, createElement, type ReactElement } from 'react';
 import { RemoteRpcError, type RemotePromptOrigin, type RemoteSeqRecord } from '@lingxi/bridge-client/remote';
 import { BotList, BotPage } from '../src/remote/Bots';
+import { HostList } from '../src/remote/HostList';
 import type { RemoteClient, RemoteClientState } from '../src/remote/remoteClient';
 import { TranscriptBuilder } from '../src/remote/sessionModel';
 import { SessionList } from '../src/remote/SessionList';
@@ -133,61 +134,52 @@ test('a Bot list changes as the computer says its Bots changed', async () => {
   }
 });
 
-// What is shown of the sessions on a computer page, as it was before Bots: from the markup of the
-// `SessionList` that preceded them (checked once against that source, state by state).
 const SESSIONS = [
   { session_id: 's1', title: 'Fix bug', project_label: 'proj', model: 'm1', status: 'running', viewers: 0, pending_action: 'permission' },
   { session_id: 's2', title: '', project_label: 'other', status: 'idle', viewers: 0 },
 ] as const;
-const BEFORE = {
-  loading: '<section className="rc-panel"><h2>Sessions</h2><p className="rc-note" role="status">Loading…</p><ul className="rc-list"></ul></section>',
-  none:
-    '<section className="rc-panel"><h2>Sessions</h2><div className="rc-empty"><h3>No shared sessions</h3><p>Open a session in LingXi on the computer and allow remote access for it; it will show up here.</p></div><ul className="rc-list"></ul></section>',
-  listed:
-    '<section className="rc-panel"><h2>Sessions</h2><ul className="rc-list">' +
-    '<li><button type="button" className="rc-row rc-row-button"><span className="rc-row-main"><strong>Fix bug</strong><span className="rc-row-sub">proj · m1</span><span className="rc-pending-tag">Waiting for permission</span></span><span className="rc-status rc-status-running">Running</span></button></li>' +
-    '<li><button type="button" className="rc-row rc-row-button"><span className="rc-row-main"><strong>Untitled session</strong><span className="rc-row-sub">other</span></span><span className="rc-status rc-status-idle">Idle</span></button></li>' +
-    '</ul></section>',
-} as const;
 
-test('a computer page with no Bots to show is what it was before Bots: the sessions, and nothing above them', async () => {
-  const sessionStates = { loading: undefined, none: [], listed: SESSIONS } as const;
-  for (const [name, sessions] of Object.entries(sessionStates)) {
-    for (const bots of [undefined, 'unsupported', []] as const) {
-      const client = stubClient({ sessions: sessions as RemoteClientState['sessions'], bots });
-      const page = await Mounted.create(createElement(Fragment, null, botList(client), createElement(SessionList, { locale: 'en', client, onOpen: noop })));
-      try {
-        assert.equal(page.markup, BEFORE[name as keyof typeof BEFORE], `sessions ${name}, Bots ${JSON.stringify(bots)}`);
-      } finally {
-        await page.unmount();
-      }
+test('the shared session list shows loading and empty states without a Bot', async () => {
+  for (const [sessions, expected] of [[undefined, 'Loading…'], [[], 'No shared sessions']] as const) {
+    const client = stubClient({ sessions: sessions as RemoteClientState['sessions'], bots: 'unsupported' });
+    const page = await Mounted.create(createElement(Fragment, null, botList(client),
+      createElement(SessionList, { locale: 'en', client, onOpen: noop })));
+    try {
+      assert.deepEqual(page.texts('h3'), ['Shared sessions']);
+      assert.deepEqual(page.texts('.rc-note'), [expected]);
+      assert.deepEqual(page.texts('.rc-row-button'), []);
+    } finally {
+      await page.unmount();
     }
   }
 });
 
-test('a computer from before Bots, asked, has a page that is what it was; one with Bots has them above the sessions', async () => {
-  const old = await computer((host) => {
+test('shared session rows belong to the connected device and open its sessions', async () => {
+  const c = await computer(host => {
     host.supported = false;
     host.sessions = [...SESSIONS];
   });
-  assert.equal(old.client.getState().bots, 'unsupported');
-  const before = await Mounted.create(createElement(Fragment, null, botList(old.client), createElement(SessionList, { locale: 'en', client: old.client, onOpen: noop })), old.wait);
+  assert.equal(c.client.getState().bots, 'unsupported');
+  const opened: string[] = [];
+  const devices = [
+    { hostId: 'desk', name: 'Studio Mac', platform: 'darwin', appVersion: '1', online: true },
+    { hostId: 'away', name: 'Travel Mac', platform: 'darwin', appVersion: '1', online: false },
+  ];
+  const page = await Mounted.create(createElement(HostList, {
+    locale: 'en', hosts: { status: 'ready', hosts: devices, pins: [] }, pins: [], selectedHostId: 'desk',
+    onConnect: noop, onForget: noop, onRetry: noop,
+  }, createElement(SessionList, {
+    locale: 'en', client: c.client, currentSession: 's1', onOpen: id => opened.push(id),
+  })), c.wait);
   try {
-    assert.equal(before.markup, BEFORE.listed);
+    assert.deepEqual(page.texts('.rc-device-button strong'), ['Studio Mac', 'Travel Mac']);
+    assert.deepEqual(page.texts('.rc-device .rc-device-sessions strong'), ['Fix bug', 'Untitled session']);
+    assert.match(page.markup, /className="rc-row rc-row-button" aria-current="page"[^>]*><span[^>]*><strong>Fix bug<\/strong>/u);
+    assert.match(page.markup, /Studio Mac.*Shared sessions.*Fix bug.*Travel Mac/u);
+    await page.clickRow('Untitled session');
+    assert.deepEqual(opened, ['s2']);
   } finally {
-    await before.unmount();
-  }
-
-  const current = await computer((host) => {
-    host.bots = [bot('a')];
-    host.sessions = [...SESSIONS];
-  });
-  const after = await Mounted.create(createElement(Fragment, null, botList(current.client), createElement(SessionList, { locale: 'en', client: current.client, onOpen: noop })), current.wait);
-  try {
-    assert.ok(after.markup.endsWith(BEFORE.listed), 'the sessions are as they were');
-    assert.deepEqual(after.texts('h2'), ['Bots', 'Sessions'], 'Bots first');
-  } finally {
-    await after.unmount();
+    await page.unmount();
   }
 });
 
@@ -716,7 +708,7 @@ test('a Team approval shows only the pending allow-once or deny controls', async
     assert.equal(page.has('Allow once'), true);
     assert.equal(page.has('Deny'), true);
     assert.equal(page.markup.includes('rc-composer'), false);
-    assert.equal(page.markup.includes('rc-files'), false);
+    assert.equal(page.markup.includes('rc-file-actions'), false);
     assert.equal(page.markup.includes('rc-controls'), false);
   } finally { await page.unmount(); }
 }));
@@ -731,7 +723,7 @@ test('a chat opened from its Bot is titled as the Bot lists it, belongs to the B
 
     const view = await Mounted.create(sessionView(c, opened[0]!), c.wait);
     try {
-      assert.deepEqual(view.texts('h1'), ['Older']);
+      assert.deepEqual(view.texts('.rc-session-title h2'), ['Older']);
       assert.deepEqual(view.texts('.rc-session-title p'), ['Bot a']);
       assert.equal(view.label('.rc-back'), 'Back to Bot a');
     } finally {
@@ -754,7 +746,7 @@ test('a chat just started has no title yet: it is untitled, under the Bot’s na
     const sessionId = await c.client.createBotThread('a');
     const view = await Mounted.create(sessionView(c, sessionId), c.wait);
     try {
-      assert.deepEqual(view.texts('h1'), ['Untitled session']);
+      assert.deepEqual(view.texts('.rc-session-title h2'), ['Untitled session']);
       assert.deepEqual(view.texts('.rc-session-title p'), ['Bot a']);
       assert.equal(view.label('.rc-back'), 'Back to Bot a');
       assert.equal(c.host.requests('bot.threads.list').length, 1);
@@ -763,7 +755,7 @@ test('a chat just started has no title yet: it is untitled, under the Bot’s na
       c.host.threads.set('a', [thread(sessionId, 'a', { title: 'Plan the trip' })]);
       c.host.bots = [bot('a', { last_activity_at: 100 })];
       await view.during(() => announce(c.h, c.client, c.host));
-      assert.deepEqual(view.texts('h1'), ['Plan the trip']);
+      assert.deepEqual(view.texts('.rc-session-title h2'), ['Plan the trip']);
       assert.equal(c.host.requests('bot.threads.list').length, 2);
 
       await view.unmount();
@@ -787,7 +779,7 @@ test('a session that is not a Bot’s is shown as it was, on a computer that has
   await withDocument(async () => {
     const withProject = await Mounted.create(sessionView(c, 's1'), c.wait);
     try {
-      assert.deepEqual(withProject.texts('h1'), ['Fix bug']);
+      assert.deepEqual(withProject.texts('.rc-session-title h2'), ['Fix bug']);
       assert.deepEqual(withProject.texts('.rc-session-title p'), ['proj']);
       assert.equal(withProject.label('.rc-back'), 'Back');
     } finally {
@@ -795,7 +787,7 @@ test('a session that is not a Bot’s is shown as it was, on a computer that has
     }
     const without = await Mounted.create(sessionView(c, 's2'), c.wait);
     try {
-      assert.deepEqual(without.texts('h1'), ['No project']);
+      assert.deepEqual(without.texts('.rc-session-title h2'), ['No project']);
       assert.deepEqual(without.texts('.rc-session-title p'), [], 'no Bot’s name where there is no Bot');
       assert.equal(without.label('.rc-back'), 'Back');
     } finally {
@@ -813,7 +805,7 @@ test('a session opened by its address, which is not known to be a Bot’s, is un
   await withDocument(async () => {
     const view = await Mounted.create(sessionView(c, 't1'), c.wait);
     try {
-      assert.deepEqual(view.texts('h1'), ['Untitled session']);
+      assert.deepEqual(view.texts('.rc-session-title h2'), ['Untitled session']);
       assert.deepEqual(view.texts('.rc-session-title p'), []);
       assert.equal(view.label('.rc-back'), 'Back');
       assert.equal(c.host.requests('bot.threads.list').length, 0);

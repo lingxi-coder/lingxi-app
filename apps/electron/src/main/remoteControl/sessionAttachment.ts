@@ -87,6 +87,7 @@ export class SessionAttachment {
       this.resnapshot = true;
       return { mode: 'snapshot', epoch: view.epoch };
     }
+    this.requestMissingControls(view);
     if (canResume(view, resume)) {
       for (const { seq, record } of recordsAfter(view, resume.after_seq, false, this.botAware)) this.sendRecord(seq, record);
       return { mode: 'delta', epoch: view.epoch, pending: view.pending };
@@ -175,12 +176,22 @@ export class SessionAttachment {
       this.batch = [];
       const view = this.runtime.remoteView();
       this.lastPending = pendingSignature(view.pending);
+      this.requestMissingControls(view);
       this.sendSnapshotFrames(view);
       return;
     }
     const records = coalesceRecords(this.batch);
     this.batch = [];
     for (const { seq, record } of records) this.sendRecord(seq, record);
+  }
+
+  private requestMissingControls(view: ReturnType<RemoteRuntime['remoteView']>): void {
+    // A remote-only session may never have had a Desktop renderer ask for its controls.
+    if (view.controls === undefined) {
+      void this.runtime.dispatchCommand({ type: 'get_conversation_controls' }).catch(() => {
+        // A closing or resuming runtime must not prevent the transcript from attaching.
+      });
+    }
   }
 
   /** The base changed (`/clear`, a restarted engine): what the viewer holds is stale. A fresh snapshot follows once things settle. */

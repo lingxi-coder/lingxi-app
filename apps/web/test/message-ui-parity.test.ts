@@ -49,6 +49,42 @@ test('LocalApp gets an application icon and an adjacent, readable summary', asyn
   } finally { await view.unmount(); }
 });
 
+test('the remote transcript skips cost footers that would show zero dollars', async () => {
+  const builder = new TranscriptBuilder();
+  const addTurn = (total_usd: number, formatted: string) => builder.apply({
+    type: 'event',
+    event: {
+      type: 'turn_ended', outcome: { type: 'end_turn' },
+      cost: { total_usd, formatted, input_tokens: 10, output_tokens: 2, api_calls: 1, session_duration_secs: 3, by_account: [] },
+    },
+  });
+  addTurn(0, '$0.0000');
+  addTurn(0.00001, '$0.0000');
+  addTurn(0.0123, '$0.0123');
+  const view = await Mounted.create(createElement(TranscriptView, {
+    locale: 'en', transcript: builder.snapshot(), running: false, deviceName: 'Test', fetchImage: async () => '',
+  }));
+  try {
+    assert.deepEqual(view.texts('.rc-meta'), ['$0.0123']);
+  } finally { await view.unmount(); }
+});
+
+test('an older Desktop provider diagnostic is shown as an actionable notice on Web', async () => {
+  const diagnostic = 'all provider accounts are unavailable: []; earliest recovery (unix ms): None';
+  const transcript = new TranscriptBuilder([
+    { role: 'assistant', blocks: [{ type: 'text', text: diagnostic }] },
+    { role: 'assistant', blocks: [{ type: 'text', text: 'The provider recovered.' }] },
+  ]).snapshot();
+  const view = await Mounted.create(createElement(TranscriptView, {
+    locale: 'en', transcript, running: false, deviceName: 'Test', fetchImage: async () => '',
+  }));
+  try {
+    assert.match(view.texts('.rc-danger')[0]!, /Check the LLM provider settings on the computer/);
+    assert.doesNotMatch(view.markup, /earliest recovery/);
+    assert.deepEqual(view.texts('.rc-assistant'), ['The provider recovered.']);
+  } finally { await view.unmount(); }
+});
+
 test('compaction animates and shows elapsed time only while active', async () => {
   const builder = new TranscriptBuilder();
   builder.apply({ type: 'event', event: { type: 'compaction_status', phase: 'preparing' } });

@@ -48,10 +48,10 @@ export default function RemoteSignInPage({ locale }: { locale: Locale }) {
   };
 
   return (
-    <div className="rc-page">
-      <main className="rc-main rc-signin">
+    <div className="workspace-web-surface rc-workspace">
+      <div className="rc-main rc-signin">
         <section className="rc-panel">
-          <h1>{t(locale, 'title')}</h1>
+          <h2>{t(locale, 'title')}</h2>
           <p>{t(locale, 'signedOutBody')}</p>
           <p className="rc-note">{t(locale, 'signInDoneHint')}</p>
           <button type="button" className="button secondary rc-google" disabled={busy || done} onClick={() => void attempt(() => signInWithPopup(auth, new GoogleAuthProvider()))}>
@@ -80,7 +80,7 @@ export default function RemoteSignInPage({ locale }: { locale: Locale }) {
           {done ? <p className="rc-note" role="status">{t(locale, 'signInDone')}</p> : null}
           <p><a className="rc-link" href="/">{t(locale, 'backToSite')}</a></p>
         </section>
-      </main>
+      </div>
     </div>
   );
 }

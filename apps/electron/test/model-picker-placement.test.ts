@@ -14,7 +14,7 @@ import {
   modelPickerSubmenuPlacement,
   MODEL_PICKER_MENU_WIDTH,
   MODEL_PICKER_SUBMENU_GAP,
-} from '../src/renderer/components/modelPickerPlacement';
+} from '../../../packages/chat-ui/modelPickerPlacement';
 
 const FLYOUT = MODEL_PICKER_MENU_WIDTH + MODEL_PICKER_SUBMENU_GAP;
 

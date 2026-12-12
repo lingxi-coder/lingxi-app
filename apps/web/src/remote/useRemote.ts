@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   HostPresence,
   RtdbClient,
@@ -49,26 +48,6 @@ export async function supportsRemoteCrypto(): Promise<boolean> {
   }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Account
-// ─────────────────────────────────────────────────────────────────────────────
-
-export type AuthState = { status: 'loading' } | { status: 'signedOut' } | { status: 'signedIn'; uid: string; email: string | null };
-
-export function useAuthState(): AuthState {
-  const [state, setState] = useState<AuthState>({ status: 'loading' });
-  useEffect(
-    () =>
-      onAuthStateChanged(auth, (user) => setState(user === null ? { status: 'signedOut' } : { status: 'signedIn', uid: user.uid, email: user.email })),
-    [],
-  );
-  return state;
-}
-
-export function signOutUser(): Promise<void> {
-  return signOut(auth);
-}
-
 /** The database client for one account; its token comes from the signed-in Firebase user. */
 export function useRtdb(uid: string): Rtdb {
   return useMemo(() => {
@@ -78,8 +57,10 @@ export function useRtdb(uid: string): Rtdb {
       ...(namespace === undefined ? {} : { namespace }),
       getIdToken: async (forceRefresh) => {
         const user = auth.currentUser;
-        if (user === null) throw new Error('signed out');
-        return user.getIdToken(forceRefresh);
+        if (user?.uid !== uid) throw new Error('signed out');
+        const token = await user.getIdToken(forceRefresh);
+        if (auth.currentUser?.uid !== uid) throw new Error('signed out');
+        return token;
       },
     });
   }, [uid]);
@@ -106,12 +87,14 @@ export interface HostsState {
 const PRESENCE_TICK_MS = 10_000;
 
 /** The user's computers, live, with an online flag judged by when the heartbeat last changed on this machine. */
-export function useHosts(uid: string, rtdb: Rtdb): HostsState {
+export function useHosts(uid: string, rtdb: Rtdb): HostsState & { retry(): void } {
   const [state, setState] = useState<HostsState>({ status: 'loading', hosts: [], pins: [] });
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const mirror = new RtdbMirror();
     const presence = new HostPresence(systemClock);
     const records = new Map<string, HostRecord>();
+    let loaded = false;
     let failed = false;
     const publish = (): void => {
       const hosts = [...records].map(([hostId, record]): HostEntry => ({
@@ -122,13 +105,13 @@ export function useHosts(uid: string, rtdb: Rtdb): HostsState {
         online: presence.isOnline(hostId),
       }));
       hosts.sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
-      setState((previous) => ({ ...previous, status: failed ? 'error' : 'ready', hosts }));
+      setState((previous) => ({ ...previous, status: failed ? 'error' : loaded ? 'ready' : 'loading', hosts }));
     };
     const unsubscribe = subscribeWhileVisible(document, () => rtdb.listen(
       hostsPath(uid),
       (event) => {
         const changes = mirror.apply(event);
-        if (changes.empty && records.size > 0) return;
+        if (changes.empty && records.size > 0 && !failed) return;
         const tree = mirror.get('/');
         records.clear();
         if (typeof tree === 'object' && tree !== null) {
@@ -139,6 +122,7 @@ export function useHosts(uid: string, rtdb: Rtdb): HostsState {
             records.set(hostId, parsed.value);
           }
         }
+        loaded = true;
         failed = false;
         publish();
       },
@@ -158,8 +142,11 @@ export function useHosts(uid: string, rtdb: Rtdb): HostsState {
       unsubscribe();
       window.clearInterval(timer);
     };
-  }, [uid, rtdb]);
-  return state;
+  }, [uid, rtdb, attempt]);
+  return { ...state, retry: () => {
+    setState(previous => ({ ...previous, status: 'loading', hosts: [] }));
+    setAttempt(previous => previous + 1);
+  } };
 }
 
 /** Re-read the pinned computers after a pairing changed them. */

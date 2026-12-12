@@ -44,7 +44,7 @@ const chatParameter = (): string | undefined => {
   return value && /^[A-Za-z0-9_-]{1,128}$/u.test(value) ? value : undefined;
 };
 
-export default function FriendsPage({ locale, route, badge, onBadge }: { locale: Locale } & Page) {
+export default function FriendsPage({ locale, route, badge, onBadge, embedded = false }: { locale: Locale; embedded?: boolean } & Page) {
   const t = useTeamsText(locale);
   const user = useAuthUser();
   const addressCode = friendAddCodeFromPage(location.pathname, location.search);
@@ -67,11 +67,15 @@ export default function FriendsPage({ locale, route, badge, onBadge }: { locale:
     finally { setBusy(false); }
   };
   const done = () => { clearAddIntent(intentStorage, handled.current); setCode(''); };
-  return <ChatTopbarTarget.Provider value={chatTopbar}><main className="teams-web"><header className="teams-web-nav"><a href="/">LingXi</a><a href="/inbox">{locale === 'zh' ? '私聊' : 'Private chats'}</a><h1>{t('friends_title')}{badge ? <b className="teams-web-badge" role="img" aria-label={t('tw_unread_fmt', badge)}>{badge}</b> : null}</h1><a href="/teams">{t('teams_title')}</a><a href="/remote">{t('tw_nav_remote')}</a><div ref={setChatTopbar} className="teams-web-chat-slot" /><span>{user?.displayName || user?.email}</span>{user ? <button disabled={busy} onClick={() => void signOutNow()}>{t('tw_sign_out')}</button> : null}</header>
+  const content = <>
     {user === undefined ? <p role="status" className="teams-web-note">{t('teams_loading')}</p> : user
       ? <Suspense fallback={<p role="status" className="teams-web-note">{t('teams_loading')}</p>}>
         <SignedIn target={target.current} key={user.uid} user={user} locale={locale} route={route} chat={chat.current} offer={offer.current} code={code} onCodeHandled={done} onBadge={onBadge} />
       </Suspense>
       : <SignInCard auth={auth} locale={locale} note={t('friends_signin')} />}
+  </>;
+  if (embedded) return content;
+  return <ChatTopbarTarget.Provider value={chatTopbar}><main className="teams-web"><header className="teams-web-nav"><a href="/">LingXi</a><a href="/inbox">{locale === 'zh' ? '私聊' : 'Private chats'}</a><h1>{t('friends_title')}{badge ? <b className="teams-web-badge" role="img" aria-label={t('tw_unread_fmt', badge)}>{badge}</b> : null}</h1><a href="/teams">{t('teams_title')}</a><a href="/remote">{t('tw_nav_remote')}</a><div ref={setChatTopbar} className="teams-web-chat-slot" /><span>{user?.displayName || user?.email}</span>{user ? <button disabled={busy} onClick={() => void signOutNow()}>{t('tw_sign_out')}</button> : null}</header>
+    {content}
   </main></ChatTopbarTarget.Provider>;
 }

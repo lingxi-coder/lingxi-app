@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { DecisionConfiguration, DecisionMutation, DecisionRemoteSettings } from '@lingxi/electron/shared/decision';
+import type { DecisionConfiguration, DecisionMutation, DecisionRemoteSettings } from './reuse';
 import type { Locale } from '../utils/locale';
 import { t } from './strings';
 import type { ViewerConnection } from './viewerConnection';

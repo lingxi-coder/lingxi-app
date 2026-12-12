@@ -1,8 +1,7 @@
 import { DecisionSettings } from '../remote/DecisionSettings';
-import { useEffect, useState } from 'react';
-import { ChatTopbarTarget } from '../../../../packages/teams/ChatTopbar';
+import { useEffect, useState, type ReactNode } from 'react';
+import type { User } from 'firebase/auth';
 import { navigateTo, parseRemoteBotRoute, parseRemoteRoute, remoteBotRoute, remoteSessionRoute, type AppRoute } from '../app/router';
-import type { Theme } from '../app/useTheme';
 import type { Locale } from '../utils/locale';
 import { BotList, BotPage } from '../remote/Bots';
 import { ConnectionScreen } from '../remote/ConnectionScreen';
@@ -14,9 +13,7 @@ import { t } from '../remote/strings';
 import { browserDeviceName } from '../remote/deviceKey';
 import {
   getDeviceKeys,
-  signOutUser,
   supportsRemoteCrypto,
-  useAuthState,
   useConnectionState,
   useHosts,
   usePersistentPairing,
@@ -28,10 +25,8 @@ import '../remote/remote.css';
 
 interface RemotePageProps {
   locale: Locale;
-  theme: Theme;
   route: AppRoute;
-  onLocaleChange(locale: Locale): void;
-  onThemeToggle(): void;
+  user: User | null | undefined;
 }
 
 function signInHref(): string {
@@ -39,12 +34,9 @@ function signInHref(): string {
 }
 
 /** Remote Control: the signed-in user's computers, their sessions, and one session at a time. */
-export default function RemotePage(props: RemotePageProps) {
-  const { locale, theme, onLocaleChange, onThemeToggle } = props;
-  const auth = useAuthState();
+export default function RemotePage({ locale, route, user }: RemotePageProps) {
   const [crypto, setCrypto] = useState<boolean | undefined>(undefined);
   const persistent = usePersistentPairing();
-  const [topbar, setTopbar] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
     // The strict policy is set for the exact paths /remote and /remote/**; a differently-cased URL would load without it.
@@ -63,38 +55,26 @@ export default function RemotePage(props: RemotePageProps) {
   }, []);
 
   return (
-    <ChatTopbarTarget.Provider value={topbar}><div className="rc-page">
-      <header className="rc-shell-head">
-        <h1>{t(locale, 'title')}</h1>
-        <div ref={setTopbar} className="rc-topbar-slot" />
-        <div className="rc-shell-actions">
-          {auth.status === 'signedIn' && auth.email ? <span className="rc-account" title={t(locale, 'signedInAs', { email: auth.email })}>{auth.email}</span> : null}
-          <button type="button" className="control-chip" onClick={() => onLocaleChange(locale === 'zh' ? 'en' : 'zh')}>{t(locale, 'language')}</button>
-          <button type="button" className="control-chip" aria-label={t(locale, 'theme')} onClick={onThemeToggle}>{theme === 'dark' ? '☀' : '☾'}</button>
-          {auth.status === 'signedIn' ? (
-            <button type="button" className="control-chip" onClick={() => void signOutUser()}>{t(locale, 'signOut')}</button>
-          ) : null}
-        </div>
-      </header>
+    <div className="workspace-web-surface rc-workspace">
       {!persistent ? <p className="rc-banner" role="status">{t(locale, 'storageUnavailable')}</p> : null}
-      <main className="rc-main">
-        {auth.status === 'loading' || crypto === undefined ? (
-          <p className="rc-note" role="status">{t(locale, 'loading')}</p>
-        ) : crypto === false ? (
-          <section className="rc-panel" role="alert"><p>{t(locale, 'unsupportedBrowser')}</p></section>
-        ) : auth.status === 'signedOut' ? (
-          <section className="rc-panel">
-            <h2>{t(locale, 'signedOutTitle')}</h2>
-            <p>{t(locale, 'signedOutBody')}</p>
-            <div className="rc-actions">
-              <a className="button primary" href={signInHref()}>{t(locale, 'signIn')}</a>
-            </div>
-          </section>
-        ) : (
-          <SignedIn key={auth.uid} uid={auth.uid} locale={locale} route={props.route} />
-        )}
-      </main>
-    </div></ChatTopbarTarget.Provider>
+      {user && crypto === true ? <SignedIn key={user.uid} uid={user.uid} locale={locale} route={route} /> : (
+        <div className="rc-main">
+          {user === undefined || crypto === undefined ? (
+            <p className="rc-note" role="status">{t(locale, 'loading')}</p>
+          ) : crypto === false ? (
+            <section className="rc-panel" role="alert"><p>{t(locale, 'unsupportedBrowser')}</p></section>
+          ) : (
+            <section className="rc-panel">
+              <h2>{t(locale, 'signedOutTitle')}</h2>
+              <p>{t(locale, 'signedOutBody')}</p>
+              <div className="rc-actions">
+                <a className="button primary" href={signInHref()}>{t(locale, 'signIn')}</a>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -104,98 +84,127 @@ function SignedIn({ uid, locale, route }: { uid: string; locale: Locale; route: 
   const target = parseRemoteRoute(route);
   const botTarget = parseRemoteBotRoute(route);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [view, setView] = useState<'sessions' | 'apps' | 'decision'>('sessions');
   const hostId = target?.hostId ?? botTarget?.hostId ?? chosen;
   const remote = useRemoteHost(uid, rtdb, hostId);
   const state = useConnectionState(remote?.connection ?? null);
   const [pinVersion, setPinVersion] = useState(0);
   const pins = usePins(`${pinVersion}:${hostId}:${state?.phase}`);
-  const deviceName = browserDeviceName();
-
+  const usable = remote !== null && state !== null
+    && (state.phase === 'ready' || (state.everReady && state.phase === 'reconnecting'));
+  const hostName = hosts.hosts.find((host) => host.hostId === hostId)?.name ?? state?.host?.name ?? hostId;
+  const detailRoute = target !== null || botTarget !== null;
+  const selectHost = (id: string): void => {
+    setChosen(id);
+    if (route !== '/remote') navigateTo('/remote');
+  };
   const leave = (): void => {
     setChosen(null);
     navigateTo('/remote');
   };
   const forget = (id: string): void => {
-    void getDeviceKeys().unpair(id).then(() => setPinVersion((value) => value + 1), () => undefined);
+    void getDeviceKeys().unpair(id).then(() => {
+      setPinVersion(version => version + 1);
+    }, () => undefined);
+    if (id === hostId) leave();
   };
 
-  if (hostId === null) {
-    return <HostList locale={locale} hosts={hosts} pins={pins} onConnect={setChosen} onForget={forget} />;
-  }
-  const hostName = hosts.hosts.find((host) => host.hostId === hostId)?.name ?? state?.host?.name ?? hostId;
-  if (remote === null || state === null) return <p className="rc-note" role="status">{t(locale, 'loading')}</p>;
-
-  const usable = state.phase === 'ready' || (state.everReady && state.phase === 'reconnecting');
-  if (!usable) {
-    return (
-      <ConnectionScreen
-        locale={locale}
-        hostName={hostName}
-        state={state}
-        connection={remote.connection}
-        onLeave={leave}
-        onForget={() => {
-          forget(hostId);
-          leave();
-        }}
-      />
-    );
-  }
-  const toComputer = (): void => {
-    setChosen(hostId);
-    navigateTo('/remote');
+  const openSession = (sessionId: string): void => {
+    if (hostId !== null) navigateTo(remoteSessionRoute(hostId, sessionId));
   };
-  if (target !== null) {
-    return (
-      <SessionView
-        key={`${uid}:${hostId}:${target.sessionId}`}
-        locale={locale}
-        client={remote.client}
-        sessionId={target.sessionId}
-        hostId={hostId}
-        connection={state}
-        deviceName={deviceName}
-        onOpenSession={(sessionId) => navigateTo(remoteSessionRoute(hostId, sessionId))}
-        onBack={() => {
-          // A Bot's chat goes back to its Bot, when this browser knows which; one opened by its address goes to the computer.
-          const botId = remote.client.botOfThread(target.sessionId);
-          if (botId === undefined) toComputer();
-          else navigateTo(remoteBotRoute(hostId, botId));
-        }}
-      />
+
+  const detail = (): ReactNode => {
+    if (hostId === null) return (
+      <div className="rc-device-placeholder"><p>{t(locale, 'computersIntro')}</p></div>
     );
-  }
-  if (botTarget !== null) {
-    return (
-      <BotPage
-        key={`${uid}:${hostId}:bots:${botTarget.botId}`}
-        locale={locale}
-        client={remote.client}
-        hostName={hostName}
-        botId={botTarget.botId}
-        connection={state}
-        onBack={toComputer}
-        onOpenSession={(sessionId) => navigateTo(remoteSessionRoute(hostId, sessionId))}
-      />
+    if (remote === null || state === null) return (
+      <div className="rc-main"><p className="rc-note" role="status">{t(locale, 'loading')}</p></div>
     );
-  }
+    if (!usable) return (
+      <div className="rc-main">
+        <ConnectionScreen locale={locale} hostName={hostName ?? hostId} state={state}
+          connection={remote.connection} onLeave={leave} onForget={() => forget(hostId)} />
+      </div>
+    );
+    const toComputer = () => selectHost(hostId);
+    if (target !== null) {
+      return (
+        <SessionView
+          key={`${uid}:${hostId}:${target.sessionId}`}
+          locale={locale}
+          client={remote.client}
+          sessionId={target.sessionId}
+          hostId={hostId}
+          connection={state}
+          deviceName={browserDeviceName()}
+          onBack={() => {
+            // A Bot's chat goes back to its Bot, when this browser knows which; one opened by its address goes to the computer.
+            const botId = remote.client.botOfThread(target.sessionId);
+            if (botId === undefined) toComputer();
+            else navigateTo(remoteBotRoute(hostId, botId));
+          }}
+        />
+      );
+    }
+    if (botTarget !== null) {
+      return (
+        <div className="rc-main"><BotPage
+          key={`${uid}:${hostId}:bots:${botTarget.botId}`}
+          locale={locale}
+          client={remote.client}
+          hostName={hostName ?? hostId}
+          botId={botTarget.botId}
+          connection={state}
+          onBack={toComputer}
+          onOpenSession={openSession}
+        /></div>
+      );
+    }
+    return <DeviceOverview key={hostId} locale={locale} hostId={hostId} hostName={hostName ?? hostId}
+      remote={remote} ready={state.phase === 'ready'} onDisconnect={leave} />;
+  };
+
   return (
-    <>
+    <div className="rc-device-workspace">
+      <div className="rc-device-split" data-pane={detailRoute ? 'detail' : hostId === null ? 'list' : 'overview'}>
+        <HostList locale={locale} hosts={hosts} pins={pins} selectedHostId={hostId}
+          onConnect={selectHost} onForget={forget} onRetry={hosts.retry}>
+          {usable && remote ? <SessionList locale={locale} client={remote.client} currentSession={target?.sessionId}
+            botId={botTarget?.botId} onOpen={openSession} /> : null}
+        </HostList>
+        <div className="rc-device-detail">{detail()}</div>
+      </div>
+    </div>
+  );
+}
+
+function DeviceOverview({ locale, hostId, hostName, remote, ready, onDisconnect }: {
+  locale: Locale;
+  hostId: string;
+  hostName: string;
+  remote: NonNullable<ReturnType<typeof useRemoteHost>>;
+  ready: boolean;
+  onDisconnect(): void;
+}) {
+  const [view, setView] = useState<'bots' | 'apps' | 'decision'>('bots');
+  return (
+    <div className="rc-main">
       <div className="rc-crumb">
-        <button type="button" className="rc-link" onClick={leave}>{t(locale, 'switchComputer')}</button>
-        <span>{hostName}</span>
+        <h2>{hostName}</h2>
+        <button type="button" className="rc-link" onClick={onDisconnect}>{t(locale, 'disconnect')}</button>
       </div>
       <nav className="rc-view-switch" aria-label={t(locale, 'remoteViews')}>
-        <button type="button" className="control-chip" aria-current={view === 'sessions' ? 'page' : undefined} onClick={() => setView('sessions')}>{t(locale, 'sessions')}</button>
-        <button type="button" className="control-chip" aria-current={view === 'apps' ? 'page' : undefined} onClick={() => setView('apps')}>{t(locale, 'apps')}</button>
-        <button type="button" className="control-chip" aria-current={view === 'decision' ? 'page' : undefined} onClick={() => setView('decision')}>Decision</button>
+        <button type="button" className="control-chip" aria-current={view === 'bots' ? 'page' : undefined}
+          onClick={() => setView('bots')}>{t(locale, 'bots')}</button>
+        <button type="button" className="control-chip" aria-current={view === 'apps' ? 'page' : undefined}
+          onClick={() => setView('apps')}>{t(locale, 'apps')}</button>
+        <button type="button" className="control-chip" aria-current={view === 'decision' ? 'page' : undefined}
+          onClick={() => setView('decision')}>Decision</button>
       </nav>
-      {view === 'sessions' ? <><BotList locale={locale} client={remote.client} onOpen={(botId) => navigateTo(remoteBotRoute(hostId, botId))} /><SessionList locale={locale} client={remote.client} onOpen={(sessionId) => navigateTo(remoteSessionRoute(hostId, sessionId))} /></> : view === 'decision' ? (
-        state.phase === 'ready'
-          ? <DecisionSettings key={`${uid}:${hostId}:decision`} locale={locale} connection={remote.connection} />
-          : <p role="status">{t(locale, 'reconnecting')}</p>
-      ) : <LocalApps key={`${uid}:${hostId}`} locale={locale} connection={remote.connection} ready={state.phase === 'ready'} />}
-    </>
+      {view === 'bots' && <BotList locale={locale} client={remote.client} onOpen={botId => navigateTo(remoteBotRoute(hostId, botId))} />}
+      {view === 'apps' && <LocalApps connection={remote.connection} locale={locale} ready={ready} />}
+      {view === 'decision' && (ready
+        ? <DecisionSettings locale={locale} connection={remote.connection} />
+        : <p role="status">{t(locale, 'reconnecting')}</p>)}
+    </div>
   );
 }

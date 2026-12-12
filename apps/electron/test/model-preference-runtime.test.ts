@@ -5,12 +5,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionRuntime } from '../src/main/bridge.js';
+import { modelPreferenceHooks } from '../src/main/bots/ownerPreferences.js';
 import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager.js';
 import { SettingsStore } from '../src/main/settings';
 import type { ClientCommand } from '@lingxi/bridge-client';
 import type { ProviderAccountLaunch } from '../src/main/provider-accounts.js';
 const defaultRef = { projectPath: '/workspace', sessionId: '11111111-2222-4333-8444-555555555555' };
-function runtime(store: SettingsStore, ref = defaultRef, resolveProviderAccounts?: () => Promise<ProviderAccountLaunch | undefined>) {
+function runtime(store: SettingsStore, ref = defaultRef, resolveProviderAccounts?: () => Promise<ProviderAccountLaunch | undefined>, isBot = false) {
   const commands: ClientCommand[] = [];
   const observed: string[] = [];
   const client = Object.assign(new EventEmitter(), { cancel: () => undefined,
@@ -19,12 +20,13 @@ function runtime(store: SettingsStore, ref = defaultRef, resolveProviderAccounts
     // Audio context refreshes are independent of model persistence.
     if (command.type !== 'get_audio_session_context') commands.push(command);
   } });
+  const preference = modelPreferenceHooks(store, () => isBot);
   const instance = new SessionRuntime({
     ...ref,
     expectedSessionMode: 'code',
     launchConfig: () => ({ workspace: '/workspace', trusted: true, model: store.getPublic().model }),
-    onModelSelected: model => store.setSessionModel(ref, model),
-    getSavedModel: () => store.getSessionModel(ref),
+    onModelSelected: (model, source) => preference.onModelSelected(ref, model, source),
+    getSavedModel: () => preference.getSavedModel(ref),
     onModelChanged: model => observed.push(model),
     resolveProviderAccounts,
   });
@@ -434,6 +436,29 @@ test('write failure is reported and rolls back the restart default', async () =>
     assert.equal(store.getSessionModel(defaultRef), undefined);
     assert.deepEqual(observed, ['new-model']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('confirmed remote and Bot selections persist only in their own sessions', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-session-model-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new SettingsStore(dir);
+  store.setLastModel('default-model');
+  const botRef = { ...defaultRef, sessionId: '11111111-2222-4333-8444-555555555556' };
+  const { instance: owner, client: ownerClient } = runtime(store);
+  const { instance: bot, client: botClient } = runtime(store, botRef, undefined, true);
+  const remote = owner.dispatchCommand({ type: 'set_model', model: 'remote-model' }, { origin: 'device', deviceName: 'Browser' });
+  const botSelection = bot.dispatchCommand({ type: 'set_model', model: 'bot-model' });
+  await tick();
+  assert.equal(store.getSessionModel(defaultRef), undefined);
+  assert.equal(store.getSessionModel(botRef), undefined);
+  ownerClient.emit('event', { type: 'model_changed', model: 'remote-model' });
+  botClient.emit('event', { type: 'model_changed', model: 'bot-model' });
+  await Promise.all([remote, botSelection]);
+
+  const reloaded = new SettingsStore(dir);
+  assert.equal(reloaded.getPublic().model, 'default-model');
+  assert.equal(reloaded.getSessionModel(defaultRef), 'remote-model');
+  assert.equal(reloaded.getSessionModel(botRef), 'bot-model');
 });
 
 test('resume reapplies the last selection over an old snapshot even without a subsequent message', async () => {

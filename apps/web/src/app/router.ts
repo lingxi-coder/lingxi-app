@@ -23,7 +23,6 @@ export const appRoutes = [
   '/login/remote',
   '/inbox',
   '/notifications',
-  '/projects',
   '/teams',
   '/teams/join',
   '/friends',
@@ -207,6 +206,7 @@ export function resolveRoute(path: string): AppRoute {
   const serviceId = parseServiceRoute(path);
   if (serviceId) return `/services/${serviceId}`;
   const normalized = normalizePath(path);
+  if (normalized === '/projects') return '/inbox';
   if ((appRoutes as readonly string[]).includes(normalized)) {
     return normalized as AppRoute;
   }
@@ -216,15 +216,17 @@ export function resolveRoute(path: string): AppRoute {
   return '/';
 }
 
-export function navigateTo(route: AppRoute): void {
-  if (resolveRoute(window.location.pathname + window.location.search) === route) {
+export function navigateTo(route: AppRoute, { search = '', replace = false }: { search?: string; replace?: boolean } = {}): void {
+  const current = resolveRoute(window.location.pathname + (window.location.search ?? ''));
+  const href = route + search;
+  if (current === route && (window.location.pathname + (window.location.search ?? '')) === href) return;
+  if (securityZone(current) !== securityZone(route)) {
+    if (replace) window.location.replace(href);
+    else window.location.assign(href);
     return;
   }
-  if (securityZone(resolveRoute(window.location.pathname + window.location.search)) !== securityZone(route)) {
-    window.location.assign(route);
-    return;
-  }
-  window.history.pushState({}, '', route);
+  if (replace) window.history.replaceState({}, '', href);
+  else window.history.pushState({}, '', href);
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 

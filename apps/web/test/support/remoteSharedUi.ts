@@ -17,7 +17,7 @@ registerHooks({
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
-    if (url === new URL('chat-ui/composer-surface.css', uiRoot).href) {
+    if (['composer-surface.css', 'permission-menu.css'].some(file => url === new URL('chat-ui/' + file, uiRoot).href)) {
       return { format: 'commonjs', source: 'module.exports = {};', shortCircuit: true };
     }
     return nextLoad(url, context);

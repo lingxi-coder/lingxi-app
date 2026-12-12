@@ -64,7 +64,7 @@ import { RemoteControlUi } from './remoteControl/rendererIpc.js';
 import { BotContent } from './bots/content.js';
 import { KeepAwake } from './bots/keepAwake.js';
 import { LoginItem } from './bots/loginItem.js';
-import { ownerPreferenceHooks } from './bots/ownerPreferences.js';
+import { modelPreferenceHooks, ownerPreferenceHooks } from './bots/ownerPreferences.js';
 import { BotsUi } from './bots/rendererIpc.js';
 import { BotRouter } from './bots/router.js';
 import { BotService } from './bots/service.js';
@@ -685,9 +685,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         return { workspace: ref.projectPath, trusted: false };
       }
     },
-    // A Bot's model is its own; choosing one in a Bot's session must not become the default of the owner's sessions.
-    onModelSelected: (ref, model) => { if (!bots?.ownsSession(ref)) settings.setSessionModel(ref, model); },
-    getSavedModel: (ref) => bots?.ownsSession(ref) ? undefined : settings.getSessionModel(ref),
+    ...modelPreferenceHooks(settings, ref => bots?.ownsSession(ref) === true),
     resolveProviderAccounts: () => providerAccounts?.launch() ?? Promise.resolve(undefined),
     renewProviderAccount,
     onProviderAccountRouting: event => { if (providerAccounts?.recordRouting(event)) host?.sendToWindows('lingxi:provider-accounts:routing', event); },
@@ -729,9 +727,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       const workspace = ref.projectPath;
       const configured = settings.getPublic();
       const botWorkspace = bots?.ownsSession(ref) === true;
-      const model = botWorkspace
-        ? resumeModel ?? bots?.modelFor(workspace, ref.sessionId) ?? configured.model
-        : settings.getSessionModel(ref) ?? resumeModel ?? configured.model;
+      const model = settings.getSessionModel(ref) ?? resumeModel
+        ?? (botWorkspace ? bots?.modelFor(workspace, ref.sessionId) : undefined) ?? configured.model;
       const startedAt = Date.now();
       diagnostics.add('info', 'host', diagnosticEvent('session_launch_config_ready', {
         durationMs: Date.now() - startedAt,

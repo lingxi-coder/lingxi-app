@@ -19,6 +19,7 @@ export function loadRemotePage(modules: Record<string, unknown>): (props: Record
   const module = { exports: {} as { default: (props: Record<string, unknown>) => ReactElement } };
   const substitute = (specifier: string): unknown => {
     if (specifier in modules) return modules[specifier];
+    if (specifier === '../remote/DecisionSettings') return { DecisionSettings: () => null };
     if (specifier === '../remote/deviceKey') return { browserDeviceName: () => 'Test Browser' };
     if (specifier === '../remote/remote.css') return {};
     if (specifier === '../app/router') return require('../../src/app/router.ts');

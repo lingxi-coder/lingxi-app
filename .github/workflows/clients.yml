@@ -14,7 +14,7 @@ name: clients
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, codex/goal-audit-mobile-qualified-20261211]
 
 jobs:
   # Do not let an audit-only push cancel a previous code build. Classification

@@ -21,31 +21,42 @@ ANDROID = ROOT / "apps/android/native"
 IOS = ROOT / "apps/ios/native"
 
 
-def android(address, port, rootfs_evidence):
+def android(address, port, rootfs_evidence, variant, include_regressions):
     socket = f"tcp:{port}"
+    command = [
+        "./gradlew", "--no-parallel", "--max-workers=1",
+        "-Pkotlin.daemon.jvmargs=-Xmx3072m",
+        f"-PlingxiRootfsEvidenceDir={rootfs_evidence}",
+        f":app:connected{variant.capitalize()}DebugAndroidTest",
+    ]
+    test_class = "com.lingxi.code.conversation.GoalNativeLifecycleTest"
     subprocess.run(["adb", "reverse", socket, socket], check=True)
     try:
         started = time.time()
-        subprocess.run([
-            "./gradlew", "--no-parallel", "--max-workers=1",
-            "-Pkotlin.daemon.jvmargs=-Xmx3072m",
-            f"-PlingxiRootfsEvidenceDir={rootfs_evidence}",
+        execution = subprocess.run([
+            *command,
             f"-Pandroid.testInstrumentationRunnerArguments.goalOracle={address}",
-            ":app:connectedPlayDebugAndroidTest",
-        ], cwd=ANDROID, check=True)
+            f"-Pandroid.testInstrumentationRunnerArguments.class={test_class}",
+        ], cwd=ANDROID, check=False)
         results = ANDROID / "app/build/outputs/androidTest-results/connected"
-        passed = []
+        cases = []
         for report in results.rglob("TEST-*.xml"):
             if report.stat().st_mtime < started:
                 continue
             for case in ET.parse(report).iter("testcase"):
-                if (case.get("classname", "").endswith(".GoalNativeLifecycleTest")
+                if (case.get("classname") == test_class
                         and case.get("name") == "workspaceTrustAndGoalLifecycle"):
-                    passed.append(all(case.find(tag) is None for tag in ("failure", "error", "skipped")))
-        if not passed or not all(passed):
+                    cases.append(case)
+        failures = [detail for case in cases for detail in case if detail.tag in {"failure", "error", "skipped"}]
+        for failure in failures:
+            print(f"{failure.tag}: {failure.get('message', '')}\n{failure.text or ''}", flush=True)
+        if execution.returncode or not cases or failures:
             raise RuntimeError("Android Goal lifecycle test did not pass")
+        print("Android Goal workspaceTrustAndGoalLifecycle passed", flush=True)
     finally:
         subprocess.run(["adb", "reverse", "--remove", socket], check=True)
+    if include_regressions:
+        subprocess.run(command, cwd=ANDROID, check=True)
 
 
 def ios(address, simulator):
@@ -73,10 +84,13 @@ def ios(address, simulator):
             target.setdefault("EnvironmentVariables", {})["GOAL_ORACLE"] = address
         with run_file.open("wb") as output:
             plistlib.dump(test_run, output)
-        subprocess.run([
+        execution = subprocess.run([
             "xcodebuild", "test-without-building", "-xctestrun", str(run_file),
             "-resultBundlePath", str(result), *destination,
-        ], cwd=IOS, check=True)
+        ], cwd=IOS, check=False)
+        if not result.exists():
+            execution.check_returncode()
+            raise RuntimeError("Xcode produced no test result bundle")
         report = json.loads(subprocess.check_output([
             "xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(result),
         ]))
@@ -91,12 +105,17 @@ def ios(address, simulator):
                 outcomes.append(node.get("result"))
         if not outcomes or any(outcome != "Passed" for outcome in outcomes):
             raise RuntimeError(f"iOS Goal lifecycle test did not pass: {outcomes}")
+        print("iOS Goal testWorkspaceTrustAndGoalLifecycle passed", flush=True)
+        execution.check_returncode()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="platform", required=True)
-    subcommands.add_parser("android").add_argument("--rootfs-evidence", required=True)
+    android_parser = subcommands.add_parser("android")
+    android_parser.add_argument("--rootfs-evidence", required=True)
+    android_parser.add_argument("--variant", choices=("play", "direct"), default="play")
+    android_parser.add_argument("--include-regressions", action="store_true")
     subcommands.add_parser("ios").add_argument("--simulator", required=True)
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), GoalOracle) as server:
@@ -106,7 +125,7 @@ def main():
             port = server.server_port
             address = f"http://127.0.0.1:{port}"
             if args.platform == "android":
-                android(address, port, args.rootfs_evidence)
+                android(address, port, args.rootfs_evidence, args.variant, args.include_regressions)
             else:
                 ios(address, args.simulator)
         finally:

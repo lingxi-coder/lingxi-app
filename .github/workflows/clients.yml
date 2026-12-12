@@ -316,7 +316,7 @@ jobs:
           force-avd-creation: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: python3 scripts/tests/run_goal_mobile_ci.py android --rootfs-evidence "$RUNNER_TEMP/sdk-rootfs"
+          script: python3 scripts/tests/run_goal_mobile_ci.py android --rootfs-evidence "$RUNNER_TEMP/sdk-rootfs" --include-regressions
 
   # ---------------------------------------------------------------------------
   # 4. ios — XCFramework build + Xcode simulator engine round-trip (macOS).

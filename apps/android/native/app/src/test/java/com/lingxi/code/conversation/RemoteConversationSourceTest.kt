@@ -612,10 +612,13 @@ class RemoteConversationSourceTest {
         val source = RemoteConversationSource(port, "s1", "Pixel 9")
         val received = mutableListOf<ExternalFeedItem>()
         val job = launch { source.externalFeed.toList(received) }
-        val image = textMessage("user", "picture").copy(images = listOf(MessageImageDto("image/png", "ref")))
+        val ref = "s1:m:0:0"
+        val image = textMessage("user", "picture").copy(images = listOf(MessageImageDto("image/png", ref)))
         port.updates.emit(remoteUpdate(replace = true, sessionMode = null, messages = listOf(image)))
         assertEquals(RemoteSessionPhaseFfi.LOADING, source.meta.value.phase)
         assertTrue(port.calls.isEmpty())
+        try { source.readImage(ref, thumbnail = true); fail("unconfirmed owner image access") }
+        catch (_: IllegalStateException) {}
         try { source.sendExternalPrompt("draft", emptyList()); fail("unconfirmed owner") }
         catch (_: IllegalStateException) {}
         try { source.loadOlder(); fail("unconfirmed owner") }
@@ -627,9 +630,11 @@ class RemoteConversationSourceTest {
         assertTrue(port.calls.isEmpty())
         assertTrue(received.none { it is ExternalFeedItem.Base })
         port.updates.emit(remoteUpdate(sessionMode = com.lingxi.code.bindings.client.SessionModeDto.CHAT))
-        assertEquals(listOf("fetch:ref"), port.calls)
-        assertEquals(listOf(ImageRefDto("image/png", "AQID")),
-            received.filterIsInstance<ExternalFeedItem.Base>().single().session.transcript.single().images)
+        assertTrue(port.calls.isEmpty())
+        assertEquals(ref, received.filterIsInstance<ExternalFeedItem.Base>().single()
+            .session.transcript.single().remoteImages.single().url)
+        assertEquals(listOf<Byte>(1, 2, 3), source.readImage(ref, thumbnail = true).bytes.toList())
+        assertEquals(listOf("fetch:$ref"), port.calls)
         job.cancel()
     }
 

@@ -21,8 +21,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 case "${VARIANT}" in
-  play|direct) ;;
-  *) echo "usage: $0 --variant <play|direct> [--skip-jni|--support-only] [--abis <arm64-v8a[,x86_64]>]" >&2; exit 2 ;;
+  play|direct) VARIANTS=("${VARIANT}") ;;
+  both) VARIANTS=(play direct) ;;
+  *) echo "usage: $0 --variant <play|direct|both> [--skip-jni|--support-only] [--abis <arm64-v8a[,x86_64]>]" >&2; exit 2 ;;
 esac
 if [[ -z "${ABIS}" || "${ABIS}" == ,* || "${ABIS}" == *, || "${ABIS}" == *,,* ]]; then
   echo "invalid ABI list: ${ABIS}" >&2
@@ -50,7 +51,10 @@ SDK_ROOT="$("$PYTHON" "${REPO_ROOT}/scripts/lib/mobile_linux_source.py" --root)"
 # those helpers once per invocation and stage the exact same bytes for each
 # variant; their Rust FFI libraries remain variant-specific below.
 ARTIFACT_ROOT="${ANDROID_DIR}/app/build/mobileLinuxNative/shared/native-support"
-JNI_ROOT="${LINGXI_ANDROID_JNILIBS_DIR:-${ANDROID_DIR}/app/src/${VARIANT}/jniLibs}"
+if [[ "${VARIANT}" == both && -n "${LINGXI_ANDROID_JNILIBS_DIR:-}" ]]; then
+  echo "--variant both requires distinct default JNI output directories" >&2
+  exit 2
+fi
 if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
   NDK_BASE="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-${HOME}/Library/Android/sdk}}/ndk"
   [[ -d "${NDK_BASE}" ]] || { echo "Android NDK missing; set ANDROID_NDK_HOME" >&2; exit 1; }
@@ -71,7 +75,9 @@ for distribution in play direct; do
   "$PYTHON" "${SDK_ROOT}/scripts/checks/verify-android-native.py" --artifact-dir "${distribution_root}"
 done
 if [[ "${SKIP_JNI}" == false ]]; then
-  "${SCRIPT_DIR}/build-jni.sh" --variant "${VARIANT}"
+  for distribution in "${VARIANTS[@]}"; do
+    "${SCRIPT_DIR}/build-jni.sh" --variant "${distribution}"
+  done
 fi
 # Publish metadata-backed AARs outside the immutable SDK checkout. Their native
 # helpers are packaged once through Gradle; LingXi owns only libandroid_aar.so.
@@ -79,22 +85,22 @@ SDK_VERSION="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))
 "$PYTHON" "${SDK_ROOT}/scripts/release/publish-android.py" --native-artifacts "${ARTIFACT_ROOT}" \
   --maven-dir "${ANDROID_DIR}/build/mobileLinuxSdk/maven" \
   --build-dir "${ANDROID_DIR}/build/mobileLinuxSdk/gradle" --version "${SDK_VERSION}" --native-only
-# Delete only obsolete generated helper copies after validated AAR publication.
-if [[ "${SUPPORT_ONLY}" == false ]]; then
-  for abi in arm64-v8a x86_64; do
-    for name in libproot.so libproot-loader.so libmobile_linux_policy_launcher.so libpty_bridge.so libmksh.so libtoybox.so; do
-      rm -f "${JNI_ROOT}/${abi}/${name}"
-    done
-  done
-fi
 # Native support and Maven helpers above are shared by both distributions.
 # Publish the same verified source identity beside each refreshed copy.
 SDK_SOURCE_IDENTITY="$("$PYTHON" "${REPO_ROOT}/scripts/lib/mobile_linux_source.py" --json | "$PYTHON" -c 'import json,sys; d=json.load(sys.stdin); json.dump({k:d[k] for k in ("source","revision")},sys.stdout)')"
 for distribution in shared play direct; do
   printf '%s\n' "${SDK_SOURCE_IDENTITY}" > "${ANDROID_DIR}/app/build/mobileLinuxNative/${distribution}/sdk-source.json"
 done
-# --abis narrows only the final JNI validation; SDK helpers and build-jni still
-# build and publish both architectures.
+# Remove obsolete helper copies and validate the requested FFI distributions.
 if [[ "${SUPPORT_ONLY}" == false ]]; then
-  "${SCRIPT_DIR}/verify-mobile-linux-native.sh" --variant "${VARIANT}" --jni-root "${JNI_ROOT}" --abis "${ABIS}"
+  for distribution in "${VARIANTS[@]}"; do
+    jni_root="${LINGXI_ANDROID_JNILIBS_DIR:-${ANDROID_DIR}/app/src/${distribution}/jniLibs}"
+    for abi in arm64-v8a x86_64; do
+      for name in libproot.so libproot-loader.so libmobile_linux_policy_launcher.so libpty_bridge.so libmksh.so libtoybox.so; do
+        rm -f "${jni_root}/${abi}/${name}"
+      done
+    done
+    # --abis narrows final validation. SDK helpers and build-jni own their build ABIs.
+    "${SCRIPT_DIR}/verify-mobile-linux-native.sh" --variant "${distribution}" --jni-root "${jni_root}" --abis "${ABIS}"
+  done
 fi

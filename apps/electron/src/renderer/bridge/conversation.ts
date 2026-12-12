@@ -1,5 +1,6 @@
 import { isCompactTurnRejection } from './compactRejection';
 import { spawnResultAgentId } from '../components/transcriptAgentPlacement';
+import { extendComposerGoalState, goalTextDeltaChangesState } from '../components/goalPresentation';
 import { isGoalClearCommand } from '../../shared/clientCommands.js';
 /**
  * Live-conversation reducer (M10 A1 — C3).
@@ -345,6 +346,7 @@ export function appendUserPrompt(state: ConversationState, text: string, images:
     ...(transcriptRowToken ? { transcriptRowToken } : {}),
     ...(images.length ? { images: images.map(messageImageFromRef) } : {}),
   });
+  extendComposerGoalState(state.items, items);
   return {
     ...state,
     items,
@@ -381,6 +383,7 @@ export function appendRemoteUserPrompt(state: ConversationState, prompt: RemoteP
   const items = next.items.slice();
   const last = items.length - 1;
   items[last] = { ...items[last]!, origin: { kind: 'device', deviceName: prompt.deviceName, turnId: prompt.turnId } } as RunItem;
+  extendComposerGoalState(next.items, items);
   return { ...next, items };
 }
 
@@ -453,11 +456,9 @@ export function beginLocalSlashCommand(state: ConversationState, raw: string): C
 
 export function applyGoalClearResult(state: ConversationState, raw: string, output: string, isError: boolean): ConversationState {
   const next = isError ? state : appendUserPrompt(state, raw);
-  return {
-    ...next,
-    items: [...next.items, { type: 'command', id: itemId(next.nextId), name: '/goal', output, isError }],
-    nextId: next.nextId + 1,
-  };
+  const items: RunItem[] = [...next.items, { type: 'command', id: itemId(next.nextId), name: '/goal', output, isError }];
+  extendComposerGoalState(next.items, items);
+  return { ...next, items, nextId: next.nextId + 1 };
 }
 
 /**
@@ -551,6 +552,33 @@ function settlePendingPrompts(items: readonly RunItem[], startedTurnId?: number)
  * when nothing changed, where it returns the identical object on purpose.
  */
 export function reduceEvent(state: ConversationState, event: ClientEvent, now = Date.now()): ConversationState {
+  const next = reduceConversationEvent(state, event, now);
+  if (state.items === next.items) return next;
+  switch (event.type) {
+    case 'text_delta': {
+      const open = state.items[state.openAssistantIndex];
+      if (open?.type === 'narration' && goalTextDeltaChangesState(open.text, event.text)) break;
+      extendComposerGoalState(state.items, next.items);
+      break;
+    }
+    case 'assistant_block_start':
+    case 'assistant_block_identity':
+    case 'assistant_transcript_row_uuids':
+    case 'thinking_delta':
+    case 'tool_heartbeat':
+    case 'tool_use_started':
+    case 'tool_use_result':
+    case 'system_notice':
+    case 'scheduled_task_fire':
+    case 'slash_command_result':
+    case 'ui_log':
+      extendComposerGoalState(state.items, next.items);
+      break;
+  }
+  return next;
+}
+
+function reduceConversationEvent(state: ConversationState, event: ClientEvent, now: number): ConversationState {
   switch (event.type) {
     case 'query_model_change':
       return state.serverFallbackModel === event.to_model
@@ -1362,10 +1390,10 @@ export function conversationFromMessages(
       && /^\/compact(?:\s|$)/i.test(message.blocks.map(block => block.type === 'text' ? block.text : '').join('\n').trim())) continue;
     const messageStart = items.length;
     if (message.loop_wakeup) {
-      const restored = reduceEvent({ ...emptyConversation(), items, nextId, foldedItemIds }, {
+      const restored = reduceConversationEvent({ ...emptyConversation(), items, nextId, foldedItemIds }, {
         type: 'loop_wakeup', ...message.loop_wakeup,
         companion: message.loop_wakeup.companion ?? undefined,
-      });
+      }, Date.now());
       items = restored.items;
       nextId = restored.nextId;
       foldedItemIds = restored.foldedItemIds;

@@ -2,10 +2,15 @@ import type { RunItem } from '../model/runItem';
 
 const GOAL_CLEAR_TOKENS = new Set(['clear', 'stop', 'off', 'reset', 'none', 'cancel']);
 
-/** Project active Goal state from the command lifecycle already visible in this conversation. */
-export function composerGoalState(items: readonly RunItem[]): { active: boolean; objective: string } {
-  let objective = "";
-  let active = false;
+type GoalState = { active: boolean; objective: string };
+
+const emptyGoal: GoalState = { active: false, objective: '' };
+const goalByItems = new WeakMap<readonly RunItem[], GoalState>();
+const GOAL_ERROR = 'Goal cleared after an unrecoverable error';
+const GOAL_TERMINAL_PREFIXES = ['✔ Goal achieved (', "✘ Goal couldn't be achieved ("];
+
+function foldGoal(items: readonly RunItem[], initial: GoalState): GoalState {
+  let { active, objective } = initial;
   for (const item of items) {
     if (item.type === 'narration' && item.role === 'user') {
       const match = /^\s*\/goal(?:\s+([\s\S]*))?\s*$/i.exec(item.text);
@@ -36,14 +41,34 @@ export function composerGoalState(items: readonly RunItem[]): { active: boolean;
     }
     if (
       item.type === 'narration'
-      && (item.text.includes('Goal cleared after an unrecoverable error')
-        || item.text.startsWith('✔ Goal achieved (')
-        || item.text.startsWith("✘ Goal couldn't be achieved ("))
+      && (item.text.includes(GOAL_ERROR)
+        || GOAL_TERMINAL_PREFIXES.some(prefix => item.text.startsWith(prefix)))
     ) active = false;
   }
-  return { active, objective };
+  return active === initial.active && objective === initial.objective ? initial : { active, objective };
 }
 
+/** Project the visible Goal lifecycle once per transcript snapshot. */
+export function composerGoalState(items: readonly RunItem[]): GoalState {
+  const previous = goalByItems.get(items);
+  if (previous) return previous;
+  const goal = foldGoal(items, emptyGoal);
+  goalByItems.set(items, goal);
+  return goal;
+}
+
+/** Carry Goal state across a reducer change that preserves existing Goal rows. */
+export function extendComposerGoalState(previous: readonly RunItem[], items: readonly RunItem[]): void {
+  const goal = composerGoalState(previous);
+  goalByItems.set(items, foldGoal(items.slice(previous.length), goal));
+}
+
+/** Streaming can only introduce a completion marker at the prefix or across the new chunk. */
+export function goalTextDeltaChangesState(previous: string, delta: string): boolean {
+  if (GOAL_TERMINAL_PREFIXES.some(prefix => previous.length < prefix.length
+      && (previous + delta.slice(0, prefix.length)).startsWith(prefix))) return true;
+  return (previous.slice(1 - GOAL_ERROR.length) + delta).includes(GOAL_ERROR);
+}
 
 export function goalMessageObjective(text: string): string | null {
   const match = /^\s*\/goal\s+([\s\S]+?)\s*$/i.exec(text);

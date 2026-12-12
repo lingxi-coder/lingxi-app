@@ -8,15 +8,23 @@ import gzip
 import json
 import re
 import threading
-import time
 
 
 class GoalOracle(BaseHTTPRequestHandler):
     counts = Counter()
     lock = threading.Lock()
+    clear_started = threading.Event()
+    clear_finished = threading.Event()
 
     def do_GET(self):
-        if self.path.partition("?")[0] == "/v1/models":
+        endpoint = self.path.partition("?")[0]
+        if endpoint == "/fixture/ready":
+            return self.reply({})
+        if endpoint == "/fixture/clear-started":
+            if self.clear_started.wait(timeout=30):
+                return self.reply({})
+            return self.send_error(504, "Goal kickoff did not reach the provider")
+        if endpoint == "/v1/models":
             return self.reply({"data": [{"id": "claude-sonnet-4-6", "type": "model",
                                          "display_name": "Claude Sonnet 4.6"}], "has_more": False})
         self.send_error(404)
@@ -26,6 +34,9 @@ class GoalOracle(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         if self.headers.get("Content-Encoding") == "gzip":
             body = gzip.decompress(body)
+        if endpoint == "/fixture/clear-finished":
+            self.clear_finished.set()
+            return self.reply({})
         request = json.loads(body)
         if endpoint == "/v1/messages/count_tokens":
             return self.reply({"input_tokens": 100})
@@ -55,7 +66,9 @@ class GoalOracle(BaseHTTPRequestHandler):
 
         print("main", flush=True)
         if "mobile-goal-clear" in text:
-            time.sleep(8)
+            self.clear_started.set()
+            if not self.clear_finished.wait(timeout=60):
+                return self.send_error(504, "Goal clear did not release the provider")
         self.message(request, "Fixture progress.")
 
     def message(self, request, text):
@@ -97,4 +110,5 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=18453)
     options = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", options.port), GoalOracle) as server:
+        print(server.server_port, flush=True)
         server.serve_forever()

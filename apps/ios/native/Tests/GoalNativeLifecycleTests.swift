@@ -12,6 +12,13 @@ final class GoalNativeLifecycleTests: XCTestCase {
               let oracle = URL(string: address), oracle.scheme == "http", oracle.host == "127.0.0.1" else {
             throw XCTSkip("The Goal fixture only accepts a loopback provider")
         }
+        func clearBarrier(_ endpoint: String, method: String = "GET") async throws {
+            var request = URLRequest(url: oracle.appendingPathComponent("fixture").appendingPathComponent(endpoint))
+            request.httpMethod = method
+            request.timeoutInterval = 35
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, endpoint)
+        }
         let fixture = try MobileWorkspaceNativeTestFixture(testCase: self)
         let storage = GoalFixtureStorage()
         let listener = CollectingListener()
@@ -138,9 +145,11 @@ final class GoalNativeLifecycleTests: XCTestCase {
             if case .turnStarted(turnId: 3) = $0 { return true }
             return false
         }
+        try await clearBarrier("clear-started")
         try await slash("/goal STOP", 4)
         let cleared = try await result(4)
         XCTAssertEqual(cleared, "Goal cleared: mobile-goal-clear")
+        try await clearBarrier("clear-finished", method: "POST")
         try await ended()
 
         try await slash("/goal mobile-goal-achieved", 5)

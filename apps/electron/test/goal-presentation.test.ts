@@ -2,6 +2,7 @@ import { withDesktopLocale } from './support/language';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { composerGoalState, goalMessageObjective } from '../src/renderer/components/goalPresentation';
+import { appendPendingUserPrompt, appendUserPrompt, acknowledgePromptDispatch, emptyConversation, reduceEvent } from '../src/renderer/bridge/conversation';
 import type { RunItem } from '../src/renderer/model/runItem';
 const user = (text: string, delivery?: 'pending' | 'failed'): RunItem => ({ type: 'narration', id: 'user', role: 'user', text, delivery });
 const result = (output: string, isError = false): RunItem => ({ type: 'command', id: 'result', name: '/goal', output, isError });
@@ -19,6 +20,22 @@ test('goal state follows delivery, rejection, replacement, and clearing', () => 
     assert.equal(composerGoalState([user('/goal ship'), { type: 'narration', id: 'notice', role: 'assistant', text }]).active, false);
   }
   assert.equal(composerGoalState([result('Goal active: ship (2 turns)\nLast check: Still working')]).objective, 'ship');
+});
+
+test('Goal projection follows streamed notices, retraction, and a pending replacement', () => {
+  let state = appendUserPrompt(emptyConversation(), '/goal ship');
+  const active = composerGoalState(state.items);
+  state = reduceEvent(state, { type: 'text_delta', text: '✔ Goal achie' });
+  assert.strictEqual(composerGoalState(state.items), active);
+  state = reduceEvent(state, { type: 'text_delta', text: 'ved (1s · 1 turn · 20 tokens)' });
+  assert.equal(composerGoalState(state.items).active, false);
+  state = reduceEvent(state, { type: 'message_identity', message_id: 'attempt' });
+  state = reduceEvent(state, { type: 'message_retracted', message_id: 'attempt' });
+  assert.deepEqual(composerGoalState(state.items), { active: true, objective: 'ship' });
+  state = appendPendingUserPrompt(state, '/goal confirm');
+  assert.equal(composerGoalState(state.items).objective, 'ship');
+  state = acknowledgePromptDispatch(state, state.items.at(-1));
+  assert.deepEqual(composerGoalState(state.items), { active: true, objective: 'confirm' });
 });
 
 test('goal toolbar orders delete, pause or resume, and expand; cancellation disables mutations', async ({ mock }) => {

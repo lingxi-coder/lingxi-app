@@ -14,6 +14,8 @@ import com.lingxi.code.settings.LinuxRuntimeBridge
 import com.lingxi.code.settings.LinuxRuntimeMode
 import com.lingxi.code.share.AndroidShareAdapter
 import com.lingxi.code.voice.audio.AndroidNativeMediaHostProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -26,6 +28,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URI
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -113,6 +117,18 @@ class GoalNativeLifecycleTest {
             (next(text) { it is ClientEvent.SystemNotice && it.message.displayText().contains(text) }
                 as ClientEvent.SystemNotice).message.displayText()
 
+        suspend fun clearBarrier(endpoint: String, method: String = "GET") = withContext(Dispatchers.IO) {
+            val connection = URI.create("$oracle/fixture/$endpoint").toURL().openConnection() as HttpURLConnection
+            try {
+                connection.requestMethod = method
+                connection.connectTimeout = 5_000
+                connection.readTimeout = 35_000
+                assertEquals(endpoint, 200, connection.responseCode)
+            } finally {
+                connection.disconnect()
+            }
+        }
+
         try {
             val linux = buildAndroidMobileLinuxRuntimeHandle(mobileLinux)
             try {
@@ -142,8 +158,10 @@ class GoalNativeLifecycleTest {
             trust("Trust for Goal")
             start.await()
             next("Goal kickoff turn") { it is ClientEvent.TurnStarted && it.turnId == 3uL }
+            clearBarrier("clear-started")
             slash("/goal STOP", 4u)
             assertEquals("Goal cleared: mobile-goal-clear", result(4u))
+            clearBarrier("clear-finished", "POST")
             ended()
 
             slash("/goal mobile-goal-achieved", 5u)

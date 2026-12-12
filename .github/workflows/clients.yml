@@ -199,8 +199,7 @@ jobs:
 
       - name: Build Store and Full native runtimes from source
         run: |
-          bash apps/android/native/scripts/build-mobile-linux-native.sh --variant play
-          bash apps/android/native/scripts/build-mobile-linux-native.sh --variant direct
+          bash apps/android/native/scripts/build-mobile-linux-native.sh --variant both
 
       - name: Stage verified SDK release rootfs assets
         run: |
@@ -238,8 +237,8 @@ jobs:
   # ---------------------------------------------------------------------------
   android-emulator:
     runs-on: ubuntu-latest
-    needs: [classify_clients, android]
-    if: ${{ !cancelled() && needs.android.result == 'success' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true') }}
+    needs: [classify_clients, mobile-linux-policy]
+    if: ${{ !cancelled() && needs['mobile-linux-policy'].result == 'success' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true') }}
     concurrency:
       group: clients-${{ github.workflow }}-${{ github.ref }}-android-emulator-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true' && github.run_id || 'build' }}
       cancel-in-progress: true
@@ -317,8 +316,7 @@ jobs:
           force-avd-creation: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          working-directory: apps/android/native
-          script: ./gradlew --no-parallel --max-workers=1 -Pkotlin.daemon.jvmargs=-Xmx3072m -PlingxiRootfsEvidenceDir="$RUNNER_TEMP/sdk-rootfs" :app:connectedPlayDebugAndroidTest
+          script: python3 scripts/tests/run_goal_mobile_ci.py android --rootfs-evidence "$RUNNER_TEMP/sdk-rootfs"
 
   # ---------------------------------------------------------------------------
   # 4. ios — XCFramework build + Xcode simulator engine round-trip (macOS).
@@ -396,21 +394,20 @@ jobs:
       - name: Resolve an available iPhone simulator
         id: sim
         run: |
-          device="$(xcrun simctl list devices available --json | jq -er '
-            [.devices | to_entries[]
-              | select(.key | startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
-              | . as $runtime | .value[]
+          device="$(xcrun simctl list --json | jq -er '
+            .devices as $devices
+            | [.runtimes[]
+              | select(.isAvailable and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))
+              | . as $runtime
+              | $devices[$runtime.identifier][]?
               | select(.isAvailable and (.name | startswith("iPhone")))
-              | {runtime: $runtime.key, name, udid}]
-            | sort_by(.runtime | sub("^.*iOS-"; "") | split("-") | map(tonumber))
+              | {runtime: $runtime.identifier, version: $runtime.version, name, udid}]
+            | sort_by(.version | split(".") | map(tonumber))
             | last // empty')"
           echo "Using simulator: $device"
           echo "id=$(jq -r '.udid' <<< "$device")" >> "$GITHUB_OUTPUT"
 
-      # Run EngineRoundtripTests on the simulator under the LingxiCode scheme.
-      - name: xcodebuild test (simulator round-trip)
-        working-directory: apps/ios/native
-        run: |
-          xcodebuild test \
-            -scheme LingxiCode \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}"
+      - name: Test iOS simulator round-trip and full Goal lifecycle
+        env:
+          GOAL_SIMULATOR: ${{ steps.sim.outputs.id }}
+        run: python3 scripts/tests/run_goal_mobile_ci.py ios --simulator "$GOAL_SIMULATOR"

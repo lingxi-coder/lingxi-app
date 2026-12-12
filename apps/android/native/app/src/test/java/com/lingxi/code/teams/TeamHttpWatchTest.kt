@@ -1,10 +1,12 @@
 package com.lingxi.code.teams
 
-import com.sun.net.httpserver.HttpServer
-import java.net.InetSocketAddress
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -22,23 +24,37 @@ class TeamHttpWatchTest {
         val watching = CountDownLatch(watchCount)
         val release = CountDownLatch(1)
         val workers = Executors.newFixedThreadPool(watchCount + 1)
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-            executor = workers
-            createContext("/watch") { request ->
-                watching.countDown()
-                release.await(8, TimeUnit.SECONDS)
-                val body = "{}".toByteArray()
-                request.sendResponseHeaders(200, body.size.toLong())
-                request.responseBody.use { it.write(body) }
+        val server = ServerSocket(0, watchCount + 1, InetAddress.getByName("127.0.0.1"))
+        val serving = thread(isDaemon = true, name = "team-watch-fixture") {
+            try {
+                while (!server.isClosed) {
+                    val socket = server.accept()
+                    workers.execute {
+                        socket.use { request ->
+                            request.soTimeout = 5_000
+                            val input = request.getInputStream().bufferedReader(Charsets.US_ASCII)
+                            val path = input.readLine()?.split(' ')?.getOrNull(1)
+                            while (!input.readLine().isNullOrEmpty()) { /* Read the request headers. */ }
+                            val body = if (path?.substringBefore('?') == "/watch") {
+                                watching.countDown()
+                                release.await(8, TimeUnit.SECONDS)
+                                "{}"
+                            } else {
+                                """{"ok":true}"""
+                            }
+                            request.getOutputStream().use {
+                                it.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                                    "Content-Length: ${body.length}\r\nConnection: close\r\n\r\n" + body)
+                                    .toByteArray(Charsets.US_ASCII))
+                            }
+                        }
+                    }
+                }
+            } catch (error: SocketException) {
+                if (!server.isClosed) throw error
             }
-            createContext("/command") { request ->
-                val body = "{\"ok\":true}".toByteArray()
-                request.sendResponseHeaders(200, body.size.toLong())
-                request.responseBody.use { it.write(body) }
-            }
-            start()
         }
-        val origin = "http://127.0.0.1:" + server.address.port
+        val origin = "http://127.0.0.1:${server.localPort}"
         try {
             val polls = List(watchCount) { async(Dispatchers.IO) { TeamHttp.request("$origin/watch", "test", null, waitForChanges = true) } }
             try {
@@ -49,7 +65,8 @@ class TeamHttpWatchTest {
             } finally { release.countDown() }
             polls.awaitAll()
         } finally {
-            server.stop(0)
+            server.close()
+            serving.join()
             workers.shutdownNow()
         }
     }

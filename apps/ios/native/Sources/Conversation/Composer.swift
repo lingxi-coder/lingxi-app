@@ -604,6 +604,7 @@ struct Composer: View {
                     .frame(width: 44, height: 44)
                     .accessibilityLabel(isCancelling ? "composer_stopping" : "slash_command_running")
             } else if hasDraft {
+                let canSubmit = canSubmitDraft
                 // Desktop gives a drafted message precedence over Stop so
                 // users can queue text while a turn is running.
                 Button(action: send) {
@@ -616,8 +617,8 @@ struct Composer: View {
                 .buttonStyle(ComposerActionButtonStyle())
                 .accessibilityLabel(streaming ? "composer_queue" : "composer_send")
                 .accessibilityIdentifier("composer.send")
-                .disabled(!canSubmitDraft)
-                .opacity(canSubmitDraft ? 1 : 0.45)
+                .disabled(!canSubmit)
+                .opacity(canSubmit ? 1 : 0.45)
             } else if streaming || showDiscardRecovery {
                 Button(action: onStop) {
                     ComposerTurnActionIcon(
@@ -746,7 +747,8 @@ struct Composer: View {
         sendEnabled
             && !isWaitingForSlashCatalog
             && !(streaming
-                && draft.split(whereSeparator: { $0.isWhitespace }).first?.lowercased() != "/compact"
+                && !draft.drop(while: { $0.isWhitespace }).prefix(while: { !$0.isWhitespace })
+                    .elementsEqual("/compact", by: { $0.lowercased() == String($1) })
                 && !SlashCommandMatcher.isGoalClear(draft)
                 && SideChatCommand.input(draft) == nil
                 && slashCommandsLoaded

@@ -1103,7 +1103,7 @@ export class SessionRuntimeManager {
       prepareLaunchConfig,
       launchConfig: async () => (await prepareLaunchConfig())(),
       ...(loadPluginSecrets ? { loadPluginSecrets: () => loadPluginSecrets(ref) } : {}),
-      ...(onModelSelected ? { onModelSelected: (model: string) => onModelSelected(ref, model) } : {}),
+      ...(onModelSelected ? { onModelSelected: (model, source) => onModelSelected(ref, model, source) } : {}),
       ...(getSavedModel ? { getSavedModel: () => getSavedModel(ref) } : {}),
       ...(getSavedPermissionMode ? { getSavedPermissionMode: () => getSavedPermissionMode(ref) } : {}),
       ...(onPermissionModeSelected ? { onPermissionModeSelected: (mode: PermissionModeId) => onPermissionModeSelected(ref, mode) } : {}),

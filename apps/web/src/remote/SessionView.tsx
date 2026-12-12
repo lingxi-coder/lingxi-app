@@ -14,7 +14,6 @@ import { Controls } from './Controls';
 import { requestErrorStringKey } from './failureText';
 import { PendingPrompts } from './Prompts';
 import { isTeamApproval, knownBots, type RemoteClient, type SessionState } from './remoteClient';
-import { SessionRow } from './SessionList';
 import { TranscriptView } from './Transcript';
 import { t } from './strings';
 import { displayText } from './text';
@@ -31,7 +30,6 @@ interface SessionViewProps {
   connection: ConnectionState;
   deviceName: string;
   onBack(): void;
-  onOpenSession?(sessionId: string): void;
 }
 
 function errorText(locale: Locale, state: SessionState): string {
@@ -42,7 +40,7 @@ function isNearLatest(element: HTMLElement): boolean {
   return element.scrollHeight - element.scrollTop - element.clientHeight < 48;
 }
 
-export function SessionView({ locale, client, sessionId, hostId, connection, deviceName, onBack, onOpenSession }: SessionViewProps) {
+export function SessionView({ locale, client, sessionId, hostId, connection, deviceName, onBack }: SessionViewProps) {
   const controller = useMemo(() => client.session(sessionId), [client, sessionId]);
   const state = useStore(controller)!;
   const imageEpoch = state.status === 'live' ? controller.imageEpoch : undefined;
@@ -55,7 +53,6 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
   const botId = client.botOfThread(sessionId);
   const botThreads = useMemo(() => (botId === undefined ? null : client.botThreads(botId)), [client, botId]);
   const threads = useStore(botThreads);
-  const sessions = botId === undefined ? list.sessions : threads?.threads;
   const summary = list.sessions?.find((session) => session.session_id === sessionId) ?? threads?.threads?.find((thread) => thread.session_id === sessionId);
   const botName = knownBots(list).find((bot) => bot.bot_id === botId)?.name;
   const scroller = useRef<HTMLDivElement>(null);
@@ -169,15 +166,6 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
 
   return (
     <div className="rc-chat-workspace">
-      {!approval && onOpenSession && sessions?.length ? (
-        <aside className="rc-chat-sidebar" aria-label={t(locale, 'sessions')}>
-          <h2>{botName || t(locale, 'sessions')}</h2>
-          <ul className="rc-list">
-            {sessions.map((session) => <SessionRow key={session.session_id} locale={locale} session={session}
-              current={session.session_id === sessionId} onOpen={onOpenSession} />)}
-          </ul>
-        </aside>
-      ) : null}
       <div className="rc-session">
         <SendFailureNotice
           message={sendFailure === controller ? t(locale, 'sendFailed') : null}
@@ -191,7 +179,7 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
             </svg>
           </button>
           <div className="rc-session-title">
-            <h1 title={title}>{title}</h1>
+            <h2 title={title}>{title}</h2>
             {summary?.project_label || botName ? <p>{summary?.project_label || botName}</p> : null}
           </div>
           {hostId && (summary?.activityJson || new URLSearchParams(location.search).has('inbox'))?<Suspense fallback={null}><RemoteRead client={client} scroller={scroller} activityJson={summary?.activityJson} hostId={hostId} sessionId={sessionId} live={live} locale={locale}/></Suspense>:null}
@@ -267,15 +255,17 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
           <PendingPrompts locale={locale} controller={controller} pending={state.pending} answeredElsewhere={state.answeredElsewhere} disabled={!live} />
           {!approval ? (
             <>
-              <Files key={sessionId} client={client} session={sessionId} locale={locale} disabled={!live || connection.transport !== 'webrtc'}
-                attachmentLimitReached={attachments.length >= 4}
-                onAttach={(file) => setAttachments((current) => current.some((entry) => entry.ref === file.ref)
-                  ? current.map((entry) => entry.ref === file.ref ? file : entry)
-                  : current.length < 4 ? [...current, file] : current)} />
               <Composer
                 locale={locale}
                 running={running}
                 disabled={!live}
+                fileActions={connection.transport === 'webrtc' ? (
+                  <Files key={sessionId} client={client} session={sessionId} locale={locale} disabled={!live}
+                    attachmentLimitReached={attachments.length >= 4}
+                    onAttach={(file) => setAttachments((current) => current.some((entry) => entry.ref === file.ref)
+                      ? current.map((entry) => entry.ref === file.ref ? file : entry)
+                      : current.length < 4 ? [...current, file] : current)} />
+                ) : null}
                 files={attachments}
                 onRemoveFile={(ref) => setAttachments((current) => current.filter((file) => file.ref !== ref))}
                 controls={<Controls locale={locale} client={client} controller={controller} controls={state.controls} disabled={!live} />}

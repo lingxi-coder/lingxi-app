@@ -1,0 +1,42 @@
+.composer-permission-choice {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--composer-permission-ink);
+  text-align: start;
+  cursor: pointer;
+  font: inherit;
+}
+
+.composer-permission-choice:is(:hover, :focus-visible):enabled {
+  outline: none;
+  background: var(--composer-permission-hover);
+}
+
+.composer-permission-choice[aria-checked='true'] {
+  background: var(--composer-permission-selected);
+  color: var(--composer-permission-accent);
+}
+
+.composer-permission-choice[data-danger] { color: var(--composer-permission-danger); }
+.composer-permission-icon { width: 28px; height: 28px; display: grid; place-items: center; }
+.composer-permission-copy { min-width: 0; }
+.composer-permission-copy strong { display: block; font-size: .8125rem; font-weight: 570; line-height: 1.25; }
+.composer-permission-copy small {
+  display: block;
+  margin-block-start: 2px;
+  color: var(--composer-permission-muted);
+  font-size: .6875rem;
+  line-height: 1.35;
+}
+.composer-permission-choice[data-danger] small { color: inherit; }
+
+@media (pointer: coarse) {
+  .composer-permission-choice { min-block-size: 44px; }
+}

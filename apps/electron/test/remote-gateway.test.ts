@@ -29,6 +29,7 @@ async function attached(options: Parameters<typeof gatewayFixture>[0] = {}, sess
   const runtime = f.runtimes.add(new FakeRuntime(sessionId));
   runtime.resume();
   await f.call('session.attach', { session_id: sessionId });
+  runtime.calls.length = 0;
   return { f, runtime };
 }
 

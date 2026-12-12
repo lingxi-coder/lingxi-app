@@ -7,7 +7,8 @@
  */
 
 import type { PermissionModeId } from '@lingxi/bridge-client';
-import type { SessionRef } from '../bridgeTypes.js';
+import type { PromptSource, SessionRef } from '../bridgeTypes.js';
+import type { SettingsStore } from '../settings.js';
 
 /** What of the settings store these hooks use. */
 export interface OwnerPreferences {
@@ -23,5 +24,19 @@ export function ownerPreferenceHooks(preferences: OwnerPreferences, isBotSession
     onPermissionModeSelected: (ref: SessionRef, mode: PermissionModeId): void => { if (!isBotSession(ref)) preferences.setLastPermissionMode(mode); },
     getSavedFastMode: (ref: SessionRef): boolean | undefined => isBotSession(ref) ? undefined : preferences.getLastFastMode(),
     onFastModeSelected: (ref: SessionRef, enabled: boolean): void => { if (!isBotSession(ref)) preferences.setLastFastMode(enabled); },
+  };
+}
+
+export function modelPreferenceHooks(
+  settings: Pick<SettingsStore, 'getSessionModel' | 'setSessionModel'>,
+  isBotSession: (ref: SessionRef) => boolean,
+) {
+  return {
+    getSavedModel: (ref: SessionRef): string | undefined => settings.getSessionModel(ref),
+    onModelSelected: (ref: SessionRef, model: string, source?: PromptSource): void => {
+      settings.setSessionModel(ref, model, {
+        updateDefault: !isBotSession(ref) && source?.origin !== 'device',
+      });
+    },
   };
 }

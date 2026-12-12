@@ -131,20 +131,19 @@ export function SignedInInbox({ user, locale, focusKey, projects, title, shared 
   ) : null;
 }
 
-export default function InboxPage({ locale, focusKey, projects = false }: { locale: Locale; focusKey?: string; projects?: boolean }) {
+export default function InboxPage({ locale, focusKey, projects = false, embedded = false }: { locale: Locale; focusKey?: string; projects?: boolean; embedded?: boolean }) {
   const user = useAuthUser();
   const title = projects ? (locale === 'zh' ? '项目' : 'Projects') : (locale === 'zh' ? '私聊' : 'Private chats');
   return (
     <main className="teams-web">
-      <header className="teams-web-nav">
+      {!embedded && <header className="teams-web-nav">
         <a href="/">LingXi</a>
         {!user && <h1>{title}</h1>}
-        {projects ? <a href="/inbox">{locale === 'zh' ? '私聊' : 'Private chats'}</a> : <a href="/projects">{locale === 'zh' ? '项目' : 'Projects'}</a>}
         <a href="/teams">{locale === 'zh' ? '团队' : 'Teams'}</a>
         <a href="/friends">{locale === 'zh' ? '好友' : 'Friends'}</a>
         <a href="/remote">{locale === 'zh' ? '设备' : 'Devices'}</a>
-      </header>
-      <div style={{ height: 'min(75dvh, 860px)', padding: '1rem' }}>
+      </header>}
+      <div style={{ height: embedded ? '100%' : 'min(75dvh, 860px)', padding: '1rem' }}>
         {user ? (
           <SignedInInbox projects={projects} focusKey={focusKey} key={user.uid} user={user} locale={locale} title={title} />
         ) : user === null ? (

@@ -4,10 +4,11 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { transpileModule, JsxEmit, ModuleKind, ScriptTarget } from 'typescript';
 import test from 'node:test';
-import { createElement, useState } from 'react';
-import { ManualClock } from '@lingxi/bridge-client/remote';
+import { createElement, useState, type ReactNode } from 'react';
+import { DEFAULT_RTDB_URL, ManualClock } from '@lingxi/bridge-client/remote';
 import type { MessageDto } from '@lingxi/bridge-client';
 import { Composer } from '../src/remote/Composer';
+import { remoteRtdbConfig } from '../src/remote/env';
 import { Files } from '../src/remote/Files';
 import { SessionView } from '../src/remote/SessionView';
 import type { RemoteClient } from '../src/remote/remoteClient';
@@ -16,6 +17,19 @@ import { SessionController, questionAnswers, type SessionIo } from '../src/remot
 const { create, act } = createRequire(import.meta.url)('react-test-renderer');
 const noPending = { permissions: [], questions: [], computer_access: [] };
 const message = (text: string): MessageDto => ({ role: 'assistant', blocks: [{ type: 'text', text }] });
+
+test('emulated sign-in uses local computer presence, and production ignores emulator settings', () => {
+  const emulatedAuth = { VITE_AUTH_EMULATOR_URL: 'http://127.0.0.1:9909', VITE_FIREBASE_PROJECT_ID: 'demo-lingxi-test' };
+  assert.deepEqual(remoteRtdbConfig({ ...emulatedAuth, DEV: true }), {
+    databaseUrl: 'http://127.0.0.1:9000', namespace: 'demo-lingxi-test-default-rtdb',
+  });
+  const dedicated = { ...emulatedAuth, VITE_REMOTE_RTDB_URL: 'http://127.0.0.1:9011' };
+  assert.deepEqual(remoteRtdbConfig({ ...dedicated, DEV: true }), {
+    databaseUrl: 'http://127.0.0.1:9011', namespace: 'demo-lingxi-test-default-rtdb',
+  });
+  assert.deepEqual(remoteRtdbConfig({ ...dedicated, DEV: false }), { databaseUrl: DEFAULT_RTDB_URL });
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -30,6 +44,8 @@ test('a delayed file listing preserves a receipt uploaded after the listing star
   let renderer: any;
   await act(async () => { renderer = create(createElement(Files, { client, session: 's', locale: 'en', disabled: false, onAttach() {} })); });
   try {
+    assert.equal(renderer.root.findAllByType('summary').length, 0);
+    assert.equal(renderer.root.findAllByType('ul').length, 0);
     await act(async () => { renderer.root.findByType('input').props.onChange({ target: { files: [new File([], 'new.bin')], value: '' } }); });
     assert.equal(renderer.root.findAllByType('li').length, 1);
     await act(async () => { listing.resolve([]); await listing.promise; });
@@ -334,15 +350,15 @@ test('starting a turn during image preparation does not drop or prematurely send
 test('the actual remote route remounts session state for a different session or account', async () => {
   // Run the real routing component with connector and leaf-view boundaries
   // substituted. Its element keys must isolate stateful session descendants.
-  let account = { status: 'signedIn', uid: 'user-a', email: 'a@example.test' };
   let requestedRoute: string | undefined;
+  let openSession: (id: string) => void;
   const statefulSession = ({ sessionId }: { sessionId: string }) => {
     const [draft, setDraft] = useState('');
     return createElement('input', { value: draft, 'data-session': sessionId, onChange: (event: { target: { value: string } }) => setDraft(event.target.value) });
   };
   const hooks = {
-    getDeviceKeys: () => ({}), signOutUser: async () => {}, supportsRemoteCrypto: async () => true,
-    useAuthState: () => account, useConnectionState: () => ({ phase: 'ready' }),
+    getDeviceKeys: () => ({}), supportsRemoteCrypto: async () => true,
+    useConnectionState: () => ({ phase: 'ready' }),
     useHosts: () => ({ hosts: [] }), usePersistentPairing: () => true, usePins: () => [],
     useRemoteHost: () => ({ connection: {}, client: {} }), useRtdb: () => ({}),
   };
@@ -352,14 +368,15 @@ test('the actual remote route remounts session state for a different session or 
   }).outputText;
   const module = { exports: {} as { default: (props: any) => ReturnType<typeof createElement> } };
   const substitute = (specifier: string): unknown => {
-    if (specifier === '../../../../packages/teams/ChatTopbar') return require('../../../packages/teams/ChatTopbar.tsx');
     if (specifier === '../remote/useRemote') return hooks;
     if (specifier === '../remote/SessionView') return { SessionView: statefulSession };
     if (specifier === '../remote/Bots') return { BotList: () => null, BotPage: () => null };
     if (specifier === '../remote/ConnectionScreen') return { ConnectionScreen: () => null };
-    if (specifier === '../remote/HostList') return { HostList: () => null };
+    if (specifier === '../remote/HostList') return { HostList: ({ children }: { children: ReactNode }) => children };
     if (specifier === '../remote/LocalApps') return { LocalApps: () => null };
-    if (specifier === '../remote/SessionList') return { SessionList: () => null };
+    if (specifier === '../remote/DecisionSettings') return { DecisionSettings: () => null };
+    if (specifier === '../remote/ProviderCompactSettings') return { ProviderCompactSettings: () => null };
+    if (specifier === '../remote/SessionList') return { SessionList: ({ onOpen }: { onOpen(id: string): void }) => { openSession = onOpen; return null; } };
     if (specifier === '../remote/deviceKey') return { browserDeviceName: () => 'Test Browser' };
     if (specifier === '../remote/remote.css') return {};
     if (specifier === '../app/router') return {
@@ -374,19 +391,18 @@ test('the actual remote route remounts session state for a different session or 
   const originalWindow = globalThis.window;
   globalThis.window = { location: { pathname: '/remote/host/session-a' } } as Window & typeof globalThis;
   let renderer: any;
-  const props = { locale: 'en', theme: 'light', route: '/remote/host/session-a', onLocaleChange() {}, onThemeToggle() {} };
+  const props = { locale: 'en', route: '/remote/host/session-a', user: { uid: 'user-a' } };
   try {
     await act(async () => { renderer = create(createElement(RemotePage, props)); });
     await act(async () => { renderer.root.findByType('input').props.onChange({ target: { value: 'session-a private draft' } }); });
-    await act(async () => { renderer.update(createElement(RemotePage, { ...props, theme: 'dark' })); });
+    await act(async () => { renderer.update(createElement(RemotePage, { ...props, locale: 'zh' })); });
     assert.equal(renderer.root.findByType('input').props.value, 'session-a private draft', 'ordinary parent rerenders retain the draft');
-    renderer.root.findByType(statefulSession).props.onOpenSession('session-b');
+    openSession!('session-b');
     assert.equal(requestedRoute, '/remote/host/session-b');
     await act(async () => { renderer.update(createElement(RemotePage, { ...props, route: requestedRoute })); });
     assert.equal(renderer.root.findByType('input').props.value, '', 'another session cannot inherit the old draft');
     await act(async () => { renderer.root.findByType('input').props.onChange({ target: { value: 'user-a private draft' } }); });
-    account = { status: 'signedIn', uid: 'user-b', email: 'b@example.test' };
-    await act(async () => { renderer.update(createElement(RemotePage, { ...props, route: '/remote/host/session-b' })); });
+    await act(async () => { renderer.update(createElement(RemotePage, { ...props, route: '/remote/host/session-b', user: { uid: 'user-b' } })); });
     assert.equal(renderer.root.findByType('input').props.value, '', 'another account cannot inherit the session state');
   } finally {
     if (renderer) act(() => renderer.unmount());
@@ -406,7 +422,6 @@ test('the actual remote host hook never exposes a client from the previous route
   class Client { constructor(readonly connection: Connection) {} dispose() {} }
   const substitute = (specifier: string): unknown => {
     if (specifier === 'react') return require('react');
-    if (specifier === 'firebase/auth') return {};
     if (specifier === '@lingxi/bridge-client/remote') return {};
     if (specifier === '../app/firebase') return { auth: {} };
     if (specifier === './deviceKey') return { DeviceKeys: class {}, browserDeviceStore: () => undefined };

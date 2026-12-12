@@ -61,9 +61,8 @@ export function Files({ client, session, locale, disabled, attachmentLimitReache
     } catch (error) { if (operation.current()) setProblem(error instanceof Error ? error.message : String(error)); }
     finally { operation.finish(); }
   };
-  return <details className="rc-files">
-    <summary>{zh ? '文件' : 'Files'} ({files.length})</summary>
-    <button type="button" disabled={disabled || busy || attachmentLimitReached} onClick={() => input.current?.click()}>{zh ? '上传原文件' : 'Upload file'}</button>
+  return <div className="rc-file-actions">
+    <button type="button" className="rc-attachment-option" disabled={disabled || busy || attachmentLimitReached} onClick={() => input.current?.click()}>{zh ? '上传原文件' : 'Upload file'}</button>
     <input type="file" ref={input} hidden onChange={event => {
       const file = event.target.files?.[0]; event.target.value = ''; if (file) void upload(file);
     }} />
@@ -71,12 +70,11 @@ export function Files({ client, session, locale, disabled, attachmentLimitReache
     {!busy && selected ? <button type="button" disabled={disabled || attachmentLimitReached} onClick={() => void upload(selected)}>{zh ? '重试 / 续传' : 'Retry / resume'}</button> : null}
     {progress ? <p role="status">{progress}</p> : null}
     {problem ? <p role="alert">{problem}</p> : null}
-    <ul>{files.map(file => <li key={file.ref}>
+    {files.length > 0 ? <ul>{files.map(file => <li key={file.ref}>
       {file.name} · {file.size.toLocaleString()} B{' '}
       <button type="button" disabled={disabled || busy || attachmentLimitReached} onClick={() => onAttach(file)}>{zh ? '附到消息' : 'Attach'}</button>{' '}
       <button type="button" disabled={disabled || busy} onClick={() => void download(file)}>{zh ? '下载' : 'Download'}</button>
-    </li>)}</ul>
+    </li>)}</ul> : null}
     {attachmentLimitReached ? <p className="rc-note">{zh ? '一条消息最多附加 4 个文件。' : 'A message can include at most 4 files.'}</p> : null}
-    {disabled ? <p className="rc-note">{zh ? '文件传输需要 WebRTC 连接。' : 'File transfer requires a WebRTC connection.'}</p> : null}
-  </details>;
+  </div>;
 }

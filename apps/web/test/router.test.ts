@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chatRoute, isRemoteRoute, normalizePath, parseChatRoute, parseRemoteBotRoute, parseRemoteRoute, remoteBotRoute, remoteSessionRoute, resolveRoute, securityZone } from '../src/app/router';
+import { chatRoute, isRemoteRoute, navigateTo, normalizePath, parseChatRoute, parseRemoteBotRoute, parseRemoteRoute, remoteBotRoute, remoteSessionRoute, resolveRoute, securityZone } from '../src/app/router';
 import { docPageIds } from '../src/app/docRoutes';
 import { docPages } from '../src/data/docs';
 
@@ -21,6 +21,7 @@ test('normalizes duplicate slashes, query strings, casing, and trailing slashes'
 test('resolves known routes and falls back to the public homepage', () => {
   assert.equal(resolveRoute('/console/usage'), '/console/usage');
   assert.equal(resolveRoute('/not-a-route'), '/');
+  assert.equal(resolveRoute('/projects'), '/inbox');
   assert.equal(resolveRoute('/DOCS/LLM-CLIENT/?from=home'), '/docs/llm-client');
   assert.equal(resolveRoute('/docs/mobile-ios'), '/docs/mobile-ios');
   assert.equal(resolveRoute('/docs/no-such-sdk'), '/');
@@ -58,6 +59,42 @@ test('security zones separate the strict remote documents from the rest of the s
   assert.equal(securityZone('/login/remote'), 'sign-in');
   assert.equal(securityZone('/docs'), 'site');
   assert.equal(securityZone('/admin/models'), 'site');
+});
+
+test('workspace navigation preserves conversation queries and loads a new document when entering Remote', context => {
+  const calls: string[] = [];
+  const location = {
+    pathname: '/inbox',
+    assign: (href: string) => calls.push(`load ${href}`),
+    replace: (href: string) => calls.push(`replace ${href}`),
+  };
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    location,
+    history: { pushState: (_state: unknown, _title: string, href: string) => calls.push(`push ${href}`) },
+    dispatchEvent: (event: Event) => calls.push(event.type),
+  } });
+  context.after(() => {
+    if (original) Object.defineProperty(globalThis, 'window', original);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  const pushEvent = Object.getOwnPropertyDescriptor(globalThis, 'PopStateEvent');
+  Object.defineProperty(globalThis, 'PopStateEvent', { configurable: true, value: Event });
+  context.after(() => {
+    if (pushEvent) Object.defineProperty(globalThis, 'PopStateEvent', pushEvent);
+    else Reflect.deleteProperty(globalThis, 'PopStateEvent');
+  });
+
+  navigateTo('/services/s_layout', { search: '?session=one' });
+  navigateTo('/remote/host/session', { search: '?inbox=one', replace: true });
+  location.pathname = '/remote';
+  navigateTo('/remote/host/session');
+  navigateTo('/friends');
+  navigateTo('/login/remote', { search: '?next=%2Fremote' });
+  assert.deepEqual(calls, [
+    'push /services/s_layout?session=one', 'popstate', 'replace /remote/host/session?inbox=one',
+    'push /remote/host/session', 'popstate', 'load /friends', 'load /login/remote?next=%2Fremote',
+  ]);
 });
 
 test('a Bot route names a computer and one of its Bots, and keeps the case and escapes of both ids', () => {

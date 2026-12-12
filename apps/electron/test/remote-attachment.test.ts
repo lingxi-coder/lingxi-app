@@ -24,6 +24,15 @@ test('attaching without a position sends a snapshot: begin … end, and the repl
   assert.deepEqual(channel.of('session.snapshot').map((frame) => frame.phase), ['begin', 'records', 'end']);
 });
 
+test('a fresh attachment asks the runtime for controls missing from the snapshot', () => {
+  const { runtime, attachment } = setup();
+  attachment.attach(undefined);
+  assert.deepEqual(runtime.calls, [{
+    method: 'dispatchCommand',
+    args: [{ type: 'get_conversation_controls' }, undefined],
+  }]);
+});
+
 test('the same epoch and a position the runtime has reached resume with a delta of only what is missing', () => {
   const { runtime, channel, attachment } = setup();
   runtime.push({ type: 'turn_started', turn_id: 1 } as any); // 2

@@ -21,10 +21,9 @@ test('both languages use the same placeholders', () => {
 
 test('the Chinese text is Chinese and the English text is not', () => {
   const han = /[一-鿿]/u;
-  // Short labels such as "EN" (the switch to English) are exempt.
   for (const key of keys) {
     if (strings[key].zh.length > 3) assert.ok(han.test(strings[key].zh), `${key}: ${strings[key].zh}`);
-    assert.ok(!han.test(strings[key].en) || key === 'language', `${key}: ${strings[key].en}`);
+    assert.ok(!han.test(strings[key].en), `${key}: ${strings[key].en}`);
   }
 });
 

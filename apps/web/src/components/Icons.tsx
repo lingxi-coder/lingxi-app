@@ -41,6 +41,14 @@ export function IconDesktop(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+export function IconPerson(props: SVGProps<SVGSVGElement>) {
+  return createIcon(<><circle cx="12" cy="8" r="3.5" /><path d="M5 20v-1a7 7 0 0 1 14 0v1" /></>, props);
+}
+
+export function IconPeople(props: SVGProps<SVGSVGElement>) {
+  return createIcon(<><circle cx="9" cy="8" r="3.5" /><path d="M2 20v-1a7 7 0 0 1 14 0v1M16 4.5a3.5 3.5 0 0 1 0 7M22 20v-1a6 6 0 0 0-4-5.6" /></>, props);
+}
+
 export function IconTerminal(props: SVGProps<SVGSVGElement>) {
   return createIcon(
     <>

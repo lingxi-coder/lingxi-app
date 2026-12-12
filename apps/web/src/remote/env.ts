@@ -10,20 +10,26 @@ export interface RemoteRtdbConfig {
 /** The slice of `import.meta.env` this module reads, so tests need no Vite. */
 export interface RemoteEnv {
   DEV?: boolean;
+  VITE_AUTH_EMULATOR_URL?: string;
+  VITE_FIREBASE_PROJECT_ID?: string;
   VITE_REMOTE_RTDB_URL?: string;
   VITE_REMOTE_RTDB_NAMESPACE?: string;
 }
 
 /**
- * `VITE_REMOTE_RTDB_URL` (and `VITE_REMOTE_RTDB_NAMESPACE`, which defaults to
- * the emulator's name for the project) point the dev server at the RTDB
- * emulator. They are ignored in production builds, so a stray `.env` cannot
- * redirect a deployed page.
+ * Development can point at an RTDB emulator explicitly. Firebase Auth emulator
+ * accounts also default to a local database, in the same demo project.
+ * Production always uses the deployed database.
  */
 export function remoteRtdbConfig(env: RemoteEnv | undefined = import.meta.env): RemoteRtdbConfig {
-  const url = env?.DEV ? env.VITE_REMOTE_RTDB_URL?.trim() : undefined;
-  if (!url) return { databaseUrl: DEFAULT_RTDB_URL };
-  return { databaseUrl: url, namespace: env?.VITE_REMOTE_RTDB_NAMESPACE?.trim() || RTDB_EMULATOR_NAMESPACE };
+  if (!env?.DEV) return { databaseUrl: DEFAULT_RTDB_URL };
+  const usesAuthEmulator = Boolean(env.VITE_AUTH_EMULATOR_URL);
+  const databaseUrl = env.VITE_REMOTE_RTDB_URL?.trim() || (usesAuthEmulator ? 'http://127.0.0.1:9000' : undefined);
+  if (!databaseUrl) return { databaseUrl: DEFAULT_RTDB_URL };
+  const project = env.VITE_FIREBASE_PROJECT_ID || 'demo-lingxi-backend';
+  const namespace = env.VITE_REMOTE_RTDB_NAMESPACE?.trim()
+    || (usesAuthEmulator ? `${project}-default-rtdb` : RTDB_EMULATOR_NAMESPACE);
+  return { databaseUrl, namespace };
 }
 
 declare const __LINGXI_WEB_VERSION__: string | undefined;

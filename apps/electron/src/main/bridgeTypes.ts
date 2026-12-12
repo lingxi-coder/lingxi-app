@@ -151,7 +151,7 @@ export interface BridgeManagerOptions {
   onCronRunRequested?: (runtime: SessionRuntime, event: Extract<ClientEvent, { type: 'cron_run_requested' }>) => Promise<{ sessionId: string; summary: string }>;
   onModelChanged?: (model: string) => void;
   /** Persist only an explicitly requested, engine-confirmed model selection. */
-  onModelSelected?: (model: string) => void;
+  onModelSelected?: (model: string, source?: PromptSource) => void;
   /** This session’s explicit selection; never the default for new sessions. */
   getSavedModel?: () => string | undefined;
   getSavedPermissionMode?: () => PermissionModeId | undefined;
@@ -229,7 +229,7 @@ export interface SessionRuntimeManagerOptions extends Omit<BridgeManagerOptions,
   loadPluginSecrets?: (ref: SessionRef) => Promise<NonNullable<BridgeLaunchConfig['pluginSecrets']>>;
   accessState?: (ref: SessionRef) => { workspace?: string; trusted: boolean };
   onModelChanged?: (ref: SessionRef, model: string) => void;
-  onModelSelected?: (ref: SessionRef, model: string) => void;
+  onModelSelected?: (ref: SessionRef, model: string, source?: PromptSource) => void;
   getSavedModel?: (ref: SessionRef) => string | undefined;
   // The owner's last permission mode and Fast mode are preferences of the owner's sessions; asking per session lets a Bot's sessions keep clear of them.
   getSavedPermissionMode?: (ref: SessionRef) => PermissionModeId | undefined;

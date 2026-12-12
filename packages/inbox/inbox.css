@@ -63,6 +63,8 @@
   position: relative;
   z-index: 2;
 }
+.lx-inbox-feedback { display: grid; justify-items: start; gap: 0.35em; }
+.lx-inbox-feedback > p, .lx-inbox-empty { margin: 0; }
 .lx-inbox-heading {
   display: flex;
   align-items: center;

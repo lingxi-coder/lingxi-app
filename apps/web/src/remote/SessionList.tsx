@@ -1,6 +1,7 @@
+import { useMemo } from 'react';
 import type { RemoteSessionSummary } from '@lingxi/bridge-client/remote';
 import type { Locale } from '../utils/locale';
-import type { RemoteClient } from './remoteClient';
+import { knownBots, type RemoteClient } from './remoteClient';
 import { t, type StringKey } from './strings';
 import { useStore } from './useStore';
 
@@ -20,27 +21,36 @@ const ACTION: Record<NonNullable<RemoteSessionSummary['pending_action']>, String
 interface SessionListProps {
   locale: Locale;
   client: RemoteClient;
+  currentSession?: string;
+  botId?: string;
   onOpen(sessionId: string): void;
 }
 
-export function SessionList({ locale, client, onOpen }: SessionListProps) {
+export function SessionList({ locale, client, currentSession, botId, onOpen }: SessionListProps) {
   const state = useStore(client)!;
+  const activeBot = botId ?? (currentSession === undefined ? undefined : client.botOfThread(currentSession));
+  const bot = knownBots(state).find(entry => entry.bot_id === activeBot);
+  const botThreads = useMemo(() => bot ? client.botThreads(bot.bot_id) : null, [client, bot?.bot_id]);
+  const threads = useStore(botThreads)?.threads;
+  const rows = (sessions: readonly RemoteSessionSummary[]) => sessions.map(session => (
+    <SessionRow key={session.session_id} locale={locale} session={session}
+      current={session.session_id === currentSession} onOpen={onOpen} />
+  ));
   return (
-    <section className="rc-panel">
-      <h2>{t(locale, 'sessions')}</h2>
-      {state.sessions === undefined ? <p className="rc-note" role="status">{t(locale, 'loading')}</p> : null}
-      {state.sessions?.length === 0 ? (
-        <div className="rc-empty">
-          <h3>{t(locale, 'noSessions')}</h3>
-          <p>{t(locale, 'noSessionsHelp')}</p>
-        </div>
+    <div className="rc-device-sessions">
+      <section aria-label={t(locale, 'sharedSessions')}>
+        <h3>{t(locale, 'sharedSessions')}</h3>
+        {state.sessions === undefined && <p className="rc-note" role="status">{t(locale, 'loading')}</p>}
+        {state.sessions?.length === 0 && <p className="rc-note" title={t(locale, 'noSessionsHelp')}>{t(locale, 'noSessions')}</p>}
+        {state.sessions?.length ? <ul className="rc-list">{rows(state.sessions)}</ul> : null}
+      </section>
+      {bot && threads?.length ? (
+        <section aria-label={bot.name}>
+          <h3 title={bot.name}>{bot.name}</h3>
+          <ul className="rc-list">{rows(threads)}</ul>
+        </section>
       ) : null}
-      <ul className="rc-list">
-        {(state.sessions ?? []).map((session) => (
-          <SessionRow key={session.session_id} locale={locale} session={session} onOpen={onOpen} />
-        ))}
-      </ul>
-    </section>
+    </div>
   );
 }
 

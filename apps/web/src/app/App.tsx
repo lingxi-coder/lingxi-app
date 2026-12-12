@@ -11,6 +11,7 @@ import {
   ConsoleOverviewPage,
 } from '../pages/ConsolePages';
 import { DownloadPage, HomePage, PricingPage } from '../pages/PublicPages';
+import { IconMoon, IconSun } from '../components/Icons';
 import { PublicLayout } from '../layouts/PublicLayout';
 import { loadTeamsCatalog } from '../teams/locale';
 import { detectInitialRegion, Locale, Region } from '../utils/locale';
@@ -40,6 +41,7 @@ const TeamsPage = lazy(workspacePages.teams);
 const FriendsPage = lazy(workspacePages.friends);
 const ServicesPage = lazy(workspacePages.services);
 const ChatPage = lazy(workspacePages.chat);
+const WorkspaceLayout = lazy(() => import('../layouts/WorkspaceLayout').then(module => ({ default: module.WorkspaceLayout })));
 
 export function App() {
   const route = useRouter();
@@ -54,7 +56,7 @@ export function App() {
   const teams = route === '/teams' || route === '/teams/join';
   const friends = route === '/friends' || route === '/friends/add';
   const services = route === '/services' || route.startsWith('/services/');
-  const preparePage = route === '/console/usage' ? loadUsagePage : chat ? workspacePages.chat : remote ? workspacePages.remote : (inbox || route === '/projects') ? workspacePages.inbox
+  const preparePage = route === '/console/usage' ? loadUsagePage : chat ? workspacePages.chat : remote ? workspacePages.remote : inbox ? workspacePages.inbox
     : teams ? workspacePages.teams : friends ? workspacePages.friends : services ? workspacePages.services : undefined;
   const [catalog, setCatalog] = useState<{ locale: Locale; failed: boolean }>();
   const [languageSwitchFailed, setLanguageSwitchFailed] = useState(false);
@@ -88,10 +90,6 @@ export function App() {
   useEffect(() => {
     document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
     document.documentElement.dataset.theme = theme;
-    if (route === '/projects') {
-      document.title = locale === 'zh' ? '项目 — 灵犀 LingXi' : 'Projects — LingXi';
-      return;
-    }
     if (route === '/chat' || route.startsWith('/chat/')) {
       document.title = locale === 'zh' ? '对话 — 灵犀 LingXi' : 'Chat — LingXi';
     } else if (route === '/inbox' || route.startsWith('/inbox/')) {
@@ -152,26 +150,29 @@ export function App() {
       {content}
     </Suspense>
   </WorkspaceNotifications>;
-  if (chat) return workspace(<ChatPage locale={locale} target={chat} theme={theme} onLocaleChange={changeLanguage} onThemeToggle={() => setTheme((current) => (current === 'light' ? 'dark' : 'light'))} />);
-  if (route === '/projects') return <Suspense fallback={null}><InboxPage locale={locale} projects /></Suspense>;
-  if (inbox) return <Suspense fallback={null}><InboxPage locale={locale} focusKey={route.startsWith('/inbox/')?decodeURIComponent(route.slice(7)):undefined} /></Suspense>;
+  const section = remote || route === '/login/remote' ? 'remote' : teams ? 'teams' : friends ? 'friends'
+    : services ? 'services' : inbox ? 'messages' : undefined;
+  const toggleTheme = () => setTheme(current => current === 'light' ? 'dark' : 'light');
+  const chatPage = chat ? <ChatPage locale={locale} target={chat} theme={theme} onLocaleChange={changeLanguage} onThemeToggle={toggleTheme} /> : null;
+  if (section) {
+    const remoteActions = section === 'remote' ? <>
+      <button type="button" aria-label={locale === 'zh' ? 'Switch to English' : '切换为中文'} onClick={() => changeLanguage(locale === 'zh' ? 'en' : 'zh')}>{locale === 'zh' ? 'EN' : '中文'}</button>
+      <button type="button" aria-label={locale === 'zh' ? '切换主题' : 'Toggle theme'} aria-pressed={theme === 'dark'} onClick={toggleTheme}>
+        {theme === 'light' ? <IconMoon width={16} height={16} /> : <IconSun width={16} height={16} />}
+      </button>
+    </> : undefined;
+    return workspace(<WorkspaceLayout locale={locale} section={section} friendsBadge={friendsBadge} headerActions={remoteActions}>
+      {user => <Suspense fallback={<p className="teams-web-note" role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</p>}>
+        {section === 'remote' ? route === '/login/remote' ? <RemoteSignInPage locale={locale} /> : <RemotePage locale={locale} route={route} user={user} />
+          : section === 'friends' ? <FriendsPage key={route} locale={locale} route={route as '/friends' | '/friends/add'} badge={friendsBadge} onBadge={setFriendsBadge} embedded />
+          : section === 'teams' ? <TeamsPage key={route} locale={locale} embedded />
+          : section === 'services' ? <ServicesPage key={route} locale={locale} serviceId={parseServiceRoute(route) ?? undefined} embedded />
+          : <div className="workspace-web-surface workspace-web-messages">{chatPage ?? <InboxPage locale={locale} embedded focusKey={decodeURIComponent(route.slice(7))} />}</div>}
+      </Suspense>}
+    </WorkspaceLayout>, section === 'remote');
+  }
+  if (chatPage) return workspace(chatPage);
   if (route.startsWith('/open/')) return <OpenLinkPage locale={locale} />;
-  if (teams) return workspace(<TeamsPage locale={locale} />);
-
-  if (services) return workspace(
-    <ServicesPage locale={locale} serviceId={parseServiceRoute(route) ?? undefined} />,
-  );
-
-  if (friends) return workspace(<FriendsPage locale={locale} route={route} badge={friendsBadge} onBadge={setFriendsBadge} />);
-
-  if (remote) return workspace(
-    <RemotePage locale={locale} theme={theme} route={route} onLocaleChange={changeLanguage}
-      onThemeToggle={() => setTheme(current => current === 'light' ? 'dark' : 'light')} />,
-    true,
-  );
-  if (route === '/login/remote') return <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>}>
-    <RemoteSignInPage locale={locale} />
-  </Suspense>;
 
   if (route === '/admin/models') return <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载管理后台…' : 'Loading administration…'}</main>}><AdminModelsPage locale={locale} /></Suspense>;
 

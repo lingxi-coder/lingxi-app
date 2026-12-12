@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createElement, useState } from 'react';
+import { createElement, Fragment, useState } from 'react';
 import * as router from '../src/app/router';
 import { loadRemotePage } from './support/loadRemotePage';
 import { Mounted } from './support/render';
@@ -33,9 +33,7 @@ function fixture() {
     '../app/router': { ...router, navigateTo: (route: string) => void navigations.push(route) },
     '../remote/useRemote': {
       getDeviceKeys: () => ({}),
-      signOutUser: async () => undefined,
       supportsRemoteCrypto: async () => true,
-      useAuthState: () => ({ status: 'signedIn', uid: 'u1', email: 'a@example.test' }),
       useConnectionState: () => ({ phase: 'ready', everReady: true }),
       useHosts: () => ({ status: 'ready', hosts: [COMPUTER] }),
       usePersistentPairing: () => true,
@@ -49,11 +47,11 @@ function fixture() {
     },
     '../remote/SessionView': { SessionView: (props: Props) => (seen.sessionView.push(props), keepState('session-view', props)) },
     '../remote/SessionList': { SessionList: (props: Props) => (seen.sessionList.push(props), marker('session-list')) },
-    '../remote/HostList': { HostList: (props: Props) => (seen.hostList.push(props), marker('host-list')) },
+    '../remote/HostList': { HostList: (props: Props) => (seen.hostList.push(props), createElement(Fragment, null, marker('host-list'), props.children)) },
     '../remote/ConnectionScreen': { ConnectionScreen: () => marker('connection-screen') },
   };
   const RemotePage = loadRemotePage(modules);
-  const pageProps = (route: string, extra: Props = {}): Props => ({ locale: 'en', theme: 'light', route, onLocaleChange() {}, onThemeToggle() {}, ...extra });
+  const pageProps = (route: string, extra: Props = {}): Props => ({ locale: 'en', route, user: { uid: 'u1' }, ...extra });
   return { RemotePage, pageProps, seen, navigations, botOfThread };
 }
 
@@ -75,7 +73,7 @@ test('the route of a Bot is the page of that Bot on that computer, with what the
   await onPage(async () => {
     const page = await Mounted.create(createElement(RemotePage, pageProps(router.remoteBotRoute(HOST, 'bot:a/b 1'))));
     try {
-      assert.deepEqual(views(page), ['bot-page']);
+      assert.deepEqual(views(page), ['host-list', 'session-list', 'bot-page']);
       const props = seen.botPage.at(-1)!;
       assert.equal(props['botId'], 'bot:a/b 1', 'the id as the Bot has it, not as the address spells it');
       assert.equal(props['hostName'], 'Studio Mac');
@@ -100,21 +98,22 @@ test('the page of a Bot goes back to its computer, and to a chat of the Bot', as
       assert.deepEqual(navigations.slice(1), ['/remote']);
       // The address is the computer's now; the page has not forgotten which computer it is on.
       await page.update(createElement(RemotePage, pageProps('/remote')));
-      assert.deepEqual(views(page), ['bot-list', 'session-list']);
+      assert.deepEqual(views(page), ['host-list', 'session-list', 'bot-list']);
     } finally {
       await page.unmount();
     }
   });
 });
 
-test('the computer page has the Bots above the sessions, and opens a Bot at its route', async () => {
+test('the selected computer keeps its shared sessions in the sidebar and opens its Bots by route', async () => {
   const { RemotePage, pageProps, seen, navigations } = fixture();
   await onPage(async () => {
     const page = await Mounted.create(createElement(RemotePage, pageProps('/remote')));
     try {
       assert.deepEqual(views(page), ['host-list']);
       await page.during(async () => seen.hostList.at(-1)!['onConnect'](HOST));
-      assert.deepEqual(views(page), ['bot-list', 'session-list']);
+      assert.deepEqual(views(page), ['host-list', 'session-list', 'bot-list']);
+      assert.equal(seen.hostList.at(-1)?.selectedHostId, HOST);
 
       await page.during(async () => seen.botList.at(-1)!['onOpen']('bot:a/b 1'));
       await page.during(async () => seen.sessionList.at(-1)!['onOpen']('s1'));
@@ -131,7 +130,8 @@ test('a session goes back to its Bot when this browser knows which Bot that is, 
   await onPage(async () => {
     const chat = await Mounted.create(createElement(RemotePage, pageProps(router.remoteSessionRoute(HOST, 'chat-9'))));
     try {
-      assert.deepEqual(views(chat), ['session-view']);
+      assert.deepEqual(views(chat), ['host-list', 'session-list', 'session-view']);
+      assert.equal(seen.sessionList.at(-1)?.currentSession, 'chat-9');
       await chat.during(async () => seen.sessionView.at(-1)!['onBack']());
       assert.deepEqual(navigations, [router.remoteBotRoute(HOST, 'bot:a/b 1')]);
     } finally {
@@ -143,7 +143,7 @@ test('a session goes back to its Bot when this browser knows which Bot that is, 
       await plain.during(async () => seen.sessionView.at(-1)!['onBack']());
       assert.deepEqual(navigations.slice(1), ['/remote']);
       await plain.update(createElement(RemotePage, pageProps('/remote')));
-      assert.deepEqual(views(plain), ['bot-list', 'session-list'], 'the computer, not the list of computers');
+      assert.deepEqual(views(plain), ['host-list', 'session-list', 'bot-list'], 'the computer, not the list of computers');
     } finally {
       await plain.unmount();
     }
@@ -157,8 +157,8 @@ test('another Bot, or another computer, is a new page; the same one drawn again 
     const draft = (): string => page.markup.match(/value="([^"]*)"/u)?.[1] ?? '';
     try {
       await page.type('a draft for Bot a');
-      await page.update(createElement(RemotePage, pageProps(router.remoteBotRoute(HOST, 'a'), { theme: 'dark' })));
-      assert.equal(draft(), 'a draft for Bot a', 'a new theme does not make a new page');
+      await page.update(createElement(RemotePage, pageProps(router.remoteBotRoute(HOST, 'a'), { locale: 'zh' })));
+      assert.equal(draft(), 'a draft for Bot a', 'a new locale does not make a new page');
 
       await page.update(createElement(RemotePage, pageProps(router.remoteBotRoute(HOST, 'b'))));
       assert.equal(draft(), '', 'Bot b does not start with what was written for Bot a');
@@ -169,7 +169,7 @@ test('another Bot, or another computer, is a new page; the same one drawn again 
       assert.equal(draft(), '', 'the Bot of that id on another computer is another Bot');
 
       await page.update(createElement(RemotePage, pageProps(router.remoteSessionRoute(HOST, 'b'))));
-      assert.deepEqual(views(page), ['session-view'], 'a session that has the id of a Bot is a session');
+      assert.deepEqual(views(page), ['host-list', 'session-list', 'session-view'], 'a session that has the id of a Bot is a session');
     } finally {
       await page.unmount();
     }

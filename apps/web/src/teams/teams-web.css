@@ -38,23 +38,10 @@
   --teams-online: #4ac26b;
 }
 
-/* The bar: the site, Remote Control, who is signed in. */
-.teams-web-nav { display: flex; flex: none; align-items: center; gap: 24px; padding: 10px 24px; border-bottom: 1px solid var(--line); }
-.teams-web-nav > a { flex: none; color: inherit; text-decoration: none; white-space: nowrap; }
-.teams-web-nav > h1 { flex: none; margin: 0; font-size: 15px; font-weight: 600; }
-.teams-web-nav > span { margin-left: auto; overflow: hidden; color: var(--ink-2); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.teams-web-nav > button { flex: none; background: none; border: 0; color: inherit; cursor: pointer; white-space: nowrap; }
 .teams-web-note { margin: auto; padding: 24px; color: var(--ink-2); }
 
 .teams-web-chat-slot { display: flex; flex: 1; min-width: 0; }
 .teams-web-chat-slot:empty { display: none; }
-.teams-web-nav:has(.teams-web-chat-slot:not(:empty)) { gap: 12px; position: relative; z-index: 6; }
-.teams-web-nav:has(.teams-web-chat-slot:not(:empty)) > span { margin-left: 0; max-width: 9rem; }
-@media (max-width: 960px) {
-  .teams-web-nav:has(.teams-web-chat-slot:not(:empty)) { flex-wrap: wrap; }
-  .teams-web-chat-slot { flex-basis: 100%; order: 1; min-height: 44px; }
-  .teams-web-nav:has(.hosted-service-header) { padding-inline: 12px; }
-}
 /* Signed out: the site's sign-in card, narrower. */
 .teams-login { width: min(480px, calc(100% - 32px)); margin: 48px auto; }
 .teams-login .button { width: 100%; }
@@ -69,19 +56,17 @@
 
 /* A phone shows the sidebar or the conversation, and the conversation has a way back. */
 @media (max-width: 760px) {
-  .teams-web-nav { gap: 16px; padding: 10px 16px; }
   .teams-web-sidebar { width: 100%; border-right: 0; }
   .teams-web-body[data-pane='list'] > :is(.teams-web-conversation, .tw-settings-surface) { display: none; }
   .teams-web-body[data-pane='conversation'] .teams-web-sidebar { display: none; }
   .teams-web-back { display: inline-flex; align-items: center; }
   .teams-web-chat-slot .teams-web-back { order: -1; flex: none; min-height: 44px; align-self: center; margin: 0; padding-inline: 2px; }
-  .teams-web:has(.teams-web-body[data-pane='list']) .teams-web-chat-slot :is(.tw-conv-identity, .tw-head-actions > :not(.tw-top-connection)) { display: none; }
-  .teams-web:has(.teams-web-body[data-pane='list']) .teams-web-chat-slot:not(:has(.tw-top-connection)) { display: none; }
+  .teams-web[data-section='teams']:has(> .teams-web-body[data-pane='list']) .teams-web-chat-slot :is(.tw-conv-identity, .tw-head-actions > :not(.tw-top-connection)) { display: none; }
+  .teams-web[data-section='teams']:has(> .teams-web-body[data-pane='list']) .teams-web-chat-slot:not(:has(.tw-top-connection)) { display: none; }
 }
 
-/* Friends shares the Teams layout; its chat and pages sit where the conversation does, and the header shows the unread badge (D14). */
+/* Friends shares the Teams conversation sizing. */
 .teams-web-conversation > .tw-friends-chat, .teams-web-conversation > .tw-friends-page { flex: 1 1 0; height: auto; min-height: 0; }
-.teams-web-nav .teams-web-badge { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--teams-badge-bg); color: var(--teams-badge-fg); font-size: 11px; font-weight: 700; vertical-align: middle; }
 
 /*
  * A Bot's picture is the Desktop's avatar art (teamAvatar.tsx) in the workspace's avatar box, which rounds it to 24% of its side

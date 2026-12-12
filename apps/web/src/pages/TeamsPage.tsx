@@ -48,7 +48,7 @@ const SignedIn = lazyWorkspace(async () => {
   }
   return { default: SignedInWorkspace };
 }, WorkspaceLoadFailure);
-export default function TeamsPage({ locale }: { locale: Locale }) {
+export default function TeamsPage({ locale, embedded = false }: { locale: Locale; embedded?: boolean }) {
   const t = useTeamsText(locale);
   const user = useAuthUser();
   const projectId = auth.app.options.projectId;
@@ -77,7 +77,7 @@ export default function TeamsPage({ locale }: { locale: Locale }) {
     try { await signOut(auth); } catch { /* The person stays signed in. */ }
     finally { setBusy(false); }
   };
-  return <ChatTopbarTarget.Provider value={chatTopbar}><main className="teams-web"><header className="teams-web-nav"><a href="/">LingXi</a><a href="/inbox">{locale === 'zh' ? '私聊' : 'Private chats'}</a><a href="/friends">{t('friends_title')}</a><h1>{t('teams_title')}</h1><a href="/remote">{t('tw_nav_remote')}</a><div ref={setChatTopbar} className="teams-web-chat-slot" /><span>{user?.displayName || user?.email}</span>{user ? <button disabled={busy} onClick={() => void signOutNow()}>{t('tw_sign_out')}</button> : null}</header>
+  const content = <>
     {channelInvite && !showChannelInvite && user ? <p className="teams-web-note"><button type="button" onClick={() => setShowChannelInvite(true)}>{t('teams_settings_resume_channel_invite')}</button></p> : null}
     {channelInvite && inviteOrigin === productWebOrigin && /Macintosh|Windows|X11/u.test(navigator.userAgent) ? <p className="teams-web-note"><a href={buildDeepLink({
       route: 'team/join-channel', params: { team: channelInvite.teamId, conversation: channelInvite.conversationId, code: channelInvite.code },
@@ -94,5 +94,9 @@ export default function TeamsPage({ locale }: { locale: Locale }) {
           onInviteHandled={() => setCode('')}
           onInviteResolved={resolveTeamCode} />
       </Suspense> : <SignInCard auth={auth} locale={locale} note={code || channelInvite ? t('tw_signin_note_invite') : t('tw_signin_note_teams')} />}
+  </>;
+  if (embedded) return content;
+  return <ChatTopbarTarget.Provider value={chatTopbar}><main className="teams-web"><header className="teams-web-nav"><a href="/">LingXi</a><a href="/inbox">{locale === 'zh' ? '私聊' : 'Private chats'}</a><a href="/friends">{t('friends_title')}</a><h1>{t('teams_title')}</h1><a href="/remote">{t('tw_nav_remote')}</a><div ref={setChatTopbar} className="teams-web-chat-slot" /><span>{user?.displayName || user?.email}</span>{user ? <button disabled={busy} onClick={() => void signOutNow()}>{t('tw_sign_out')}</button> : null}</header>
+    {content}
   </main></ChatTopbarTarget.Provider>;
 }

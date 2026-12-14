@@ -74,6 +74,7 @@ export class NotificationsController {
   private sequence = 0;
   private epoch = 0;
   private cloudCount = 0;
+  private legacyCount = false;
   private localCount = 0;
   private localSessions?: NotificationCount['localSessions'];
   private cloudSessions?: NotificationCount['cloudSessions'];
@@ -169,7 +170,7 @@ export class NotificationsController {
     const epoch = this.epoch;
     return this.storage.cache(this.uid, { upsert, remove, metadata: {
       next: this.next, paged: this.paged,
-      cloudCount: this.cloudCount, localCount: this.localCount, localSessions: this.localSessions, cloudSessions: this.cloudSessions, countAt: this.countAt, revisions: this.revisions,
+      legacyCount: this.legacyCount, cloudCount: this.cloudCount, localCount: this.localCount, localSessions: this.localSessions, cloudSessions: this.cloudSessions, countAt: this.countAt, revisions: this.revisions,
       countUnverifiedIds: this.countUnverified.size ? [...this.countUnverified] : undefined,
       confirmingIds: this.confirming.size ? [...this.confirming.keys()] : undefined,
       invalidated: this.invalidated.size
@@ -236,7 +237,8 @@ export class NotificationsController {
         if (cache.countAt + cacheLease > Date.now()) {
           this.countAt = cache.countAt;
           this.cloudSessions = cache.cloudSessions;
-          this.cloudCount = !this.localPage || this.cloudSessions ? cache.cloudCount : 0;
+          this.legacyCount = !!cache.legacyCount;
+          this.cloudCount = !this.localPage || this.legacyCount || this.cloudSessions ? cache.cloudCount : 0;
         }
         this.localCount = cache.localCount;
         this.localSessions = cache.localSessions;
@@ -326,6 +328,7 @@ export class NotificationsController {
       this.projection = undefined;
       this.revisions = undefined;
       this.cloudCount = this.localCount = this.countAt = 0;
+      this.legacyCount = false;
       this.localSessions = this.cloudSessions = undefined;
       this.next = this.localNext = undefined;
       this.paged = false;
@@ -457,13 +460,15 @@ export class NotificationsController {
 
   private setCount(value: NotificationCount) {
     const local = value.localCount ?? 0;
-    const sessions = value.cloudSessions ?? this.cloudSessions;
+    if (value.legacyCount || value.cloudSessions) this.legacyCount = !!value.legacyCount;
+    const sessions = this.legacyCount ? undefined : value.cloudSessions ?? this.cloudSessions;
+    const localSessions = this.legacyCount ? undefined : value.localSessions;
     const cloud = sessions ? Object.values(sessions).filter(session => session.unseen.length).length
-      : this.localPage ? 0 : value.partialOffline ? this.cloudCount : Math.max(0, value.count - local);
+      : this.localPage && !this.legacyCount ? 0 : value.partialOffline ? this.cloudCount : Math.max(0, value.count - local);
     const changed = local !== this.localCount || cloud !== this.cloudCount ||
-      value.localSessions !== this.localSessions || sessions !== this.cloudSessions;
-    if (value.localSessions !== this.localSessions || sessions !== this.cloudSessions) this.projection = undefined;
-    this.localSessions = value.localSessions;
+      localSessions !== this.localSessions || sessions !== this.cloudSessions;
+    if (localSessions !== this.localSessions || sessions !== this.cloudSessions) this.projection = undefined;
+    this.localSessions = localSessions;
     this.cloudSessions = sessions;
     this.localCount = local;
     this.cloudCount = cloud;

@@ -104,6 +104,8 @@ export interface CloudNotificationSession {
   pending: string[];
 }
 export interface NotificationCount {
+  /** The backend only supports per-notice counts and individual receipts. */
+  legacyCount?: boolean;
   localSessions?: Record<string, LocalNotificationSession>;
   cloudSessions?: Record<string, CloudNotificationSession>;
   count: number;

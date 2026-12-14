@@ -860,11 +860,11 @@ export class InboxService {
     const value = await response.json().catch(() => ({}));
     this.check(uid, epoch);
     if (!response.ok)
-      throw new Error(
+      throw Object.assign(new Error(
         typeof value.error === 'string'
           ? value.error
           : (value.error?.code ?? (response.status === 401 ? 'INVALID_SESSION' : 'INBOX_REQUEST_FAILED')),
-      );
+      ), { status: response.status });
     return value;
   }
   private localProjection(): Promise<LocalProjection> {
@@ -1060,14 +1060,21 @@ export class InboxService {
         return { items: [...items, ...cloud.value.items], localIds: items.map(row => row.id),
           ...(cloud.offline ? { partialOffline: true } : {}) } as T;
       } else if (c.action === 'notificationCount') {
-        const cloud = await this.cloudResult<NotificationCount>(uid, epoch, { ...c, includeSessions: true }, { count: 0 });
+        const cloud = await this.cloudResult<NotificationCount>(uid, epoch,
+          { action: 'notificationCount', includeSessions: true }, { count: 0 }).catch(async error => {
+          // The old strict schema returns this exact HTTP error for the optional field.
+          if (!(error instanceof Error && 'status' in error && error.status === 400 && error.message === 'INVALID_INPUT'))
+            throw error;
+          const legacy = await this.cloudResult<NotificationCount>(uid, epoch, { action: 'notificationCount' }, { count: 0 });
+          return { ...legacy, value: { ...legacy.value, legacyCount: !legacy.offline } };
+        });
         this.check(uid, epoch);
         const snapshot = await this.notificationSnapshot(uid);
         const cloudSessions = uid ? cloud.value.cloudSessions : {};
         const overlap = cloudSessions ? Object.entries(snapshot.localSessions)
           .filter(([key, session]) => session.unread && cloudSessions[key]?.unseen.length).length : 0;
         return { count: cloud.value.count + snapshot.localCount - overlap, localCount: snapshot.localCount,
-          localSessions: snapshot.localSessions, cloudSessions, ...(cloud.offline ? { partialOffline: true } : {}) } as T;
+          localSessions: snapshot.localSessions, cloudSessions, ...(cloud.value.legacyCount ? { legacyCount: true } : {}), ...(cloud.offline ? { partialOffline: true } : {}) } as T;
       } else {
         if (c.after && (!validNoticeId(c.after.key) || !ordinal(c.after.lastActivityAt))) throw new Error('INVALID_INPUT');
         const cloud = await this.cloudResult<NotificationPage>(uid, epoch, c, { items: [], next: null });

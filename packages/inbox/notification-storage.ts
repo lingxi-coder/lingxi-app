@@ -15,6 +15,7 @@ export interface NotificationCache {
   next?: InboxCursor | null;
   paged: boolean;
   cloudCount: number;
+  legacyCount?: boolean;
   localCount: number;
   localSessions?: NotificationCount['localSessions'];
   cloudSessions?: NotificationCount['cloudSessions'];

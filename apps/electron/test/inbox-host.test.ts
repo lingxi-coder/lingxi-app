@@ -711,6 +711,33 @@ test('desktop notification count de-duplicates a local session also present in t
   assert.equal(tally.localSessions?.[key]?.latestUnread?.key, local.id);
 });
 
+test('notificationCount retries the legacy strict schema only for HTTP 400 INVALID_INPUT', async t => {
+  for (const [status, code] of [[400, 'INVALID_INPUT'], [400, 'OTHER_ERROR'], [403, 'INVALID_INPUT'],
+    [403, 'PERMISSION_DENIED']] as const) {
+    const dir = mkdtempSync(join(tmpdir(), 'inbox-count-schema-'));
+    const requests: object[] = [];
+    const { service } = fixture('owner', [], dir, { fetcher: async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      requests.push(body);
+      if ('includeSessions' in body) return Response.json({ error: { code } }, { status });
+      assert.deepEqual(body, { action: 'notificationCount' });
+      return Response.json({ count: 7 });
+    } });
+    t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+    const read = service.request<import('../../../packages/inbox/contracts.js').NotificationCount>(
+      'owner', { action: 'notificationCount' });
+    if (status === 400 && code === 'INVALID_INPUT') {
+      const tally = await read;
+      assert.equal(tally.count, 7);
+      assert.equal(tally.legacyCount, true);
+      assert.equal(requests.length, 2);
+    } else {
+      await assert.rejects(read, { message: code });
+      assert.equal(requests.length, 1);
+    }
+  }
+});
+
 test('SQLite retention rejects an evicted event across restart including same-time ordering', t => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-retention-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

@@ -62,12 +62,18 @@ final class ConversationNavigationTests: XCTestCase {
 
         navigation.openProjects()
         navigation.openProject("project-a")
+        XCTAssertEqual(navigation.projectPath, [.project(id: "project-a")])
+
         navigation.openProjects()
-        XCTAssertEqual(navigation.path, [.projects])
+        XCTAssertEqual(navigation.selectedTab, .projects)
+        XCTAssertEqual(navigation.projectPath, [])
+        XCTAssertEqual(navigation.path, [])
 
         navigation.openProject("project-a")
         navigation.openProject("project-b")
-        XCTAssertEqual(navigation.path, [.projects, .project(id: "project-b")])
+        XCTAssertEqual(navigation.selectedTab, .projects)
+        XCTAssertEqual(navigation.projectPath, [.project(id: "project-b")])
+        XCTAssertEqual(navigation.path, [])
     }
 
     func testAdmittedImportFinishesWithoutReplacingNewerConversationOrPage() async {

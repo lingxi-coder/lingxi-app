@@ -1,10 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io,
-    os::windows::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt},
-    },
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -128,19 +125,7 @@ impl Directory {
     }
 
     pub fn move_new(&self, from: &str, destination: &Self, to: &str) -> io::Result<()> {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
-        }
-        let wide =
-            |path: PathBuf| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
-        let from = wide(self.path.join(from));
-        let to = wide(destination.path.join(to));
-        // Both pinned directories and both NUL-terminated names live through the call. No replace flag.
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        renamore::rename_exclusive(self.path.join(from), destination.path.join(to))
     }
 
     pub fn names(&self) -> io::Result<Vec<String>> {

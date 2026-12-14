@@ -817,6 +817,7 @@ dependencies = [
  "provider-config",
  "provider-usage",
  "remote-control-client",
+ "renamore",
  "rustix 1.1.4",
  "secret",
  "serde",
@@ -7044,6 +7045,16 @@ dependencies = [
  "tracing",
  "webrtc",
  "zeroize",
+]
+
+[[package]]
+name = "renamore"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f5bced8a18df26d088a61a8f314d853ad18705b0aee59b43ccc088ca4bc3670"
+dependencies = [
+ "cc",
+ "tempfile",
 ]
 
 [[package]]

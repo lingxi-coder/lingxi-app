@@ -76,7 +76,7 @@ const noticeRows: InboxNotice[] = [assistant, friend].map((item, i) => ({
 }));
 
 // A later, already-read notice must not hide the earlier unread notice for this session.
-noticeRows.push({ ...noticeRows[0]!, id: 'e'.repeat(64), lastActivityAt: now + 1, seenAt: now + 1 });
+noticeRows.push({ ...noticeRows[0]!, id: 'c'.repeat(64), lastActivityAt: now + 1, seenAt: now + 1 });
 
 const teams = new FakeTeams();
 teams.teams = [team(teamId, { name: 'Studio', generation: 3 })];

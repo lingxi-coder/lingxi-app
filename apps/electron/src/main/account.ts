@@ -53,6 +53,7 @@ export class AccountService {
   private readonly ready: Promise<void>;
   private tokenRequest?: Promise<string>;
   private authenticationEpoch = 0;
+  private credentialRevision = 0;
   /** When the credentials were last entered in this process; restored and refreshed sessions do not count. */
   private authenticatedAt = 0;
 
@@ -83,7 +84,7 @@ export class AccountService {
     } catch { this.sessionExpired = true; this.error = '无法恢复已保存的登录状态，请重新登录。'; }
   }
 
-  snapshot(): AccountState { return { user: this.session?.user ?? null, busy: this.busy, persistence: this.store.persistent ? 'secure' : 'session', error: this.error, ...(this.sessionExpired ? { sessionExpired: true } : {}) }; }
+  snapshot(): AccountState { return { user: this.session?.user ?? null, busy: this.busy, ...(this.session && this.credentialRevision ? { credentialRevision: this.credentialRevision } : {}), persistence: this.store.persistent ? 'secure' : 'session', error: this.error, ...(this.sessionExpired ? { sessionExpired: true } : {}) }; }
   /** Main-only authentication identity; normal ID/refresh-token rotation retains it. */
   sessionEpoch(): number { return this.authenticationEpoch; }
   /**
@@ -155,6 +156,7 @@ export class AccountService {
     if (expectUid === undefined) this.authenticationEpoch++;
     this.tokenRequest = undefined;
     this.sessionExpired = false;
+    this.credentialRevision++;
     this.authenticatedAt = Date.now();
     this.idToken = value.idToken;
     this.expiresAt = Date.now() + Number(value.expiresIn) * 1000;

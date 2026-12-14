@@ -324,7 +324,12 @@ export class NotificationsController {
   private failed(error: unknown) {
     if (this.closed) return;
     if (signedOut(error)) {
-      if (authenticationRequired(error)) this.pageNeedsAuthentication = true;
+      if (authenticationRequired(error)) {
+        this.pageNeedsAuthentication = true;
+        clearTimeout(this.drainTimer);
+        this.drainTimer = undefined;
+        this.drainRequested = false;
+      }
       this.epoch++;
       this.liveCount = false;
       this.rows.clear();
@@ -560,10 +565,6 @@ export class NotificationsController {
               (this.confirming.has(item.id) || this.awaiting(item, this.pending)))
             this.countUnverified.add(item.id);
         this.projection = undefined;
-      }
-      if (this.pageNeedsAuthentication && tally && !tally.partialOffline) {
-        this.pageNeedsAuthentication = false;
-        this.scheduleDrain(0);
       }
       if (page || updates || tally) {
         this.saveCache();
@@ -880,15 +881,15 @@ export class NotificationsController {
     return this.saveCache();
   }
   private async drain() {
-    if (this.closed || this.draining) return;
+    if (this.closed || this.draining || this.pageNeedsAuthentication) return;
     this.draining = true;
     this.drainRequested = false;
     let retry: number | undefined;
     let completed = false;
     try {
-      while (!this.closed) {
+      while (!this.closed && !this.pageNeedsAuthentication) {
         const { items = [], until } = await this.storage.claim(this.uid, this.owner);
-        if (this.closed) break;
+        if (this.closed || this.pageNeedsAuthentication) break;
         if (until) { retry = Math.max(1, until - Date.now()); break; }
         const first = items[0];
         if (!first) {
@@ -907,7 +908,6 @@ export class NotificationsController {
             const code = errCode(error);
             if (authenticationRequired(error)) {
               this.failed(error);
-              this.changed();
               break;
             }
             if (['INBOX_OFFLINE', 'unavailable', 'deadline-exceeded', 'resource-exhausted',

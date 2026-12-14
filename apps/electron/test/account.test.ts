@@ -313,6 +313,8 @@ test('re-authentication accepts only the signed-in account and keeps its session
   const ok = await service.execute({ type: 'signIn', email: 'a@example.com', password: 'pw', expectUid: 'u1' });
   assert.equal(ok.error, null);
   assert.equal(service.sessionEpoch(), epoch);
+  assert.equal(ok.credentialRevision, 1);
+  assert.equal((await service.execute({ type: 'status' })).credentialRevision, 1);
   assert.equal(await service.recentlyAuthenticated(), true);
   assert.equal(await service.getIdToken(), 'fresh-id');
 
@@ -320,6 +322,7 @@ test('re-authentication accepts only the signed-in account and keeps its session
   const mismatch = await service.execute({ type: 'signIn', email: 'b@example.com', password: 'pw', expectUid: 'u1' });
   assert.equal(mismatch.error, '请使用当前登录的灵犀账号验证身份。');
   assert.equal(mismatch.user?.uid, 'u1');
+  assert.equal(mismatch.credentialRevision, 1);
   assert.equal(JSON.parse(saved.value!).refreshToken, 'fresh-refresh', 'the other account’s tokens are discarded');
   assert.equal(await service.getIdToken(), 'fresh-id');
 
@@ -330,6 +333,7 @@ test('re-authentication accepts only the signed-in account and keeps its session
   response = { ...authResponse, idToken: 'next-id', refreshToken: 'next-refresh' };
   await service.execute({ type: 'signIn', email: 'a@example.com', password: 'pw' });
   assert.notEqual(service.sessionEpoch(), epoch);
+  assert.equal(service.snapshot().credentialRevision, 2);
 });
 test('expectUid is accepted only on sign-in and OAuth commands', () => {
   assert.deepEqual(parseAccountCommand({ type: 'oauth', provider: 'google.com', expectUid: 'u1' }), { type: 'oauth', provider: 'google.com', expectUid: 'u1' });

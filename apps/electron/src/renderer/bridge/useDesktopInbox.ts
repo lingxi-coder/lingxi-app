@@ -13,6 +13,7 @@ const noSnapshot = () => emptySnapshot;
 export function useDesktopInbox() {
   const { state } = useAccountState();
   const uid = state?.user?.uid ?? null;
+  const credentialRevision = state?.credentialRevision ?? 0;
   const api = window.lingxi?.inbox;
   const [opened, setOpened] = useState<{ uid: string | null; controller: InboxController; notifications: NotificationsController }>();
   const projectListeners = useRef(new Set<() => void>());
@@ -46,7 +47,7 @@ export function useDesktopInbox() {
     void controller.start();
     void notifications.start();
     return () => { releaseReads(); controller.close(); notifications.close(); setOpened(current => current?.controller === controller ? undefined : current); };
-  }, [api, uid]);
+  }, [api, uid, credentialRevision]);
   // Account changes may render before effect cleanup. Never expose the previous account for that frame.
   const controller = opened?.uid === uid ? opened.controller : undefined;
   const snapshot = useSyncExternalStore(controller?.subscribe ?? noSubscribe, controller?.getSnapshot ?? noSnapshot, noSnapshot);

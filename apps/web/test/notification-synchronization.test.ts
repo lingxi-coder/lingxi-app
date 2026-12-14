@@ -698,34 +698,60 @@ test('permanent page failures retire only their intent and malformed cursors can
   assert.equal((await storage.read()).queue.length, 0);
 });
 
-test('expired identity pauses a stored page until a successful online tally for the original account', async t => {
+test('successful counts cannot retry rejected receipts within the same credential revision', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const storage = accounts();
   await storage.admit('owner', [storedPage('one')]);
-  let valid = false, attempts = 0, tallies = 0, resumed = false;
-  const model = new NotificationsController('owner', async <T>(command: InboxCommand) => {
-    if (command.action === 'notificationCount') {
-      tallies++;
-      return { count: 0, partialOffline: !valid } as T;
-    }
-    if (command.action === 'notificationReceiptPage') {
-      attempts++;
-      if (!valid) throw Error('INVALID_SESSION');
-      resumed = true;
-      return { ids: [], next: null } as T;
-    }
-    assert.fail(command.action);
-  }, undefined, storage);
-  t.after(() => model.close());
-  await model.start();
-  await settled(() => attempts === 1 && tallies >= 1);
-  model.changed();
-  await delay(130);
+  let accepted = false, attempts = 0, tallies = 0;
+  const request: InboxRequest = async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationCount') { tallies++; return { count: 0 } as T; }
+    assert.equal(command.action, 'notificationReceiptPage');
+    attempts++;
+    if (!accepted) throw Error('INVALID_SESSION');
+    return { ids: [], next: null } as T;
+  };
+  const original = new NotificationsController('owner', request, undefined, storage);
+  t.after(() => original.close());
+  await original.start();
+  t.mock.timers.tick(1);
+  await flush();
+  for (let n = 0; n < 5; n++) {
+    original.changed();
+    t.mock.timers.tick(1000);
+    await flush();
+  }
+  assert.ok(tallies >= 5);
   assert.equal(attempts, 1);
   assert.equal((await storage.read()).queue.length, 1);
-  valid = true;
-  model.changed();
-  await settled(() => resumed);
-  assert.equal((await storage.read()).queue.length, 0);
+
+  // Desktop reinstalls the controller for the same uid only after a credential revision changes.
+  original.close();
+  accepted = true;
+  const authenticated = new NotificationsController('owner', request, undefined, storage);
+  t.after(() => authenticated.close());
+  await authenticated.start();
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(attempts, 2);
+  assert.deepEqual((await storage.read()).queue, []);
+});
+
+test('authentication failure cancels the already scheduled drain before it can claim a page', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const storage = accounts(), claim = t.mock.method(storage, 'claim');
+  await storage.admit('owner', [storedPage('scheduled')]);
+  let rejectWatch!: (error: Error) => void;
+  const model = new NotificationsController('owner', async <T>(command: InboxCommand) => {
+    assert.equal(command.action, 'notificationCount');
+    return { count: 0 } as T;
+  }, (_change, error) => { rejectWatch = error; return () => {}; }, storage);
+  t.after(() => model.close());
+  await model.start(); // A restored pending page has scheduled its zero-delay drain.
+  rejectWatch(Error('INVALID_SESSION'));
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(claim.mock.callCount(), 0);
+  assert.equal((await storage.read()).queue.length, 1);
 });
 
 test('closing the original account during a page leaves it replayable and admits no late receipt', async () => {

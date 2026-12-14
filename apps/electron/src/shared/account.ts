@@ -21,6 +21,8 @@ export interface AccountState {
   error: string | null;
   /** A previously saved/signed-in session must be authenticated again. */
   sessionExpired?: boolean;
+  /** Changes only when this process accepts credentials for a sign-in or re-authentication. */
+  credentialRevision?: number;
 }
 export type AccountCommand =
   | { type: 'status' | 'signOut' | 'cancel' | 'verifyEmail' | 'reload' }

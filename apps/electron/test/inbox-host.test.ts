@@ -673,7 +673,7 @@ test('signed-in local notifications are independently visible while cloud is blo
   assert.deepEqual((await service.request<NotificationPage>('owner', { action: 'notificationItems', ids: [local.id] })).items, [local]);
   release();
   assert.deepEqual(await request, { items: [local], next: null, localIds: [local.id], partialOffline: true });
-  assert.deepEqual(await service.request('owner', { action: 'notificationCount' }), { count: 1, localCount: 1, localSessions: { [local.key]: { unread: true, latestUnread: { key: local.id, lastActivityAt: local.lastActivityAt }, pending: ['input'] } }, cloudSessions: undefined, partialOffline: true });
+  assert.deepEqual(await service.request('owner', { action: 'notificationCount' }), { count: 1, localCount: 1, localSessions: { [local.key]: { unread: true, latestUnread: { key: local.id, lastActivityAt: local.lastActivityAt, generation: local.generation }, pending: ['input'] } }, cloudSessions: undefined, partialOffline: true });
   denied = true;
   await assert.rejects(service.request('owner', { action: 'notices' }), /INVALID_SESSION/);
   await assert.rejects(service.request('owner', { action: 'notificationCount' }), /INVALID_SESSION/);
@@ -783,6 +783,20 @@ test('notificationCount retries the legacy strict schema only for HTTP 400 INVAL
   }
 });
 
+test('SQLite receipt cutoff marks only the selected generation of the same session', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-generation-')), now = Date.now(), scope = 'owner';
+  const history = new LocalNotifications(dir, now - 100);
+  t.after(() => { history.close(); rmSync(dir, { recursive: true, force: true }); });
+  const notice = (n: number, generation: number): InboxNotice => ({ id: n.toString(16).padStart(64, '0'),
+    key, generation, kind: 'reply', through: n, lastActivityAt: now - 10 + n, seenAt: null, title: 'Session', sourceLabel: '' });
+  const old = notice(1, 1), earlier = notice(2, 2), selected = notice(3, 2), newer = notice(4, 2);
+  for (const row of [old, earlier, selected, newer]) history.record(scope, row, now);
+  assert.deepEqual(history.seen(scope, [selected], now).sort(), [earlier.id, selected.id]);
+  assert.deepEqual(history.seen(scope, [selected], now), []);
+  assert.equal(history.item(scope, old.id)?.seenAt, null);
+  assert.equal(history.item(scope, newer.id)?.seenAt, null);
+});
+
 test('SQLite retention rejects an evicted event across restart including same-time ordering', t => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-retention-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -798,7 +812,7 @@ test('SQLite retention rejects an evicted event across restart including same-ti
   assert.equal(second.record(scope, event(1000), now), false);
   assert.equal(second.record(scope, event(1002), now), false);
   assert.equal(second.page(scope, undefined, 1001, now).length, 1000);
-  assert.deepEqual(second.sessions(scope, now), new Map([[key, { key: event(0).id, lastActivityAt: now }]]));
+  assert.deepEqual(second.sessions(scope, now), new Map([[key, { key: event(0).id, lastActivityAt: now, generation: 1 }]]));
   assert.deepEqual(second.trim(scope), []);
   assert.equal(second.record(JSON.stringify('another-user'), event(1000), now), true);
 });
@@ -870,10 +884,10 @@ test('Assistant keeps separate pending notices and sends only the retained priva
   assert.ok(second.id !== first.id);
   const snapshot = await service.notificationSnapshot(uid);
   assert.equal(snapshot.localCount, 1);
-  assert.deepEqual(snapshot.localSessions[second.key], { unread: true, latestUnread: { key: second.id, lastActivityAt: second.lastActivityAt }, pending: ['approval', 'input'] });
+  assert.deepEqual(snapshot.localSessions[second.key], { unread: true, latestUnread: { key: second.id, lastActivityAt: second.lastActivityAt, generation: second.generation }, pending: ['approval', 'input'] });
   await service.request(uid, { action: 'notificationSeen', ids: [first.id] });
   assert.deepEqual((await service.notificationSnapshot(uid)).localSessions[second.key],
-    { unread: true, latestUnread: { key: second.id, lastActivityAt: second.lastActivityAt }, pending: ['approval', 'input'] });
+    { unread: true, latestUnread: { key: second.id, lastActivityAt: second.lastActivityAt, generation: second.generation }, pending: ['approval', 'input'] });
   publish(3, [b]);
   const remaining = await until(rows => rows.find(item => item.id === first.id)?.result === 'processed');
   assert.equal(remaining.find(item => item.id === second.id)?.seenAt, null);

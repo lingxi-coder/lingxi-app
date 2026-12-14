@@ -97,7 +97,7 @@ export interface NotificationPage extends NotificationItems {
 export interface LocalNotificationSession {
   unread: boolean;
   pending: string[];
-  latestUnread?: InboxCursor;
+  latestUnread?: InboxCursor & { generation?: number };
 }
 export interface CloudNotificationSession {
   summaryUnread?: boolean;

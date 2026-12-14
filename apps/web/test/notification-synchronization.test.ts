@@ -663,3 +663,134 @@ test('an offline session open resumes exact scoped receipts after restart, inclu
   assert.equal(cuts.length, 3);
   assert.ok(batches.every(n => n <= 50));
 });
+
+const storedPage = (id: string) => ({ id, action: 'notificationReceiptPage' as const, key, generation: 1,
+  through: { key: 'a'.repeat(64), lastActivityAt: 100 } });
+
+test('permanent page failures retire only their intent and malformed cursors cannot block the next receipt', async t => {
+  const storage = accounts(), codes = ['SOURCE_ACCESS_REQUIRED', 'STALE_MEMBERSHIP', 'permission-denied'];
+  const inputs = [...codes.map(code => storedPage(code)), storedPage('invalid-response'),
+    { ...storedPage('invalid-input'), after: 'bad' }, storedPage('valid')];
+  await storage.admit('owner', inputs);
+  const calls: string[] = [], errors: string[] = [];
+  const model = new NotificationsController('owner', async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationCount') return { count: 0 } as T;
+    if (command.action === 'notificationReceiptPage') {
+      const index = calls.length;
+      calls.push(command.action);
+      if (index < codes.length) throw Error(codes[index]);
+      if (index === codes.length) return { ids: [], next: 'broken' } as T;
+      return { ids: ['c'.repeat(64)], next: null } as T;
+    }
+    if (command.action === 'notificationSeen') {
+      calls.push(command.action);
+      return { seen: command.ids.map(id => ({ id, seenAt: 42 })) } as T;
+    }
+    assert.fail(command.action);
+  }, undefined, storage);
+  t.after(() => model.close());
+  model.subscribe(() => errors.push(model.getSnapshot().error));
+  await model.start();
+  await settled(() => calls.includes('notificationSeen'));
+  assert.equal(calls.filter(action => action === 'notificationReceiptPage').length, 5);
+  assert.ok(errors.includes('NOTIFICATION_ACK_INVALID'));
+  assert.ok(errors.includes('NOTIFICATION_CURSOR_INVALID'));
+  assert.equal((await storage.read()).queue.length, 0);
+});
+
+test('expired identity pauses a stored page until a successful online tally for the original account', async t => {
+  const storage = accounts();
+  await storage.admit('owner', [storedPage('one')]);
+  let valid = false, attempts = 0, tallies = 0, resumed = false;
+  const model = new NotificationsController('owner', async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationCount') {
+      tallies++;
+      return { count: 0, partialOffline: !valid } as T;
+    }
+    if (command.action === 'notificationReceiptPage') {
+      attempts++;
+      if (!valid) throw Error('INVALID_SESSION');
+      resumed = true;
+      return { ids: [], next: null } as T;
+    }
+    assert.fail(command.action);
+  }, undefined, storage);
+  t.after(() => model.close());
+  await model.start();
+  await settled(() => attempts === 1 && tallies >= 1);
+  model.changed();
+  await delay(130);
+  assert.equal(attempts, 1);
+  assert.equal((await storage.read()).queue.length, 1);
+  valid = true;
+  model.changed();
+  await settled(() => resumed);
+  assert.equal((await storage.read()).queue.length, 0);
+});
+
+test('closing the original account during a page leaves it replayable and admits no late receipt', async () => {
+  const old = accounts(), other = accounts(), exactId = 'c'.repeat(64);
+  await old.admit('alice', [storedPage('original')]);
+  let release: (() => void) | undefined;
+  const first = new NotificationsController('alice', async <T>(command: InboxCommand) => {
+    if (command.action === 'notificationCount') return { count: 0 } as T;
+    await new Promise<void>(resolve => { release = resolve; });
+    return { ids: [exactId], next: null } as T;
+  }, undefined, old);
+  await first.start();
+  await settled(() => !!release);
+  first.close();
+  const second = new NotificationsController('bob', async <T>(cmd: InboxCommand) => {
+    assert.equal(cmd.action, 'notificationCount');
+    return { count: 0 } as T;
+  }, undefined, other);
+  try {
+    await second.start();
+    release!();
+    await flush();
+    assert.deepEqual((await old.read()).queue.map(x => x.id), ['original']);
+    assert.deepEqual((await other.read()).queue, []);
+  } finally { second.close(); }
+
+  // Model a crash after atomic admission of the exact receipt but before finishing its parent.
+  await old.admit('alice', [{ id: 'seen/' + exactId, action: 'notificationSeen', noticeId: exactId }]);
+  let writes = 0;
+  const restored = new NotificationsController('alice', async <T>(cmd: InboxCommand) => {
+    if (cmd.action === 'notificationReceiptPage') return { ids: [exactId], next: null } as T;
+    if (cmd.action === 'notificationSeen') {
+      assert.deepEqual(cmd.ids, [exactId]);
+      writes++;
+      return { seen: [{ id: exactId, seenAt: 42 }] } as T;
+    }
+    return { count: 0 } as T;
+  }, undefined, old);
+  try {
+    await restored.start();
+    await settled(() => writes > 0);
+    assert.equal(writes, 1);
+    assert.deepEqual((await old.read()).queue, []);
+  } finally { restored.close(); }
+});
+
+test('offline page retries after backoff and listener churn cannot bypass it', async t => {
+  const storage = accounts(), attempts: number[] = [];
+  await storage.admit('owner', [storedPage('retry')]);
+  const model = new NotificationsController('owner', async <T>(cmd: InboxCommand) => {
+    if (cmd.action === 'notificationCount') return { count: 0 } as T;
+    assert.equal(cmd.action, 'notificationReceiptPage');
+    attempts.push(Date.now());
+    if (attempts.length === 1) throw Error('INBOX_OFFLINE');
+    return { ids: [], next: null } as T;
+  }, undefined, storage);
+  t.after(() => model.close());
+  await model.start();
+  await settled(() => attempts.length === 1);
+  model.changed();
+  await delay(150);
+  assert.equal(attempts.length, 1);
+  assert.equal((await storage.read()).queue.length, 1);
+  await delay(4900);
+  await settled(() => attempts.length === 2);
+  assert.ok(attempts[1]! - attempts[0]! >= 4900);
+  assert.deepEqual((await storage.read()).queue, []);
+});

@@ -115,14 +115,14 @@ export class LocalNotifications {
         after?.lastActivityAt ?? Number.MAX_SAFE_INTEGER, after?.key ?? '', size).map(row => this.row(row));
   }
 
-  sessions(scope: string, now: number): Map<string, InboxCursor | undefined> {
-    const sessions = new Map<string, InboxCursor | undefined>();
-    const rows = this.db.prepare(`SELECT source,id,time,seen FROM notices WHERE scope=? AND time>?
+  sessions(scope: string, now: number): Map<string, (InboxCursor & { generation: number }) | undefined> {
+    const sessions = new Map<string, (InboxCursor & { generation: number }) | undefined>();
+    const rows = this.db.prepare(`SELECT source,id,time,seen,json_extract(payload,'$.generation') AS generation FROM notices WHERE scope=? AND time>?
       ORDER BY time DESC,id`).all(scope, now - lifetime);
     for (const row of rows) {
       const key = String(row.source);
       if (sessions.get(key)) continue;
-      sessions.set(key, row.seen === null ? { key: String(row.id), lastActivityAt: Number(row.time) } : undefined);
+      sessions.set(key, row.seen === null ? { key: String(row.id), lastActivityAt: Number(row.time), generation: Number(row.generation) } : undefined);
     }
     return sessions;
   }
@@ -130,8 +130,8 @@ export class LocalNotifications {
   seen(scope: string, items: readonly InboxNotice[], now: number): string[] {
     // The selected notice bounds the receipt, even if newer activity arrived while opening it.
     const write = this.db.prepare(`UPDATE notices SET seen=? WHERE scope=? AND source=? AND seen IS NULL
-      AND time>? AND (time<? OR (time=? AND id>=?)) RETURNING id`);
-    return items.flatMap(item => write.all(now, scope, item.key, now - lifetime,
+      AND json_extract(payload,'$.generation')=? AND time>? AND (time<? OR (time=? AND id>=?)) RETURNING id`);
+    return items.flatMap(item => write.all(now, scope, item.key, item.generation, now - lifetime,
       item.lastActivityAt, item.lastActivityAt, item.id).map(row => String(row.id)));
   }
 

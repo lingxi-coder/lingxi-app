@@ -105,6 +105,8 @@ export class NotificationsController {
   private savingObservations = false;
   private observationRetry?: ReturnType<typeof setTimeout>;
   private draining = false;
+  private pageNeedsAuthentication = false;
+  private pageRetryAt = 0;
   private drainRequested = false;
   private drainTimer?: ReturnType<typeof setTimeout>;
   constructor(
@@ -557,6 +559,10 @@ export class NotificationsController {
             this.countUnverified.add(item.id);
         this.projection = undefined;
       }
+      if (this.pageNeedsAuthentication && tally && !tally.partialOffline) {
+        this.pageNeedsAuthentication = false;
+        this.scheduleDrain(0);
+      }
       if (page || updates || tally) {
         this.saveCache();
         this.emit({ offline: !!(page?.partialOffline || updates?.partialOffline || tally?.partialOffline),
@@ -659,15 +665,29 @@ export class NotificationsController {
     const through = (cursor: InboxCursor) => cursor.lastActivityAt < item.lastActivityAt ||
       (cursor.lastActivityAt === item.lastActivityAt && cursor.key >= item.id);
     const local = this.localSessions?.[item.key]?.latestUnread;
-    if (local && through(local)) ids.add(local.key);
+    if (local && (local.generation ?? this.rows.get(local.key)?.item.generation) === item.generation && through(local))
+      ids.add(local.key);
     for (const cursor of this.cloudSessions?.[item.key]?.unseen ?? [])
       if (through(cursor)) ids.add(cursor.key);
     return [...ids].filter(id => !this.pending.has(seenKey(id)));
   }
 
   private async receiptPage(intent: ReceiptPageIntent) {
-    const { id: _id, ...command } = intent;
-    const result = await this.send<NotificationReceiptPage>(command);
+    const { key, generation, through, after, legacyAfter } = intent;
+    const validCursor = (cursor: InboxCursor | undefined) => cursor && Number.isSafeInteger(cursor.lastActivityAt) &&
+      cursor.lastActivityAt >= 0 && typeof cursor.key === 'string' && /^[a-f0-9]{64}$/.test(cursor.key);
+    if (typeof key !== 'string' || !/^(team|assistant|service):[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$/.test(key) ||
+        !Number.isSafeInteger(generation) || generation < 1 || !validCursor(through) ||
+        (after !== undefined && (typeof after !== 'string' || !/^[a-f0-9]{64}$/.test(after))) ||
+        (legacyAfter !== undefined && (!validCursor(legacyAfter) || legacyAfter.lastActivityAt > through.lastActivityAt ||
+          (legacyAfter.lastActivityAt === through.lastActivityAt && legacyAfter.key <= through.key))))
+      throw new Error('NOTIFICATION_CURSOR_INVALID');
+    const result = await this.send<NotificationReceiptPage>({
+      action: 'notificationReceiptPage', key, generation,
+      through: { key: through.key, lastActivityAt: through.lastActivityAt },
+      ...(after ? { after } : {}),
+      ...(legacyAfter ? { legacyAfter: { key: legacyAfter.key, lastActivityAt: legacyAfter.lastActivityAt } } : {}),
+    });
     if (!Array.isArray(result?.ids) || result.ids.length > INBOX_PAGE_SIZE ||
         !result.ids.every(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)) ||
         !(result.next === null || (typeof result.next === 'string' && /^[a-f0-9]{64}$/.test(result.next) &&
@@ -813,7 +833,8 @@ export class NotificationsController {
     this.scheduleDrain();
   }
   private scheduleDrain(wait = 55) {
-    if (!this.ready || this.closed) return;
+    if (!this.ready || this.closed || this.pageNeedsAuthentication) return;
+    wait = Math.max(wait, this.pageRetryAt - Date.now());
     if (this.draining) { this.drainRequested = true; return; }
     if (this.drainTimer && wait > 0) return;
     clearTimeout(this.drainTimer);
@@ -875,8 +896,36 @@ export class NotificationsController {
         if (first.action === 'notificationReceiptPage') {
           // Persist exact receipts and continuation before acknowledging this page.
           // Replaying after a crash upserts the same account-scoped intent IDs.
-          const { ids, next } = await this.receiptPage(first);
+          let page: Awaited<ReturnType<NotificationsController['receiptPage']>>;
+          try {
+            page = await this.receiptPage(first);
+          } catch (error) {
+            if (this.closed) break;
+            const code = errCode(error);
+            if (['INVALID_SESSION', 'NOT_AUTHENTICATED', 'SIGN_IN_REQUIRED', 'unauthenticated'].includes(code)) {
+              this.pageNeedsAuthentication = true;
+              this.failed(error);
+              this.changed();
+              break;
+            }
+            if (['INBOX_OFFLINE', 'unavailable', 'deadline-exceeded', 'resource-exhausted',
+              'auth/network-request-failed'].includes(code) || (error instanceof Error && error.name === 'TimeoutError')) {
+              retry = 5000;
+              this.pageRetryAt = Date.now() + retry;
+              this.emit({ offline: true, error: code });
+              break;
+            }
+            if (!['SOURCE_ACCESS_REQUIRED', 'STALE_MEMBERSHIP', 'NOTICE_MISSING', 'PERMISSION_DENIED',
+              'permission-denied'].includes(code)) {
+              console.warn('Notification receipt page discarded:', code);
+              this.emit({ error: code });
+            }
+            await this.storage.finish(this.uid, this.owner, [first.id]);
+            this.pending.delete(first.id);
+            continue;
+          }
           if (this.closed) break;
+          const { ids, next } = page;
           const intents: NotificationIntent[] = ids.map(noticeId => ({ id: seenKey(noticeId), action: 'notificationSeen', noticeId }));
           if (next) intents.push(next);
           await this.admit(intents);

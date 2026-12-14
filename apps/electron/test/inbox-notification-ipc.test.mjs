@@ -100,8 +100,28 @@ test('notification receipts, visible presentation acknowledgments and the Messag
     });
     await mkdir(join(dir, 'profile'));
     await symlink(join(root, 'node_modules'), join(dir, 'node_modules'), 'dir');
-    await writeFile(join(dir, 'index.html'), '<!doctype html><title>Notification IPC</title>');
+    await writeFile(join(dir, 'index.html'), '<!doctype html><title>Notification IPC</title><script src="queue.js"></script>');
     await Promise.all([
+      build({ stdin: { resolveDir: root, contents: `
+        import { browserNotificationStorage as storage } from '../../packages/inbox/notification-storage.ts';
+        import { NotificationsController } from '../../packages/inbox/notifications.ts';
+        window.runStoredPage = async () => {
+          const uid = 'owner', id = 'a'.repeat(64);
+          await storage.admit(uid, [{ id: 'session/test', action: 'notificationReceiptPage', key: 'team:team01:channel01',
+            generation: 1, through: { key: id, lastActivityAt: 100 } }]);
+          const saved = await storage.read(uid);
+          const model = new NotificationsController(uid, command => window.notificationTestInbox.request(uid, command),
+            undefined, storage);
+          try {
+            await model.start();
+            for (let n = 0; n < 150; n++) {
+              if (!(await storage.read(uid)).queue.length) return saved.queue[0].uid;
+              await new Promise(resolve => setTimeout(resolve, 20));
+            }
+            throw Error('stored receipt did not drain');
+          } finally { model.close(); }
+        };
+      ` }, platform: 'browser', bundle: true, outfile: join(dir, 'queue.js') }),
       bundle(`
         import { contextBridge } from 'electron';
         import { inboxApi } from './src/preload/inbox.ts';
@@ -122,6 +142,7 @@ test('notification receipts, visible presentation acknowledgments and the Messag
           const item = { id, key: 'team:team01:channel01', generation: 1, through: 2, kind: 'mention',
             title: 'Channel', sourceLabel: 'Team', messageId: 'message02', lastActivityAt: 100, seenAt: null };
           let publishMessagesBadge, publishNotifications;
+          const paths = [];
           const service = new InboxService({
             userData, localSessions: async () => [],
             account: { snapshot: () => ({ user: { uid: 'owner' } }), getIdToken: async () => 'test', onChanged: () => () => {} },
@@ -139,6 +160,10 @@ test('notification receipts, visible presentation acknowledgments and the Messag
             },
             fetcher: async (_url, init) => {
               const command = JSON.parse(init.body);
+              paths.push(command.action);
+              if (command.action === 'notificationReceiptPage' &&
+                  JSON.stringify(Object.keys(command).sort()) === JSON.stringify(['action','generation','key','through']) &&
+                  command.key === item.key && command.through.key === item.id) return Response.json({ ids: [id], next: null });
               if (command.action === 'notices') return Response.json({ items: [item], next: null });
               if (command.action === 'notice' && command.id === id) return Response.json({ item });
               if (command.action === 'notificationSeen' && command.ids.length === 1 && command.ids[0] === id) {
@@ -189,6 +214,11 @@ test('notification receipts, visible presentation acknowledgments and the Messag
               })()
             \`);
             assert.deepEqual(outcome, ['message02', 1, 0, true, 4, [[{ id, seenAt: 200 }], [{ id, seenAt: 200 }]]]);
+            paths.length = 0;
+            assert.equal(await win.webContents.executeJavaScript('window.runStoredPage()'), 'owner');
+            assert.equal(paths.filter(path => path === 'notificationReceiptPage').length, 1);
+            assert.ok(paths.includes('notificationSeen'));
+            assert.ok(!paths.includes('notices'), 'a current server must never scan the legacy timeline for a stored page');
             await waitForFixture(win.webContents, "window.latestNotifications?.count === 1 && window.latestNotifications.shards['3']?.revision === 4");
             publishNotifications({ count: 0, shards: { '3': { revision: 5, changes: [{ id, state: 'seen' }] } } });
             await waitForFixture(win.webContents, "window.latestNotifications?.count === 0 && window.latestNotifications.shards['3']?.changes[0].state === 'seen'");

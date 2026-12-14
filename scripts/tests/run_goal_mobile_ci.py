@@ -6,10 +6,10 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import tempfile
 import threading
-import time
 import xml.etree.ElementTree as ET
 
 from http.server import ThreadingHTTPServer
@@ -20,6 +20,41 @@ ROOT = Path(__file__).resolve().parents[2]
 ANDROID = ROOT / "apps/android/native"
 IOS = ROOT / "apps/ios/native"
 IOS_GOAL_TEST = "LingxiCodeTests/GoalNativeLifecycleTests/testWorkspaceTrustAndGoalLifecycle"
+
+
+def android_report_snapshot(results):
+    reports = {}
+    for path in results.rglob("TEST-*.xml"):
+        stat = path.stat()
+        reports[path] = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+    return reports
+
+
+def android_phase(phase, command, results):
+    before = android_report_snapshot(results)
+    print(f"Android {phase} started", flush=True)
+    execution = subprocess.run(command, cwd=ANDROID, check=False)
+    cases = []
+    unreadable = False
+    for path, stamp in android_report_snapshot(results).items():
+        if before.get(path) == stamp:
+            continue
+        try:
+            cases.extend(ET.parse(path).iter("testcase"))
+        except (OSError, ET.ParseError):
+            unreadable = True
+    print(f"Android {phase} exit={execution.returncode} fresh_cases={len(cases)}"
+          f" unreadable={unreadable}", flush=True)
+    for case in cases:
+        for detail in case:
+            if detail.tag in {"failure", "error", "skipped"}:
+                cls, method = case.get("classname", ""), case.get("name", "")
+                ident = "unidentified"
+                if (re.fullmatch(r"com\.lingxi\.[A-Za-z0-9_.$]{1,160}", cls)
+                        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", method)):
+                    ident = f"{cls}#{method}"
+                print(f"Android {phase} {detail.tag} {ident}", flush=True)
+    return execution, cases, unreadable
 
 
 def android(address, port, rootfs_evidence, variant, include_regressions):
@@ -33,31 +68,23 @@ def android(address, port, rootfs_evidence, variant, include_regressions):
     test_class = "com.lingxi.code.conversation.GoalNativeLifecycleTest"
     subprocess.run(["adb", "reverse", socket, socket], check=True)
     try:
-        started = time.time()
-        execution = subprocess.run([
+        results = ANDROID / "app/build/outputs/androidTest-results/connected"
+        execution, cases, unreadable = android_phase("focused-goal", [
             *command,
             f"-Pandroid.testInstrumentationRunnerArguments.goalOracle={address}",
             f"-Pandroid.testInstrumentationRunnerArguments.class={test_class}",
-        ], cwd=ANDROID, check=False)
-        results = ANDROID / "app/build/outputs/androidTest-results/connected"
-        cases = []
-        for report in results.rglob("TEST-*.xml"):
-            if report.stat().st_mtime < started:
-                continue
-            for case in ET.parse(report).iter("testcase"):
-                if (case.get("classname") == test_class
-                        and case.get("name") == "workspaceTrustAndGoalLifecycle"):
-                    cases.append(case)
+        ], results)
+        cases = [case for case in cases if case.get("classname") == test_class
+                 and case.get("name") == "workspaceTrustAndGoalLifecycle"]
         failures = [detail for case in cases for detail in case if detail.tag in {"failure", "error", "skipped"}]
-        for failure in failures:
-            print(f"{failure.tag}: {failure.get('message', '')}\n{failure.text or ''}", flush=True)
-        if execution.returncode or not cases or failures:
+        if execution.returncode or unreadable or not cases or failures:
             raise RuntimeError("Android Goal lifecycle test did not pass")
         print("Android Goal workspaceTrustAndGoalLifecycle passed", flush=True)
     finally:
         subprocess.run(["adb", "reverse", "--remove", socket], check=True)
     if include_regressions:
-        subprocess.run(command, cwd=ANDROID, check=True)
+        execution, _, _ = android_phase("unfiltered-regression", command, results)
+        execution.check_returncode()
 
 
 def ios(address, simulator, include_regressions):

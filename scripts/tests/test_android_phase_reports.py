@@ -1,0 +1,71 @@
+import io
+import os
+from contextlib import redirect_stdout
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import run_goal_mobile_ci as runner
+
+
+PASS = '<testcase classname="com.lingxi.Sample" name="testA"/>'
+FAIL = PASS.replace('/>', '><failure message="PRIVATE">PRIVATE</failure></testcase>')
+
+
+class AndroidPhaseReportsTest(unittest.TestCase):
+    def phase(self, report=None, *, old=None, code=0, cases=0, unreadable=False):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'TEST-suite.xml'
+            if old is not None:
+                path.write_text(old)
+                os.utime(path, (1, 1))
+
+            def gradle(command, **kwargs):
+                if report is not None:
+                    path.write_text(report)
+                return CompletedProcess(command, code)
+
+            output = io.StringIO()
+            with patch.object(runner.subprocess, 'run', gradle), redirect_stdout(output):
+                result, parsed, bad = runner.android_phase('fixture', ['gradle'], path.parent)
+            self.assertEqual((result.returncode, len(parsed), bad), (code, cases, unreadable))
+            self.assertIn(f'Android fixture exit={code} fresh_cases={cases} unreadable={unreadable}',
+                          output.getvalue())
+            self.assertNotIn('PRIVATE', output.getvalue())
+            return parsed, output.getvalue()
+
+    def test_success(self):
+        self.phase(PASS, cases=1)
+
+    def test_failure(self):
+        _, output = self.phase(FAIL, code=17, cases=1)
+        self.assertIn('failure com.lingxi.Sample#testA', output)
+
+    def test_missing(self):
+        self.phase(code=5)
+
+    def test_unchanged(self):
+        self.phase(old=FAIL)
+
+    def test_same_length_rewrite(self):
+        parsed, _ = self.phase(PASS.replace('testA', 'testB'), old=PASS, cases=1)
+        self.assertEqual(parsed[0].get('name'), 'testB')
+
+    def test_truncated(self):
+        self.phase('<testsuite>PRIVATE', code=8, unreadable=True)
+
+    def test_unknown_encoding(self):
+        for code in (0, 17):
+            with self.subTest(code=code):
+                self.phase('<?xml version="1.0" encoding="PRIVATE-unknown"?>' + PASS,
+                           code=code, unreadable=True)
+
+    def test_invalid_identifier(self):
+        _, output = self.phase(FAIL.replace('testA', 'PRIVATE data'), cases=1, code=1)
+        self.assertIn('failure unidentified', output)
+
+
+if __name__ == '__main__':
+    unittest.main()

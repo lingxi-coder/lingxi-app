@@ -41,7 +41,7 @@ def android_phase(phase, command, results):
             continue
         try:
             cases.extend(ET.parse(path).iter("testcase"))
-        except (OSError, ET.ParseError):
+        except (OSError, ET.ParseError, LookupError):
             unreadable = True
     print(f"Android {phase} exit={execution.returncode} fresh_cases={len(cases)}"
           f" unreadable={unreadable}", flush=True)

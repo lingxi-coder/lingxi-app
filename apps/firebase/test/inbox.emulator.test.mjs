@@ -2821,14 +2821,50 @@ test('opt-in single Assistant session projection agrees with exact counts and fe
   const seed = (await notices.limit(1).get()).docs[0].data();
   const supports = v => isNotification(v) && v.key === session && v.kind === 'input';
   const witness = v => supports(v) && v.seenAt === null && v.result === 'pending' && v.lastActivityAt !== undefined;
+  function costs() {
+    return { candidate: 0, acl: 0, summary: 0, shard: 0, candidateWrites: 0, aclWrites: 0,
+      summaryWrites: 0, shardWrites: 0, readCalls: 0, writeCalls: 0 };
+  }
+  function measured(native, cost) {
+    function classify(ref) {
+      switch (ref.parent?.id) {
+        case 'probeSessionSummaries': return 'summary';
+        case 'notificationBadges': return 'shard';
+        case 'inboxSources': return 'acl';
+        default: return 'candidate';
+      }
+    }
+    function write(method, ref, ...args) {
+      cost.writeCalls++;
+      cost[classify(ref) + 'Writes']++;
+      return native[method](ref, ...args);
+    }
+    return {
+      async get(ref, category = classify(ref)) {
+        cost.readCalls++;
+        const snap = await native.get(ref);
+        cost[category] += snap.size ?? Number(snap.exists);
+        return snap;
+      },
+      async getAll(...refs) {
+        cost.readCalls++;
+        const docs = await native.getAll(...refs);
+        cost.acl += docs.filter(d => d.exists).length;
+        return docs;
+      },
+      set: (...args) => write('set', ...args),
+      update: (...args) => write('update', ...args),
+    };
+  }
   async function stamps(tx) {
-    const snapshot = await tx.get(account.collection('notificationBadges').select('revision').limit(17));
+    const snapshot = await tx.get(account.collection('notificationBadges').select('revision').limit(17), 'shard');
     if (snapshot.size > 16 || snapshot.docs.some(d => !/^(?:[0-9]|1[0-5])$/.test(d.id))) return null;
     return JSON.stringify(snapshot.docs.map(d => [d.id, d.updateTime.seconds, d.updateTime.nanoseconds]));
   }
   // Cold certification is deliberately explicit and linear. Never initialize on a count read.
-  async function certify() {
-    return db.runTransaction(async tx => {
+  async function certify(cost = costs()) {
+    return db.runTransaction(async native => {
+      const tx = measured(native, cost);
       const docs = await tx.get(notices);
       const proof = docs.docs.find(d => witness(d.data()));
       const versions = await stamps(tx);
@@ -2837,18 +2873,9 @@ test('opt-in single Assistant session projection agrees with exact counts and fe
       return true;
     });
   }
-  async function tally() {
+  async function tally(cost = costs()) {
     return db.runTransaction(async native => {
-      let docs = 0, calls = 0;
-      const tx = {
-        async get(ref) {
-          calls++;
-          const snap = await native.get(ref);
-          docs += snap.size ?? 1;
-          return snap;
-        },
-        async getAll(...refs) { calls++; docs += refs.length; return native.getAll(...refs); },
-      };
+      const tx = measured(native, cost);
       const summary = (await tx.get(projection)).data();
       if (summary?.version === 1 && summary.complete === true && summary.key === session &&
           /^[a-f0-9]{64}$/.test(summary.witnessId) && typeof summary.versions === 'string' &&
@@ -2861,21 +2888,23 @@ test('opt-in single Assistant session projection agrees with exact counts and fe
         ]);
         if (proof.exists && witness(proof.data()) && failures.empty && otherKeys.empty && otherKinds.empty &&
             await store.notificationAccess(tx, 'me', proof)) {
-          return { path: 'fast', docs, calls, result: { count: 1, sessionSummaries: {
+          return { path: 'fast', result: { count: 1, sessionSummaries: {
             [session]: { unread: true, pending: ['input'] },
           } } };
         }
       }
       const result = await store.notificationSessions(tx, 'me', account, 'summaryWithReceipts');
-      return { path: 'exact', docs, calls, result };
+      return { path: 'exact', result };
     }, { readOnly: true });
   }
   async function check(path) {
-    const actual = await tally();
+    const cost = costs();
+    const actual = await tally(cost);
+    if (actual.path === 'fast') assert.equal(cost.readCalls, 7);
     const exact = await measureSessionTally(account, 'summaryWithReceipts');
     assert.equal(actual.path, path);
     assert.deepEqual(actual.result, exact.result);
-    return { docs: actual.docs, calls: actual.calls, exactDocs: exact.queryDocs + exact.aclDocs, bytes: exact.bytes };
+    return { docs: cost.candidate + cost.acl + cost.summary + cost.shard, calls: cost.readCalls, exactDocs: exact.queryDocs + exact.aclDocs, bytes: exact.bytes };
   }
   async function append(start, end) {
     const events = Array.from({ length: end - start }, (_, i) => ({
@@ -2899,6 +2928,58 @@ test('opt-in single Assistant session projection agrees with exact counts and fe
     const stats = await check('fast');
     assert.equal(stats.docs, 5);
     console.log(JSON.stringify({ axis: 'singleSessionProjection', retained, ...stats }));
+  }
+  // Each schedule starts cold at the same retained backlog. Fresh acknowledged notices remain pending.
+  // Certify once before the first refresh and after each mutation-related miss; an ACL miss alone
+  // needs no refresh of the projection. Count shared source mutations separately for both arms.
+  const { markNotificationSeen } = await import('../src/notifications.mjs');
+  let nextSeen = 1;
+  for (const [name, schedule] of [
+    ['noWrites', 'rrrrrrrr'], ['readHeavy', 'rrrwrrrr'], ['writeEveryRefresh', 'wwwwwwww'],
+    ['revocation', 'rw-dr+rr'],
+  ]) {
+    const probe = costs(), baseline = costs(), shared = costs();
+    let hits = 0, fallbacks = 0, recertifications = 0, enabled = true;
+    assert.ok(await certify(probe)); // Include one cold certification in each total.
+    for (const step of schedule) {
+      if (step === '-' || step === '+') {
+        enabled = step === '+';
+        await db.runTransaction(native => {
+          measured(native, shared).update(account.collection('inboxSources').doc(source.sourceId), { enabled });
+          return Promise.resolve();
+        });
+        continue;
+      }
+      if (step === 'w') {
+        const ref = notices.doc((nextSeen++).toString(16).padStart(64, '0'));
+        const meteredDb = { runTransaction: work => db.runTransaction(tx => work(measured(tx, shared))) };
+        await runNotificationTransaction(meteredDb, async tx => {
+          const doc = await tx.get(ref);
+          assert.equal(doc.data().seenAt, null);
+          markNotificationSeen(tx, account, doc, now);
+        });
+      }
+      const before = probe.readCalls;
+      const actual = await tally(probe);
+      const exact = await db.runTransaction(tx => store.notificationSessions(measured(tx, baseline),
+        'me', account, 'summaryWithReceipts'), { readOnly: true });
+      assert.deepEqual(actual.result, exact);
+      assert.equal(exact.count, Number(enabled));
+      const expectFast = enabled && step !== 'w';
+      assert.equal(actual.path, expectFast ? 'fast' : 'exact');
+      if (expectFast) {
+        assert.equal(probe.readCalls - before, 7);
+        hits++;
+      } else {
+        fallbacks++;
+        if (step === 'w') {
+          assert.ok(await certify(probe));
+          recertifications++;
+        }
+      }
+    }
+    console.log(JSON.stringify({ workload: name, schedule, hits, fallbacks, initialCertifications: 1,
+      recertifications, probe, baseline, shared }));
   }
   await Promise.all([append(1024, 1025), append(1024, 1026)]);
   assert.equal((await notices.count().get()).data().count, 1026);

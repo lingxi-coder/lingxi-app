@@ -108,6 +108,10 @@ function matchesArchiveView(archived: boolean, view: { archived?: boolean; filte
   if (view.archived === true) return archived;
   return !archived || view.filter === 'unread' || view.filter === 'attention';
 }
+function strictInboxSchemaError(error: unknown) {
+  return error instanceof Error && 'status' in error && error.status === 400 && error.message === 'INVALID_INPUT';
+}
+
 export class InboxService {
   private readonly events = new EventEmitter();
   private readonly store: LocalInboxStore;
@@ -1064,12 +1068,10 @@ export class InboxService {
         type Tally = NotificationCount & { sessionSummaries?: Record<string, { unread: boolean; pending: string[] }> };
         const read = (includeSessions?: true | 'summaryWithReceipts') => this.cloudResult<Tally>(uid, epoch,
           { action: 'notificationCount', ...(includeSessions ? { includeSessions } : {}) }, { count: 0 });
-        const strictSchema = (error: unknown) => error instanceof Error && 'status' in error &&
-          error.status === 400 && error.message === 'INVALID_INPUT';
         const cloud = await read('summaryWithReceipts').catch(async error => {
-          if (!strictSchema(error)) throw error;
+          if (!strictInboxSchemaError(error)) throw error;
           return read(true).catch(async previousError => {
-            if (!strictSchema(previousError)) throw previousError;
+            if (!strictInboxSchemaError(previousError)) throw previousError;
             const legacy = await read();
             return { ...legacy, value: { ...legacy.value, legacyCount: !legacy.offline } };
           });
@@ -1107,7 +1109,18 @@ export class InboxService {
     if (c.action === 'list') return (await this.list(uid, epoch, c)) as T;
     if (c.action === 'notificationReceiptPage') {
       if (!uid) throw new Error('SIGN_IN_REQUIRED');
-      return this.post<T>(uid, epoch, c);
+      if (!c.legacyAfter) {
+        try { return await this.post<T>(uid, epoch, c); }
+        catch (error) { if (!strictInboxSchemaError(error)) throw error; }
+      }
+      // A queued open can outlive a server rollback. Resume the older timeline
+      // one authorized page at a time. Only this session's IDs leave the host.
+      const page = await this.post<NotificationPage>(uid, epoch,
+        { action: 'notices', after: c.legacyAfter ?? c.through });
+      return { ids: page.items.filter(item => item.key === c.key && item.generation === c.generation &&
+        item.seenAt === null && (item.lastActivityAt < c.through.lastActivityAt ||
+          (item.lastActivityAt === c.through.lastActivityAt && item.id >= c.through.key))).map(item => item.id),
+        next: null, ...(page.next ? { legacyNext: page.next } : {}) } as T;
     }
     if (c.action === 'inboxItems') {
       if (!Array.isArray(c.keys) || c.keys.length < 1 || c.keys.length > INBOX_PAGE_SIZE ||

@@ -734,6 +734,28 @@ test('a current Desktop badge requests only summaries and merges an overlapping 
   assert.deepEqual(tally.cloudSessions?.[key], { summaryUnread: true, unseen: [], pending: ['input'] });
 });
 
+test('a saved receipt page survives backend rollback without acknowledging another session or generation', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-receipt-rollback-')), calls: object[] = [];
+  const through = { lastActivityAt: 20, key: 'b'.repeat(64) };
+  const cursor = { lastActivityAt: 10, key: 'e'.repeat(64) };
+  const { service } = fixture('owner', [], dir, { fetcher: async (_, init) => {
+    const body = JSON.parse(String(init?.body));
+    calls.push(body);
+    if (body.action === 'notificationReceiptPage') return Response.json({ error: 'INVALID_INPUT' }, { status: 400 });
+    assert.equal(body.action, 'notices');
+    if (body.after.key === cursor.key) return Response.json({ items: [], next: null });
+    assert.deepEqual(body.after, through);
+    const older = { key, generation: 1, seenAt: null, lastActivityAt: 19, id: 'c'.repeat(64) };
+    return Response.json({ items: [older, { ...older, key: 'team:another:room' }, { ...older, generation: 2 },
+      { ...older, seenAt: 5 }, { ...older, lastActivityAt: 21 }], next: cursor });
+  } });
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  const page = { action: 'notificationReceiptPage' as const, key, generation: 1, through };
+  assert.deepEqual(await service.request('owner', page), { ids: ['c'.repeat(64)], next: null, legacyNext: cursor });
+  assert.deepEqual(await service.request('owner', { ...page, legacyAfter: cursor }), { ids: [], next: null });
+  assert.equal(calls.length, 3);
+});
+
 test('notificationCount retries the legacy strict schema only for HTTP 400 INVALID_INPUT', async t => {
   for (const [status, code] of [[400, 'INVALID_INPUT'], [400, 'OTHER_ERROR'], [403, 'INVALID_INPUT'],
     [403, 'PERMISSION_DENIED']] as const) {

@@ -129,8 +129,9 @@ export interface NotificationReceiptPageRequest {
   generation: number;
   through: InboxCursor;
   after?: string;
+  legacyAfter?: InboxCursor;
 }
-export interface NotificationReceiptPage { ids: string[]; next: string | null }
+export interface NotificationReceiptPage { ids: string[]; next: string | null; legacyNext?: InboxCursor }
 export interface NotificationSeenReceipt { id: string; seenAt: number }
 export interface NotificationMutationResult { seen: NotificationSeenReceipt[] }
 export type NotificationMutation =

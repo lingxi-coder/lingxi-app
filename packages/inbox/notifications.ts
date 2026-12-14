@@ -672,6 +672,15 @@ export class NotificationsController {
         !result.ids.every(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)) ||
         !(result.next === null || (typeof result.next === 'string' && /^[a-f0-9]{64}$/.test(result.next) &&
           (!intent.after || result.next > intent.after)))) throw new Error('NOTIFICATION_ACK_INVALID');
+    if (result.legacyNext) {
+      const cursor = result.legacyNext, previous = intent.legacyAfter ?? intent.through;
+      if (result.next !== null || !Number.isSafeInteger(cursor.lastActivityAt) || !/^[a-f0-9]{64}$/.test(cursor.key) ||
+          !(cursor.lastActivityAt < previous.lastActivityAt ||
+            (cursor.lastActivityAt === previous.lastActivityAt && cursor.key > previous.key)))
+        throw new Error('NOTIFICATION_ACK_INVALID');
+      return { ids: result.ids, next: { ...intent, legacyAfter: cursor,
+        id: `session/${intent.key}/${intent.generation}/${intent.through.lastActivityAt}/${intent.through.key}/legacy/${cursor.lastActivityAt}/${cursor.key}` } };
+    }
     const next: ReceiptPageIntent | undefined = result.next === null ? undefined : {
       ...intent, after: result.next, id: `session/${intent.key}/${intent.generation}/${intent.through.lastActivityAt}/${intent.through.key}/${result.next}`,
     };

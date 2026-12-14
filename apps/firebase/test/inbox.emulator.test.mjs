@@ -1489,7 +1489,7 @@ test('measure exact session count capacity on retained unread pending notices', 
       while (size < end) batch.set(notices.doc((size++).toString(16).padStart(64, '0')), seed);
       await batch.commit();
     }
-    for (const mode of [true, 'summary']) {
+    for (const mode of [true, 'summaryWithReceipts']) {
       let queryDocs = 0, aclDocs = 0, largestPage = 0;
       const start = performance.now();
       const result = await db.runTransaction(tx => store.notificationSessions({
@@ -1502,7 +1502,7 @@ test('measure exact session count capacity on retained unread pending notices', 
         async getAll(...refs) { const docs = await tx.getAll(...refs); aclDocs += docs.length; return docs; },
       }, 'me', account, mode), { readOnly: true });
       assert.equal(result.count, 1);
-      if (mode === 'summary') assert.deepEqual(result.sessionSummaries, {
+      if (mode === 'summaryWithReceipts') assert.deepEqual(result.sessionSummaries, {
         'assistant:capacity:room': { unread: true, pending: ['input'] },
       });
       else assert.equal(result.cloudSessions['assistant:capacity:room'].unseen.length, target);

@@ -3,7 +3,7 @@ import { membershipReadBaseline } from './inbox-membership-baseline.mjs';
 import { startReadBatch, readBatchStatus } from './inbox-batch.mjs';
 import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { pooled } from './async-work.mjs';
-import { FieldValue } from 'firebase-admin/firestore';
+import { FieldValue, Filter } from 'firebase-admin/firestore';
 import { isDeepStrictEqual } from 'node:util';
 import { serviceScope } from './hosted-bot-service.mjs';
 import { authorizedTargets, inspectNotice } from './inbox-delivery.mjs';
@@ -589,7 +589,7 @@ export class InboxStore {
       );
     if (p.action === 'notificationCount')
       return this.db.runTransaction(tx => p.includeSessions
-        ? this.notificationSessions(tx, uid, account)
+        ? this.notificationSessions(tx, uid, account, p.includeSessions)
         : notificationCount(tx, account).then(count => ({ count })), { readOnly: true });
     if (p.action === 'inboxItems')
       return this.db.runTransaction(async tx => {
@@ -747,35 +747,58 @@ export class InboxStore {
       at: millis(failure ? task.finishedAt ?? task.createdAt : task.deliveredAt ?? task.finishedAt ?? task.createdAt)
     };
   }
-  async notificationSessions(tx, uid, account) {
-    const base = notifications(account).where('notificationVersion', '==', notificationVersion);
-    const [unseen, pending, failures] = await Promise.all([
-      tx.get(base.where('seenAt', '==', null).orderBy('lastActivityAt', 'desc').orderBy('__name__', 'asc')),
-      tx.get(base.where('result', '==', 'pending').orderBy('lastActivityAt')),
-      tx.get(account.collection('inbox').where('attentionKind', '==', 'failure')),
-    ]);
+  async notificationSessions(tx, uid, account, mode) {
+    // Page in the same read-only transaction so changes to receipts or access cannot
+    // combine two different snapshots. A document matching both clauses appears once.
+    const candidates = notifications(account).where('notificationVersion', '==', notificationVersion)
+      .where(Filter.or(Filter.where('seenAt', '==', null), Filter.where('result', '==', 'pending')));
+    const failures = account.collection('inbox').where('attentionKind', '==', 'failure');
+    async function* pages(query) {
+      const pageSize = 50;
+      const ordered = query.orderBy('__name__').limit(pageSize);
+      let after;
+      for (;;) {
+        const { docs } = await tx.get(after ? ordered.startAfter(after) : ordered);
+        if (docs.length) yield docs;
+        if (docs.length < pageSize) return;
+        after = docs.at(-1);
+      }
+    }
     const reader = batchDocumentReads(tx);
     const sessions = new Map();
     const sessionFor = key => {
-      if (!sessions.has(key)) sessions.set(key, { unseen: [], pending: new Set() });
+      if (!sessions.has(key)) sessions.set(key, { unread: false, unseen: [], pending: new Set() });
       return sessions.get(key);
     };
-    const notices = new Map([...unseen.docs, ...pending.docs].map(doc => [doc.id, doc]));
-    const authorized = await Promise.all([...notices.values()].map(async doc =>
-      await this.notificationAccess(reader, uid, doc) ? doc : null));
-    for (const doc of authorized) {
-      if (!doc) continue;
-      const notice = doc.data();
-      const session = sessionFor(notice.key);
-      if (notice.seenAt === null) session.unseen.push({ key: doc.id, lastActivityAt: notice.lastActivityAt });
-      if (notice.result === 'pending') session.pending.add(notice.kind);
+    for await (const docs of pages(candidates)) {
+      const allowed = await Promise.all(docs.map(doc => this.notificationAccess(reader, uid, doc)));
+      docs.forEach((doc, i) => {
+        const notice = doc.data();
+        // The previous ordered queries excluded records without this field.
+        if (!allowed[i] || notice.lastActivityAt === undefined) return;
+        const session = sessionFor(notice.key);
+        if (notice.seenAt === null) {
+          session.unread = true;
+          if (mode !== 'summary') session.unseen.push({ key: doc.id, lastActivityAt: notice.lastActivityAt });
+        }
+        if (notice.result === 'pending') session.pending.add(notice.kind);
+      });
     }
-    const failed = await Promise.all(failures.docs.map(doc => this.inboxItem(reader, uid, doc)));
-    for (const item of failed) {
-      if (item?.ref.kind === 'assistant') sessionFor(item.key).pending.add('failure');
+    for await (const docs of pages(failures)) {
+      for (const item of await Promise.all(docs.map(doc => this.inboxItem(reader, uid, doc)))) {
+        if (item?.ref.kind === 'assistant') sessionFor(item.key).pending.add('failure');
+      }
+    }
+    const count = [...sessions.values()].filter(session => session.unread).length;
+    if (mode === 'summary') {
+      return { count, sessionSummaries: Object.fromEntries([...sessions].map(([key, session]) =>
+        [key, { unread: session.unread, pending: [...session.pending] }])) };
+    }
+    for (const session of sessions.values()) {
+      session.unseen.sort((a, b) => b.lastActivityAt - a.lastActivityAt || a.key.localeCompare(b.key));
     }
     return {
-      count: [...sessions.values()].filter(session => session.unseen.length > 0).length,
+      count,
       cloudSessions: Object.fromEntries([...sessions].map(([key, session]) =>
         [key, { unseen: session.unseen, pending: [...session.pending] }])),
     };

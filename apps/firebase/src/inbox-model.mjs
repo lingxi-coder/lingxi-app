@@ -77,7 +77,7 @@ export const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('notices'), deviceId: id.optional(), ...page }).strict(),
   z.object({ action: z.literal('notificationCandidates'), deviceId: id, ...page }).strict(),
   z.object({ action: z.literal('notificationItems'), ids: z.array(noticeId).min(1).max(50) }).strict(),
-  z.object({ action: z.literal('notificationCount'), includeSessions: z.literal(true).optional() }).strict(),
+  z.object({ action: z.literal('notificationCount'), includeSessions: z.union([z.literal(true), z.literal('summary')]).optional() }).strict(),
   z.object({ action: z.literal('notificationSeen'), ids: z.array(noticeId).min(1).max(50) }).strict(),
   z.object({
     action: z.literal('notificationObserved'), ...target, messageIds: z.array(id).min(1).max(50)

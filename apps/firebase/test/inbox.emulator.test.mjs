@@ -1411,6 +1411,52 @@ test('cloud notification sessions count a source once and keep seen actions pend
   assert.deepEqual(await summary(), { count: 0, cloudSessions: {} });
 });
 
+test('session count pages isolate accounts, versions and consent, and keep same-time receipts exact', options, async () => {
+  const source = { sourceId: 'mixed_sessions', sourceSecret: 'm'.repeat(40) };
+  await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
+  const notices = db.collection('users/me/inboxNotices');
+  const sessionKey = room => 'assistant:mixed_sessions:' + room;
+  const publish = async room => {
+    await store.execute('me', { action: 'assistantPublish', ...source, conversationId: room, generation: 1,
+      baseline: 0, sourceCursor: 0, previewKind: null, state: 'waiting_for_input', sourceRevision: 1,
+      pendingActionRevision: 1, pendingActionCount: 1, pendingActions: [{ id: 'd'.repeat(64), kind: 'input' }],
+      pendingActionAt: now, lastActivityAt: now });
+    return (await notices.where('key', '==', sessionKey(room)).get()).docs[0];
+  };
+  const first = await publish('one'), second = await publish('two');
+  const seed = first.data(), batch = db.batch();
+  const ids = [first.id];
+  for (let i = 0; i < 55; i++) {
+    const id = i.toString(16).padStart(64, '0');
+    ids.push(id);
+    batch.set(notices.doc(id), seed);
+  }
+  batch.set(notices.doc('a'.repeat(64)), { ...seed, notificationVersion: 1 });
+  batch.set(notices.doc('b'.repeat(64)), { ...seed, conversationConsentRevision: 99 });
+  batch.set(notices.doc('c'.repeat(64)), { ...seed, key: sessionKey('two'), seenAt: now });
+  await batch.commit();
+  const tally = uid => store.execute(uid, { action: 'notificationCount', includeSessions: true });
+  const before = await tally('me');
+  assert.equal(before.count, 2);
+  assert.deepEqual(before.cloudSessions[sessionKey('one')].unseen.map(cursor => cursor.key), ids.sort());
+  assert.deepEqual(before.cloudSessions[sessionKey('two')].unseen.map(cursor => cursor.key), [second.id]);
+  assert.deepEqual(await tally('peer'), { count: 0, cloudSessions: {} });
+  await Promise.all([first.id, second.id].map(id =>
+    store.execute('me', { action: 'notificationSeen', ids: [id] })));
+  const after = await tally('me');
+  const summary = uid => store.execute(uid, { action: 'notificationCount', includeSessions: 'summary' });
+  assert.deepEqual(await summary('me'), { count: 1, sessionSummaries: {
+    [sessionKey('one')]: { unread: true, pending: ['input'] },
+    [sessionKey('two')]: { unread: false, pending: ['input'] },
+  } });
+  assert.deepEqual(await summary('peer'), { count: 0, sessionSummaries: {} });
+  await store.execute('me', { action: 'assistantSource', ...source, enabled: false, consentRevision: 2 });
+  assert.deepEqual(await summary('me'), { count: 0, sessionSummaries: {} });
+  assert.equal(after.count, 1);
+  assert.equal(after.cloudSessions[sessionKey('one')].unseen.length, 55);
+  assert.deepEqual(after.cloudSessions[sessionKey('two')], { unseen: [], pending: ['input'] });
+});
+
 test('measure exact session count capacity on retained unread pending notices', {
   ...options, skip: options.skip || process.env.INBOX_CAPACITY !== '1',
 }, async () => {
@@ -1430,16 +1476,28 @@ test('measure exact session count capacity on retained unread pending notices', 
       while (size < end) batch.set(notices.doc((size++).toString(16).padStart(64, '0')), seed);
       await batch.commit();
     }
-    let queryDocs = 0, aclDocs = 0;
-    const start = performance.now();
-    const result = await db.runTransaction(tx => store.notificationSessions({
-      async get(q) { const snap = await tx.get(q); queryDocs += snap.size; return snap; },
-      async getAll(...refs) { const docs = await tx.getAll(...refs); aclDocs += docs.length; return docs; },
-    }, 'me', account), { readOnly: true });
-    assert.equal(result.count, 1);
-    assert.equal(result.cloudSessions['assistant:capacity:room'].unseen.length, target);
-    console.log(JSON.stringify({ retained: target, queryDocs, aclDocs, count: result.count,
-      bytes: Buffer.byteLength(JSON.stringify(result)), elapsedMs: Math.round(performance.now() - start) }));
+    for (const mode of [true, 'summary']) {
+      let queryDocs = 0, aclDocs = 0, largestPage = 0;
+      const start = performance.now();
+      const result = await db.runTransaction(tx => store.notificationSessions({
+        async get(q) {
+          const snap = await tx.get(q);
+          queryDocs += snap.size;
+          largestPage = Math.max(largestPage, snap.size);
+          return snap;
+        },
+        async getAll(...refs) { const docs = await tx.getAll(...refs); aclDocs += docs.length; return docs; },
+      }, 'me', account, mode), { readOnly: true });
+      assert.equal(result.count, 1);
+      if (mode === 'summary') assert.deepEqual(result.sessionSummaries, {
+        'assistant:capacity:room': { unread: true, pending: ['input'] },
+      });
+      else assert.equal(result.cloudSessions['assistant:capacity:room'].unseen.length, target);
+      assert.equal(queryDocs, target);
+      assert.ok(largestPage <= 50);
+      console.log(JSON.stringify({ retained: target, mode, queryDocs, largestPage, aclDocs, count: result.count,
+        bytes: Buffer.byteLength(JSON.stringify(result)), elapsedMs: Math.round(performance.now() - start) }));
+    }
   }
 });
 

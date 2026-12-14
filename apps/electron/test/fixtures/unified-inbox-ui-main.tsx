@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { inboxKey, isUnread, matchesInboxCategory, needsAttention, orderItems, type InboxCommand, type InboxItem, type InboxNotice, type InboxRef, type NotificationBadgeSnapshot } from '../../../../packages/inbox/contracts';
+import { inboxKey, isUnread, matchesInboxCategory, needsAttention, orderItems, type InboxCommand, type InboxItem, type InboxNotice, type InboxRef, type NotificationBadgeSnapshot, type CloudNotificationSession } from '../../../../packages/inbox/contracts';
 import { observeTranscript, VisibleReadFrontier } from '../../../../packages/inbox/visibility';
 import { card, FakeFriends, pairTeamId } from '../../../web/test/support/fakeFriends';
 import { conversation, FakeTeams, message, team } from '../../../web/test/support/fakeTeams';
@@ -74,6 +74,9 @@ const noticeRows: InboxNotice[] = [assistant, friend].map((item, i) => ({
   through: item.sourceCursor, kind: i ? 'dm' : 'completion', title: item.title, sourceLabel: item.sourceLabel ?? '',
   lastActivityAt: item.lastActivityAt, seenAt: null, deliverAfter: now, deliverable: true,
 }));
+
+// A later, already-read notice must not hide the earlier unread notice for this session.
+noticeRows.push({ ...noticeRows[0]!, id: 'e'.repeat(64), lastActivityAt: now + 1, seenAt: now + 1 });
 
 const teams = new FakeTeams();
 teams.teams = [team(teamId, { name: 'Studio', generation: 3 })];
@@ -171,14 +174,14 @@ function serve(uid: string | null, command: InboxCommand): unknown {
   if (command.action === 'notificationItems') return { items: noticeRows.filter(row => uid === 'alice' && command.ids.includes(row.id)) };
   if (command.action === 'notificationCount') {
     const rows = uid === 'alice' ? noticeRows : [];
-    return {
-      count: rows.filter(row => row.seenAt === null).length,
-      localCount: 0, localSessions: {},
-      cloudSessions: Object.fromEntries(rows.map(row => [row.key, {
-        unseen: row.seenAt === null ? [{ key: row.id, lastActivityAt: row.lastActivityAt }] : [],
-        pending: [],
-      }])),
-    };
+    const cloudSessions: Record<string, CloudNotificationSession> = {};
+    for (const row of rows) {
+      const session = cloudSessions[row.key] ??= { unseen: [], pending: [] };
+      if (row.seenAt === null) session.unseen.push({ key: row.id, lastActivityAt: row.lastActivityAt });
+      if (row.result === 'pending' && !session.pending.includes(row.kind)) session.pending.push(row.kind);
+    }
+    return { count: Object.values(cloudSessions).filter(session => session.unseen.length).length,
+      localCount: 0, localSessions: {}, cloudSessions };
   }
   if (command.action === 'notice') {
     const item = uid === 'alice' ? noticeRows.find(row => row.id === command.id) : undefined;

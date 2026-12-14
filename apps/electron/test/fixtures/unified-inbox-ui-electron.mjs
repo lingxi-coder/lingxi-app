@@ -74,7 +74,7 @@ async function main() {
       await wait(`${noticeNav}?.getAttribute('aria-label') === 'Notifications (2)'`);
       await run(`${noticeNav}.click()`);
       await wait("document.querySelectorAll('.lx-notification-row').length === 2");
-      assert.equal(await run("window.inboxFixture.noticeRows.every(item => item.seenAt === null)"), true);
+      assert.deepEqual(await run("window.inboxFixture.noticeRows.map(item => item.seenAt !== null)"), [false, false, true]);
       assert.deepEqual(await run('window.inboxFixture.readThroughInertOverlay()'), {
         covered: [0, 0], cursor: [1], exact: ['visible-probe'],
       });
@@ -126,7 +126,7 @@ async function main() {
       await wait("window.inboxFixture.selected() === 'assistant-result' && document.querySelector('.desktop-assistant-notice-preview')?.textContent.includes('The compatibility report is ready.')");
       await wait(`${noticeNav}?.getAttribute('aria-label') === 'Notifications (1)'`);
       await wait("window.inboxFixture.noticeRows[0].seenAt !== null");
-      assert.deepEqual(await run("window.inboxFixture.noticeRows.map(item => item.seenAt !== null)"), [true, false]);
+      assert.deepEqual(await run("window.inboxFixture.noticeRows.map(item => item.seenAt !== null)"), [true, false, true]);
       assert.equal(await run(`${messagesBadge}?.textContent`), '4');
       await delay(450);
       assert.equal(Boolean(await run(request('markRead', 'assistant'))), false, 'notification preview must preserve unread');

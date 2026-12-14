@@ -1411,6 +1411,38 @@ test('cloud notification sessions count a source once and keep seen actions pend
   assert.deepEqual(await summary(), { count: 0, cloudSessions: {} });
 });
 
+test('measure exact session count capacity on retained unread pending notices', {
+  ...options, skip: options.skip || process.env.INBOX_CAPACITY !== '1',
+}, async () => {
+  const source = { sourceId: 'capacity', sourceSecret: 'z'.repeat(40) };
+  await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
+  await store.execute('me', { action: 'assistantPublish', ...source, conversationId: 'room', generation: 1,
+    baseline: 0, sourceCursor: 0, previewKind: null, state: 'waiting_for_input', sourceRevision: 1,
+    pendingActionRevision: 1, pendingActionCount: 1, pendingActions: [{ id: 'd'.repeat(64), kind: 'input' }],
+    pendingActionAt: now, lastActivityAt: now });
+  const account = db.doc('users/me'), notices = account.collection('inboxNotices');
+  const seed = (await notices.limit(1).get()).docs[0].data();
+  let size = 1;
+  for (const target of [32, 256, 1024]) {
+    while (size < target) {
+      const batch = db.batch();
+      const end = Math.min(target, size + 250);
+      while (size < end) batch.set(notices.doc((size++).toString(16).padStart(64, '0')), seed);
+      await batch.commit();
+    }
+    let queryDocs = 0, aclDocs = 0;
+    const start = performance.now();
+    const result = await db.runTransaction(tx => store.notificationSessions({
+      async get(q) { const snap = await tx.get(q); queryDocs += snap.size; return snap; },
+      async getAll(...refs) { const docs = await tx.getAll(...refs); aclDocs += docs.length; return docs; },
+    }, 'me', account), { readOnly: true });
+    assert.equal(result.count, 1);
+    assert.equal(result.cloudSessions['assistant:capacity:room'].unseen.length, target);
+    console.log(JSON.stringify({ retained: target, queryDocs, aclDocs, count: result.count,
+      bytes: Buffer.byteLength(JSON.stringify(result)), elapsedMs: Math.round(performance.now() - start) }));
+  }
+});
+
 test('an incomplete Assistant action sidecar preserves pending history, and an exact replay repairs only an unconfirmed revision', options, async () => {
   const source = { sourceId: 'action_sidecar', sourceSecret: 'a'.repeat(40) };
   const key = 'assistant:action_sidecar:session';

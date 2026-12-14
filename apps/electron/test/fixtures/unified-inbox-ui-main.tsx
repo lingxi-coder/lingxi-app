@@ -169,7 +169,17 @@ function serve(uid: string | null, command: InboxCommand): unknown {
   }
   if (command.action === 'notices') return { items: uid === 'alice' ? noticeRows : [] };
   if (command.action === 'notificationItems') return { items: noticeRows.filter(row => uid === 'alice' && command.ids.includes(row.id)) };
-  if (command.action === 'notificationCount') return { count: uid === 'alice' ? noticeRows.filter(row => row.seenAt === null).length : 0 };
+  if (command.action === 'notificationCount') {
+    const rows = uid === 'alice' ? noticeRows : [];
+    return {
+      count: rows.filter(row => row.seenAt === null).length,
+      localCount: 0, localSessions: {},
+      cloudSessions: Object.fromEntries(rows.map(row => [row.key, {
+        unseen: row.seenAt === null ? [{ key: row.id, lastActivityAt: row.lastActivityAt }] : [],
+        pending: [],
+      }])),
+    };
+  }
   if (command.action === 'notice') {
     const item = uid === 'alice' ? noticeRows.find(row => row.id === command.id) : undefined;
     if (!item) throw new Error('NOTICE_MISSING');

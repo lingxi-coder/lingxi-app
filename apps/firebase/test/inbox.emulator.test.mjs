@@ -1470,6 +1470,22 @@ test('session count pages isolate accounts, versions and consent, and keep same-
   assert.deepEqual(after.cloudSessions[sessionKey('two')], { unseen: [], pending: ['input'] });
 });
 
+async function measureSessionTally(account, mode) {
+  let queryDocs = 0, aclDocs = 0, largestPage = 0;
+  const start = performance.now();
+  const result = await db.runTransaction(tx => store.notificationSessions({
+    async get(q) {
+      const snap = await tx.get(q);
+      queryDocs += snap.size;
+      largestPage = Math.max(largestPage, snap.size);
+      return snap;
+    },
+    async getAll(...refs) { const docs = await tx.getAll(...refs); aclDocs += docs.length; return docs; },
+  }, 'me', account, mode), { readOnly: true });
+  return { result, queryDocs, largestPage, aclDocs, bytes: Buffer.byteLength(JSON.stringify(result)),
+    elapsedMs: Math.round(performance.now() - start) };
+}
+
 test('measure exact session count capacity on retained unread pending notices', {
   ...options, skip: options.skip || process.env.INBOX_CAPACITY !== '1',
 }, async () => {
@@ -1490,17 +1506,7 @@ test('measure exact session count capacity on retained unread pending notices', 
       await batch.commit();
     }
     for (const mode of [true, 'summaryWithReceipts']) {
-      let queryDocs = 0, aclDocs = 0, largestPage = 0;
-      const start = performance.now();
-      const result = await db.runTransaction(tx => store.notificationSessions({
-        async get(q) {
-          const snap = await tx.get(q);
-          queryDocs += snap.size;
-          largestPage = Math.max(largestPage, snap.size);
-          return snap;
-        },
-        async getAll(...refs) { const docs = await tx.getAll(...refs); aclDocs += docs.length; return docs; },
-      }, 'me', account, mode), { readOnly: true });
+      const { result, queryDocs, largestPage, aclDocs, bytes, elapsedMs } = await measureSessionTally(account, mode);
       assert.equal(result.count, 1);
       if (mode === 'summaryWithReceipts') assert.deepEqual(result.sessionSummaries, {
         'assistant:capacity:room': { unread: true, pending: ['input'] },
@@ -1509,8 +1515,49 @@ test('measure exact session count capacity on retained unread pending notices', 
       assert.equal(queryDocs, target);
       assert.ok(largestPage <= 50);
       console.log(JSON.stringify({ retained: target, mode, queryDocs, largestPage, aclDocs, count: result.count,
-        bytes: Buffer.byteLength(JSON.stringify(result)), elapsedMs: Math.round(performance.now() - start) }));
+        bytes, elapsedMs }));
     }
+  }
+});
+
+test('measure summary capacity as authorized session count grows with a fixed total backlog', {
+  ...options, skip: options.skip || process.env.INBOX_CAPACITY !== '1',
+}, async () => {
+  const source = { sourceId: 'capacity', sourceSecret: 'z'.repeat(40) };
+  await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
+  const account = db.doc('users/me'), notices = account.collection('inboxNotices');
+  const keyFor = n => 'assistant:capacity:room' + n;
+  let active = 0, seed, originalId;
+  const retained = 256;
+  for (const sessions of [1, 4, 16, 64]) {
+    while (active < sessions) {
+      const n = active++;
+      await store.execute('me', { action: 'assistantPublish', ...source, conversationId: 'room' + n, generation: 1,
+        baseline: 0, sourceCursor: 0, previewKind: null, sourceRevision: 1, lastActivityAt: now,
+        ...(n === 0 ? { state: 'waiting_for_input', pendingActionRevision: 1, pendingActionCount: 1,
+          pendingActions: [{ id: 'd'.repeat(64), kind: 'input' }], pendingActionAt: now } : { state: 'idle' }) });
+    }
+    if (!seed) {
+      const first = (await notices.get()).docs;
+      assert.equal(first.length, 1);
+      seed = first[0].data();
+      originalId = first[0].id;
+    }
+    const batch = db.batch();
+    for (let i = 0; i < retained; i++) {
+      const id = i === 0 ? originalId : i.toString(16).padStart(64, '0');
+      batch.set(notices.doc(id), { ...seed, key: keyFor(i % sessions) });
+    }
+    await batch.commit();
+    const expected = Object.fromEntries(Array.from({ length: sessions }, (_, i) =>
+      [keyFor(i), { unread: true, pending: ['input'] }]));
+    const { result, queryDocs, largestPage, aclDocs, bytes, elapsedMs } = await measureSessionTally(account, 'summaryWithReceipts');
+    assert.deepEqual(result, { count: sessions, sessionSummaries: expected });
+    assert.equal(queryDocs, retained);
+    assert.equal(aclDocs, sessions + 1); // Shared binding plus one conversation checkpoint per session.
+    assert.ok(largestPage <= 50);
+    console.log(JSON.stringify({ axis: 'authorizedSessions', retained, sessions, queryDocs, largestPage,
+      aclDocs, count: result.count, bytes, elapsedMs }));
   }
 });
 

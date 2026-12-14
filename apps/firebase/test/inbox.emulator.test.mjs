@@ -1535,7 +1535,7 @@ test('measure summary capacity as authorized session count grows with a fixed to
       await store.execute('me', { action: 'assistantPublish', ...source, conversationId: 'room' + n, generation: 1,
         baseline: 0, sourceCursor: 0, previewKind: null, sourceRevision: 1, lastActivityAt: now,
         ...(n === 0 ? { state: 'waiting_for_input', pendingActionRevision: 1, pendingActionCount: 1,
-          pendingActions: [{ id: 'd'.repeat(64), kind: 'input' }], pendingActionAt: now } : { state: 'idle' }) });
+          pendingActions: [{ id: 'd'.repeat(64), kind: 'input' }], pendingActionAt: now } : { state: 'idle', pendingActionCount: 0 }) });
     }
     if (!seed) {
       const first = (await notices.get()).docs;

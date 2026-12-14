@@ -2854,8 +2854,13 @@ test('opt-in single Assistant session projection agrees with exact counts and fe
           /^[a-f0-9]{64}$/.test(summary.witnessId) && typeof summary.versions === 'string' &&
           summary.versions === await stamps(tx)) {
         const proof = await tx.get(notices.doc(summary.witnessId));
-        const failures = await tx.get(account.collection('inbox').where('attentionKind', '==', 'failure').limit(1));
-        if (proof.exists && witness(proof.data()) && failures.empty && await store.notificationAccess(tx, 'me', proof)) {
+        const [failures, otherKeys, otherKinds] = await Promise.all([
+          tx.get(account.collection('inbox').where('attentionKind', '==', 'failure').limit(1)),
+          tx.get(notices.where('key', '!=', session).limit(1)),
+          tx.get(notices.where('kind', '!=', 'input').limit(1)),
+        ]);
+        if (proof.exists && witness(proof.data()) && failures.empty && otherKeys.empty && otherKinds.empty &&
+            await store.notificationAccess(tx, 'me', proof)) {
           return { path: 'fast', docs, calls, result: { count: 1, sessionSummaries: {
             [session]: { unread: true, pending: ['input'] },
           } } };
@@ -2901,6 +2906,16 @@ test('opt-in single Assistant session projection agrees with exact counts and fe
   assert.ok(await certify());
   await append(1024, 1026); // Admitted receipt replay must not dirty the projection.
   await check('fast');
+  const binding = account.collection('inboxSources').doc(source.sourceId);
+  await binding.update({ enabled: false }); // Simulate revoked access before notice cleanup.
+  await check('exact');
+  assert.equal((await tally()).result.count, 0);
+  await binding.update({ enabled: true });
+  await check('fast');
+  const extra = notices.doc('e'.repeat(64));
+  await extra.create({ ...seed, kind: 'approval' }); // A mixed historical record outside the revision protocol.
+  await check('exact');
+  await extra.delete();
   const proofId = (await projection.get()).data().witnessId;
   await store.execute('me', { action: 'notificationSeen', ids: [proofId] });
   await check('exact');

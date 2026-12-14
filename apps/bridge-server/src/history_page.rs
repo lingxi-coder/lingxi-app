@@ -486,7 +486,9 @@ fn read_page(
             }
         }
         let weight = if projected_image || line.len() > page_budget {
-            serde_json::to_vec(&row).map_err(|error| error.to_string())?.len()
+            serde_json::to_vec(&row)
+                .map_err(|error| error.to_string())?
+                .len()
         } else {
             line.len()
         };
@@ -625,7 +627,10 @@ pub(crate) fn owns_row(row: &session::jsonl::JsonlMessage, session_id: uuid::Uui
         == Some(session_id)
 }
 
-fn lower_history_rows(session_id: uuid::Uuid, rows: &[session::jsonl::JsonlMessage]) -> Vec<MessageDto> {
+fn lower_history_rows(
+    session_id: uuid::Uuid,
+    rows: &[session::jsonl::JsonlMessage],
+) -> Vec<MessageDto> {
     let state = orchestrator::resume::state_from_messages(session_id, rows);
     let results = orchestrator::resume::client_state_tool_results_from_messages(rows);
     let timestamps = rows
@@ -633,18 +638,18 @@ fn lower_history_rows(session_id: uuid::Uuid, rows: &[session::jsonl::JsonlMessa
         .map(|row| (row.uuid.as_str(), &row.timestamp))
         .collect::<std::collections::HashMap<_, _>>();
     client::adapter::lowering::lower_transcript_with_identities(&state.history, &results)
-            .into_iter()
-            .map(|(id, mut message)| {
-                let uuid = id.as_uuid().to_string();
-                message.sent_at_ms = timestamps
-                    .get(uuid.as_str())
-                    .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-                    .map(|at| at.as_millisecond());
-                message.transcript_uuid = Some(uuid);
-                super::history_image::reference_images(&mut message);
-                message
-            })
-            .collect()
+        .into_iter()
+        .map(|(id, mut message)| {
+            let uuid = id.as_uuid().to_string();
+            message.sent_at_ms = timestamps
+                .get(uuid.as_str())
+                .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+                .map(|at| at.as_millisecond());
+            message.transcript_uuid = Some(uuid);
+            super::history_image::reference_images(&mut message);
+            message
+        })
+        .collect()
 }
 
 pub(crate) type AssistantGroup = (String, String, String);
@@ -793,11 +798,9 @@ mod tests {
         assert_eq!(before.uuid, call);
         assert!(before.offset.is_some());
         let older = read_limited(&path, id, before, Some(1)).unwrap();
-        assert!(
-            serde_json::to_string(&older.messages)
-                .unwrap()
-                .contains("earlier")
-        );
+        assert!(serde_json::to_string(&older.messages)
+            .unwrap()
+            .contains("earlier"));
         assert!(older.before.is_none());
     }
 
@@ -983,7 +986,9 @@ mod tests {
         let oversized = read(&path, id, newer.before.unwrap()).unwrap();
         assert_eq!(oversized.messages.len(), 1);
         assert!(oversized.before.is_none());
-        assert!(serde_json::to_string(&oversized.messages).unwrap().contains("exceeds the display size limit"));
+        assert!(serde_json::to_string(&oversized.messages)
+            .unwrap()
+            .contains("exceeds the display size limit"));
     }
 
     #[test]
@@ -1150,11 +1155,9 @@ mod tests {
         assert_eq!(located.uuid, image.to_string());
         assert_eq!(legacy.uuid, located.uuid);
         assert!(open().read_message(image, Some((1, identity))).is_err());
-        assert!(
-            open()
-                .read_message(image, Some((0, "different".into())))
-                .is_err()
-        );
+        assert!(open()
+            .read_message(image, Some((0, "different".into())))
+            .is_err());
         let read_image = |reference: &str, size: &str| {
             let request = serde_json::from_value(serde_json::json!({
                 "reference": reference, "size": size,

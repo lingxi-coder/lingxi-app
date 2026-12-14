@@ -1,4 +1,7 @@
-use base64::{Engine, engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use client::protocol::message::MessageDto;
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 use lingxi_core::types::{ContentBlock, ConversationMessage, ImageSource};
@@ -68,7 +71,12 @@ fn parse_ref(reference: &str) -> Option<ImageReference> {
         )),
         _ => return None,
     };
-    (parts.next().is_none() && index < 32).then_some(ImageReference { message, index, media_type, location })
+    (parts.next().is_none() && index < 32).then_some(ImageReference {
+        message,
+        index,
+        media_type,
+        location,
+    })
 }
 
 /// Convert the cold capture's private display copy before the lowerer builds
@@ -93,7 +101,10 @@ pub(crate) fn reference_captured_images(row: &mut ConversationMessage) {
 /// The image reference belongs to the durable message, so it is unchanged by
 /// repartitioning or compacting its transcript page.
 pub(crate) fn reference_images(message: &mut MessageDto) {
-    let id = message.transcript_uuid.as_deref().and_then(|id| uuid::Uuid::parse_str(id).ok());
+    let id = message
+        .transcript_uuid
+        .as_deref()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok());
     for (index, image) in message.images.iter_mut().enumerate() {
         if let Some(reference) = parse_ref(&image.url) {
             image.media_type = reference.media_type.into();
@@ -138,8 +149,11 @@ pub(super) fn project_images(
         let projected = Utf16JsonProjection::from_serde_value(&serde_json::json!({
             "type": "url",
             "url": reference,
-        })).map_err(|error| error.to_string())?;
-        row.message.replace_pointer_projection(&pointer, projected).map_err(|error| error.to_string())?;
+        }))
+        .map_err(|error| error.to_string())?;
+        row.message
+            .replace_pointer_projection(&pointer, projected)
+            .map_err(|error| error.to_string())?;
         changed = true;
     }
     Ok(changed)
@@ -200,7 +214,9 @@ pub(crate) fn project_captured_images(
     }
 }
 
-fn image_sources(message: &Utf16JsonProjection) -> impl Iterator<Item = (String, JsonValueView<'_>)> + '_ {
+fn image_sources(
+    message: &Utf16JsonProjection,
+) -> impl Iterator<Item = (String, JsonValueView<'_>)> + '_ {
     (0..message.array_len("/content").unwrap_or_default()).filter_map(|index| {
         let prefix = format!("/content/{index}");
         if message.string_at(&format!("{prefix}/type")) != Some("image") {
@@ -216,16 +232,27 @@ pub(super) fn read(
     source: super::history_page::LatestSource,
     request: ImageRequest,
 ) -> Result<ImagePayload, String> {
-    let ImageReference { message, index, media_type, location } =
-        parse_ref(&request.reference).ok_or("Invalid history image reference")?;
+    let ImageReference {
+        message,
+        index,
+        media_type,
+        location,
+    } = parse_ref(&request.reference).ok_or("Invalid history image reference")?;
     let row = source.read_message(message, location)?;
-    let (_, image) = image_sources(&row.message).nth(index).ok_or("History image is unavailable")?;
+    let (_, image) = image_sources(&row.message)
+        .nth(index)
+        .ok_or("History image is unavailable")?;
     if image.get_property("type").and_then(|value| value.as_str()) != Some("base64")
-        || image.get_property("media_type").and_then(|value| value.as_str()) != Some(media_type)
+        || image
+            .get_property("media_type")
+            .and_then(|value| value.as_str())
+            != Some(media_type)
     {
         return Err("History image has changed".into());
     }
-    let data = image.get_property("data").and_then(|value| value.as_str())
+    let data = image
+        .get_property("data")
+        .and_then(|value| value.as_str())
         .filter(|data| !data.is_empty() && data.len() <= MAX_IMAGE_OUTPUT - 4096)
         .ok_or("History image exceeds the attachment size limit")?;
     let bytes = STANDARD.decode(data).map_err(|_| "Invalid history image")?;
@@ -233,19 +260,29 @@ pub(super) fn read(
         return Err("History image exceeds the attachment size limit".into());
     }
     if matches!(request.size, ImageSize::Original) {
-        return Ok(ImagePayload { media_type: media_type.into(), base64: data.into() });
+        return Ok(ImagePayload {
+            media_type: media_type.into(),
+            base64: data.into(),
+        });
     }
-    let format = image::ImageFormat::from_mime_type(media_type).ok_or("Invalid history image type")?;
+    let format =
+        image::ImageFormat::from_mime_type(media_type).ok_or("Invalid history image type")?;
     let mut image = image::ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
     limits.max_alloc = Some(128 * 1024 * 1024);
     image.limits(limits);
-    let thumbnail = image.decode().map_err(|_| "Unable to decode history image")?
+    let thumbnail = image
+        .decode()
+        .map_err(|_| "Unable to decode history image")?
         .thumbnail(THUMBNAIL_EDGE, THUMBNAIL_EDGE);
     let mut output = Cursor::new(Vec::new());
-    thumbnail.write_to(&mut output, image::ImageFormat::Png)
+    thumbnail
+        .write_to(&mut output, image::ImageFormat::Png)
         .map_err(|_| "Unable to encode history thumbnail")?;
-    Ok(ImagePayload { media_type: "image/png".into(), base64: STANDARD.encode(output.into_inner()) })
+    Ok(ImagePayload {
+        media_type: "image/png".into(),
+        base64: STANDARD.encode(output.into_inner()),
+    })
 }

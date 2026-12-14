@@ -1741,19 +1741,31 @@ async fn thumbnail_and_original_are_requested_separately() {
         assert_eq!(params["ref"], "s1:m:0:0");
         match (params["size"].as_str(), params["offset"].as_u64()) {
             (Some("thumbnail"), None) => Ok(json!({ "media_type": "image/png", "base64": "AQID" })),
-            (Some("original"), None) => Ok(json!({ "media_type": "image/png", "base64": "A".repeat(CHUNK), "next_offset": CHUNK })),
-            (Some("original"), Some(offset)) if offset == CHUNK as u64 =>
-                Ok(json!({ "media_type": "image/png", "base64": "QUJD" })),
+            (Some("original"), None) => Ok(
+                json!({ "media_type": "image/png", "base64": "A".repeat(CHUNK), "next_offset": CHUNK }),
+            ),
+            (Some("original"), Some(offset)) if offset == CHUNK as u64 => {
+                Ok(json!({ "media_type": "image/png", "base64": "QUJD" }))
+            }
             _ => panic!("unexpected image range"),
         }
     });
     let controller = SessionController::new("s1", io.clone());
     feed(&controller, full_snapshot("e1", 0, 2));
     let reference = "s1:m:0:0";
-    let thumbnail = controller.fetch_image_with_size(reference, Some(SessionImageSize::Thumbnail)).await.unwrap();
+    let thumbnail = controller
+        .fetch_image_with_size(reference, Some(SessionImageSize::Thumbnail))
+        .await
+        .unwrap();
     assert_eq!(thumbnail, "data:image/png;base64,AQID");
-    let original = controller.fetch_image_with_size(reference, Some(SessionImageSize::Original)).await.unwrap();
-    assert_eq!(original, format!("data:image/png;base64,{}QUJD", "A".repeat(CHUNK)));
+    let original = controller
+        .fetch_image_with_size(reference, Some(SessionImageSize::Original))
+        .await
+        .unwrap();
+    assert_eq!(
+        original,
+        format!("data:image/png;base64,{}QUJD", "A".repeat(CHUNK))
+    );
     assert_eq!(io.calls("image.get").len(), 3);
 }
 

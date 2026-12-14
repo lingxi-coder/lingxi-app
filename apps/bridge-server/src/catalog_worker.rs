@@ -275,13 +275,22 @@ impl CatalogWorker {
             return Err("an open preview requires an exact catalog selection".into());
         }
         if request.history_latest || request.history_image.is_some() {
-            if request.scope.is_some() || request.history_before.is_some() || request.activity_after.is_some()
-                || (request.history_latest && request.history_image.is_some()) {
+            if request.scope.is_some()
+                || request.history_before.is_some()
+                || request.activity_after.is_some()
+                || (request.history_latest && request.history_image.is_some())
+            {
                 return Err("Invalid history read operation".into());
             }
-            let source = request.transcript_path.as_deref().ok_or("History requires an exact source")?;
-            let id = request.session_id.as_deref()
-                .and_then(|id| uuid::Uuid::parse_str(id).ok()).ok_or("Invalid history session")?;
+            let source = request
+                .transcript_path
+                .as_deref()
+                .ok_or("History requires an exact source")?;
+            let id = request
+                .session_id
+                .as_deref()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                .ok_or("Invalid history session")?;
             let source = super::history_page::LatestSource::open(&home, source, id)?;
             let operation = request.history_image.clone();
             return tokio::task::spawn_blocking(move || {
@@ -289,7 +298,8 @@ impl CatalogWorker {
                     let asset = super::history_image::read(source, operation)?;
                     return serde_json::to_string(&asset).map_err(|error| error.to_string());
                 }
-                let body = serde_json::to_string(&source.read(id)?).map_err(|error| error.to_string())?;
+                let body =
+                    serde_json::to_string(&source.read(id)?).map_err(|error| error.to_string())?;
                 if body.len() > super::history_page::MAX_PREVIEW_BYTES {
                     return Err("History preview exceeds the output limit".into());
                 }
@@ -489,7 +499,11 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                     .map_err(|_| "failed to encode session catalog worker error".to_string())?,
             ),
         };
-        let limit = if request.history_image.is_some() { super::history_image::MAX_IMAGE_OUTPUT } else { MAX_OUTPUT_BYTES };
+        let limit = if request.history_image.is_some() {
+            super::history_image::MAX_IMAGE_OUTPUT
+        } else {
+            MAX_OUTPUT_BYTES
+        };
         write_response(&mut output, request.id, kind, &body, limit).await?;
         output
             .flush()
@@ -558,9 +572,15 @@ mod tests {
         write_response(&mut output, 1, "output", body, MAX_OUTPUT_BYTES)
             .await
             .unwrap();
-        write_response(&mut output, 2, "error", "\"scoped error\"", MAX_OUTPUT_BYTES)
-            .await
-            .unwrap();
+        write_response(
+            &mut output,
+            2,
+            "error",
+            "\"scoped error\"",
+            MAX_OUTPUT_BYTES,
+        )
+        .await
+        .unwrap();
         let responses = decode_responses(&output);
         assert_eq!(responses.len(), 2);
         assert_eq!(responses[0].0["kind"], "output");
@@ -579,7 +599,11 @@ mod tests {
             (1, "output", "x".repeat(MAX_OUTPUT_BYTES + 1)),
         ] {
             let mut output = Vec::new();
-            assert!(write_response(&mut output, id, kind, &body, MAX_OUTPUT_BYTES).await.is_err());
+            assert!(
+                write_response(&mut output, id, kind, &body, MAX_OUTPUT_BYTES)
+                    .await
+                    .is_err()
+            );
             assert!(output.is_empty());
         }
         let root = tempfile::tempdir().unwrap();
@@ -598,9 +622,9 @@ mod tests {
 
     #[tokio::test]
     async fn committed_inbox_result_can_be_read_after_600_newer_rows() {
-        use session::jsonl::durable_writer::DurableTranscriptWriter;
-        use session::jsonl::{JsonlMessage, JsonlWriter, activity};
         use serde_json::json;
+        use session::jsonl::durable_writer::DurableTranscriptWriter;
+        use session::jsonl::{activity, JsonlMessage, JsonlWriter};
 
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("workspace");
@@ -611,7 +635,8 @@ mod tests {
             home.canonicalize().unwrap()
         };
         let session_id = uuid::Uuid::new_v4();
-        let transcript = session::jsonl::session_path(&home, cwd.to_str().unwrap(), &session_id.to_string());
+        let transcript =
+            session::jsonl::session_path(&home, cwd.to_str().unwrap(), &session_id.to_string());
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         std::fs::write(&transcript, "").unwrap();
         let state = home.join("state");
@@ -619,35 +644,50 @@ mod tests {
         let fs = Arc::new(crate::HostFileSystem::new(home.clone()));
         let writer = JsonlWriter::new(transcript.clone(), fs)
             .with_durable_lock(Arc::new(DurableTranscriptWriter::open(state).unwrap()));
-        writer.bootstrap_session_message_identity_snapshot(&transcript).await.unwrap();
+        writer
+            .bootstrap_session_message_identity_snapshot(&transcript)
+            .await
+            .unwrap();
         let result_id = uuid::Uuid::new_v4();
         let result: JsonlMessage = serde_json::from_value(json!({
             "type": "assistant", "uuid": result_id, "sessionId": session_id,
             "timestamp": "2026-11-16T16:00:00Z",
             "message": { "id": "old", "role": "assistant", "stop_reason": "end_turn",
                 "content": [{ "type": "text", "text": "Committed old result" }] }
-        })).unwrap();
+        }))
+        .unwrap();
         writer.append_batch(&[result]).await.unwrap();
         activity::finish_turn(&transcript, Some("old"), None, false).unwrap();
         let through = activity::summary(&transcript).unwrap().unwrap().cursor;
         assert!(through > 0);
-        let newer = (0..600).map(|index| serde_json::from_value::<JsonlMessage>(json!({
-            "type": "user", "uuid": uuid::Uuid::new_v4(), "sessionId": session_id,
-            "message": { "role": "user", "content": format!("newer {index}") }
-        })).unwrap()).collect::<Vec<_>>();
+        let newer = (0..600)
+            .map(|index| {
+                serde_json::from_value::<JsonlMessage>(json!({
+                    "type": "user", "uuid": uuid::Uuid::new_v4(), "sessionId": session_id,
+                    "message": { "role": "user", "content": format!("newer {index}") }
+                }))
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
         writer.append_batch(&newer).await.unwrap();
 
-        let input = format!("{}\n", json!({
-            "version": 2, "id": 1, "cwd": cwd, "sessionId": session_id,
-            "transcriptPath": transcript, "activityPreview": through,
-        }));
+        let input = format!(
+            "{}\n",
+            json!({
+                "version": 2, "id": 1, "cwd": cwd, "sessionId": session_id,
+                "transcriptPath": transcript, "activityPreview": through,
+            })
+        );
         let mut output = Vec::new();
         serve(input.as_bytes(), &mut output, home).await.unwrap();
         let responses = decode_responses(&output);
         assert_eq!(responses[0].0["kind"], "output");
         let body: serde_json::Value = serde_json::from_slice(responses[0].1).unwrap();
         assert_eq!(body[0]["uuid"], result_id.to_string());
-        assert_eq!(body[0]["blocks"][0], json!("Committed old result".encode_utf16().collect::<Vec<_>>()));
+        assert_eq!(
+            body[0]["blocks"][0],
+            json!("Committed old result".encode_utf16().collect::<Vec<_>>())
+        );
     }
 
     #[test]

@@ -232,7 +232,7 @@ fn project_cold_display(
     session_id: uuid::Uuid,
     image_source: Option<(&str, &str)>,
 ) -> ColdDisplayWindow {
-    use crate::boot::history_page::{PAGE_ROWS, assistant_group, owns_row, update_activity};
+    use crate::boot::history_page::{assistant_group, owns_row, update_activity, PAGE_ROWS};
 
     let is_compact = |row: &session::jsonl::JsonlMessage| {
         row.message_type == "system" && row.extra.string_at("/subtype") == Some("compact_boundary")
@@ -859,7 +859,11 @@ impl WorkspaceCommands {
                 }
                 Display::Legacy(Some(mut replayed)) => {
                     self.merge_live_resume_display(&mut replayed).await?;
-                    (cap_legacy_cold_display(lower_initial_transcript(&replayed)), None, Vec::new())
+                    (
+                        cap_legacy_cold_display(lower_initial_transcript(&replayed)),
+                        None,
+                        Vec::new(),
+                    )
                 }
                 Display::Legacy(None) => {
                     let live = runtime.orchestrator.snapshot_history().await;

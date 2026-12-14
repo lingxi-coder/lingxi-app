@@ -2190,7 +2190,10 @@ impl CommandRouter for EngineCommandRouter {
         if self.handle.conversation_mode().await.mode != expected_mode {
             return Err("session_mode_mismatch: expected mode differs from the runtime".into());
         }
-        let page_display = request.at_pointer("/page_display").and_then(|value| value.as_bool()) == Some(true);
+        let page_display = request
+            .at_pointer("/page_display")
+            .and_then(|value| value.as_bool())
+            == Some(true);
         if let Some(workspace) = &self.workspace_commands {
             if let Some(proof) = workspace
                 .complete_cold_resume(id, &path, expected_mode, page_display)
@@ -2206,13 +2209,16 @@ impl CommandRouter for EngineCommandRouter {
                         history_overview: Vec<client::protocol::message::MessageDto>,
                     }
                     let value = serde_json::to_string(&Receipt {
-                        status: "ok", history_before: proof.history_before,
+                        status: "ok",
+                        history_before: proof.history_before,
                         history_overview: proof.history_overview,
-                    }).map_err(|error| error.to_string())?;
+                    })
+                    .map_err(|error| error.to_string())?;
                     Utf16JsonProjection::parse(&value)
                 } else {
                     Utf16JsonProjection::parse(r#"{"status":"ok"}"#)
-                }.map_err(|error| error.to_string());
+                }
+                .map_err(|error| error.to_string());
             }
         }
         let store = self

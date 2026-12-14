@@ -7380,12 +7380,7 @@ mod tests {
             let cancel = CancellationToken::new();
             connection
                 .queue
-                .enqueue_goal_proposal(
-                    id.clone(),
-                    queued_text.into(),
-                    origin,
-                    cancel.clone(),
-                )
+                .enqueue_goal_proposal(id.clone(), queued_text.into(), origin, cancel.clone())
                 .await;
             let drain = connection.mod_queue_drain();
             let interactions = TurnInteractions::default();

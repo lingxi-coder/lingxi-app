@@ -18,9 +18,10 @@ const errCode = (error: unknown) => error instanceof Error ? error.message : 'NO
 const denied = (error: unknown) => [
   'SOURCE_ACCESS_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_INPUT', 'NOTICE_MISSING',
 ].includes(errCode(error));
-const signedOut = (error: unknown) => [
-  'INVALID_SESSION', 'NOT_AUTHENTICATED', 'SIGN_IN_REQUIRED', 'permission-denied', 'unauthenticated',
+const authenticationRequired = (error: unknown) => [
+  'INVALID_SESSION', 'NOT_AUTHENTICATED', 'SIGN_IN_REQUIRED', 'unauthenticated', 'auth/user-token-expired', 'auth/id-token-expired',
 ].includes(errCode(error));
+const signedOut = (error: unknown) => authenticationRequired(error) || errCode(error) === 'permission-denied';
 const seenKey = (id: string) => 'seen/' + id;
 const observedKey = (key: string, generation: number, messageId: string) => `observed/${key}/${generation}/${messageId}`;
 
@@ -323,6 +324,7 @@ export class NotificationsController {
   private failed(error: unknown) {
     if (this.closed) return;
     if (signedOut(error)) {
+      if (authenticationRequired(error)) this.pageNeedsAuthentication = true;
       this.epoch++;
       this.liveCount = false;
       this.rows.clear();
@@ -896,14 +898,14 @@ export class NotificationsController {
         if (first.action === 'notificationReceiptPage') {
           // Persist exact receipts and continuation before acknowledging this page.
           // Replaying after a crash upserts the same account-scoped intent IDs.
+          const epoch = this.epoch;
           let page: Awaited<ReturnType<NotificationsController['receiptPage']>>;
           try {
             page = await this.receiptPage(first);
           } catch (error) {
             if (this.closed) break;
             const code = errCode(error);
-            if (['INVALID_SESSION', 'NOT_AUTHENTICATED', 'SIGN_IN_REQUIRED', 'unauthenticated'].includes(code)) {
-              this.pageNeedsAuthentication = true;
+            if (authenticationRequired(error)) {
               this.failed(error);
               this.changed();
               break;
@@ -925,6 +927,10 @@ export class NotificationsController {
             continue;
           }
           if (this.closed) break;
+          if (this.pageNeedsAuthentication || epoch !== this.epoch) {
+            this.drainRequested = true;
+            break;
+          }
           const { ids, next } = page;
           const intents: NotificationIntent[] = ids.map(noticeId => ({ id: seenKey(noticeId), action: 'notificationSeen', noticeId }));
           if (next) intents.push(next);

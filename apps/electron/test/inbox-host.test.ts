@@ -698,7 +698,10 @@ test('desktop notification count de-duplicates a local session also present in t
   };
   const { service } = fixture(uid, [row('session')], dir, {
     fetcher: async (_, init) => {
-      assert.deepEqual(JSON.parse(String(init?.body)), { action: 'notificationCount', includeSessions: true });
+      const command = JSON.parse(String(init?.body));
+      if (command.includeSessions === 'summaryWithReceipts')
+        return Response.json({ error: { code: 'INVALID_INPUT' } }, { status: 400 });
+      assert.deepEqual(command, { action: 'notificationCount', includeSessions: true });
       return Response.json({ count: 2, cloudSessions });
     },
   });
@@ -709,6 +712,26 @@ test('desktop notification count de-duplicates a local session also present in t
   assert.equal(tally.localCount, 1);
   assert.deepEqual(tally.cloudSessions, cloudSessions);
   assert.equal(tally.localSessions?.[key]?.latestUnread?.key, local.id);
+});
+
+test('a current Desktop badge requests only summaries and merges an overlapping unread session', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-summary-'));
+  const now = Date.now(), uid = 'owner', history = new LocalNotifications(dir, now);
+  history.record(JSON.stringify(uid), { id: 'a'.repeat(64), key, generation: 1, kind: 'reply',
+    through: 1, lastActivityAt: now, seenAt: null, title: 'Session', sourceLabel: '' }, now);
+  history.close();
+  const calls: object[] = [];
+  const { service } = fixture(uid, [row('session')], dir, { fetcher: async (_, init) => {
+    calls.push(JSON.parse(String(init?.body)));
+    return Response.json({ count: 1, sessionSummaries: { [key]: { unread: true, pending: ['input'] } } });
+  } });
+  t.after(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+  const tally = await service.request<import('../../../packages/inbox/contracts.js').NotificationCount>(uid,
+    { action: 'notificationCount' });
+  assert.deepEqual(calls, [{ action: 'notificationCount', includeSessions: 'summaryWithReceipts' }]);
+  assert.equal(tally.count, 1);
+  assert.equal(tally.pagedSessionReceipts, true);
+  assert.deepEqual(tally.cloudSessions?.[key], { summaryUnread: true, unseen: [], pending: ['input'] });
 });
 
 test('notificationCount retries the legacy strict schema only for HTTP 400 INVALID_INPUT', async t => {
@@ -730,7 +753,7 @@ test('notificationCount retries the legacy strict schema only for HTTP 400 INVAL
       const tally = await read;
       assert.equal(tally.count, 7);
       assert.equal(tally.legacyCount, true);
-      assert.equal(requests.length, 2);
+      assert.equal(requests.length, 3);
     } else {
       await assert.rejects(read, { message: code });
       assert.equal(requests.length, 1);

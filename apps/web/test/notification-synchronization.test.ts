@@ -614,3 +614,52 @@ test('an empty online receipt cannot mark an unavailable notice as seen', async 
     model.close();
   }
 });
+
+test('an offline session open resumes exact scoped receipts after restart, including past an empty page', async t => {
+  const storage = accounts(), notices = rows(60), selected = notices[1]!;
+  const cloudSessions = { [key]: { summaryUnread: true, unseen: [], pending: [] } };
+  await storage.seed({ rows: [{ item: selected, verifiedAt: Date.now() }], paged: false, cloudCount: 1,
+    localCount: 0, cloudSessions, localSessions: {}, pagedSessionReceipts: true, countAt: Date.now() });
+  const local = async () => ({ items: [], next: null, localIds: [] });
+  const offline = new NotificationsController('owner', async () => { throw new Error('INBOX_OFFLINE'); },
+    undefined, storage, local);
+  try {
+    await offline.start();
+    await offline.open(selected.id);
+    const saved = await storage.read();
+    assert.ok(saved.queue.some(intent => intent.action === 'notificationReceiptPage' &&
+      intent.through.key === selected.id && intent.through.lastActivityAt === selected.lastActivityAt));
+  } finally { offline.close(); }
+  const seen = new Set<string>([notices[2]!.id]); // Another device has already read this one.
+  const cuts: string[] = [], batches: number[] = [];
+  const expected = notices.slice(1).map(item => item.id);
+  const request: InboxRequest = async <T>(command: InboxCommand) => {
+    switch (command.action) {
+      case 'notificationReceiptPage': {
+        assert.equal(command.key, key);
+        assert.equal(command.generation, 1);
+        assert.deepEqual(command.through, { key: selected.id, lastActivityAt: selected.lastActivityAt });
+        cuts.push(command.after ?? '');
+        const marker = (n: number) => n.toString(16).padStart(64, '0');
+        if (!command.after) return { ids: [], next: marker(1) } as T;
+        const first = command.after === marker(1);
+        return { ids: (first ? expected.slice(0, 50) : expected.slice(50)).filter(id => !seen.has(id)),
+          next: first ? marker(51) : null } as T;
+      }
+      case 'notificationSeen':
+        batches.push(command.ids.length);
+        for (const id of command.ids) seen.add(id);
+        return { seen: command.ids.map(id => ({ id, seenAt: 100 })) } as T;
+      case 'notificationItems': return { items: [] } as T;
+      case 'notificationCount': return { count: 1, localCount: 0, localSessions: {}, cloudSessions, pagedSessionReceipts: true } as T;
+      default: assert.fail(command.action);
+    }
+  };
+  const restored = new NotificationsController('owner', request, undefined, storage, local);
+  t.after(() => restored.close());
+  await restored.start();
+  await settled(() => seen.size === expected.length);
+  assert.deepEqual([...seen].sort(), [...expected].sort());
+  assert.equal(cuts.length, 3);
+  assert.ok(batches.every(n => n <= 50));
+});

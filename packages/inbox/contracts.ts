@@ -100,12 +100,14 @@ export interface LocalNotificationSession {
   latestUnread?: InboxCursor;
 }
 export interface CloudNotificationSession {
+  summaryUnread?: boolean;
   unseen: InboxCursor[];
   pending: string[];
 }
 export interface NotificationCount {
   /** The backend only supports per-notice counts and individual receipts. */
   legacyCount?: boolean;
+  pagedSessionReceipts?: boolean;
   localSessions?: Record<string, LocalNotificationSession>;
   cloudSessions?: Record<string, CloudNotificationSession>;
   count: number;
@@ -121,6 +123,14 @@ export interface NotificationBadgeChange {
 export interface NotificationBadgeSnapshot extends NotificationCount {
   shards: Record<string, { revision: number; changes?: NotificationBadgeChange[] }>;
 }
+export interface NotificationReceiptPageRequest {
+  action: 'notificationReceiptPage';
+  key: string;
+  generation: number;
+  through: InboxCursor;
+  after?: string;
+}
+export interface NotificationReceiptPage { ids: string[]; next: string | null }
 export interface NotificationSeenReceipt { id: string; seenAt: number }
 export interface NotificationMutationResult { seen: NotificationSeenReceipt[] }
 export type NotificationMutation =
@@ -183,6 +193,7 @@ export type InboxCommand =
   | NotificationMutation
   | { action: 'inboxItems'; keys: string[]; known?: Record<string, string> }
   | { action: 'notificationCount' }
+  | NotificationReceiptPageRequest
   | { action: 'notificationItems'; ids: string[] }
   | { action: 'notificationCandidates'; after?: InboxCursor; deviceId: string }
   | {

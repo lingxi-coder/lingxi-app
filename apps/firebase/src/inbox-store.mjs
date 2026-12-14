@@ -615,6 +615,24 @@ export class InboxStore {
         const items = await Promise.all(docs.map(doc => this.noticeItem(reader, uid, doc)));
         return { items: items.filter(Boolean) };
       }, { readOnly: true });
+    if (p.action === 'notificationReceiptPage') {
+      return this.db.runTransaction(async tx => {
+        // Use the existing per-session index. Advance past scanned documents even
+        // when filtering seen, newer, expired or inaccessible notices empties a page.
+        const query = notifications(account).where('key', '==', p.key).orderBy('__name__').limit(50);
+        const { docs } = await tx.get(p.after ? query.startAfter(p.after) : query);
+        const candidates = docs.filter(doc => {
+          const row = doc.data();
+          return row.generation === p.generation && row.seenAt === null &&
+            (row.lastActivityAt < p.through.lastActivityAt ||
+              (row.lastActivityAt === p.through.lastActivityAt && doc.id >= p.through.key));
+        });
+        const reader = batchDocumentReads(tx);
+        const allowed = await Promise.all(candidates.map(doc => this.notificationAccess(reader, uid, doc)));
+        return { ids: candidates.filter((_, i) => allowed[i]).map(doc => doc.id),
+          next: docs.length === 50 ? docs.at(-1).id : null };
+      }, { readOnly: true });
+    }
     if (p.action === 'notificationSeen')
       return runNotificationTransaction(this.db, async tx => {
         const docs = await tx.getAll(...[...new Set(p.ids)].map(id => notifications(account).doc(id)));
@@ -779,7 +797,7 @@ export class InboxStore {
         const session = sessionFor(notice.key);
         if (notice.seenAt === null) {
           session.unread = true;
-          if (mode !== 'summary') session.unseen.push({ key: doc.id, lastActivityAt: notice.lastActivityAt });
+          if (mode === true) session.unseen.push({ key: doc.id, lastActivityAt: notice.lastActivityAt });
         }
         if (notice.result === 'pending') session.pending.add(notice.kind);
       });
@@ -790,7 +808,7 @@ export class InboxStore {
       }
     }
     const count = [...sessions.values()].filter(session => session.unread).length;
-    if (mode === 'summary') {
+    if (mode !== true) {
       return { count, sessionSummaries: Object.fromEntries([...sessions].map(([key, session]) =>
         [key, { unread: session.unread, pending: [...session.pending] }])) };
     }

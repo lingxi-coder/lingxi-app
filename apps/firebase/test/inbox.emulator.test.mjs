@@ -1436,6 +1436,17 @@ test('session count pages isolate accounts, versions and consent, and keep same-
   batch.set(notices.doc('c'.repeat(64)), { ...seed, key: sessionKey('two'), seenAt: now });
   await batch.commit();
   const tally = uid => store.execute(uid, { action: 'notificationCount', includeSessions: true });
+  const cutoff = { lastActivityAt: now, key: (7).toString(16).padStart(64, '0') };
+  const request = { action: 'notificationReceiptPage', key: sessionKey('one'), generation: 1, through: cutoff };
+  const page1 = await store.execute('me', request);
+  assert.ok(page1.next);
+  assert.deepEqual(await store.execute('me', request), page1);
+  const page2 = await store.execute('me', { ...request, after: page1.next });
+  assert.equal(page2.next, null);
+  assert.deepEqual([...page1.ids, ...page2.ids], ids.filter(id => id >= cutoff.key).sort());
+  assert.deepEqual(await store.execute('peer', request), { ids: [], next: null });
+  assert.deepEqual((await store.execute('me', { ...request, through: { ...cutoff, lastActivityAt: now - 1 } })).ids, []);
+  assert.deepEqual((await store.execute('me', { ...request, generation: 2 })).ids, []);
   const before = await tally('me');
   assert.equal(before.count, 2);
   assert.deepEqual(before.cloudSessions[sessionKey('one')].unseen.map(cursor => cursor.key), ids.sort());
@@ -1452,6 +1463,8 @@ test('session count pages isolate accounts, versions and consent, and keep same-
   assert.deepEqual(await summary('peer'), { count: 0, sessionSummaries: {} });
   await store.execute('me', { action: 'assistantSource', ...source, enabled: false, consentRevision: 2 });
   assert.deepEqual(await summary('me'), { count: 0, sessionSummaries: {} });
+  assert.deepEqual((await store.execute('me', { ...request, after: page1.next })).ids, []);
+  assert.deepEqual((await store.execute('me', { action: 'notificationSeen', ids: page1.ids })).seen, []);
   assert.equal(after.count, 1);
   assert.equal(after.cloudSessions[sessionKey('one')].unseen.length, 55);
   assert.deepEqual(after.cloudSessions[sessionKey('two')], { unseen: [], pending: ['input'] });

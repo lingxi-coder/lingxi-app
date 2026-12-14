@@ -1,6 +1,8 @@
-import { INBOX_PAGE_SIZE, type InboxCursor, type InboxNotice, type NotificationCount } from './contracts.js';
+import { INBOX_PAGE_SIZE, type InboxCursor, type InboxNotice, type NotificationCount, type NotificationReceiptPageRequest } from './contracts.js';
 
+export type ReceiptPageIntent = NotificationReceiptPageRequest & { id: string };
 export type NotificationIntent =
+  | ReceiptPageIntent
   | { id: string; action: 'notificationSeen'; noticeId: string }
   | { id: string; action: 'notificationObserved'; key: string; generation: number; messageId: string };
 
@@ -16,6 +18,7 @@ export interface NotificationCache {
   paged: boolean;
   cloudCount: number;
   legacyCount?: boolean;
+  pagedSessionReceipts?: boolean;
   localCount: number;
   localSessions?: NotificationCount['localSessions'];
   cloudSessions?: NotificationCount['cloudSessions'];

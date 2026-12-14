@@ -171,17 +171,21 @@ function serve(uid: string | null, command: InboxCommand): unknown {
     return { dmReceipts, dmReceiptsRevision };
   }
   if (command.action === 'notices') return { items: uid === 'alice' ? noticeRows : [] };
+  if (command.action === 'notificationReceiptPage') return { ids: noticeRows.filter(row => uid === 'alice' &&
+    row.key === command.key && row.generation === command.generation && row.seenAt === null &&
+    (row.lastActivityAt < command.through.lastActivityAt ||
+      (row.lastActivityAt === command.through.lastActivityAt && row.id >= command.through.key))).map(row => row.id), next: null };
   if (command.action === 'notificationItems') return { items: noticeRows.filter(row => uid === 'alice' && command.ids.includes(row.id)) };
   if (command.action === 'notificationCount') {
     const rows = uid === 'alice' ? noticeRows : [];
     const cloudSessions: Record<string, CloudNotificationSession> = {};
     for (const row of rows) {
-      const session = cloudSessions[row.key] ??= { unseen: [], pending: [] };
-      if (row.seenAt === null) session.unseen.push({ key: row.id, lastActivityAt: row.lastActivityAt });
+      const session = cloudSessions[row.key] ??= { unseen: [], pending: [], summaryUnread: false };
+      session.summaryUnread ||= row.seenAt === null;
       if (row.result === 'pending' && !session.pending.includes(row.kind)) session.pending.push(row.kind);
     }
-    return { count: Object.values(cloudSessions).filter(session => session.unseen.length).length,
-      localCount: 0, localSessions: {}, cloudSessions };
+    return { count: Object.values(cloudSessions).filter(session => session.summaryUnread).length,
+      localCount: 0, localSessions: {}, cloudSessions, pagedSessionReceipts: true };
   }
   if (command.action === 'notice') {
     const item = uid === 'alice' ? noticeRows.find(row => row.id === command.id) : undefined;

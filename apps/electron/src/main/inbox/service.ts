@@ -79,6 +79,7 @@ const allowed = new Set([
   'notices',
   'notice',
   'notificationCount',
+  'notificationReceiptPage',
   'notificationItems',
   'notificationSeen',
   'notificationObserved',
@@ -1060,21 +1061,30 @@ export class InboxService {
         return { items: [...items, ...cloud.value.items], localIds: items.map(row => row.id),
           ...(cloud.offline ? { partialOffline: true } : {}) } as T;
       } else if (c.action === 'notificationCount') {
-        const cloud = await this.cloudResult<NotificationCount>(uid, epoch,
-          { action: 'notificationCount', includeSessions: true }, { count: 0 }).catch(async error => {
-          // The old strict schema returns this exact HTTP error for the optional field.
-          if (!(error instanceof Error && 'status' in error && error.status === 400 && error.message === 'INVALID_INPUT'))
-            throw error;
-          const legacy = await this.cloudResult<NotificationCount>(uid, epoch, { action: 'notificationCount' }, { count: 0 });
-          return { ...legacy, value: { ...legacy.value, legacyCount: !legacy.offline } };
+        type Tally = NotificationCount & { sessionSummaries?: Record<string, { unread: boolean; pending: string[] }> };
+        const read = (includeSessions?: true | 'summaryWithReceipts') => this.cloudResult<Tally>(uid, epoch,
+          { action: 'notificationCount', ...(includeSessions ? { includeSessions } : {}) }, { count: 0 });
+        const strictSchema = (error: unknown) => error instanceof Error && 'status' in error &&
+          error.status === 400 && error.message === 'INVALID_INPUT';
+        const cloud = await read('summaryWithReceipts').catch(async error => {
+          if (!strictSchema(error)) throw error;
+          return read(true).catch(async previousError => {
+            if (!strictSchema(previousError)) throw previousError;
+            const legacy = await read();
+            return { ...legacy, value: { ...legacy.value, legacyCount: !legacy.offline } };
+          });
         });
         this.check(uid, epoch);
         const snapshot = await this.notificationSnapshot(uid);
-        const cloudSessions = uid ? cloud.value.cloudSessions : {};
+        const summaries = cloud.value.sessionSummaries;
+        const cloudSessions: NotificationCount['cloudSessions'] = summaries
+          ? Object.fromEntries(Object.entries(summaries).map(([key, session]) =>
+            [key, { unseen: [], summaryUnread: session.unread, pending: session.pending }]))
+          : uid ? cloud.value.cloudSessions : {};
         const overlap = cloudSessions ? Object.entries(snapshot.localSessions)
-          .filter(([key, session]) => session.unread && cloudSessions[key]?.unseen.length).length : 0;
+          .filter(([key, session]) => session.unread && (cloudSessions[key]?.summaryUnread ?? cloudSessions[key]?.unseen.length)).length : 0;
         return { count: cloud.value.count + snapshot.localCount - overlap, localCount: snapshot.localCount,
-          localSessions: snapshot.localSessions, cloudSessions, ...(cloud.value.legacyCount ? { legacyCount: true } : {}), ...(cloud.offline ? { partialOffline: true } : {}) } as T;
+          localSessions: snapshot.localSessions, cloudSessions, ...(summaries ? { pagedSessionReceipts: true } : {}), ...(cloud.value.legacyCount ? { legacyCount: true } : {}), ...(cloud.offline ? { partialOffline: true } : {}) } as T;
       } else {
         if (c.after && (!validNoticeId(c.after.key) || !ordinal(c.after.lastActivityAt))) throw new Error('INVALID_INPUT');
         const cloud = await this.cloudResult<NotificationPage>(uid, epoch, c, { items: [], next: null });
@@ -1095,6 +1105,10 @@ export class InboxService {
     if (c.action === 'markAllReadSnapshot' || c.action === 'readBatchStatus')
       return (await this.snapshotBatch(uid, epoch, c)) as T;
     if (c.action === 'list') return (await this.list(uid, epoch, c)) as T;
+    if (c.action === 'notificationReceiptPage') {
+      if (!uid) throw new Error('SIGN_IN_REQUIRED');
+      return this.post<T>(uid, epoch, c);
+    }
     if (c.action === 'inboxItems') {
       if (!Array.isArray(c.keys) || c.keys.length < 1 || c.keys.length > INBOX_PAGE_SIZE ||
           c.keys.some(key => typeof key !== 'string' || !/^(assistant|service|team):[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$/u.test(key)))

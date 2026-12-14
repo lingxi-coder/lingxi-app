@@ -1,10 +1,10 @@
 import { INBOX_PAGE_SIZE } from './contracts.js';
 import type {
   InboxCommand, InboxCursor, InboxNotice, InboxRequest, NotificationBadgeChange, NotificationBadgeSnapshot,
-  NotificationCount, NotificationItems, NotificationMutation, NotificationMutationResult, NotificationPage,
+  NotificationCount, NotificationItems, NotificationMutation, NotificationMutationResult, NotificationPage, NotificationReceiptPage,
 } from './contracts.js';
 import {
-  browserNotificationStorage, type CachedNotification, type NotificationIntent, type NotificationStorage,
+  browserNotificationStorage, type CachedNotification, type NotificationIntent, type ReceiptPageIntent, type NotificationStorage,
 } from './notification-storage.js';
 
 export type { NotificationStorage } from './notification-storage.js';
@@ -24,7 +24,8 @@ const signedOut = (error: unknown) => [
 const seenKey = (id: string) => 'seen/' + id;
 const observedKey = (key: string, generation: number, messageId: string) => `observed/${key}/${generation}/${messageId}`;
 
-function commandFor(items: NotificationIntent[]): NotificationMutation {
+type ExactIntent = Exclude<NotificationIntent, ReceiptPageIntent>;
+function commandFor(items: ExactIntent[]): NotificationMutation {
   const first = items[0]!;
   if (first.action === 'notificationSeen') {
     return { action: first.action, ids: items.flatMap(item => item.action === first.action ? [item.noticeId] : []) };
@@ -33,7 +34,7 @@ function commandFor(items: NotificationIntent[]): NotificationMutation {
     messageIds: items.flatMap(item => item.action === first.action ? [item.messageId] : []) };
 }
 
-function sameCommand(a: NotificationIntent, b: NotificationIntent) {
+function sameCommand(a: ExactIntent, b: NotificationIntent): b is ExactIntent {
   return a.action === 'notificationSeen' ? b.action === a.action :
     b.action === a.action && a.key === b.key && a.generation === b.generation;
 }
@@ -75,6 +76,7 @@ export class NotificationsController {
   private epoch = 0;
   private cloudCount = 0;
   private legacyCount = false;
+  private pagedSessionReceipts = false;
   private localCount = 0;
   private localSessions?: NotificationCount['localSessions'];
   private cloudSessions?: NotificationCount['cloudSessions'];
@@ -139,7 +141,7 @@ export class NotificationsController {
       const sessions = this.localSessions && { ...this.localSessions };
       if (sessions) for (const [key, cloud] of Object.entries(this.cloudSessions ?? {})) {
         const local = sessions[key];
-        const unread = cloud.unseen.some(({ key: id }) => !this.pending.has(seenKey(id)) && !this.confirming.has(id));
+        const unread = cloud.summaryUnread ?? cloud.unseen.some(({ key: id }) => !this.pending.has(seenKey(id)) && !this.confirming.has(id));
         sessions[key] = {
           unread: !!local?.unread || unread,
           pending: [...new Set([...(local?.pending ?? []), ...cloud.pending])],
@@ -170,7 +172,7 @@ export class NotificationsController {
     const epoch = this.epoch;
     return this.storage.cache(this.uid, { upsert, remove, metadata: {
       next: this.next, paged: this.paged,
-      legacyCount: this.legacyCount, cloudCount: this.cloudCount, localCount: this.localCount, localSessions: this.localSessions, cloudSessions: this.cloudSessions, countAt: this.countAt, revisions: this.revisions,
+      pagedSessionReceipts: this.pagedSessionReceipts, legacyCount: this.legacyCount, cloudCount: this.cloudCount, localCount: this.localCount, localSessions: this.localSessions, cloudSessions: this.cloudSessions, countAt: this.countAt, revisions: this.revisions,
       countUnverifiedIds: this.countUnverified.size ? [...this.countUnverified] : undefined,
       confirmingIds: this.confirming.size ? [...this.confirming.keys()] : undefined,
       invalidated: this.invalidated.size
@@ -238,6 +240,7 @@ export class NotificationsController {
           this.countAt = cache.countAt;
           this.cloudSessions = cache.cloudSessions;
           this.legacyCount = !!cache.legacyCount;
+          this.pagedSessionReceipts = !!cache.pagedSessionReceipts;
           this.cloudCount = !this.localPage || this.legacyCount || this.cloudSessions ? cache.cloudCount : 0;
         }
         this.localCount = cache.localCount;
@@ -329,6 +332,7 @@ export class NotificationsController {
       this.revisions = undefined;
       this.cloudCount = this.localCount = this.countAt = 0;
       this.legacyCount = false;
+      this.pagedSessionReceipts = false;
       this.localSessions = this.cloudSessions = undefined;
       this.next = this.localNext = undefined;
       this.paged = false;
@@ -460,10 +464,13 @@ export class NotificationsController {
 
   private setCount(value: NotificationCount) {
     const local = value.localCount ?? 0;
-    if (value.legacyCount || value.cloudSessions) this.legacyCount = !!value.legacyCount;
+    if (value.legacyCount || value.cloudSessions) {
+      this.legacyCount = !!value.legacyCount;
+      this.pagedSessionReceipts = !!value.pagedSessionReceipts;
+    }
     const sessions = this.legacyCount ? undefined : value.cloudSessions ?? this.cloudSessions;
     const localSessions = this.legacyCount ? undefined : value.localSessions;
-    const cloud = sessions ? Object.values(sessions).filter(session => session.unseen.length).length
+    const cloud = sessions ? Object.values(sessions).filter(session => session.summaryUnread ?? session.unseen.length).length
       : this.localPage && !this.legacyCount ? 0 : value.partialOffline ? this.cloudCount : Math.max(0, value.count - local);
     const changed = local !== this.localCount || cloud !== this.cloudCount ||
       localSessions !== this.localSessions || sessions !== this.cloudSessions;
@@ -658,6 +665,19 @@ export class NotificationsController {
     return [...ids].filter(id => !this.pending.has(seenKey(id)));
   }
 
+  private async receiptPage(intent: ReceiptPageIntent) {
+    const { id: _id, ...command } = intent;
+    const result = await this.send<NotificationReceiptPage>(command);
+    if (!Array.isArray(result?.ids) || result.ids.length > INBOX_PAGE_SIZE ||
+        !result.ids.every(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)) ||
+        !(result.next === null || (typeof result.next === 'string' && /^[a-f0-9]{64}$/.test(result.next) &&
+          (!intent.after || result.next > intent.after)))) throw new Error('NOTIFICATION_ACK_INVALID');
+    const next: ReceiptPageIntent | undefined = result.next === null ? undefined : {
+      ...intent, after: result.next, id: `session/${intent.key}/${intent.generation}/${intent.through.lastActivityAt}/${intent.through.key}/${result.next}`,
+    };
+    return { ids: result.ids, next };
+  }
+
   async open(id: string, includeRoute = false, isCurrent = () => true): Promise<OpenedNotification> {
     await this.start();
     const epoch = this.epoch, sequence = this.sequence;
@@ -693,13 +713,31 @@ export class NotificationsController {
       this.verifyOpen(id, epoch, isCurrent);
       if (!item) throw new Error('NOTICE_MISSING');
       const ids = this.readNoticeIds(item);
-      if (ids.length) {
+      const range: ReceiptPageIntent | undefined = this.pagedSessionReceipts && !item.offerId ? {
+        id: `session/${item.key}/${item.generation}/${item.lastActivityAt}/${item.id}`, action: 'notificationReceiptPage',
+        key: item.key, generation: item.generation, through: { lastActivityAt: item.lastActivityAt, key: item.id },
+      } : undefined;
+      if (ids.length || range) {
         try {
-          await this.admit(ids.map(noticeId => ({ id: seenKey(noticeId), action: 'notificationSeen', noticeId })));
+          const intents: NotificationIntent[] = ids.map(noticeId => ({ id: seenKey(noticeId), action: 'notificationSeen', noticeId }));
+          if (range) intents.push(range);
+          await this.admit(intents);
         } catch (error) {
           this.verifyOpen(id, epoch, isCurrent);
           // The online receipt can still be committed before opening if local storage is disabled.
           if (!verified) throw error;
+          let cursor = range;
+          while (cursor) {
+            const page = await this.receiptPage(cursor);
+            this.verifyOpen(id, epoch, isCurrent);
+            if (page.ids.length) {
+              const result = await this.send<NotificationMutationResult>({ action: 'notificationSeen', ids: page.ids });
+              this.verifyOpen(id, epoch, isCurrent);
+              const expected = new Set(page.ids);
+              await this.applyReceipts(this.seenReceipts(result, expected), expected);
+            }
+            cursor = page.next;
+          }
           for (let start = 0; start < ids.length; start += INBOX_PAGE_SIZE) {
             const batch = ids.slice(start, start + INBOX_PAGE_SIZE);
             const result = await this.send<NotificationMutationResult>({ action: 'notificationSeen', ids: batch });
@@ -825,7 +863,20 @@ export class NotificationsController {
           if (this.pending.size) { this.pending.clear(); this.projection = undefined; }
           break;
         }
-        const batch = items.filter(item => sameCommand(first, item));
+        if (first.action === 'notificationReceiptPage') {
+          // Persist exact receipts and continuation before acknowledging this page.
+          // Replaying after a crash upserts the same account-scoped intent IDs.
+          const { ids, next } = await this.receiptPage(first);
+          if (this.closed) break;
+          const intents: NotificationIntent[] = ids.map(noticeId => ({ id: seenKey(noticeId), action: 'notificationSeen', noticeId }));
+          if (next) intents.push(next);
+          await this.admit(intents);
+          await this.storage.finish(this.uid, this.owner, [first.id]);
+          this.pending.delete(first.id);
+          completed = true;
+          continue;
+        }
+        const batch = items.filter((item): item is ExactIntent => sameCommand(first, item));
         const consumed = new Set(batch.map(item => item.id));
         const expected = new Set(first.action === 'notificationSeen' ? batch.flatMap(item =>
           item.action === 'notificationSeen' ? [item.noticeId] : []) : []);

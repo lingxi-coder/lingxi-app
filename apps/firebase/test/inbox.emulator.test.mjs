@@ -2801,3 +2801,117 @@ test('archived muted rows remain discoverable via unread and attention without u
   assert.equal(row.notificationMode, 'none');
   assert.equal(row.pendingActionCount, 1);
 });
+
+// Emulator-only proof for accounts containing one Assistant session and only input notices.
+// Existing writers atomically touch a notificationBadges shard on each notice mutation.
+// Capture every shard's update time (including newly created shards), never just the count.
+test('opt-in single Assistant session projection agrees with exact counts and fences mutations', {
+  ...options, skip: options.skip || process.env.INBOX_PROJECTION_PROBE !== '1',
+}, async () => {
+  const { runNotificationTransaction, prepareNotifications, isNotification } = await import('../src/notifications.mjs');
+  const account = db.doc('users/me'), notices = account.collection('inboxNotices');
+  const projection = account.collection('probeSessionSummaries').doc('assistant:capacity:room');
+  const source = { sourceId: 'capacity', sourceSecret: 'z'.repeat(40) };
+  const session = projection.id;
+  await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
+  await store.execute('me', { action: 'assistantPublish', ...source, conversationId: 'room', generation: 1,
+    baseline: 0, sourceCursor: 0, previewKind: null, state: 'waiting_for_input', sourceRevision: 1,
+    pendingActionRevision: 1, pendingActionCount: 1, pendingActions: [{ id: 'd'.repeat(64), kind: 'input' }],
+    pendingActionAt: now, lastActivityAt: now });
+  const seed = (await notices.limit(1).get()).docs[0].data();
+  const supports = v => isNotification(v) && v.key === session && v.kind === 'input';
+  const witness = v => supports(v) && v.seenAt === null && v.result === 'pending' && v.lastActivityAt !== undefined;
+  async function stamps(tx) {
+    const snapshot = await tx.get(account.collection('notificationBadges').select('revision').limit(17));
+    if (snapshot.size > 16 || snapshot.docs.some(d => !/^(?:[0-9]|1[0-5])$/.test(d.id))) return null;
+    return JSON.stringify(snapshot.docs.map(d => [d.id, d.updateTime.seconds, d.updateTime.nanoseconds]));
+  }
+  // Cold certification is deliberately explicit and linear. Never initialize on a count read.
+  async function certify() {
+    return db.runTransaction(async tx => {
+      const docs = await tx.get(notices);
+      const proof = docs.docs.find(d => witness(d.data()));
+      const versions = await stamps(tx);
+      if (!versions || !proof || !docs.docs.every(d => supports(d.data()))) return false;
+      tx.set(projection, { version: 1, complete: true, key: session, versions, witnessId: proof.id });
+      return true;
+    });
+  }
+  async function tally() {
+    return db.runTransaction(async native => {
+      let docs = 0, calls = 0;
+      const tx = {
+        async get(ref) {
+          calls++;
+          const snap = await native.get(ref);
+          docs += snap.size ?? 1;
+          return snap;
+        },
+        async getAll(...refs) { calls++; docs += refs.length; return native.getAll(...refs); },
+      };
+      const summary = (await tx.get(projection)).data();
+      if (summary?.version === 1 && summary.complete === true && summary.key === session &&
+          /^[a-f0-9]{64}$/.test(summary.witnessId) && typeof summary.versions === 'string' &&
+          summary.versions === await stamps(tx)) {
+        const proof = await tx.get(notices.doc(summary.witnessId));
+        const failures = await tx.get(account.collection('inbox').where('attentionKind', '==', 'failure').limit(1));
+        if (proof.exists && witness(proof.data()) && failures.empty && await store.notificationAccess(tx, 'me', proof)) {
+          return { path: 'fast', docs, calls, result: { count: 1, sessionSummaries: {
+            [session]: { unread: true, pending: ['input'] },
+          } } };
+        }
+      }
+      const result = await store.notificationSessions(tx, 'me', account, 'summaryWithReceipts');
+      return { path: 'exact', docs, calls, result };
+    }, { readOnly: true });
+  }
+  async function check(path) {
+    const actual = await tally();
+    const exact = await measureSessionTally(account, 'summaryWithReceipts');
+    assert.equal(actual.path, path);
+    assert.deepEqual(actual.result, exact.result);
+    return { docs: actual.docs, calls: actual.calls, exactDocs: exact.queryDocs + exact.aclDocs, bytes: exact.bytes };
+  }
+  async function append(start, end) {
+    const events = Array.from({ length: end - start }, (_, i) => ({
+      ...seed, id: (start + i).toString(16).padStart(64, '0'),
+    }));
+    await runNotificationTransaction(db, async tx => {
+      const write = await prepareNotifications(tx, account, events, now, 0);
+      write();
+    });
+  }
+  await check('exact'); // Existing nonempty account without initialization.
+  let size = 1;
+  for (const retained of [32, 256, 1024]) {
+    while (size < retained) {
+      const end = Math.min(size + 100, retained);
+      await append(size, end);
+      size = end;
+    }
+    await check('exact');
+    assert.ok(await certify());
+    const stats = await check('fast');
+    assert.equal(stats.docs, 5);
+    console.log(JSON.stringify({ axis: 'singleSessionProjection', retained, ...stats }));
+  }
+  await Promise.all([append(1024, 1025), append(1024, 1026)]);
+  assert.equal((await notices.count().get()).data().count, 1026);
+  await check('exact');
+  assert.ok(await certify());
+  await append(1024, 1026); // Admitted receipt replay must not dirty the projection.
+  await check('fast');
+  const proofId = (await projection.get()).data().witnessId;
+  await store.execute('me', { action: 'notificationSeen', ids: [proofId] });
+  await check('exact');
+  assert.ok(await certify());
+  await projection.update({ complete: false });
+  await check('exact');
+  assert.ok(await certify());
+  now += 31 * 86400000;
+  await check('exact'); // Time-dependent eligibility changes without a shard write.
+  now -= 31 * 86400000;
+  await store.execute('me', { action: 'assistantSource', ...source, enabled: false, consentRevision: 2 });
+  await check('exact');
+  assert.equal((await tally()).result.count, 0);
+});

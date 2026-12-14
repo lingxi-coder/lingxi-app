@@ -1520,46 +1520,51 @@ test('measure exact session count capacity on retained unread pending notices', 
   }
 });
 
-test('measure summary capacity as authorized session count grows with a fixed total backlog', {
-  ...options, skip: options.skip || process.env.INBOX_CAPACITY !== '1',
-}, async () => {
-  const source = { sourceId: 'capacity', sourceSecret: 'z'.repeat(40) };
-  await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
-  const account = db.doc('users/me'), notices = account.collection('inboxNotices');
-  const keyFor = n => 'assistant:capacity:room' + n;
-  let active = 0, seed, originalId;
-  const retained = 256;
-  for (const sessions of [1, 4, 16, 64]) {
-    while (active < sessions) {
-      const n = active++;
-      await store.execute('me', { action: 'assistantPublish', ...source, conversationId: 'room' + n, generation: 1,
-        baseline: 0, sourceCursor: 0, previewKind: null, sourceRevision: 1, lastActivityAt: now,
-        ...(n === 0 ? { state: 'waiting_for_input', pendingActionRevision: 1, pendingActionCount: 1,
-          pendingActions: [{ id: 'd'.repeat(64), kind: 'input' }], pendingActionAt: now } : { state: 'idle', pendingActionCount: 0 }) });
+for (const fixedTotal of [true, false]) {
+  const axis = fixedTotal ? 'authorizedSessions' : 'fixedPerSession';
+  test(`measure summary capacity as authorized session count grows: ${axis}`, {
+    ...options, skip: options.skip || process.env.INBOX_CAPACITY !== '1',
+  }, async () => {
+    const source = { sourceId: 'capacity', sourceSecret: 'z'.repeat(40) };
+    await store.execute('me', { action: 'assistantSource', ...source, enabled: true });
+    const account = db.doc('users/me'), notices = account.collection('inboxNotices');
+    const keyFor = n => 'assistant:capacity:room' + n;
+    let active = 0, seed, originalId;
+    for (const sessions of [1, 4, 16, 64]) {
+      const retained = fixedTotal ? 256 : 32 * sessions;
+      while (active < sessions) {
+        const n = active++;
+        await store.execute('me', { action: 'assistantPublish', ...source, conversationId: 'room' + n, generation: 1,
+          baseline: 0, sourceCursor: 0, previewKind: null, sourceRevision: 1, lastActivityAt: now,
+          ...(n === 0 ? { state: 'waiting_for_input', pendingActionRevision: 1, pendingActionCount: 1,
+            pendingActions: [{ id: 'd'.repeat(64), kind: 'input' }], pendingActionAt: now } : { state: 'idle', pendingActionCount: 0 }) });
+      }
+      if (!seed) {
+        const first = (await notices.get()).docs;
+        assert.equal(first.length, 1);
+        seed = first[0].data();
+        originalId = first[0].id;
+      }
+      for (let start = 0; start < retained; start += 250) {
+        const batch = db.batch();
+        for (let i = start; i < Math.min(start + 250, retained); i++) {
+          const id = i === 0 ? originalId : i.toString(16).padStart(64, '0');
+          batch.set(notices.doc(id), { ...seed, key: keyFor(i % sessions) });
+        }
+        await batch.commit();
+      }
+      const expected = Object.fromEntries(Array.from({ length: sessions }, (_, i) =>
+        [keyFor(i), { unread: true, pending: ['input'] }]));
+      const { result, queryDocs, largestPage, aclDocs, bytes, elapsedMs } = await measureSessionTally(account, 'summaryWithReceipts');
+      assert.deepEqual(result, { count: sessions, sessionSummaries: expected });
+      assert.equal(queryDocs, retained);
+      assert.equal(aclDocs, sessions + 1); // Shared binding plus one conversation checkpoint per session.
+      assert.ok(largestPage <= 50);
+      console.log(JSON.stringify({ axis, retained, sessions, queryDocs, largestPage,
+        aclDocs, count: result.count, bytes, elapsedMs }));
     }
-    if (!seed) {
-      const first = (await notices.get()).docs;
-      assert.equal(first.length, 1);
-      seed = first[0].data();
-      originalId = first[0].id;
-    }
-    const batch = db.batch();
-    for (let i = 0; i < retained; i++) {
-      const id = i === 0 ? originalId : i.toString(16).padStart(64, '0');
-      batch.set(notices.doc(id), { ...seed, key: keyFor(i % sessions) });
-    }
-    await batch.commit();
-    const expected = Object.fromEntries(Array.from({ length: sessions }, (_, i) =>
-      [keyFor(i), { unread: true, pending: ['input'] }]));
-    const { result, queryDocs, largestPage, aclDocs, bytes, elapsedMs } = await measureSessionTally(account, 'summaryWithReceipts');
-    assert.deepEqual(result, { count: sessions, sessionSummaries: expected });
-    assert.equal(queryDocs, retained);
-    assert.equal(aclDocs, sessions + 1); // Shared binding plus one conversation checkpoint per session.
-    assert.ok(largestPage <= 50);
-    console.log(JSON.stringify({ axis: 'authorizedSessions', retained, sessions, queryDocs, largestPage,
-      aclDocs, count: result.count, bytes, elapsedMs }));
-  }
-});
+  });
+}
 
 test('an incomplete Assistant action sidecar preserves pending history, and an exact replay repairs only an unconfirmed revision', options, async () => {
   const source = { sourceId: 'action_sidecar', sourceSecret: 'a'.repeat(40) };

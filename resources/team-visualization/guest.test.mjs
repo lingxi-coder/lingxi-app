@@ -17,7 +17,8 @@ function mount(html = '<div id="root"></div>', scripts = {}) {
   surface.initialize({ aliases: ['stock'], scripts, html, theme: { mode: 'light' },
     state: { version: 1, modelContent: null, privateContent: null } });
   surface.start();
-  return { env, surface, requests, api: env.lingxi, loads: () => loads };
+  const { lingxi: api } = env;
+  return { env, surface, requests, api, loads: () => loads };
 }
 
 test('D3 is lazy, shared and available through computed names in attachment scripts', () => {

@@ -189,11 +189,11 @@ export function TeamSidebar({ workspace, snapshot, renderAvatar, onOpenSettings,
       {status.action ? <button type="button" className="tw-link" onClick={() => status.action === 'refresh' ? void workspace.refresh() : workspace.reconnect()}>{status.action === 'refresh' ? t('common_retry') : t('teams_reconnect')}</button> : null}
     </div> : null}
 
-    {snapshot.teamPreview && snapshot.loadError ? <div className="tw-empty">
+    {!snapshot.conversations.length && snapshot.teamPreview && snapshot.loadError ? <div className="tw-empty">
         <p>{t('tw_sidebar_refresh_failed')}</p>
         <button type="button" onClick={() => void workspace.refresh()}>{t('common_retry')}</button>
       </div>
-      : !loading && !snapshot.teams.length ? <div className="tw-empty">
+      : !loading && !snapshot.teams.length && !snapshot.conversations.length ? <div className="tw-empty">
         <h2>{t('tw_sidebar_welcome')}</h2>
         <p>{snapshot.loadError ? t('teams_load_failed') : t('tw_sidebar_empty_hint')}</p>
         <div className="tw-empty-actions">

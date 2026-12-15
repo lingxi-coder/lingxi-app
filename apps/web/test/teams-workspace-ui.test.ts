@@ -466,6 +466,10 @@ test('sidebar: a long list shows its first fifty rows and "Show more", and alway
   assert.equal(rows().length, 50); assert.deepEqual([rows()[0], rows()[49]], ['c-00', 'c-49'], 'newest first');
   assert.match(html(sidebar(workspace, snapshot())), />Show 10 more</);
   assert.doesNotMatch(html(sidebar(workspace, { ...snapshot(), loading: true, teams: [] })), /Show 10 more|data-row=/);
+  const preview = { ...snapshot(), loading: true, teams: [], team: undefined, detail: null,
+    teamPreview: { teams: [{ id: 'team-aaaa', name: 'Acme', generation: 1 }], selectedTeamId: 'team-aaaa' } };
+  assert.match(html(sidebar(workspace, preview)), /data-row="c-00"/);
+  assert.doesNotMatch(html(sidebar(workspace, preview)), /aria-label="New channel"/);
   workspace.selectConversation('c-59'); await until(() => snapshot().selectedConversationId === 'c-59', 'selection');
   assert.equal(rows().length, 60, 'the open conversation is never hidden behind "Show more"'); assert.doesNotMatch(html(sidebar(workspace, snapshot())), /Show \d+ more/);
 });

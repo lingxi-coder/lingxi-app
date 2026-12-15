@@ -265,22 +265,18 @@ export class TeamsService {
     const opening = (async () => {
       await previousOperation;
       if (epoch !== this.epoch) throw new Error('INVALID_SESSION');
-      let customToken: string | undefined;
-      try {
-        const credential = await this.request<{ uid: string; customToken: string }>('/session', {});
-        if (credential.uid !== uid) throw new Error('INVALID_SESSION');
-        customToken = credential.customToken;
-      } catch (error) {
-        if (error instanceof TeamsApiError && error.status < 500 || error instanceof Error && ['INVALID_SESSION', 'SIGN_IN_REQUIRED'].includes(error.message)) throw error;
-        // A previously authenticated UID-private SDK session can still serve its cache.
-      }
-      this.syncAccount();
-      if (epoch !== this.epoch || uid !== this.uid) throw new Error('INVALID_SESSION');
       const { openTeamsMessageSession } = await import('./messageWindow.js');
-      const session = await openTeamsMessageSession({ config: this.config, uid, customToken, emulator: this.emulator, memoryOnly: this.memoryOnlyMessages }, () => {
+      if (epoch !== this.epoch) throw new Error('INVALID_SESSION');
+      const session = await openTeamsMessageSession({ config: this.config, uid, emulator: this.emulator, memoryOnly: this.memoryOnlyMessages }, () => {
         if (epoch !== this.epoch) return;
         this.dataSession = undefined;
         for (const [key, stop] of this.stops) if (key.startsWith('ui:')) { stop(); this.stops.delete(key); }
+      }, async () => {
+        // The isolated renderer asks only if its persisted Firebase identity cannot be restored.
+        if (epoch !== this.epoch || uid !== this.uid) throw new Error('INVALID_SESSION');
+        const credential = await this.request<{ uid: string; customToken: string }>('/session', {});
+        if (epoch !== this.epoch || credential.uid !== uid) throw new Error('INVALID_SESSION');
+        return credential.customToken;
       });
       if (epoch !== this.epoch) { await session.close(true); throw new Error('INVALID_SESSION'); }
       this.dataSession = session; return session;

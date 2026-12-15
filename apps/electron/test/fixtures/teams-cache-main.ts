@@ -23,7 +23,7 @@ try {
   const receive = (value: MessageSnapshot) => { if (value.kind === 'messages') view = applyMessageSnapshot(view, value); snapshots.push(value); };
   function latest(): Extract<MessageSnapshot, { kind: 'messages' }> | undefined { const last = snapshots.filter((value): value is Extract<MessageSnapshot, { kind: 'messages' }> => value.kind === 'messages').at(-1); return last ? { ...last, messages: view.threads[fixture.conversationId]?.messages ?? [] } : undefined; }
   async function until(predicate: () => boolean): Promise<void> { const end = Date.now() + 30000; while (!predicate()) { if (Date.now() >= end) throw new Error('Desktop SDK cache timed out'); await new Promise(resolve => setTimeout(resolve, 20)); } }
-  session = await openTeamsMessageSession(options);
+  session = await openTeamsMessageSession({ ...options, customToken: undefined }, undefined, async () => fixture.customToken);
   session.watch('warm', scope, fixture.conversationId, receive);
   await until(() => latest()?.messages.length === 125 && latest()?.fromCache === false); checks.push('warm-server-snapshot');
   let window = BrowserWindow.getAllWindows()[0]!;
@@ -33,7 +33,8 @@ try {
   await session.close(); snapshots.length = 0;
   assert.equal(partition.listenerCount('will-download'), 0);
   await partition.closeAllConnections();
-  session = await openTeamsMessageSession({ ...options, customToken: undefined });
+  session = await openTeamsMessageSession({ ...options, customToken: undefined }, undefined,
+    async () => { throw new Error('A restored SDK identity must not wait for /session'); });
   assert.equal(partition.listenerCount('will-download'), 1);
   session.watch('cold', scope, fixture.conversationId, receive);
   await until(() => latest()?.messages.length === 125 && latest()?.fromCache === true); checks.push('disk-cache-offline-reopen');

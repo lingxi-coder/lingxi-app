@@ -8,12 +8,13 @@ import type { TeamsFirestoreOptions } from '../main/teams/firestore.js';
 import type { MessageScope } from '../../../../packages/teams/messages.js';
 import { createChatSourceReader, type ChatReadRequest } from '../../../../packages/teams/chat-source.js';
 
-type SessionOptions = Omit<TeamsFirestoreOptions, 'customToken'> & { customToken?: string; memoryOnly?: boolean };
+type SessionOptions = Omit<TeamsFirestoreOptions, 'customToken'> & { customToken?: string; memoryOnly?: boolean; canRequestToken?: boolean };
 
 window.addEventListener('message', function receive(event: MessageEvent): void {
   if (event.source !== window || event.data !== 'lingxi:teams:data-port' || event.ports.length !== 1) return;
   window.removeEventListener('message', receive);
   const port = event.ports[0]!;
+  let provideToken: ((token: string) => void) | undefined;
   let session: Awaited<ReturnType<typeof open>> | undefined;
   let reader: ReturnType<typeof createChatSourceReader> | undefined;
   let history: ReturnType<typeof createDesktopHistoryReader> | undefined;
@@ -34,12 +35,24 @@ window.addEventListener('message', function receive(event: MessageEvent): void {
     }
     try {
       await auth.authStateReady();
-      if (options.customToken) await signInWithCustomToken(auth, options.customToken);
+      let token = options.customToken;
+      if (!token && options.canRequestToken && auth.currentUser?.uid !== options.uid) {
+        token = await new Promise<string>(resolve => {
+          provideToken = resolve;
+          port.postMessage({ type: 'need-token' });
+        });
+      }
+      if (token) await signInWithCustomToken(auth, token);
       if (auth.currentUser?.uid !== options.uid) throw new Error('INVALID_SESSION');
       return { app, db, auth, uid: options.uid };
     } catch (error) { await terminate(db); await deleteApp(app); throw error; }
   }
-  async function handle(message: { type: string; id: string; options: SessionOptions; scope: MessageScope; conversationId: string; prefetch?: boolean; postId?: string; clearAuthentication?: boolean; beforeSeq?:number; request?: ChatReadRequest }): Promise<void> {
+  async function handle(message: { type: string; customToken?: string; id: string; options: SessionOptions; scope: MessageScope; conversationId: string; prefetch?: boolean; postId?: string; clearAuthentication?: boolean; beforeSeq?:number; request?: ChatReadRequest }): Promise<void> {
+    if (message.type === 'token' && provideToken && message.customToken) {
+      provideToken(message.customToken);
+      provideToken = undefined;
+      return;
+    }
     if (message.type === 'open') {
       session = await open(message.options);
       const current = session;

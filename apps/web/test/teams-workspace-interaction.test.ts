@@ -876,6 +876,34 @@ scenario('the DM checks peer receipts only when it can display the outgoing deli
 
 // ── Sidebar ──
 
+scenario('sidebar: a cached conversation opens before the team list responds', async context => {
+  withDom(context);
+  const fake = new FakeTeams();
+  fake.list = () => new Promise(() => {});
+  fake.conversations.set('team-aaaa', [conversation('chan-general', { title: 'general', lastSeq: 1 })]);
+  fake.threads.set('chan-general', [message(1, { text: 'Cached body' })]);
+  const deliver = fake.deliver.bind(fake);
+  fake.deliver = watch => deliver(watch, true);
+  const workspace = new TeamsWorkspace(fake.api, uid, {
+    storage: memoryStorage, environment: new EventTarget(),
+    listCache: {
+      read: () => ({ teams: [{ id: 'team-aaaa', name: 'Acme', generation: 1 }], selectedTeamId: 'team-aaaa' }),
+      save() {}, clear() {}, select() {},
+    },
+  });
+  context.after(() => workspace.close());
+  const view = conversationView(workspace);
+  const page = await mount(workspace, snapshot => createElement(Fragment, null,
+    createElement(TeamSidebar, { workspace, snapshot, locale: 'en' }), view(snapshot)));
+  context.after(() => page.unmount());
+  const row = () => page.find(node => node.props['data-row'] === 'chan-general')[0];
+  await page.click(row());
+  assert.equal(row().props['aria-current'], 'page');
+  assert.match(page.text(), /Cached body/);
+  assert.equal(workspace.getSnapshot().loading, true);
+  assert.equal(workspace.getSnapshot().team, undefined);
+});
+
 scenario('sidebar: choosing a row opens it, the team menu switches teams, the row menu marks read', async context => {
   const { fake, workspace, snapshot } = await open(context);
   const chosen: string[] = [];

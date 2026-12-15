@@ -192,7 +192,7 @@ function previewStorage() {
     setItem: (key: string, value: string) => { records.set(key, value); }, removeItem: (key: string) => { records.delete(key); } };
 }
 
-test('a warm switcher remembers the selected name, with no permission or conversation data until the list confirms it', async context => {
+test('a warm switcher starts the scoped Firestore watch without restoring team permissions', async context => {
   const storage = previewStorage();
   const cache = teamListCache('local', uid, storage);
   const first = workspaceFixture(undefined, { listCache: cache });
@@ -200,7 +200,7 @@ test('a warm switcher remembers the selected name, with no permission or convers
   first.workspace.selectTeam('team-bbbb');
   first.workspace.close();
   const raw = [...storage.records.values()][0]!;
-  assert.doesNotMatch(raw, /role|duties|generation|members|messages|invite|conversations/);
+  assert.doesNotMatch(raw, /role|duties|members|messages|invite|conversations/);
   let finish!: () => void;
   const second = workspaceFixture(fake => {
     fake.list = () => new Promise(resolve => { finish = () => resolve({ teams: fake.teams }); });
@@ -209,16 +209,56 @@ test('a warm switcher remembers the selected name, with no permission or convers
   assert.equal(second.snapshot().teamPreview?.selectedTeamId, 'team-bbbb');
   assert.deepEqual(second.snapshot().teams, []);
   assert.equal(second.snapshot().team, undefined);
-  assert.equal(second.snapshot().messaging, undefined);
+  assert.deepEqual(second.snapshot().messaging?.scope, { teamId: 'team-bbbb', generation: 2 });
   assert.deepEqual(second.fake.detailCalls, []);
   second.workspace.selectTeam('team-aaaa');
   assert.equal(second.snapshot().teamPreview?.selectedTeamId, 'team-aaaa');
-  assert.equal(second.fake.watches.length, 0);
+  assert.equal(second.fake.watches[0]?.open, false);
+  assert.equal(second.fake.watches.at(-1)?.scope.teamId, 'team-aaaa');
   finish();
   await until(() => !!second.snapshot().detail);
   assert.equal(second.snapshot().selectedTeamId, 'team-aaaa');
   assert.equal(second.snapshot().teamPreview, undefined);
   assert.deepEqual(second.fake.detailCalls, ['team-aaaa']);
+});
+
+test('cached rows and selected messages are usable while HTTP is pending, then refresh in place', async context => {
+  const cache = teamListCache('demo', uid, previewStorage());
+  cache.save([team('team-aaaa')], 'team-aaaa');
+  let finish!: () => void;
+  const { workspace, snapshot, fake } = workspaceFixture(value => {
+    value.list = () => new Promise(resolve => { finish = () => resolve({ teams: value.teams }); });
+    const deliver = value.deliver.bind(value);
+    value.deliver = watch => deliver(watch, true);
+  }, { listCache: cache });
+  context.after(() => workspace.close());
+  await until(() => snapshot().conversations.length === 2);
+  assert.equal(snapshot().loading, true);
+  assert.equal(snapshot().team, undefined);
+  workspace.selectConversation('chan-a');
+  await until(() => snapshot().messages.length === 5);
+  const model = snapshot().messaging;
+  const active = fake.watches.at(-1)!;
+  finish();
+  await until(() => !!snapshot().detail);
+  assert.equal(snapshot().messaging, model);
+  assert.equal(active.open, true);
+  assert.equal(snapshot().selectedConversationId, 'chan-a');
+  active.next({ ...active.scope, uid, kind: 'directory', conversations: [], fromCache: false });
+  assert.equal(snapshot().conversations.length, 0);
+});
+
+test('a different membership generation replaces the preview listener and rejects late cache results', async context => {
+  const cache = teamListCache('demo', uid, previewStorage());
+  cache.save([team('team-aaaa', { generation: 7 })], 'team-aaaa');
+  const { workspace, snapshot, fake } = workspaceFixture(undefined, { listCache: cache });
+  context.after(() => workspace.close());
+  const old = fake.watches[0]!;
+  await until(() => !!snapshot().detail);
+  assert.equal(old.open, false);
+  assert.equal(snapshot().messaging?.scope.generation, 1);
+  old.next({ ...old.scope, uid, kind: 'directory', conversations: [conversation('obsolete')], fromCache: true });
+  assert.equal(snapshot().conversations.some(row => row.id === 'obsolete'), false);
 });
 
 test('expiry, corrupt storage, account changes and unavailable storage cannot restore private names', () => {

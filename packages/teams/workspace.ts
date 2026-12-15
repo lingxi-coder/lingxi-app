@@ -474,9 +474,9 @@ export class TeamsWorkspace {
       if (saved) {
         this.initialTeamId ||= saved.selectedTeamId;
         if (saved.teams.some(team => team.id === this.initialTeamId)) {
-          this.teamPreview = { teams: saved.teams, selectedTeamId: this.initialTeamId };
+          this.openPreview(saved.teams, this.initialTeamId);
           if (saved.expiresAt) this.previewExpiry = setTimeout(() => {
-            this.teamPreview = undefined;
+            this.stopPreview();
             this.publish();
           }, Math.max(0, saved.expiresAt - Date.now()));
         }
@@ -539,7 +539,7 @@ export class TeamsWorkspace {
     catch { this.actionError = 'STORAGE_FAILED'; this.publish(); }
     finally { this.writingDraft = false; }
   };
-  private draftKey(conversationId: string): string { return teamDraftKey(this.uid, this.selection, this.messagingTeam?.generation ?? 0, conversationId); }
+  private draftKey(conversationId: string): string { return teamDraftKey(this.uid, this.selection, this.messaging?.scope.generation ?? 0, conversationId); }
 
   /** A delayed export or draft fill must still belong to this live membership. */
   isCurrentScope = (scope: MessageScope, authority: number): boolean => !this.closed && this.authority === authority
@@ -644,7 +644,8 @@ export class TeamsWorkspace {
     if (this.closed || this.pair) return;
     clearTimeout(this.timer);
     this.timer = undefined;
-    const request = ++this.epoch, teamId = this.selection;
+    const previewing = !!this.teamPreview;
+    const request = ++this.epoch, teamId = previewing ? '' : this.selection;
     const detailRequest = retainSelectedDetail ? this.detailEpoch : ++this.detailEpoch;
     if (!retainSelectedDetail) clearTimeout(this.detailTimer);
     this.refreshing++;
@@ -660,7 +661,7 @@ export class TeamsWorkspace {
       this.teamPreview = undefined;
       if (this.listError && this.loadError === this.listError) this.error = this.loadError = '';
       this.listError = '';
-      const previousSelection = this.selection;
+      const previousSelection = previewing ? '' : this.selection;
       const previousGeneration = this.messagingTeam?.generation;
       this.syncSelection();
       this.listCache?.save(this.teams, this.selection);
@@ -741,7 +742,7 @@ export class TeamsWorkspace {
     if (this.closed || id === this.selection) return;
     if (this.teamPreview?.teams.some(team => team.id === id)) {
       this.initialTeamId = id;
-      this.teamPreview = { ...this.teamPreview, selectedTeamId: id };
+      this.openPreview(this.teamPreview.teams, id);
       this.listCache?.select(id);
       this.publish();
       return;
@@ -847,7 +848,12 @@ export class TeamsWorkspace {
       return;
     }
     if (this.teams.some(team => team.id === teamId)) { this.selectTeam(teamId); return; }
-    if (!this.listed || this.teamPreview) this.initialTeamId = teamId;
+    if (this.teamPreview?.teams.some(team => team.id === teamId)) this.selectTeam(teamId);
+    else if (!this.listed || this.teamPreview) {
+      if (this.teamPreview) this.stopPreview();
+      this.initialTeamId = teamId;
+      this.publish();
+    }
   };
   /** Reconnect the selected team's listeners and retry pending commands. */
   reconnect = (): void => {
@@ -925,9 +931,28 @@ export class TeamsWorkspace {
 
   // ── Internals ──
 
+  private openPreview(teams: TeamListPreview['teams'], id: string): void {
+    this.stopPreview();
+    this.teamPreview = { teams, selectedTeamId: id };
+    const generation = teams.find(team => team.id === id)?.generation;
+    if (!generation) return;
+    // Start the normal membership-gated SDK listener alongside HTTP. No roles or roster are restored.
+    this.setSelection(id);
+    this.openMessaging({ id, generation });
+  }
+
+  private stopPreview(): void {
+    if (!this.teamPreview) return;
+    this.teamPreview = undefined;
+    if (!this.messagingTeam) {
+      this.closeMessaging();
+      this.setSelection('');
+    }
+  }
+
   private clearPreview(): void {
     clearTimeout(this.previewExpiry);
-    this.teamPreview = undefined;
+    this.stopPreview();
     this.listCache?.clear();
   }
 
@@ -1012,7 +1037,7 @@ export class TeamsWorkspace {
     this.initialTeamId = '';
     const summary = this.teams.find(team => team.id === this.selection);
     if (!summary) this.closeMessaging();
-    else if (this.messaging?.isClosed || this.messagingTeam?.id !== summary.id || this.messagingTeam.generation !== summary.generation) {
+    else if (this.messaging?.isClosed || this.messaging?.scope.teamId !== summary.id || this.messaging.scope.generation !== summary.generation) {
       if (this.detail?.team.generation !== summary.generation) {
         this.detail = null;
         this.directories.delete(summary.id);
@@ -1020,11 +1045,14 @@ export class TeamsWorkspace {
       }
       this.openMessaging(summary);
     }
-    else this.messagingTeam = summary;
+    else {
+      this.messagingTeam = summary;
+      if (!this.botCards) this.startBotCards(this.messaging.scope);
+    }
     this.reconcileWatchers();
   }
 
-  private openMessaging(team: TeamSummary): void {
+  private openMessaging(team: TeamSummary | Pick<TeamSummary, 'id' | 'generation'>): void {
     this.closeMessaging();
     const scope = { teamId: team.id, generation: team.generation };
     const account = this.accountOutbox?.attach(scope);
@@ -1045,25 +1073,31 @@ export class TeamsWorkspace {
       this.environment?.removeEventListener('online', online);
       this.environment?.removeEventListener('focus', focus);
     };
-    const botCards = new BotCards(this.api, scope, (bots, error = '', blocked = []) => {
-      if (this.botCards !== botCards) return;
-      this.bots = bots ?? EMPTY_BOTS; this.blockedBotIds = blocked; this.botsUnverified = !bots || !!error; this.botsError = error; this.botsLoaded = this.botsLoaded || !!bots; this.publish();
-    });
-    this.messaging = messaging; this.messagingTeam = team; this.botCards = botCards;
+    this.messaging = messaging;
+    this.messagingTeam = 'role' in team ? team : undefined;
     this.bots = EMPTY_BOTS; this.blockedBotIds = []; this.botsLoaded = false; this.botsUnverified = false; this.botsError = ''; this.actionError = '';
     void messaging.start().catch(() => { if (this.messaging === messaging) { this.actionError = 'STORAGE_FAILED'; this.publish(); } });
     const remembered = this.conversationByTeam.get(team.id);
     const admission = this.confirmedAdmissions.get(team.id);
     this.confirmedAdmissions.delete(team.id);
     if (remembered) messaging.select(remembered, admission?.id === remembered, admission?.generation);
+    if (this.messagingTeam) this.startBotCards(scope);
+  }
+
+  private startBotCards(scope: MessageScope): void {
+    const botCards = new BotCards(this.api, scope, (bots, error = '', blocked = []) => {
+      if (this.botCards !== botCards) return;
+      this.bots = bots ?? EMPTY_BOTS; this.blockedBotIds = blocked; this.botsUnverified = !bots || !!error; this.botsError = error; this.botsLoaded = this.botsLoaded || !!bots; this.publish();
+    });
+    this.botCards = botCards;
     void botCards.refresh();
   }
 
   private closeMessaging(): void {
     const model = this.messaging, team = this.messagingTeam;
-    if (model && team) {
-      this.unread.set(team.id, totalUnreadOf(model.state.conversations));
-      if (model.selected) this.conversationByTeam.set(team.id, model.selected);
+    if (model) {
+      if (team) this.unread.set(team.id, totalUnreadOf(model.state.conversations));
+      if (model.selected) this.conversationByTeam.set(model.scope.teamId, model.selected);
     }
     this.releaseMessaging?.();
     this.botCards?.close();

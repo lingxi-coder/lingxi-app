@@ -1,8 +1,8 @@
 import type { TeamSummary } from './index.js';
 
-/** Display names for the switcher only. Membership, roles and conversation data are never restored here. */
+/** The generation is a query hint only. Firestore independently verifies membership before publishing rows. */
 export interface TeamListPreview {
-  teams: Pick<TeamSummary, 'id' | 'name'>[];
+  teams: (Pick<TeamSummary, 'id' | 'name'> & { generation?: number })[];
   selectedTeamId: string;
 }
 
@@ -29,7 +29,8 @@ export function teamListCache(project: string, uid: string, storage: Pick<Storag
     for (const item of data.teams) {
       if (!validId(item?.id) || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 256
         || teams.some(team => team.id === item.id)) return;
-      teams.push({ id: item.id, name: item.name });
+      const generation = Number.isSafeInteger(item.generation) && item.generation > 0 ? item.generation : undefined;
+      teams.push({ id: item.id, name: item.name, generation });
     }
     if (!teams.some(team => team.id === data.selectedTeamId)) return;
     return { uid, savedAt: data.savedAt as number, selectedTeamId: data.selectedTeamId as string, teams };
@@ -51,7 +52,7 @@ export function teamListCache(project: string, uid: string, storage: Pick<Storag
     save(teams, selectedTeamId) {
       if (!teams.length || !selectedTeamId) { clear(); return; }
       try {
-        storage.setItem(key, JSON.stringify({ uid, savedAt: Date.now(), selectedTeamId, teams: teams.map(({ id, name }) => ({ id, name })) }));
+        storage.setItem(key, JSON.stringify({ uid, savedAt: Date.now(), selectedTeamId, teams: teams.map(({ id, name, generation }) => ({ id, name, generation })) }));
       } catch { clear(); }
     },
     select(id) {

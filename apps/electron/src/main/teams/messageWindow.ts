@@ -13,7 +13,7 @@ export interface TeamsMessageSession {
 }
 
 /** A UID-private, bundled data page owns the SDK cache/session; UI pages receive DTOs only. */
-export async function openTeamsMessageSession(options: Omit<TeamsFirestoreOptions, 'customToken'> & { customToken?: string; memoryOnly?: boolean }, onGone: () => void = () => {}): Promise<TeamsMessageSession> {
+export async function openTeamsMessageSession(options: Omit<TeamsFirestoreOptions, 'customToken'> & { customToken?: string; memoryOnly?: boolean }, onGone: () => void = () => {}, requestToken?: () => Promise<string>): Promise<TeamsMessageSession> {
   const identity = createHash('sha256').update(JSON.stringify([options.config.projectId, options.uid])).digest('hex');
   // This module is emitted into out/main/chunks; assets belong to the app root.
   const outputRoot = join(app.getAppPath(), 'out');
@@ -85,10 +85,17 @@ export async function openTeamsMessageSession(options: Omit<TeamsFirestoreOption
     if (closed || window.isDestroyed()) throw new Error('MESSAGE_LISTENER_FAILED');
     const channel = new MessageChannelMain(); port = channel.port1;
     const initialized = new Promise<void>((resolve, reject) => { ready = resolve; rejectReady = reject; });
+    let requested = false;
     port.on('message', event => {
       const message = event.data;
       if (closed || !message || typeof message !== 'object') return;
       if (message.type === 'ready') ready?.();
+      else if (message.type === 'need-token' && ready && !closing && !requested && requestToken) {
+        requested = true;
+        void requestToken().then(customToken => {
+          if (!closed && !closing && ready) port?.postMessage({ type: 'token', customToken });
+        }).catch(error => rejectReady?.(error));
+      }
       else if (message.type === 'error') fail();
       else if ((message.type === 'read-result' || message.type==='history-result') && typeof message.id === 'string') {
         const pending = reads.get(message.id);
@@ -103,7 +110,7 @@ export async function openTeamsMessageSession(options: Omit<TeamsFirestoreOption
     });
     port.on('close', fail); port.start();
     contents.postMessage('lingxi:teams:data-port', null, [channel.port2]);
-    port.postMessage({ type: 'open', options });
+    port.postMessage({ type: 'open', options: { ...options, canRequestToken: !!requestToken } });
     const timeout = setTimeout(() => rejectReady?.(new Error('MESSAGE_LISTENER_FAILED')), 20000);
     try { await initialized; } finally { clearTimeout(timeout); ready = undefined; rejectReady = undefined; }
     return {

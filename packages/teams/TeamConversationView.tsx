@@ -144,10 +144,11 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
     notificationTarget.generation, notificationTarget.through, notificationTarget.messageId,
     notificationTarget.taskId, notificationTarget.kind]) : '';
   const t = useTeamsText(locale);
-  const conversation = snapshot.conversation, model = snapshot.messaging, team = snapshot.team;
+  const conversation = snapshot.conversation, model = snapshot.messaging;
+  const team = snapshot.team ?? (conversation && model ? { id: model.scope.teamId, generation: model.scope.generation } : undefined);
   const hasTopbar = useContext(ChatTopbarTarget) !== undefined;
   if (!conversation || !model || !team) {
-    const homeTeam = !snapshot.selectedConversationId && !snapshot.creation ? team : undefined;
+    const homeTeam = !snapshot.selectedConversationId && !snapshot.creation ? snapshot.team : undefined;
     const heading = !snapshot.selectedConversationId && !snapshot.creation ? teamHeading(snapshot) : undefined;
     const memberHome = showMemberHome && !snapshot.loading ? homeTeam : undefined;
     const loading = memberHome || snapshot.creation ? undefined : teamLoadingState(snapshot);
@@ -155,7 +156,7 @@ export function TeamConversationView(props: TeamConversationViewProps): ReactEle
     const chrome = hasTopbar || openSettings ? <ChatTopbarHeader><header className="tw-conv-head">
       <div className="tw-conv-identity tw-team-home-heading">
         {heading ? <TeamMark id={heading.id} name={heading.name} avatar={snapshot.detail?.team.id === heading.id ? snapshot.detail.profile?.avatar : undefined} /> : null}
-        <div className="tw-conv-title"><h2>{heading?.name ?? team?.name ?? t('teams_title')}</h2></div>
+        <div className="tw-conv-title"><h2>{heading?.name ?? snapshot.team?.name ?? t('teams_title')}</h2></div>
         {openSettings ? <button type="button" className="tw-icon-btn" id={props.panelId ? props.panelId + '-opener' : undefined} data-team-settings-home="" data-team-settings-opener=""
           aria-label={t('tw_team_settings')} title={t('tw_team_settings')} aria-haspopup={props.onOpenConversationSettings ? 'dialog' : undefined}
           onClick={event => openSettings(event.currentTarget)}><Icon name="gear" /></button> : null}
@@ -207,7 +208,7 @@ export function CreationBanner({ workspace, snapshot, locale }: { workspace: Tea
   </div>;
 }
 
-type Pane = TeamConversationViewProps & { conversation: TeamConversation; model: NonNullable<TeamsSnapshot['messaging']>; team: NonNullable<TeamsSnapshot['team']> };
+type Pane = TeamConversationViewProps & { conversation: TeamConversation; model: NonNullable<TeamsSnapshot['messaging']>; team: Pick<NonNullable<TeamsSnapshot['team']>, 'id' | 'generation'> };
 
 const supportsVisualization = (kind: TeamConversation['kind']) =>
   kind === 'channel' || kind === 'dm' || kind === 'bot_dm';
